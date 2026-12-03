@@ -35,7 +35,7 @@ async function ssoLogin(who: Parameters<FakeOidc["authorize"]>[1], query = "") {
   const session = res.cookies.find((c) => c.name === "nibloft_session");
   const client = new Client(app);
   if (session) client.cookie = `nibloft_session=${session.value}`;
-  return { location: res.headers.location as string, session, client };
+  return { location: res.headers.location as string, session, client, res };
 }
 
 beforeEach(async () => {
@@ -137,6 +137,28 @@ describe("single sign-on", () => {
     expect(
       (await ssoLogin({ sub: "sub-alice" }, `?next=${encodeURIComponent("/\\evil.example")}`)).location,
     ).toBe("/");
+  });
+
+  it("sets the landing page's signed-in hint for as long as its short session", async () => {
+    await app.close();
+    app = await makeApp(
+      undefined,
+      { APP_URL: "https://app.nibloft.com", SESSION_HINT_COOKIE_DOMAIN: "nibloft.com" },
+      { mailSender: async (m) => void mails.push(m) },
+    );
+    boris = await setupAdmin(app);
+    alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password", locale: "en" });
+    await boris.put("/api/admin/sso", settings());
+    const { session, res } = await ssoLogin({ sub: "sub-alice", email: "alice@example.com" });
+    expect(session).toBeTruthy();
+    expect(res.cookies.find((c) => c.name === "nibloft_signed_in")).toMatchObject({
+      value: "1",
+      domain: "nibloft.com",
+      path: "/",
+      secure: true,
+      sameSite: "Lax",
+      maxAge: 12 * 3600,
+    });
   });
 
   it("doesn't trust an address the provider never checked, and can stop linking by address", async () => {

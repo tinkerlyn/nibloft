@@ -264,6 +264,24 @@ describe("passkeys", () => {
     expect((await new Client(app).post("/api/auth/login/passkey/options")).statusCode).toBe(409);
   });
 
+  it("sign in with the landing page's signed-in hint, as a password does", async () => {
+    app = await makeApp(undefined, { APP_URL: "https://app.nibloft.com", SESSION_HINT_COOKIE_DOMAIN: "nibloft.com" });
+    const admin = await setupAdmin(app);
+    const device = new FakeAuthenticator("https://app.nibloft.com", "app.nibloft.com");
+    const opts = (await admin.post("/api/auth/passkeys/options", { password: ADMIN.password })).json().options;
+    expect((await admin.post("/api/auth/passkeys", { response: device.create(opts) })).statusCode).toBe(200);
+    const { res } = await passkeyLogin(device);
+    expect(res.statusCode).toBe(200);
+    expect(res.cookies.find((k) => k.name === "nibloft_signed_in")).toMatchObject({
+      value: "1",
+      domain: "nibloft.com",
+      path: "/",
+      secure: true,
+      sameSite: "Lax",
+      maxAge: 30 * 24 * 3600,
+    });
+  });
+
   it("are tied to the host name of APP_URL behind HTTPS", async () => {
     app = await makeApp(undefined, { APP_URL: "https://notes.example.com" });
     const admin = await setupAdmin(app);

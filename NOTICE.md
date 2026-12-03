@@ -41,3 +41,7 @@ Newest last. Keep this list up to date with each significant change.
   [docs/upstream/NOOTION-CHANGELOG.md](docs/upstream/NOOTION-CHANGELOG.md).
 - 2026-12-03, 0.1.0: the update check is off by default (`UPDATE_CHECK=true` turns it on) and never asks Nootion's
   repository. Nootion's website (`site/`), its GitHub Pages workflow and the screenshots were removed.
+- 2026-12-03, 0.1.0: CI publishes a linux/amd64 image to `ghcr.io/tinkerlyn/nibloft` once the tests pass; the desktop
+  installers are built by hand only, unsigned.
+- 2026-12-03, 0.1.0: a non-secret `nibloft_signed_in=1` cookie on `SESSION_HINT_COOKIE_DOMAIN` while signed in, for the
+  landing page.

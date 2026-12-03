@@ -56,6 +56,7 @@ Main settings:
 | `DATA_DIR` | `/data` | Database and files |
 | `FILES_S3_*` | (off) | Attached files in an S3-compatible bucket (Cloudflare R2, …) instead of `/data` |
 | `TRUST_PROXY` | local networks | Which reverse proxies to believe about the visitor's address |
+| `SESSION_HINT_COOKIE_DOMAIN` | (off) | Sets `nibloft_signed_in=1` on that domain while signed in, for the landing page (`nibloft.com` in production) |
 | `SOURCE_CODE_URL` | `https://github.com/tinkerlyn/nibloft` | The "Source code" link shown in the app (AGPL §13) |
 | `UPDATE_CHECK` | `false` | `true` to look for new releases on GitHub |
 

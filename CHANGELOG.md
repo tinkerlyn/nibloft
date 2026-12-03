@@ -14,6 +14,8 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 - First version of Nibloft, a calm study workspace, based on Nootion by Boris Tronquoy: pages, databases, notes and
   everything else Nootion 4.3.1 does.
+- `SESSION_HINT_COOKIE_DOMAIN`: while someone is signed in, a cookie `nibloft_signed_in=1` on that domain tells the
+  landing page to offer "Open workspace" instead of "Log in". It holds nothing else, and goes with the session.
 - "Based on Nootion by Boris Tronquoy" and a "Source code" link on the sign-in page, in My account and at the bottom
   of the administration page. The link is set with `SOURCE_CODE_URL`.
 

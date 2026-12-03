@@ -42,6 +42,12 @@ export interface Config {
    * AGPL asks (section 13).
    */
   sourceCodeUrl: string;
+  /**
+   * SESSION_HINT_COOKIE_DOMAIN (e.g. "nibloft.com"): while someone is signed in, a cookie `nibloft_signed_in=1` is set on
+   * that domain, so that the landing page next to the app can offer "Open workspace" instead of "Log in". It says
+   * nothing else. Null (the default): no such cookie.
+   */
+  sessionHintCookieDomain?: string | null;
 }
 
 /** The source code linked from the interface when SOURCE_CODE_URL isn't set. */
@@ -76,11 +82,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error("APP_SECRET still holds the example value. Replace it with a random string (openssl rand -hex 32).");
   }
   const port = Number(env.PORT ?? 3000);
+  const appUrl = (env.APP_URL ?? `http://localhost:${port}`).replace(/\/+$/, "");
   return {
     port,
     host: env.HOST ?? "0.0.0.0",
     dataDir: path.resolve(env.DATA_DIR ?? "./data"),
-    appUrl: (env.APP_URL ?? `http://localhost:${port}`).replace(/\/+$/, ""),
+    appUrl,
     appSecret,
     webDir: env.WEB_DIR ? path.resolve(env.WEB_DIR) : null,
     isProduction,
@@ -97,6 +104,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     desktop: desktopConfig(env),
     files: s3SettingsFromEnv(env),
     sourceCodeUrl: sourceCodeUrl(env.SOURCE_CODE_URL),
+    sessionHintCookieDomain: sessionHintCookieDomain(env.SESSION_HINT_COOKIE_DOMAIN, appUrl),
   };
 }
 
@@ -105,6 +113,21 @@ function sourceCodeUrl(value: string | undefined): string {
   if (!v) return DEFAULT_SOURCE_CODE_URL;
   if (!/^https?:\/\//i.test(v)) throw new Error("SOURCE_CODE_URL must start with https:// or http://.");
   return v;
+}
+
+/**
+ * The domain of the signed-in hint cookie: APP_URL's host or a parent domain of it (browsers refuse any other), without
+ * a leading dot.
+ */
+function sessionHintCookieDomain(value: string | undefined, appUrl: string): string | null {
+  const domain = value?.trim().toLowerCase().replace(/^\./, "");
+  if (!domain) return null;
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(domain)) throw new Error("SESSION_HINT_COOKIE_DOMAIN must be a domain name, such as nibloft.com.");
+  const host = new URL(appUrl).hostname.toLowerCase();
+  if (host !== domain && !host.endsWith(`.${domain}`)) {
+    throw new Error(`SESSION_HINT_COOKIE_DOMAIN (${domain}) must be the host of APP_URL (${host}) or a parent domain of it.`);
+  }
+  return domain;
 }
 
 function desktopConfig(env: NodeJS.ProcessEnv): Config["desktop"] {

@@ -18,6 +18,7 @@ import { configureFileStore, fileStore } from "./files.js";
 import { DEFAULT_TRUST_PROXY, type Config } from "./config.js";
 import type { Db } from "./db/index.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
+import { clearSignedInHint, SIGNED_IN_HINT_COOKIE } from "./routes/session-cookie.js";
 import { HttpError, notFound } from "./http.js";
 import { guestForbidden, guestRefused, guestsAllowed, isGuest } from "./guests.js";
 import { requestLocale, withLocale } from "./i18n.js";
@@ -284,6 +285,10 @@ export async function buildApp(opts: {
     }
     const token = req.cookies[SESSION_COOKIE];
     if (token) req.user = findSessionUser(opts.db, token);
+    // A session that ended (signed out elsewhere, expired, account disabled or deleted): the landing page's signed-in
+    // hint goes too. The session cookie itself is left as it is, as before: a request sent just before a new sign-in
+    // would otherwise sign that new session out.
+    if (!req.user && (token || req.cookies[SIGNED_IN_HINT_COOKIE])) clearSignedInHint(app, reply);
   });
   // Guests: signed out while administrators have turned guests off, and refused what only members may do.
   app.addHook("onRequest", async (req) => {

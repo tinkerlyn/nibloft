@@ -69,7 +69,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     if (req.user) audit(app.db, req, { action: "auth.logout" });
     const token = req.cookies[SESSION_COOKIE];
     if (token) deleteSession(app.db, token);
-    clearSessionCookie(reply);
+    clearSessionCookie(app, reply);
     return { ok: true };
   });
 
@@ -182,7 +182,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       tx.delete(users).where(eq(users.id, user.id)).run();
     });
     removeAvatarFile(user.avatar);
-    clearSessionCookie(reply);
+    clearSessionCookie(app, reply);
     return { ok: true };
   });
 
