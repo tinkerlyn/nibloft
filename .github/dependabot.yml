@@ -1,26 +1,34 @@
-# Weekly pull requests for dependency updates, grouped so that they stay few. They target develop, like any change.
+# Monthly dependency updates, each ecosystem grouped into a single pull request so that they stay few (every pull
+# request runs the tests, which cost Actions minutes on a private repository). Major versions come in their own group.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
-    target-branch: develop
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    open-pull-requests-limit: 2
     groups:
-      minor-and-patch:
+      npm-minor-and-patch:
         update-types: [minor, patch]
+      npm-major:
+        update-types: [major]
     ignore:
       # The types follow the oldest Node that runs the server: 22, in CI and in the desktop app.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
-    target-branch: develop
     schedule:
       interval: monthly
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        patterns: ["*"]
   - package-ecosystem: docker
     directory: /docker
-    target-branch: develop
     schedule:
       interval: monthly
+    open-pull-requests-limit: 1
+    groups:
+      docker:
+        patterns: ["*"]

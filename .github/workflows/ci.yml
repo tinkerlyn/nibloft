@@ -1,19 +1,24 @@
-# Checks the code, then publishes the Docker image to the GitHub registry (ghcr.io/tinkerlyn/nibloft: the action lowercases the repository name).
-# Branches follow git flow (see CONTRIBUTING.md):
-#   - pull request        -> tests only
-#   - push to main        -> tests only (main only gets merged releases and hotfixes)
-#   - push to develop     -> tags "develop" and "develop-<commit>"
-#   - git tag "v1.2.3"    -> tags "1.2.3", "1.2" and "latest"
+# Checks the code, then publishes the Docker image to GitHub's registry as ghcr.io/tinkerlyn/nibloft (linux/amd64).
+# The image is only built once the tests pass:
+#   - pull request       -> tests only
+#   - push to main       -> tags "main" and "sha-<short commit>"
+#   - git tag "v1.2.3"   -> tags "1.2.3", "1.2" and "latest"
 name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
     tags: ["v*.*.*"]
   pull_request:
 
 permissions:
   contents: read
+
+# A newer push to the same pull request replaces the run in progress; runs on main and on tags always finish, so that
+# every commit of main gets its image.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -49,14 +54,14 @@ jobs:
 
   docker-image:
     needs: test
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-qemu-action@v4
+      # amd64 only (the server it runs on), so no QEMU: an arm64 build would cost many more minutes.
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
@@ -67,20 +72,24 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
+          # "latest" only for releases, never for main.
+          flavor: |
+            latest=false
           tags: |
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=raw,value=develop,enable=${{ github.ref == 'refs/heads/develop' }}
-            type=sha,prefix=develop-,enable=${{ github.ref == 'refs/heads/develop' }}
       - uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # "1.2.3" for a release; "main" otherwise, which the app shows as the package.json version + "-dev".
           build-args: VERSION=${{ steps.meta.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
