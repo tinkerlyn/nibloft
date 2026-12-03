@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Rich } from "../components/ui";

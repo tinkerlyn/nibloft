@@ -89,7 +89,7 @@ export function matchActions(actions: Action[], query: string, recent: readonly 
   return scored.sort((x, y) => y.score - x.score || rank(x.a) - rank(y.a) || x.i - y.i).map((x) => x.a);
 }
 
-const RECENT_KEY = "nootion-recent-actions";
+const RECENT_KEY = "nibloft-recent-actions";
 const RECENT_MAX = 8;
 
 /** The ids of the actions used lately, the latest first (kept by this browser). */

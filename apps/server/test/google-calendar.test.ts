@@ -78,7 +78,7 @@ describe("google calendar plugin", () => {
     const start = new URL((await boris.get("/api/plugins/google_calendar/oauth/start")).headers.location as string);
     expect((await alice.get(`/api/plugins/google_calendar/oauth/callback?code=good-code&state=${start.searchParams.get("state")}`)).statusCode).toBe(400);
     expect((await alice.get("/api/plugins/google_calendar/status")).json().connected).toBe(false);
-    // Going back to the app after signing in only goes to a page of Nootion.
+    // Going back to the app after signing in only goes to a page of Nibloft.
     const evil = new URL((await alice.get("/api/plugins/google_calendar/oauth/start?return=//evil.example")).headers.location as string);
     expect((await alice.get(`/api/plugins/google_calendar/oauth/callback?code=good-code&state=${evil.searchParams.get("state")}`)).headers.location).toBe(
       "/?google=connected",
@@ -114,8 +114,8 @@ describe("google calendar plugin", () => {
     expect(eventNamed("Dentiste")).toMatchObject({
       start: { dateTime: "2026-11-05T09:30:00", timeZone: "Europe/Paris" },
       end: { dateTime: "2026-11-05T10:30:00", timeZone: "Europe/Paris" },
-      extendedProperties: { private: { nootionRow: dentist } },
-      description: `Ouvrir dans Nootion : http://localhost:3000/page/${dentist}`,
+      extendedProperties: { private: { nibloftRow: dentist } },
+      description: `Ouvrir dans Nibloft : http://localhost:3000/page/${dentist}`,
     });
     expect(eventNamed("Vacances")).toMatchObject({ start: { date: "2026-12-20" }, end: { date: "2026-12-25" } });
     // …and events became rows.
@@ -152,7 +152,7 @@ describe("google calendar plugin", () => {
     const trash = (await boris.get(`/api/workspaces/${team}/trash`)).json();
     expect(JSON.stringify(trash)).toContain("Anniversaire Léa");
 
-    // Changes in Nootion: a row renamed, a date removed, a row trashed, a new dated row.
+    // Changes in Nibloft: a row renamed, a date removed, a row trashed, a new dated row.
     const all = (await boris.get(`/api/databases/${db}`)).json().database.rows as { id: string; title: string }[];
     const id = (title: string) => all.find((r) => r.title === title)!.id;
     await boris.patch(`/api/databases/${db}/rows/${id("Vacances")}`, { title: "Vacances au ski" });

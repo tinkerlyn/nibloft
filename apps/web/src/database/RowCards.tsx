@@ -1,6 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
-import { canMoveBetweenGroups, initialValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nootion/shared";
+import { canMoveBetweenGroups, initialValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
 import { Cell } from "./Cell";
 import { OptionChip } from "./OptionPicker";
 import { isEmpty } from "./BoardView";

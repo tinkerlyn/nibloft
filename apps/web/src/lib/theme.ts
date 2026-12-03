@@ -1,6 +1,6 @@
 export type ThemeChoice = "system" | "light" | "dark";
 
-const KEY = "nootion-theme";
+const KEY = "nibloft-theme";
 const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
 
 /** Saved per browser, so each device can have its own choice. */

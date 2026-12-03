@@ -10,7 +10,7 @@ import {
   type NotionImportReport,
   type NotionImportStatus,
   type MessageKey,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";

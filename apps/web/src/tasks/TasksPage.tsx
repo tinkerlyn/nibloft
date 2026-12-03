@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { AtSign, CalendarDays, ChevronRight, FileText, Repeat } from "lucide-react";
-import { dayString, parseTaskRepeat, t, taskDateGroup, TASK_DATE_GROUPS, type TaskEntry, type TaskDateGroup } from "@nootion/shared";
+import { dayString, parseTaskRepeat, t, taskDateGroup, TASK_DATE_GROUPS, type TaskEntry, type TaskDateGroup } from "@nibloft/shared";
 import { formatMentionDate } from "../lib/reminders";
 import { pageIcon } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
@@ -11,7 +11,7 @@ import { taskRepeatLabel } from "../editor/taskRepeat";
 import { taskHref, useCheckTask, useTasks } from "./queries";
 
 type GroupBy = "page" | "date";
-const GROUP_KEY = "nootion.tasks.groupBy";
+const GROUP_KEY = "nibloft.tasks.groupBy";
 
 function savedGroupBy(): GroupBy {
   try {

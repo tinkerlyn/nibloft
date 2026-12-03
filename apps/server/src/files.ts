@@ -33,7 +33,7 @@ export interface FileStore {
   signedUrl(id: string, opts: { filename: string; contentType: string; inline: boolean }): string | null;
   /** Checks that the store can be reached (at start-up). */
   check(): Promise<void>;
-  /** For people: "the data folder" or "the bucket nootion-files at s3.example.com". */
+  /** For people: "the data folder" or "the bucket nibloft-files at s3.example.com". */
   describe(): string;
 }
 
@@ -243,7 +243,7 @@ export class S3Store implements FileStore {
   async withLocalFile<T>(id: string, fn: (file: string) => Promise<T>) {
     const opened = await this.open(id);
     if (!opened) return null;
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "nootion-file-"));
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "nibloft-file-"));
     const file = path.join(dir, safeId(id));
     try {
       await pipeline(opened.stream, fs.createWriteStream(file));

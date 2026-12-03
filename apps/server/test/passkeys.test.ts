@@ -113,9 +113,9 @@ async function passkeyLogin(device: FakeAuthenticator, flags?: number) {
   const c = new Client(app);
   const opts = await c.post("/api/auth/login/passkey/options");
   expect(opts.statusCode).toBe(200);
-  const cookie = opts.cookies.find((k) => k.name === "nootion_passkey")?.value;
+  const cookie = opts.cookies.find((k) => k.name === "nibloft_passkey")?.value;
   expect(cookie).toBeTruthy();
-  const res = await c.post("/api/auth/login/passkey", { response: device.get(opts.json().options, flags) }, { cookie: `nootion_passkey=${cookie}` });
+  const res = await c.post("/api/auth/login/passkey", { response: device.get(opts.json().options, flags) }, { cookie: `nibloft_passkey=${cookie}` });
   return { c, res, cookie, options: opts.json().options };
 }
 
@@ -131,7 +131,7 @@ describe("passkeys", () => {
     const device = new FakeAuthenticator();
     const opts = await admin.post("/api/auth/passkeys/options", { password: ADMIN.password });
     const options = opts.json().options;
-    expect(options.rp).toEqual({ name: "Nootion", id: "localhost" });
+    expect(options.rp).toEqual({ name: "Nibloft", id: "localhost" });
     expect(options.authenticatorSelection).toMatchObject({ residentKey: "required", userVerification: "required" });
     const added = await admin.post("/api/auth/passkeys", { response: device.create(options) });
     expect(added.statusCode).toBe(200);
@@ -177,7 +177,7 @@ describe("passkeys", () => {
     const replay = await new Client(app).post(
       "/api/auth/login/passkey",
       { response: device.get(first.options) },
-      { cookie: `nootion_passkey=${first.cookie}` },
+      { cookie: `nibloft_passkey=${first.cookie}` },
     );
     expect(replay.statusCode).toBe(401);
     expect(replay.json().error).toBe("challenge_expired");
@@ -186,7 +186,7 @@ describe("passkeys", () => {
     expect((await passkeyLogin(device, UP)).res.statusCode).toBe(401);
 
     // A look-alike site relaying the challenge: the browser writes its own address in what is signed.
-    const phishing = new FakeAuthenticator("https://nootion.example.evil");
+    const phishing = new FakeAuthenticator("https://nibloft.example.evil");
     const opts = await admin.post("/api/auth/passkeys/options", { password: ADMIN.password });
     expect((await admin.post("/api/auth/passkeys", { response: phishing.create(opts.json().options) })).statusCode).toBe(400);
     expect((await admin.get("/api/auth/passkeys")).json().passkeys).toHaveLength(1);
@@ -215,7 +215,7 @@ describe("passkeys", () => {
 
     const relog = await new Client(app).post("/api/auth/login", { email: "alice@example.com", password: "motdepasse-alice" });
     const alice = new Client(app);
-    alice.cookie = `nootion_session=${relog.cookies.find((k) => k.name === "nootion_session")!.value}`;
+    alice.cookie = `nibloft_session=${relog.cookies.find((k) => k.name === "nibloft_session")!.value}`;
     expect((await alice.delete(`/api/auth/passkeys/${id}`)).statusCode).toBe(200);
     const gone = await passkeyLogin(device);
     expect(gone.res.statusCode).toBe(401);
@@ -235,7 +235,7 @@ describe("passkeys", () => {
     await admin.patch(`/api/admin/users/${aliceId}`, { disabled: false });
     const relog = await new Client(app).post("/api/auth/login", { email: "alice@example.com", password: "motdepasse-alice" });
     const alice = new Client(app);
-    alice.cookie = `nootion_session=${relog.cookies.find((k) => k.name === "nootion_session")!.value}`;
+    alice.cookie = `nibloft_session=${relog.cookies.find((k) => k.name === "nibloft_session")!.value}`;
     expect((await alice.delete(`/api/auth/passkeys/${id}`)).statusCode).toBe(200);
 
     const events = (await admin.get(`/api/admin/audit?actorId=${aliceId}`)).json().events as { action: string; details: Record<string, unknown> }[];
@@ -256,7 +256,7 @@ describe("passkeys", () => {
   });
 
   it("are off when the server isn't reached over HTTPS", async () => {
-    app = await makeApp(undefined, { APP_URL: "http://nootion.lan:3000" });
+    app = await makeApp(undefined, { APP_URL: "http://nibloft.lan:3000" });
     const admin = await setupAdmin(app);
     expect((await new Client(app).get("/api/setup")).json().passkeys).toBeNull();
     expect((await admin.get("/api/auth/passkeys")).json().available).toBe(false);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { videoSource } from "@nootion/shared";
+import { videoSource } from "@nibloft/shared";
 
 const player = (url: string, parent?: string) => {
   const s = videoSource(url, parent);

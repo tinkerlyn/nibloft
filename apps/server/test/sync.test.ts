@@ -6,7 +6,7 @@ import { syncChanges, workspaceMembers, workspaces } from "../src/db/schema.js";
 import { applyChanges, changesSince, type SyncChange } from "../src/sync.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
-// "server" is a Nootion server; "local" the desktop app's own Nootion, with the same space.
+// "server" is a Nibloft server; "local" the desktop app's own Nibloft, with the same space.
 let server: FastifyInstance;
 let local: FastifyInstance;
 let onServer: Client;
@@ -173,7 +173,7 @@ describe("sync between a server and the desktop app", () => {
 
   it("takes a file only under an attachment id", async () => {
     const put = (id: string) => onServer.request("PUT", `/api/sync/${ws}/attachments/${id}`, Buffer.from("x"), { "content-type": "application/octet-stream" });
-    expect((await put("..%2F..%2Fnootion.db")).statusCode).toBe(400);
+    expect((await put("..%2F..%2Fnibloft.db")).statusCode).toBe(400);
     expect((await put("6f1c1f5e-1d2b-4c3a-9e8f-0123456789ab")).statusCode).toBe(200);
   });
 

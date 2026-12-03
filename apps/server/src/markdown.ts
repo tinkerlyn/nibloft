@@ -1,5 +1,5 @@
 import type { ProseMirrorNode } from "./collab.js";
-import { calendarSources, drawingStrokes, drawingToSvg, t as translate } from "@nootion/shared";
+import { calendarSources, drawingStrokes, drawingToSvg, t as translate } from "@nibloft/shared";
 
 /** How links of an exported page point to the other files of the export. */
 export interface MarkdownLinks {

@@ -1,12 +1,12 @@
 import { Fragment, type ReactNode, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Sparkles } from "lucide-react";
-import { intlLocale, t, type WhatsNew } from "@nootion/shared";
+import { intlLocale, t, type WhatsNew } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, Modal, useModalClose } from "./ui";
 
 /** Links of the changelog that point into the repository (docs/QA.md…). */
-const REPO = "https://github.com/btronquo/Nootion/blob/main/";
+const REPO = "https://github.com/tinkerlyn/nibloft/blob/main/";
 
 /** **bold**, `code` and [links](url) of a line of the changelog. */
 function inline(text: string): ReactNode[] {
@@ -144,7 +144,7 @@ export function WhatsNewDialog() {
       </div>
       <div className="mt-5 flex items-center justify-between gap-3">
         <a
-          href="https://github.com/btronquo/Nootion/blob/main/CHANGELOG.md"
+          href="https://github.com/tinkerlyn/nibloft/blob/main/CHANGELOG.md"
           target="_blank"
           rel="noreferrer"
           className="text-xs text-neutral-500 hover:underline"

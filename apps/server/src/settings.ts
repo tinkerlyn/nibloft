@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { DEFAULT_INSTANCE_SETTINGS, instanceSettingsInput, setAppName, type InstanceSettings } from "@nootion/shared";
+import { DEFAULT_INSTANCE_SETTINGS, instanceSettingsInput, setAppName, type InstanceSettings } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { instanceSettings } from "./db/schema.js";
 

@@ -45,7 +45,7 @@ import {
   type DrawingColor,
   type DrawingStroke,
   type DrawingTool,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { randomId } from "../lib/browser";
 
 type Tool = DrawingTool | "eraser" | "select" | "hand";

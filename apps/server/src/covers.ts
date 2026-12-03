@@ -12,7 +12,7 @@ import {
   type CoverSearchSettings,
   type CoverSearchSettingsInput,
   type CoverSource,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { attachments, coverSearchSettings, pageSnapshots, pages } from "./db/schema.js";
 import { fileStore } from "./files.js";
@@ -22,7 +22,7 @@ import { outboundRequest, PrivateAddressError } from "./net.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 
 /**
- * Page covers found in photo libraries (Openverse, Unsplash, Pexels). The browser only talks to Nootion: searches go
+ * Page covers found in photo libraries (Openverse, Unsplash, Pexels). The browser only talks to Nibloft: searches go
  * through the server, so the libraries' keys never leave it, and answers are kept a while so that the same search
  * doesn't spend the libraries' quotas again. A chosen photo is copied into the page's files (see COPIED_COVER_SOURCES).
  */
@@ -31,9 +31,9 @@ const ROW = "default";
 const PER_PAGE = 24;
 const CACHE_MS = 60 * 60 * 1000;
 const CACHE_MAX = 300;
-const USER_AGENT = "Nootion";
+const USER_AGENT = "Nibloft";
 /** Utm marks Unsplash asks for on links back to it. */
-const UTM = "utm_source=nootion&utm_medium=referral";
+const UTM = "utm_source=nibloft&utm_medium=referral";
 
 /** The libraries' addresses: replaced by local stand-ins in tests (which may then be on the local network). */
 export interface CoverEndpoints {
@@ -148,7 +148,7 @@ export type CoverSearch = ReturnType<typeof createCoverSearch>;
 
 export function createCoverSearch(opts: { db: Db; appSecret: string; endpoints?: Partial<CoverEndpoints>; log?: { warn: (o: unknown, msg: string) => void } }) {
   const { db } = opts;
-  const key = secretKey(opts.appSecret, "nootion-cover-search");
+  const key = secretKey(opts.appSecret, "nibloft-cover-search");
   const endpoints = { ...DEFAULT_ENDPOINTS, ...opts.endpoints };
   // Stand-ins of tests listen on this computer.
   const allowPrivate = !!opts.endpoints;

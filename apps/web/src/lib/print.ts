@@ -20,7 +20,7 @@ export interface PrintOptions {
   linkUrls: boolean;
 }
 
-const OPTIONS_KEY = "nootion-print";
+const OPTIONS_KEY = "nibloft-print";
 export const DEFAULT_PRINT_OPTIONS: PrintOptions = { breaks: "none", linkUrls: true };
 
 export function readPrintOptions(): PrintOptions {

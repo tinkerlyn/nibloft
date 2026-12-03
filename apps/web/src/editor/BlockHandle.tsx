@@ -34,7 +34,7 @@ import {
   Scissors,
   Unlink,
 } from "lucide-react";
-import { OPTION_COLORS, TASK_REPEAT_CHOICES, parseTaskRepeat, t, type MessageKey, type OptionColor } from "@nootion/shared";
+import { OPTION_COLORS, TASK_REPEAT_CHOICES, parseTaskRepeat, t, type MessageKey, type OptionColor } from "@nibloft/shared";
 import { Popover } from "../database/Popover";
 import { isMac } from "../components/QuickCapture";
 import { editedLabel } from "../components/EditedAt";

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NodeViewContent, NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { Check, ChevronDown, Copy, Pencil, WrapText } from "lucide-react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { Popover } from "../database/Popover";
 import { copyText } from "../lib/browser";
 import { CODE_LANGUAGES, MERMAID, PLAIN_TEXT, isMermaid, languageLabel, resolveLanguage } from "./codeLanguages";

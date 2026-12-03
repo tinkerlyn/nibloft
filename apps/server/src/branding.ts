@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_APP_NAME, type Branding } from "@nootion/shared";
+import { DEFAULT_APP_NAME, type Branding } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { imageExtension } from "./images.js";
 import { getInstanceSettings } from "./settings.js";
 
 // The instance's own name and logo ("Administration › Branding"). The name lives in the instance settings and is
-// handed to t() (setAppName), so that every text saying "Nootion" says it instead; the logo is a file of the data folder.
+// handed to t() (setAppName), so that every text saying "Nibloft" says it instead; the logo is a file of the data folder.
 
 export const brandingDir = (dataDir: string) => path.join(dataDir, "branding");
 
@@ -51,7 +51,7 @@ export function brandIndexHtml(html: string, branding: Branding, logoType: strin
     out = out.replace(/<link rel="icon"[^>]*>/, `<link rel="icon" type="${logoType}" href="${url}" />`);
     out = out.replace(/(<link rel="apple-touch-icon" href=")[^"]*(")/, `$1${url}$2`);
   }
-  const meta = `<meta name="nootion-branding" content="${escapeHtml(JSON.stringify(branding))}" />`;
+  const meta = `<meta name="nibloft-branding" content="${escapeHtml(JSON.stringify(branding))}" />`;
   return out.replace("</head>", `  ${meta}\n  </head>`);
 }
 

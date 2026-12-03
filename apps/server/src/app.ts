@@ -21,7 +21,7 @@ import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
 import { HttpError, notFound } from "./http.js";
 import { guestForbidden, guestRefused, guestsAllowed, isGuest } from "./guests.js";
 import { requestLocale, withLocale } from "./i18n.js";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import type { UserRow } from "./users.js";
 import { setupRoutes } from "./routes/setup.js";
 import { desktopRoutes } from "./routes/desktop.js";
@@ -200,7 +200,7 @@ export async function buildApp(opts: {
   app.decorate("coverSearch", createCoverSearch({ db: opts.db, appSecret: opts.config.appSecret, endpoints: opts.coverEndpoints, log: app.log }));
   // Single sign-on, once administrators set a provider.
   app.decorate("sso", createSso({ db: opts.db, appSecret: opts.config.appSecret, appUrl: opts.config.appUrl }));
-  // Tells administrators when a newer Nootion is out.
+  // Tells administrators when a newer Nibloft is out.
   const updates = createUpdates({ enabled: opts.config.updateCheck ?? false, url: opts.config.updateCheckUrl ?? "", log: app.log });
   app.decorate("updates", updates);
   app.addHook("onReady", async () => updates.start());
@@ -236,12 +236,12 @@ export async function buildApp(opts: {
 
   const https = opts.config.appUrl.startsWith("https://");
   app.addHook("onRequest", async (req, reply) => {
-    // Browsers: don't guess types, don't show Nootion inside another site (clickjacking), don't tell other sites
+    // Browsers: don't guess types, don't show Nibloft inside another site (clickjacking), don't tell other sites
     // which page a link was followed from (public links hold their secret in the address), stay on HTTPS.
     reply.header("x-content-type-options", "nosniff").header("referrer-policy", "same-origin");
     if (https) reply.header("strict-transport-security", "max-age=15552000");
-    // Public pages and forms may be shown inside another site; the rest of Nootion may not, and the page where
-    // users allow apps not even inside Nootion.
+    // Public pages and forms may be shown inside another site; the rest of Nibloft may not, and the page where
+    // users allow apps not even inside Nibloft.
     const frames = /^\/(p|f)\//.test(req.url) ? null : req.url.startsWith("/oauth/") ? "'none'" : "'self'";
     if (frames) reply.header("x-frame-options", frames === "'none'" ? "DENY" : "SAMEORIGIN");
     // The interface only runs its own code and the plugins' (served by this server). Files and API answers set their own.
@@ -372,7 +372,7 @@ export async function buildApp(opts: {
     return payload;
   });
 
-  // `desktop`: the desktop app's own Nootion, which can keep spaces in sync with a server (routes/desktop.ts).
+  // `desktop`: the desktop app's own Nibloft, which can keep spaces in sync with a server (routes/desktop.ts).
   app.get("/api/health", async () => ({ ok: true, version: currentVersion(), ...(app.config.desktop ? { desktop: true } : {}) }));
   await app.register(setupRoutes, { prefix: "/api" });
   await app.register(desktopRoutes, { prefix: "/api/desktop" });

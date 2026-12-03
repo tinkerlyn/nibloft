@@ -38,7 +38,7 @@ import {
   useReminders,
 } from "../lib/reminders";
 import { useCommentNotifications } from "../comments/queries";
-import { t, type PageSummary, type WorkspaceSummary } from "@nootion/shared";
+import { t, type PageSummary, type WorkspaceSummary } from "@nibloft/shared";
 import { workspaceName } from "../lib/labels";
 import { api, isOfflineError } from "../lib/api";
 import {
@@ -144,7 +144,7 @@ export function AppShell() {
           <BrandLogo className="h-7 w-7 shrink-0 rounded" />
           <span className="min-w-0 leading-tight">
             <span className="block truncate text-[15px] font-bold tracking-tight">{branding.name}</span>
-            {/* Nootion stays credited under the instance's own name. */}
+            {/* Nibloft stays credited under the instance's own name. */}
             <span className="block truncate text-[11px] text-neutral-400" data-powered-by>
               {t("branding.poweredBy")}
             </span>

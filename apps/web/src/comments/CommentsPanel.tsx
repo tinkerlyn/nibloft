@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
 import { Check, MessageSquare, MoreHorizontal, RotateCcw, X } from "lucide-react";
-import { intlLocale, t, type CommentInfo, type CommentThread, type UserDirectoryEntry } from "@nootion/shared";
+import { intlLocale, t, type CommentInfo, type CommentThread, type UserDirectoryEntry } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { useSession } from "../lib/session";

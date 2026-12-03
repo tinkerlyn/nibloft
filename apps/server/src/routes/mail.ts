@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq, gt, isNull } from "drizzle-orm";
-import { emailPrefsInput, forgotPasswordInput, mailSettingsInput, resetPasswordInput, t, tIn, type Locale } from "@nootion/shared";
+import { emailPrefsInput, forgotPasswordInput, mailSettingsInput, resetPasswordInput, t, tIn, type Locale } from "@nibloft/shared";
 import { z } from "zod";
 import { hashPassword } from "../auth/password.js";
 import { deleteUserSessions } from "../auth/sessions.js";
@@ -45,7 +45,7 @@ export const mailRoutes: FastifyPluginAsync = async (app) => {
       to: to ?? admin.email,
       subject: tIn(locale, "mail.testSubject"),
       text: tIn(locale, "mail.testBody"),
-      action: { label: tIn(locale, "mail.openNootion"), url: app.config.appUrl },
+      action: { label: tIn(locale, "mail.openNibloft"), url: app.config.appUrl },
     });
     return { ok: true, to: to ?? admin.email };
   });

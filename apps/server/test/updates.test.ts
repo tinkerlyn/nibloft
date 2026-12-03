@@ -12,10 +12,10 @@ let app: FastifyInstance;
 let boris: Client;
 
 beforeEach(async () => {
-  process.env.NOOTION_VERSION = "3.1.0";
+  process.env.NIBLOFT_VERSION = "3.1.0";
   release = {
     tag_name: "v3.2.0",
-    html_url: "https://github.com/btronquo/Nootion/releases/tag/v3.2.0",
+    html_url: "https://github.com/tinkerlyn/nibloft/releases/tag/v3.2.0",
     published_at: "2026-11-20T10:00:00Z",
   };
   server = http.createServer(
@@ -33,7 +33,7 @@ beforeEach(async () => {
   boris = await setupAdmin(app);
 });
 afterEach(async () => {
-  delete process.env.NOOTION_VERSION;
+  delete process.env.NIBLOFT_VERSION;
   await app.close();
   await new Promise((r) => server.close(r));
 });
@@ -46,7 +46,7 @@ describe("versions", () => {
     expect(isNewer("3.1.0", "3.1.0-dev")).toBe(false);
     expect(isNewer("v3.1.1", "3.1.0")).toBe(true);
     expect(currentVersion()).toBe("3.1.0");
-    process.env.NOOTION_VERSION = "develop";
+    process.env.NIBLOFT_VERSION = "develop";
     expect(currentVersion()).toMatch(/^\d+\.\d+\.\d+-dev$/);
   });
 });
@@ -93,7 +93,7 @@ describe("update check", () => {
     expect(
       (await boris.post("/api/admin/update/check")).json().latest.version,
     ).toBe("3.3.0");
-    process.env.NOOTION_VERSION = "3.3.0";
+    process.env.NIBLOFT_VERSION = "3.3.0";
     expect((await boris.get("/api/admin/update")).json()).toMatchObject({
       available: false,
       dismissed: false,

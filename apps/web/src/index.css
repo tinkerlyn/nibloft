@@ -240,48 +240,48 @@ body {
 }
 
 /* ---------- Page content (editor and public view) ---------- */
-.nootion-content {
+.nibloft-content {
   @apply min-h-[40vh] text-[16px] leading-7 outline-none;
 }
-.nootion-content > * + * {
+.nibloft-content > * + * {
   @apply mt-2;
 }
-.nootion-content h1 {
+.nibloft-content h1 {
   @apply mt-8 text-3xl font-bold;
 }
-.nootion-content h2 {
+.nibloft-content h2 {
   @apply mt-6 text-2xl font-semibold;
 }
-.nootion-content h3 {
+.nibloft-content h3 {
   @apply mt-4 text-xl font-semibold;
 }
-.nootion-content a:not(.page-link):not(.file-attachment):not(.home-widget a):not(.calendar-block a) {
+.nibloft-content a:not(.page-link):not(.file-attachment):not(.home-widget a):not(.calendar-block a) {
   @apply cursor-pointer text-blue-600 underline decoration-blue-300 underline-offset-2 dark:text-blue-400;
 }
-.nootion-content ul {
+.nibloft-content ul {
   @apply list-disc pl-6;
 }
-.nootion-content ol {
+.nibloft-content ol {
   @apply list-decimal pl-6;
 }
-.nootion-content li > p {
+.nibloft-content li > p {
   @apply my-0.5;
 }
-.nootion-content ul[data-type="taskList"] {
+.nibloft-content ul[data-type="taskList"] {
   @apply list-none pl-1;
 }
-.nootion-content ul[data-type="taskList"] li {
+.nibloft-content ul[data-type="taskList"] li {
   @apply flex items-start gap-2;
 }
-.nootion-content ul[data-type="taskList"] li > label {
+.nibloft-content ul[data-type="taskList"] li > label {
   @apply mt-[3px] flex select-none;
 }
-.nootion-content ul[data-type="taskList"] li > div {
+.nibloft-content ul[data-type="taskList"] li > div {
   @apply flex-1;
   transition: color 200ms ease;
 }
 /* The line through fades in rather than appearing at once. Only on checked to-dos: a transparent one shows in selected text. */
-.nootion-content ul[data-type="taskList"] li[data-checked="true"] > div {
+.nibloft-content ul[data-type="taskList"] li[data-checked="true"] > div {
   @apply text-neutral-400 line-through decoration-neutral-400 dark:text-neutral-500 dark:decoration-neutral-500;
   animation: nt-strike 200ms ease;
 }
@@ -291,7 +291,7 @@ body {
   }
 }
 /* A repeating to-do: a small loop after its text. */
-.nootion-content ul[data-type="taskList"] li[data-repeat] > div > p:first-child::after {
+.nibloft-content ul[data-type="taskList"] li[data-repeat] > div > p:first-child::after {
   content: "";
   display: inline-block;
   width: 13px;
@@ -304,23 +304,23 @@ body {
     center / contain no-repeat;
 }
 /* To-do boxes as in Notion: a bit bigger, blue when checked, with a check that pops in. */
-:is(.nootion-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"] {
+:is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"] {
   @apply relative m-0 h-[18px] w-[18px] shrink-0 cursor-pointer appearance-none rounded-[4px] border-[1.5px] border-neutral-400 bg-transparent dark:border-neutral-500;
   transition:
     background-color 150ms ease,
     border-color 150ms ease,
     transform 100ms ease;
 }
-:is(.nootion-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:hover {
+:is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:hover {
   @apply bg-neutral-100 dark:bg-neutral-800;
 }
-:is(.nootion-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:active {
+:is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:active {
   transform: scale(0.9);
 }
-:is(.nootion-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:focus-visible {
+:is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:focus-visible {
   @apply outline-2 outline-offset-2 outline-blue-500;
 }
-:is(.nootion-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]::after {
+:is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -333,49 +333,49 @@ body {
     opacity 150ms ease,
     transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
-:is(.nootion-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:checked {
+:is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:checked {
   @apply border-[#2383e2] bg-[#2383e2];
 }
-:is(.nootion-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:checked::after {
+:is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]:checked::after {
   opacity: 1;
   transform: scale(1);
 }
 @media (prefers-reduced-motion: reduce) {
-  .nootion-content ul[data-type="taskList"] li > div,
-  .nootion-content ul[data-type="taskList"] li[data-checked="true"] > div,
-  :is(.nootion-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"],
-  :is(.nootion-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]::after {
+  .nibloft-content ul[data-type="taskList"] li > div,
+  .nibloft-content ul[data-type="taskList"] li[data-checked="true"] > div,
+  :is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"],
+  :is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"]::after {
     transition: none;
     animation: none;
   }
 }
-.nootion-content blockquote {
+.nibloft-content blockquote {
   @apply border-l-4 border-neutral-300 pl-4 text-neutral-600 dark:border-neutral-600 dark:text-neutral-300;
 }
-.nootion-content code {
+.nibloft-content code {
   @apply rounded bg-neutral-100 px-1 py-0.5 font-mono text-[0.9em] text-rose-600 dark:bg-neutral-800 dark:text-rose-400;
 }
-.nootion-content pre {
+.nibloft-content pre {
   @apply overflow-x-auto rounded-lg bg-neutral-100 p-4 font-mono text-sm dark:bg-neutral-800;
 }
-.nootion-content pre code {
+.nibloft-content pre code {
   @apply bg-transparent p-0 text-inherit;
 }
 /* Code blocks: language, wrapping and copy above the code, shown on hover (always on touch screens). */
-.nootion-content .code-block {
+.nibloft-content .code-block {
   @apply my-2 rounded-lg bg-neutral-100 dark:bg-neutral-800;
 }
-.nootion-content .code-block pre {
+.nibloft-content .code-block pre {
   @apply my-0 rounded-t-none bg-transparent pt-1;
   /* Long lines scroll sideways, unless the block wraps them. */
   white-space: pre;
   tab-size: 2;
 }
 /* The editor writes pre-wrap on the code itself. */
-.nootion-content .code-block pre > code {
+.nibloft-content .code-block pre > code {
   white-space: inherit !important;
 }
-.nootion-content .code-block[data-wrap] pre {
+.nibloft-content .code-block[data-wrap] pre {
   @apply break-words whitespace-pre-wrap;
 }
 .code-block-bar {
@@ -390,7 +390,7 @@ body {
   }
 }
 /* Mermaid diagrams: drawn under their source, which hides while the cursor is elsewhere. */
-.nootion-content .code-block[data-source-hidden] pre {
+.nibloft-content .code-block[data-source-hidden] pre {
   display: none;
 }
 .mermaid-preview {
@@ -423,7 +423,7 @@ body {
 }
 @media print {
   /* On paper, a drawn diagram stands for its source. */
-  .nootion-content .code-block[data-diagram] pre,
+  .nibloft-content .code-block[data-diagram] pre,
   .mermaid-empty,
   .mermaid-message {
     display: none;
@@ -476,7 +476,7 @@ body {
   }
 }
 /* Colours of the code, after GitHub's light and dark themes. */
-.nootion-content pre {
+.nibloft-content pre {
   --hl-keyword: #cf222e;
   --hl-string: #0a3069;
   --hl-number: #0550ae;
@@ -488,7 +488,7 @@ body {
   --hl-addition-bg: #dafbe1;
   --hl-deletion-bg: #ffebe9;
 }
-.dark .nootion-content pre {
+.dark .nibloft-content pre {
   --hl-keyword: #ff7b72;
   --hl-string: #a5d6ff;
   --hl-number: #79c0ff;
@@ -569,31 +569,31 @@ body {
   color: var(--hl-keyword);
   background-color: var(--hl-deletion-bg);
 }
-.nootion-content hr {
+.nibloft-content hr {
   @apply my-6 border-neutral-200 dark:border-neutral-700;
 }
-.nootion-content img {
+.nibloft-content img {
   @apply my-2 max-w-full rounded-md;
 }
-.nootion-content > .ProseMirror-selectednode:not(img, [data-node-view-wrapper], .node-syncedBlock, .node-image),
-.nootion-content li.ProseMirror-selectednode {
+.nibloft-content > .ProseMirror-selectednode:not(img, [data-node-view-wrapper], .node-syncedBlock, .node-image),
+.nibloft-content li.ProseMirror-selectednode {
   /* The block whose menu is open (or picked with its handle), as in Notion. */
   background-color: rgb(35 131 226 / 0.14);
   border-radius: 3px;
 }
-.nootion-content img.ProseMirror-selectednode {
+.nibloft-content img.ProseMirror-selectednode {
   @apply outline-2 outline-blue-500;
 }
 
 /* ---------- Several blocks selected (blockSelection.ts): drawn as in Notion, a soft blue behind each ---------- */
-.nootion-content .nt-block-selected {
+.nibloft-content .nt-block-selected {
   background-color: rgb(35 131 226 / 0.14);
   border-radius: 3px;
   /* A little wider than the text, so that the blocks read as one band. */
   box-shadow: 0 0 0 2px rgb(35 131 226 / 0.14);
   animation: nt-block-select var(--nt-dur-fast) ease-out backwards;
 }
-.dark .nootion-content .nt-block-selected {
+.dark .nibloft-content .nt-block-selected {
   background-color: rgb(35 131 226 / 0.22);
   box-shadow: 0 0 0 2px rgb(35 131 226 / 0.22);
 }
@@ -604,10 +604,10 @@ body {
   }
 }
 /* No caret nor text highlight over selected blocks. */
-.nootion-content.nt-blocks-selected {
+.nibloft-content.nt-blocks-selected {
   caret-color: transparent;
 }
-.nootion-content.nt-blocks-selected ::selection {
+.nibloft-content.nt-blocks-selected ::selection {
   background: transparent;
 }
 /* The rectangle drawn from the margin. */
@@ -635,7 +635,7 @@ body.nt-marquee-active .drag-handle {
   opacity: 0.85;
 }
 @media (prefers-reduced-motion: reduce) {
-  .nootion-content .nt-block-selected,
+  .nibloft-content .nt-block-selected,
   .nt-marquee,
   .nt-marquee.nt-marquee-out {
     animation: none;
@@ -643,104 +643,104 @@ body.nt-marquee-active .drag-handle {
 }
 
 /* ---------- Image blocks: width set by their side handles, alignment, caption, crop, bar on hover ---------- */
-.nootion-content .image-block {
+.nibloft-content .image-block {
   @apply my-2 flex;
 }
-.nootion-content .image-block[data-align="center"] {
+.nibloft-content .image-block[data-align="center"] {
   @apply justify-center;
 }
-.nootion-content .image-block[data-align="right"] {
+.nibloft-content .image-block[data-align="right"] {
   @apply justify-end;
 }
-.nootion-content .image-inner {
+.nibloft-content .image-inner {
   @apply flex max-w-full min-w-0 flex-col;
 }
-.nootion-content .image-frame {
+.nibloft-content .image-frame {
   @apply relative max-w-full rounded-md;
 }
-.nootion-content .image-frame img {
+.nibloft-content .image-frame img {
   @apply my-0 block max-w-full;
 }
-.nootion-content .image-crop {
+.nibloft-content .image-crop {
   @apply relative w-full overflow-hidden rounded-md;
 }
-.nootion-content .image-crop img {
+.nibloft-content .image-crop img {
   @apply absolute max-w-none rounded-none;
 }
-.nootion-content .image-block[data-selected] .image-frame {
+.nibloft-content .image-block[data-selected] .image-frame {
   @apply outline-2 outline-offset-2 outline-blue-500;
 }
-.nootion-content .image-frame-commented {
+.nibloft-content .image-frame-commented {
   @apply outline-2 outline-offset-2 outline-amber-400 dark:outline-amber-500;
 }
-.nootion-content .image-toolbar {
+.nibloft-content .image-toolbar {
   @apply absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-md border border-neutral-200 bg-white/95 p-0.5 opacity-0 shadow-md backdrop-blur-sm transition-opacity duration-150 dark:border-neutral-700 dark:bg-neutral-900/95;
   pointer-events: none;
 }
-.nootion-content .image-handle {
+.nibloft-content .image-handle {
   /* A wide strip to grab, with a thin bar drawn in its middle. */
   @apply absolute top-0 bottom-0 z-10 flex w-4 cursor-col-resize items-center justify-center opacity-0 transition-opacity duration-150;
   touch-action: none;
   pointer-events: none;
 }
-.nootion-content .image-handle[data-side="left"] {
+.nibloft-content .image-handle[data-side="left"] {
   @apply left-0;
 }
-.nootion-content .image-handle[data-side="right"] {
+.nibloft-content .image-handle[data-side="right"] {
   @apply right-0;
 }
-.nootion-content .image-handle::after {
+.nibloft-content .image-handle::after {
   content: "";
   @apply h-12 max-h-[50%] w-1.5 rounded-full border border-white/80 bg-neutral-900/60 shadow;
 }
-.nootion-content .image-handle:hover::after {
+.nibloft-content .image-handle:hover::after {
   @apply bg-neutral-900/80;
 }
 /* Shown on hover, or while the image is picked, being resized, or has a menu open. */
 @media (hover: hover) {
-  .nootion-content .image-frame:hover .image-toolbar,
-  .nootion-content .image-frame:hover .image-handle {
+  .nibloft-content .image-frame:hover .image-toolbar,
+  .nibloft-content .image-frame:hover .image-handle {
     @apply opacity-100;
     pointer-events: auto;
   }
 }
-.nootion-content .image-block[data-active] .image-toolbar,
-.nootion-content .image-block[data-active] .image-handle,
-.nootion-content .image-toolbar:focus-within {
+.nibloft-content .image-block[data-active] .image-toolbar,
+.nibloft-content .image-block[data-active] .image-handle,
+.nibloft-content .image-toolbar:focus-within {
   @apply opacity-100;
   pointer-events: auto;
 }
 /* Fingers need bigger strips. */
 @media (hover: none) {
-  .nootion-content .image-handle {
+  .nibloft-content .image-handle {
     @apply w-7;
   }
-  .nootion-content .image-handle::after {
+  .nibloft-content .image-handle::after {
     @apply w-2;
   }
 }
-.nootion-content .image-comments {
+.nibloft-content .image-comments {
   @apply absolute right-2 bottom-2 z-10 flex items-center gap-1 rounded-full bg-amber-300 px-2 py-1 text-xs font-medium text-neutral-900 shadow hover:bg-amber-400 dark:bg-amber-500;
 }
-.nootion-content .image-caption {
+.nibloft-content .image-caption {
   @apply mt-1.5 w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-sm leading-snug text-neutral-500 outline-none placeholder:text-neutral-400 dark:text-neutral-400 dark:placeholder:text-neutral-500;
 }
-.nootion-content .image-block[data-align="center"] .image-caption {
+.nibloft-content .image-block[data-align="center"] .image-caption {
   @apply text-center;
 }
-.nootion-content .image-block[data-align="right"] .image-caption {
+.nibloft-content .image-block[data-align="right"] .image-caption {
   @apply text-right;
 }
 @media print {
-  .nootion-content .image-toolbar,
-  .nootion-content .image-handle,
-  .nootion-content .image-comments {
+  .nibloft-content .image-toolbar,
+  .nibloft-content .image-handle,
+  .nibloft-content .image-comments {
     display: none !important;
   }
-  .nootion-content .image-crop img {
+  .nibloft-content .image-crop img {
     max-width: none !important;
   }
-  .nootion-content .image-frame {
+  .nibloft-content .image-frame {
     outline: none !important;
   }
 }
@@ -809,79 +809,79 @@ body.nt-marquee-active .drag-handle {
   }
 }
 /* The emoji sits in the left margin; the blocks of the callout go one under the other. */
-.nootion-content .callout {
+.nibloft-content .callout {
   @apply relative rounded-lg bg-neutral-100 py-4 pr-4 pl-12 dark:bg-neutral-800;
 }
-.nootion-content .callout[data-emoji=""] {
+.nibloft-content .callout[data-emoji=""] {
   @apply pl-4;
 }
-.nootion-content .callout::before {
+.nibloft-content .callout::before {
   content: attr(data-emoji);
   @apply absolute top-4 left-4 text-xl leading-7;
 }
-.nootion-content .callout > :first-child {
+.nibloft-content .callout > :first-child {
   @apply mt-0;
 }
-.nootion-content .callout > :last-child {
+.nibloft-content .callout > :last-child {
   @apply mb-0;
 }
-.nootion-content .callout > * + * {
+.nibloft-content .callout > * + * {
   @apply mt-2;
 }
-.nootion-content [data-type="details"] {
+.nibloft-content [data-type="details"] {
   @apply my-1 flex gap-1;
 }
-.nootion-content [data-type="details"] > button {
+.nibloft-content [data-type="details"] > button {
   @apply mt-[3px] flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800;
 }
-.nootion-content [data-type="details"] > button::before {
+.nibloft-content [data-type="details"] > button::before {
   content: "▶";
   @apply text-[10px] transition-transform duration-(--nt-dur-base) ease-(--nt-ease-out);
 }
-.nootion-content [data-type="details"].is-open > button::before {
+.nibloft-content [data-type="details"].is-open > button::before {
   @apply rotate-90;
 }
-.nootion-content [data-type="details"] > div {
+.nibloft-content [data-type="details"] > div {
   @apply min-w-0 flex-1;
 }
-.nootion-content [data-type="details"] summary {
+.nibloft-content [data-type="details"] summary {
   @apply list-none py-0.5;
 }
-.nootion-content [data-type="details"] summary::-webkit-details-marker {
+.nibloft-content [data-type="details"] summary::-webkit-details-marker {
   display: none;
 }
-.nootion-content [data-type="details"][data-level="1"] summary {
+.nibloft-content [data-type="details"][data-level="1"] summary {
   @apply text-3xl font-bold;
 }
-.nootion-content [data-type="details"][data-level="2"] summary {
+.nibloft-content [data-type="details"][data-level="2"] summary {
   @apply text-2xl font-semibold;
 }
-.nootion-content [data-type="details"][data-level="3"] summary {
+.nibloft-content [data-type="details"][data-level="3"] summary {
   @apply text-xl font-semibold;
 }
-.nootion-content [data-type="details"][data-level="1"] > button {
+.nibloft-content [data-type="details"][data-level="1"] > button {
   @apply mt-2;
 }
-.nootion-content [data-type="details"][data-level="2"] > button {
+.nibloft-content [data-type="details"][data-level="2"] > button {
   @apply mt-1.5;
 }
-.nootion-content [data-type="details"][data-level="3"] > button {
+.nibloft-content [data-type="details"][data-level="3"] > button {
   @apply mt-1;
 }
-.nootion-content [data-type="detailsContent"][hidden] {
+.nibloft-content [data-type="detailsContent"][hidden] {
   display: none;
 }
 /* A toggle that opens unfolds its content (an animation starts again each time it stops being hidden). */
-.nootion-content [data-type="details"].is-open > div > [data-type="detailsContent"] {
+.nibloft-content [data-type="details"].is-open > div > [data-type="detailsContent"] {
   animation: nt-unfold var(--nt-dur-base) var(--nt-ease-out) backwards;
 }
-.nootion-content .columns {
+.nibloft-content .columns {
   @apply my-2 grid gap-10;
   grid-auto-columns: minmax(0, 1fr);
   grid-auto-flow: column;
 }
 @media (max-width: 639px) {
-  .nootion-content .columns {
+  .nibloft-content .columns {
     @apply gap-2;
     grid-auto-flow: row;
     /* The widths chosen on a wide screen don't apply when the columns are one under the other. */
@@ -909,101 +909,101 @@ body.nt-resizing-columns * {
   cursor: col-resize !important;
   user-select: none !important;
 }
-.nootion-content .column > :first-child {
+.nibloft-content .column > :first-child {
   @apply mt-0;
 }
-.nootion-content .column > * + *,
-.nootion-content [data-type="detailsContent"] > * + * {
+.nibloft-content .column > * + *,
+.nibloft-content [data-type="detailsContent"] > * + * {
   @apply mt-2;
 }
-.nootion-content .file-attachment {
+.nibloft-content .file-attachment {
   @apply flex w-fit items-center gap-2 rounded-md border border-neutral-200 px-3 py-2 text-sm no-underline hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800;
 }
-.nootion-content .page-link {
+.nibloft-content .page-link {
   @apply rounded px-0.5 font-medium underline decoration-neutral-300 underline-offset-2 hover:bg-neutral-100 dark:decoration-neutral-600 dark:hover:bg-neutral-800;
 }
-.nootion-content .page-link-private {
+.nibloft-content .page-link-private {
   @apply cursor-default text-neutral-400 no-underline;
 }
 /* A synced block: a thin frame on hover, and its bar ("Synced in 3 pages", copy, unsync) at its top right. */
-.nootion-content .synced-block {
+.nibloft-content .synced-block {
   @apply relative -mx-2 rounded-md border border-transparent px-2 py-0.5 transition-colors;
 }
-.nootion-content .synced-block:hover,
-.nootion-content .synced-block:focus-within,
-.nootion-content .ProseMirror-selectednode > [data-node-view-wrapper] > .synced-block,
-.nootion-content .synced-block-touch {
+.nibloft-content .synced-block:hover,
+.nibloft-content .synced-block:focus-within,
+.nibloft-content .ProseMirror-selectednode > [data-node-view-wrapper] > .synced-block,
+.nibloft-content .synced-block-touch {
   @apply border-orange-300 dark:border-orange-700/70;
 }
-.nootion-content .synced-block-bar {
+.nibloft-content .synced-block-bar {
   @apply pointer-events-none absolute -top-3 right-2 z-10 flex items-center gap-0.5 rounded-md border border-orange-200 bg-white px-0.5 text-xs leading-5 text-orange-700 opacity-0 shadow-sm transition-opacity dark:border-orange-800 dark:bg-neutral-900 dark:text-orange-300;
 }
-.nootion-content .synced-block:hover > .synced-block-bar,
-.nootion-content .synced-block:focus-within > .synced-block-bar,
-.nootion-content .ProseMirror-selectednode > [data-node-view-wrapper] > .synced-block > .synced-block-bar,
-.nootion-content .synced-block-touch > .synced-block-bar {
+.nibloft-content .synced-block:hover > .synced-block-bar,
+.nibloft-content .synced-block:focus-within > .synced-block-bar,
+.nibloft-content .ProseMirror-selectednode > [data-node-view-wrapper] > .synced-block > .synced-block-bar,
+.nibloft-content .synced-block-touch > .synced-block-bar {
   @apply pointer-events-auto opacity-100;
 }
 /* On touch screens there is no hover: the bar stays, above the content, without covering it. */
-.nootion-content .synced-block-touch > .synced-block-bar {
+.nibloft-content .synced-block-touch > .synced-block-bar {
   @apply static mb-1 ml-auto w-fit;
 }
 /* The block's own editor: no minimum height, the content's spacing. */
-.nootion-content .synced-block-content {
+.nibloft-content .synced-block-content {
   @apply min-h-0;
 }
 @media print {
-  .nootion-content .synced-block {
+  .nibloft-content .synced-block {
     @apply border-transparent;
   }
 }
 /* A date in the text: "@tomorrow 9am". */
-.nootion-content .date-mention {
+.nibloft-content .date-mention {
   @apply cursor-pointer whitespace-nowrap rounded px-0.5 text-neutral-500 before:content-['@'] hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800;
 }
 /* Someone mentioned: "@Alice". */
-.nootion-content .user-mention {
+.nibloft-content .user-mention {
   @apply whitespace-nowrap rounded px-0.5 font-medium text-blue-700 dark:text-blue-300;
 }
-.nootion-content .user-mention.ProseMirror-selectednode {
+.nibloft-content .user-mention.ProseMirror-selectednode {
   @apply bg-blue-100 dark:bg-blue-900/40;
 }
-.nootion-content .date-mention-remind {
+.nibloft-content .date-mention-remind {
   @apply text-blue-600 before:content-none dark:text-blue-400;
 }
-.nootion-content .date-mention-past {
+.nibloft-content .date-mention-past {
   @apply text-red-600 before:content-none dark:text-red-400;
 }
-.nootion-content table {
+.nibloft-content table {
   @apply my-4 w-full border-collapse table-fixed;
 }
-.nootion-content th,
-.nootion-content td {
+.nibloft-content th,
+.nibloft-content td {
   @apply relative border border-neutral-300 px-2 py-1 align-top dark:border-neutral-700;
 }
-.nootion-content th {
+.nibloft-content th {
   @apply bg-neutral-50 text-left font-semibold dark:bg-neutral-800;
 }
-.nootion-content .selectedCell::after {
+.nibloft-content .selectedCell::after {
   content: "";
   @apply pointer-events-none absolute inset-0 bg-blue-200/40;
 }
-.nootion-content .column-resize-handle {
+.nibloft-content .column-resize-handle {
   @apply pointer-events-none absolute top-0 -right-0.5 bottom-0 w-1 bg-blue-400;
 }
-.nootion-content .tableWrapper {
+.nibloft-content .tableWrapper {
   @apply overflow-x-auto;
 }
-.nootion-content p.is-empty::before,
-.nootion-content h1.is-empty::before,
-.nootion-content h2.is-empty::before,
-.nootion-content h3.is-empty::before,
-.nootion-content summary:has(> br.ProseMirror-trailingBreak:only-child)::before {
+.nibloft-content p.is-empty::before,
+.nibloft-content h1.is-empty::before,
+.nibloft-content h2.is-empty::before,
+.nibloft-content h3.is-empty::before,
+.nibloft-content summary:has(> br.ProseMirror-trailingBreak:only-child)::before {
   content: attr(data-placeholder);
   @apply pointer-events-none float-left h-0 text-neutral-400;
 }
-.nootion-content[contenteditable="false"] .is-empty::before,
-.nootion-content[contenteditable="false"] summary::before {
+.nibloft-content[contenteditable="false"] .is-empty::before,
+.nibloft-content[contenteditable="false"] summary::before {
   content: none;
 }
 
@@ -1035,13 +1035,13 @@ body.nt-resizing-columns * {
   scrollbar-color: rgb(163 163 163 / 0.6) transparent;
 }
 
-/* Plugin blocks: elements marked "nootion-hover-only" show when the block is hovered or focused. */
-.plugin-block .nootion-hover-only {
+/* Plugin blocks: elements marked "nibloft-hover-only" show when the block is hovered or focused. */
+.plugin-block .nibloft-hover-only {
   opacity: 0;
   transition: opacity 0.15s;
 }
-.plugin-block:hover .nootion-hover-only,
-.plugin-block:focus-within .nootion-hover-only {
+.plugin-block:hover .nibloft-hover-only,
+.plugin-block:focus-within .nibloft-hover-only {
   opacity: 1;
 }
 
@@ -1086,83 +1086,83 @@ body.nt-resizing-columns * {
   --nt-red: #df5452;
   --nt-red-bg: #522e2a;
 }
-.nootion-content [data-color="gray"],
+.nibloft-content [data-color="gray"],
 .nt-swatch[data-color="gray"] {
   color: var(--nt-gray);
 }
-.nootion-content [data-color="brown"],
+.nibloft-content [data-color="brown"],
 .nt-swatch[data-color="brown"] {
   color: var(--nt-brown);
 }
-.nootion-content [data-color="orange"],
+.nibloft-content [data-color="orange"],
 .nt-swatch[data-color="orange"] {
   color: var(--nt-orange);
 }
-.nootion-content [data-color="yellow"],
+.nibloft-content [data-color="yellow"],
 .nt-swatch[data-color="yellow"] {
   color: var(--nt-yellow);
 }
-.nootion-content [data-color="green"],
+.nibloft-content [data-color="green"],
 .nt-swatch[data-color="green"] {
   color: var(--nt-green);
 }
-.nootion-content [data-color="blue"],
+.nibloft-content [data-color="blue"],
 .nt-swatch[data-color="blue"] {
   color: var(--nt-blue);
 }
-.nootion-content [data-color="purple"],
+.nibloft-content [data-color="purple"],
 .nt-swatch[data-color="purple"] {
   color: var(--nt-purple);
 }
-.nootion-content [data-color="pink"],
+.nibloft-content [data-color="pink"],
 .nt-swatch[data-color="pink"] {
   color: var(--nt-pink);
 }
-.nootion-content [data-color="red"],
+.nibloft-content [data-color="red"],
 .nt-swatch[data-color="red"] {
   color: var(--nt-red);
 }
-.nootion-content [data-color="gray-bg"],
+.nibloft-content [data-color="gray-bg"],
 .nt-swatch[data-color="gray-bg"] {
   background-color: var(--nt-gray-bg);
 }
-.nootion-content [data-color="brown-bg"],
+.nibloft-content [data-color="brown-bg"],
 .nt-swatch[data-color="brown-bg"] {
   background-color: var(--nt-brown-bg);
 }
-.nootion-content [data-color="orange-bg"],
+.nibloft-content [data-color="orange-bg"],
 .nt-swatch[data-color="orange-bg"] {
   background-color: var(--nt-orange-bg);
 }
-.nootion-content [data-color="yellow-bg"],
+.nibloft-content [data-color="yellow-bg"],
 .nt-swatch[data-color="yellow-bg"] {
   background-color: var(--nt-yellow-bg);
 }
-.nootion-content [data-color="green-bg"],
+.nibloft-content [data-color="green-bg"],
 .nt-swatch[data-color="green-bg"] {
   background-color: var(--nt-green-bg);
 }
-.nootion-content [data-color="blue-bg"],
+.nibloft-content [data-color="blue-bg"],
 .nt-swatch[data-color="blue-bg"] {
   background-color: var(--nt-blue-bg);
 }
-.nootion-content [data-color="purple-bg"],
+.nibloft-content [data-color="purple-bg"],
 .nt-swatch[data-color="purple-bg"] {
   background-color: var(--nt-purple-bg);
 }
-.nootion-content [data-color="pink-bg"],
+.nibloft-content [data-color="pink-bg"],
 .nt-swatch[data-color="pink-bg"] {
   background-color: var(--nt-pink-bg);
 }
-.nootion-content [data-color="red-bg"],
+.nibloft-content [data-color="red-bg"],
 .nt-swatch[data-color="red-bg"] {
   background-color: var(--nt-red-bg);
 }
-.nootion-content [data-color$="-bg"] {
+.nibloft-content [data-color$="-bg"] {
   border-radius: 3px;
 }
 /* Highlighted text: the block colors' backgrounds, without the browser's yellow. */
-.nootion-content mark.nt-highlight {
+.nibloft-content mark.nt-highlight {
   color: inherit;
   padding: 0 1px;
   box-decoration-break: clone;
@@ -1177,7 +1177,7 @@ body.nt-resizing-columns * {
     background-color: transparent;
   }
 }
-.nootion-content .nt-block-flash {
+.nibloft-content .nt-block-flash {
   border-radius: 3px;
   animation: nt-block-flash 2.5s ease-out;
 }
@@ -1210,11 +1210,11 @@ body.nt-resizing-columns * {
   [data-show-more],
   [data-print-hide],
   [role="tablist"] > [role="tab"][aria-selected="false"],
-  .nootion-content .button-block,
+  .nibloft-content .button-block,
   [role="toolbar"],
   [role="status"],
   [data-comments-panel],
-  .nootion-content .ProseMirror-gapcursor {
+  .nibloft-content .ProseMirror-gapcursor {
     display: none !important;
   }
   /* The page itself fills the sheet: no margins of the screen, no width limit. */
@@ -1224,28 +1224,28 @@ body.nt-resizing-columns * {
   }
 
   /* Toggles: their arrow pointing down (opened in the base layer below). */
-  .nootion-content [data-type="details"] > button::before {
+  .nibloft-content [data-type="details"] > button::before {
     rotate: 90deg;
   }
 
   /* Blocks that make no sense split across two sheets. */
-  .nootion-content pre,
-  .nootion-content blockquote,
-  .nootion-content .callout,
-  .nootion-content img,
-  .nootion-content figure,
-  .nootion-content tr,
+  .nibloft-content pre,
+  .nibloft-content blockquote,
+  .nibloft-content .callout,
+  .nibloft-content img,
+  .nibloft-content figure,
+  .nibloft-content tr,
   [role="row"],
   [role="listitem"],
   [data-card] {
     break-inside: avoid;
   }
-  .nootion-content h1,
-  .nootion-content h2,
-  .nootion-content h3 {
+  .nibloft-content h1,
+  .nibloft-content h2,
+  .nibloft-content h3 {
     break-after: avoid;
   }
-  .nootion-content thead {
+  .nibloft-content thead {
     display: table-header-group;
   }
   img {
@@ -1263,7 +1263,7 @@ body.nt-resizing-columns * {
   }
 
   /* Where links lead, after them (not for links inside the workspace, nor mentions). */
-  html[data-print-links] .nootion-content a[href^="http"]::after {
+  html[data-print-links] .nibloft-content a[href^="http"]::after {
     content: " (" attr(href) ")";
     font-size: 0.8em;
     color: #525252;
@@ -1271,8 +1271,8 @@ body.nt-resizing-columns * {
   }
 
   /* A new sheet before headings, if asked. */
-  html[data-print-breaks] .nootion-content > h1:not(:first-child),
-  html[data-print-breaks="h2"] .nootion-content > h2:not(:first-child) {
+  html[data-print-breaks] .nibloft-content > h1:not(:first-child),
+  html[data-print-breaks="h2"] .nibloft-content > h2:not(:first-child) {
     break-before: page;
   }
 }
@@ -1281,7 +1281,7 @@ body.nt-resizing-columns * {
    important rule of an earlier layer wins over any later one. */
 @layer base {
   @media print {
-    .nootion-content [data-type="detailsContent"][hidden] {
+    .nibloft-content [data-type="detailsContent"][hidden] {
       display: block !important;
     }
   }

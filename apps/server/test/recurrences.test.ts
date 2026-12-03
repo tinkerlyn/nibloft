@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { nextOccurrence, type RecurrenceRule } from "@nootion/shared";
+import { nextOccurrence, type RecurrenceRule } from "@nibloft/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 const rule = (r: Partial<RecurrenceRule>): RecurrenceRule => ({

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { Ban, ChevronDown } from "lucide-react";
-import { OPTION_COLORS, t, type MessageKey, type OptionColor } from "@nootion/shared";
+import { OPTION_COLORS, t, type MessageKey, type OptionColor } from "@nibloft/shared";
 import { selectionColors } from "./textColors";
 
 /** The colors of the selected text: the nine colors of the blocks, for the text and for its highlight. */

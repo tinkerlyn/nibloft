@@ -1,16 +1,16 @@
-# Writing a Nootion plugin
+# Writing a Nibloft plugin
 
 A plugin adds editor **blocks** (`/` command), **database column types**, **API routes**, **scheduled tasks** and
-**formula functions** to Nootion. The administrator turns it on and off and fills in its settings in **Administration › Plugins**.
+**formula functions** to Nibloft. The administrator turns it on and off and fills in its settings in **Administration › Plugins**.
 
 > Plugins are installed on trust, as on any personal server: their server code runs with the same rights
-> as Nootion. Only install plugins whose source you know. See [Trust](#trust).
+> as Nibloft. Only install plugins whose source you know. See [Trust](#trust).
 
-The **Embeds** plugin that ships with Nootion is a complete example: [`apps/server/plugins/embed`](../apps/server/plugins/embed).
+The **Embeds** plugin that ships with Nibloft is a complete example: [`apps/server/plugins/embed`](../apps/server/plugins/embed).
 
 ## Installing a plugin
 
-1. Copy the plugin's folder to `/data/plugins/<id>/` (Nootion's data volume).
+1. Copy the plugin's folder to `/data/plugins/<id>/` (Nibloft's data volume).
 2. Restart the container.
 3. Turn it on in **Administration › Plugins**. Turning it on or off, or changing a setting, needs no restart.
 
@@ -65,32 +65,32 @@ Every text of the manifest (`name`, `description`, block `title`, `description` 
 ```
 
 Each user sees the texts in their language, or in English when theirs is missing. Block keywords of every language
-are searched in the `/` menu. In code, `nootion.locale` (browser) and `nootion.locale()` (server, during a request)
+are searched in the `/` menu. In code, `nibloft.locale` (browser) and `nibloft.locale()` (server, during a request)
 give the user's language (`"en"`, `"fr"`…) to pick the plugin's own texts.
 
 ## Server side (`server.js`)
 
 ```js
-export function activate(nootion) {
+export function activate(nibloft) {
   // GET /api/plugins/my_plugin/hello/Ada: for signed-in users only
-  nootion.route("GET", "/hello/:name", ({ params, user, query, body }) => ({ message: `Hello ${params.name}, from ${user.name}` }));
+  nibloft.route("GET", "/hello/:name", ({ params, user, query, body }) => ({ message: `Hello ${params.name}, from ${user.name}` }));
 
   // Reachable without signing in (public pages): { public: true }
-  nootion.route("GET", "/status", () => ({ ok: true }), { public: true });
+  nibloft.route("GET", "/status", () => ({ ok: true }), { public: true });
 
   // Error with an HTTP status, in the user's language
-  nootion.route("POST", "/refused", () => {
-    throw new nootion.HttpError(403, "refused", nootion.locale() === "fr" ? "Pas autorisé." : "Not allowed.");
+  nibloft.route("POST", "/refused", () => {
+    throw new nibloft.HttpError(403, "refused", nibloft.locale() === "fr" ? "Pas autorisé." : "Not allowed.");
   });
 
   // Scheduled task (at least 1 second), stopped when the plugin is turned off
-  nootion.every(15 * 60 * 1000, async () => nootion.log.info("syncing…"));
+  nibloft.every(15 * 60 * 1000, async () => nibloft.log.info("syncing…"));
 
   // Formula function, usable in Formula columns: withTax(prop("Price"))
-  nootion.formulaFunction("withTax", { min: 1, max: 1, help: "withTax(amount): amount × 1.2", run: ([x]) => x * 1.2 });
+  nibloft.formulaFunction("withTax", { min: 1, max: 1, help: "withTax(amount): amount × 1.2", run: ([x]) => x * 1.2 });
 
   // Before showing a page to a user, check their access:
-  // nootion.pages.role(user.id, pageId) returns null, "viewer", "commenter", "editor" or "full".
+  // nibloft.pages.role(user.id, pageId) returns null, "viewer", "commenter", "editor" or "full".
 
   // Return a function: it is called when the plugin stops.
   return () => {};
@@ -113,28 +113,28 @@ What `activate` receives:
 | `locale()` | language of the user being served (`"en"`, `"fr"`…) |
 | `userSecrets.get / set / delete(userId, value)` | data kept for one user (an account on another service, a token…), any JSON, stored encrypted with `APP_SECRET` and deleted with the user |
 | `attachments.create({ userId, pageId, filename, mimeType, data })` | attaches a file to a page as if the user had uploaded it: they must be able to edit the page, and `MAX_UPLOAD_MB` applies. `data` is a Buffer or a stream (e.g. a `fetch` response's `body`). Returns `{ id, filename, mimeType, size, url }`. |
-| `request(userId, method, path, body)` | calls Nootion's API (`/databases/…`, `/pages/…`, see [API.md](API.md)) as a user, with their rights, as if they had made the request. Resolves with the JSON answer, throws an `HttpError` on an error. |
+| `request(userId, method, path, body)` | calls Nibloft's API (`/databases/…`, `/pages/…`, see [API.md](API.md)) as a user, with their rights, as if they had made the request. Resolves with the JSON answer, throws an `HttpError` on an error. |
 | `connectedAccount({ describe, disconnect })` | lists the user's account on another service in **My account › Connected services**: `describe(userId)` returns what to show ("ada@gmail.com") or null when not connected, `disconnect(userId)` forgets and revokes it. |
 | `redirect(url)` | return it from a route to send the browser elsewhere (a sign-in page of another service…) |
-| `appUrl` | Nootion's address (`APP_URL`), e.g. to build an OAuth redirect address |
+| `appUrl` | Nibloft's address (`APP_URL`), e.g. to build an OAuth redirect address |
 | `net.request(url, options)` | an http(s) request to an address **a user typed** (a link to preview, a webhook): it refuses the server's own network and throws, unless `allowPrivate: true`. Options: `method` (`GET`, `POST`), `headers`, `body`, `timeoutMs`, `maxRedirects` (0 by default, each hop is checked), `maxBytes` (how much of the answer is read, 0 by default), `stream` (hands the answer over as it arrives, in `stream`, instead of reading it; `timeoutMs` then counts until the headers, and `idleMs` of silence ends it, 60 s by default). Resolves with `{ status, ok, url, headers, body, stream }` (`body` is a Buffer). Use it instead of `fetch` for such addresses. |
 | `net.isPrivateAddress(ip)` | whether an IP address is local (loopback, private ranges, link-local, IPv4 inside IPv6…) |
 | `binary(data, contentType)` | return it from a route to send a file instead of JSON. PNG, JPEG, GIF, WebP and AVIF images are shown in the browser; anything else is downloaded. |
-| `stream(data, contentType)` | return it from a route to send text as it is written (a model's answer): `data` is a stream or an async generator of strings, `contentType` is `text/plain; charset=utf-8` by default. Each chunk reaches the browser at once; when the browser goes away, the stream is destroyed (a generator's `finally` runs). Read it in the browser with `nootion.fetch`. |
+| `stream(data, contentType)` | return it from a route to send text as it is written (a model's answer): `data` is a stream or an async generator of strings, `contentType` is `text/plain; charset=utf-8` by default. Each chunk reaches the browser at once; when the browser goes away, the stream is destroyed (a generator's `finally` runs). Read it in the browser with `nibloft.fetch`. |
 | `markdown(text)` | page blocks, as the editor keeps them, from Markdown (headings, lists, to-dos, quotes, code, tables, links): to put text written elsewhere in a page. |
 
 A plugin must never send a user data they couldn't see themselves.
 
 ### Trust
 
-What Nootion does and doesn't do for you:
+What Nibloft does and doesn't do for you:
 
-- **Server code is not sandboxed.** `server.js` is ordinary Node.js code in Nootion's process: it can read the
+- **Server code is not sandboxed.** `server.js` is ordinary Node.js code in Nibloft's process: it can read the
   whole database and every file of `/data`, and reach the network. Installing a plugin is giving it the keys.
-- **Browser code runs as the person looking at the page**, in Nootion's own origin: it can do whatever they can do.
-  The Content-Security-Policy only lets scripts served by Nootion run, so ship the libraries you need in `assets/`
+- **Browser code runs as the person looking at the page**, in Nibloft's own origin: it can do whatever they can do.
+  The Content-Security-Policy only lets scripts served by Nibloft run, so ship the libraries you need in `assets/`
   rather than loading them from another site (or the administrator has to set `CONTENT_SECURITY_POLICY=off`).
-- **Routes are for signed-in users** unless you pass `{ public: true }`. They are not open to API tokens. Nootion
+- **Routes are for signed-in users** unless you pass `{ public: true }`. They are not open to API tokens. Nibloft
   doesn't check what a route returns: call `pages.role(user.id, pageId)` before showing anything of a page, and use
   `request(userId, …)` to read or write as the user, which applies their rights for you.
 - **Addresses typed by users** go through `net.request`, not `fetch`: otherwise anyone who can use the plugin can
@@ -148,10 +148,10 @@ The browser code is loaded by every page, public pages included. It receives the
 don't bundle another one. No build tool needed, `React.createElement` is enough.
 
 ```js
-export function activate(nootion) {
-  const { React } = nootion;
+export function activate(nibloft) {
+  const { React } = nibloft;
   const h = React.createElement;
-  const label = nootion.locale === "fr" ? "Choisir un lieu" : "Choose a place";
+  const label = nibloft.locale === "fr" ? "Choisir un lieu" : "Choose a place";
 
   function Map({ data, setData, editable }) {
     if (!data.place) {
@@ -160,7 +160,7 @@ export function activate(nootion) {
     return h("div", null, `📍 ${data.place}`);
   }
 
-  nootion.registerBlock("map", Map);
+  nibloft.registerBlock("map", Map);
 }
 ```
 
@@ -169,11 +169,11 @@ export function activate(nootion) {
 - `setData(object)`: replaces the block's data.
 - `editable`: false for viewers and on public pages.
 - `pageId`: the page the block is in (to create or find things next to it); null on public pages.
-- `nootion.api(path, { method, body })`: calls one of the plugin's routes (`/api/plugins/<id><path>`).
-- `nootion.locale`: the interface language. The page reloads when the user changes it.
+- `nibloft.api(path, { method, body })`: calls one of the plugin's routes (`/api/plugins/<id><path>`).
+- `nibloft.locale`: the interface language. The page reloads when the user changes it.
 
 The application's Tailwind classes aren't available to plugins: use inline styles.
-An element with the `nootion-hover-only` class only shows when the block is hovered (handy for edit buttons).
+An element with the `nibloft-hover-only` class only shows when the block is hovered (handy for edit buttons).
 If the component crashes, only the block shows an error; the rest of the page keeps working.
 
 ### Libraries, styles and images
@@ -184,7 +184,7 @@ library there instead of loading it from a CDN:
 
 ```js
 const script = document.createElement("script");
-script.src = `/api/plugins/${nootion.id}/assets/leaflet/leaflet.js`;
+script.src = `/api/plugins/${nibloft.id}/assets/leaflet/leaflet.js`;
 document.head.appendChild(script);
 ```
 
@@ -194,11 +194,11 @@ The **Map** plugin loads Leaflet this way: [`apps/server/plugins/map`](../apps/s
 
 A column type declared in `propertyTypes` is offered with the others when adding a column to a database. Its cells
 keep a **text** (up to 20,000 characters): the plugin decides what it holds (a number, a code, JSON…) and how it
-looks and is edited. Nootion filters, sorts, groups, searches and exports it as a text, so pick a text that reads
+looks and is edited. Nibloft filters, sorts, groups, searches and exports it as a text, so pick a text that reads
 well in a CSV.
 
 ```js
-nootion.registerPropertyType("stars", {
+nibloft.registerPropertyType("stars", {
   // value: the text, or null when empty. setValue(text or null) saves it. editable: false for readers.
   // variant: "table" (a compact, one-line cell) or "panel" (an opened row's properties, a card).
   Cell: ({ value, setValue, editable, variant }) => h(Stars, { value, setValue, editable }),
@@ -206,7 +206,7 @@ nootion.registerPropertyType("stars", {
 ```
 
 The component handles clicks and typing itself (stop the click's propagation if it opens something). When the plugin
-is off, its columns stay and their cells show and edit the plain text. The **Ratings** plugin that ships with Nootion
+is off, its columns stay and their cells show and edit the plain text. The **Ratings** plugin that ships with Nibloft
 is a small example: [`apps/server/plugins/rating`](../apps/server/plugins/rating).
 
 ### Other places to pick files from
@@ -215,13 +215,13 @@ A plugin can offer files from somewhere else (a cloud drive…). They are offere
 "From …" under "Add a file" in "File" columns:
 
 ```js
-nootion.registerFileSource({
+nibloft.registerFileSource({
   label: "My drive",
   icon: "🗂️",
   keywords: "drive cloud",
   // Let the user choose, attach copies to the page (with attachments.create on the server), and resolve with
   // what that returned: [{ id, filename, mimeType, size, url }]. Resolve with nothing when they cancel.
-  pick: ({ pageId, multiple }) => nootion.ui.showDialog((close) => h(MyPicker, { pageId, multiple, close })),
+  pick: ({ pageId, multiple }) => nibloft.ui.showDialog((close) => h(MyPicker, { pageId, multiple, close })),
 });
 ```
 
@@ -233,7 +233,7 @@ under it, while the passage stays highlighted. The panel puts its result in the 
 too):
 
 ```js
-nootion.registerSelectionMenu({
+nibloft.registerSelectionMenu({
   label: "Shout",
   icon: "📣",
   // A line under the entries, read each time the menu opens (to say where the text goes…).
@@ -257,24 +257,24 @@ nootion.registerSelectionMenu({
 
 The panel's `replace(content)` takes the passage's place, `insertAfter(content)` goes right after it (on the same
 line when it is one paragraph), `insertBelow(content)` goes below its block; each closes the panel. `content` is plain
-text (a paragraph per blank line) or editor blocks as JSON (for instance from `nootion.markdown` on the server).
+text (a paragraph per blank line) or editor blocks as JSON (for instance from `nibloft.markdown` on the server).
 `panel.open` turns false once it is closed, by the plugin, Escape, another panel or leaving the page.
 
 ### A button at the bottom right of pages
 
-`nootion.registerPagePanel({ label, icon, visible, render })` adds a round button at the bottom right of pages (one
+`nibloft.registerPagePanel({ label, icon, visible, render })` adds a round button at the bottom right of pages (one
 per plugin), which opens a panel beside the page (over it on a phone); Escape or its ✕ closes it. `render(ctx)`
 draws its content, with `ctx.pageId`, `ctx.title()` and `ctx.text()` (the page as plain text, as it is now),
 `ctx.canEdit`, `ctx.insert(content)` (below the cursor, or at the end of the page; plain text or editor blocks) and
 `ctx.close()`.
 
-To read a route that returns `nootion.stream(…)` as it arrives, `nootion.fetch(path, { method, body, signal })` gives
-the `Response` (it throws, like `nootion.api`, when the route answers with an error); pass an `AbortController`'s
+To read a route that returns `nibloft.stream(…)` as it arrives, `nibloft.fetch(path, { method, body, signal })` gives
+the `Response` (it throws, like `nibloft.api`, when the route answers with an error); pass an `AbortController`'s
 signal to stop it. The **AI assistant** plugin uses both: [`apps/server/plugins/assistant`](../apps/server/plugins/assistant).
 
 ### The app's interface
 
-`nootion.ui` gives a few pieces of Nootion's interface, so that a plugin looks like the rest of the app (light and
+`nibloft.ui` gives a few pieces of Nibloft's interface, so that a plugin looks like the rest of the app (light and
 dark themes included):
 
 - `ui.showDialog((close) => element)`: draws `element` above the page, outside its content, until `close(value)` is

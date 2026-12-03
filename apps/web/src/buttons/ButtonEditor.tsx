@@ -18,7 +18,7 @@ import {
   type PageSummary,
   type PublicLinkProtectionInput,
   type SearchResult,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, ErrorText, Select, useClosing } from "../components/ui";
 import { PropertyIcon } from "../database/icons";

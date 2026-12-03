@@ -138,8 +138,8 @@ export function instructions(action, { language, question } = {}) {
   }
 }
 
-export function activate(nootion) {
-  const s = nootion.settings;
+export function activate(nibloft) {
+  const s = nibloft.settings;
   const providerId = PROVIDERS[s.provider] ? s.provider : "anthropic";
   const provider = PROVIDERS[providerId];
   const apiKey = typeof s.apiKey === "string" ? s.apiKey.trim() : "";
@@ -158,13 +158,13 @@ export function activate(nootion) {
   }
 
   const text = (key, vars = {}) => {
-    const all = TEXTS[nootion.locale()] ?? TEXTS.en;
+    const all = TEXTS[nibloft.locale()] ?? TEXTS.en;
     return (all[key] ?? TEXTS.en[key]).replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
   };
-  const fail = (status, code, key, vars) => new nootion.HttpError(status, code, text(key, vars));
+  const fail = (status, code, key, vars) => new nibloft.HttpError(status, code, text(key, vars));
 
   // Requests of the day, per person: kept in a file so that a restart doesn't give everyone a fresh count.
-  const usageFile = path.join(nootion.dataDir, "usage.json");
+  const usageFile = path.join(nibloft.dataDir, "usage.json");
   let usage = { day: "", counts: {} };
   try {
     usage = JSON.parse(fs.readFileSync(usageFile, "utf8"));
@@ -182,14 +182,14 @@ export function activate(nootion) {
     try {
       fs.writeFileSync(usageFile, JSON.stringify(usage));
     } catch (e) {
-      nootion.log.warn(`usage not saved: ${e instanceof Error ? e.message : e}`);
+      nibloft.log.warn(`usage not saved: ${e instanceof Error ? e.message : e}`);
     }
   };
 
   const allowed = (user) => user && (user.role !== "guest" || allowGuests);
 
   // What the menu shows before anything is sent: where the text goes.
-  nootion.route("GET", "/info", ({ user }) => ({
+  nibloft.route("GET", "/info", ({ user }) => ({
     available: allowed(user),
     configured,
     provider: provider.name,
@@ -200,17 +200,17 @@ export function activate(nootion) {
     used: user ? used(user.id) : 0,
   }));
 
-  nootion.route("POST", "/run", async ({ user, body }) => {
+  nibloft.route("POST", "/run", async ({ user, body }) => {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
     const b = body && typeof body === "object" ? body : {};
     const action = ACTIONS.includes(b.action) ? b.action : null;
-    if (!action) throw new nootion.HttpError(400, "bad_action", "Unknown action.");
+    if (!action) throw new nibloft.HttpError(400, "bad_action", "Unknown action.");
     const pageId = typeof b.pageId === "string" ? b.pageId : "";
-    const role = pageId ? nootion.pages.role(user.id, pageId) : null;
+    const role = pageId ? nibloft.pages.role(user.id, pageId) : null;
     if (role !== "editor" && role !== "full") throw fail(403, "forbidden", "noAccess");
     const passage = typeof b.text === "string" ? b.text.trim() : "";
     if (!passage) throw fail(400, "empty", "empty");
-    if (passage.length > MAX_TEXT) throw fail(400, "too_long", "tooLong", { max: MAX_TEXT.toLocaleString(nootion.locale()) });
+    if (passage.length > MAX_TEXT) throw fail(400, "too_long", "tooLong", { max: MAX_TEXT.toLocaleString(nibloft.locale()) });
     const language = typeof b.language === "string" ? b.language.trim().slice(0, 60) : "";
     const question = typeof b.question === "string" ? b.question.trim().slice(0, 2000) : "";
     if (action === "translate" && !language) throw fail(400, "no_language", "noLanguage");
@@ -224,16 +224,16 @@ export function activate(nootion) {
     const late = { declined: text("declined"), cut: text("cut"), broken: (detail) => broken.replace("\u0001", detail) };
     const upstream = await send(SYSTEM, [{ role: "user", content: prompt }], late);
     count(user.id);
-    return nootion.stream(upstream);
+    return nibloft.stream(upstream);
   });
 
   // The chat of the floating button: questions about the page being read, the page sent with the first one.
-  nootion.route("POST", "/chat", async ({ user, body }) => {
+  nibloft.route("POST", "/chat", async ({ user, body }) => {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
     const b = body && typeof body === "object" ? body : {};
     const pageId = typeof b.pageId === "string" ? b.pageId : "";
     // Reading the page is enough to ask about it; putting an answer in it is the editor's business.
-    if (!pageId || !nootion.pages.role(user.id, pageId)) throw fail(403, "forbidden", "noPage");
+    if (!pageId || !nibloft.pages.role(user.id, pageId)) throw fail(403, "forbidden", "noPage");
     const messages = (Array.isArray(b.messages) ? b.messages : [])
       .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim())
       .slice(-MAX_TURNS)
@@ -243,7 +243,7 @@ export function activate(nootion) {
     if (!messages.length || messages[messages.length - 1].role !== "user") throw fail(400, "no_question", "noQuestion");
     const title = typeof b.title === "string" ? b.title.trim().slice(0, 300) : "";
     const page = typeof b.text === "string" ? b.text.trim() : "";
-    if (page.length > MAX_TEXT) throw fail(400, "too_long", "pageTooLong", { max: MAX_TEXT.toLocaleString(nootion.locale()) });
+    if (page.length > MAX_TEXT) throw fail(400, "too_long", "pageTooLong", { max: MAX_TEXT.toLocaleString(nibloft.locale()) });
     if (!configured) throw fail(409, "not_configured", "notConfigured");
     if (limit && used(user.id) >= limit) throw fail(429, "daily_limit", "limit", { n: limit });
 
@@ -252,14 +252,14 @@ export function activate(nootion) {
     const late = { declined: text("declined"), cut: text("cut"), broken: (detail) => broken.replace("\u0001", detail) };
     const upstream = await send(CHAT_SYSTEM, messages, late);
     count(user.id);
-    return nootion.stream(upstream);
+    return nibloft.stream(upstream);
   });
 
   // The answer as page blocks, when it is accepted.
-  nootion.route("POST", "/content", ({ user, body }) => {
+  nibloft.route("POST", "/content", ({ user, body }) => {
     if (!allowed(user)) throw fail(403, "forbidden", "guests");
     const markdown = body && typeof body.text === "string" ? body.text.slice(0, 200_000) : "";
-    return { content: nootion.markdown(markdown) };
+    return { content: nibloft.markdown(markdown) };
   });
 
   /** Starts the request; throws a readable error when the service refuses it, else returns the text as it comes. */
@@ -298,7 +298,7 @@ export function activate(nootion) {
     let res;
     try {
       // Only the address the administrator configured may be on the local network (a model on a NAS…).
-      res = await nootion.net.request(url, {
+      res = await nibloft.net.request(url, {
         method: "POST",
         headers,
         body: JSON.stringify(payload),

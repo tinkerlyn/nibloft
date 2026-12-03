@@ -10,7 +10,7 @@ import { audit, personTarget } from "../audit.js";
 /**
  * SCIM 2.0 users and groups, for the SSO provider to create, update and disable accounts and keep the company's
  * groups (Microsoft Entra ID "provisioning"). Accounts are never deleted this way, only disabled: what people wrote
- * stays. Groups are Nootion's groups: shared with spaces and pages like people.
+ * stays. Groups are Nibloft's groups: shared with spaces and pages like people.
  */
 const USER = "urn:ietf:params:scim:schemas:core:2.0:User";
 const GROUP = "urn:ietf:params:scim:schemas:core:2.0:Group";
@@ -205,7 +205,7 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
         {
           type: "oauthbearertoken",
           name: "OAuth Bearer Token",
-          description: "The token made in Nootion's administration.",
+          description: "The token made in Nibloft's administration.",
         },
       ],
     }),

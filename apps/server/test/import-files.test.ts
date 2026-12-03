@@ -40,7 +40,7 @@ function zip(entries: Record<string, string | Buffer>): Promise<Buffer> {
 }
 
 function form(fields: Record<string, string>, files: { name: string; data: Buffer | string }[]) {
-  const boundary = "----nootion-import";
+  const boundary = "----nibloft-import";
   const parts: Buffer[] = [];
   for (const [k, v] of Object.entries(fields)) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
   for (const f of files) {
@@ -260,7 +260,7 @@ describe("converters", () => {
     expect(JSON.stringify(doc)).toContain("[[Page]] ==a==");
   });
 
-  it("reads Nootion's own export back: callouts with an emoji, toggles, underline", () => {
+  it("reads Nibloft's own export back: callouts with an emoji, toggles, underline", () => {
     const doc = parseMarkdown("> 🔥 Chaud\n\n<details>\n<summary>Plus</summary>\n\nDedans\n\n</details>\n\n<u>souligné</u>", {});
     expect(doc.content![0]).toMatchObject({ type: "callout", attrs: { emoji: "🔥" } });
     expect(doc.content![1]).toMatchObject({ type: "details", content: [{ type: "detailsSummary", content: [{ text: "Plus" }] }, { type: "detailsContent" }] });

@@ -13,7 +13,7 @@ export interface S3Settings {
   region: string;
   accessKeyId: string;
   secretAccessKey: string;
-  /** Put before every key ("nootion/"): several instances can share a bucket. */
+  /** Put before every key ("nibloft/"): several instances can share a bucket. */
   prefix: string;
   /** Bucket in the path (http://host/bucket/key) rather than in the host name (http://bucket.host/key). */
   pathStyle: boolean;

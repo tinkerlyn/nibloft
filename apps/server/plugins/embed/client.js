@@ -44,7 +44,7 @@ const PROVIDERS = [
   {
     name: "Figma",
     match: /figma\.com\/(?:file|design|proto|board)\/\w+/,
-    src: (_m, url) => `https://www.figma.com/embed?embed_host=nootion&url=${encodeURIComponent(url)}`,
+    src: (_m, url) => `https://www.figma.com/embed?embed_host=nibloft&url=${encodeURIComponent(url)}`,
   },
   { name: "Google Maps", match: /google\.[a-z.]+\/maps\/embed/, src: (_m, url) => url, height: () => 400 },
   {
@@ -82,9 +82,9 @@ const box = {
   overflow: "hidden",
 };
 
-export function activate(nootion) {
-  const text = TEXTS[nootion.locale] ?? TEXTS.en;
-  const { React } = nootion;
+export function activate(nibloft) {
+  const text = TEXTS[nibloft.locale] ?? TEXTS.en;
+  const { React } = nibloft;
   const h = React.createElement;
 
   function UrlForm({ onSubmit, initial }) {
@@ -164,7 +164,7 @@ export function activate(nootion) {
     };
     return h(
       "div",
-      { className: "nootion-hover-only", style: { position: "absolute", top: "6px", right: "6px", display: "flex", gap: "4px" } },
+      { className: "nibloft-hover-only", style: { position: "absolute", top: "6px", right: "6px", display: "flex", gap: "4px" } },
       h("a", { href: data.url, target: "_blank", rel: "noopener noreferrer", style: { ...btn, textDecoration: "none" } }, text.open),
       h("button", { type: "button", style: btn, onClick: () => setData({ editing: true, url: data.url }) }, text.change),
     );
@@ -223,7 +223,7 @@ export function activate(nootion) {
           // The preview is stored in the page, so shared and public readers see it without another request.
           let meta = {};
           try {
-            meta = await nootion.api(`/preview?url=${encodeURIComponent(url)}`);
+            meta = await nibloft.api(`/preview?url=${encodeURIComponent(url)}`);
           } catch {
             meta = {};
           }
@@ -254,5 +254,5 @@ export function activate(nootion) {
     return h("div", { style: { position: "relative", ...(data.kind === "frame" ? box : {}) } }, content, editable && h(Toolbar, { data, setData }));
   }
 
-  nootion.registerBlock("embed", Embed);
+  nibloft.registerBlock("embed", Embed);
 }

@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { auditActionLabel, auditQueryInput, t, type AuditEvent } from "@nootion/shared";
+import { auditActionLabel, auditQueryInput, t, type AuditEvent } from "@nibloft/shared";
 import { allAuditEvents, auditActors, listAuditEvents } from "../audit.js";
 import { csvField } from "../export.js";
 import { parseBody, requireAdmin } from "../http.js";

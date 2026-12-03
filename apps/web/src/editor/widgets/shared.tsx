@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Settings2 } from "lucide-react";
-import { applyView, t, type ViewContext } from "@nootion/shared";
+import { applyView, t, type ViewContext } from "@nibloft/shared";
 import { useSession } from "../../lib/session";
 import { pageTitle } from "../../lib/tree";
 import { pageIcon } from "../../lib/icons";

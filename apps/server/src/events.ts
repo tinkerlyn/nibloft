@@ -61,43 +61,43 @@ export function createLiveEvents(db: Db) {
     timer ??= setTimeout(flush, 150);
     return null;
   };
-  sqlite.function("nootion_changed", { deterministic: false, varargs: false }, changed);
+  sqlite.function("nibloft_changed", { deterministic: false, varargs: false }, changed);
 
   // Temporary triggers: they live with this connection, and need no migration.
   const tree = "title, icon, parent_id, position, deleted_at, workspace_id, kind";
   sqlite.exec(`
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_insert AFTER INSERT ON main.pages WHEN NEW.kind NOT IN ('row', 'block')
-      BEGIN SELECT nootion_changed('space', NEW.workspace_id); END;
+      BEGIN SELECT nibloft_changed('space', NEW.workspace_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_update AFTER UPDATE OF ${tree} ON main.pages
       WHEN NEW.kind NOT IN ('row', 'block') OR OLD.kind NOT IN ('row', 'block')
-      BEGIN SELECT nootion_changed('space', OLD.workspace_id), nootion_changed('space', NEW.workspace_id); END;
+      BEGIN SELECT nibloft_changed('space', OLD.workspace_id), nibloft_changed('space', NEW.workspace_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_delete AFTER DELETE ON main.pages WHEN OLD.kind NOT IN ('row', 'block')
-      BEGIN SELECT nootion_changed('space', OLD.workspace_id); END;
+      BEGIN SELECT nibloft_changed('space', OLD.workspace_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_lock AFTER UPDATE OF locked ON main.pages WHEN OLD.locked IS NOT NEW.locked
-      BEGIN SELECT nootion_changed('page', NEW.id); END;
+      BEGIN SELECT nibloft_changed('page', NEW.id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_space_rename AFTER UPDATE OF name ON main.workspaces
-      BEGIN SELECT nootion_changed('renamed', NEW.id); END;
+      BEGIN SELECT nibloft_changed('renamed', NEW.id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_member_insert AFTER INSERT ON main.workspace_members
-      BEGIN SELECT nootion_changed('user', NEW.user_id); END;
+      BEGIN SELECT nibloft_changed('user', NEW.user_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_member_update AFTER UPDATE ON main.workspace_members
-      BEGIN SELECT nootion_changed('user', NEW.user_id); END;
+      BEGIN SELECT nibloft_changed('user', NEW.user_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_member_delete AFTER DELETE ON main.workspace_members
-      BEGIN SELECT nootion_changed('user', OLD.user_id); END;
+      BEGIN SELECT nibloft_changed('user', OLD.user_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_share_insert AFTER INSERT ON main.page_permissions
-      BEGIN SELECT nootion_changed('user', NEW.user_id); END;
+      BEGIN SELECT nibloft_changed('user', NEW.user_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_share_update AFTER UPDATE ON main.page_permissions
-      BEGIN SELECT nootion_changed('user', NEW.user_id); END;
+      BEGIN SELECT nibloft_changed('user', NEW.user_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_share_delete AFTER DELETE ON main.page_permissions
-      BEGIN SELECT nootion_changed('user', OLD.user_id); END;
+      BEGIN SELECT nibloft_changed('user', OLD.user_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_group_member_insert AFTER INSERT ON main.group_members
-      BEGIN SELECT nootion_changed('user', NEW.user_id); END;
+      BEGIN SELECT nibloft_changed('user', NEW.user_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_group_member_delete AFTER DELETE ON main.group_members
-      BEGIN SELECT nootion_changed('user', OLD.user_id); END;
+      BEGIN SELECT nibloft_changed('user', OLD.user_id); END;
     ${["workspace_group_members", "page_group_permissions"]
       .flatMap((table) =>
         (["INSERT", "UPDATE", "DELETE"] as const).map(
           (op) => `CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_${op.toLowerCase()} AFTER ${op} ON main.${table}
-      BEGIN SELECT nootion_changed('user', user_id) FROM main.group_members WHERE group_id = ${op === "DELETE" ? "OLD" : "NEW"}.group_id; END;`,
+      BEGIN SELECT nibloft_changed('user', user_id) FROM main.group_members WHERE group_id = ${op === "DELETE" ? "OLD" : "NEW"}.group_id; END;`,
         ),
       )
       .join("\n    ")}

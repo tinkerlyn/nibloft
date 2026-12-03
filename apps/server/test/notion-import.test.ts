@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { DatabaseData, DatabaseProperty } from "@nootion/shared";
+import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import { databaseProperties, pages } from "../src/db/schema.js";
 import type { ProseMirrorNode } from "../src/collab.js";

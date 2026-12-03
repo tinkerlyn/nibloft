@@ -53,10 +53,10 @@ describe("settings", () => {
         FILES_S3_ACCESS_KEY_ID: "k",
         FILES_S3_SECRET_ACCESS_KEY: "s",
         FILES_S3_ENDPOINT: "http://minio:9000/",
-        FILES_S3_PREFIX: "/nootion",
+        FILES_S3_PREFIX: "/nibloft",
         FILES_S3_REDIRECT: "true",
       }),
-    ).toMatchObject({ endpoint: "http://minio:9000", region: "us-east-1", pathStyle: true, prefix: "nootion/", redirect: true });
+    ).toMatchObject({ endpoint: "http://minio:9000", region: "us-east-1", pathStyle: true, prefix: "nibloft/", redirect: true });
     expect(() =>
       s3SettingsFromEnv({ FILES_S3_BUCKET: "b", FILES_S3_ACCESS_KEY_ID: "k", FILES_S3_SECRET_ACCESS_KEY: "s", FILES_S3_ENDPOINT: "minio:9000" }),
     ).toThrow(/FILES_S3_ENDPOINT/);
@@ -71,7 +71,7 @@ afterAll(() => s3.close());
 afterEach(() => s3.objects.clear());
 
 async function upload(c: Client, pageId: string, name: string, type: string, data: Buffer) {
-  const boundary = "----nootion";
+  const boundary = "----nibloft";
   const body = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: ${type}\r\n\r\n`),
     data,
@@ -124,7 +124,7 @@ describe("attached files in a bucket", () => {
     expect(part.headers["content-range"]).toBe(`bytes 0-4/${Buffer.byteLength("Devis du couvreur : 4 200 €")}`);
     expect((await boris.request("GET", `/api/attachments/${id}`, undefined, { range: "bytes=999-" })).statusCode).toBe(416);
 
-    // Others still can't read it: access is checked by Nootion before anything is asked of the bucket.
+    // Others still can't read it: access is checked by Nibloft before anything is asked of the bucket.
     expect((await new Client(app).get(`/api/attachments/${id}`)).statusCode).toBe(401);
   });
 
@@ -168,10 +168,10 @@ describe("attached files in a bucket", () => {
     const res = await boris.get("/api/admin/backup");
     expect(res.statusCode).toBe(200);
     const names = await unzipNames(res.rawPayload);
-    expect(names).toContain("nootion.db");
+    expect(names).toContain("nibloft.db");
     expect(names).toContain("ATTACHED-FILES.txt");
     expect(names.some((n) => n.startsWith("uploads/"))).toBe(false);
-    expect((await boris.get("/api/admin/backups/schedule")).json().filesBucket).toMatch(/^s3:\/\/nootion-files\/instance-a\//);
+    expect((await boris.get("/api/admin/backups/schedule")).json().filesBucket).toMatch(/^s3:\/\/nibloft-files\/instance-a\//);
   });
 });
 
@@ -198,7 +198,7 @@ describe("downloads straight from the bucket", () => {
 
 describe("moving files between the data folder and a bucket", () => {
   it("copies everything, skips what is already there, and can remove the source", async () => {
-    const dataDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "nootion-move-"));
+    const dataDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "nibloft-move-"));
     const folder = new FolderStore(uploadsDir(dataDir));
     const bucket = new S3Store(s3.settings({ prefix: "moved/" }), path.join(dataDir, "incoming"));
     const ids = ["6f1c3b2a-0000-4000-8000-000000000001", "6f1c3b2a-0000-4000-8000-000000000002", "6f1c3b2a-0000-4000-8000-000000000003"];

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Check } from "lucide-react";
-import { intlLocale, t, type BackupSchedule, type BackupScheduleInput } from "@nootion/shared";
+import { intlLocale, t, type BackupSchedule, type BackupScheduleInput } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, Select } from "../components/ui";
 import { formatSize } from "../editor/nodes";
@@ -159,7 +159,7 @@ export function BackupsAdmin() {
                 required
                 type="url"
                 value={form.url}
-                placeholder="https://cloud.example.com/remote.php/dav/files/…/Nootion"
+                placeholder="https://cloud.example.com/remote.php/dav/files/…/Nibloft"
                 onChange={(e) => set({ url: e.target.value })}
               />,
               t("backup.urlHelp"),

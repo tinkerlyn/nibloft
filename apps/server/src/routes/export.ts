@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { t, WORKSPACE_ROLES } from "@nootion/shared";
+import { t, WORKSPACE_ROLES } from "@nibloft/shared";
 import { workspaces } from "../db/schema.js";
 import { eq } from "drizzle-orm";
 import { exportPagesZip, safeName } from "../export.js";
@@ -54,7 +54,7 @@ export const exportRoutes: FastifyPluginAsync = async (app) => {
     reply.raw.on("close", cleanup);
     return reply
       .header("content-type", "application/zip")
-      .header("content-disposition", attachmentHeader(`nootion-backup-${today()}.zip`))
+      .header("content-disposition", attachmentHeader(`nibloft-backup-${today()}.zip`))
       .send(stream);
   });
 };

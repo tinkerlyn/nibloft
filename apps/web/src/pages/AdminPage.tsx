@@ -19,7 +19,7 @@ import {
   t,
   type PublicUser,
   type MemberRole,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, ErrorText, Rich } from "../components/ui";

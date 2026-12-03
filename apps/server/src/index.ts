@@ -9,7 +9,7 @@ import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
 
 const config = loadConfig();
-const db = openDb(path.join(config.dataDir, "nootion.db"));
+const db = openDb(path.join(config.dataDir, "nibloft.db"));
 const app = await buildApp({ db, config, logger: true });
 
 // A bucket that can't be reached is said at once, rather than at the first upload.
@@ -41,7 +41,7 @@ process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 
 // Started by the desktop app: stop with it, even if it crashed and couldn't say so.
-const parent = Number(process.env.NOOTION_DESKTOP_PARENT_PID);
+const parent = Number(process.env.NIBLOFT_DESKTOP_PARENT_PID);
 if (config.desktop && parent > 0) {
   setInterval(() => {
     try {

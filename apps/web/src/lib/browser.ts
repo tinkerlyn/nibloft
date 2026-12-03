@@ -1,4 +1,4 @@
-// Browser features that only exist on secure pages (https or localhost) have a fallback here, so that Nootion also
+// Browser features that only exist on secure pages (https or localhost) have a fallback here, so that Nibloft also
 // works when opened at a plain http address (e.g. http://nas.local:3002).
 
 /** A random id, like crypto.randomUUID(). */

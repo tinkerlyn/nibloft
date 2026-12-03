@@ -15,7 +15,7 @@ import {
   type FileValue,
   type FormulaResult,
   type RollupValue,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { fileStore } from "./files.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { canReadAs, loadDatabase } from "./databases.js";
@@ -228,7 +228,7 @@ export function exportPagesZip(db: Db, dataDir: string, userId: string, roots: P
       icon: p.icon,
       created: p.createdAt.toISOString(),
       updated: p.updatedAt.toISOString(),
-      nootion_id: p.id,
+      nibloft_id: p.id,
     };
     if (p.kind === "row" && p.parentId && readable.has(p.parentId)) {
       const data = databaseOf(p.parentId);

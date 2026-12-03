@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq } from "drizzle-orm";
-import { t, type CalendarFeed, type Locale } from "@nootion/shared";
+import { t, type CalendarFeed, type Locale } from "@nibloft/shared";
 import { newToken } from "../auth/tokens.js";
 import { calendarFeeds, users } from "../db/schema.js";
 import { notFound, requireUser } from "../http.js";
@@ -65,7 +65,7 @@ export const icalRoutes: FastifyPluginAsync = async (app) => {
     const body = withLocale(user.locale as Locale, () => toICal(calendar.title, calendar.events, t("common.untitled")));
     return reply
       .header("content-type", "text/calendar; charset=utf-8")
-      .header("content-disposition", 'inline; filename="nootion.ics"')
+      .header("content-disposition", 'inline; filename="nibloft.ics"')
       .header("cache-control", "private, max-age=300")
       .send(body);
   });

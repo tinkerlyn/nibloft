@@ -1,7 +1,7 @@
 import type { FastifyReply } from "fastify";
 import type { Db } from "./db/index.js";
 import { attachments } from "./db/schema.js";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { fileStore, isFileBusy } from "./files.js";
 
 export type AttachmentRow = typeof attachments.$inferSelect;

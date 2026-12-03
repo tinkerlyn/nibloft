@@ -1,5 +1,5 @@
 import { ArrowUpRight, Fingerprint, Loader, Phone, UserPen, MousePointerClick, AtSign, Calendar, CheckSquare, Clock, Euro, Hash, Link, List, Paperclip, Percent, Puzzle, Sigma, SquareFunction, Tag, Text, Type, User, UserCheck } from "lucide-react";
-import type { PropertyType } from "@nootion/shared";
+import type { PropertyType } from "@nibloft/shared";
 
 export function PropertyIcon({ type, size = 14 }: { type: PropertyType; size?: number }) {
   const Icon = {

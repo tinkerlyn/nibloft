@@ -53,12 +53,12 @@ async function passwordStep(email = ADMIN.email, password = ADMIN.password) {
   const c = new Client(app);
   const res = await c.post("/api/auth/login", { email, password });
   expect(res.statusCode).toBe(200);
-  const challenge = res.cookies.find((k) => k.name === "nootion_2fa")?.value;
+  const challenge = res.cookies.find((k) => k.name === "nibloft_2fa")?.value;
   return { c, res, challenge };
 }
 
 const secondStep = (c: Client, challenge: string | undefined, code: string) =>
-  c.post("/api/auth/login/2fa", { code }, challenge ? { cookie: `nootion_2fa=${challenge}` } : {});
+  c.post("/api/auth/login/2fa", { code }, challenge ? { cookie: `nibloft_2fa=${challenge}` } : {});
 
 describe("two-factor sign-in", () => {
   let admin: Client;

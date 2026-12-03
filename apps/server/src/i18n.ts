@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { FastifyRequest } from "fastify";
-import { DEFAULT_LOCALE, isLocale, matchLocale, setLocaleResolver, type Locale } from "@nootion/shared";
+import { DEFAULT_LOCALE, isLocale, matchLocale, setLocaleResolver, type Locale } from "@nibloft/shared";
 
 // Messages built while handling a request (errors, exports, default names) use the language of the
 // signed-in user, or the browser's language for visitors.

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Trash2 } from "lucide-react";
-import { intlLocale, t, type InvitationInfo, type MemberRole } from "@nootion/shared";
+import { intlLocale, t, type InvitationInfo, type MemberRole } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
 import { Button, ErrorText, Field } from "../components/ui";

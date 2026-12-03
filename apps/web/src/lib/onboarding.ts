@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { OnboardingState } from "@nootion/shared";
+import type { OnboardingState } from "@nibloft/shared";
 import { api } from "./api";
 
 export const onboardingKey = ["onboarding"];
@@ -16,7 +16,7 @@ export function useOnboarding(enabled = true) {
   });
 }
 
-const EVENT = "nootion:tour";
+const EVENT = "nibloft:tour";
 
 /** Opens the guided tour again (from My account, the palette, the end of the setup assistant). */
 export function startTour() {

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { applyView, nestRows, subItemProps, subItemsOf, dependencyProps, type DatabaseData, type DatabaseProperty } from "@nootion/shared";
+import { applyView, nestRows, subItemProps, subItemsOf, dependencyProps, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;

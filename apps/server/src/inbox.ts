@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNull } from "drizzle-orm";
-import { t, type CaptureInput, type InboxItem } from "@nootion/shared";
+import { t, type CaptureInput, type InboxItem } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { linkChildPage, writeContent, type Collab } from "./collab.js";

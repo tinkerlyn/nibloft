@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseNaturalDate, reminderTime } from "@nootion/shared";
+import { parseNaturalDate, reminderTime } from "@nibloft/shared";
 
 // Thursday 29 October 2026, 10:30.
 const now = new Date(2026, 9, 29, 10, 30);

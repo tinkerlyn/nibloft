@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DEFAULT_APP_NAME, setAppName, type Branding } from "@nootion/shared";
+import { DEFAULT_APP_NAME, setAppName, type Branding } from "@nibloft/shared";
 import { api } from "./api";
 
 // The instance's own name and logo ("Administration › Branding"). The server writes them in the page (a meta tag),
@@ -9,7 +9,7 @@ const DEFAULT: Branding = { name: DEFAULT_APP_NAME, customName: false, logoUrl: 
 const DEFAULT_ICON = "/favicon.svg";
 
 function fromPage(): Branding | null {
-  const content = document.querySelector<HTMLMetaElement>('meta[name="nootion-branding"]')?.content;
+  const content = document.querySelector<HTMLMetaElement>('meta[name="nibloft-branding"]')?.content;
   if (!content) return null;
   try {
     const b = JSON.parse(content) as Branding;
@@ -81,7 +81,7 @@ export function useSetBranding() {
   };
 }
 
-/** The instance's logo (Nootion's without one). */
+/** The instance's logo (Nibloft's without one). */
 export function BrandLogo({ className = "", size }: { className?: string; size?: number }) {
   const { logoUrl } = useBranding();
   return (

@@ -134,7 +134,7 @@ describe("workspaces", () => {
 
 describe("my account", () => {
   const avatarUpload = (c: Client, data: Buffer, type = "image/png") => {
-    const boundary = "----nootion";
+    const boundary = "----nibloft";
     const body = Buffer.concat([
       Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="moi.png"\r\nContent-Type: ${type}\r\n\r\n`),
       data,

@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq } from "drizzle-orm";
-import { pushSubscriptionInput } from "@nootion/shared";
+import { pushSubscriptionInput } from "@nibloft/shared";
 import { z } from "zod";
 import { notFound, parseBody, requireUser } from "../http.js";
 import { pushSubscriptions, reminders } from "../db/schema.js";

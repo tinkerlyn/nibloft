@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcFunctionsFor, computeCalc, rollupCalcInput } from "@nootion/shared";
+import { calcFunctionsFor, computeCalc, rollupCalcInput } from "@nibloft/shared";
 
 describe("column calculations", () => {
   it("numbers", () => {

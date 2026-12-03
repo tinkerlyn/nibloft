@@ -104,8 +104,8 @@ describe("searching photo libraries", () => {
     expect(us.photos[0].credit).toEqual({
       source: "unsplash",
       author: "Ansel Unsplash",
-      authorUrl: "https://unsplash.example/@ansel?utm_source=nootion&utm_medium=referral",
-      url: "https://unsplash.example/photos/us1?utm_source=nootion&utm_medium=referral",
+      authorUrl: "https://unsplash.example/@ansel?utm_source=nibloft&utm_medium=referral",
+      url: "https://unsplash.example/photos/us1?utm_source=nibloft&utm_medium=referral",
     });
     expect(libs.calls.some((c) => c.startsWith("/unsplash/search/photos?query=sea") && c.endsWith(" Client-ID good-unsplash"))).toBe(true);
 

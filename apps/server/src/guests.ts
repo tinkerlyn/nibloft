@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db, DbLike } from "./db/index.js";
 import { invitations, pagePermissions, workspaceMembers, workspaces } from "./db/schema.js";

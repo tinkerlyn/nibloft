@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 interface Heading {
   pos: number;

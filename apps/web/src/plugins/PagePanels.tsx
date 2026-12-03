@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { X } from "lucide-react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { pagePanels, type PagePanelContext } from "./registry";
 import { insertIntoPage } from "../editor/selectionPanel";
 

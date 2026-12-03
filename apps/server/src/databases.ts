@@ -38,13 +38,13 @@ import {
   type PropertyType,
   type SelectOption,
   type ViewOwner,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getPageRole } from "./permissions.js";
 import type { PageMeta } from "./pages.js";
-import { currentLocale, t } from "@nootion/shared";
+import { currentLocale, t } from "@nibloft/shared";
 
 export type PropertyRow = typeof databaseProperties.$inferSelect;
 

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { AuthCard, Button, ErrorText, Field } from "../components/ui";
 

@@ -12,7 +12,7 @@ import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Bold, Code, Italic, Link as LinkIcon, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
-import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry } from "@nootion/shared";
+import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry } from "@nibloft/shared";
 import { markSaved } from "../lib/saved";
 import { useSession } from "../lib/session";
 import { keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
@@ -21,8 +21,8 @@ import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, slashItems, type CommandContext } from "./commands";
 import { insertFiles } from "./upload";
 import { usePlugins } from "../plugins/registry";
-import type { ClientPluginInfo } from "@nootion/shared";
-import { t } from "@nootion/shared";
+import type { ClientPluginInfo } from "@nibloft/shared";
+import { t } from "@nibloft/shared";
 import { MobileToolbar } from "./MobileToolbar";
 import { SelectionPanels } from "./selectionPanel";
 import { PluginSelectionButtons } from "../plugins/SelectionMenus";
@@ -34,7 +34,7 @@ import { BlockSelection, BlockSelectionKeys, blockRange } from "./blockSelection
 import { SelectionSync } from "./selectionSync";
 import { BlockFlash, EditTracking, findBlockById, findTaskByRank, flashBlock } from "./blockAttrs";
 import { useIsTouch } from "../lib/mobile";
-import type { CommentThread } from "@nootion/shared";
+import type { CommentThread } from "@nibloft/shared";
 import { CommentHighlights, selectionAnchor, setCommentHighlights } from "../comments/highlights";
 import type { DraftAnchor } from "../comments/CommentsPanel";
 import { SkeletonLines } from "../components/Skeleton";
@@ -231,7 +231,7 @@ function CollabEditor({
         EditTracking.configure({ user: user ? { id: user.id, name: user.name } : null }),
       ],
       editorProps: {
-        attributes: { class: "nootion-content", "aria-label": t("editor.content") },
+        attributes: { class: "nibloft-content", "aria-label": t("editor.content") },
         handlePaste: (view, event) => {
           const files = Array.from(event.clipboardData?.files ?? []);
           if (!files.length || !canEdit) return false;
@@ -274,7 +274,7 @@ function CollabEditor({
     if (editor && synced) setCommentHighlights(editor, { threads: threads ?? [], active });
   }, [editor, synced, threads, active]);
   useEffect(() => {
-    if (active) document.querySelector(`.nootion-content [data-comment-thread="${active}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (active) document.querySelector(`.nibloft-content [data-comment-thread="${active}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [active]);
 
   // A link to a block ("#block-…", or "#task-3" for the fourth to-do, from "Tasks"): the page scrolls to it once the

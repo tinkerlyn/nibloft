@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { FastifyPluginAsync } from "fastify";
-import { updatePluginInput } from "@nootion/shared";
+import { updatePluginInput } from "@nibloft/shared";
 import { notFound, parseBody, requireAdmin, requireUser } from "../http.js";
 import { audit, settingsTarget } from "../audit.js";
 

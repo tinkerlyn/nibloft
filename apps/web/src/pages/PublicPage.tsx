@@ -1,6 +1,6 @@
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CellValue, CoverCredit, DatabaseProperty, PageSummary, RelatedRow } from "@nootion/shared";
+import type { CellValue, CoverCredit, DatabaseProperty, PageSummary, RelatedRow } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { buildTree, pageTitle, type TreeNode } from "../lib/tree";
 import type { JSONContent } from "@tiptap/core";
@@ -8,7 +8,7 @@ import { PublicContent } from "../editor/PublicContent";
 import { Cell } from "../database/Cell";
 import { PropertyLabel } from "../database/RowProperties";
 import { PublicDatabase } from "../database/DatabaseBlockView";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { MobileBar, SidebarLayout } from "../components/SidebarLayout";
 import { CoverBanner } from "../components/PageCover";
 import { PageGlyph, pageIcon } from "../lib/icons";

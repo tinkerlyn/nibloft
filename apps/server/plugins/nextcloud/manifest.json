@@ -6,7 +6,7 @@
     "en": "Pick files in your Nextcloud: insert a copy in a page or in a \"File\" column, or a link that opens the file in Nextcloud. Each person connects their own Nextcloud account. Commands \"/nextcloud\" and \"/nextcloud link\".",
     "fr": "Choisissez des fichiers dans votre Nextcloud : insérez-en une copie dans une page ou une colonne « Fichier », ou un lien qui ouvre le fichier dans Nextcloud. Chacun connecte son propre compte Nextcloud. Commandes « /nextcloud » et « /nextcloud lien »."
   },
-  "author": "Nootion",
+  "author": "Nibloft",
   "server": "server.js",
   "client": "client.js",
   "blocks": [
@@ -24,8 +24,8 @@
       "label": { "en": "Nextcloud address", "fr": "Adresse de Nextcloud" },
       "type": "text",
       "help": {
-        "en": "The address Nootion's server uses to reach Nextcloud, e.g. https://cloud.example.org or http://192.168.1.20:8080.",
-        "fr": "L'adresse à laquelle le serveur de Nootion joint Nextcloud, par exemple https://cloud.exemple.fr ou http://192.168.1.20:8080."
+        "en": "The address Nibloft's server uses to reach Nextcloud, e.g. https://cloud.example.org or http://192.168.1.20:8080.",
+        "fr": "L'adresse à laquelle le serveur de Nibloft joint Nextcloud, par exemple https://cloud.exemple.fr ou http://192.168.1.20:8080."
       }
     },
     {

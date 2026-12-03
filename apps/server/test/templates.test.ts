@@ -16,7 +16,7 @@ beforeEach(async () => {
 const setContent = (pageId: string, content: unknown[]) => app.db.update(pages).set({ contentJson: { type: "doc", content } }).where(eq(pages.id, pageId)).run();
 const content = (pageId: string) => app.db.select({ c: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get()!.c as ProseMirrorNode;
 const upload = async (pageId: string) => {
-  const boundary = "----nootion";
+  const boundary = "----nibloft";
   const body = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="plan.png"\r\nContent-Type: image/png\r\n\r\n`),
     Buffer.from("89504e470d0a1a0a", "hex"),

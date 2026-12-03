@@ -1,6 +1,6 @@
 // "google_calendar" plugin, server side: each person connects their Google account (OAuth), then syncs a database's
 // date column with one of their calendars, both ways. Every minute: changes made in Google are read (incremental
-// sync), then rows that changed in Nootion are sent to Google. When both sides changed, the latest change wins.
+// sync), then rows that changed in Nibloft are sent to Google. When both sides changed, the latest change wins.
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -25,7 +25,7 @@ const TEXTS = {
     notDate: "Choose a date column.",
     needEditor: "You need to be able to edit the database.",
     revoked: "{name}'s Google account is no longer connected: they have to connect it again.",
-    link: "Open in Nootion",
+    link: "Open in Nibloft",
     adminClient: "The administrator has set up Google Calendar: everyone uses their OAuth client.",
     badClient: "Paste the client ID and the client secret of a Google OAuth client.",
   },
@@ -40,38 +40,38 @@ const TEXTS = {
     notDate: "Choisissez une colonne de type date.",
     needEditor: "Il faut pouvoir modifier la base de données.",
     revoked: "Le compte Google de {name} n'est plus connecté : il faut le reconnecter.",
-    link: "Ouvrir dans Nootion",
+    link: "Ouvrir dans Nibloft",
     adminClient: "L'administrateur a configuré Google Agenda : tout le monde utilise son client OAuth.",
     badClient: "Collez l'ID client et le code secret d'un client OAuth Google.",
   },
 };
 
-export function activate(nootion) {
+export function activate(nibloft) {
   // The administrator's OAuth client; without one, each person can use their own.
-  const adminClient = { clientId: String(nootion.settings.clientId ?? "").trim(), clientSecret: String(nootion.settings.clientSecret ?? "").trim() };
+  const adminClient = { clientId: String(nibloft.settings.clientId ?? "").trim(), clientSecret: String(nibloft.settings.clientSecret ?? "").trim() };
   const adminConfigured = !!adminClient.clientId && !!adminClient.clientSecret;
   /** The OAuth client a user connects with: the administrator's, or their own; null when there is none. */
   const clientFor = (userId) => {
     if (adminConfigured) return adminClient;
-    const own = nootion.userSecrets.get(userId)?.ownClient;
+    const own = nibloft.userSecrets.get(userId)?.ownClient;
     return own?.clientId && own?.clientSecret ? own : null;
   };
   /** The user's Google account, when connected with the client they use now. */
   const accountOf = (userId) => {
-    const acc = nootion.userSecrets.get(userId);
+    const acc = nibloft.userSecrets.get(userId);
     const client = clientFor(userId);
     return client && acc?.refreshToken && acc.clientId === client.clientId ? acc : null;
   };
-  const redirectUri = `${nootion.appUrl}/api/plugins/google_calendar/oauth/callback`;
-  const lang = () => TEXTS[nootion.locale()] ?? TEXTS.en;
+  const redirectUri = `${nibloft.appUrl}/api/plugins/google_calendar/oauth/callback`;
+  const lang = () => TEXTS[nibloft.locale()] ?? TEXTS.en;
   const text = (key, vars = {}) => lang()[key].replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
-  const fail = (status, code, key, vars) => new nootion.HttpError(status, code, text(key, vars));
+  const fail = (status, code, key, vars) => new nibloft.HttpError(status, code, text(key, vars));
   /** OAuth requests waiting for Google's answer, by state. */
   const pending = new Map();
 
   // --- Syncs, kept in a file of the plugin's folder ------------------------------------------------
 
-  const file = path.join(nootion.dataDir, "syncs.json");
+  const file = path.join(nibloft.dataDir, "syncs.json");
   /** @type {Record<string, Sync>} */
   let syncs = {};
   try {
@@ -128,7 +128,7 @@ export function activate(nootion) {
       throw e.revoked ? fail(409, "google_not_connected", "notConnected") : e;
     }
     const next = { ...acc, accessToken: data.access_token, expiresAt: Date.now() + Number(data.expires_in ?? 3600) * 1000 };
-    nootion.userSecrets.set(userId, next);
+    nibloft.userSecrets.set(userId, next);
     return next.accessToken;
   }
 
@@ -141,8 +141,8 @@ export function activate(nootion) {
     });
     if (res.status === 401 && !retried) {
       // The access token was refused before it expired (access removed?): get a new one, or learn it's over.
-      const acc = nootion.userSecrets.get(userId);
-      if (acc) nootion.userSecrets.set(userId, { ...acc, accessToken: null, expiresAt: 0 });
+      const acc = nibloft.userSecrets.get(userId);
+      if (acc) nibloft.userSecrets.set(userId, { ...acc, accessToken: null, expiresAt: 0 });
       return google(userId, method, apiPath, body, true);
     }
     if (res.status === 404 || res.status === 410) return null;
@@ -154,12 +154,12 @@ export function activate(nootion) {
 
   /** Forgets the user's Google account, keeping the OAuth client they set up. */
   function forgetAccount(userId) {
-    const own = nootion.userSecrets.get(userId)?.ownClient;
-    if (own) nootion.userSecrets.set(userId, { ownClient: own });
-    else nootion.userSecrets.delete(userId);
+    const own = nibloft.userSecrets.get(userId)?.ownClient;
+    if (own) nibloft.userSecrets.set(userId, { ownClient: own });
+    else nibloft.userSecrets.delete(userId);
   }
 
-  nootion.route("GET", "/status", ({ user }) => {
+  nibloft.route("GET", "/status", ({ user }) => {
     const acc = accountOf(user.id);
     const own = !adminConfigured && !!clientFor(user.id);
     return {
@@ -174,24 +174,24 @@ export function activate(nootion) {
   });
 
   // A person's own OAuth client, when the administrator hasn't set one. Changing it disconnects their account.
-  nootion.route("PUT", "/own-client", async ({ user, body }) => {
+  nibloft.route("PUT", "/own-client", async ({ user, body }) => {
     if (adminConfigured) throw fail(400, "google_admin_client", "adminClient");
     const clientId = String(body?.clientId ?? "").trim();
     const clientSecret = String(body?.clientSecret ?? "").trim();
     if (!/^[\w.-]{3,200}$/.test(clientId) || !clientSecret || clientSecret.length > 200) throw fail(400, "google_bad_client", "badClient");
     if (accountOf(user.id)) await disconnect(user.id);
-    nootion.userSecrets.set(user.id, { ownClient: { clientId, clientSecret } });
+    nibloft.userSecrets.set(user.id, { ownClient: { clientId, clientSecret } });
     return { ok: true };
   });
 
-  nootion.route("DELETE", "/own-client", async ({ user }) => {
+  nibloft.route("DELETE", "/own-client", async ({ user }) => {
     await disconnect(user.id);
-    nootion.userSecrets.delete(user.id);
+    nibloft.userSecrets.delete(user.id);
     return { ok: true };
   });
 
   // The browser goes there; Google sends it back to /oauth/callback.
-  nootion.route("GET", "/oauth/start", ({ user, query }) => {
+  nibloft.route("GET", "/oauth/start", ({ user, query }) => {
     const client = clientFor(user.id);
     if (!client) throw fail(400, "google_not_configured", "notConfigured");
     const state = randomBytes(24).toString("base64url");
@@ -207,10 +207,10 @@ export function activate(nootion) {
       include_granted_scopes: "true",
       state,
     });
-    return nootion.redirect(`${AUTH_URL}?${params}`);
+    return nibloft.redirect(`${AUTH_URL}?${params}`);
   });
 
-  nootion.route("GET", "/oauth/callback", async ({ user, query }) => {
+  nibloft.route("GET", "/oauth/callback", async ({ user, query }) => {
     const p = pending.get(String(query.state ?? ""));
     pending.delete(String(query.state ?? ""));
     if (!p || p.userId !== user.id || Date.now() - p.at > 15 * 60 * 1000 || !query.code) throw fail(400, "google_oauth_failed", "expired");
@@ -218,8 +218,8 @@ export function activate(nootion) {
     if (!client) throw fail(400, "google_not_configured", "notConfigured");
     const data = await tokenRequest(client, { grant_type: "authorization_code", code: String(query.code), redirect_uri: redirectUri });
     if (!data.refresh_token) throw fail(400, "google_oauth_failed", "expired");
-    nootion.userSecrets.set(user.id, {
-      ...(adminConfigured ? {} : { ownClient: nootion.userSecrets.get(user.id)?.ownClient }),
+    nibloft.userSecrets.set(user.id, {
+      ...(adminConfigured ? {} : { ownClient: nibloft.userSecrets.get(user.id)?.ownClient }),
       clientId: client.clientId,
       refreshToken: data.refresh_token,
       accessToken: data.access_token,
@@ -227,11 +227,11 @@ export function activate(nootion) {
       email: emailOf(data.id_token),
     });
     const sep = p.back.includes("?") ? "&" : "?";
-    return nootion.redirect(`${p.back}${sep}google=connected`);
+    return nibloft.redirect(`${p.back}${sep}google=connected`);
   });
 
   async function disconnect(userId) {
-    const acc = nootion.userSecrets.get(userId);
+    const acc = nibloft.userSecrets.get(userId);
     forgetAccount(userId);
     if (acc?.refreshToken) {
       await call(`${OAUTH_URL}/revoke`, {
@@ -245,13 +245,13 @@ export function activate(nootion) {
     save();
   }
 
-  nootion.route("DELETE", "/account", async ({ user }) => {
+  nibloft.route("DELETE", "/account", async ({ user }) => {
     await disconnect(user.id);
     return { connected: false };
   });
 
   // Listed in "My account › Connected services".
-  nootion.connectedAccount({
+  nibloft.connectedAccount({
     describe: (userId) => {
       const acc = accountOf(userId);
       return acc ? (acc.email ?? "Google") : null;
@@ -260,7 +260,7 @@ export function activate(nootion) {
   });
 
   /** Calendars the user can add events to. */
-  nootion.route("GET", "/calendars", async ({ user }) => {
+  nibloft.route("GET", "/calendars", async ({ user }) => {
     const items = [];
     let pageToken = "";
     do {
@@ -287,7 +287,7 @@ export function activate(nootion) {
 
   // --- Syncs -----------------------------------------------------------------------------------
 
-  const canView = (userId, s) => !!nootion.pages.role(userId, s.databaseId);
+  const canView = (userId, s) => !!nibloft.pages.role(userId, s.databaseId);
   const findSync = (id) => {
     const s = syncs[id];
     if (!s) throw fail(404, "not_found", "noSync");
@@ -306,12 +306,12 @@ export function activate(nootion) {
     events: Object.keys(s.links).length,
   });
 
-  nootion.route("POST", "/syncs", async ({ user, body }) => {
+  nibloft.route("POST", "/syncs", async ({ user, body }) => {
     if (!clientFor(user.id)) throw fail(400, "google_not_configured", "notConfigured");
     const databaseId = String(body?.databaseId ?? "");
     const propertyId = String(body?.propertyId ?? "");
     const calendarId = String(body?.calendarId ?? "");
-    const { database } = await nootion.request(user.id, "GET", `/databases/${encodeURIComponent(databaseId)}`);
+    const { database } = await nibloft.request(user.id, "GET", `/databases/${encodeURIComponent(databaseId)}`);
     if (database.role !== "editor" && database.role !== "full") throw fail(403, "forbidden", "needEditor");
     const prop = database.properties.find((p) => p.id === propertyId);
     if (prop?.type !== "date") throw fail(400, "bad_property", "notDate");
@@ -339,20 +339,20 @@ export function activate(nootion) {
     return { sync: describe(s, user.id) };
   });
 
-  nootion.route("GET", "/syncs/:id", ({ user, params }) => {
+  nibloft.route("GET", "/syncs/:id", ({ user, params }) => {
     const s = findSync(params.id);
     if (!canView(user.id, s)) throw fail(404, "not_found", "noSync");
     return { sync: describe(s, user.id) };
   });
 
-  nootion.route("POST", "/syncs/:id/run", async ({ user, params }) => {
+  nibloft.route("POST", "/syncs/:id/run", async ({ user, params }) => {
     const s = findSync(params.id);
     if (!canView(user.id, s)) throw fail(404, "not_found", "noSync");
     await run(s);
     return { sync: describe(s, user.id) };
   });
 
-  nootion.route("DELETE", "/syncs/:id", ({ user, params }) => {
+  nibloft.route("DELETE", "/syncs/:id", ({ user, params }) => {
     const s = findSync(params.id);
     if (s.userId !== user.id && user.role !== "admin") throw fail(403, "forbidden", "notOwner", { name: s.ownerName });
     delete syncs[s.id];
@@ -372,7 +372,7 @@ export function activate(nootion) {
           .then(() => (s.error = null))
           .catch((e) => {
             s.error = e?.code === "google_not_connected" ? text("revoked", { name: s.ownerName }) : (e?.message ?? String(e));
-            nootion.log.warn(`sync ${s.id}: ${s.error}`);
+            nibloft.log.warn(`sync ${s.id}: ${s.error}`);
           })
           .finally(() => {
             running.delete(s.id);
@@ -386,7 +386,7 @@ export function activate(nootion) {
   async function syncOnce(s) {
     const tz = s.timeZone;
     const cal = `/calendars/${encodeURIComponent(s.calendarId)}/events`;
-    const { database } = await nootion.request(s.userId, "GET", `/databases/${encodeURIComponent(s.databaseId)}`);
+    const { database } = await nibloft.request(s.userId, "GET", `/databases/${encodeURIComponent(s.databaseId)}`);
     const prop = database.properties.find((p) => p.id === s.propertyId);
     if (prop?.type !== "date") throw fail(400, "bad_property", "notDate");
     s.databaseTitle = database.title;
@@ -427,7 +427,7 @@ export function activate(nootion) {
       // Changed occurrences of a repeating event are left alone: the repeating event is one row.
       if (e.recurringEventId) continue;
       let rowId = byEvent.get(e.id) ?? null;
-      const tagged = e.extendedProperties?.private?.nootionRow;
+      const tagged = e.extendedProperties?.private?.nibloftRow;
       if (!rowId && tagged && rows.has(tagged) && !s.links[tagged]) {
         // Made by this sync, but its link was lost.
         rowId = tagged;
@@ -437,7 +437,7 @@ export function activate(nootion) {
       const row = rowId ? rows.get(rowId) : null;
       if (e.status === "cancelled") {
         if (rowId) {
-          if (row) await nootion.request(s.userId, "POST", `/databases/${s.databaseId}/rows/delete`, { ids: [rowId] });
+          if (row) await nibloft.request(s.userId, "POST", `/databases/${s.databaseId}/rows/delete`, { ids: [rowId] });
           rows.delete(rowId);
           delete s.links[rowId];
           byEvent.delete(e.id);
@@ -450,16 +450,16 @@ export function activate(nootion) {
         const link = s.links[rowId];
         const local = rowState(row);
         if (same(remote, link.pushed)) continue; // our own change, coming back
-        // Changed on both sides: the latest one wins (Nootion's is sent below).
+        // Changed on both sides: the latest one wins (Nibloft's is sent below).
         if (!same(local, link.pushed) && new Date(row.updatedAt) > new Date(e.updated ?? 0)) continue;
-        const res = await nootion.request(s.userId, "PATCH", `/databases/${s.databaseId}/rows/${rowId}`, {
+        const res = await nibloft.request(s.userId, "PATCH", `/databases/${s.databaseId}/rows/${rowId}`, {
           title: remote.title,
           values: { [s.propertyId]: { start: remote.start, end: remote.end } },
         });
         rows.set(rowId, res.row);
         link.pushed = remote;
       } else if (!rowId) {
-        const res = await nootion.request(s.userId, "POST", `/databases/${s.databaseId}/rows`, {
+        const res = await nibloft.request(s.userId, "POST", `/databases/${s.databaseId}/rows`, {
           title: remote.title,
           values: { [s.propertyId]: { start: remote.start, end: remote.end } },
           templateId: null,
@@ -468,12 +468,12 @@ export function activate(nootion) {
         s.links[res.row.id] = { eventId: e.id, pushed: remote };
         byEvent.set(e.id, res.row.id);
         // Tags the event, to find its row again.
-        await google(s.userId, "PATCH", `${cal}/${encodeURIComponent(e.id)}`, { extendedProperties: { private: { nootionRow: res.row.id } } });
+        await google(s.userId, "PATCH", `${cal}/${encodeURIComponent(e.id)}`, { extendedProperties: { private: { nibloftRow: res.row.id } } });
       }
     }
     if (nextSyncToken) s.syncToken = nextSyncToken;
 
-    // 2. Rows that changed in Nootion.
+    // 2. Rows that changed in Nibloft.
     for (const [rowId, row] of rows) {
       const local = rowState(row);
       const link = s.links[rowId];
@@ -488,10 +488,10 @@ export function activate(nootion) {
       const event = {
         summary: local.title,
         ...toGoogle(local, tz),
-        extendedProperties: { private: { nootionRow: rowId } },
+        extendedProperties: { private: { nibloftRow: rowId } },
       };
       let saved = link ? await google(s.userId, "PATCH", `${cal}/${encodeURIComponent(link.eventId)}`, { ...event, status: "confirmed" }) : null;
-      if (!saved) saved = await google(s.userId, "POST", cal, { ...event, description: `${lang().link} : ${nootion.appUrl}/page/${rowId}` });
+      if (!saved) saved = await google(s.userId, "POST", cal, { ...event, description: `${lang().link} : ${nibloft.appUrl}/page/${rowId}` });
       s.links[rowId] = { eventId: saved.id, pushed: local };
     }
     // Rows gone from the database (in the trash, or moved away).
@@ -503,7 +503,7 @@ export function activate(nootion) {
     s.lastSync = new Date().toISOString();
   }
 
-  nootion.every(EVERY_MS, async () => {
+  nibloft.every(EVERY_MS, async () => {
     for (const s of Object.values(syncs)) await run(s);
   });
 
@@ -543,7 +543,7 @@ export function wallClock(instant, timeZone) {
   return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
 }
 
-/** A Google event's title and dates as Nootion stores them (the end of an all-day event is the last day). */
+/** A Google event's title and dates as Nibloft stores them (the end of an all-day event is the last day). */
 export function eventState(e, timeZone) {
   if (e.start?.date) {
     const last = e.end?.date ? addDays(e.end.date, -1) : null;

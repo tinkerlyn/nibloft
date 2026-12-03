@@ -11,7 +11,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { ChevronsLeft, ChevronsRight, Menu } from "lucide-react";
 import { isMac } from "./QuickCapture";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 interface SidebarState {
   /** Opens the drawer on phones. */
@@ -22,12 +22,12 @@ interface SidebarState {
   peek: (on: boolean) => void;
 }
 const SidebarContext = createContext<SidebarState | null>(null);
-const COLLAPSED_KEY = "nootion-sidebar-collapsed";
+const COLLAPSED_KEY = "nibloft-sidebar-collapsed";
 /** How long the page takes to fade in (--nt-dur-slow in index.css). */
 const SLIDE_MS = 240;
 const reducedMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
-const WIDTH_KEY = "nootion-sidebar-width";
+const WIDTH_KEY = "nibloft-sidebar-width";
 const DEFAULT_WIDTH = 256;
 const MIN_WIDTH = 200;
 const MAX_WIDTH = 480;

@@ -3,7 +3,7 @@ import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import { OPTION_COLORS, type OptionColor } from "@nootion/shared";
+import { OPTION_COLORS, type OptionColor } from "@nibloft/shared";
 import { randomId } from "../lib/browser";
 
 /** A block's color, as in Notion: its text ("red") or its background ("red-bg"). */
@@ -16,7 +16,7 @@ const COLORED = ["paragraph", "heading", "listItem", "taskItem", "blockquote", "
 const TRACKED = ["paragraph", "heading", "codeBlock"];
 
 /** Transactions that change a block's attributes without being an edit of it (a link made to it). */
-const NOT_AN_EDIT = "nootionNotAnEdit";
+const NOT_AN_EDIT = "nibloftNotAnEdit";
 
 /**
  * Attributes kept on blocks: their color, the id a link to the block points at (made on demand, by "Copy link"), and

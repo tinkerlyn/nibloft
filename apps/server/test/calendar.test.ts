@@ -59,7 +59,7 @@ describe("calendar feeds", () => {
     expect(ics[0]).toBe("BEGIN:VCALENDAR");
     expect(ics).toContain("X-WR-CALNAME:Agenda");
     expect(ics.filter((l) => l === "BEGIN:VEVENT")).toHaveLength(2);
-    expect(ics).toContain(`UID:${db.rows.trip}-${db.due}@nootion`);
+    expect(ics).toContain(`UID:${db.rows.trip}-${db.due}@nibloft`);
     expect(ics).toContain("SUMMARY:Voyage\\, Lyon\\; été");
     // All-day range: the end day is exclusive.
     expect(ics).toContain("DTSTART;VALUE=DATE:20261102");

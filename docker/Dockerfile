@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Single Nootion image: Fastify API + built web interface. Data in /data.
+# Single Nibloft image: Fastify API + built web interface. Data in /data.
 
 FROM node:26-bookworm-slim AS build
 WORKDIR /src
@@ -12,7 +12,7 @@ COPY packages/shared/package.json packages/shared/
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build \
- && pnpm --filter @nootion/server deploy --prod --legacy /out \
+ && pnpm --filter @nibloft/server deploy --prod --legacy /out \
  && rm -rf /out/src /out/test /out/build.mjs /out/drizzle.config.ts /out/tsconfig.json /out/dist \
  && cp -r apps/server/dist apps/server/migrations CHANGELOG.md /out/ \
  && cp -r apps/web/dist /out/web \
@@ -20,12 +20,14 @@ RUN pnpm build \
 
 FROM node:26-bookworm-slim
 ARG VERSION=dev
-LABEL org.opencontainers.image.title="Nootion" \
-      org.opencontainers.image.description="Open-source, self-hosted Notion-like notes app with databases" \
+LABEL org.opencontainers.image.title="Nibloft" \
+      org.opencontainers.image.description="Nibloft, a calm study workspace (based on Nootion by Boris Tronquoy)" \
+      org.opencontainers.image.source="https://github.com/tinkerlyn/nibloft" \
+      org.opencontainers.image.vendor="Tinkerlyn" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="${VERSION}"
 ENV NODE_ENV=production \
-    NOOTION_VERSION=${VERSION} \
+    NIBLOFT_VERSION=${VERSION} \
     PORT=3000 \
     DATA_DIR=/data \
     WEB_DIR=/app/web

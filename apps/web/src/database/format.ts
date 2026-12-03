@@ -11,7 +11,7 @@ import {
   type MessageKey,
   type OptionColor,
   type PropertyType,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 
 export const typeLabel = (type: PropertyType) => t(`type.${type}` as MessageKey);
 

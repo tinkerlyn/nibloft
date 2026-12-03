@@ -14,10 +14,10 @@ import { requireWorkspaceRole } from "../permissions.js";
 const TICKET_TTL_MS = 60_000;
 
 /**
- * Signing in on the desktop app's local mode, where Nootion runs on the computer for one person and has no password
- * to type. Only registered when the app started the server with NOOTION_DESKTOP_TOKEN (see config.ts).
+ * Signing in on the desktop app's local mode, where Nibloft runs on the computer for one person and has no password
+ * to type. Only registered when the app started the server with NIBLOFT_DESKTOP_TOKEN (see config.ts).
  *
- * 1. The app asks for a ticket with the token, from Rust: `POST /api/desktop/ticket`, header `x-nootion-desktop-token`.
+ * 1. The app asks for a ticket with the token, from Rust: `POST /api/desktop/ticket`, header `x-nibloft-desktop-token`.
  * 2. Its window opens `GET /api/desktop/session?ticket=…`, which signs in (creating the account on the first launch)
  *    and goes to the home page.
  *
@@ -36,7 +36,7 @@ export const desktopRoutes: FastifyPluginAsync = async (app) => {
   };
 
   app.post("/ticket", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req) => {
-    if (!sameToken(req.headers["x-nootion-desktop-token"])) throw new HttpError(404, "not_found", "Not found");
+    if (!sameToken(req.headers["x-nibloft-desktop-token"])) throw new HttpError(404, "not_found", "Not found");
     const now = Date.now();
     for (const [t, exp] of tickets) if (exp < now) tickets.delete(t);
     const ticket = randomBytes(24).toString("base64url");
@@ -46,7 +46,7 @@ export const desktopRoutes: FastifyPluginAsync = async (app) => {
 
   // The app is quitting: close the database cleanly (on Windows, killing the process can't be caught).
   app.post("/quit", async (req, reply) => {
-    if (!sameToken(req.headers["x-nootion-desktop-token"])) throw new HttpError(404, "not_found", "Not found");
+    if (!sameToken(req.headers["x-nibloft-desktop-token"])) throw new HttpError(404, "not_found", "Not found");
     reply.raw.once("finish", () => setImmediate(() => process.emit("SIGTERM")));
     return { ok: true };
   });
@@ -62,7 +62,7 @@ export const desktopRoutes: FastifyPluginAsync = async (app) => {
     if (!user) {
       user = await createUser(app.db, {
         name: desktop.userName,
-        email: "me@nootion.local",
+        email: "me@nibloft.local",
         password: randomBytes(32).toString("base64url"),
         role: "admin",
         locale: requestLocale(req),
@@ -72,7 +72,7 @@ export const desktopRoutes: FastifyPluginAsync = async (app) => {
     return reply.redirect("/");
   });
 
-  // Keeping spaces in sync with a Nootion server (desktop-sync.ts).
+  // Keeping spaces in sync with a Nibloft server (desktop-sync.ts).
   const sync = createDesktopSync({ db: app.db, collab: app.collab, config: app.config });
   if (!process.env.VITEST) sync.startTimers();
   app.addHook("onClose", async () => sync.stop());

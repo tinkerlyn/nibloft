@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { t, type GuestInfo, type InstanceSettings } from "@nootion/shared";
+import { t, type GuestInfo, type InstanceSettings } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";

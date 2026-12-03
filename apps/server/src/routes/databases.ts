@@ -26,7 +26,7 @@ import {
   viewOwnerSchema,
   type DatabaseData,
   type ViewOwner,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, databaseViews, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -56,11 +56,11 @@ import {
   canReadAs,
   databaseVersion,
 } from "../databases.js";
-import type { PageRole } from "@nootion/shared";
+import type { PageRole } from "@nibloft/shared";
 import type { Db, DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, safeName } from "../export.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "../import.js";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { assertUnlocked } from "../locks.js";
 import { checkRoleLinks, keepOneParent, roleTwin, setStructure, shiftDependents } from "../subitems.js";

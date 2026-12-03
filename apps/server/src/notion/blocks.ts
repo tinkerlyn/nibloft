@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "../collab.js";
 import type { NotionBlock, NotionFile, RichText } from "./api.js";
-import { OPTION_COLORS, videoSource } from "@nootion/shared";
+import { OPTION_COLORS, videoSource } from "@nibloft/shared";
 
 /** A Notion block with its children already loaded. */
 export type BlockTree = NotionBlock & { children?: BlockTree[] };
 
 export interface ConvertContext {
-  /** The Nootion page an imported Notion page or database became, or null when it isn't part of the import. */
+  /** The Nibloft page an imported Notion page or database became, or null when it isn't part of the import. */
   pageFor: (notionId: string) => { id: string; title: string; inline?: boolean } | null;
   /** Stores a file hosted by Notion as an attachment of the page being converted; null when it couldn't be downloaded. */
   saveFile: (url: string, name: string) => Promise<{ url: string; name: string; size: number; mimeType: string } | null>;
@@ -15,7 +15,7 @@ export interface ConvertContext {
   note: (what: string, detail?: { blockId?: string; info?: string }) => void;
   /**
    * A synced block: `originalId` is the Notion id of its original (the block itself for an original), `content` what it
-   * shows. Gives the id of the Nootion synced block to show, or null to keep its content as ordinary blocks.
+   * shows. Gives the id of the Nibloft synced block to show, or null to keep its content as ordinary blocks.
    */
   synced?: (originalId: string, original: boolean, content: ProseMirrorNode[]) => Promise<string | null>;
 }
@@ -36,7 +36,7 @@ export function richText(items: RichText[] | undefined, ctx: Pick<ConvertContext
     if (a.strikethrough) marks.push({ type: "strike" });
     if (a.underline) marks.push({ type: "underline" });
     if (a.code) marks.push({ type: "code" });
-    // Notion's text colors ("red") and highlights ("red_background") are the nine colors Nootion has.
+    // Notion's text colors ("red") and highlights ("red_background") are the nine colors Nibloft has.
     const color = /^([a-z]+?)(_background)?$/.exec(a.color ?? "");
     if (color && (OPTION_COLORS as readonly string[]).includes(color[1]!))
       marks.push({ type: color[2] ? "highlight" : "textColor", attrs: { color: color[1] } });
@@ -140,7 +140,7 @@ async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<Pros
   switch (block.type) {
     case "paragraph": {
       const nested = await children();
-      // Indented paragraphs: Nootion has no indentation, the children follow the paragraph.
+      // Indented paragraphs: Nibloft has no indentation, the children follow the paragraph.
       return [paragraph(inline()), ...nested];
     }
     case "heading_1":

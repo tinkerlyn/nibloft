@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Printer } from "lucide-react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { printPage, readPrintOptions, type PrintBreaks } from "../lib/print";
 import { Button, CancelButton, Modal, Select } from "./ui";
 

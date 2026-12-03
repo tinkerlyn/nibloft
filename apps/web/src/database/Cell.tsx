@@ -13,7 +13,7 @@ import {
   type RelatedRow,
   type RollupValue,
   type SelectOption,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { useUserDirectory } from "../lib/queries";
 import { uploadFile } from "../editor/upload";
 import { pickFiles } from "../editor/upload";
@@ -25,7 +25,7 @@ import { OptionChip, OptionPicker } from "./OptionPicker";
 import { Popover } from "./Popover";
 import { ButtonAction } from "../buttons/ButtonAction";
 import { pluginCell } from "../plugins/PluginCell";
-import { linkHref, phoneHref, t, uniqueIdText } from "@nootion/shared";
+import { linkHref, phoneHref, t, uniqueIdText } from "@nibloft/shared";
 import { pageIcon } from "../lib/icons";
 
 export interface CellProps {

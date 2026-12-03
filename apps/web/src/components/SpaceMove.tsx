@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { t, type PageSummary, type WorkspaceSummary } from "@nootion/shared";
+import { t, type PageSummary, type WorkspaceSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { workspaceName } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
@@ -11,7 +11,7 @@ import { Button, CancelButton, Modal, Rich } from "./ui";
 export const canOrganise = (ws: WorkspaceSummary | undefined) => ws?.role === "owner" || ws?.role === "editor";
 
 /** Drag data of a page of the sidebar: the space it comes from. */
-export const DRAG_SPACE_TYPE = "application/x-nootion-page-space";
+export const DRAG_SPACE_TYPE = "application/x-nibloft-page-space";
 
 /** Moves a page, with its subpages, to another space (under `parentId`, or at its top). */
 export function moveToSpace(pageId: string, workspaceId: string, parentId: string | null, index?: number) {

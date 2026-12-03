@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import type { NodeViewProps } from "@tiptap/react";
 import { NodeViewWrapper } from "@tiptap/react";
 import { BarChart3 } from "lucide-react";
-import { intlLocale, orderedOptions, t, type DatabaseProperty, type DatabaseRow, type DateValue } from "@nootion/shared";
+import { intlLocale, orderedOptions, t, type DatabaseProperty, type DatabaseRow, type DateValue } from "@nibloft/shared";
 import { useUserDirectory } from "../../lib/queries";
 import { pageTitle } from "../../lib/tree";
 import { pageIcon } from "../../lib/icons";

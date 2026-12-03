@@ -17,7 +17,7 @@ import { TasksListView } from "../tasks/TasksWidget";
 import { ChartView } from "./widgets/Chart";
 import { ClockView, CountdownView, PomodoroView, ProgressView } from "./widgets/Time";
 import { CarouselView, HabitView, QuoteView, WeatherView } from "./widgets/Extra";
-import { DRAWING_DEFAULT_HEIGHT, drawingHeight, intlLocale, reminderTime, t, videoSource } from "@nootion/shared";
+import { DRAWING_DEFAULT_HEIGHT, drawingHeight, intlLocale, reminderTime, t, videoSource } from "@nibloft/shared";
 import { formatMentionDate } from "../lib/reminders";
 import { randomId } from "../lib/browser";
 

@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { t, type PublicLinkLock, type PublicLinkProtectionInput } from "@nootion/shared";
+import { t, type PublicLinkLock, type PublicLinkProtectionInput } from "@nibloft/shared";
 import { hashPassword } from "./auth/password.js";
 import { HttpError } from "./http.js";
 import { secretKey } from "./secrets.js";
@@ -16,7 +16,7 @@ import { secretKey } from "./secrets.js";
 
 /** How long a typed password is remembered, unless the link ends sooner. */
 export const UNLOCK_TTL_MS = 12 * 60 * 60 * 1000;
-export const UNLOCK_COOKIE = "nootion_unlock";
+export const UNLOCK_COOKIE = "nibloft_unlock";
 
 /** Password attempts allowed per link and per minute, whoever makes them. */
 export const UNLOCK_ATTEMPTS_PER_MINUTE = 10;

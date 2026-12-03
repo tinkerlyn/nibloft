@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { and, eq, gte, inArray, type SQL } from "drizzle-orm";
-import { atLeast, dayString, nextTaskDay, parseTaskRepeat, TASKS_DONE_DAYS, type PageRole, type TaskEntry, type TasksResponse } from "@nootion/shared";
+import { atLeast, dayString, nextTaskDay, parseTaskRepeat, TASKS_DONE_DAYS, type PageRole, type TaskEntry, type TasksResponse } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages, pageTasks } from "./db/schema.js";
 import { CONTENT_FIELD, prosemirrorToText, type ProseMirrorNode } from "./collab.js";

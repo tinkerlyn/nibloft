@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completion, localeLabel, matchLocale, tIn, type Catalogue, type Locale } from "@nootion/shared";
+import { completion, localeLabel, matchLocale, tIn, type Catalogue, type Locale } from "@nibloft/shared";
 import { CATALOGUES } from "../../../packages/shared/src/i18n/index.js";
 import { en } from "../../../packages/shared/src/i18n/en.js";
 import { fr } from "../../../packages/shared/src/i18n/fr.js";

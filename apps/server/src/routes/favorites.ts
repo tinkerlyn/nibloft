@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, asc, eq, max } from "drizzle-orm";
-import { reorderFavoritesInput, type PageSummary } from "@nootion/shared";
+import { reorderFavoritesInput, type PageSummary } from "@nibloft/shared";
 import { favorites } from "../db/schema.js";
 import { parseBody, requireUser } from "../http.js";
 import { getPageRole, requirePageRole } from "../permissions.js";

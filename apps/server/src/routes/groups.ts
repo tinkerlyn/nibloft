@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, eq } from "drizzle-orm";
-import { createGroupInput, groupMemberInput, t, updateGroupInput } from "@nootion/shared";
+import { createGroupInput, groupMemberInput, t, updateGroupInput } from "@nibloft/shared";
 import { audit, personTarget } from "../audit.js";
 import { groupMembers, groups, users } from "../db/schema.js";
 import { HttpError, parseBody, requireAdmin, requireUser } from "../http.js";

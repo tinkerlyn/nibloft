@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, isNotNull, lt, notExists, or } from "drizzle-orm";
-import { API_TOKEN_PREFIX, type OauthAuthorizeInput } from "@nootion/shared";
+import { API_TOKEN_PREFIX, type OauthAuthorizeInput } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { apiTokens, oauthClients, oauthCodes, users } from "./db/schema.js";
 import { hashToken, newToken } from "./auth/tokens.js";

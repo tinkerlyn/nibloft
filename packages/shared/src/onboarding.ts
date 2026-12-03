@@ -1,6 +1,6 @@
 /** What the app offers someone who signs in: the guided tour (new accounts) and the setup assistant (first administrator). */
 export interface OnboardingState {
-  /** The guided tour of what Nootion can do is still to be shown to this account. */
+  /** The guided tour of what Nibloft can do is still to be shown to this account. */
   tour: boolean;
   /** An administrator who hasn't finished (or skipped) the setup assistant of a new server. */
   setup: boolean;

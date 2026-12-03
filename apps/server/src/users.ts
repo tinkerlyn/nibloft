@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { isLocale, t, type Locale, type PublicUser, type UserRole } from "@nootion/shared";
+import { isLocale, t, type Locale, type PublicUser, type UserRole } from "@nibloft/shared";
 import { sql } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import { users, workspaceMembers, workspaces } from "./db/schema.js";

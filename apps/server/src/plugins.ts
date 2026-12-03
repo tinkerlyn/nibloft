@@ -23,7 +23,7 @@ import {
   localized,
   currentLocale,
   type Locale,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { attachments, pluginUserData, plugins } from "./db/schema.js";
 import { fileStore, streamToTemp } from "./files.js";
@@ -31,7 +31,7 @@ import { HttpError, notFound, unauthorized } from "./http.js";
 import { getPageRole, requirePageRole } from "./permissions.js";
 import { parseMarkdown } from "./markdown-in.js";
 import type { ProseMirrorNode } from "./collab.js";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 /** Files a plugin may ship in its assets/ folder, by extension. */
 const ASSET_TYPES: Record<string, string> = {
@@ -95,7 +95,7 @@ export interface PluginAttachment {
   url: string;
 }
 
-/** The object given to a plugin's server code: `export function activate(nootion) { … }`. */
+/** The object given to a plugin's server code: `export function activate(nibloft) { … }`. */
 export interface ServerPluginApi {
   id: string;
   /** Setting values (passwords decrypted). The plugin is restarted when they change. */
@@ -142,7 +142,7 @@ export interface ServerPluginApi {
   stream: (data: Readable | AsyncIterable<string | Buffer>, contentType?: string) => PluginStream;
   /** Page blocks (as in the editor) from Markdown: headings, lists, to-dos, quotes, code, tables, links… */
   markdown: (text: string) => ProseMirrorNode[];
-  /** Address of Nootion as people open it (APP_URL), without a trailing slash. */
+  /** Address of Nibloft as people open it (APP_URL), without a trailing slash. */
   appUrl: string;
   /**
    * For addresses people type: `request(url, { maxRedirects, maxBytes, allowPrivate… })` is an http(s) request that
@@ -150,7 +150,7 @@ export interface ServerPluginApi {
    */
   net: { request: typeof outboundRequest; isPrivateAddress: typeof isPrivateAddress };
   /**
-   * Calls Nootion's API as a user, with their rights (as if they had made the request): request(userId, "POST",
+   * Calls Nibloft's API as a user, with their rights (as if they had made the request): request(userId, "POST",
    * "/databases/<id>/query", { limit: 100 }). Resolves with the JSON answer; throws an HttpError on an error.
    */
   request: <T = any>(userId: string, method: Method, path: string, body?: unknown) => Promise<T>;
@@ -209,8 +209,8 @@ export class PluginManager {
       onAttachment?: () => void;
     },
   ) {
-    this.key = secretKey(opts.appSecret, "nootion-plugin-settings");
-    this.userKey = secretKey(opts.appSecret, "nootion-plugin-user-data");
+    this.key = secretKey(opts.appSecret, "nibloft-plugin-settings");
+    this.userKey = secretKey(opts.appSecret, "nibloft-plugin-user-data");
   }
 
   /** Reads every manifest, then starts the enabled plugins. */
@@ -373,7 +373,7 @@ export class PluginManager {
       // The query string makes Node load the code again after an update or a restart of the plugin.
       const mod = await import(`${pathToFileURL(this.resolveFile(p.dir, p.manifest.server)).href}?v=${Date.now()}`);
       const activate = mod.activate ?? mod.default;
-      if (typeof activate !== "function") throw new Error("the server code must export an activate(nootion) function");
+      if (typeof activate !== "function") throw new Error("the server code must export an activate(nibloft) function");
       const result = await activate(api);
       runtime.deactivate = typeof mod.deactivate === "function" ? mod.deactivate : typeof result === "function" ? result : undefined;
     } catch (e) {

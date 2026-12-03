@@ -1,5 +1,5 @@
 import { CloudOff, RefreshCw, TriangleAlert, X } from "lucide-react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { useOnline } from "../lib/api";
 import { dismissFailures, useOfflineQueue } from "../lib/offline";
 

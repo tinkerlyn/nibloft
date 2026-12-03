@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { and, eq, isNotNull, lte } from "drizzle-orm";
-import { atLeast, dayIn, intlLocale, nextOccurrence, recurrenceInput, tIn, type Locale, type Recurrence, type RecurrenceRule } from "@nootion/shared";
+import { atLeast, dayIn, intlLocale, nextOccurrence, recurrenceInput, tIn, type Locale, type Recurrence, type RecurrenceRule } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { recurrences, users } from "./db/schema.js";
 import { getPageMeta } from "./pages.js";

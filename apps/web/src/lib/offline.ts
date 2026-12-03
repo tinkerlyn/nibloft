@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { CellValue, DatabaseData, DatabaseRow, PageDetail } from "@nootion/shared";
+import type { CellValue, DatabaseData, DatabaseRow, PageDetail } from "@nibloft/shared";
 import { api, ApiError, isOfflineError, isOnline } from "./api";
 
 /**
@@ -14,8 +14,8 @@ export interface QueuedChange {
   body: Record<string, unknown>;
 }
 
-const QUEUE_KEY = "nootion-offline-queue";
-const USER_KEY = "nootion-offline-user";
+const QUEUE_KEY = "nibloft-offline-queue";
+const USER_KEY = "nibloft-offline-user";
 
 function load(): QueuedChange[] {
   try {
@@ -196,12 +196,12 @@ export async function clearOfflineData() {
     // Nothing saved.
   }
   await Promise.all([
-    "caches" in window ? caches.delete("nootion-api") : null,
+    "caches" in window ? caches.delete("nibloft-api") : null,
     indexedDB.databases?.().then((dbs) => Promise.all(dbs.filter((d) => d.name?.startsWith(PAGE_DB_PREFIX)).map((d) => deleteDb(d.name!)))),
   ]).catch(() => {});
 }
 
-export const PAGE_DB_PREFIX = "nootion-page-";
+export const PAGE_DB_PREFIX = "nibloft-page-";
 
 const deleteDb = (name: string) =>
   new Promise<void>((resolve) => {

@@ -31,7 +31,7 @@ import {
   type SelectOption,
   type ViewColumn,
   type ViewOwner,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { Cell } from "./Cell";
 import { PropertyMenu } from "./PropertyMenu";
 import { PropertyIcon } from "./icons";
@@ -49,7 +49,7 @@ import { useIsMobile } from "../lib/mobile";
 import { OptionChip } from "./OptionPicker";
 import { useSession } from "../lib/session";
 import { pageTitle } from "../lib/tree";
-import { CREATABLE_TYPES } from "@nootion/shared";
+import { CREATABLE_TYPES } from "@nibloft/shared";
 import { usePluginPropertyTypes } from "../plugins/registry";
 import { pageIcon } from "../lib/icons";
 import { RowMenu } from "./RowMenu";

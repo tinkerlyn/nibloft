@@ -49,7 +49,7 @@ const TEXTS = {
     openDb: "Open the database",
     otherDb: "Show another database",
     unplaced: "{n} rows without coordinates aren't on the map.",
-    insecure: "Your position needs a secure (https) connection to Nootion.",
+    insecure: "Your position needs a secure (https) connection to Nibloft.",
     denied: "Your position wasn't given (check the browser's permission).",
     noGeo: "This browser doesn't give its position.",
     readOnly: "You can't add places to this database.",
@@ -109,7 +109,7 @@ const TEXTS = {
     openDb: "Ouvrir la base",
     otherDb: "Afficher une autre base",
     unplaced: "{n} lignes sans coordonnées ne sont pas sur la carte.",
-    insecure: "Votre position demande une connexion sécurisée (https) à Nootion.",
+    insecure: "Votre position demande une connexion sécurisée (https) à Nibloft.",
     denied: "Votre position n'a pas été donnée (vérifiez l'autorisation du navigateur).",
     noGeo: "Ce navigateur ne donne pas sa position.",
     readOnly: "Vous ne pouvez pas ajouter de lieux à cette base.",
@@ -163,7 +163,7 @@ const CSS = `
 .mp-wrap { position: relative; }
 .mp-map { height: min(62vh, 460px); min-height: 260px; z-index: 0; }
 .mp-adding .mp-map, .mp-adding .mp-map .leaflet-grab { cursor: crosshair; }
-.nootion-content .mp-map img, .mp-map img { margin: 0 !important; border-radius: 0 !important; max-width: none !important; }
+.nibloft-content .mp-map img, .mp-map img { margin: 0 !important; border-radius: 0 !important; max-width: none !important; }
 .mp-hint { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 1000; background: rgba(17,17,17,.82); color: #fff; font-size: 12px; padding: 5px 10px; border-radius: 6px; max-width: calc(100% - 100px); text-align: center; pointer-events: none; }
 .mp-card { position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 1000; margin: 0 auto; max-width: 420px; background: #fff; color: #111; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.25); padding: 10px 12px; font-size: 13px; }
 .dark .mp-card { background: #262626; color: #eee; }
@@ -251,21 +251,21 @@ const norm = (s) =>
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase();
 
-export function activate(nootion) {
-  const { React } = nootion;
+export function activate(nibloft) {
+  const { React } = nibloft;
   const { useEffect, useMemo, useRef, useState, useCallback } = React;
   const h = React.createElement;
-  const T = TEXTS[nootion.locale] ?? TEXTS.en;
+  const T = TEXTS[nibloft.locale] ?? TEXTS.en;
   const fmt = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
   const message = (e) => (e instanceof Error ? e.message : String(e));
   const pageUrl = (id) => `/page/${id}`;
-  const assets = `/api/plugins/${nootion.id}/assets/leaflet`;
-  const distanceText = (km) => (km < 1 ? fmt(T.m, { n: Math.round(km * 100) * 10 }) : fmt(T.km, { n: km < 10 ? km.toFixed(1).replace(".", nootion.locale === "fr" ? "," : ".") : Math.round(km).toLocaleString(nootion.locale) }));
+  const assets = `/api/plugins/${nibloft.id}/assets/leaflet`;
+  const distanceText = (km) => (km < 1 ? fmt(T.m, { n: Math.round(km * 100) * 10 }) : fmt(T.km, { n: km < 10 ? km.toFixed(1).replace(".", nibloft.locale === "fr" ? "," : ".") : Math.round(km).toLocaleString(nibloft.locale) }));
   const isEmoji = (icon) => typeof icon === "string" && icon.length > 0 && icon.length <= 8 && !icon.includes("/");
 
-  if (!document.getElementById("nootion-map-css")) {
+  if (!document.getElementById("nibloft-map-css")) {
     const style = document.createElement("style");
-    style.id = "nootion-map-css";
+    style.id = "nibloft-map-css";
     style.textContent = CSS;
     document.head.appendChild(style);
   }
@@ -277,9 +277,9 @@ export function activate(nootion) {
     if (window.L?.map) return Promise.resolve(window.L);
     if (leaflet) return leaflet;
     leaflet = new Promise((resolve, reject) => {
-      if (!document.getElementById("nootion-leaflet-css")) {
+      if (!document.getElementById("nibloft-leaflet-css")) {
         const link = document.createElement("link");
-        link.id = "nootion-leaflet-css";
+        link.id = "nibloft-leaflet-css";
         link.rel = "stylesheet";
         link.href = `${assets}/leaflet.css`;
         document.head.appendChild(link);
@@ -297,7 +297,7 @@ export function activate(nootion) {
   }
 
   let config = null;
-  const loadConfig = () => (config ??= nootion.api("/config").catch((e) => ((config = null), Promise.reject(e))));
+  const loadConfig = () => (config ??= nibloft.api("/config").catch((e) => ((config = null), Promise.reject(e))));
 
   /** Address search, shared by the block and the "Place" cell: results a moment after typing stops. */
   function useSearch(query) {
@@ -311,7 +311,7 @@ export function activate(nootion) {
       let gone = false;
       setState((s) => ({ ...s, busy: true }));
       const timer = setTimeout(() => {
-        nootion
+        nibloft
           .api(`/search?q=${encodeURIComponent(q)}`)
           .then((r) => !gone && setState({ results: r.results, busy: false, error: null, for: q }))
           .catch((e) => !gone && setState({ results: [], busy: false, error: message(e), for: q }));
@@ -350,7 +350,7 @@ export function activate(nootion) {
     const [error, setError] = useState(null);
     useEffect(() => {
       if (!editable) return;
-      nootion
+      nibloft
         .api("/databases")
         .then((r) => setDbs(r.databases))
         .catch((e) => setError(message(e)));
@@ -359,7 +359,7 @@ export function activate(nootion) {
       setBusy(true);
       setError(null);
       try {
-        const { databaseId } = await nootion.api("/databases", { method: "POST", body: { pageId } });
+        const { databaseId } = await nibloft.api("/databases", { method: "POST", body: { pageId } });
         setData({ databaseId });
       } catch (e) {
         setError(message(e));
@@ -451,7 +451,7 @@ export function activate(nootion) {
 
     const load = useCallback(async () => {
       try {
-        const r = await nootion.api(`/places?db=${encodeURIComponent(data.databaseId)}`);
+        const r = await nibloft.api(`/places?db=${encodeURIComponent(data.databaseId)}`);
         setInfo(r);
         setError(null);
       } catch (e) {
@@ -483,7 +483,7 @@ export function activate(nootion) {
           if (gone || !mapEl.current) return;
           L.current = leafletLib;
           const m = leafletLib.map(mapEl.current, { worldCopyJump: true, zoomControl: true }).setView([46.6, 2.4], 5);
-          // OpenStreetMap's tile servers refuse requests without a Referer, and Nootion's pages send none by default
+          // OpenStreetMap's tile servers refuse requests without a Referer, and Nibloft's pages send none by default
           // (Referrer-Policy: same-origin): the tiles send this site's address, nothing more.
           leafletLib.tileLayer(cfg.tileUrl, { maxZoom: 19, attribution: cfg.attribution, referrerPolicy: "strict-origin-when-cross-origin" }).addTo(m);
           layer.current = leafletLib.layerGroup().addTo(m);
@@ -592,7 +592,7 @@ export function activate(nootion) {
             marker.dragging.disable();
             const { lat, lng } = marker.getLatLng();
             try {
-              await nootion.api(`/places/${p.id}`, { method: "PATCH", body: { db: data.databaseId, lat, lng } });
+              await nibloft.api(`/places/${p.id}`, { method: "PATCH", body: { db: data.databaseId, lat, lng } });
               await load();
             } catch (e) {
               setError(message(e));
@@ -616,7 +616,7 @@ export function activate(nootion) {
       setAdding(false);
       setDraft({ lat: at.lat, lng: at.lng, title: found?.name ?? "", address: found?.label ?? "", country: found?.country ?? null, status: defaultStatus(), looking: !found, busy: false, error: null });
       if (!found) {
-        nootion
+        nibloft
           .api(`/reverse?lat=${at.lat}&lng=${at.lng}`)
           .then(({ result }) =>
             setDraft((d) =>
@@ -651,7 +651,7 @@ export function activate(nootion) {
     const saveDraft = async () => {
       setDraft((d) => ({ ...d, busy: true, error: null }));
       try {
-        await nootion.api("/places", {
+        await nibloft.api("/places", {
           method: "POST",
           body: { db: data.databaseId, title: draft.title.trim(), lat: draft.lat, lng: draft.lng, address: draft.address || null, country: draft.country, status: draft.status },
         });
@@ -936,7 +936,7 @@ export function activate(nootion) {
     const [error, setError] = useState(null);
     const [locating, setLocating] = useState(false);
     const search = useSearch(query);
-    const { Modal, Button } = nootion.ui;
+    const { Modal, Button } = nibloft.ui;
     const save = () => {
       if (!text.trim()) return close({ value: null });
       const c = parseCoords(text);
@@ -1024,7 +1024,7 @@ export function activate(nootion) {
     const osm = c ? `https://www.openstreetmap.org/?mlat=${c.lat}&mlon=${c.lng}#map=15/${c.lat}/${c.lng}` : null;
     const edit = async (e) => {
       e.stopPropagation();
-      const r = await nootion.ui.showDialog((close) => h(PlaceDialog, { value, close }));
+      const r = await nibloft.ui.showDialog((close) => h(PlaceDialog, { value, close }));
       if (r) setValue(r.value);
     };
     if (!editable) {
@@ -1038,6 +1038,6 @@ export function activate(nootion) {
     );
   }
 
-  nootion.registerBlock("map", MapBlock);
-  nootion.registerPropertyType("place", { Cell: PlaceCell });
+  nibloft.registerBlock("map", MapBlock);
+  nibloft.registerPropertyType("place", { Cell: PlaceCell });
 }

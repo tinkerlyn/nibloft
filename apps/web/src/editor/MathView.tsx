@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { Popover } from "../database/Popover";
 import { renderMath, renderedNow, type Rendered } from "./math";
 
@@ -8,7 +8,7 @@ import { renderMath, renderedNow, type Rendered } from "./math";
 const DELAY = 120;
 
 /** Asked by the editor to open an equation's editor (a new equation, or Enter on a selected one). */
-export const MATH_EDIT_EVENT = "nootion-math-edit";
+export const MATH_EDIT_EVENT = "nibloft-math-edit";
 
 /** The equation drawn from `latex`, as soon as KaTeX has it: at once when it was drawn before. */
 function useRendered(latex: string, display: boolean, delay = 0): Rendered | null {

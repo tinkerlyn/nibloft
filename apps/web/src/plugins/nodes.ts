@@ -1,6 +1,6 @@
 import { Node } from "@tiptap/core";
 import { ReactNodeViewRenderer } from "@tiptap/react";
-import { pluginNodeName, type ClientPluginInfo } from "@nootion/shared";
+import { pluginNodeName, type ClientPluginInfo } from "@nibloft/shared";
 import { PluginBlockView, type PluginNodeOptions } from "./PluginBlockView";
 
 /**

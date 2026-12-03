@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Repeat } from "lucide-react";
-import { parseTaskRepeat, t, taskRepeatString, type TaskRepeat, type TaskRepeatUnit } from "@nootion/shared";
+import { parseTaskRepeat, t, taskRepeatString, type TaskRepeat, type TaskRepeatUnit } from "@nibloft/shared";
 import { Button, CancelButton, Modal, Select } from "../components/ui";
 import { taskRepeatLabel, weekdayName } from "./taskRepeat";
 

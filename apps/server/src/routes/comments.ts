@@ -15,7 +15,7 @@ import {
   type CommentNotification,
   type CommentThread,
   type Locale,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { commentNotifications, comments, commentThreads, pageMentions, pages, users } from "../db/schema.js";
 import { listPageMentions } from "../mentions.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";

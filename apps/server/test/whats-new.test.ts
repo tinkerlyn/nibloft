@@ -53,12 +53,12 @@ describe("what's new", () => {
   let app: FastifyInstance;
   let boris: Client;
   beforeEach(async () => {
-    process.env.NOOTION_VERSION = "3.3.0";
+    process.env.NIBLOFT_VERSION = "3.3.0";
     app = await makeApp();
     boris = await setupAdmin(app);
   });
   afterEach(async () => {
-    delete process.env.NOOTION_VERSION;
+    delete process.env.NIBLOFT_VERSION;
     await app.close();
   });
 
@@ -89,7 +89,7 @@ describe("what's new", () => {
   });
 
   it("stays quiet in development and for visitors", async () => {
-    process.env.NOOTION_VERSION = "develop";
+    process.env.NIBLOFT_VERSION = "develop";
     app.db.update(users).set({ seenVersion: "3.0.0" }).run();
     expect((await boris.get("/api/whats-new")).json().releases).toEqual([]);
     expect((await app.inject({ method: "GET", url: "/api/whats-new" })).statusCode).toBe(401);

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check } from "lucide-react";
-import { t, type CaptureInput, type PageSummary } from "@nootion/shared";
+import { t, type CaptureInput, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { Button, CancelButton, Modal } from "./ui";

@@ -1,6 +1,6 @@
 import type { Editor } from "@tiptap/core";
 import { ApiError } from "../lib/api";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 export interface UploadedFile {
   id: string;

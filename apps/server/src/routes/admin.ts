@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
-import { createInvitationInput, tIn, updateUserInput, type GuestInfo, type InvitationInfo, type Locale } from "@nootion/shared";
+import { createInvitationInput, tIn, updateUserInput, type GuestInfo, type InvitationInfo, type Locale } from "@nibloft/shared";
 import { and, count, desc, eq, isNull, ne } from "drizzle-orm";
 import { deleteUserSessions } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
@@ -10,7 +10,7 @@ import { HttpError, notFound, parseBody, requireAdmin } from "../http.js";
 import { toPublicUser } from "../users.js";
 import { clearTwoFactor } from "./two-factor.js";
 import { audit, personTarget } from "../audit.js";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 

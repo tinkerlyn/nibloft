@@ -8,7 +8,7 @@ import { IndexeddbPersistence } from "y-indexeddb";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { Copy, ExternalLink, Plus, RefreshCw, Unlink } from "lucide-react";
-import { atLeast, t, type ClientPluginInfo, type PageSummary, type SyncedBlockInfo, type SyncedBlockSummary, type UserDirectoryEntry, type GroupSummary } from "@nootion/shared";
+import { atLeast, t, type ClientPluginInfo, type PageSummary, type SyncedBlockInfo, type SyncedBlockSummary, type UserDirectoryEntry, type GroupSummary } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { PAGE_DB_PREFIX } from "../lib/offline";
 import { useSession } from "../lib/session";
@@ -244,7 +244,7 @@ function InnerEditor({
         BlockShortcuts,
       ],
       editorProps: {
-        attributes: { class: "nootion-content synced-block-content", "aria-label": t("synced.name") },
+        attributes: { class: "nibloft-content synced-block-content", "aria-label": t("synced.name") },
         handlePaste: (_view, event) => {
           const files = Array.from(event.clipboardData?.files ?? []);
           if (!files.length || !editorRef.current?.isEditable) return false;

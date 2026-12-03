@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { t, type GroupSummary, type UserDirectoryEntry } from "@nootion/shared";
+import { t, type GroupSummary, type UserDirectoryEntry } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, Select } from "./ui";
 

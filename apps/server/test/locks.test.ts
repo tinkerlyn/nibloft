@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import WebSocket from "ws";
 import * as Y from "yjs";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
-import type { DatabaseData, TasksResponse } from "@nootion/shared";
+import type { DatabaseData, TasksResponse } from "@nibloft/shared";
 import { workspaceMembers, workspaces } from "../src/db/schema.js";
 import { applyChanges, changesSince, type SyncChange } from "../src/sync.js";
 import { readContent } from "../src/collab.js";

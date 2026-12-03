@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CalendarClock, KeyRound } from "lucide-react";
-import { currentLocale, PUBLIC_LINK_PASSWORD_MIN, t, type PublicLinkProtectionInput } from "@nootion/shared";
+import { currentLocale, PUBLIC_LINK_PASSWORD_MIN, t, type PublicLinkProtectionInput } from "@nibloft/shared";
 import { Button, ErrorText, Select } from "./ui";
 
 const DAY = 86_400_000;

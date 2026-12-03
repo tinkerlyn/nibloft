@@ -1,4 +1,4 @@
-//! "On this computer": Nootion's own server, run by the app in the background, with its data in the app's folder.
+//! "On this computer": Nibloft's own server, run by the app in the background, with its data in the app's folder.
 //!
 //! The server is the same as on a NAS (apps/server), run by a Node binary shipped with the app. It listens on
 //! 127.0.0.1 only, on a port chosen once and kept (the web app's offline data and session belong to that address).
@@ -64,7 +64,7 @@ fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
 fn node_binary() -> PathBuf {
     let exe = |name: &str| if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-        let shipped = dir.join(exe("nootion-node"));
+        let shipped = dir.join(exe("nibloft-node"));
         if shipped.exists() {
             return shipped;
         }
@@ -111,7 +111,7 @@ fn for_node(path: &Path) -> PathBuf {
 }
 
 fn user_name() -> String {
-    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "Nootion".into())
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "Nibloft".into())
 }
 
 impl Local {
@@ -166,11 +166,11 @@ impl Local {
             .env("DATA_DIR", &data)
             .env("WEB_DIR", server.join("web"))
             .env("UPDATE_CHECK", "false")
-            .env("NOOTION_VERSION", env!("NOOTION_DESKTOP_VERSION"))
+            .env("NIBLOFT_VERSION", env!("NIBLOFT_DESKTOP_VERSION"))
             .env("TRUST_PROXY", "false")
-            .env("NOOTION_DESKTOP_TOKEN", &token)
-            .env("NOOTION_DESKTOP_USER", user_name())
-            .env("NOOTION_DESKTOP_PARENT_PID", std::process::id().to_string())
+            .env("NIBLOFT_DESKTOP_TOKEN", &token)
+            .env("NIBLOFT_DESKTOP_USER", user_name())
+            .env("NIBLOFT_DESKTOP_PARENT_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log);
@@ -191,7 +191,7 @@ impl Local {
         let url = format!("http://127.0.0.1:{}/api/desktop/quit", running.port);
         let _ = reqwest::blocking::Client::new()
             .post(url)
-            .header("x-nootion-desktop-token", &running.token)
+            .header("x-nibloft-desktop-token", &running.token)
             .timeout(Duration::from_secs(3))
             .send();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -229,7 +229,7 @@ pub async fn sign_in_url(port: u16, token: &str) -> Result<String, String> {
     }
     let res = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/api/desktop/ticket"))
-        .header("x-nootion-desktop-token", token)
+        .header("x-nibloft-desktop-token", token)
         .timeout(Duration::from_secs(10))
         .send()
         .await
@@ -244,7 +244,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let dir = std::env::temp_dir().join(format!("nootion-local-test-{}", random_hex(4)));
+        let dir = std::env::temp_dir().join(format!("nibloft-local-test-{}", random_hex(4)));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         assert!(load_settings(&path).port.is_none());
@@ -258,17 +258,17 @@ mod tests {
     fn verbatim_paths() {
         let plain = |p: &str| without_verbatim_prefix(p);
         assert_eq!(
-            plain(r"\\?\C:\Users\Ana\AppData\Local\Nootion\local-server").as_deref(),
-            Some(r"C:\Users\Ana\AppData\Local\Nootion\local-server")
+            plain(r"\\?\C:\Users\Ana\AppData\Local\Nibloft\local-server").as_deref(),
+            Some(r"C:\Users\Ana\AppData\Local\Nibloft\local-server")
         );
-        assert_eq!(plain(r"\\?\d:\Nootion").as_deref(), Some(r"d:\Nootion"));
-        assert_eq!(plain(r"\\?\UNC\nas\share\Nootion").as_deref(), Some(r"\\nas\share\Nootion"));
+        assert_eq!(plain(r"\\?\d:\Nibloft").as_deref(), Some(r"d:\Nibloft"));
+        assert_eq!(plain(r"\\?\UNC\nas\share\Nibloft").as_deref(), Some(r"\\nas\share\Nibloft"));
         // Already plain, or a verbatim path with no drive letter: left alone.
         assert_eq!(plain(r"C:\Users\Ana"), None);
-        assert_eq!(plain("/home/ana/.local/share/nootion"), None);
-        assert_eq!(plain(r"\\?\Volume{0b1f}\Nootion"), None);
-        assert_eq!(for_node(Path::new("/opt/Nootion/local-server")), PathBuf::from("/opt/Nootion/local-server"));
-        assert_eq!(for_node(Path::new(r"\\?\C:\Nootion")), PathBuf::from(r"C:\Nootion"));
+        assert_eq!(plain("/home/ana/.local/share/nibloft"), None);
+        assert_eq!(plain(r"\\?\Volume{0b1f}\Nibloft"), None);
+        assert_eq!(for_node(Path::new("/opt/Nibloft/local-server")), PathBuf::from("/opt/Nibloft/local-server"));
+        assert_eq!(for_node(Path::new(r"\\?\C:\Nibloft")), PathBuf::from(r"C:\Nibloft"));
     }
 
     #[test]

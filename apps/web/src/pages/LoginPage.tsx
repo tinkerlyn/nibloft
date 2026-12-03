@@ -6,7 +6,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { t, type SsoInfo } from "@nootion/shared";
+import { t, type SsoInfo } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { useSession } from "../lib/session";
 import { AuthCard, Button, ErrorText, Field } from "../components/ui";

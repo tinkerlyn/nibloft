@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { createApiTokenInput, t } from "@nootion/shared";
+import { createApiTokenInput, t } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getWorkspaceRole } from "../permissions.js";
 import { createApiToken, deleteApiToken, listActivity, listApiTokens } from "../api-tokens.js";

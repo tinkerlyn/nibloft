@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
 import { Bell, Copy, Home, Inbox, Library, ListChecks, Pin, PinOff, Plus, RefreshCw, Settings, Trash2, User, Users, Waypoints, X } from "lucide-react";
-import { t, type PageSummary } from "@nootion/shared";
+import { t, type PageSummary } from "@nibloft/shared";
 import {
   activate,
   close,
@@ -27,7 +27,7 @@ import { Popover } from "../database/Popover";
 import { toElement, type MenuAnchor } from "./PageMenu";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
 
-const TAB_TYPE = "application/x-nootion-tab";
+const TAB_TYPE = "application/x-nibloft-tab";
 
 /** The places of the app a tab can show (not the setup assistant, public links or the API). */
 const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin)?\/?$/;

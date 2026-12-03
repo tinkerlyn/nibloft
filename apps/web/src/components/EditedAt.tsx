@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
-import { intlLocale, t } from "@nootion/shared";
+import { intlLocale, t } from "@nibloft/shared";
 import { useLastSaved } from "../lib/saved";
 
 const time = (d: Date) => new Intl.DateTimeFormat(intlLocale(), { hour: "2-digit", minute: "2-digit" }).format(d);

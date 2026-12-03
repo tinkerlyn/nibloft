@@ -10,7 +10,7 @@ import { getChain, getPageRole, isTrashed } from "../permissions.js";
 import { inlineSyncedBlocks } from "../synced-blocks.js";
 import { getPageMeta, listDescendants, inTree, toSummary } from "../pages.js";
 import { enrichRows, listProperties, listViews, loadDatabase, toRow } from "../databases.js";
-import { atLeast, calendarSources, publicLinkUnlockInput, t } from "@nootion/shared";
+import { atLeast, calendarSources, publicLinkUnlockInput, t } from "@nibloft/shared";
 
 /** Read-only access through a public link. No account needed. */
 export const publicRoutes: FastifyPluginAsync = async (app) => {

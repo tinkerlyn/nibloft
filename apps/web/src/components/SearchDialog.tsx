@@ -11,7 +11,7 @@ import {
   type SearchDatabase,
   type SearchFilters,
   type SearchResult,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useClosing } from "./ui";
 import { PageGlyph } from "../lib/icons";

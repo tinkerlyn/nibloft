@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { desc, eq } from "drizzle-orm";
-import { customIconUrl, ICON_MAX_BYTES, t, type CustomIcon } from "@nootion/shared";
+import { customIconUrl, ICON_MAX_BYTES, t, type CustomIcon } from "@nibloft/shared";
 import { customIcons } from "../db/schema.js";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { IMAGE_MIME, imageExtension } from "../images.js";

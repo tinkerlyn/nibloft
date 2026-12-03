@@ -16,8 +16,8 @@ beforeEach(async () => {
 
 /** The unlock cookie a response sets, ready for a `cookie` header, with the path it is limited to. */
 function unlockCookie(res: LightMyRequestResponse) {
-  const c = res.cookies.find((x) => x.name === "nootion_unlock");
-  return c ? { header: `nootion_unlock=${c.value}`, path: c.path, httpOnly: c.httpOnly } : null;
+  const c = res.cookies.find((x) => x.name === "nibloft_unlock");
+  return c ? { header: `nibloft_unlock=${c.value}`, path: c.path, httpOnly: c.httpOnly } : null;
 }
 
 const withCookie = (url: string, cookie: string) => app.inject({ method: "GET", url, headers: { cookie } });
@@ -72,8 +72,8 @@ describe("public link with a password", () => {
 
     // A forged or tampered cookie opens nothing.
     const [until, sig] = cookie.header.split("=")[1]!.split(".");
-    expect((await withCookie(`/api/public/${link.token}`, `nootion_unlock=${Number(until) + 1000}.${sig}`)).statusCode).toBe(401);
-    expect((await withCookie(`/api/public/${link.token}`, "nootion_unlock=99999999999999.abc")).statusCode).toBe(401);
+    expect((await withCookie(`/api/public/${link.token}`, `nibloft_unlock=${Number(until) + 1000}.${sig}`)).statusCode).toBe(401);
+    expect((await withCookie(`/api/public/${link.token}`, "nibloft_unlock=99999999999999.abc")).statusCode).toBe(401);
   });
 
   it("changing the password asks visitors again; removing it opens the link to all", async () => {

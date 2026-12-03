@@ -1,7 +1,7 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 /** Narrowest a column gets while resizing, in pixels: enough for a few words on a line. */
 const MIN_WIDTH = 120;

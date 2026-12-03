@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { drawMermaid, useDarkTheme, type Drawn } from "./mermaid";
 
 /** Typing pauses this long before the diagram is drawn again. */

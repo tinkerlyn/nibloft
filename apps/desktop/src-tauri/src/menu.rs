@@ -37,10 +37,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 
     let app_menu = Submenu::with_items(
         app,
-        "Nootion",
+        "Nibloft",
         true,
         &[
-            &PredefinedMenuItem::about(app, Some(tr("À propos de Nootion", "About Nootion")), None)?,
+            &PredefinedMenuItem::about(app, Some(tr("À propos de Nibloft", "About Nibloft")), None)?,
             &PredefinedMenuItem::separator(app)?,
             &switch,
             &PredefinedMenuItem::separator(app)?,

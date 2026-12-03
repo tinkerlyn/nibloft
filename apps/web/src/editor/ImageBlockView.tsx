@@ -23,7 +23,7 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { Popover } from "../database/Popover";
 import { useIsTouch } from "../lib/mobile";
 import { openImageViewer } from "./imageViewer";

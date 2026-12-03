@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { checkTaskInput, t } from "@nootion/shared";
+import { checkTaskInput, t } from "@nibloft/shared";
 import { HttpError, parseBody, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
 import { editContent, readContent } from "../collab.js";

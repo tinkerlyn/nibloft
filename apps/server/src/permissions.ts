@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { atLeast, maxRole, WORKSPACE_ROLE_TO_PAGE_ROLE, type PageKind, type PageRole, type WorkspaceRole } from "@nootion/shared";
+import { atLeast, maxRole, WORKSPACE_ROLE_TO_PAGE_ROLE, type PageKind, type PageRole, type WorkspaceRole } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { effectivePagePermissions, effectiveWorkspaceMembers, groupMembers } from "./db/schema.js";
 import { notFound } from "./http.js";

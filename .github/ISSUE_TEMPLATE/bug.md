@@ -13,6 +13,6 @@ labels: bug
 2.
 
 **Environment**
-- Nootion version (at the bottom of the Administration page):
+- Nibloft version (at the bottom of the Administration page):
 - Setup (Docker version, system, reverse proxy…):
 - Browser:

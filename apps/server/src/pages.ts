@@ -1,5 +1,5 @@
 import { and, asc, eq, isNull, max, sql } from "drizzle-orm";
-import type { PageDetail, PageRole, PageSummary } from "@nootion/shared";
+import type { PageDetail, PageRole, PageSummary } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import type { ChainEntry } from "./permissions.js";

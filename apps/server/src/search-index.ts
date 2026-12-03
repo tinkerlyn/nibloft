@@ -1,5 +1,5 @@
 import { inArray } from "drizzle-orm";
-import { PEOPLE_TYPES, type DatabaseProperty, type PropertyType } from "@nootion/shared";
+import { PEOPLE_TYPES, type DatabaseProperty, type PropertyType } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { users } from "./db/schema.js";
 import { listProperties } from "./databases.js";

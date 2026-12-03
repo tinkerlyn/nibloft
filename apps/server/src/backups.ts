@@ -6,7 +6,7 @@ import { pipeline } from "node:stream/promises";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import yazl from "yazl";
-import { backupScheduleInput, nextOccurrence, t, type BackupSchedule, type BackupScheduleInput } from "@nootion/shared";
+import { backupScheduleInput, nextOccurrence, t, type BackupSchedule, type BackupScheduleInput } from "@nibloft/shared";
 import { HttpError } from "./http.js";
 import { backupSchedules } from "./db/schema.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
@@ -14,7 +14,7 @@ import { fileStore } from "./files.js";
 
 const ROW = "default";
 /** The copies this feature makes, and deletes when there are too many: nothing else in the folder is touched. */
-const COPY = /^nootion-backup-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/;
+const COPY = /^nibloft-backup-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/;
 
 /**
  * A full backup as a zip stream: a consistent copy of the database and every file of the data folder. Restoring =
@@ -26,7 +26,7 @@ export async function fullBackupZip(app: FastifyInstance) {
   const snapshot = path.join(dataDir, `.backup-${randomBytes(6).toString("hex")}.db`);
   await app.db.$client.backup(snapshot);
   const zip = new yazl.ZipFile();
-  zip.addFile(snapshot, "nootion.db");
+  zip.addFile(snapshot, "nibloft.db");
   const addDir = (dir: string, prefix: string) => {
     if (!fs.existsSync(dir)) return;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -43,8 +43,8 @@ export async function fullBackupZip(app: FastifyInstance) {
   if (files.kind === "s3")
     zip.addBuffer(
       Buffer.from(
-        `The attached files of this Nootion are not in this backup: they are kept in ${files.describe()}.\n` +
-          "To restore, unzip this backup into the data folder and start Nootion with the same FILES_S3_* settings.\n",
+        `The attached files of this Nibloft are not in this backup: they are kept in ${files.describe()}.\n` +
+          "To restore, unzip this backup into the data folder and start Nibloft with the same FILES_S3_* settings.\n",
       ),
       "ATTACHED-FILES.txt",
     );
@@ -57,14 +57,14 @@ export async function fullBackupZip(app: FastifyInstance) {
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
-/** "nootion-backup-2026-11-02-0300.zip", in the schedule's time zone: copies sort by name. */
+/** "nibloft-backup-2026-11-02-0300.zip", in the schedule's time zone: copies sort by name. */
 function copyName(at: Date, timeZone: string) {
   const p = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
       .formatToParts(at)
       .map((x) => [x.type, x.value]),
   );
-  return `nootion-backup-${p.year}-${p.month}-${p.day}-${pad(Number(p.hour) % 24)}${p.minute}.zip`;
+  return `nibloft-backup-${p.year}-${p.month}-${p.day}-${pad(Number(p.hour) % 24)}${p.minute}.zip`;
 }
 
 /** When a schedule runs next, from now on; null when paused. */
@@ -155,7 +155,7 @@ async function toFolder(dir: string, file: string, name: string, keep: number) {
 /** The automatic backups: their schedule, kept in the database, and the runs it sets off. */
 export function createBackups(app: FastifyInstance) {
   const { db } = app;
-  const key = secretKey(app.config.appSecret, "nootion-backups");
+  const key = secretKey(app.config.appSecret, "nibloft-backups");
   let running: Promise<void> | null = null;
 
   const row = () => db.select().from(backupSchedules).where(eq(backupSchedules.id, ROW)).get();

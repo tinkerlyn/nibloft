@@ -7,6 +7,6 @@ fn main() {
     let package = fs::read_to_string("../package.json").expect("apps/desktop/package.json");
     let package: serde_json::Value = serde_json::from_str(&package).expect("package.json is JSON");
     let version = package["version"].as_str().expect("a version in package.json");
-    println!("cargo:rustc-env=NOOTION_DESKTOP_VERSION={version}");
+    println!("cargo:rustc-env=NIBLOFT_DESKTOP_VERSION={version}");
     tauri_build::build()
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
-import { notionImportInput, t, type NotionImportStatus } from "@nootion/shared";
+import { notionImportInput, t, type NotionImportStatus } from "@nibloft/shared";
 import { notionConnections } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
@@ -16,7 +16,7 @@ const NOTION_FILE_HOSTS = /(^|\.)(amazonaws\.com|notion\.so|notion-static\.com|n
 /** Import of a Notion workspace into a space, run in the background; the browser follows its progress. */
 export const notionRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
-  const key = secretKey(app.config.appSecret, "nootion-notion-token");
+  const key = secretKey(app.config.appSecret, "nibloft-notion-token");
   // Latest job of each space. Kept in memory: a restart forgets the progress, not what was imported.
   const jobs = new Map<string, ImportJob>();
   const apiOrigin = new URL(app.config.notionApiUrl).origin;

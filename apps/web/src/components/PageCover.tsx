@@ -12,7 +12,7 @@ import {
   type CoverSearchResult,
   type CoverSource,
   type MessageKey,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { Popover } from "../database/Popover";
 import { pickFiles, uploadFile } from "../editor/upload";
 import { api, useOnline } from "../lib/api";
@@ -37,7 +37,7 @@ export interface CoverPatch {
 /** Home pages of the photo libraries, for the credit and the picker's footer. */
 const SOURCE_SITES: Record<CoverSource, string> = {
   openverse: "https://openverse.org",
-  unsplash: "https://unsplash.com/?utm_source=nootion&utm_medium=referral",
+  unsplash: "https://unsplash.com/?utm_source=nibloft&utm_medium=referral",
   pexels: "https://www.pexels.com",
 };
 
@@ -319,7 +319,7 @@ function CoverPicker({
   );
 }
 
-/** Searching one photo library; a click sets the photo as the cover (copied into Nootion first, see COPIED_COVER_SOURCES). */
+/** Searching one photo library; a click sets the photo as the cover (copied into Nibloft first, see COPIED_COVER_SOURCES). */
 function PhotoSearch({ source, pageId, onPick }: { source: CoverSource; pageId: string; onPick: (cover: string, credit: CoverCredit | null) => void }) {
   const [query, setQuery] = useState("");
   const [photos, setPhotos] = useState<CoverPhoto[]>([]);

@@ -1,16 +1,16 @@
 {
-  "name": "nootion",
+  "name": "nibloft",
   "private": true,
   "version": "4.3.1",
   "license": "AGPL-3.0-only",
   "packageManager": "pnpm@10.28.0",
   "scripts": {
     "dev": "pnpm --parallel --filter ./apps/* dev",
-    "build": "pnpm --filter @nootion/web build && pnpm --filter @nootion/server build",
+    "build": "pnpm --filter @nibloft/web build && pnpm --filter @nibloft/server build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
-    "i18n:check": "pnpm --filter @nootion/shared i18n:check",
+    "i18n:check": "pnpm --filter @nibloft/shared i18n:check",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

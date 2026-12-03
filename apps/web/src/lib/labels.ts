@@ -1,4 +1,4 @@
-import { t, type PageRole, type WorkspaceRole, type WorkspaceSummary } from "@nootion/shared";
+import { t, type PageRole, type WorkspaceRole, type WorkspaceSummary } from "@nibloft/shared";
 
 export const pageRoleLabel = (role: PageRole) =>
   ({ full: t("role.page.full"), editor: t("role.page.editor"), commenter: t("role.page.commenter"), viewer: t("role.page.viewer") })[role];

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Repeat } from "lucide-react";
-import { intlLocale, t, type PageDetail, type Recurrence, type RecurrenceRule } from "@nootion/shared";
+import { intlLocale, t, type PageDetail, type Recurrence, type RecurrenceRule } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useDatabase } from "../database/hooks";
 import { PagePicker } from "../buttons/ButtonEditor";

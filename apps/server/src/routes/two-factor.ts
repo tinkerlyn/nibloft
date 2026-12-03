@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply } from "fastify";
 import { audit } from "../audit.js";
 import QRCode from "qrcode";
-import { appName, t, twoFactorCodeInput, twoFactorPasswordInput, type TwoFactorSetup, type TwoFactorStatus } from "@nootion/shared";
+import { appName, t, twoFactorCodeInput, twoFactorPasswordInput, type TwoFactorSetup, type TwoFactorStatus } from "@nibloft/shared";
 import { and, eq, gt, lt } from "drizzle-orm";
 import { verifyPassword } from "../auth/password.js";
 import { hashToken, newToken } from "../auth/tokens.js";
@@ -12,11 +12,11 @@ import { decryptSecret, encryptSecret, secretKey } from "../secrets.js";
 import { toPublicUser, type UserRow } from "../users.js";
 import { startSession } from "./session-cookie.js";
 
-export const CHALLENGE_COOKIE = "nootion_2fa";
+export const CHALLENGE_COOKIE = "nibloft_2fa";
 const CHALLENGE_MS = 10 * 60_000;
 const CHALLENGE_ATTEMPTS = 5;
 
-const totpKey = (app: FastifyInstance) => secretKey(app.config.appSecret, "nootion-totp");
+const totpKey = (app: FastifyInstance) => secretKey(app.config.appSecret, "nibloft-totp");
 
 /** The password was right: the sign-in waits for the code, behind a short-lived cookie. */
 export function startTwoFactorChallenge(app: FastifyInstance, reply: FastifyReply, userId: string): void {

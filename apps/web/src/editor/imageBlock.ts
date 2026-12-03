@@ -31,7 +31,7 @@ declare module "@tiptap/core" {
  * The image block: the image of the content, with a width set by dragging its sides, an alignment, a caption and a
  * crop. The crop only changes what is shown: the file is kept whole, so it can be undone at any time.
  */
-export const NootionImage = Image.extend({
+export const NibloftImage = Image.extend({
   addAttributes() {
     return {
       ...this.parent?.(),

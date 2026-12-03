@@ -1,6 +1,6 @@
-//! Nootion for Windows, macOS and Linux.
+//! Nibloft for Windows, macOS and Linux.
 //!
-//! The window first shows a small built-in page (`launcher/`) to pick or add a Nootion server, then loads that
+//! The window first shows a small built-in page (`launcher/`) to pick or add a Nibloft server, then loads that
 //! server's own web app: the interface, offline mode and updates all come from the server, as in a browser.
 //! Pages loaded from a server get no access to the app's commands (see `capabilities/default.json`).
 //! "On this computer" runs that same server in the background, with its data in the app's folder (`local.rs`).
@@ -55,7 +55,7 @@ fn launcher_state(app: AppHandle, state: State<'_, AppState>) -> LauncherState {
         profiles: p.sorted(),
         last: p.last.clone(),
         french: french(),
-        version: env!("NOOTION_DESKTOP_VERSION"),
+        version: env!("NIBLOFT_DESKTOP_VERSION"),
         local_available: local::available(&app),
     }
 }
@@ -75,7 +75,7 @@ async fn open_local(
         p.last = Some(LOCAL.into());
         save(&state, &p)?;
     }
-    let _ = window.set_title(if french() { "Sur cet ordinateur · Nootion" } else { "On this computer · Nootion" });
+    let _ = window.set_title(if french() { "Sur cet ordinateur · Nibloft" } else { "On this computer · Nibloft" });
     window.navigate(Url::parse(&url).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
@@ -111,14 +111,14 @@ fn open_server(window: WebviewWindow, state: State<'_, AppState>, id: String) ->
         profile
     };
     let url = Url::parse(&profile.url).map_err(|e| e.to_string())?;
-    let _ = window.set_title(&format!("{} · Nootion", profile.name));
+    let _ = window.set_title(&format!("{} · Nibloft", profile.name));
     window.navigate(url).map_err(|e| e.to_string())
 }
 
 /// Back to the server picker. `?choose` keeps it from reopening the last server by itself.
 pub(crate) fn show_launcher(app: &AppHandle) {
     let Some(window) = app.get_webview_window(MAIN) else { return };
-    let _ = window.set_title("Nootion");
+    let _ = window.set_title("Nibloft");
     if let Ok(url) = launcher_url(app).join("index.html?choose=1") {
         let _ = window.navigate(url);
     }
@@ -147,7 +147,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let handle = app.clone();
     let opener = app.clone();
     WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
-        .title("Nootion")
+        .title("Nibloft")
         .inner_size(1280.0, 840.0)
         .min_inner_size(400.0, 500.0)
         .center()
@@ -163,7 +163,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
                 menu::set_server_items(&handle, true);
             } else if payload.event() == PageLoadEvent::Finished {
                 menu::set_server_items(&handle, false);
-                let _ = window.set_title("Nootion");
+                let _ = window.set_title("Nibloft");
             }
         })
         .build()
@@ -195,7 +195,7 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building Nootion")
+        .expect("error while building Nibloft")
         .run(|app, event| {
             // Quitting closes the local server's database cleanly.
             if let tauri::RunEvent::Exit = event {

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { currentLocale, type PublicUser } from "@nootion/shared";
+import { currentLocale, type PublicUser } from "@nibloft/shared";
 import { api, ApiError } from "./api";
 import { setLocale } from "./i18n";
 import { claimOfflineData, setFlushedHandler, startOfflineSync } from "./offline";

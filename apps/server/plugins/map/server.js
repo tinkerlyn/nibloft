@@ -1,6 +1,6 @@
-// "map" plugin, server side. The places live in an ordinary Nootion database: a row per place, its coordinates in a
+// "map" plugin, server side. The places live in an ordinary Nibloft database: a row per place, its coordinates in a
 // "Place" column ("48.85837, 2.29448", the plugin's own column type) or in two number columns (latitude, longitude).
-// Rows are read and written through Nootion's API as the user, so a person only sees and changes the places they could
+// Rows are read and written through Nibloft's API as the user, so a person only sees and changes the places they could
 // see and change in the database itself. Addresses are looked up with a Nominatim server (OpenStreetMap's by default),
 // called from here so that its usage rules (one request a second, an identified client) are kept in one place.
 
@@ -113,12 +113,12 @@ export function detectColumns(properties, pluginId = "map") {
   return { title, place, lat: lat && lng ? lat : null, lng: lat && lng ? lng : null, address, country, status, sources };
 }
 
-export function activate(nootion) {
-  const lang = () => TEXTS[nootion.locale()] ?? TEXTS.en;
+export function activate(nibloft) {
+  const lang = () => TEXTS[nibloft.locale()] ?? TEXTS.en;
   const text = (key, vars = {}) => lang()[key].replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
-  const fail = (status, code, key, vars) => new nootion.HttpError(status, code, text(key, vars));
-  const api = (user, method, path, body) => nootion.request(user.id, method, path, body);
-  const setting = (key, fallback) => String(nootion.settings[key] ?? "").trim() || fallback;
+  const fail = (status, code, key, vars) => new nibloft.HttpError(status, code, text(key, vars));
+  const api = (user, method, path, body) => nibloft.request(user.id, method, path, body);
+  const setting = (key, fallback) => String(nibloft.settings[key] ?? "").trim() || fallback;
 
   /** Every row of a database (the API gives them a thousand at a time). */
   async function allRows(user, databaseId) {
@@ -134,7 +134,7 @@ export function activate(nootion) {
 
   /** The database's details, or a 404 the user can read. */
   async function database(user, databaseId) {
-    if (typeof databaseId !== "string" || !nootion.pages.role(user.id, databaseId)) throw fail(404, "map_no_database", "noDatabase");
+    if (typeof databaseId !== "string" || !nibloft.pages.role(user.id, databaseId)) throw fail(404, "map_no_database", "noDatabase");
     const { database: db } = await api(user, "GET", `/databases/${databaseId}`).catch(() => {
       throw fail(404, "map_no_database", "noDatabase");
     });
@@ -177,7 +177,7 @@ export function activate(nootion) {
   // --- Creating the database ----------------------------------------------------------------------
 
   async function createDatabase(user, pageId) {
-    const role = typeof pageId === "string" ? nootion.pages.role(user.id, pageId) : null;
+    const role = typeof pageId === "string" ? nibloft.pages.role(user.id, pageId) : null;
     if (!role || role === "viewer" || role === "commenter") throw fail(403, "map_need_page", "needPage");
     const { page } = await api(user, "GET", `/pages/${pageId}`);
     const { database: db } = await api(user, "POST", "/databases", { workspaceId: page.workspaceId, parentId: pageId, title: text("database") });
@@ -189,7 +189,7 @@ export function activate(nootion) {
         { id: "visited", name: text("visited"), color: "green" },
       ],
     });
-    await prop(text("place"), "plugin", { plugin: { id: nootion.id, type: "place" } });
+    await prop(text("place"), "plugin", { plugin: { id: nibloft.id, type: "place" } });
     await prop(text("address"), "text");
     await prop(text("country"), "text");
     return db.id;
@@ -210,14 +210,14 @@ export function activate(nootion) {
   async function geocoder(path, params) {
     const base = setting("geocoderUrl", DEFAULT_GEOCODER).replace(/\/+$/, "");
     const email = setting("contactEmail", "");
-    const query = new URLSearchParams({ format: "jsonv2", addressdetails: "1", "accept-language": nootion.locale(), ...params, ...(email ? { email } : {}) });
+    const query = new URLSearchParams({ format: "jsonv2", addressdetails: "1", "accept-language": nibloft.locale(), ...params, ...(email ? { email } : {}) });
     const url = `${base}/${path}?${query}`;
     const hit = cache.get(url);
     if (hit && hit.at > Date.now() - CACHE_TTL_MS) return hit.value;
     await slot();
     let res;
     try {
-      res = await fetch(url, { headers: { "user-agent": "Nootion map plugin (self-hosted notes app)", accept: "application/json" }, signal: AbortSignal.timeout(15000) });
+      res = await fetch(url, { headers: { "user-agent": "Nibloft map plugin (self-hosted notes app)", accept: "application/json" }, signal: AbortSignal.timeout(15000) });
     } catch (e) {
       throw fail(502, "map_geocoder_down", "geocoderDown", { error: e?.cause?.code ?? e?.message ?? String(e) });
     }
@@ -239,22 +239,22 @@ export function activate(nootion) {
   // --- Routes ---------------------------------------------------------------------------------------
 
   // The map's tiles: shared pages need them too.
-  nootion.route("GET", "/config", () => ({ tileUrl: setting("tileUrl", DEFAULT_TILES), attribution: setting("tileAttribution", DEFAULT_ATTRIBUTION) }), { public: true });
+  nibloft.route("GET", "/config", () => ({ tileUrl: setting("tileUrl", DEFAULT_TILES), attribution: setting("tileAttribution", DEFAULT_ATTRIBUTION) }), { public: true });
 
   // Databases the map can show.
-  nootion.route("GET", "/databases", async ({ user }) => {
+  nibloft.route("GET", "/databases", async ({ user }) => {
     const { databases } = await api(user, "GET", "/databases");
     return { databases: databases.map((d) => ({ id: d.id, title: d.title, icon: d.icon })) };
   });
 
   // Creates a "Places to visit" database under the page.
-  nootion.route("POST", "/databases", async ({ user, body }) => ({ databaseId: await createDatabase(user, body?.pageId) }));
+  nibloft.route("POST", "/databases", async ({ user, body }) => ({ databaseId: await createDatabase(user, body?.pageId) }));
 
   // The places of a database: rows with coordinates.
-  nootion.route("GET", "/places", async ({ user, query }) => {
+  nibloft.route("GET", "/places", async ({ user, query }) => {
     const db = await database(user, query.db);
     const { rows, properties } = await allRows(user, db.id);
-    const columns = detectColumns(properties, nootion.id);
+    const columns = detectColumns(properties, nibloft.id);
     const places = [];
     let unplaced = 0;
     for (const row of rows) {
@@ -272,9 +272,9 @@ export function activate(nootion) {
   });
 
   // Adds a place: a new row.
-  nootion.route("POST", "/places", async ({ user, body }) => {
+  nibloft.route("POST", "/places", async ({ user, body }) => {
     const db = await database(user, body?.db);
-    const columns = detectColumns(db.properties, nootion.id);
+    const columns = detectColumns(db.properties, nibloft.id);
     const values = coordValues(columns, Number(body.lat), Number(body.lng));
     if (columns.address && body.address) values[columns.address] = String(body.address).slice(0, 2000);
     const country = columns.country && db.properties.find((p) => p.id === columns.country);
@@ -287,15 +287,15 @@ export function activate(nootion) {
   });
 
   // Moves a place.
-  nootion.route("PATCH", "/places/:rowId", async ({ user, params, body }) => {
+  nibloft.route("PATCH", "/places/:rowId", async ({ user, params, body }) => {
     const db = await database(user, body?.db);
-    const columns = detectColumns(db.properties, nootion.id);
+    const columns = detectColumns(db.properties, nibloft.id);
     const { row } = await api(user, "PATCH", `/databases/${db.id}/rows/${params.rowId}`, { values: coordValues(columns, Number(body.lat), Number(body.lng)) });
     return { place: toPlace(row, columns, db.properties) };
   });
 
   // Looks up an address or a place's name. Coordinates typed or pasted (a Google Maps link…) are read as they are.
-  nootion.route("GET", "/search", async ({ query }) => {
+  nibloft.route("GET", "/search", async ({ query }) => {
     const q = String(query.q ?? "").trim().slice(0, 300);
     const coords = parseCoords(q);
     if (coords) return { results: [{ name: formatCoords(coords.lat, coords.lng), label: "", lat: coords.lat, lng: coords.lng, country: null, kind: "coordinates" }] };
@@ -305,7 +305,7 @@ export function activate(nootion) {
   });
 
   // What is at a point of the map (to name a place added with a click).
-  nootion.route("GET", "/reverse", async ({ query }) => {
+  nibloft.route("GET", "/reverse", async ({ query }) => {
     const lat = Number(query.lat);
     const lng = Number(query.lng);
     if (!validCoords(lat, lng)) throw fail(400, "map_bad_coords", "badCoords");

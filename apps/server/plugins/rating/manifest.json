@@ -6,7 +6,7 @@
     "en": "Adds a \"Rating\" column type to databases: one to five stars, set with a click. An example of a plugin column type.",
     "fr": "Ajoute un type de colonne « Note » aux bases : d'une à cinq étoiles, choisies d'un clic. Un exemple de type de colonne venant d'un plugin."
   },
-  "author": "Nootion",
+  "author": "Nibloft",
   "client": "client.js",
   "propertyTypes": [
     {

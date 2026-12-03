@@ -207,21 +207,21 @@ const CSS = `
 .qa-kbd { margin-left: auto; font-size: 11px; opacity: .6; }
 `;
 
-export function activate(nootion) {
-  const { React } = nootion;
+export function activate(nibloft) {
+  const { React } = nibloft;
   const { useEffect, useMemo, useRef, useState, useCallback } = React;
   const h = React.createElement;
-  const { Button } = nootion.ui;
-  const T = TEXTS[nootion.locale] ?? TEXTS.en;
+  const { Button } = nibloft.ui;
+  const T = TEXTS[nibloft.locale] ?? TEXTS.en;
   const fmt = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
   const message = (e) => (e instanceof Error ? e.message : String(e));
   const pageUrl = (id) => `/page/${id}`;
-  const today = () => new Date().toLocaleDateString(nootion.locale);
-  const when = (iso) => new Date(iso).toLocaleString(nootion.locale, { dateStyle: "short", timeStyle: "short" });
+  const today = () => new Date().toLocaleDateString(nibloft.locale);
+  const when = (iso) => new Date(iso).toLocaleString(nibloft.locale, { dateStyle: "short", timeStyle: "short" });
 
-  if (!document.getElementById("nootion-qa-css")) {
+  if (!document.getElementById("nibloft-qa-css")) {
     const style = document.createElement("style");
-    style.id = "nootion-qa-css";
+    style.id = "nibloft-qa-css";
     style.textContent = CSS;
     document.head.appendChild(style);
   }
@@ -269,13 +269,13 @@ export function activate(nootion) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(null);
     useEffect(() => {
-      nootion.api("/sets").then((r) => setSets(r.sets), (e) => setError(message(e)));
+      nibloft.api("/sets").then((r) => setSets(r.sets), (e) => setError(message(e)));
     }, []);
     async function create() {
       setBusy(true);
       setError(null);
       try {
-        const { set } = await nootion.api("/sets", { method: "POST", body: { pageId } });
+        const { set } = await nibloft.api("/sets", { method: "POST", body: { pageId } });
         onPicked(set.id);
       } catch (e) {
         setError(message(e));
@@ -319,7 +319,7 @@ export function activate(nootion) {
     const [busy, setBusy] = useState(false);
     const [resume, setResume] = useState("");
     useEffect(() => {
-      nootion.api(`/sets/${setId}`).then(
+      nibloft.api(`/sets/${setId}`).then(
         (r) => {
           setSet(r.set);
           setProducts(r.set.products.map((p) => p.id));
@@ -335,7 +335,7 @@ export function activate(nootion) {
       setBusy(true);
       setError(null);
       try {
-        const { run } = await nootion.api(`/sets/${setId}/runs`, { method: "POST", body: { title, version, suites, priorities, products } });
+        const { run } = await nibloft.api(`/sets/${setId}/runs`, { method: "POST", body: { title, version, suites, priorities, products } });
         onStarted(run.run.id, { suites, priorities });
       } catch (err) {
         setError(message(err));
@@ -556,7 +556,7 @@ export function activate(nootion) {
 
     const load = useCallback(
       () =>
-        nootion.api(`/sets/${setId}/runs/${runId}`).then(
+        nibloft.api(`/sets/${setId}/runs/${runId}`).then(
           (r) => {
             setData(r.run);
             setError(null);
@@ -583,7 +583,7 @@ export function activate(nootion) {
     const ticketIds = data?.ado?.details ? [...new Set(data.results.map((r) => r.ticket).filter(Boolean))].sort((a, b) => a - b).join(",") : "";
     useEffect(() => {
       if (!ticketIds) return;
-      nootion.api(`/tickets?ids=${ticketIds}`).then((r) => setTickets((t) => ({ ...t, ...r.tickets })), () => {});
+      nibloft.api(`/tickets?ids=${ticketIds}`).then((r) => setTickets((t) => ({ ...t, ...r.tickets })), () => {});
     }, [ticketIds]);
 
     const byCell = useMemo(() => {
@@ -604,7 +604,7 @@ export function activate(nootion) {
       // Shown at once; put back if the server refuses.
       setData((d) => ({ ...d, results: d.results.map((r) => (r.id === resultId ? { ...r, ...patch } : r)) }));
       try {
-        const { result } = await nootion.api(`/sets/${setId}/results/${resultId}`, { method: "PATCH", body: patch });
+        const { result } = await nibloft.api(`/sets/${setId}/results/${resultId}`, { method: "PATCH", body: patch });
         setData((d) => ({ ...d, results: d.results.map((r) => (r.id === resultId ? result : r)) }));
       } catch (e) {
         setData((d) => ({ ...d, results: d.results.map((r) => (r.id === resultId ? before : r)) }));
@@ -625,12 +625,12 @@ export function activate(nootion) {
     }
     const setRunStatus = (status) =>
       action(async () => {
-        const { run } = await nootion.api(`/sets/${setId}/runs/${runId}`, { method: "PATCH", body: { status } });
+        const { run } = await nibloft.api(`/sets/${setId}/runs/${runId}`, { method: "PATCH", body: { status } });
         setData(run);
       });
     const sync = () =>
       action(async () => {
-        const r = await nootion.api(`/sets/${setId}/runs/${runId}/sync`, { method: "POST", body: scope ?? {} });
+        const r = await nibloft.api(`/sets/${setId}/runs/${runId}/sync`, { method: "POST", body: scope ?? {} });
         setData(r.run);
         setNote(r.added ? fmt(T.synced, { n: r.added }) : T.syncedNone);
       });
@@ -743,7 +743,7 @@ export function activate(nootion) {
       editable &&
         h(
           "div",
-          { className: "qa-row nootion-hover-only" },
+          { className: "qa-row nibloft-hover-only" },
           h("button", { type: "button", className: "qa-link", onClick: () => window.confirm(T.confirmAnother) && onAnother() }, T.another),
         ),
       openResult &&
@@ -801,5 +801,5 @@ export function activate(nootion) {
     });
   }
 
-  nootion.registerBlock("run", TestRun);
+  nibloft.registerBlock("run", TestRun);
 }

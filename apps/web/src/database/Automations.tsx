@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Pencil, Plus, Trash2, Zap } from "lucide-react";
-import { COMPUTED_TYPES, intlLocale, t, type Automation, type AutomationTrigger, type DatabaseData, type DatabaseProperty } from "@nootion/shared";
+import { COMPUTED_TYPES, intlLocale, t, type Automation, type AutomationTrigger, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, CancelButton, Modal, Select } from "../components/ui";
 import { ButtonEditor } from "../buttons/ButtonEditor";

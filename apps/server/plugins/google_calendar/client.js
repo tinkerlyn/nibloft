@@ -99,12 +99,12 @@ const CSS = `
 .gc-error { color: #dc2626; font-size: 13px; margin-top: 8px; }
 `;
 
-export function activate(nootion) {
-  const { React } = nootion;
+export function activate(nibloft) {
+  const { React } = nibloft;
   const { useEffect, useState } = React;
   const h = React.createElement;
-  const { Button } = nootion.ui;
-  const T = TEXTS[nootion.locale] ?? TEXTS.en;
+  const { Button } = nibloft.ui;
+  const T = TEXTS[nibloft.locale] ?? TEXTS.en;
   const fmt = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
   const message = (e) => (e instanceof Error ? e.message : String(e));
   const getJson = async (url) => {
@@ -114,9 +114,9 @@ export function activate(nootion) {
     return data;
   };
 
-  if (!document.getElementById("nootion-gcal-css")) {
+  if (!document.getElementById("nibloft-gcal-css")) {
     const style = document.createElement("style");
-    style.id = "nootion-gcal-css";
+    style.id = "nibloft-gcal-css";
     style.textContent = CSS;
     document.head.appendChild(style);
   }
@@ -126,7 +126,7 @@ export function activate(nootion) {
     if (minutes < 1) return T.justNow;
     if (minutes < 60) return fmt(T.minutesAgo, { n: minutes });
     if (minutes < 48 * 60) return fmt(T.hoursAgo, { n: Math.round(minutes / 60) });
-    return new Date(iso).toLocaleDateString(nootion.locale);
+    return new Date(iso).toLocaleDateString(nibloft.locale);
   }
 
   const Head = ({ children }) => h("div", { className: "gc-head" }, h("span", null, "📅"), children);
@@ -143,7 +143,7 @@ export function activate(nootion) {
       setBusy(true);
       setError(null);
       try {
-        await nootion.api("/own-client", { method: "PUT", body: { clientId, clientSecret } });
+        await nibloft.api("/own-client", { method: "PUT", body: { clientId, clientSecret } });
         onSaved();
       } catch (err) {
         setError(message(err));
@@ -197,7 +197,7 @@ export function activate(nootion) {
     const [error, setError] = useState(null);
 
     const loadStatus = () =>
-      nootion
+      nibloft
         .api("/status")
         .then(setStatus)
         .catch((e) => setError(message(e)));
@@ -208,7 +208,7 @@ export function activate(nootion) {
       getJson("/api/databases")
         .then((d) => setDatabases(d.databases))
         .catch((e) => setError(message(e)));
-      nootion
+      nibloft
         .api("/calendars")
         .then((d) => {
           setCalendars(d.calendars);
@@ -234,7 +234,7 @@ export function activate(nootion) {
       setBusy(true);
       setError(null);
       try {
-        const { sync } = await nootion.api("/syncs", { method: "POST", body: { databaseId, propertyId, calendarId } });
+        const { sync } = await nibloft.api("/syncs", { method: "POST", body: { databaseId, propertyId, calendarId } });
         onCreated(sync.id);
       } catch (e) {
         setError(message(e));
@@ -244,13 +244,13 @@ export function activate(nootion) {
 
     async function forgetClient() {
       if (!confirm(T.confirmChangeClient)) return;
-      await nootion.api("/own-client", { method: "DELETE" }).catch(() => null);
+      await nibloft.api("/own-client", { method: "DELETE" }).catch(() => null);
       loadStatus();
     }
 
     async function disconnect() {
       if (!confirm(T.confirmDisconnect)) return;
-      await nootion.api("/account", { method: "DELETE" }).catch(() => null);
+      await nibloft.api("/account", { method: "DELETE" }).catch(() => null);
       loadStatus();
     }
 
@@ -343,7 +343,7 @@ export function activate(nootion) {
     const [error, setError] = useState(null);
 
     const load = () =>
-      nootion
+      nibloft
         .api(`/syncs/${encodeURIComponent(syncId)}`)
         .then((d) => setSync(d.sync))
         .catch((e) => (e?.status === 404 ? setGone(true) : setError(message(e))));
@@ -392,7 +392,7 @@ export function activate(nootion) {
               type: "button",
               variant: "ghost",
               disabled: busy,
-              onClick: () => act(async () => setSync((await nootion.api(`/syncs/${syncId}/run`, { method: "POST" })).sync)),
+              onClick: () => act(async () => setSync((await nibloft.api(`/syncs/${syncId}/run`, { method: "POST" })).sync)),
             },
             T.syncNow,
           ),
@@ -406,7 +406,7 @@ export function activate(nootion) {
                 onClick: () =>
                   confirm(T.confirmStop) &&
                   act(async () => {
-                    await nootion.api(`/syncs/${syncId}`, { method: "DELETE" });
+                    await nibloft.api(`/syncs/${syncId}`, { method: "DELETE" });
                     onGone();
                   }),
               },
@@ -421,5 +421,5 @@ export function activate(nootion) {
     return editable ? h(Setup, { onCreated: (syncId) => setData({ syncId }) }) : null;
   }
 
-  nootion.registerBlock("sync", SyncBlock);
+  nibloft.registerBlock("sync", SyncBlock);
 }

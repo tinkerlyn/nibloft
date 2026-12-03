@@ -10,14 +10,14 @@ import {
   type WorkspaceGroupMember,
   type WorkspaceMember,
   type WorkspaceSummary,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { and, count, desc, eq, isNotNull, ne } from "drizzle-orm";
 import { effectiveWorkspaceMembers, groups, pages, users, workspaceGroupMembers, workspaceMembers, workspaces } from "../db/schema.js";
 import { scopeAllows } from "../api-tokens.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getPageRole, getWorkspaceRole, requireWorkspaceRole } from "../permissions.js";
 import { listWorkspacePages, toSummary } from "../pages.js";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { homePageOf } from "../home.js";
 import { findGroup, memberCounts, requireGroup } from "../groups.js";
 import { audit, personTarget } from "../audit.js";

@@ -1,7 +1,7 @@
 import type React from "react";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { InputHTMLAttributes, ReactNode } from "react";
-import { currentLocale, localeLabel, LOCALES, t, type Locale } from "@nootion/shared";
+import { currentLocale, localeLabel, LOCALES, t, type Locale } from "@nibloft/shared";
 import { BrandLogo, useBranding } from "../lib/branding";
 
 export function Button({ variant = "primary", className = "", ...props }: React.ComponentProps<"button"> & { variant?: "primary" | "ghost" | "danger" }) {
@@ -53,7 +53,7 @@ export function AuthCard({ title, subtitle, children }: { title: string; subtitl
         </div>
         {children}
       </div>
-      {/* Nootion stays credited under the instance's own name. */}
+      {/* Nibloft stays credited under the instance's own name. */}
       {(branding.customName || branding.logoUrl) && (
         <p className="mt-4 text-center text-xs text-neutral-400" data-powered-by>
           {t("branding.poweredBy")}

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { Bell, X } from "lucide-react";
-import { DAY_REMINDERS, TIME_REMINDERS, reminderTime, t } from "@nootion/shared";
+import { DAY_REMINDERS, TIME_REMINDERS, reminderTime, t } from "@nibloft/shared";
 import { Popover } from "../database/Popover";
 import { useSession } from "../lib/session";
 import { formatMentionDate, reminderLabel } from "../lib/reminders";

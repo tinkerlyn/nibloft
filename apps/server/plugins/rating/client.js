@@ -1,11 +1,11 @@
 // A "Rating" column type: the cell keeps "1" to "5"; clicking the current rating again clears it.
-export function activate(nootion) {
-  const h = nootion.React.createElement;
-  const label = (n) => (nootion.locale === "fr" ? `${n} sur 5` : `${n} out of 5`);
+export function activate(nibloft) {
+  const h = nibloft.React.createElement;
+  const label = (n) => (nibloft.locale === "fr" ? `${n} sur 5` : `${n} out of 5`);
 
   function Stars({ value, setValue, editable }) {
     const rating = Math.max(0, Math.min(5, Number(value) || 0));
-    const [hover, setHover] = nootion.React.useState(0);
+    const [hover, setHover] = nibloft.React.useState(0);
     const shown = hover || rating;
     return h(
       "span",
@@ -36,5 +36,5 @@ export function activate(nootion) {
     );
   }
 
-  nootion.registerPropertyType("stars", { Cell: Stars });
+  nibloft.registerPropertyType("stars", { Cell: Stars });
 }

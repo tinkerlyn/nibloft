@@ -7,7 +7,7 @@ import {
   type DatabaseRow,
   type DatabaseViewInfo,
   type ViewContext,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { Cell } from "./Cell";
 import { orderedColumns } from "./DatabaseTable";
 import { isEmpty } from "./BoardView";

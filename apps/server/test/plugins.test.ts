@@ -7,13 +7,13 @@ import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 const DEMO_SERVER = `
 let ticks = 0;
-export function activate(nootion) {
-  nootion.route("GET", "/hello/:name", ({ params, user }) => ({ hello: params.name, user: user.name, token: nootion.settings.token, mode: nootion.settings.mode }));
-  nootion.route("GET", "/open", () => ({ open: true }), { public: true });
-  nootion.route("POST", "/fail", () => { throw new nootion.HttpError(418, "teapot", "Je suis une théière."); });
-  nootion.route("GET", "/ticks", () => ({ ticks }));
-  nootion.every(1000, () => { ticks++; });
-  nootion.formulaFunction("ttc", { min: 1, max: 1, help: "ttc(x) : x × 1,2", run: ([x]) => Math.round(x * 120) / 100 });
+export function activate(nibloft) {
+  nibloft.route("GET", "/hello/:name", ({ params, user }) => ({ hello: params.name, user: user.name, token: nibloft.settings.token, mode: nibloft.settings.mode }));
+  nibloft.route("GET", "/open", () => ({ open: true }), { public: true });
+  nibloft.route("POST", "/fail", () => { throw new nibloft.HttpError(418, "teapot", "Je suis une théière."); });
+  nibloft.route("GET", "/ticks", () => ({ ticks }));
+  nibloft.every(1000, () => { ticks++; });
+  nibloft.formulaFunction("ttc", { min: 1, max: 1, help: "ttc(x) : x × 1,2", run: ([x]) => Math.round(x * 120) / 100 });
 }
 `;
 

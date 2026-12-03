@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { t, type ConnectedAccount } from "@nootion/shared";
+import { t, type ConnectedAccount } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button } from "./ui";
 

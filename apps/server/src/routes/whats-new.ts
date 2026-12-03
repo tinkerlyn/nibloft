@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
-import type { WhatsNew } from "@nootion/shared";
+import type { WhatsNew } from "@nibloft/shared";
 import { users } from "../db/schema.js";
 import { requireUser } from "../http.js";
 import { currentVersion } from "../updates.js";

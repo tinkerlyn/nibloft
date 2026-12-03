@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PageSummary } from "@nootion/shared";
+import type { PageSummary } from "@nibloft/shared";
 import { parseNumberInput } from "../src/database/format";
 import { buildTree, pageTitle } from "../src/lib/tree";
 

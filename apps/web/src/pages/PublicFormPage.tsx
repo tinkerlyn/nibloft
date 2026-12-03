@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { appName, t, type ButtonColor, type FormField } from "@nootion/shared";
+import { appName, t, type ButtonColor, type FormField } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { AuthCard, Button } from "../components/ui";
 import { ButtonForm, localNow } from "../buttons/ButtonAction";

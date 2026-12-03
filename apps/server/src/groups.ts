@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
-import { t, type GroupDetail, type GroupSummary } from "@nootion/shared";
+import { t, type GroupDetail, type GroupSummary } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { groupMembers, groups, pageGroupPermissions, pages, users, workspaceGroupMembers, workspaces } from "./db/schema.js";
 import { HttpError } from "./http.js";

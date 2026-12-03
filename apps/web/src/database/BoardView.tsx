@@ -13,13 +13,13 @@ import {
   type DatabaseRow,
   type DatabaseViewInfo,
   type ViewContext,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { Cell } from "./Cell";
 import { OptionChip } from "./OptionPicker";
 import { orderedColumns } from "./DatabaseTable";
 import type { useDatabaseActions } from "./hooks";
 import { pageTitle } from "../lib/tree";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { pageIcon } from "../lib/icons";
 import { ShowMoreRows } from "./progressive";
 import { usePrinting } from "../lib/print";

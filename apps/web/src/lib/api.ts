@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 export class ApiError extends Error {
   constructor(
@@ -72,7 +72,7 @@ async function request<T>(path: string, init: { method?: string; body?: unknown;
     throw new ApiError(0, "offline", t("offline.unavailable"));
   }
   // The service worker marks the answers it takes from its offline copy.
-  setReachable(!res.headers.has("x-nootion-offline"));
+  setReachable(!res.headers.has("x-nibloft-offline"));
   if (res.status === 304 && init.etag) return { data: null, etag: init.etag };
   const data = res.headers.get("content-type")?.includes("application/json") ? await res.json() : null;
   if (!res.ok) {

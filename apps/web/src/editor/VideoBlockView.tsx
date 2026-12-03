@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { Film, Upload } from "lucide-react";
-import { t, VIDEO_PROVIDER_NAMES, videoSource } from "@nootion/shared";
+import { t, VIDEO_PROVIDER_NAMES, videoSource } from "@nibloft/shared";
 import { pickFiles, uploadFile } from "./upload";
 
 /** Players get a sandbox: their own scripts and full screen, nothing on this site. */

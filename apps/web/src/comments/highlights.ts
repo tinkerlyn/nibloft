@@ -3,7 +3,7 @@ import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, ySyncPluginKey } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
-import type { CommentThread } from "@nootion/shared";
+import type { CommentThread } from "@nibloft/shared";
 
 /**
  * Comment anchors are Yjs relative positions: they follow the text as everyone edits it, and they don't change the

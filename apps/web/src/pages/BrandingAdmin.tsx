@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ImageUp } from "lucide-react";
-import { APP_NAME_MAX, DEFAULT_APP_NAME, LOGO_MAX_BYTES, t, type Branding, type InstanceSettings } from "@nootion/shared";
+import { APP_NAME_MAX, DEFAULT_APP_NAME, LOGO_MAX_BYTES, t, type Branding, type InstanceSettings } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { BrandLogo, useBranding, useSetBranding } from "../lib/branding";
 import { pickFiles } from "../editor/upload";
@@ -11,7 +11,7 @@ const settingsKey = ["admin", "settings"];
 const input =
   "w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
 
-/** The instance's own name and logo, in place of Nootion's. */
+/** The instance's own name and logo, in place of Nibloft's. */
 export function BrandingAdmin() {
   const qc = useQueryClient();
   const branding = useBranding();

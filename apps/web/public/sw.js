@@ -1,11 +1,11 @@
-// Nootion service worker: makes the app installable and usable offline.
+// Nibloft service worker: makes the app installable and usable offline.
 // The app's code is cached as it loads. Answers of the API are always asked to the server first;
 // the last one of each address is kept so the pages already seen still open without network.
 // Live editing (/collab) always goes to the server: page contents are kept by the editor itself.
 
-const CACHE = "nootion-shell-v1";
+const CACHE = "nibloft-shell-v1";
 // Cleared by the app at sign-out and when another account signs in.
-const API_CACHE = "nootion-api";
+const API_CACHE = "nibloft-api";
 // Downloads, answers that depend on what is typed, and the live event stream are never kept.
 const NOT_KEPT = /^\/api\/(health|events|search|covers\/search|auth\/(?!me$)|admin\/backup|import\/)|\/export(\/|$|\?)/;
 
@@ -15,7 +15,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((names) => Promise.all(names.filter((n) => n.startsWith("nootion-") && n !== CACHE && n !== API_CACHE).map((n) => caches.delete(n))))
+      .then((names) => Promise.all(names.filter((n) => n.startsWith("nibloft-") && n !== CACHE && n !== API_CACHE).map((n) => caches.delete(n))))
       .then(() => self.clients.claim()),
   );
 });
@@ -47,7 +47,7 @@ self.addEventListener("fetch", (event) => {
             if (!hit) return Response.error();
             // Tells the app this answer comes from the offline copy.
             const headers = new Headers(hit.headers);
-            headers.set("x-nootion-offline", "1");
+            headers.set("x-nibloft-offline", "1");
             return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers });
           }),
         ),
@@ -112,7 +112,7 @@ self.addEventListener("push", (event) => {
     // Not one of ours.
   }
   event.waitUntil(
-    self.registration.showNotification(data.title || "Nootion", {
+    self.registration.showNotification(data.title || "Nibloft", {
       body: data.body || "",
       tag: data.tag,
       icon: "/icon-192.png",

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { Settings2 } from "lucide-react";
-import { buttonConfigSchema, emptyButtonConfig, t, type ButtonConfig } from "@nootion/shared";
+import { buttonConfigSchema, emptyButtonConfig, t, type ButtonConfig } from "@nibloft/shared";
 import { usePage } from "../lib/queries";
 import { ButtonAction } from "../buttons/ButtonAction";
 import { ButtonEditor } from "../buttons/ButtonEditor";

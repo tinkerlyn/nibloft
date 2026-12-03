@@ -18,7 +18,7 @@ import {
   type OptionColor,
   type RecentPage,
   type ViewContext,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useFavorites } from "../lib/queries";
 import { useSession } from "../lib/session";

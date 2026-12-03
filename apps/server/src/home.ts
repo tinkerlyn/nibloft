@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, lt, notInArray } from "drizzle-orm";
 import * as Y from "yjs";
-import { t, type RecentPage } from "@nootion/shared";
+import { t, type RecentPage } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages, pageVisits, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { encodeContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";

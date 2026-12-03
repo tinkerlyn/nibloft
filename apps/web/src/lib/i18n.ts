@@ -1,8 +1,8 @@
-import { isLocale, matchLocale, setLocaleResolver, type Locale } from "@nootion/shared";
+import { isLocale, matchLocale, setLocaleResolver, type Locale } from "@nibloft/shared";
 
 // The interface language: the signed-in user's choice, otherwise the browser's.
 // The last one used is remembered so the loading screen already speaks it.
-const STORAGE_KEY = "nootion-locale";
+const STORAGE_KEY = "nibloft-locale";
 
 function initialLocale(): Locale {
   try {

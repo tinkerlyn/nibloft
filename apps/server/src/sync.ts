@@ -1,6 +1,6 @@
-import type { CoverCredit } from "@nootion/shared";
+import type { CoverCredit } from "@nibloft/shared";
 /**
- * Sync of a space between two Nootions: the desktop app's local server and a Nootion server.
+ * Sync of a space between two Niblofts: the desktop app's local server and a Nibloft server.
  *
  * Every change of a page, a database column or a view is recorded in `sync_changes` by SQLite triggers (migration
  * 0034), which also stamp when each field changed (`field_clock`, `sync_clock`). A peer pulls what changed since

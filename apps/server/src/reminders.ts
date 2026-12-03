@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lte } from "drizzle-orm";
 import { generateVAPIDKeys, sendNotification } from "web-push";
-import { appName, atLeast, type EmailKind, type Reminder } from "@nootion/shared";
+import { appName, atLeast, type EmailKind, type Reminder } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages, pushSubscriptions, reminders } from "./db/schema.js";
 import { prosemirrorToText, type ProseMirrorNode } from "./collab.js";
@@ -155,7 +155,7 @@ export function createNotifier(
     if (send) return send;
     const keys = vapidKeys(opts.dataDir);
     // Push services want a way to reach the server's owner: its https address, or a placeholder address.
-    const subject = opts.appUrl.startsWith("https://") ? opts.appUrl : `mailto:nootion@${new URL(opts.appUrl).hostname || "localhost"}`;
+    const subject = opts.appUrl.startsWith("https://") ? opts.appUrl : `mailto:nibloft@${new URL(opts.appUrl).hostname || "localhost"}`;
     return (send = (sub, payload) => sendNotification(sub, payload, { vapidDetails: { subject, ...keys }, TTL: 3600 }));
   };
 

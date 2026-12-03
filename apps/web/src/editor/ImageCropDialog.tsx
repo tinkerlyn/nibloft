@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { useClosing } from "../components/ui";
 import { dragCrop, FULL_CROP, fitRatio, isFullCrop, type Crop, type CropHandle } from "./imageGeometry";
 

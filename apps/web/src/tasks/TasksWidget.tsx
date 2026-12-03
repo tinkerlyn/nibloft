@@ -2,7 +2,7 @@ import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { ListChecks } from "lucide-react";
-import { dayString, t } from "@nootion/shared";
+import { dayString, t } from "@nibloft/shared";
 import { empty, isPublic, tool, Widget } from "../editor/HomeWidgets";
 import { byDate, TaskLine } from "./TasksPage";
 import { useTasks } from "./queries";

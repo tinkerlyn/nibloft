@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
-import { OPTION_COLORS, type CellValue, type DatabaseProperty, type PropertyConfig, type PropertyType, type SelectOption } from "@nootion/shared";
+import { OPTION_COLORS, type CellValue, type DatabaseProperty, type PropertyConfig, type PropertyType, type SelectOption } from "@nibloft/shared";
 import { parseDate, parseNumber, TRUE_WORDS } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";

@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { instanceSettingsInput } from "@nootion/shared";
+import { instanceSettingsInput } from "@nibloft/shared";
 import { parseBody, requireAdmin, requireUser } from "../http.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";

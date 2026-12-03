@@ -8,10 +8,10 @@ export const LOGO_MAX_BYTES = 1024 * 1024;
 
 /** What every page (signed in or not) needs to show the instance's name and logo. */
 export interface Branding {
-  /** The name to show: the custom one, or "Nootion". */
+  /** The name to show: the custom one, or "Nibloft". */
   name: string;
   /** Whether administrators changed the name. */
   customName: boolean;
-  /** The custom logo (versioned, so browsers may keep it), or null for Nootion's. */
+  /** The custom logo (versioned, so browsers may keep it), or null for Nibloft's. */
   logoUrl: string | null;
 }

@@ -17,9 +17,9 @@ const TEXTS = {
     connectedAs: "Connected as {name}",
     disconnect: "Disconnect",
     notConfigured: "The administrator hasn't set the Nextcloud address yet, in Administration › Plugins.",
-    connectIntro: "Connect your Nextcloud account to pick your files. Nootion only sees what your account can see, and you can disconnect at any time.",
+    connectIntro: "Connect your Nextcloud account to pick your files. Nibloft only sees what your account can see, and you can disconnect at any time.",
     connect: "Connect to Nextcloud",
-    waiting: "Allow Nootion in the Nextcloud tab that just opened, then come back here.",
+    waiting: "Allow Nibloft in the Nextcloud tab that just opened, then come back here.",
     usePassword: "Use an app password instead",
     login: "Nextcloud login",
     appPassword: "App password",
@@ -48,9 +48,9 @@ const TEXTS = {
     disconnect: "Se déconnecter",
     notConfigured: "L'administrateur n'a pas encore indiqué l'adresse de Nextcloud, dans Administration › Plugins.",
     connectIntro:
-      "Connectez votre compte Nextcloud pour choisir vos fichiers. Nootion ne voit que ce que votre compte peut voir, et vous pouvez vous déconnecter à tout moment.",
+      "Connectez votre compte Nextcloud pour choisir vos fichiers. Nibloft ne voit que ce que votre compte peut voir, et vous pouvez vous déconnecter à tout moment.",
     connect: "Se connecter à Nextcloud",
-    waiting: "Autorisez Nootion dans l'onglet Nextcloud qui vient de s'ouvrir, puis revenez ici.",
+    waiting: "Autorisez Nibloft dans l'onglet Nextcloud qui vient de s'ouvrir, puis revenez ici.",
     usePassword: "Utiliser plutôt un mot de passe d'application",
     login: "Identifiant Nextcloud",
     appPassword: "Mot de passe d'application",
@@ -114,18 +114,18 @@ function formatSize(bytes, locale) {
 
 const parentOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
 
-export function activate(nootion) {
-  const { React } = nootion;
+export function activate(nibloft) {
+  const { React } = nibloft;
   const { useEffect, useRef, useState } = React;
   const h = React.createElement;
-  const { Modal, Button, showDialog } = nootion.ui;
-  const T = TEXTS[nootion.locale] ?? TEXTS.en;
+  const { Modal, Button, showDialog } = nibloft.ui;
+  const T = TEXTS[nibloft.locale] ?? TEXTS.en;
   const fmt = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
   const message = (e) => (e instanceof Error ? e.message : String(e));
 
-  if (!document.getElementById("nootion-nextcloud-css")) {
+  if (!document.getElementById("nibloft-nextcloud-css")) {
     const style = document.createElement("style");
-    style.id = "nootion-nextcloud-css";
+    style.id = "nibloft-nextcloud-css";
     style.textContent = CSS;
     document.head.appendChild(style);
   }
@@ -144,7 +144,7 @@ export function activate(nootion) {
       let stop = false;
       const timer = setInterval(async () => {
         try {
-          const res = await nootion.api("/login/poll", { method: "POST" });
+          const res = await nibloft.api("/login/poll", { method: "POST" });
           if (res.connected && !stop) onConnected();
         } catch (e) {
           if (!stop) (setError(message(e)), setWaiting(false));
@@ -158,7 +158,7 @@ export function activate(nootion) {
       // Opened right away, during the click, so that the browser doesn't block it.
       const tab = window.open("about:blank", "_blank");
       try {
-        const { url } = await nootion.api("/login", { method: "POST" });
+        const { url } = await nibloft.api("/login", { method: "POST" });
         if (tab) tab.location.href = url;
         else window.open(url, "_blank");
         setWaiting(true);
@@ -173,7 +173,7 @@ export function activate(nootion) {
       setBusy(true);
       setError(null);
       try {
-        await nootion.api("/login/password", { method: "POST", body: { login, password } });
+        await nibloft.api("/login/password", { method: "POST", body: { login, password } });
         onConnected();
       } catch (err) {
         setError(message(err));
@@ -230,7 +230,7 @@ export function activate(nootion) {
             onError: () => setBroken(true),
           })
         : h("span", { className: "nc-thumb" }, iconOf(entry));
-    const meta = [entry.folder ? "" : formatSize(entry.size, nootion.locale), entry.modified ? new Date(entry.modified).toLocaleDateString(nootion.locale) : ""]
+    const meta = [entry.folder ? "" : formatSize(entry.size, nibloft.locale), entry.modified ? new Date(entry.modified).toLocaleDateString(nibloft.locale) : ""]
       .filter(Boolean)
       .join(" · ");
     return h(
@@ -277,7 +277,7 @@ export function activate(nootion) {
     const seq = useRef(0);
 
     const loadStatus = () =>
-      nootion
+      nibloft
         .api("/status")
         .then(setStatus)
         .catch((e) => setError(message(e)));
@@ -291,7 +291,7 @@ export function activate(nootion) {
       const timer = setTimeout(
         async () => {
           try {
-            const res = q ? await nootion.api(`/search?q=${encodeURIComponent(q)}`) : await nootion.api(`/files?path=${encodeURIComponent(path)}`);
+            const res = q ? await nibloft.api(`/search?q=${encodeURIComponent(q)}`) : await nibloft.api(`/files?path=${encodeURIComponent(path)}`);
             if (n === seq.current) (setEntries(res.entries), setFolder(res.folder ?? null));
           } catch (e) {
             if (n !== seq.current) return;
@@ -316,7 +316,7 @@ export function activate(nootion) {
       setBusy(true);
       setError(null);
       try {
-        const { attachments } = await nootion.api("/import", { method: "POST", body: { pageId, paths: chosen.map((s) => s.path) } });
+        const { attachments } = await nibloft.api("/import", { method: "POST", body: { pageId, paths: chosen.map((s) => s.path) } });
         close(attachments);
       } catch (e) {
         setError(message(e));
@@ -325,7 +325,7 @@ export function activate(nootion) {
     }
 
     async function disconnect() {
-      await nootion.api("/login", { method: "DELETE" }).catch(() => null);
+      await nibloft.api("/login", { method: "DELETE" }).catch(() => null);
       setSelected([]);
       setEntries(null);
       loadStatus();
@@ -409,7 +409,7 @@ export function activate(nootion) {
 
   const pick = (mode, props = {}) => showDialog((close) => h(Picker, { mode, close, multiple: false, ...props }));
 
-  nootion.registerFileSource({
+  nibloft.registerFileSource({
     label: "Nextcloud",
     icon: "☁️",
     keywords: "nextcloud cloud drive",
@@ -426,7 +426,7 @@ export function activate(nootion) {
     if (!data.path) {
       return editable ? h("button", { type: "button", className: "nc-choose", onClick: choose, "data-nextcloud-choose": "" }, "☁️ ", T.choose) : null;
     }
-    const sub = [data.folder ? T.folder : formatSize(data.size, nootion.locale), parentOf(data.path)].filter(Boolean).join(" · ");
+    const sub = [data.folder ? T.folder : formatSize(data.size, nibloft.locale), parentOf(data.path)].filter(Boolean).join(" · ");
     return h(
       "div",
       { className: "nc-card", "data-nextcloud-link": "" },
@@ -437,9 +437,9 @@ export function activate(nootion) {
         data.url ? h("a", { href: data.url, target: "_blank", rel: "noopener noreferrer", title: T.open }, data.name) : h("span", null, data.name),
         h("div", { className: "nc-sub" }, "Nextcloud · ", sub),
       ),
-      editable && h(Button, { type: "button", variant: "ghost", className: "nootion-hover-only", onClick: choose }, T.change),
+      editable && h(Button, { type: "button", variant: "ghost", className: "nibloft-hover-only", onClick: choose }, T.change),
     );
   }
 
-  nootion.registerBlock("link", LinkBlock);
+  nibloft.registerBlock("link", LinkBlock);
 }

@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Nootion",
-  "mainBinaryName": "nootion",
+  "productName": "Nibloft",
+  "mainBinaryName": "nibloft",
   "version": "../package.json",
-  "identifier": "app.nootion.desktop",
+  "identifier": "app.nibloft.desktop",
   "build": {
     "frontendDist": "../launcher",
     "beforeBuildCommand": "node scripts/prepare-local-server.mjs",
@@ -20,8 +20,8 @@
     "active": true,
     "targets": ["nsis", "msi", "dmg", "app", "appimage", "deb", "rpm"],
     "category": "Productivity",
-    "shortDescription": "Pages, databases and notes, on your own server",
-    "longDescription": "Nootion is a self-hosted workspace for pages, databases and notes. This app connects to a Nootion server, or keeps a Nootion space on the computer.",
+    "shortDescription": "A calm study workspace",
+    "longDescription": "Nibloft is a calm study workspace for pages, databases and notes. This app connects to a Nibloft server, or keeps a Nibloft space on the computer.",
     "copyright": "AGPL-3.0-only",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "linux": {
@@ -39,7 +39,7 @@
         "languages": ["French", "English"]
       }
     },
-    "externalBin": ["binaries/nootion-node"],
+    "externalBin": ["binaries/nibloft-node"],
     "resources": {
       "../local-server/": "local-server/"
     }

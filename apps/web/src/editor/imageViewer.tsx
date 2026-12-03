@@ -3,7 +3,7 @@ import { NodeSelection, Plugin, PluginKey } from "@tiptap/pm/state";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ChevronLeft, ChevronRight, ExternalLink, X } from "lucide-react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { useClosing } from "../components/ui";
 
 export type ViewerImage = { src: string; alt: string };

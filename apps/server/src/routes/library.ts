@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { inArray } from "drizzle-orm";
-import type { LibraryPage, PageGraph } from "@nootion/shared";
+import type { LibraryPage, PageGraph } from "@nibloft/shared";
 import type { Db } from "../db/index.js";
 import { pages, users, workspaces } from "../db/schema.js";
 import { requireUser } from "../http.js";

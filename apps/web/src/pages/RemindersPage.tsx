@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { AtSign, Bell, BellOff, Check, MessageSquare } from "lucide-react";
-import { intlLocale, t, type CommentNotification, type Reminder } from "@nootion/shared";
+import { intlLocale, t, type CommentNotification, type Reminder } from "@nibloft/shared";
 import { commentNotificationsKey, useCommentNotifications } from "../comments/queries";
 import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";

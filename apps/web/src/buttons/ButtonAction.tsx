@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, Loader2 } from "lucide-react";
-import { t, type ButtonColor, type ButtonConfig, type FormField, type RunButtonInput, type RunButtonResult } from "@nootion/shared";
+import { t, type ButtonColor, type ButtonConfig, type FormField, type RunButtonInput, type RunButtonResult } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { Button, CancelButton, ErrorText, Modal, Select } from "../components/ui";

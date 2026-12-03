@@ -1,12 +1,12 @@
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import type { UpdateStatus } from "@nootion/shared";
+import type { UpdateStatus } from "@nibloft/shared";
 import { users } from "../db/schema.js";
 import { parseBody, requireAdmin } from "../http.js";
 import { currentVersion, isNewer } from "../updates.js";
 
-/** Whether a newer Nootion is out, for administrators; each can stop being told about a given version. */
+/** Whether a newer Nibloft is out, for administrators; each can stop being told about a given version. */
 export const updateRoutes: FastifyPluginAsync = async (app) => {
   const { db, updates } = app;
 

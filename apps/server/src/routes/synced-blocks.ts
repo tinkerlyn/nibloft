@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { createSyncedBlockInput, t } from "@nootion/shared";
+import { createSyncedBlockInput, t } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
 import { assertUnlocked } from "../locks.js";

@@ -23,7 +23,7 @@ async function fakeDav() {
   const files = new Map<string, Buffer>();
   const server = http.createServer((req, res) => {
     if (req.headers.authorization !== `Basic ${Buffer.from("boris:app-pass").toString("base64")}`) return res.writeHead(401).end();
-    const name = decodeURIComponent((req.url ?? "").replace(/^\/dav\/Nootion\/?/, ""));
+    const name = decodeURIComponent((req.url ?? "").replace(/^\/dav\/Nibloft\/?/, ""));
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
@@ -31,7 +31,7 @@ async function fakeDav() {
       if (req.method === "PUT") return (files.set(name, Buffer.concat(chunks)), res.writeHead(201).end());
       if (req.method === "DELETE") return (files.delete(name), res.writeHead(204).end());
       if (req.method === "PROPFIND") {
-        const hrefs = ["/dav/Nootion/", ...[...files.keys(), "notes.txt"].map((n) => `/dav/Nootion/${encodeURIComponent(n)}`)];
+        const hrefs = ["/dav/Nibloft/", ...[...files.keys(), "notes.txt"].map((n) => `/dav/Nibloft/${encodeURIComponent(n)}`)];
         return res
           .writeHead(207)
           .end(`<d:multistatus xmlns:d="DAV:">${hrefs.map((h) => `<d:response><d:href>${h}</d:href></d:response>`).join("")}</d:multistatus>`);
@@ -40,7 +40,7 @@ async function fakeDav() {
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/dav/Nootion`, files, close: () => server.close() };
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/dav/Nibloft`, files, close: () => server.close() };
 }
 
 let dir: string;
@@ -48,7 +48,7 @@ afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 describe("automatic backups", () => {
   it("puts copies in a folder at the scheduled time, keeping the last ones", async () => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-backups-"));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-backups-"));
     fs.writeFileSync(path.join(dir, "other.txt"), "not ours");
     const res = await schedule({ type: "folder", path: dir });
     expect(res.statusCode).toBe(200);
@@ -81,11 +81,11 @@ describe("automatic backups", () => {
       expect(JSON.stringify(got)).not.toContain("app-pass");
 
       // Old copies beyond "keep" go; other files stay.
-      dav.files.set("nootion-backup-2020-01-01-0300.zip", Buffer.from("old"));
-      dav.files.set("nootion-backup-2020-01-02-0300.zip", Buffer.from("old"));
+      dav.files.set("nibloft-backup-2020-01-01-0300.zip", Buffer.from("old"));
+      dav.files.set("nibloft-backup-2020-01-02-0300.zip", Buffer.from("old"));
       const run = (await boris.post("/api/admin/backups/run")).json().schedule;
       expect(run.lastError).toBeNull();
-      expect([...dav.files.keys()].sort()).toEqual(["nootion-backup-2020-01-02-0300.zip", run.lastName]);
+      expect([...dav.files.keys()].sort()).toEqual(["nibloft-backup-2020-01-02-0300.zip", run.lastName]);
       expect(dav.files.get(run.lastName)!.subarray(0, 2).toString()).toBe("PK");
 
       // Saving without the password keeps it; a wrong one is reported.

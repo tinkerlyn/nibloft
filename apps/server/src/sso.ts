@@ -7,7 +7,7 @@ import {
   type SsoInfo,
   type SsoSettings,
   type SsoSettingsInput,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { ssoSettings } from "./db/schema.js";
 import { HttpError } from "./http.js";
@@ -40,7 +40,7 @@ const b64url = (b: Buffer) => b.toString("base64url");
 /** Single sign-on with an OpenID Connect provider, and the SCIM token, as administrators set them. */
 export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
   const { db } = opts;
-  const key = secretKey(opts.appSecret, "nootion-sso");
+  const key = secretKey(opts.appSecret, "nibloft-sso");
   const row = () =>
     db.select().from(ssoSettings).where(eq(ssoSettings.id, ROW)).get();
   const config = (): SsoSettingsInput | null => {

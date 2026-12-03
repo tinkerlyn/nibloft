@@ -1,9 +1,9 @@
 /**
- * Translates a Notion formula (versions 1 and 2) into Nootion's formula language.
+ * Translates a Notion formula (versions 1 and 2) into Nibloft's formula language.
  * Method calls such as prop("Name").length() become length(prop("Name")); function names that differ are renamed.
  * Lists, let() / lets(), map() / filter()… with current and index, and current.prop("…") are kept as they are:
- * Nootion's formulas have them too.
- * Throws when the formula uses something Nootion doesn't have (email(), link()…): the importer then keeps its values.
+ * Nibloft's formulas have them too.
+ * Throws when the formula uses something Nibloft doesn't have (email(), link()…): the importer then keeps its values.
  */
 
 type Node =
@@ -161,7 +161,7 @@ function parse(src: string): Node {
     if (tok.t === "id") {
       pos++;
       if (tok.v === "true" || tok.v === "false") return { k: "bool", v: tok.v === "true" };
-      // current, index, a let() variable, or the constants e and pi: Nootion checks them.
+      // current, index, a let() variable, or the constants e and pi: Nibloft checks them.
       if (!isOp("(")) return { k: "var", name: tok.v };
       const list = args();
       if (tok.v === "prop") {
@@ -184,7 +184,7 @@ function parse(src: string): Node {
   return node;
 }
 
-// Notion functions written differently in Nootion.
+// Notion functions written differently in Nibloft.
 const RENAMED: Record<string, string> = { mean: "average", substring: "slice" };
 // Notion 1's operator functions.
 const OPERATOR_FUNCTIONS: Record<string, string> = {
@@ -201,10 +201,10 @@ const OPERATOR_FUNCTIONS: Record<string, string> = {
   smaller: "<",
   smallerEq: "<=",
 };
-// Functions Nootion doesn't have: people's emails, and links (formula results are plain values).
+// Functions Nibloft doesn't have: people's emails, and links (formula results are plain values).
 const UNSUPPORTED = new Set(["email", "link"]);
 
-/** Notion's replace() and replaceAll() take regular expressions; Nootion's take plain text. */
+/** Notion's replace() and replaceAll() take regular expressions; Nibloft's take plain text. */
 const REGEX_CHARS = /[\\^$.*+?()[\]{}|]/;
 
 function call(name: string, args: Node[]): Node {
@@ -256,7 +256,7 @@ function print(n: Node): string {
 const wrap = (n: Node) => (n.k === "binary" || n.k === "cond" ? `(${print(n)})` : print(n));
 
 /**
- * Nootion's version of a Notion formula. `propertyName` resolves the references of Notion's API
+ * Nibloft's version of a Notion formula. `propertyName` resolves the references of Notion's API
  * ({{notion:block_property:ID:…}}) to column names; `related` is true for a column of a related page
  * (current.prop("Price") inside map(), filter()…).
  */

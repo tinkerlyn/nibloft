@@ -1,5 +1,5 @@
 import { Mark, mergeAttributes, type Editor } from "@tiptap/core";
-import { OPTION_COLORS, type OptionColor } from "@nootion/shared";
+import { OPTION_COLORS, type OptionColor } from "@nibloft/shared";
 
 declare module "@tiptap/core" {
   interface Commands<ReturnType> {

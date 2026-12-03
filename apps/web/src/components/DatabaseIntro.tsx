@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Database, Info } from "lucide-react";
-import { DESCRIPTION_MAX, t, type PageDetail } from "@nootion/shared";
+import { DESCRIPTION_MAX, t, type PageDetail } from "@nibloft/shared";
 import { Popover } from "../database/Popover";
 
 /**

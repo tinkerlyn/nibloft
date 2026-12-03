@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { blob, index, type AnySQLiteColumn, integer, primaryKey, sqliteTable, sqliteView, text, uniqueIndex } from "drizzle-orm/sqlite-core";
-import type { CoverCredit } from "@nootion/shared";
+import type { CoverCredit } from "@nibloft/shared";
 
 const createdAt = () =>
   integer("created_at", { mode: "timestamp_ms" })
@@ -37,7 +37,7 @@ export const users = sqliteTable(
     dismissedUpdate: text("dismissed_update"),
     // The release whose "What's new" this user last closed; "" for a new account, null for one from before 3.4.
     seenVersion: text("seen_version").default(""),
-    // The guided tour of what Nootion can do is still to be shown: true for a new account, false for one from before 3.7.
+    // The guided tour of what Nibloft can do is still to be shown: true for a new account, false for one from before 3.7.
     tourPending: integer("tour_pending", { mode: "boolean" }).notNull().default(true),
     // Two-factor sign-in: the authenticator app's secret (encrypted with APP_SECRET), null while it is off.
     totpSecret: text("totp_secret"),
@@ -202,7 +202,7 @@ export const pages = sqliteTable(
     cellsText: text("cells_text"),
     // Rows only: cell values by property id.
     props: text("props", { mode: "json" }).$type<Record<string, unknown>>(),
-    // Sync with another Nootion (desktop app, sync.ts): when the page last changed (ms), and when each of its fields
+    // Sync with another Nibloft (desktop app, sync.ts): when the page last changed (ms), and when each of its fields
     // did, by column name, or "p:<property id>" for a cell.
     syncClock: integer("sync_clock").notNull().default(0),
     fieldClock: text("field_clock", { mode: "json" }).$type<Record<string, number>>(),
@@ -437,7 +437,7 @@ export const pluginUserData = sqliteTable(
   (t) => [primaryKey({ columns: [t.pluginId, t.userId] })],
 );
 
-/** Notion workspace imported into a Nootion space: its integration token, for importing again. */
+/** Notion workspace imported into a Nibloft space: its integration token, for importing again. */
 export const notionConnections = sqliteTable("notion_connections", {
   workspaceId: text("workspace_id")
     .primaryKey()
@@ -448,7 +448,7 @@ export const notionConnections = sqliteTable("notion_connections", {
   lastImportAt: integer("last_import_at", { mode: "timestamp_ms" }),
 });
 
-/** Which Nootion page each imported Notion page, database or row became: a new import updates them. */
+/** Which Nibloft page each imported Notion page, database or row became: a new import updates them. */
 export const notionLinks = sqliteTable(
   "notion_links",
   {
@@ -465,7 +465,7 @@ export const notionLinks = sqliteTable(
   (t) => [primaryKey({ columns: [t.workspaceId, t.notionId] }), index("notion_links_page_idx").on(t.pageId)],
 );
 
-/** Which Nootion column each imported Notion database property became. */
+/** Which Nibloft column each imported Notion database property became. */
 export const notionPropertyLinks = sqliteTable(
   "notion_property_links",
   {
@@ -919,7 +919,7 @@ export const syncState = sqliteTable("sync_state", {
   value: text("value"),
 });
 
-/** Desktop app, local mode: a space kept in sync with a space of a Nootion server. */
+/** Desktop app, local mode: a space kept in sync with a space of a Nibloft server. */
 export const syncLinks = sqliteTable("sync_links", {
   workspaceId: text("workspace_id")
     .primaryKey()

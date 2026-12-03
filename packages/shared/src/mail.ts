@@ -7,7 +7,7 @@ export type MailProvider = (typeof MAIL_PROVIDERS)[number];
 
 export const mailSettingsInput = z.object({
   provider: z.enum(MAIL_PROVIDERS),
-  /** The sender, e.g. "Nootion <nootion@example.com>". */
+  /** The sender, e.g. "Nibloft <nibloft@example.com>". */
   from: z.string().trim().min(3).max(200),
   smtp: z
     .object({

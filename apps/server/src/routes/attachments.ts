@@ -7,7 +7,7 @@ import { fileStore, streamToTemp } from "../files.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 export const attachmentRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;

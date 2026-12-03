@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Database, FileText, Search } from "lucide-react";
-import { intlLocale, t, type LibraryPage as Entry } from "@nootion/shared";
+import { intlLocale, t, type LibraryPage as Entry } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { pageIcon } from "../lib/icons";
 import { pageTitle } from "../lib/tree";

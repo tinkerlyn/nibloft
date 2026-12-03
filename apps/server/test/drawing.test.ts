@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { distanceToStroke, drawingStrokes, drawingText, drawingToSvg, drawingViewBox, simplifyPoints, strokePath, type DrawingStroke } from "@nootion/shared";
+import { distanceToStroke, drawingStrokes, drawingText, drawingToSvg, drawingViewBox, simplifyPoints, strokePath, type DrawingStroke } from "@nibloft/shared";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 const pen = (points: number[], extra: Partial<DrawingStroke> = {}): DrawingStroke => ({ id: "a", tool: "pen", color: "blue", size: 4, points, ...extra });

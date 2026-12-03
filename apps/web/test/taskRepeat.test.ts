@@ -4,7 +4,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { TaskList } from "@tiptap/extension-list";
 import { EditorState, type Transaction } from "@tiptap/pm/state";
 import type { Node } from "@tiptap/pm/model";
-import { nextTaskDay, parseTaskRepeat, reminderTime, taskRepeatString } from "@nootion/shared";
+import { nextTaskDay, parseTaskRepeat, reminderTime, taskRepeatString } from "@nibloft/shared";
 import { RepeatingTaskItem, noteCheckedTasks, resetDueTasks } from "../src/editor/taskRepeat";
 
 const at = (s: string) => new Date(s);

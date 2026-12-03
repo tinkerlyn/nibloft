@@ -140,8 +140,8 @@ export function insertNear(state: TabsState, path: string, target: string | null
 
 /* The store, shared by the tab bar, the account page and the menus. */
 
-const ENABLED_KEY = "nootion-tabs-enabled:";
-const TABS_KEY = "nootion-tabs:";
+const ENABLED_KEY = "nibloft-tabs-enabled:";
+const TABS_KEY = "nibloft-tabs:";
 let user: string | null = null;
 let state: TabsState = EMPTY;
 const listeners = new Set<() => void>();

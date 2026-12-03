@@ -1,4 +1,4 @@
-//! Checks that an address typed by the user is a Nootion server before it is saved.
+//! Checks that an address typed by the user is a Nibloft server before it is saved.
 
 use std::time::Duration;
 
@@ -34,7 +34,7 @@ struct Health {
     version: Option<String>,
 }
 
-/// "notes.example.org/" → "https://notes.example.org". Only the origin is kept: Nootion is served at the root.
+/// "notes.example.org/" → "https://notes.example.org". Only the origin is kept: Nibloft is served at the root.
 pub fn normalize_url(input: &str) -> Result<url::Url, ProbeError> {
     let s = input.trim();
     if s.is_empty() {
@@ -83,7 +83,7 @@ async fn probe_url(base: url::Url) -> Result<ProbeOk, ProbeError> {
     let health = base.join("/api/health").map_err(|e| ProbeError::new("invalid_url", e.to_string()))?;
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent(concat!("Nootion-Desktop/", env!("NOOTION_DESKTOP_VERSION")))
+        .user_agent(concat!("Nibloft-Desktop/", env!("NIBLOFT_DESKTOP_VERSION")))
         .build()
         .map_err(|e| ProbeError::new("unreachable", e.to_string()))?;
     let res = client.get(health.clone()).send().await.map_err(|e| {
@@ -98,13 +98,13 @@ async fn probe_url(base: url::Url) -> Result<ProbeOk, ProbeError> {
         ProbeError::new(code, e.to_string())
     })?;
     if !res.status().is_success() {
-        return Err(ProbeError::new("not_nootion", format!("HTTP {}", res.status().as_u16())));
+        return Err(ProbeError::new("not_nibloft", format!("HTTP {}", res.status().as_u16())));
     }
     // A redirect to another address (http → https, a new domain) is followed: keep where it led.
     let landed = res.url().clone();
-    let body: Health = res.json().await.map_err(|_| ProbeError::new("not_nootion", None))?;
+    let body: Health = res.json().await.map_err(|_| ProbeError::new("not_nibloft", None))?;
     if !body.ok {
-        return Err(ProbeError::new("not_nootion", None));
+        return Err(ProbeError::new("not_nibloft", None));
     }
     let insecure = landed.scheme() == "http" && !is_local(&landed);
     Ok(ProbeOk { url: origin_string(&landed), version: body.version, insecure })
@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn finds_a_nootion_server_over_http_without_a_scheme() {
+    async fn finds_a_nibloft_server_over_http_without_a_scheme() {
         let port = serve(r#"{"ok":true,"version":"3.4.0"}"#).await;
         let ok = probe(&format!("127.0.0.1:{port}")).await.unwrap();
         assert_eq!(ok.url, format!("http://127.0.0.1:{port}"));
@@ -166,9 +166,9 @@ mod tests {
     #[tokio::test]
     async fn refuses_another_server() {
         let port = serve(r#"<html>hello</html>"#).await;
-        assert_eq!(probe(&format!("http://127.0.0.1:{port}")).await.unwrap_err().code, "not_nootion");
+        assert_eq!(probe(&format!("http://127.0.0.1:{port}")).await.unwrap_err().code, "not_nibloft");
         let port = serve(r#"{"ok":false}"#).await;
-        assert_eq!(probe(&format!("http://127.0.0.1:{port}")).await.unwrap_err().code, "not_nootion");
+        assert_eq!(probe(&format!("http://127.0.0.1:{port}")).await.unwrap_err().code, "not_nibloft");
     }
 
     #[tokio::test]

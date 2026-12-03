@@ -6,10 +6,10 @@
   },
   "version": "1.1.0",
   "description": {
-    "en": "Test cases, test runs and results, as in TestRail or Qase, kept in ordinary Nootion databases. A run can cover several products at once (PC, Xbox, PlayStation…). Command \"/test run\".",
-    "fr": "Cas de test, campagnes (test runs) et résultats, comme dans TestRail ou Qase, rangés dans des bases Nootion ordinaires. Un run peut couvrir plusieurs produits à la fois (PC, Xbox, PlayStation…). Commande « /test run »."
+    "en": "Test cases, test runs and results, as in TestRail or Qase, kept in ordinary Nibloft databases. A run can cover several products at once (PC, Xbox, PlayStation…). Command \"/test run\".",
+    "fr": "Cas de test, campagnes (test runs) et résultats, comme dans TestRail ou Qase, rangés dans des bases Nibloft ordinaires. Un run peut couvrir plusieurs produits à la fois (PC, Xbox, PlayStation…). Commande « /test run »."
   },
-  "author": "Nootion",
+  "author": "Nibloft",
   "server": "server.js",
   "client": "client.js",
   "blocks": [

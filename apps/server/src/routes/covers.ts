@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { coverImportInput, coverPickInput, coverSearchQuery, coverSearchSettingsInput, type CoverPick } from "@nootion/shared";
+import { coverImportInput, coverPickInput, coverSearchQuery, coverSearchSettingsInput, type CoverPick } from "@nibloft/shared";
 import { parseBody, requireAdmin, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
 import { assertUnlocked } from "../locks.js";

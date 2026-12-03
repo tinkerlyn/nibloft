@@ -1,5 +1,5 @@
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
-import type { Backlink } from "@nootion/shared";
+import type { Backlink } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { prosemirrorToText, type ProseMirrorNode } from "./collab.js";

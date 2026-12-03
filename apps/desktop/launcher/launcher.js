@@ -1,11 +1,11 @@
-// The server picker shown before a Nootion server is opened. Plain JavaScript, no build step:
+// The server picker shown before a Nibloft server is opened. Plain JavaScript, no build step:
 // it talks to the Rust side through window.__TAURI__ (see src-tauri/src/lib.rs).
 
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 
 const TEXT = {
   fr: {
-    tagline: "Ouvrez votre serveur Nootion, ou un espace sur cet ordinateur.",
+    tagline: "Ouvrez votre serveur Nibloft, ou un espace sur cet ordinateur.",
     yourServers: "Vos serveurs",
     addServer: "Ajouter un serveur",
     editServer: "Modifier le serveur",
@@ -22,11 +22,11 @@ const TEXT = {
     remove: "Retirer",
     confirmRemove: "Retirer ?",
     localTitle: "Sur cet ordinateur",
-    localText: "Un espace Nootion rien qu'à vous, gardé sur cet ordinateur. Pas besoin de serveur ni de connexion.",
+    localText: "Un espace Nibloft rien qu'à vous, gardé sur cet ordinateur. Pas besoin de serveur ni de connexion.",
     openLocal: "Ouvrir",
     startingLocal: "Démarrage…",
     err_local: "L'espace local n'a pas pu démarrer. Détails dans le fichier server.log du dossier de l'application.",
-    version: "Nootion pour ordinateur {v}",
+    version: "Nibloft pour ordinateur {v}",
     serverVersion: "version {v}",
     neverOpened: "jamais ouvert",
     insecure: "Ce serveur n'utilise pas HTTPS : votre mot de passe circulerait en clair sur le réseau.",
@@ -34,12 +34,12 @@ const TEXT = {
     err_unreachable: "Impossible de joindre ce serveur. Vérifiez l'adresse et votre connexion.",
     err_timeout: "Le serveur ne répond pas (délai dépassé).",
     err_tls: "Le certificat HTTPS de ce serveur n'est pas valide.",
-    err_not_nootion: "Un serveur répond à cette adresse, mais ce n'est pas Nootion.",
+    err_not_nibloft: "Un serveur répond à cette adresse, mais ce n'est pas Nibloft.",
     err_save_failed: "Le serveur répond, mais il n'a pas pu être enregistré sur cet ordinateur.",
     err_unknown: "Une erreur inattendue s'est produite.",
   },
   en: {
-    tagline: "Open your Nootion server, or a space on this computer.",
+    tagline: "Open your Nibloft server, or a space on this computer.",
     yourServers: "Your servers",
     addServer: "Add a server",
     editServer: "Edit server",
@@ -56,11 +56,11 @@ const TEXT = {
     remove: "Remove",
     confirmRemove: "Remove?",
     localTitle: "On this computer",
-    localText: "A Nootion space of your own, kept on this computer. No server or connection needed.",
+    localText: "A Nibloft space of your own, kept on this computer. No server or connection needed.",
     openLocal: "Open",
     startingLocal: "Starting…",
     err_local: "The local space couldn't start. Details are in server.log, in the app's folder.",
-    version: "Nootion for desktop {v}",
+    version: "Nibloft for desktop {v}",
     serverVersion: "version {v}",
     neverOpened: "never opened",
     insecure: "This server doesn't use HTTPS: your password would travel unencrypted over the network.",
@@ -68,7 +68,7 @@ const TEXT = {
     err_unreachable: "Can't reach this server. Check the address and your connection.",
     err_timeout: "The server isn't answering (timed out).",
     err_tls: "This server's HTTPS certificate isn't valid.",
-    err_not_nootion: "Something answers at this address, but it isn't Nootion.",
+    err_not_nibloft: "Something answers at this address, but it isn't Nibloft.",
     err_save_failed: "The server answers, but it couldn't be saved on this computer.",
     err_unknown: "Something unexpected went wrong.",
   },

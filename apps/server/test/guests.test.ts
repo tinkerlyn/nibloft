@@ -40,8 +40,8 @@ async function inviteGuest(pageId: string, role = "editor", by: Client = boris) 
 describe("inviting a guest from a page", () => {
   it("sends a link by e-mail, lists it as pending, and shares the page once the account is made", async () => {
     const { page } = await team();
-    const smtp = { host: "smtp.example.com", port: 587, security: "starttls", user: "nootion", password: "s3cret" };
-    expect((await boris.put("/api/admin/mail", { provider: "smtp", from: "Nootion <nootion@example.com>", smtp })).statusCode).toBe(200);
+    const smtp = { host: "smtp.example.com", port: 587, security: "starttls", user: "nibloft", password: "s3cret" };
+    expect((await boris.put("/api/admin/mail", { provider: "smtp", from: "Nibloft <nibloft@example.com>", smtp })).statusCode).toBe(200);
     const res = await boris.post(`/api/pages/${page}/guests`, { email: "Gina@Dehors.fr", role: "commenter" });
     expect(res.statusCode, res.body).toBe(200);
     const body = res.json();

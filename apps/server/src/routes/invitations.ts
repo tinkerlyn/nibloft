@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { acceptInvitationInput, t } from "@nootion/shared";
+import { acceptInvitationInput, t } from "@nibloft/shared";
 import { and, eq, gt, isNull } from "drizzle-orm";
 import { hashToken } from "../auth/tokens.js";
 import { invitations, pages, users } from "../db/schema.js";

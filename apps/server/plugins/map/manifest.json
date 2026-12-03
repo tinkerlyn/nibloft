@@ -6,7 +6,7 @@
     "en": "Shows the rows of a database as pins on a map (OpenStreetMap), from their coordinates: places to visit, addresses, trips… Add a place by searching an address or by clicking on the map, and see what is near you or near a town. Command \"/map\", and a \"Place\" column type.",
     "fr": "Affiche les lignes d'une base comme des épingles sur une carte (OpenStreetMap), d'après leurs coordonnées : lieux à visiter, adresses, voyages… Ajoutez un lieu en cherchant une adresse ou d'un clic sur la carte, et voyez ce qui est proche de vous ou d'une ville. Commande « /carte », et un type de colonne « Lieu »."
   },
-  "author": "Nootion",
+  "author": "Nibloft",
   "server": "server.js",
   "client": "client.js",
   "blocks": [
@@ -56,8 +56,8 @@
       "type": "text",
       "default": "https://nominatim.openstreetmap.org",
       "help": {
-        "en": "A Nominatim server. OpenStreetMap's is free, one search a second at most: Nootion keeps to it.",
-        "fr": "Un serveur Nominatim. Celui d'OpenStreetMap est gratuit, une recherche par seconde au plus : Nootion s'y tient."
+        "en": "A Nominatim server. OpenStreetMap's is free, one search a second at most: Nibloft keeps to it.",
+        "fr": "Un serveur Nominatim. Celui d'OpenStreetMap est gratuit, une recherche par seconde au plus : Nibloft s'y tient."
       }
     },
     {

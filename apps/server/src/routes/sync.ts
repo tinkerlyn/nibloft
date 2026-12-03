@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { coverCreditSchema, DESCRIPTION_MAX, t } from "@nootion/shared";
+import { coverCreditSchema, DESCRIPTION_MAX, t } from "@nibloft/shared";
 import { fileStore } from "../files.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";

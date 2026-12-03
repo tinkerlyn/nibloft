@@ -17,7 +17,7 @@ import { PublicPage } from "./pages/PublicPage";
 import { AccountPage } from "./pages/AccountPage";
 import { OauthAuthorizePage } from "./pages/OauthAuthorizePage";
 import { PublicFormPage } from "./pages/PublicFormPage";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { LibraryPage } from "./pages/LibraryPage";
 import { SyncPage } from "./pages/SyncPage";
 import { TasksPage } from "./tasks/TasksPage";

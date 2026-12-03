@@ -1,5 +1,5 @@
-import type { PageSummary } from "@nootion/shared";
-import { t } from "@nootion/shared";
+import type { PageSummary } from "@nibloft/shared";
+import { t } from "@nibloft/shared";
 
 export interface TreeNode<T extends PageSummary = PageSummary> {
   page: T;

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { usePrinting } from "../lib/print";
 
 /**

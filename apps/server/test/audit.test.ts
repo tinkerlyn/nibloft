@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { AuditEvent } from "@nootion/shared";
+import type { AuditEvent } from "@nibloft/shared";
 import { auditEvents } from "../src/db/schema.js";
 import { purgeOldAuditEvents, timeOrderedId } from "../src/audit.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -92,8 +92,8 @@ describe("the activity log", () => {
     await boris.put(`/api/workspaces/${ws}/members`, { userId: aliceId, role: "editor" });
     await boris.put(`/api/workspaces/${ws}/members`, { userId: aliceId, role: "viewer" });
     await boris.put("/api/admin/settings", { allowGuests: false });
-    const smtp = { host: "smtp.example.com", port: 587, security: "starttls", user: "nootion", password: "s3cret-smtp" };
-    await boris.put("/api/admin/mail", { provider: "smtp", from: "Nootion <nootion@example.com>", smtp });
+    const smtp = { host: "smtp.example.com", port: 587, security: "starttls", user: "nibloft", password: "s3cret-smtp" };
+    await boris.put("/api/admin/mail", { provider: "smtp", from: "Nibloft <nibloft@example.com>", smtp });
 
     const events = (await log()).events;
     const find = (a: string) => events.find((e) => e.action === a)!;

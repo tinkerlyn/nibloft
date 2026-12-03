@@ -1,4 +1,4 @@
-# Checks the code, then publishes the Docker image to the GitHub registry (ghcr.io/btronquo/nootion: the action lowercases the repository name).
+# Checks the code, then publishes the Docker image to the GitHub registry (ghcr.io/tinkerlyn/nibloft: the action lowercases the repository name).
 # Branches follow git flow (see CONTRIBUTING.md):
 #   - pull request        -> tests only
 #   - push to main        -> tests only (main only gets merged releases and hotfixes)
@@ -45,7 +45,7 @@ jobs:
         run: echo "::warning::Ubuntu's package servers can't be reached, the PDF and OCR tests are skipped."
       - run: pnpm test
         env:
-          NOOTION_SKIP_OCR: ${{ steps.ocr.outcome == 'failure' && '1' || '' }}
+          NIBLOFT_SKIP_OCR: ${{ steps.ocr.outcome == 'failure' && '1' || '' }}
 
   docker-image:
     needs: test

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
-import { atLeast, iconText, tIn, type CommentNotification, type Locale } from "@nootion/shared";
+import { atLeast, iconText, tIn, type CommentNotification, type Locale } from "@nibloft/shared";
 import { groups, pageMentions, pages, users } from "./db/schema.js";
 import { groupMemberIds } from "./groups.js";
 import type { Db } from "./db/index.js";

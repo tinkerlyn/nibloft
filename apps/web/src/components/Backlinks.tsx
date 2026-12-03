@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, Link2 } from "lucide-react";
-import { t, type Backlink } from "@nootion/shared";
+import { t, type Backlink } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";
 import { PageGlyph } from "../lib/icons";

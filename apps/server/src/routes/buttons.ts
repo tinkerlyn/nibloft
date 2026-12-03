@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { publicLinkProtectionInput, publicLinkUnlockInput, runButtonInput, t } from "@nootion/shared";
+import { publicLinkProtectionInput, publicLinkUnlockInput, runButtonInput, t } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { actingAs, findButtonBlock, requestRunner, resolveButton, runButton } from "../buttons.js";
 import { publicForms, users } from "../db/schema.js";

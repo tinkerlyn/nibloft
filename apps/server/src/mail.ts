@@ -11,7 +11,7 @@ import {
   type Locale,
   type MailSettings,
   type MailSettingsInput,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { mailSettings, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
@@ -61,7 +61,7 @@ export type MailSender = (message: { from: string; to: string; subject: string; 
 
 export function createMailer(opts: { db: Db; appSecret: string; appUrl: string; log: { warn: (o: unknown, msg: string) => void }; sender?: MailSender }) {
   const { db } = opts;
-  const key = secretKey(opts.appSecret, "nootion-mail");
+  const key = secretKey(opts.appSecret, "nibloft-mail");
   const row = () => db.select().from(mailSettings).where(eq(mailSettings.id, ROW)).get();
 
   /** The custom logo for the top of e-mails: raster images only, since many mail apps don't show SVG. */

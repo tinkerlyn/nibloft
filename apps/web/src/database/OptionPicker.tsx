@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Check, Plus } from "lucide-react";
-import { OPTION_COLORS, STATUS_GROUPS, orderedOptions, statusGroupOf, type DatabaseProperty, type SelectOption, type StatusGroup } from "@nootion/shared";
+import { OPTION_COLORS, STATUS_GROUPS, orderedOptions, statusGroupOf, type DatabaseProperty, type SelectOption, type StatusGroup } from "@nibloft/shared";
 import { OPTION_CLASSES } from "./format";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { randomId } from "../lib/browser";
 
 /** An option's pill; a status shows a dot before its name, like Notion, filled as the work advances. */

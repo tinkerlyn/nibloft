@@ -17,7 +17,7 @@ import {
   Wand2,
   type LucideIcon,
 } from "lucide-react";
-import { currentLocale, t, type Locale, type MessageKey, type SetupStatus } from "@nootion/shared";
+import { currentLocale, t, type Locale, type MessageKey, type SetupStatus } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { setLocale } from "../lib/i18n";
 import { onboardingKey, useOnboarding } from "../lib/onboarding";

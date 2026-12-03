@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { setupInput, t, type OnboardingState, type SetupStatus } from "@nootion/shared";
+import { setupInput, t, type OnboardingState, type SetupStatus } from "@nibloft/shared";
 import { and, count, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import { invitations, pages, users } from "../db/schema.js";
 import { HttpError, parseBody, requireAdmin, requireUser } from "../http.js";
@@ -13,7 +13,7 @@ import { fileStore } from "../files.js";
 import type { Db } from "../db/index.js";
 
 /** Titles of the "Discover" page that demo.ts makes, in the languages it writes. */
-const DEMO_TITLES = ["Découvrir Nootion", "Discover Nootion"];
+const DEMO_TITLES = ["Découvrir Nibloft", "Discover Nibloft"];
 
 /** The user's "Discover" page with examples, if it is still at the top of their tree and not in the trash. */
 function demoPageOf(db: Db, userId: string): string | null {

@@ -21,7 +21,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { atLeast, t, type CoverCredit, type PageDetail, type PageSummary } from "@nootion/shared";
+import { atLeast, t, type CoverCredit, type PageDetail, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
 import { keys, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
@@ -284,7 +284,7 @@ function PageView({ page }: { page: PageDetail }) {
               if (e.key === "Enter") {
                 e.preventDefault();
                 // A database has no text: Enter goes to its description.
-                document.querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nootion-content")?.focus();
+                document.querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nibloft-content")?.focus();
               }
             }}
             placeholder={page.template ? t("template.untitled") : t("common.untitled")}

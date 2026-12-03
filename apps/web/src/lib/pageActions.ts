@@ -1,6 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import type { PageSummary } from "@nootion/shared";
+import type { PageSummary } from "@nibloft/shared";
 import { api } from "./api";
 import { copyText } from "./browser";
 import { keys, useFavorites, useRefreshPages } from "./queries";

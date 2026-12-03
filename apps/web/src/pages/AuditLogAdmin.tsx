@@ -15,7 +15,7 @@ import {
   type MessageKey,
   type PageRole,
   type WorkspaceRole,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { pageRoleLabel, workspaceRoleLabel } from "../lib/labels";
 import { Button, ErrorText, Select } from "../components/ui";

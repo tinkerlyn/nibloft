@@ -17,24 +17,24 @@ const settings = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-/** Goes through the whole sign-in: Nootion, the provider, back. Returns where Nootion sends the browser, and the session. */
+/** Goes through the whole sign-in: Nibloft, the provider, back. Returns where Nibloft sends the browser, and the session. */
 async function ssoLogin(who: Parameters<FakeOidc["authorize"]>[1], query = "") {
   const start = await app.inject({
     method: "GET",
     url: `/api/auth/sso/start${query}`,
   });
   expect(start.statusCode).toBe(302);
-  const state = start.cookies.find((c) => c.name === "nootion_sso")!;
+  const state = start.cookies.find((c) => c.name === "nibloft_sso")!;
   const back = idp.authorize(start.headers.location as string, who);
   const res = await app.inject({
     method: "GET",
     url: `/api/auth/sso/callback?${back}`,
-    headers: { cookie: `nootion_sso=${state.value}` },
+    headers: { cookie: `nibloft_sso=${state.value}` },
   });
   expect(res.statusCode).toBe(302);
-  const session = res.cookies.find((c) => c.name === "nootion_session");
+  const session = res.cookies.find((c) => c.name === "nibloft_session");
   const client = new Client(app);
-  if (session) client.cookie = `nootion_session=${session.value}`;
+  if (session) client.cookie = `nibloft_session=${session.value}`;
   return { location: res.headers.location as string, session, client };
 }
 
@@ -262,7 +262,7 @@ describe("single sign-on", () => {
       method: "GET",
       url: "/api/auth/sso/start",
     });
-    const state = start.cookies.find((c) => c.name === "nootion_sso")!;
+    const state = start.cookies.find((c) => c.name === "nibloft_sso")!;
     const back = idp.authorize(start.headers.location as string, {
       sub: "x",
       email: "boris@example.com",
@@ -271,7 +271,7 @@ describe("single sign-on", () => {
     const res = await app.inject({
       method: "GET",
       url: `/api/auth/sso/callback?${forged}`,
-      headers: { cookie: `nootion_sso=${state.value}` },
+      headers: { cookie: `nibloft_sso=${state.value}` },
     });
     expect(res.headers.location).toBe("/login?sso_error=expired");
     // Without the cookie (another browser).

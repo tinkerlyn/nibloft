@@ -10,7 +10,7 @@ export type CoverSource = (typeof COVER_SOURCES)[number];
 export const COVER_SOURCE_NAMES: Record<CoverSource, string> = { openverse: "Openverse", unsplash: "Unsplash", pexels: "Pexels" };
 
 /**
- * Libraries whose photos are copied into Nootion's own storage when chosen, so that the cover still shows without a
+ * Libraries whose photos are copied into Nibloft's own storage when chosen, so that the cover still shows without a
  * connection (desktop app, offline mode) and doesn't break if the photo disappears. Unsplash asks API users to show
  * its photos from its own addresses (hotlinking): its covers stay links.
  */

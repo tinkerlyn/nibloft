@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { and, desc, eq, gte, inArray, like, lt, or, sql, type SQL } from "drizzle-orm";
-import { AUDIT_CATEGORIES, type AuditAction, type AuditEvent, type AuditQuery } from "@nootion/shared";
+import { AUDIT_CATEGORIES, type AuditAction, type AuditEvent, type AuditQuery } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { auditEvents, users } from "./db/schema.js";
 import { getInstanceSettings } from "./settings.js";

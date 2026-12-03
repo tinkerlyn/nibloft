@@ -13,7 +13,7 @@ import {
   type PendingGuest,
   type PublicLinkInfo,
   type PublicLinkProtectionInput,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { LinkProtection } from "./LinkProtection";
 import { PersonChooser, pickedGroup } from "./PersonChooser";
 import { api } from "../lib/api";
@@ -21,7 +21,7 @@ import { useGroups, useUserDirectory } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { pageRoleLabel } from "../lib/labels";
 import { Button, CancelButton, ErrorText, Field, Modal, Select } from "./ui";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { copyText } from "../lib/browser";
 
 const ROLES_DESC = [...PAGE_ROLES].reverse();

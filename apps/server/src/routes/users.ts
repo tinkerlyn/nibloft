@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { FastifyPluginAsync } from "fastify";
-import { t, type UserDirectoryEntry } from "@nootion/shared";
+import { t, type UserDirectoryEntry } from "@nibloft/shared";
 import { eq, sql } from "drizzle-orm";
 import { users } from "../db/schema.js";
 import { HttpError, notFound, requireUser } from "../http.js";

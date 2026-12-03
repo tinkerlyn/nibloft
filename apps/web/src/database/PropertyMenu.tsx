@@ -23,7 +23,7 @@ import {
   type OptionColor,
   type PropertyConfig,
   type PropertyType,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { colorLabel, CURRENCIES, OPTION_CLASSES, typeLabel } from "./format";
 import { useDatabase } from "./hooks";
 import { pageTitle } from "../lib/tree";

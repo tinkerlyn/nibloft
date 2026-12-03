@@ -3,7 +3,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
 import { Placeholder } from "@tiptap/extensions";
-import type { ClientPluginInfo } from "@nootion/shared";
+import type { ClientPluginInfo } from "@nibloft/shared";
 import { DetailsContent, DetailsSummary } from "@tiptap/extension-details";
 import {
   ButtonBlock,
@@ -29,13 +29,13 @@ import { HandleTargets } from "./handleTargets";
 import { ColumnResize } from "./columnResize";
 import { LinkClicks } from "./linkClicks";
 import { ImageViewer } from "./imageViewer";
-import { NootionImage } from "./imageBlock";
+import { NibloftImage } from "./imageBlock";
 import { Highlight, TextColor } from "./textColors";
-import { NootionCodeBlock } from "./codeBlock";
+import { NibloftCodeBlock } from "./codeBlock";
 import { MathBlock, MathInline } from "./mathNodes";
 import { RepeatingTaskItem, TaskRepeatExtension } from "./taskRepeat";
 import { SyncedBlock } from "./syncedBlock";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 /** Extensions shared by the collaborative editor and the read-only public view. Keep both schemas identical. */
 export function baseExtensions(opts: {
@@ -65,14 +65,14 @@ export function baseExtensions(opts: {
     }),
     TextColor,
     Highlight,
-    NootionCodeBlock,
+    NibloftCodeBlock,
     MathInline,
     MathBlock,
     TaskList,
     RepeatingTaskItem.configure({ nested: true }),
     TaskRepeatExtension,
     TableKit.configure({ table: { resizable: true } }),
-    NootionImage,
+    NibloftImage,
     ImageViewer,
     Callout,
     Toggle,

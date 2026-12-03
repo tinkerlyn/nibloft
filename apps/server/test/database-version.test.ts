@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { DatabaseData } from "@nootion/shared";
+import type { DatabaseData } from "@nibloft/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 // The app refreshes an open database every few seconds: "not modified" while nothing it shows changed.

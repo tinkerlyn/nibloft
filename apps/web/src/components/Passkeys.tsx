@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cloud, Fingerprint, Pencil, Trash2 } from "lucide-react";
 import { browserSupportsWebAuthn, startRegistration, WebAuthnError } from "@simplewebauthn/browser";
-import { intlLocale, t, type PasskeyInfo, type PasskeysStatus } from "@nootion/shared";
+import { intlLocale, t, type PasskeyInfo, type PasskeysStatus } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, ErrorText, Field } from "./ui";
 

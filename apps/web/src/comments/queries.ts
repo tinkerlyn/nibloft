@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CommentNotification, CommentThread } from "@nootion/shared";
+import type { CommentNotification, CommentThread } from "@nibloft/shared";
 import { api } from "../lib/api";
 
 export const commentsKey = (pageId: string) => ["comments", pageId] as const;

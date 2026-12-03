@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import { Bot, History, RotateCcw, X } from "lucide-react";
-import { atLeast, intlLocale, t, type ClientPluginInfo, type PageDetail, type PageVersion } from "@nootion/shared";
+import { atLeast, intlLocale, t, type ClientPluginInfo, type PageDetail, type PageVersion } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { keys, useRefreshPages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
@@ -241,7 +241,7 @@ function ReadOnly({ content }: { content: JSONContent }) {
 
 function ReadOnlyEditor({ content, plugins }: { content: JSONContent; plugins: ClientPluginInfo[] }) {
   const editor = useEditor(
-    { editable: false, content, extensions: baseExtensions({ collaborative: false, plugins }), editorProps: { attributes: { class: "nootion-content" } } },
+    { editable: false, content, extensions: baseExtensions({ collaborative: false, plugins }), editorProps: { attributes: { class: "nibloft-content" } } },
     [content, plugins],
   );
   return <EditorContent editor={editor} />;

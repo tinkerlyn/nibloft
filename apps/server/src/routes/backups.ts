@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { backupScheduleInput } from "@nootion/shared";
+import { backupScheduleInput } from "@nibloft/shared";
 import { parseBody, requireAdmin } from "../http.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
 import { fileStore } from "../files.js";

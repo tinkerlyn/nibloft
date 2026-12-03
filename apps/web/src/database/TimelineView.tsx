@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { calendarDateProp, dependencyProps, daysBetween, intlLocale, localDay, rowDays, shiftDate, t, type DatabaseRow, type DateValue } from "@nootion/shared";
+import { calendarDateProp, dependencyProps, daysBetween, intlLocale, localDay, rowDays, shiftDate, t, type DatabaseRow, type DateValue } from "@nibloft/shared";
 import { RowTitle, type MoreViewProps } from "./MoreViews";
 import { ShowMoreRows, useShownRows } from "./progressive";
 

@@ -19,7 +19,7 @@ export interface Config {
   notionRequestInterval: number;
   /** Gives each new user a demo page (on their first visit). Off with DEMO_PAGE=false. */
   demoPage?: boolean;
-  /** Looks for new Nootion releases (on GitHub) to tell administrators. Off with UPDATE_CHECK=false. */
+  /** Looks for new Nibloft releases (on GitHub) to tell administrators. Off with UPDATE_CHECK=false. */
   updateCheck?: boolean;
   /** Where the latest release is read from. Changed in tests only. */
   updateCheckUrl?: string;
@@ -31,7 +31,7 @@ export interface Config {
   /** Sends a Content-Security-Policy with the interface. Off with CONTENT_SECURITY_POLICY=off. */
   contentSecurityPolicy?: boolean;
   /**
-   * Set by the desktop app when it runs Nootion on the computer (NOOTION_DESKTOP_TOKEN, at least 32 characters): the
+   * Set by the desktop app when it runs Nibloft on the computer (NIBLOFT_DESKTOP_TOKEN, at least 32 characters): the
    * app signs its user in without a password (`routes/desktop.ts`). Never set on a server.
    */
   desktop?: { token: string; userName: string } | null;
@@ -81,7 +81,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     notionRequestInterval: Number(env.NOTION_REQUEST_INTERVAL ?? 340),
     demoPage: env.DEMO_PAGE !== "false",
     updateCheck: env.UPDATE_CHECK !== "false",
-    updateCheckUrl: env.UPDATE_CHECK_URL ?? "https://api.github.com/repos/btronquo/Nootion/releases/latest",
+    updateCheckUrl: env.UPDATE_CHECK_URL ?? "https://api.github.com/repos/tinkerlyn/nibloft/releases/latest",
     trustProxy: trustProxy(env.TRUST_PROXY),
     contentSecurityPolicy: !/^(off|false|no|0)$/i.test(env.CONTENT_SECURITY_POLICY?.trim() ?? ""),
     notionApiUrl: (env.NOTION_API_URL ?? "https://api.notion.com").replace(/\/+$/, ""),
@@ -91,8 +91,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 }
 
 function desktopConfig(env: NodeJS.ProcessEnv): Config["desktop"] {
-  const token = env.NOOTION_DESKTOP_TOKEN?.trim();
+  const token = env.NIBLOFT_DESKTOP_TOKEN?.trim();
   if (!token) return null;
-  if (token.length < 32) throw new Error("NOOTION_DESKTOP_TOKEN must be at least 32 characters long.");
-  return { token, userName: env.NOOTION_DESKTOP_USER?.trim() || "Nootion" };
+  if (token.length < 32) throw new Error("NIBLOFT_DESKTOP_TOKEN must be at least 32 characters long.");
+  return { token, userName: env.NIBLOFT_DESKTOP_USER?.trim() || "Nibloft" };
 }

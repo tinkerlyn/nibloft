@@ -10,7 +10,7 @@ import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 const TOKEN = "desktop-token-0123456789-0123456789";
 
-// A real Nootion server listening on a port, and the desktop app's local Nootion talking to it.
+// A real Nibloft server listening on a port, and the desktop app's local Nibloft talking to it.
 let server: FastifyInstance;
 let serverUrl: string;
 let local: FastifyInstance;
@@ -18,7 +18,7 @@ let onServer: Client;
 let onLocal: Client;
 
 beforeEach(async () => {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-sync-server-"));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-sync-server-"));
   const probe = await makeApp();
   await probe.close();
   server = await buildApp({
@@ -28,9 +28,9 @@ beforeEach(async () => {
   serverUrl = await server.listen({ port: 0, host: "127.0.0.1" });
   onServer = await setupAdmin(server);
 
-  local = await makeApp(undefined, { NOOTION_DESKTOP_TOKEN: TOKEN, APP_URL: "http://127.0.0.1:45678" });
+  local = await makeApp(undefined, { NIBLOFT_DESKTOP_TOKEN: TOKEN, APP_URL: "http://127.0.0.1:45678" });
   onLocal = new Client(local);
-  const ticket = (await local.inject({ method: "POST", url: "/api/desktop/ticket", headers: { "x-nootion-desktop-token": TOKEN } })).json().ticket;
+  const ticket = (await local.inject({ method: "POST", url: "/api/desktop/ticket", headers: { "x-nibloft-desktop-token": TOKEN } })).json().ticket;
   await onLocal.get(`/api/desktop/session?ticket=${ticket}`);
 });
 
@@ -61,7 +61,7 @@ async function link(workspaceId: string) {
 }
 
 const upload = async (c: Client, pageId: string, bytes: string) => {
-  const boundary = "----nootion";
+  const boundary = "----nibloft";
   const body = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="photo.png"\r\nContent-Type: image/png\r\n\r\n`),
     Buffer.from(bytes),
@@ -159,7 +159,7 @@ describe("desktop app: linking a space of a server", () => {
     expect(there.comments[1]).toMatchObject({ authorId: serverMe, body: `Oui, avec <@${serverMe}>` });
   });
 
-  it("says when the address isn't a Nootion server", async () => {
+  it("says when the address isn't a Nibloft server", async () => {
     const res = await onLocal.post("/api/desktop/sync/link", { serverUrl: "http://127.0.0.1:9" });
     expect(res.statusCode).toBe(400);
   });
@@ -171,7 +171,7 @@ describe("desktop app: linking a space of a server", () => {
     expect((await onLocal.get("/api/desktop/sync")).json().links).toEqual([]);
     expect((await onLocal.get(`/api/workspaces`)).json().workspaces.some((w: { id: string }) => w.id === ws)).toBe(true);
     const tokens = (await onServer.get("/api/tokens")).json();
-    expect(JSON.stringify(tokens)).not.toContain("Nootion pour ordinateur");
+    expect(JSON.stringify(tokens)).not.toContain("Nibloft pour ordinateur");
   });
 
   it("doesn't exist on a server", async () => {

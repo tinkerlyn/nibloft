@@ -22,7 +22,7 @@ import {
   User,
   Waypoints,
 } from "lucide-react";
-import { localeLabel, LOCALES, currentLocale, t, type Locale, type PageDetail, type PageSummary, type WorkspaceSummary } from "@nootion/shared";
+import { localeLabel, LOCALES, currentLocale, t, type Locale, type PageDetail, type PageSummary, type WorkspaceSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useRegisterActions, type Action } from "../lib/actions";
 import { setLocale } from "../lib/i18n";

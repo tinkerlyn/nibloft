@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "./collab.js";
-import { OPTION_COLORS } from "@nootion/shared";
+import { OPTION_COLORS } from "@nibloft/shared";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 
@@ -28,7 +28,7 @@ export interface MarkdownLinks {
 
 /**
  * Markdown written by other tools, read by the import from files: wiki links and embeds ("[[Page]]", "![[image.png]]"),
- * callouts ("> [!note]", or a quote starting with an emoji, as Nootion exports them), "==highlight==", "<u>underline</u>",
+ * callouts ("> [!note]", or a quote starting with an emoji, as Nibloft exports them), "==highlight==", "<u>underline</u>",
  * "<details>" toggles, "%%comments%%", and links between the imported files. Left out, Markdown is read as before (API).
  */
 export interface MarkdownInOptions {
@@ -246,7 +246,7 @@ function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
       out.push(block ?? paragraph_(line));
       i++;
     } else if (o.extended && /^\s*<details>\s*$/i.test(line)) {
-      // <details><summary>…</summary> … </details>: a toggle, as Nootion exports them.
+      // <details><summary>…</summary> … </details>: a toggle, as Nibloft exports them.
       let depth = 0;
       let end = i;
       for (; end < lines.length; end++) {
@@ -279,7 +279,7 @@ function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
         const blocks = [...head, ...content];
         out.push({ type: "callout", attrs: { emoji: CALLOUTS[callout[1]!.toLowerCase()] ?? "💡" }, content: blocks.length ? blocks : [{ type: "paragraph" }] });
       } else if (emoji) {
-        // > 💡 Text: a callout as Nootion exports them.
+        // > 💡 Text: a callout as Nibloft exports them.
         const content = parseBlocks([body[0]!.slice(emoji[0].length), ...body.slice(1)], o);
         out.push({ type: "callout", attrs: { emoji: emoji[1] }, content: content.length ? content : [{ type: "paragraph" }] });
       } else {

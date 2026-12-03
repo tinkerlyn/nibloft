@@ -5,7 +5,7 @@ import { AppWindow, Copy, CornerUpRight, Database, ExternalLink, FileText, FileU
 import { useTabs } from "../lib/tabs";
 import { openInTab } from "./TabBar";
 import { FileImportDialog } from "./FileImport";
-import { t, type PageSummary } from "@nootion/shared";
+import { t, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { usePageActions } from "../lib/pageActions";
 import { useRefreshPages, useWorkspacePages, useWorkspaces } from "../lib/queries";

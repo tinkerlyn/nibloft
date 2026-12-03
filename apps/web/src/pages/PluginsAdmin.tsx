@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, CircleCheck, Search, X } from "lucide-react";
-import { t, type AdminPluginInfo, type PluginSetting } from "@nootion/shared";
+import { t, type AdminPluginInfo, type PluginSetting } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, ErrorText, Rich } from "../components/ui";
 

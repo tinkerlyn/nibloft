@@ -1,7 +1,7 @@
 /**
- * Desktop app, local mode: keeps spaces of this Nootion in sync with spaces of a Nootion server (see sync.ts).
+ * Desktop app, local mode: keeps spaces of this Nibloft in sync with spaces of a Nibloft server (see sync.ts).
  *
- * Linking goes through the server's OAuth (as for Claude's connectors): this Nootion registers itself as an app,
+ * Linking goes through the server's OAuth (as for Claude's connectors): this Nibloft registers itself as an app,
  * the user signs in on the server and picks the spaces, and gets back here with a code exchanged for a token
  * limited to those spaces. Each space is created here with the same id, then kept in sync every few seconds:
  * pull what changed on the server, push what changed here.
@@ -11,7 +11,7 @@ import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import type { Collab } from "./collab.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db/index.js";
-import { isLocale, t as translate } from "@nootion/shared";
+import { isLocale, t as translate } from "@nibloft/shared";
 import { syncChanges, syncLinks, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { withLocale } from "./i18n.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
@@ -52,7 +52,7 @@ interface Tokens {
 
 export class SyncError extends Error {
   constructor(
-    readonly code: "invalid_url" | "unreachable" | "not_nootion" | "link_expired" | "server_refused" | "no_space",
+    readonly code: "invalid_url" | "unreachable" | "not_nibloft" | "link_expired" | "server_refused" | "no_space",
     message: string,
   ) {
     super(message);
@@ -234,11 +234,11 @@ export function createDesktopSync(opts: { db: Db; collab: Collab; config: Config
       }
       const health = await call(`${serverUrl}/api/health`);
       const ok = health.ok && ((await health.json().catch(() => null)) as { ok?: boolean } | null)?.ok;
-      if (!ok) throw new SyncError("not_nootion", "No Nootion server answers at this address.");
+      if (!ok) throw new SyncError("not_nibloft", "No Nibloft server answers at this address.");
       const reg = await call(`${serverUrl}/api/oauth/register`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_name: "Nootion pour ordinateur", redirect_uris: [redirectUri] }),
+        body: JSON.stringify({ client_name: "Nibloft pour ordinateur", redirect_uris: [redirectUri] }),
       });
       if (!reg.ok) throw new SyncError("server_refused", `The server refused the link (${reg.status}).`);
       const { client_id } = (await reg.json()) as { client_id: string };

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check } from "lucide-react";
-import { t, type MailSettings } from "@nootion/shared";
+import { t, type MailSettings } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, Select } from "../components/ui";
 
@@ -112,7 +112,7 @@ export function MailAdmin() {
         </fieldset>
         {field(
           t("mail.from"),
-          <input className={input} required value={form.from} placeholder="Nootion <nootion@example.com>" onChange={(e) => set({ from: e.target.value })} />,
+          <input className={input} required value={form.from} placeholder="Nibloft <nibloft@example.com>" onChange={(e) => set({ from: e.target.value })} />,
           t("mail.fromHelp"),
         )}
         {form.provider === "smtp" ? (

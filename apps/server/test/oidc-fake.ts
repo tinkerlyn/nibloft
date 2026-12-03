@@ -8,7 +8,7 @@ export interface FakeOidc {
   issuer: string;
   clientId: string;
   clientSecret: string;
-  /** Plays the provider's sign-in page: who signs in, for the URL Nootion redirected to. Returns the callback query. */
+  /** Plays the provider's sign-in page: who signs in, for the URL Nibloft redirected to. Returns the callback query. */
   authorize: (
     authorizeUrl: string,
     who: {

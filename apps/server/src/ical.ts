@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { calendarDateProp, calendarSources, type CalendarSource, type DateValue } from "@nootion/shared";
+import { calendarDateProp, calendarSources, type CalendarSource, type DateValue } from "@nibloft/shared";
 import { pages } from "./db/schema.js";
 import type { Db } from "./db/index.js";
 import type { ProseMirrorNode } from "./collab.js";
@@ -118,7 +118,7 @@ function fold(line: string): string {
 }
 
 function eventLines(e: CalendarEvent, untitled: string): string[] | null {
-  const lines = ["BEGIN:VEVENT", `UID:${e.uid}@nootion`, `DTSTAMP:${utcStamp(e.updatedAt)}`];
+  const lines = ["BEGIN:VEVENT", `UID:${e.uid}@nibloft`, `DTSTAMP:${utcStamp(e.updatedAt)}`];
   const day = DAY.exec(e.start);
   if (day) {
     const endDay = e.end ? e.end.slice(0, 10) : e.start;
@@ -146,7 +146,7 @@ export function toICal(title: string, events: CalendarEvent[], untitled: string)
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
-    "PRODID:-//Nootion//Calendar//EN",
+    "PRODID:-//Nibloft//Calendar//EN",
     "CALSCALE:GREGORIAN",
     "METHOD:PUBLISH",
     `X-WR-CALNAME:${escapeText(title || untitled)}`,

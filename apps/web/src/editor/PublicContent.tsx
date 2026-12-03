@@ -1,6 +1,6 @@
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
-import type { ClientPluginInfo } from "@nootion/shared";
+import type { ClientPluginInfo } from "@nibloft/shared";
 import { baseExtensions } from "./extensions";
 import { usePlugins } from "../plugins/registry";
 
@@ -18,7 +18,7 @@ function PublicEditor({ content, token, plugins }: { content: JSONContent; token
       editable: false,
       content,
       extensions: baseExtensions({ collaborative: false, plugins, pageLink: { live: false, hrefFor: (id) => `/p/${token}/${id}` }, publicToken: token }),
-      editorProps: { attributes: { class: "nootion-content" } },
+      editorProps: { attributes: { class: "nibloft-content" } },
     },
     [content, token, plugins],
   );

@@ -4,7 +4,7 @@ import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Mapping, ReplaceStep } from "@tiptap/pm/transform";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import { dayString, intlLocale, nextTaskDay, parseTaskRepeat, reminderTime, t, type TaskRepeat } from "@nootion/shared";
+import { dayString, intlLocale, nextTaskDay, parseTaskRepeat, reminderTime, t, type TaskRepeat } from "@nibloft/shared";
 
 /** A weekday's name, 0 = Sunday, in the interface language. */
 export function weekdayName(day: number, width: "long" | "short" = "long") {

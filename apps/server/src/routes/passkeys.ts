@@ -8,7 +8,7 @@ import {
   type AuthenticationResponseJSON,
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { appName, passkeyAddInput, passkeyLoginInput, passkeyOptionsInput, passkeyRenameInput, t, type PasskeyInfo, type PasskeysStatus } from "@nootion/shared";
+import { appName, passkeyAddInput, passkeyLoginInput, passkeyOptionsInput, passkeyRenameInput, t, type PasskeyInfo, type PasskeysStatus } from "@nibloft/shared";
 import { and, asc, count, eq, lt } from "drizzle-orm";
 import { audit } from "../audit.js";
 import { verifyPassword } from "../auth/password.js";
@@ -21,7 +21,7 @@ import { passwordAllowed, ssoOnlyMessage } from "./sso.js";
 import { startSession } from "./session-cookie.js";
 
 /** The cookie that ties a passkey sign-in to the browser that asked for the challenge. */
-export const PASSKEY_COOKIE = "nootion_passkey";
+export const PASSKEY_COOKIE = "nibloft_passkey";
 const CHALLENGE_MS = 5 * 60_000;
 /** Enough for a person's devices and security keys; stops a stolen session from filling the table. */
 const PASSKEYS_MAX = 25;

@@ -3,7 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import type { FastifyPluginAsync } from "fastify";
-import { t, type FileImportJob, type FileImportStatus } from "@nootion/shared";
+import { t, type FileImportJob, type FileImportStatus } from "@nibloft/shared";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { requestLocale, withLocale } from "../i18n.js";

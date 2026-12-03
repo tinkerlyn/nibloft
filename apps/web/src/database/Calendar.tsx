@@ -13,7 +13,7 @@ import {
   type DatabaseRow,
   type DateValue,
   type OptionColor,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { RowTitle, useAddRow, type MoreViewProps } from "./MoreViews";
 import { OPTION_CLASSES } from "./format";
 
@@ -65,7 +65,7 @@ export function placeRow(map: Map<string, CalendarEntry[]>, entry: CalendarEntry
   for (const day of days) map.set(day, [...(map.get(day) ?? []), placed]);
 }
 
-const DRAG = "application/x-nootion-row";
+const DRAG = "application/x-nibloft-row";
 
 /** Days of the month or week around a day, from the first day of its first week. */
 function useDays(anchor: string, mode: CalendarMode) {

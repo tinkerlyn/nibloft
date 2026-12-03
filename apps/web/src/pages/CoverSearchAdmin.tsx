@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check } from "lucide-react";
-import { t, type CoverSearchSettings, type CoverSearchSettingsInput } from "@nootion/shared";
+import { t, type CoverSearchSettings, type CoverSearchSettingsInput } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, ErrorText } from "../components/ui";
 

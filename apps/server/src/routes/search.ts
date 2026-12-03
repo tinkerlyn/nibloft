@@ -13,7 +13,7 @@ import {
   type SearchFilters,
   type SearchResult,
   updateSavedSearchInput,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getChain, isTrashed, roleFromChain } from "../permissions.js";
 import { pages, savedSearches } from "../db/schema.js";

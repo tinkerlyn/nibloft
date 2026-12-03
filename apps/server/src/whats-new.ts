@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ReleaseNotes } from "@nootion/shared";
+import type { ReleaseNotes } from "@nibloft/shared";
 import { isNewer, parseVersion } from "./updates.js";
 
 /** At most this many releases in the "What's new" window, newest first. */

@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
-import { atLeast, recurrenceInput, t } from "@nootion/shared";
+import { atLeast, recurrenceInput, t } from "@nibloft/shared";
 import { recurrences } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
 import { getPageRole, requirePageRole } from "../permissions.js";

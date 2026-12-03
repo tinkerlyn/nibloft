@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { z } from "zod";
-import { appName, oauthAuthorizeInput, OAUTH_SCOPES, t } from "@nootion/shared";
+import { appName, oauthAuthorizeInput, OAUTH_SCOPES, t } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getWorkspaceRole } from "../permissions.js";
 import { createCode, exchangeCode, getClient, OauthError, refreshToken, registerClient, revokeToken } from "../oauth.js";

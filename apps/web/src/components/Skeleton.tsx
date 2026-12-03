@@ -1,4 +1,4 @@
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 
 /** A grey bar where content will be, shimmering while it loads (styles in index.css). */
 export function SkeletonBar({ className = "" }: { className?: string }) {

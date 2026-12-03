@@ -15,7 +15,7 @@
     "es": "Resumir, traducir, mejorar o continuar un pasaje, o hacer una pregunta sobre él, desde el menú de una selección. Con su propia clave (Anthropic, OpenAI, Mistral) o un modelo de su red (Ollama). Un botón ✨ abajo a la derecha de las páginas abre un chat sobre la página. No se envía nada sin un clic, y el menú indica adónde va el texto.",
     "it": "Riassumere, tradurre, migliorare o continuare un passaggio, o fare una domanda su di esso, dal menu di una selezione. Con la propria chiave (Anthropic, OpenAI, Mistral) o un modello della propria rete (Ollama). Un pulsante ✨ in basso a destra delle pagine apre una chat sulla pagina. Nulla viene inviato senza un clic e il menu indica dove va il testo."
   },
-  "author": "Nootion",
+  "author": "Nibloft",
   "server": "server.js",
   "client": "client.js",
   "settings": [
@@ -146,11 +146,11 @@
       "type": "boolean",
       "default": false,
       "help": {
-        "en": "Off: only members of this Nootion, not people invited from outside on a page.",
-        "fr": "Désactivé : seulement les membres de ce Nootion, pas les personnes invitées de l'extérieur sur une page.",
-        "de": "Aus: nur Mitglieder dieses Nootion, nicht von außen auf eine Seite eingeladene Personen.",
-        "es": "Desactivado: solo los miembros de este Nootion, no las personas invitadas desde fuera a una página.",
-        "it": "Disattivato: solo i membri di questo Nootion, non le persone invitate dall'esterno su una pagina."
+        "en": "Off: only members of this Nibloft, not people invited from outside on a page.",
+        "fr": "Désactivé : seulement les membres de ce Nibloft, pas les personnes invitées de l'extérieur sur une page.",
+        "de": "Aus: nur Mitglieder dieses Nibloft, nicht von außen auf eine Seite eingeladene Personen.",
+        "es": "Desactivado: solo los miembros de este Nibloft, no las personas invitadas desde fuera a una página.",
+        "it": "Disattivato: solo i membri di questo Nibloft, non le persone invitate dall'esterno su una pagina."
       }
     }
   ]

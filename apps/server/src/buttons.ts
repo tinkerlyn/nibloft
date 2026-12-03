@@ -17,7 +17,7 @@ import {
   type FormulaResult,
   type RunButtonInput,
   type RunButtonResult,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { readContent, type Collab, type ProseMirrorNode } from "./collab.js";
@@ -318,7 +318,7 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
         try {
           res = await outboundRequest(url, {
             method: "POST",
-            headers: { "content-type": "application/json", "user-agent": "Nootion" },
+            headers: { "content-type": "application/json", "user-agent": "Nibloft" },
             body,
             timeoutMs: WEBHOOK_TIMEOUT_MS,
             maxRedirects: 3,

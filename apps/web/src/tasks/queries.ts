@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { dayString, type TaskEntry, type TasksResponse } from "@nootion/shared";
+import { dayString, type TaskEntry, type TasksResponse } from "@nibloft/shared";
 import { api } from "../lib/api";
 
 export interface TaskFilters {

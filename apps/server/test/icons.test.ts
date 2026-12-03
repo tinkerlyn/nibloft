@@ -8,7 +8,7 @@ let alice: Client;
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const upload = (c: Client, data: Buffer, filename = "fusee.png") => {
-  const boundary = "----nootion";
+  const boundary = "----nibloft";
   const body = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/png\r\n\r\n`),
     data,

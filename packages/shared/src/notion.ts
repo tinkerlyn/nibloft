@@ -7,7 +7,7 @@ export const notionImportInput = z.object({
   token: z.string().trim().min(10).max(200).optional(),
   /** Page of the space under which Notion's top-level pages go; the root of the space when left out. */
   parentId: z.string().min(1).nullable().optional(),
-  /** Pages already imported are imported again even when unchanged in Notion (to get what a newer Nootion imports better). */
+  /** Pages already imported are imported again even when unchanged in Notion (to get what a newer Nibloft imports better). */
   refresh: z.boolean().optional(),
 });
 export type NotionImportInput = z.infer<typeof notionImportInput>;
@@ -25,7 +25,7 @@ export interface NotionImportReport {
   notes: Record<string, number>;
   /** The same, one entry per page, column, block or file concerned, so it can be checked in Notion (at most NOTION_DETAILS_MAX per kind). */
   details: Record<string, NotionImportDetail[]>;
-  /** Formulas Nootion can't compute: their values were kept in a plain column. */
+  /** Formulas Nibloft can't compute: their values were kept in a plain column. */
   formulas: { database: string; name: string; reason: string; url?: string }[];
 }
 

@@ -1,4 +1,4 @@
-/** Whether a newer Nootion is out, for administrators. */
+/** Whether a newer Nibloft is out, for administrators. */
 export interface UpdateStatus {
   /** The running version, e.g. "3.1.0", or "3.1.0-dev" outside a release image. */
   current: string;

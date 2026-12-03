@@ -8,7 +8,7 @@ import {
   setLocaleResolver,
   type FPage,
   type FValue,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { FormulaTranslationError, translateFormula } from "../src/notion/formula.js";
 
 setLocaleResolver(() => "fr");

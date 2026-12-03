@@ -19,7 +19,7 @@ import {
   Redo2,
   Undo2,
 } from "lucide-react";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { TextColorPanel } from "./TextColorMenu";
 import { selectionColors } from "./textColors";
 import { selectionMenus } from "../plugins/registry";

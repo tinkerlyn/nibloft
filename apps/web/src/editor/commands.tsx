@@ -45,7 +45,7 @@ import {
   RefreshCw,
   Users,
 } from "lucide-react";
-import { currentLocale, parseNaturalDate, pluginNodeName, type ClientPluginInfo, type GroupSummary, type PageSummary, type UserDirectoryEntry } from "@nootion/shared";
+import { currentLocale, parseNaturalDate, pluginNodeName, type ClientPluginInfo, type GroupSummary, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
 import { formatMentionDate } from "../lib/reminders";
 import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";
@@ -53,7 +53,7 @@ import { item } from "./suggestion";
 import { Avatar } from "../components/Avatar";
 import { insertFiles, insertUploaded, pickFiles } from "./upload";
 import { fileSources } from "../plugins/registry";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import { pageIcon } from "../lib/icons";
 
 export interface CommandContext {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import zlib from "node:zlib";
 import { and, eq } from "drizzle-orm";
 import * as Y from "yjs";
-import { localDay, type Locale } from "@nootion/shared";
+import { localDay, type Locale } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { encodeContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
@@ -10,7 +10,7 @@ import { fileStore, holdFiles } from "./files.js";
 import { nextPosition } from "./pages.js";
 
 /**
- * A page that shows what Nootion can do, filled with made-up data: every kind of block, a database with its views,
+ * A page that shows what Nibloft can do, filled with made-up data: every kind of block, a database with its views,
  * and the widgets. Created once for each new user (and on request); it is an ordinary page they can delete.
  */
 
@@ -152,7 +152,7 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
         ...base,
         id: demoId,
         parentId: null,
-        title: L("Découvrir Nootion", "Discover Nootion"),
+        title: L("Découvrir Nibloft", "Discover Nibloft"),
         icon: "✨",
         position: nextPosition(tx as unknown as Db, ws.id, null),
       });
@@ -293,8 +293,8 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
             p(
               text(L("Bienvenue ! ", "Welcome! "), "bold"),
               L(
-                "Cette page montre ce que Nootion sait faire, avec des données inventées. Modifiez-la, cassez-la, puis supprimez-la quand vous voulez : clic droit dessus dans la barre latérale, puis « Mettre à la corbeille ».",
-                "This page shows what Nootion can do, with made-up data. Change it, break it, then delete it whenever you like: right-click it in the sidebar, then “Move to trash”.",
+                "Cette page montre ce que Nibloft sait faire, avec des données inventées. Modifiez-la, cassez-la, puis supprimez-la quand vous voulez : clic droit dessus dans la barre latérale, puis « Mettre à la corbeille ».",
+                "This page shows what Nibloft can do, with made-up data. Change it, break it, then delete it whenever you like: right-click it in the sidebar, then “Move to trash”.",
               ),
             ),
           ),
@@ -363,7 +363,7 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
           {
             type: "codeBlock",
             attrs: { language: "javascript" },
-            content: [text('function greet(name) {\n  return `Hello, ${name}!`;\n}\n\nconsole.log(greet("Nootion"));')],
+            content: [text('function greet(name) {\n  return `Hello, ${name}!`;\n}\n\nconsole.log(greet("Nibloft"));')],
           },
           columns(
             [

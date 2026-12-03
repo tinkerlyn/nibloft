@@ -150,7 +150,7 @@ describe("moving pages between spaces", () => {
       .insert(syncLinks)
       .values({
         workspaceId: team,
-        serverUrl: "https://nootion.example.com",
+        serverUrl: "https://nibloft.example.com",
         clientId: "c",
         accessToken: "a",
         refreshToken: "r",

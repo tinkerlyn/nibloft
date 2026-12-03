@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { currentLocale, t, type Locale } from "@nootion/shared";
+import { currentLocale, t, type Locale } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import { AuthCard, Button, ErrorText, Field, LanguageSelect } from "../components/ui";

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { taskDateGroup, type TaskEntry, type TasksResponse } from "@nootion/shared";
+import { taskDateGroup, type TaskEntry, type TasksResponse } from "@nibloft/shared";
 import { pages, pageTasks } from "../src/db/schema.js";
 import { readContent, writeContent, type ProseMirrorNode } from "../src/collab.js";
 import { findTasks } from "../src/tasks.js";

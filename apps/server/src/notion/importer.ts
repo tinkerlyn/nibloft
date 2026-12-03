@@ -21,7 +21,7 @@ import {
   type PropertyConfig,
   type PropertyType,
   type SelectOption,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import type { Db } from "../db/index.js";
 import { attachments, customIcons, databaseProperties, databaseViews, notionLinks, notionPropertyLinks, pages, users } from "../db/schema.js";
 import { imageExtension } from "../images.js";
@@ -208,7 +208,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
     job.done++;
   }
 
-  // Notion people, by id, for person columns: matched to Nootion accounts by email.
+  // Notion people, by id, for person columns: matched to Nibloft accounts by email.
   const emails = new Map<string, string>();
   try {
     for (const u of await client.users()) if (u.person?.email) emails.set(u.id, u.person.email.toLowerCase());
@@ -389,7 +389,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
   });
 
   // --- 3. Columns -----------------------------------------------------------------------------
-  // Notion column id → Nootion column, per database.
+  // Notion column id → Nibloft column, per database.
   const columns = new Map<string, Map<string, DatabaseProperty>>();
   // Formulas kept as values: Notion column id → type of the values.
   const snapshots = new Map<string, Map<string, PropertyType>>();
@@ -407,7 +407,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
     const known = existingColumns(dbId).get(notionPropId);
     const current = known ? listProperties(db, dbId).find((p) => p.id === known) : undefined;
     if (current) {
-      // Imported before: renamed, and new options added; the type stays the one chosen in Nootion,
+      // Imported before: renamed, and new options added; the type stays the one chosen in Nibloft,
       // except for the types earlier versions didn't have: status (imported as selects), phone and ID (as texts).
       const upgrade = (type === "status" && current.type === "select") || ((type === "phone" || type === "unique_id") && current.type === "text");
       const nextType = upgrade ? type : current.type;
@@ -542,7 +542,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
           progress = true;
         } catch (e) {
           reasons.set(p.id, e instanceof Error ? e.message : String(e));
-          // Nootion has no equivalent: no point trying again.
+          // Nibloft has no equivalent: no point trying again.
           if (e instanceof FormulaTranslationError) {
             pending = pending.filter((x) => x !== p);
             snapshot(p);
@@ -775,7 +775,7 @@ function plainColumn(p: NotionPropertySchema, note: (what: string, info?: string
     case "phone_number":
       return { type: "phone", config: {} };
     case "unique_id": {
-      // Nootion's prefixes are letters, digits and _.
+      // Nibloft's prefixes are letters, digits and _.
       const prefix = (p.unique_id?.prefix ?? "").replace(/[^\p{L}\p{N}_]/gu, "").slice(0, 20);
       return { type: "unique_id", config: prefix ? { prefix } : {} };
     }
@@ -832,7 +832,7 @@ interface CellContext {
   note: (what: string, info?: string) => void;
 }
 
-/** A Notion cell as a Nootion value (null when empty or computed by Nootion). */
+/** A Notion cell as a Nibloft value (null when empty or computed by Nibloft). */
 async function cellValue(schema: NotionPropertySchema, v: NotionPropertyValue, prop: DatabaseProperty, c: CellContext): Promise<CellValue> {
   if (c.snapshot) {
     const f = v.formula;

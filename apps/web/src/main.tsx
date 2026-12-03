@@ -1,6 +1,6 @@
 // Sets the interface language before anything renders.
 import "./lib/i18n";
-// And the instance's name, which texts say instead of "Nootion".
+// And the instance's name, which texts say instead of "Nibloft".
 import "./lib/branding";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";

@@ -236,7 +236,7 @@ const ERROR_MARK = "\u0000";
 const MAX_PAGE = 30000;
 /** Conversations, per page, while the app is open. */
 const chats = new Map();
-const LAST_LANGUAGE = "nootion-assistant-language";
+const LAST_LANGUAGE = "nibloft-assistant-language";
 
 const CSS = `
 .ai-panel { outline: none; }
@@ -334,21 +334,21 @@ function preview(h, text) {
 
 const fill = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
 
-export async function activate(nootion) {
-  const { React } = nootion;
+export async function activate(nibloft) {
+  const { React } = nibloft;
   const h = React.createElement;
-  const T = TEXTS[nootion.locale] ?? TEXTS.en;
+  const T = TEXTS[nibloft.locale] ?? TEXTS.en;
   let info = null;
   const refresh = () =>
-    nootion
+    nibloft
       .api("/info")
       .then((i) => (info = i))
       .catch(() => {});
   await refresh();
 
-  if (!document.getElementById("nootion-assistant-css")) {
+  if (!document.getElementById("nibloft-assistant-css")) {
     const style = document.createElement("style");
-    style.id = "nootion-assistant-css";
+    style.id = "nibloft-assistant-css";
     style.textContent = CSS;
     document.head.appendChild(style);
   }
@@ -363,7 +363,7 @@ export async function activate(nootion) {
 
   const shown = (n) => {
     try {
-      return new Intl.DisplayNames([nootion.locale], { type: "language" }).of(n) ?? n;
+      return new Intl.DisplayNames([nibloft.locale], { type: "language" }).of(n) ?? n;
     } catch {
       return n;
     }
@@ -375,12 +375,12 @@ export async function activate(nootion) {
     } catch {
       // No storage: the default below.
     }
-    return shown(nootion.locale === "en" ? "fr" : "en");
+    return shown(nibloft.locale === "en" ? "fr" : "en");
   };
 
   /** Reads the streamed answer; calls onText with all the text so far, and returns { text, error }. */
   async function stream(body, signal, onText) {
-    const res = await nootion.fetch("/run", { method: "POST", body, signal });
+    const res = await nibloft.fetch("/run", { method: "POST", body, signal });
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let all = "";
@@ -466,7 +466,7 @@ export async function activate(nootion) {
       setBusy(true);
       let content = answer.trim();
       try {
-        const res = await nootion.api("/content", { method: "POST", body: { text: content } });
+        const res = await nibloft.api("/content", { method: "POST", body: { text: content } });
         if (Array.isArray(res.content) && res.content.length) content = res.content;
       } catch {
         // Plain text then.
@@ -609,7 +609,7 @@ export async function activate(nootion) {
           return next;
         });
       try {
-        const res = await nootion.fetch("/chat", {
+        const res = await nibloft.fetch("/chat", {
           method: "POST",
           signal: c.signal,
           body: {
@@ -644,7 +644,7 @@ export async function activate(nootion) {
     const insert = async (text) => {
       let content = text.trim();
       try {
-        const res = await nootion.api("/content", { method: "POST", body: { text: content } });
+        const res = await nibloft.api("/content", { method: "POST", body: { text: content } });
         if (Array.isArray(res.content) && res.content.length) content = res.content;
       } catch {
         // Plain text then.
@@ -665,7 +665,7 @@ export async function activate(nootion) {
       ? T.notConfigured
       : fill(info.local ? T.chatSentLocal : T.chatSent, { name: info.provider, host: info.host, model: info.model }) +
         (info.limit ? ` ${fill(T.usage, { used: info.used, limit: info.limit })}` : "") +
-        (pageText().length > MAX_PAGE ? ` ${fill(T.chatCut, { max: MAX_PAGE.toLocaleString(nootion.locale) })}` : "");
+        (pageText().length > MAX_PAGE ? ` ${fill(T.chatCut, { max: MAX_PAGE.toLocaleString(nibloft.locale) })}` : "");
 
     return h(
       "div",
@@ -751,7 +751,7 @@ export async function activate(nootion) {
     );
   }
 
-  nootion.registerPagePanel({
+  nibloft.registerPagePanel({
     label: T.chat,
     icon: "✨",
     visible: () => !!info?.available,
@@ -767,7 +767,7 @@ export async function activate(nootion) {
     },
   });
 
-  nootion.registerSelectionMenu({
+  nibloft.registerSelectionMenu({
     label: T.menu,
     icon: "✨",
     visible: () => !!info?.available,

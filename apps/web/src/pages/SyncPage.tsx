@@ -1,14 +1,14 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { intlLocale, t } from "@nootion/shared";
+import { intlLocale, t } from "@nibloft/shared";
 import { CheckCircle2, CloudOff, Link2, RefreshCw, Unlink } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { Button, ErrorText, Field } from "../components/ui";
 import { useIsDesktopLocal } from "../components/UpdateNotice";
 
-/** A space of the desktop app kept in sync with a Nootion server (server: desktop-sync.ts). */
+/** A space of the desktop app kept in sync with a Nibloft server (server: desktop-sync.ts). */
 export interface SyncLink {
   workspaceId: string;
   name: string;
@@ -34,7 +34,7 @@ export function useDesktopSync(poll = false) {
   });
 }
 
-const ERROR_CODES = ["invalid_url", "unreachable", "not_nootion", "link_expired", "server_refused", "no_space", "access_denied", "cancelled"] as const;
+const ERROR_CODES = ["invalid_url", "unreachable", "not_nibloft", "link_expired", "server_refused", "no_space", "access_denied", "cancelled"] as const;
 
 /** A sync error code from the server, in words. Unexpected errors keep their message. */
 export function syncErrorText(code: string): string {
@@ -157,7 +157,7 @@ export function SyncPage() {
           label={t("sync.serverUrl")}
           autoComplete="url"
           inputMode="url"
-          placeholder="https://nootion.example.com"
+          placeholder="https://nibloft.example.com"
           required
           value={serverUrl}
           onChange={(e) => setServerUrl(e.target.value)}

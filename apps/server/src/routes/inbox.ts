@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { captureInput } from "@nootion/shared";
+import { captureInput } from "@nibloft/shared";
 import { parseBody, requireUser } from "../http.js";
 import { capture, ensureInbox, inboxItems } from "../inbox.js";
 import { requirePageRole } from "../permissions.js";

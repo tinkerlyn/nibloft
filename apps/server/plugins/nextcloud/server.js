@@ -1,5 +1,5 @@
 // "nextcloud" plugin, server side: each user connects their Nextcloud account (Login Flow v2, an app password),
-// then browses and searches their files over WebDAV, and copies the ones they pick into Nootion.
+// then browses and searches their files over WebDAV, and copies the ones they pick into Nibloft.
 
 const TIMEOUT_MS = 15000;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
@@ -29,17 +29,17 @@ const TEXTS = {
   },
 };
 
-export function activate(nootion) {
-  const base = cleanUrl(nootion.settings.url);
-  const browserBase = cleanUrl(nootion.settings.browserUrl) ?? base;
-  const text = (key, vars = {}) => (TEXTS[nootion.locale()] ?? TEXTS.en)[key].replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
-  const fail = (status, code, key, vars) => new nootion.HttpError(status, code, text(key, vars));
+export function activate(nibloft) {
+  const base = cleanUrl(nibloft.settings.url);
+  const browserBase = cleanUrl(nibloft.settings.browserUrl) ?? base;
+  const text = (key, vars = {}) => (TEXTS[nibloft.locale()] ?? TEXTS.en)[key].replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
+  const fail = (status, code, key, vars) => new nibloft.HttpError(status, code, text(key, vars));
 
   /** Calls Nextcloud; network errors and refusals become errors in the user's language. */
   async function call(url, init = {}, timeout = TIMEOUT_MS) {
     let res;
     try {
-      res = await fetch(url, { ...init, headers: { "user-agent": "Nootion", ...init.headers }, signal: AbortSignal.timeout(timeout), redirect: "manual" });
+      res = await fetch(url, { ...init, headers: { "user-agent": "Nibloft", ...init.headers }, signal: AbortSignal.timeout(timeout), redirect: "manual" });
     } catch (e) {
       throw fail(502, "nextcloud_unreachable", "unreachable", { error: e?.cause?.code ?? e?.message ?? String(e) });
     }
@@ -54,7 +54,7 @@ export function activate(nootion) {
   /** The user's account, or an error asking them to connect it. */
   function account(user) {
     needBase();
-    const acc = nootion.userSecrets.get(user.id);
+    const acc = nibloft.userSecrets.get(user.id);
     if (!acc || acc.base !== base) throw fail(409, "nextcloud_not_connected", "notConnected");
     return acc;
   }
@@ -84,19 +84,19 @@ export function activate(nootion) {
   async function save(user, loginName, appPassword) {
     const who = await whoAmI(loginName, appPassword);
     if (!who) throw fail(400, "nextcloud_bad_login", "badLogin");
-    nootion.userSecrets.set(user.id, { base, loginName, appPassword, ...who });
+    nibloft.userSecrets.set(user.id, { base, loginName, appPassword, ...who });
     return { connected: true, account: who.displayName };
   }
 
-  nootion.route("GET", "/status", ({ user }) => {
+  nibloft.route("GET", "/status", ({ user }) => {
     if (!base) return { configured: false, connected: false, account: null, url: null };
-    const acc = nootion.userSecrets.get(user.id);
+    const acc = nibloft.userSecrets.get(user.id);
     const connected = !!acc && acc.base === base;
     return { configured: true, connected, account: connected ? acc.displayName : null, url: browserBase };
   });
 
-  // Login Flow v2: Nextcloud gives a page where the user logs in and allows Nootion, then an app password.
-  nootion.route("POST", "/login", async ({ user }) => {
+  // Login Flow v2: Nextcloud gives a page where the user logs in and allows Nibloft, then an app password.
+  nibloft.route("POST", "/login", async ({ user }) => {
     needBase();
     const res = await checked(await call(`${base}/index.php/login/v2`, { method: "POST" }));
     const data = await res.json();
@@ -104,7 +104,7 @@ export function activate(nootion) {
     return { url: swapBase(data.login, base, browserBase) };
   });
 
-  nootion.route("POST", "/login/poll", async ({ user }) => {
+  nibloft.route("POST", "/login/poll", async ({ user }) => {
     const p = pending.get(user.id);
     if (!p || Date.now() - p.at > 20 * 60 * 1000) throw fail(400, "nextcloud_login_expired", "expired");
     const res = await call(p.endpoint, {
@@ -121,7 +121,7 @@ export function activate(nootion) {
   });
 
   // Without the login page: a login and an app password made in Nextcloud (Settings › Security).
-  nootion.route("POST", "/login/password", async ({ user, body }) => {
+  nibloft.route("POST", "/login/password", async ({ user, body }) => {
     needBase();
     const loginName = String(body?.login ?? "").trim();
     const appPassword = String(body?.password ?? "").trim();
@@ -130,8 +130,8 @@ export function activate(nootion) {
   });
 
   async function disconnect(userId) {
-    const acc = nootion.userSecrets.get(userId);
-    nootion.userSecrets.delete(userId);
+    const acc = nibloft.userSecrets.get(userId);
+    nibloft.userSecrets.delete(userId);
     pending.delete(userId);
     // Revokes the app password in Nextcloud too, when it is still reachable.
     if (acc?.base === base && base) {
@@ -139,22 +139,22 @@ export function activate(nootion) {
     }
   }
 
-  nootion.route("DELETE", "/login", async ({ user }) => {
+  nibloft.route("DELETE", "/login", async ({ user }) => {
     await disconnect(user.id);
     return { connected: false };
   });
 
   // Listed in "My account › Connected services".
-  nootion.connectedAccount({
+  nibloft.connectedAccount({
     describe: (userId) => {
-      const acc = base ? nootion.userSecrets.get(userId) : null;
+      const acc = base ? nibloft.userSecrets.get(userId) : null;
       return acc?.base === base ? `${acc.displayName} · ${new URL(browserBase).host}` : null;
     },
     disconnect,
   });
 
   /** A folder's content: folders first, then files, by name. */
-  nootion.route("GET", "/files", async ({ user, query }) => {
+  nibloft.route("GET", "/files", async ({ user, query }) => {
     const acc = account(user);
     const path = normalizePath(query.path);
     const res = await checked(
@@ -168,7 +168,7 @@ export function activate(nootion) {
   });
 
   /** Files and folders whose name holds the words typed. */
-  nootion.route("GET", "/search", async ({ user, query }) => {
+  nibloft.route("GET", "/search", async ({ user, query }) => {
     const acc = account(user);
     const q = String(query.q ?? "")
       .trim()
@@ -181,26 +181,26 @@ export function activate(nootion) {
   });
 
   /** A small preview of an image or document, as Nextcloud makes it. */
-  nootion.route("GET", "/preview", async ({ user, query }) => {
+  nibloft.route("GET", "/preview", async ({ user, query }) => {
     const acc = account(user);
     const params = new URLSearchParams({ fileId: String(query.fileId ?? ""), x: "96", y: "96", a: "0", mode: "cover" });
     const res = await checked(await call(`${base}/index.php/core/preview?${params}`, { headers: auth(acc) }));
-    return nootion.binary(Buffer.from(await res.arrayBuffer()), (res.headers.get("content-type") ?? "").split(";")[0]);
+    return nibloft.binary(Buffer.from(await res.arrayBuffer()), (res.headers.get("content-type") ?? "").split(";")[0]);
   });
 
   /** Copies files into the page (or database row), as attachments. */
-  nootion.route("POST", "/import", async ({ user, body }) => {
+  nibloft.route("POST", "/import", async ({ user, body }) => {
     const acc = account(user);
     const pageId = String(body?.pageId ?? "");
     const paths = Array.isArray(body?.paths) ? body.paths.map(normalizePath) : [];
     if (paths.length > 20) throw fail(400, "nextcloud_too_many", "tooMany");
-    const role = nootion.pages.role(user.id, pageId);
-    if (role !== "editor" && role !== "full") throw new nootion.HttpError(404, "not_found", text("notFound"));
+    const role = nibloft.pages.role(user.id, pageId);
+    if (role !== "editor" && role !== "full") throw new nibloft.HttpError(404, "not_found", text("notFound"));
     const attachments = [];
     for (const path of paths) {
       const res = await checked(await call(davUrl(acc, path), { headers: auth(acc) }, DOWNLOAD_TIMEOUT_MS));
       attachments.push(
-        await nootion.attachments.create({
+        await nibloft.attachments.create({
           userId: user.id,
           pageId,
           filename: path.split("/").pop(),

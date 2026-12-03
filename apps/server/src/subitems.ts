@@ -13,7 +13,7 @@ import {
   type DatabaseProperty,
   type DateValue,
   type RelationRole,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { databaseProperties, pages } from "./db/schema.js";
 import type { DbLike } from "./db/index.js";
 import { HttpError } from "./http.js";

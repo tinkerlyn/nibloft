@@ -79,7 +79,7 @@ export async function extractText(file: string, mimeType: string, filename: stri
     const text = clean(stdout);
     // Little text for its pages: a scan. Its first pages go through OCR.
     if (text.length >= 40 || !tools.ocr || !tools.pdftoppm) return { text };
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-ocr-"));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-ocr-"));
     try {
       await run("pdftoppm", ["-r", "200", "-gray", "-png", "-l", String(MAX_OCR_PAGES), file, path.join(dir, "p")], { timeout: STEP_TIMEOUT * 2 });
       const parts: string[] = [];

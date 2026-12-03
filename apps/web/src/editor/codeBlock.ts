@@ -128,7 +128,7 @@ function highlightPlugin(name: string) {
  * chosen, or guessed when there is none. The language is the attribute the block already had, so exports, imports
  * and existing pages don't change.
  */
-export const NootionCodeBlock = CodeBlock.extend({
+export const NibloftCodeBlock = CodeBlock.extend({
   addOptions() {
     return { ...this.parent!(), enableTabIndentation: true, tabSize: 2 };
   },

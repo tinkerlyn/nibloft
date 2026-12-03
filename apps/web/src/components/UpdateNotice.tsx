@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ExternalLink, RefreshCw } from "lucide-react";
-import { intlLocale, t, type UpdateStatus } from "@nootion/shared";
+import { intlLocale, t, type UpdateStatus } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button } from "./ui";
 
 const key = ["admin", "update"];
 
-/** Whether a newer Nootion is out (administrators only; null for others). */
+/** Whether a newer Nibloft is out (administrators only; null for others). */
 export function useUpdateStatus(admin: boolean) {
   return useQuery({
     queryKey: key,
@@ -29,7 +29,7 @@ export function useVersion(): string | null {
   return useHealth().data?.version ?? null;
 }
 
-/** Whether this is the desktop app's own Nootion, on the computer. */
+/** Whether this is the desktop app's own Nibloft, on the computer. */
 export function useIsDesktopLocal(): boolean {
   return useHealth().data?.desktop === true;
 }
@@ -77,7 +77,7 @@ export function UpdateBanner() {
             </a>
           )}
           <a
-            href="https://github.com/btronquo/Nootion/blob/main/docs/DEPLOYMENT.md#updating"
+            href="https://github.com/tinkerlyn/nibloft/blob/main/docs/DEPLOYMENT.md#updating"
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 text-amber-800 underline dark:text-amber-300"

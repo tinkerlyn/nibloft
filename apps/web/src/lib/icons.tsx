@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Database, FileText, Rows3 } from "lucide-react";
-import { customIconId, customIconUrl, t, type PageKind } from "@nootion/shared";
+import { customIconId, customIconUrl, t, type PageKind } from "@nibloft/shared";
 
 /**
  * A page icon to show: the emoji, or the uploaded image, as big as the text around it. Null without an icon, so that

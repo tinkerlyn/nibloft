@@ -1,5 +1,5 @@
 {
-  "name": "@nootion/server",
+  "name": "@nibloft/server",
   "version": "4.3.1",
   "private": true,
   "type": "module",
@@ -23,7 +23,7 @@
     "@hocuspocus/transformer": "4.9.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@node-rs/argon2": "^2.0.2",
-    "@nootion/shared": "workspace:*",
+    "@nibloft/shared": "workspace:*",
     "@simplewebauthn/server": "14.1.0",
     "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.4",

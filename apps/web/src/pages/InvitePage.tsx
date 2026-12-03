@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { currentLocale, t, type Locale, type SsoInfo } from "@nootion/shared";
+import { currentLocale, t, type Locale, type SsoInfo } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import {

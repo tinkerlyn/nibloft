@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
-import { ssoSettingsInput, t } from "@nootion/shared";
+import { ssoSettingsInput, t } from "@nibloft/shared";
 import { hashToken } from "../auth/tokens.js";
 import { invitations, users } from "../db/schema.js";
 import { parseBody, requireAdmin } from "../http.js";
@@ -12,7 +12,7 @@ import { createUser, type UserRow } from "../users.js";
 import { startSession } from "./session-cookie.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
 
-const STATE_COOKIE = "nootion_sso";
+const STATE_COOKIE = "nibloft_sso";
 const STATE_PATH = "/api/auth/sso";
 
 /** SSO settings, for administrators. */
@@ -252,8 +252,8 @@ export const ssoOnlyMessage = () => t("sso.passwordOff");
 export function safeNext(next: unknown): string {
   if (typeof next !== "string" || !/^\/(?![/\\])/.test(next) || /[\\\r\n\t]/.test(next)) return "/";
   try {
-    const url = new URL(next, "http://nootion.invalid");
-    return url.origin === "http://nootion.invalid" ? url.pathname + url.search + url.hash : "/";
+    const url = new URL(next, "http://nibloft.invalid");
+    return url.origin === "http://nibloft.invalid" ? url.pathname + url.search + url.hash : "/";
   } catch {
     return "/";
   }

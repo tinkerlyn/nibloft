@@ -24,7 +24,7 @@ import {
   type RelativePeriod,
   type ViewConfig,
   type ViewFilter,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { Popover } from "./Popover";
 import { PropertyIcon } from "./icons";
 import { formatDateString, parseNumberInput } from "./format";

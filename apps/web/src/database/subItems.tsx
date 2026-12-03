@@ -1,14 +1,14 @@
 import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, Check, Plus } from "lucide-react";
-import { atLeast, dependencyProps, rowDone, subItemProps, subItemsOf, t, type DatabaseData, type DatabaseRow } from "@nootion/shared";
+import { atLeast, dependencyProps, rowDone, subItemProps, subItemsOf, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
 import { useDatabase, useDatabaseActions } from "./hooks";
 import { pageTitle } from "../lib/tree";
 import { pageIcon } from "../lib/icons";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
-const FOLD_KEY = "nootion-folded-";
+const FOLD_KEY = "nibloft-folded-";
 
 /** Rows whose sub-items are folded away in tables, remembered per browser and database. */
 export function useFoldedRows(databaseId: string): [ReadonlySet<string>, (rowId: string) => void] {

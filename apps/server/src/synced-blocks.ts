@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { atLeast, t, type SyncedBlockInfo, type SyncedBlockSummary } from "@nootion/shared";
+import { atLeast, t, type SyncedBlockInfo, type SyncedBlockSummary } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { getChain, getPageRole, isTrashed, roleFromChain } from "./permissions.js";

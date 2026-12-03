@@ -1,6 +1,6 @@
 // Prepares what the desktop app ships for its local mode ("On this computer"), before `tauri build` or `tauri dev`:
 //   apps/desktop/local-server/        the server (built, with its production dependencies) and the web app
-//   apps/desktop/src-tauri/binaries/  the Node binary that runs it, named for Tauri's externalBin (nootion-node-<target triple>)
+//   apps/desktop/src-tauri/binaries/  the Node binary that runs it, named for Tauri's externalBin (nibloft-node-<target triple>)
 // Native modules (SQLite, argon2) are installed for the system this runs on: build each platform on its own system.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -20,15 +20,15 @@ const isWindows = process.platform === "win32";
 const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: "inherit", shell: isWindows });
 
 // --- The server and the web app -----------------------------------------------------------------------------------
-if (process.env.NOOTION_SKIP_SERVER_BUILD !== "1") {
+if (process.env.NIBLOFT_SKIP_SERVER_BUILD !== "1") {
   console.log("Building the web app and the server…");
-  run("pnpm", ["--filter", "@nootion/web", "build"]);
-  run("pnpm", ["--filter", "@nootion/server", "build"]);
+  run("pnpm", ["--filter", "@nibloft/web", "build"]);
+  run("pnpm", ["--filter", "@nibloft/server", "build"]);
 }
 fs.rmSync(out, { recursive: true, force: true });
 console.log("Copying the server with its production dependencies…");
 // Hoisted: a plain node_modules folder, without the links pnpm usually makes (installers copy files, not links).
-run("pnpm", ["--filter", "@nootion/server", "--config.node-linker=hoisted", "deploy", "--prod", "--legacy", out]);
+run("pnpm", ["--filter", "@nibloft/server", "--config.node-linker=hoisted", "deploy", "--prod", "--legacy", out]);
 for (const extra of ["src", "test", "plugins/README.md", "build.mjs", "drizzle.config.ts", "tsconfig.json", "dist"]) {
   fs.rmSync(path.join(out, extra), { recursive: true, force: true });
 }
@@ -42,7 +42,7 @@ fs.copyFileSync(path.join(root, "CHANGELOG.md"), path.join(out, "CHANGELOG.md"))
 // --- Node ----------------------------------------------------------------------------------------------------------
 const triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple();
 const target = nodeTarget(triple);
-const exe = path.join(binaries, `nootion-node-${triple}${triple.includes("windows") ? ".exe" : ""}`);
+const exe = path.join(binaries, `nibloft-node-${triple}${triple.includes("windows") ? ".exe" : ""}`);
 if (fs.existsSync(exe)) {
   console.log(`Node already there: ${path.relative(desktop, exe)}`);
 } else {
@@ -59,7 +59,7 @@ if (fs.existsSync(exe)) {
   const archive = Buffer.from(await (await fetch(`${base}/${file}`)).arrayBuffer());
   const actual = createHash("sha256").update(archive).digest("hex");
   if (actual !== expected) throw new Error(`Checksum mismatch for ${file}`);
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-node-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-node-"));
   fs.writeFileSync(path.join(tmp, file), archive);
   if (file.endsWith(".zip")) {
     execFileSync("powershell", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${file}' -DestinationPath .`], { cwd: tmp, stdio: "inherit" });

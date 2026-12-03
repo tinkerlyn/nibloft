@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
-import { t, type SsoSettings, type SsoSignup } from "@nootion/shared";
+import { t, type SsoSettings, type SsoSignup } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
 import { Button, Select } from "../components/ui";

@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { t } from "@nootion/shared";
+import { t } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { HttpError } from "./http.js";

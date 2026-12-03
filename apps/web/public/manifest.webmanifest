@@ -1,7 +1,7 @@
 {
-  "name": "Nootion",
-  "short_name": "Nootion",
-  "description": "Notes, pages and databases on your own server.",
+  "name": "Nibloft",
+  "short_name": "Nibloft",
+  "description": "A calm study workspace.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

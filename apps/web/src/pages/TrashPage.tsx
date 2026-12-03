@@ -1,5 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-import { intlLocale, t, type TrashedPage } from "@nootion/shared";
+import { intlLocale, t, type TrashedPage } from "@nibloft/shared";
 import { workspaceName } from "../lib/labels";
 import { RotateCcw, Trash2 } from "lucide-react";
 import { api } from "../lib/api";

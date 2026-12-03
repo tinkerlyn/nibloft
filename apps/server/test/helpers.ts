@@ -11,7 +11,7 @@ export async function makeApp(
   env: Record<string, string> = {},
   extra: Pick<Parameters<typeof buildApp>[0], "pushSender" | "mailSender" | "coverEndpoints"> = {},
 ): Promise<FastifyInstance> {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-test-"));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-test-"));
   prepare?.(dataDir);
   const config = loadConfig({ APP_SECRET: "test-secret-0123456789", APP_URL: "http://localhost:3000", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false", ...env });
   return buildApp({ db: openDb(":memory:"), config, ...extra });
@@ -29,8 +29,8 @@ export class Client {
       payload: body as object,
       headers: { ...(this.cookie ? { cookie: this.cookie } : {}), ...headers },
     });
-    const set = res.cookies.find((c) => c.name === "nootion_session");
-    if (set) this.cookie = set.value ? `nootion_session=${set.value}` : "";
+    const set = res.cookies.find((c) => c.name === "nibloft_session");
+    if (set) this.cookie = set.value ? `nibloft_session=${set.value}` : "";
     return res;
   }
   get(url: string) {

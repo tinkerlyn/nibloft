@@ -40,7 +40,7 @@ import {
   type ViewSort,
   type ViewType,
   atLeast,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { Popover } from "./Popover";
 import { TemplatesMenu } from "./TemplatesMenu";
 import { AutomationsDialog } from "./Automations";

@@ -10,7 +10,7 @@ import {
   type Automation,
   type AutomationTrigger,
   type ButtonStep,
-} from "@nootion/shared";
+} from "@nibloft/shared";
 import { z } from "zod";
 import type { Db } from "./db/index.js";
 import { automationRuns, automations, pages, users } from "./db/schema.js";
@@ -20,7 +20,7 @@ import { actingAs, cellText, runButton } from "./buttons.js";
 import { INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
 
 /** Marks the API calls automations make: what they change doesn't set off automations again. */
-export const AUTOMATION_HEADER = "x-nootion-automation";
+export const AUTOMATION_HEADER = "x-nibloft-automation";
 
 /** Whether a request comes from an automation's steps. */
 export function fromAutomation(req: FastifyRequest): boolean {

@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import yauzl from "yauzl";
 import mammoth from "mammoth";
 import { parse as parseHtmlDom } from "node-html-parser";
-import { FILE_IMPORT_DETAILS_MAX, t, type CellValue, type FileImportJob, type NotionImportDetail } from "@nootion/shared";
+import { FILE_IMPORT_DETAILS_MAX, t, type CellValue, type FileImportJob, type NotionImportDetail } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore } from "./files.js";
@@ -297,7 +297,7 @@ export function buildTree(files: SourceFile[]): ImportNode[] {
         csvs.set(short, f);
       }
     }
-    // The JSON a CSV comes with (Nootion's exports): the CSV is enough.
+    // The JSON a CSV comes with (Nibloft's exports): the CSV is enough.
     const assets = others.filter((f) => !(path.extname(f.path).toLowerCase() === ".json" && csvs.has(stem(f.path).toLowerCase())));
     const nodes: ImportNode[] = [];
     const usedPages = new Set<string>();

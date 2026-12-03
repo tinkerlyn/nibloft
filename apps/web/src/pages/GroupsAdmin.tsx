@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { ChevronDown, ChevronRight, Trash2, Users, X } from "lucide-react";
-import { t, type GroupDetail, type PublicUser } from "@nootion/shared";
+import { t, type GroupDetail, type PublicUser } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { keys } from "../lib/queries";
 import { pageRoleLabel, workspaceRoleLabel } from "../lib/labels";
