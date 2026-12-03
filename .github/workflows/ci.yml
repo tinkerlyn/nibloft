@@ -14,10 +14,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same pull request replaces the run in progress; runs on main and on tags always finish, so that
-# every commit of main gets its image.
+# A newer push to the same pull request replaces the run in progress. Pushes to main and tags each get their own run
+# (a shared group would drop a run waiting behind another), so every commit is tested.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.ref) || format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -56,6 +56,12 @@ jobs:
     needs: test
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
+    # One image build at a time per branch or tag, so that "main" never goes back to an older commit. A build still
+    # waiting when a newer commit's build arrives is dropped (GitHub keeps one waiting), so after a quick series of
+    # pushes only the newest commit gets its sha- tag.
+    concurrency:
+      group: docker-image-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
