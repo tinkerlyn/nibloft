@@ -8,7 +8,7 @@ import { verifyPassword } from "../auth/password.js";
 import { isExpired, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { getChain, getPageRole, isTrashed } from "../permissions.js";
 import { inlineSyncedBlocks } from "../synced-blocks.js";
-import { getPageMeta, listDescendants, inTree, toSummary } from "../pages.js";
+import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
 import { enrichRows, listProperties, listViews, loadDatabase, toRow } from "../databases.js";
 import { atLeast, calendarSources, publicLinkUnlockInput, t } from "@nibloft/shared";
 
@@ -156,7 +156,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { token: string } }>("/:token", async (req, reply) => {
     const link = resolve(req, reply);
     const root = getPageMeta(db, link.pageId)!;
-    const subpages = link.includeSubpages ? listDescendants(db, root.id).filter(inTree).map(toSummary) : [];
+    const subpages = link.includeSubpages ? treePages(listDescendants(db, root.id)).map(toSummary) : [];
     return { root: { ...toSummary(root), parentId: null }, pages: subpages };
   });
 

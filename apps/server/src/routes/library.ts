@@ -6,7 +6,7 @@ import { pages, users, workspaces } from "../db/schema.js";
 import { requireUser } from "../http.js";
 import { scopeAllows } from "../api-tokens.js";
 import { getChain, isTrashed, memberWorkspaceIds, sharedPageIdsOf } from "../permissions.js";
-import { getPageMeta, listDescendants, listWorkspacePages, inTree, toSummary, type PageMeta } from "../pages.js";
+import { getPageMeta, listDescendants, listWorkspacePages, inTree, treePages, toSummary, type PageMeta } from "../pages.js";
 import { homePageOf } from "../home.js";
 import type { ProseMirrorNode } from "../collab.js";
 
@@ -21,7 +21,7 @@ export function readablePages(db: Db, userId: string): PageMeta[] {
     if (byId.has(pageId) || isTrashed(getChain(db, pageId))) continue;
     const root = getPageMeta(db, pageId);
     if (root && inTree(root)) byId.set(root.id, root);
-    for (const d of listDescendants(db, pageId).filter(inTree)) byId.set(d.id, d);
+    for (const d of treePages(listDescendants(db, pageId))) byId.set(d.id, d);
   }
   const home = homePageOf(db, userId);
   if (home) byId.delete(home);

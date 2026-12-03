@@ -37,7 +37,7 @@ import {
   requirePageRole,
   requireWorkspaceRole,
 } from "../permissions.js";
-import { breadcrumbFor, getPageMeta, inTree, pageMeta, listDescendants, nextPosition, placeAmongSiblings, sortPages, toDetail, toSummary } from "../pages.js";
+import { breadcrumbFor, getPageMeta, pageMeta, listDescendants, treePages, nextPosition, placeAmongSiblings, sortPages, toDetail, toSummary } from "../pages.js";
 import { t } from "@nibloft/shared";
 import { homePageOf, recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
@@ -180,7 +180,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     for (const id of roots) {
       const root = getPageMeta(db, id)!;
       result.push({ ...toSummary(root), parentId: null, shared: true });
-      for (const d of listDescendants(db, id).filter(inTree)) result.push({ ...toSummary(d), shared: false });
+      for (const d of treePages(listDescendants(db, id))) result.push({ ...toSummary(d), shared: false });
     }
     return { pages: result };
   });

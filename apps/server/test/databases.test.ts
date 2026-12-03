@@ -38,6 +38,19 @@ describe("databases", () => {
     expect(pages).toEqual([expect.objectContaining({ id: d.id, kind: "database", title: "Factures" })]);
   });
 
+  it("keeps databases and pages inside a row out of the sidebar", async () => {
+    const d = await createDb(boris, "Personal");
+    const row = (await boris.post(`/api/databases/${d.id}/rows`, { values: {} })).json().row;
+    const inner = await createDb(boris, "Contacts", row.id);
+    const page = (await boris.post("/api/pages", { workspaceId: await boris.personalWorkspace(), parentId: row.id, title: "Notes"})).json().page;
+    const below = (await boris.post("/api/pages", { workspaceId: await boris.personalWorkspace(), parentId: page.id, title: "Below" })).json().page;
+    const pages = (await boris.get(`/api/workspaces/${await boris.personalWorkspace()}/pages`)).json().pages;
+    expect(pages.map((p: { id: string }) => p.id)).toEqual([d.id]);
+    // They are still pages of their own, reached through the row.
+    expect((await boris.get(`/api/databases/${inner.id}`)).statusCode).toBe(200);
+    expect((await boris.get(`/api/pages/${below.id}`)).statusCode).toBe(200);
+  });
+
   it("adds typed rows, and rows don't appear in the page tree", async () => {
     const d = await createDb(boris);
     const titleId = d.properties[0].id;

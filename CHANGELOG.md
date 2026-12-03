@@ -8,6 +8,11 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ## [Unreleased]
 
+### Fixed
+
+- A database or page inside a database row no longer shows at the top of the sidebar (or of shared and public page
+  trees, and the library): it is reached through its row, like the row itself.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

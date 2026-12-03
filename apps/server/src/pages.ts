@@ -88,13 +88,32 @@ export type PageMeta = Omit<PageRow, "contentState" | "contentJson" | "contentTe
  */
 export const inTree = <T extends { kind: string }>(p: T) => p.kind !== "row" && p.kind !== "block";
 
+/**
+ * The pages of a list that belong in its tree: without rows and synced blocks, and without the pages below them (a
+ * database inside a row is shown in that row, not as a page of its own at the top of the tree).
+ */
+export function treePages<T extends { id: string; kind: string; parentId: string | null }>(list: T[]): T[] {
+  const byId = new Map(list.map((p) => [p.id, p]));
+  const hidden = new Map<string, boolean>();
+  const isHidden = (p: T): boolean => {
+    const known = hidden.get(p.id);
+    if (known !== undefined) return known;
+    hidden.set(p.id, false); // a loop in the parents ends here
+    const parent = p.parentId ? byId.get(p.parentId) : undefined;
+    const result = !inTree(p) || (parent ? isHidden(parent) : false);
+    hidden.set(p.id, result);
+    return result;
+  };
+  return list.filter((p) => !isHidden(p));
+}
+
 export function getPageMeta(db: DbLike, id: string): PageMeta | undefined {
   return db.select(pageMeta).from(pages).where(eq(pages.id, id)).get();
 }
 
 export function listWorkspacePages(db: Db, workspaceId: string): PageMeta[] {
   const rows = db.select(pageMeta).from(pages).where(eq(pages.workspaceId, workspaceId)).all();
-  return sortPages(withoutTrashed(rows)).filter(inTree);
+  return treePages(sortPages(withoutTrashed(rows)));
 }
 
 /** All live descendants of a page (not including the page itself). */
