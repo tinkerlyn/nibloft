@@ -3,7 +3,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ExternalLink, RefreshCw } from "lucide-react";
 import { intlLocale, t, type UpdateStatus } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { useHealth } from "../lib/health";
 import { Button } from "./ui";
+import { Credits } from "./Credits";
 
 const key = ["admin", "update"];
 
@@ -17,13 +19,6 @@ export function useUpdateStatus(admin: boolean) {
   });
 }
 
-/** The running version, for everyone. */
-const useHealth = () =>
-  useQuery({
-    queryKey: ["health"],
-    queryFn: () => api<{ version: string; desktop?: boolean }>("/health"),
-    staleTime: Infinity,
-  });
 
 export function useVersion(): string | null {
   return useHealth().data?.version ?? null;
@@ -175,6 +170,7 @@ export function VersionLine() {
         </>
       )}
       {s && !s.checking && <span>{t("update.off")}</span>}
+      <Credits className="basis-full" />
     </div>
   );
 }

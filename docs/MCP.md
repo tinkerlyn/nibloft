@@ -1,6 +1,6 @@
 # Connecting AI agents (MCP)
 
-Nootion has a built-in [MCP](https://modelcontextprotocol.io) server, so that Claude or another AI assistant can
+Nibloft has a built-in [MCP](https://modelcontextprotocol.io) server, so that Claude or another AI assistant can
 search, read and write your pages and databases, as you, within the spaces you choose.
 
 - [Connecting Claude (claude.ai, desktop and mobile apps)](#connecting-claude)
@@ -9,20 +9,20 @@ search, read and write your pages and databases, as you, within the spaces you c
 - [Keeping an eye on agents](#keeping-an-eye-on-agents)
 - [For developers](#for-developers)
 
-The server's address is `APP_URL` followed by `/mcp`, e.g. `https://mynootion.example.com/mcp`. It is shown in
+The server's address is `APP_URL` followed by `/mcp`, e.g. `https://mynibloft.example.com/mcp`. It is shown in
 **My account › AI agents (MCP)**.
 
 ## Connecting Claude
 
 Claude's custom connectors work on claude.ai and in the desktop and mobile apps.
 
-1. Nootion must be **reachable from the internet over HTTPS**: Claude connects from Anthropic's servers, not from your
-   computer. Put Nootion behind an HTTPS reverse proxy or a tunnel (Cloudflare Tunnel, Tailscale Funnel…) and set
+1. Nibloft must be **reachable from the internet over HTTPS**: Claude connects from Anthropic's servers, not from your
+   computer. Put Nibloft behind an HTTPS reverse proxy or a tunnel (Cloudflare Tunnel, Tailscale Funnel…) and set
    `APP_URL` to that public `https://…` address (see [DEPLOYMENT.md](DEPLOYMENT.md)). The proxy must pass on `/mcp`,
-   `/oauth/…`, `/api/…` and `/.well-known/…`, which it does when it forwards everything to Nootion.
+   `/oauth/…`, `/api/…` and `/.well-known/…`, which it does when it forwards everything to Nibloft.
 2. In Claude, open **Settings › Connectors**, choose **Add custom connector**, give it a name and paste the server's
    address. No client id or secret is needed.
-3. Claude opens a Nootion page (sign in if asked). Choose the spaces Claude may reach and whether it may only read or
+3. Claude opens a Nibloft page (sign in if asked). Choose the spaces Claude may reach and whether it may only read or
    also write, then **Allow**.
 
 The connection then shows in **My account › API tokens** as a *connected app*. Revoke it there to disconnect Claude at
@@ -41,7 +41,7 @@ work on your local network too, without HTTPS:
 2. Add the server with the token. For Claude Code:
 
    ```sh
-   claude mcp add --transport http nootion https://mynootion.example.com/mcp --header "Authorization: Bearer nt_…"
+   claude mcp add --transport http nibloft https://mynibloft.example.com/mcp --header "Authorization: Bearer nt_…"
    ```
 
 Agents that only know OAuth connect as Claude does above.

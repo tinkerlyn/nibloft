@@ -18,7 +18,7 @@ fails, and the button stops there, saying which step failed.
 | Add a row to a database | A value per column (empty leaves the column empty), page content in Markdown, and optionally opens the row. |
 | Change this row | For a button column, or a button in a row's page: the columns to change. |
 | Create a page | Inside this page or another one, from a page template or not, with a title and content; optionally opens it. |
-| Open a page or a link | A page of Nootion, or an address (`https://…`, or a variable such as `{{created.url}}`). |
+| Open a page or a link | A page of Nibloft, or an address (`https://…`, or a variable such as `{{created.url}}`). |
 | Call a webhook | Sends a POST request with JSON: the body you write, or by default the button, user, page, row, form answers and what the steps created. Home Assistant, n8n, Zapier… |
 
 ### Webhooks and the local network

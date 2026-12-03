@@ -4,8 +4,6 @@ The **AI assistant** plugin adds an "AI" menu to the bar shown over selected tex
 **Improve the writing**, **Continue** and **Ask…**. The answer is written in a panel right under the passage, as it
 comes, and is put in the page only with a click.
 
-![The summary of a paragraph, written under it, with "Insert below", "Replace", "Try again" and "Discard"](screenshots/ai-assistant.png)
-
 A round **✨** button at the bottom right of pages also opens a chat about the page you are reading: "Summarise this
 page", "What is left to do?", a draft to add… Each answer can be inserted in the page with a click.
 
@@ -65,8 +63,6 @@ starts a new line. Under each answer, **Insert in the page** adds it below the c
 the cursor was never put in it) and **Copy** copies it. The conversation stays while the app is open, per page;
 **New conversation** starts again. People who may only read a page can chat about it, without inserting.
 
-![The chat beside a page, with two questions and their answers, "Insert in the page" and "Copy"](screenshots/ai-assistant-chat.png)
-
 Lists, headings, bold and links of the answer become real blocks of the page. Ctrl+Z takes back an insertion. Other
 people editing the page at the same time see nothing until the answer is accepted.
 
@@ -93,5 +89,5 @@ For an outside assistant that reads and writes pages by itself, see the MCP serv
 
 The plugin is built on hooks that any plugin can use: entries in the menu of a selection, with a panel under the
 passage (`registerSelectionMenu`), a round button at the bottom right of pages opening a panel beside them
-(`registerPagePanel`), and routes that send their answer as it is written (`nootion.stream`, read with
-`nootion.fetch`). See [PLUGINS.md](PLUGINS.md#entries-in-the-menu-of-a-selection).
+(`registerPagePanel`), and routes that send their answer as it is written (`nibloft.stream`, read with
+`nibloft.fetch`). See [PLUGINS.md](PLUGINS.md#entries-in-the-menu-of-a-selection).

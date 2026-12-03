@@ -1,0 +1,43 @@
+# Notice
+
+## Nibloft
+
+Nibloft is a modified version of **Nootion**.
+
+- Nootion: https://github.com/btronquo/Nootion
+- Author: Boris Tronquoy
+- Licence: GNU Affero General Public License, version 3 only (AGPL-3.0-only)
+- Forked at commit `1b2888a` (2 December 2026, 27 commits after Nootion 4.3.1), tagged `nootion-base-1b2888a` in this
+  repository.
+
+Nootion: Copyright (C) 2026 Boris Tronquoy.
+Modifications for Nibloft: Copyright (C) 2026 the Nibloft authors.
+
+Nibloft is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public
+License as published by the Free Software Foundation, version 3 of the License. It is distributed in the hope that it
+will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
+
+## Modified version (AGPL-3.0 section 5)
+
+This is a modified version of Nootion. It was modified starting on **3 December 2026**. Nibloft is not Nootion and is
+not endorsed by its author; please report problems with Nibloft here, not to Nootion.
+
+## Source code for network users (AGPL-3.0 section 13)
+
+Everyone who uses Nibloft over a network can get its source code through the "Source code" link in the app (on the
+sign-in page, in My account and in Administration). The link points to `SOURCE_CODE_URL`, which defaults to
+https://github.com/tinkerlyn/nibloft. Whoever runs a further modified version must point it at that version's source.
+
+## Significant modifications
+
+Newest last. Keep this list up to date with each significant change.
+
+- 2026-12-03, 0.1.0: renamed Nootion to Nibloft in the interface, e-mails, package names, cookies, storage keys, the
+  plugin API global, CSS classes, the desktop app and the Docker image. `NOOTION_*` environment variables became
+  `NIBLOFT_*`. The default database file is `nibloft.db`. Placeholder logo.
+- 2026-12-03, 0.1.0: "Based on Nootion by Boris Tronquoy" credit and a "Source code" link in the app
+  (`SOURCE_CODE_URL`). Version numbering restarted at 0.1.0; Nootion's changelog moved to
+  [docs/upstream/NOOTION-CHANGELOG.md](docs/upstream/NOOTION-CHANGELOG.md).
+- 2026-12-03, 0.1.0: the update check is off by default (`UPDATE_CHECK=true` turns it on) and never asks Nootion's
+  repository. Nootion's website (`site/`), its GitHub Pages workflow and the screenshots were removed.

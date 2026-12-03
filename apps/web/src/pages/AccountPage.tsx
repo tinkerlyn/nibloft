@@ -30,6 +30,7 @@ import { ConnectedServices, useConnectedServices } from "../components/Connected
 import { clearOfflineData } from "../lib/offline";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
+import { Credits } from "../components/Credits";
 
 export function AccountPage() {
   const { user } = useSession();
@@ -86,6 +87,9 @@ export function AccountPage() {
         </>
       )}
       <DeleteSection />
+      <footer className="border-t border-neutral-200 pt-4 text-xs text-neutral-500 dark:border-neutral-800">
+        <Credits />
+      </footer>
     </div>
   );
 }

@@ -1,6 +1,6 @@
-# Translating Nootion
+# Translating Nibloft
 
-Nootion's interface is available in English, French, German, Spanish and Italian. Each person picks their language in
+Nibloft's interface is available in English, French, German, Spanish and Italian. Each person picks their language in
 **My account › Language** (or with the command palette: `Ctrl+K`, then "Language"); until they do, the browser's
 language is used, and visitors of public pages get theirs. A language that isn't finished yet shows its progress in the
 menu ("Polski (62 %)"): the texts it lacks are shown in English, one by one, so a partial translation is already useful.
@@ -66,7 +66,7 @@ You need Node.js 22 and pnpm (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
   strony" }`. `other` is always required; a form a language needs but the catalogue lacks falls back to `other`.
 - The tone is the one of the English texts: short, plain words, addressing the person directly. French uses "vous";
   German, Spanish and Italian use the informal "du", "tú" and "tu", as most apps do in those languages.
-- Keep product names as they are (Nootion, Nextcloud, Google Calendar, Entra ID…).
+- Keep product names as they are (Nibloft, Nextcloud, Google Calendar, Entra ID…).
 
 Right-to-left languages (Arabic, Hebrew) need layout changes beyond the texts; they will come separately.
 

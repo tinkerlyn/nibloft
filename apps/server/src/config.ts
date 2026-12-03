@@ -19,7 +19,7 @@ export interface Config {
   notionRequestInterval: number;
   /** Gives each new user a demo page (on their first visit). Off with DEMO_PAGE=false. */
   demoPage?: boolean;
-  /** Looks for new Nibloft releases (on GitHub) to tell administrators. Off with UPDATE_CHECK=false. */
+  /** Looks for new Nibloft releases (on GitHub) to tell administrators. Off unless UPDATE_CHECK=true. */
   updateCheck?: boolean;
   /** Where the latest release is read from. Changed in tests only. */
   updateCheckUrl?: string;
@@ -37,7 +37,15 @@ export interface Config {
   desktop?: { token: string; userName: string } | null;
   /** Attached files in an S3-compatible bucket (FILES_S3_*) rather than in the data folder. */
   files?: S3Settings | null;
+  /**
+   * Where the source code of the running version can be found (SOURCE_CODE_URL), linked from the interface as the
+   * AGPL asks (section 13).
+   */
+  sourceCodeUrl: string;
 }
+
+/** The source code linked from the interface when SOURCE_CODE_URL isn't set. */
+export const DEFAULT_SOURCE_CODE_URL = "https://github.com/tinkerlyn/nibloft";
 
 /** Proxies trusted by default: on the server itself or its private network (a public visitor can't pose as one). */
 export const DEFAULT_TRUST_PROXY = "loopback, linklocal, uniquelocal";
@@ -80,14 +88,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     importMaxMb: Number(env.IMPORT_MAX_MB ?? 500),
     notionRequestInterval: Number(env.NOTION_REQUEST_INTERVAL ?? 340),
     demoPage: env.DEMO_PAGE !== "false",
-    updateCheck: env.UPDATE_CHECK !== "false",
+    // Off by default: Nibloft is deployed by its owner, who follows its releases.
+    updateCheck: /^(true|yes|on|1)$/i.test(env.UPDATE_CHECK?.trim() ?? ""),
     updateCheckUrl: env.UPDATE_CHECK_URL ?? "https://api.github.com/repos/tinkerlyn/nibloft/releases/latest",
     trustProxy: trustProxy(env.TRUST_PROXY),
     contentSecurityPolicy: !/^(off|false|no|0)$/i.test(env.CONTENT_SECURITY_POLICY?.trim() ?? ""),
     notionApiUrl: (env.NOTION_API_URL ?? "https://api.notion.com").replace(/\/+$/, ""),
     desktop: desktopConfig(env),
     files: s3SettingsFromEnv(env),
+    sourceCodeUrl: sourceCodeUrl(env.SOURCE_CODE_URL),
   };
+}
+
+function sourceCodeUrl(value: string | undefined): string {
+  const v = value?.trim();
+  if (!v) return DEFAULT_SOURCE_CODE_URL;
+  if (!/^https?:\/\//i.test(v)) throw new Error("SOURCE_CODE_URL must start with https:// or http://.");
+  return v;
 }
 
 function desktopConfig(env: NodeJS.ProcessEnv): Config["desktop"] {

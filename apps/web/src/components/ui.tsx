@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import type { InputHTMLAttributes, ReactNode } from "react";
 import { currentLocale, localeLabel, LOCALES, t, type Locale } from "@nibloft/shared";
 import { BrandLogo, useBranding } from "../lib/branding";
+import { Credits } from "./Credits";
 
 export function Button({ variant = "primary", className = "", ...props }: React.ComponentProps<"button"> & { variant?: "primary" | "ghost" | "danger" }) {
   const styles = {
@@ -59,6 +60,7 @@ export function AuthCard({ title, subtitle, children }: { title: string; subtitl
           {t("branding.poweredBy")}
         </p>
       )}
+      <Credits className="mt-3 justify-center text-center text-xs text-neutral-400" />
     </div>
   );
 }

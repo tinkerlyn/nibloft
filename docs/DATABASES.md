@@ -6,8 +6,6 @@ database to each other; turning the option off deletes those two columns (the ro
 
 ## Sub-items
 
-![A table with sub-items folded under their parent, with the share of sub-items done](screenshots/sub-items-table.png)
-
 "Sub-items" adds a **Parent item** column and its twin, **Sub-items**. A row with a parent shows under it in tables,
 indented, and a parent has an arrow to fold or unfold its sub-items (remembered in your browser) and the share of
 them that is done, such as `1/3`. A row counts as done when its first status column is in the "Done" category, or,
@@ -25,8 +23,6 @@ without a status column, when its first checkbox is checked.
   any other relation.
 
 ## Dependencies
-
-![A timeline with arrows from each task to the tasks waiting on it](screenshots/dependencies-timeline.png)
 
 "Dependencies" adds a **Blocked by** column and its twin, **Blocking**. On a timeline, an arrow goes from the end of
 each row's bar to the start of every row waiting on it; it turns red when a row starts before the row it waits on

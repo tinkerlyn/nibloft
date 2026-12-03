@@ -1,6 +1,6 @@
-# Nootion API
+# Nibloft API
 
-Nootion's REST API lets scripts and other apps (Home Assistant, n8n, a backup script…) read and write pages, query
+Nibloft's REST API lets scripts and other apps (Home Assistant, n8n, a backup script…) read and write pages, query
 and fill databases, and search, as you, with a **personal token**. AI assistants connect more simply through the
 [MCP server](MCP.md).
 
@@ -39,7 +39,7 @@ what it deletes), or use the administration.
 Send the token in the `Authorization` header, and JSON bodies with `Content-Type: application/json`:
 
 ```sh
-curl https://nootion.example.com/api/auth/me -H "Authorization: Bearer nt_…"
+curl https://nibloft.example.com/api/auth/me -H "Authorization: Bearer nt_…"
 ```
 
 Answers are JSON. Errors have an HTTP status and a body like `{ "error": "token_read_only", "message": "This API
@@ -275,7 +275,7 @@ Saved searches, the user's own: `GET /api/search/saved`, `POST /api/search/saved
 Add a row to a to-do database, with a note in its page:
 
 ```sh
-curl -X POST https://nootion.example.com/api/databases/$DB/rows \
+curl -X POST https://nibloft.example.com/api/databases/$DB/rows \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{ "values": { "Name": "Change the boiler filter", "Status": "To do", "Due": { "start": "2026-11-15" } },
         "markdown": "Model **X200**, filter ref. F-12." }'
@@ -284,7 +284,7 @@ curl -X POST https://nootion.example.com/api/databases/$DB/rows \
 Append a line to a journal page:
 
 ```sh
-curl -X POST https://nootion.example.com/api/pages/$PAGE/content \
+curl -X POST https://nibloft.example.com/api/pages/$PAGE/content \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{ "markdown": "- 21:30 Front door opened" }'
 ```
@@ -294,7 +294,7 @@ The open tasks due this week, in Python:
 ```python
 import requests
 
-API = "https://nootion.example.com/api"
+API = "https://nibloft.example.com/api"
 headers = {"Authorization": "Bearer nt_…"}
 res = requests.post(f"{API}/databases/{db}/query", headers=headers, json={
     "filters": [

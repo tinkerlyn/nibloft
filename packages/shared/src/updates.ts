@@ -2,7 +2,7 @@
 export interface UpdateStatus {
   /** The running version, e.g. "3.1.0", or "3.1.0-dev" outside a release image. */
   current: string;
-  /** False when the server doesn't look (UPDATE_CHECK=false). */
+  /** False when the server doesn't look (the default; UPDATE_CHECK=true turns it on). */
   checking: boolean;
   checkedAt: string | null;
   latest: { version: string; url: string; publishedAt: string | null } | null;

@@ -1,10 +1,10 @@
 # Test management (QA)
 
-The **Test management (QA)** plugin brings what TestRail or Qase do to Nootion: test cases written in advance,
+The **Test management (QA)** plugin brings what TestRail or Qase do to Nibloft: test cases written in advance,
 test runs that go through them, and a result for each case, on one or several products at once (for a game:
 PC, Xbox Series X, PS5…).
 
-Everything is kept in ordinary Nootion databases: filter, sort, group, chart or export the cases and results like any
+Everything is kept in ordinary Nibloft databases: filter, sort, group, chart or export the cases and results like any
 other database, and share them like any other page.
 
 ## Turning it on

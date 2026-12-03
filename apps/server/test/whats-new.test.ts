@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { users } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
-import { changelog, parseChangelog, releasesSince } from "../src/whats-new.js";
+import { parseChangelog, releasesSince } from "../src/whats-new.js";
 
-const CHANGELOG = `# Changelog
+// The routes read this changelog rather than the repository's, whose releases change with each version.
+const CHANGELOG = vi.hoisted(
+  () => `# Changelog
 
 ## [Unreleased]
 
@@ -25,7 +27,13 @@ const CHANGELOG = `# Changelog
 ## [3.2.0] - 2026-11-01
 
 - SSO.
-`;
+`,
+);
+
+vi.mock("../src/whats-new.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/whats-new.js")>();
+  return { ...actual, changelog: () => actual.parseChangelog(CHANGELOG) };
+});
 
 describe("changelog", () => {
   it("reads the releases, newest first, without Unreleased", () => {
@@ -43,9 +51,9 @@ describe("changelog", () => {
     expect(versions("3.2.0", "3.2.1")).toEqual(["3.2.1"]);
   });
 
-  it("finds the repository's CHANGELOG.md", () => {
-    expect(changelog().length).toBeGreaterThan(5);
-    expect(changelog().some((r) => r.version === "3.3.0")).toBe(true);
+  it("finds the repository's CHANGELOG.md", async () => {
+    const { changelog } = await vi.importActual<typeof import("../src/whats-new.js")>("../src/whats-new.js");
+    expect(changelog().some((r) => r.version === "0.1.0")).toBe(true);
   });
 });
 

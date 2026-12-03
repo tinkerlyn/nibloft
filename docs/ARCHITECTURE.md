@@ -1,4 +1,4 @@
-# How Nootion is built
+# How Nibloft is built
 
 A map of the code for whoever wants to read it, fork it or write a plugin. To run it, see
 [DEPLOYMENT.md](DEPLOYMENT.md).
@@ -97,7 +97,7 @@ computed by `packages/shared` (`formula.ts`, `views.ts`, `calculations.ts`), the
 queries, exports, automations) and in the browser (instant display, offline).
 
 The schema changes through Drizzle migrations (`apps/server/migrations/`), generated with
-`pnpm --filter @nootion/server db:generate` and applied at startup.
+`pnpm --filter @nibloft/server db:generate` and applied at startup.
 
 ## Work that runs by itself
 
@@ -122,13 +122,13 @@ Webhooks and link previews fetch addresses that people type. They all go through
 which refuses the server itself, its local network and cloud metadata addresses, checks the address at the moment
 the connection is made (so a name can't change its answer in between) and every redirection. The administrator
 can allow webhooks to the local network (Administration › Security). Plugins get the same function as
-`nootion.net.request`. Requests to services the administrator set up (SMTP, WebDAV backups, the single sign-on
+`nibloft.net.request`. Requests to services the administrator set up (SMTP, WebDAV backups, the single sign-on
 provider) aren't restricted.
 
 ## Plugins
 
 A plugin is a folder with a manifest, an optional `server.js` (routes, scheduled tasks, formula functions, storage)
-and an optional `web.js` (editor blocks, column types). `plugins.ts` loads them and hands them the `nootion`
+and an optional `web.js` (editor blocks, column types). `plugins.ts` loads them and hands them the `nibloft`
 object: the same permission checks and modules as the app, nothing more privileged in intent, but a plugin is code
 that runs in the server, so it is installed on trust. See [PLUGINS.md](PLUGINS.md).
 

@@ -11,4 +11,19 @@ describe("configuration", () => {
     // Development works without one.
     expect(loadConfig({}).appSecret).toBe("dev-secret-do-not-use-in-production");
   });
+
+  it("doesn't look for releases unless asked, and never at Nootion's", () => {
+    expect(loadConfig({}).updateCheck).toBe(false);
+    expect(loadConfig({ UPDATE_CHECK: "false" }).updateCheck).toBe(false);
+    expect(loadConfig({ UPDATE_CHECK: "true" }).updateCheck).toBe(true);
+    expect(loadConfig({ UPDATE_CHECK: " ON " }).updateCheck).toBe(true);
+    expect(loadConfig({}).updateCheckUrl).toBe("https://api.github.com/repos/tinkerlyn/nibloft/releases/latest");
+    expect(loadConfig({}).updateCheckUrl).not.toMatch(/btronquo|nootion/i);
+  });
+
+  it("links to the source code (SOURCE_CODE_URL)", () => {
+    expect(loadConfig({}).sourceCodeUrl).toBe("https://github.com/tinkerlyn/nibloft");
+    expect(loadConfig({ SOURCE_CODE_URL: " https://git.example.com/nibloft " }).sourceCodeUrl).toBe("https://git.example.com/nibloft");
+    expect(() => loadConfig({ SOURCE_CODE_URL: "javascript:alert(1)" })).toThrow("SOURCE_CODE_URL");
+  });
 });

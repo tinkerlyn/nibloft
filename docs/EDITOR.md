@@ -117,8 +117,6 @@ at the bottom ("Photo: Jane Doe · CC BY 2.0 · Openverse"), as each library req
 - When a cover is removed or replaced, its file is deleted unless the page's content, its history or another page
   still shows it.
 
-![The cover picker searching Openverse](screenshots/cover-search.png)
-
 ## Locking a page or a database
 
 A reference page (a procedure, a contract, a checklist used by everyone) can be changed by accident. Lock it: in the
