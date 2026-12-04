@@ -8,6 +8,7 @@ import {
   localDay,
   rowDays,
   shiftDate,
+  daysIntoWeek,
   t,
   type DatabaseProperty,
   type DatabaseRow,
@@ -16,17 +17,7 @@ import {
 } from "@nibloft/shared";
 import { RowTitle, useAddRow, type MoreViewProps } from "./MoreViews";
 import { OPTION_CLASSES } from "./format";
-
-/** First day of the week in the user's language (1 = Monday, as getDay() counts, 0 = Sunday). */
-function weekStart(): number {
-  try {
-    const locale = new Intl.Locale(intlLocale()) as Intl.Locale & { getWeekInfo?: () => { firstDay: number }; weekInfo?: { firstDay: number } };
-    const first = (locale.getWeekInfo?.() ?? locale.weekInfo)?.firstDay;
-    return first ? first % 7 : 1;
-  } catch {
-    return 1;
-  }
-}
+import { useBranding } from "../lib/branding";
 
 const dateOf = (day: string) => new Date(`${day}T00:00:00`);
 
@@ -67,13 +58,14 @@ export function placeRow(map: Map<string, CalendarEntry[]>, entry: CalendarEntry
 
 const DRAG = "application/x-nibloft-row";
 
-/** Days of the month or week around a day, from the first day of its first week. */
+/** Days of the month or week around a day, from the first day of its first week (Monday or Sunday, see Administration). */
 function useDays(anchor: string, mode: CalendarMode) {
+  // Drawn again when administrators change the first day of the week.
+  const { weekStart } = useBranding();
   return useMemo(() => {
-    const first = weekStart();
     const a = dateOf(anchor);
     const from = mode === "month" ? new Date(a.getFullYear(), a.getMonth(), 1) : a;
-    from.setDate(from.getDate() - ((from.getDay() - first + 7) % 7));
+    from.setDate(from.getDate() - daysIntoWeek(from));
     const count =
       mode === "week"
         ? 7
@@ -82,7 +74,8 @@ function useDays(anchor: string, mode: CalendarMode) {
             return Math.ceil((daysBetween(localDay(from), localDay(last)) + 1) / 7) * 7;
           })();
     return Array.from({ length: count }, (_, i) => localDay(new Date(from.getFullYear(), from.getMonth(), from.getDate() + i)));
-  }, [anchor, mode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- weekStart is read through daysIntoWeek()
+  }, [anchor, mode, weekStart]);
 }
 
 /**

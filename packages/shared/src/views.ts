@@ -12,6 +12,7 @@ import type {
 } from "./databases.js";
 import type { FormulaResult } from "./formula.js";
 import { dateTimeFormat, intlLocale, t } from "./i18n/index.js";
+import { daysIntoWeek } from "./dates.js";
 
 // Kept here, not imported from databases.ts, which imports this module.
 const hasOptions = (type: PropertyType) => type === "select" || type === "multi_select" || type === "status";
@@ -232,8 +233,8 @@ export function relativePeriodBounds(value: unknown, now = new Date()): [string,
       case "day":
         return [today, today];
       case "week": {
-        const fromMonday = (now.getDay() + 6) % 7;
-        return [localDay(new Date(y, m, d - fromMonday)), localDay(new Date(y, m, d - fromMonday + 6))];
+        const into = daysIntoWeek(now);
+        return [localDay(new Date(y, m, d - into)), localDay(new Date(y, m, d - into + 6))];
       }
       case "month":
         return [localDay(new Date(y, m, 1)), localDay(new Date(y, m + 1, 0))];

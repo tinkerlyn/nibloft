@@ -1,3 +1,5 @@
+import type { WeekStart } from "./dates.js";
+
 // The instance's own name and logo, set by administrators ("Administration › Branding").
 
 /** The longest name administrators may give the app. */
@@ -14,4 +16,6 @@ export interface Branding {
   customName: boolean;
   /** The custom logo (versioned, so browsers may keep it), or null for Nibloft's. */
   logoUrl: string | null;
+  /** The day weeks start on (calendars, date pickers): shown to everyone, public pages too. Missing in older pages. */
+  weekStart?: WeekStart;
 }

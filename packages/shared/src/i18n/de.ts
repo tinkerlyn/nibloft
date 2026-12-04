@@ -357,6 +357,8 @@ export const de: Catalogue = {
   "branding.saved": "Gespeichert: alle sehen es beim nächsten Laden der Seite.",
   "branding.title": "Name und Logo",
   "branding.upload": "Bild auswählen…",
+  "branding.weekStart": "Die Woche beginnt am",
+  "branding.weekStartHelp": "In allen Kalendern, Datumsauswahlen und Zeitleisten sowie für den Filter „diese Woche“, für alle.",
   "button.addField": "Feld hinzufügen",
   "button.addStep": "Schritt hinzufügen",
   "button.badUrl": "Die Adresse muss mit https:// beginnen oder eine Nibloft-Seite sein.",

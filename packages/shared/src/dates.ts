@@ -1,5 +1,22 @@
 import { z } from "zod";
 
+/** The day weeks start on, for the whole server ("Administration › Security"). */
+export const WEEK_STARTS = ["monday", "sunday"] as const;
+export type WeekStart = (typeof WEEK_STARTS)[number];
+
+let firstWeekday: 0 | 1 = 1;
+
+/** Calendars, date pickers and "this week" start on this day from now on (Monday when not given). */
+export function setWeekStart(start: WeekStart | null | undefined): void {
+  firstWeekday = start === "sunday" ? 0 : 1;
+}
+
+/** The first day of the week, as getDay() counts it: 1 for Monday, 0 for Sunday. */
+export const weekStartDay = (): 0 | 1 => firstWeekday;
+
+/** How many days a date is after the first day of its week (0 to 6). */
+export const daysIntoWeek = (date: Date): number => (date.getDay() - firstWeekday + 7) % 7;
+
 /**
  * Dates written in plain words, in any of the interface's languages whatever the one chosen: "demain 9h",
  * "next friday", "dans 3 jours", "15 novembre", "11/15 at 2pm", "rappel lundi 8h30", "morgen um 9 Uhr",

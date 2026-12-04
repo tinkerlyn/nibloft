@@ -1,9 +1,22 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { calendarDateProp, dependencyProps, daysBetween, intlLocale, localDay, rowDays, shiftDate, t, type DatabaseRow, type DateValue } from "@nibloft/shared";
+import {
+  calendarDateProp,
+  dependencyProps,
+  daysBetween,
+  intlLocale,
+  localDay,
+  rowDays,
+  shiftDate,
+  t,
+  weekStartDay,
+  type DatabaseRow,
+  type DateValue,
+} from "@nibloft/shared";
 import { RowTitle, type MoreViewProps } from "./MoreViews";
-import { ShowMoreRows, useShownRows } from "./progressive";
+import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
+import { GroupHeader, useRowGroups } from "./grouping";
 
 type Scale = "day" | "week" | "month";
 
@@ -27,14 +40,22 @@ type Drag = { rowId: string; kind: "move" | "start" | "end"; x: number; delta: n
 export function TimelineView(props: MoreViewProps) {
   const { data, actions, view, rows: allRows, editable, rowHref } = props;
   const navigate = useNavigate();
+  const viewEditable = props.viewEditable ?? (!!actions && editable && !data.locked);
+  const { prop: groupProp, groups, isOpen, toggle } = useRowGroups({ ...props, viewEditable });
   // A line per row: thousands of rows are shown a batch at a time.
-  const { limit, more } = useShownRows(`${data.id}|${view.id}`);
-  const rows = allRows.length > limit ? allRows.slice(0, limit) : allRows;
+  const { limit, more } = useShownRows(`${data.id}|${view.id}|${groupProp?.id}`);
+  // Grouped: each group's title, then its rows (a row in several groups, by a multi-select, is on a line in each).
+  const shownGroups = useMemo(() => (groups ? limitGroups(groups, limit, isOpen) : null), [groups, limit, isOpen]);
+  const rows = useMemo(
+    () => (shownGroups ? shownGroups.flatMap((g) => g.rows) : allRows.length > limit ? allRows.slice(0, limit) : allRows),
+    [shownGroups, allRows, limit],
+  );
+  const total = groups ? countGroupRows(groups, isOpen) : allRows.length;
   const prop = calendarDateProp(data.properties, view.config.dateProperty);
   const [localScale, setLocalScale] = useState<Scale>("week");
   const scale = actions ? (view.config.timelineScale ?? "week") : localScale;
   const setScale = (s: Scale) =>
-    actions && editable && !data.locked ? actions.updateView.mutate({ viewId: view.id, config: { ...view.config, timelineScale: s } }) : setLocalScale(s);
+    actions && viewEditable ? actions.updateView.mutate({ viewId: view.id, config: { ...view.config, timelineScale: s } }) : setLocalScale(s);
   const { px, span } = SCALES[scale];
   const today = localDay(new Date());
   // First day shown: a little before today, then moved by the arrows.
@@ -48,12 +69,12 @@ export function TimelineView(props: MoreViewProps) {
 
   const days = useMemo(() => Array.from({ length: span }, (_, i) => addDays(from, i)), [from, span]);
   const ticks = useMemo(() => {
-    // Labels: every day (day scale), every Monday (weeks) or every first of the month.
+    // Labels: every day (day scale), every first day of the week (weeks) or every first of the month.
     return days
       .map((day, i) => ({ day, i }))
       .filter(({ day }) => {
         const d = dateOf(day);
-        return scale === "day" ? true : scale === "week" ? d.getDay() === 1 : d.getDate() === 1;
+        return scale === "day" ? true : scale === "week" ? d.getDay() === weekStartDay() : d.getDate() === 1;
       });
   }, [days, scale]);
 
@@ -134,6 +155,85 @@ export function TimelineView(props: MoreViewProps) {
     `px-2 py-0.5 ${on ? "bg-neutral-100 font-medium dark:bg-neutral-800" : "text-neutral-500 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"}`;
   const titleCol = "sticky left-0 z-10 w-28 shrink-0 truncate border-r border-neutral-200 bg-white px-2 sm:w-48 dark:border-neutral-800 dark:bg-neutral-900";
 
+  const renderRow = (row: DatabaseRow, groupKey?: string) => {
+    const r = range(row);
+    const [start, end] = r ? shown(row, r) : ["", ""];
+    const visible = r && end >= from && start <= days[days.length - 1]!;
+    const barWidth = r ? Math.max(px, (daysBetween(start, end) + 1) * px) : 0;
+    // Short bars show their title after them, and keep the whole bar to drag (no ends to resize).
+    const wide = barWidth >= 72;
+    const resizable = editableDates && barWidth >= 28;
+    return (
+      <div
+        key={groupKey === undefined ? row.id : `${groupKey}|${row.id}`}
+        className="flex border-b border-neutral-100 last:border-b-0 dark:border-neutral-800/60"
+        style={{ height: ROW_HEIGHT }}
+        data-row={row.id}
+      >
+        <button onClick={() => navigate(rowHref(row))} className={`${titleCol} text-left hover:underline`} title={row.title || t("common.untitled")}>
+          <RowTitle row={row} />
+        </button>
+        <div
+          className={`relative ${!r && editableDates ? "cursor-copy" : ""}`}
+          style={{ width }}
+          onClick={(e) => {
+            // A row without a date gets the clicked day.
+            if (r || !editableDates) return;
+            const day = addDays(from, Math.floor((e.clientX - e.currentTarget.getBoundingClientRect().left) / px));
+            actions!.updateCell.mutate({ rowId: row.id, propId: prop.id, value: { start: day, end: null } });
+          }}
+          title={!r && editableDates ? t("timeline.setDate") : undefined}
+        >
+          {today >= from && today <= days[days.length - 1]! && (
+            <div className="pointer-events-none absolute inset-y-0 w-px bg-red-400/70" style={{ left: x(today) + px / 2 }} />
+          )}
+          {visible && !wide && (
+            // Short bars: the title follows the bar.
+            <span
+              className="pointer-events-none absolute top-1/2 -translate-y-1/2 truncate pl-1.5 text-xs text-neutral-600 dark:text-neutral-300"
+              style={{ left: x(start) + barWidth, maxWidth: 220 }}
+            >
+              {row.title || t("common.untitled")}
+            </span>
+          )}
+          {visible && (
+            <div
+              role="button"
+              aria-label={row.title || t("common.untitled")}
+              data-bar={row.id}
+              onPointerDown={(e) => startDrag(e, row, "move")}
+              onPointerMove={onPointerMove}
+              onPointerUp={() => onPointerUp(row)}
+              onClick={(e) => !editableDates && (e.stopPropagation(), navigate(rowHref(row)))}
+              className={`group absolute top-1 flex items-center overflow-hidden rounded-md border border-blue-300 bg-blue-100 px-1.5 text-xs text-blue-900 shadow-sm select-none dark:border-blue-700 dark:bg-blue-900/60 dark:text-blue-100 ${editableDates ? "cursor-grab touch-none active:cursor-grabbing" : "cursor-pointer"} ${drag?.rowId === row.id ? "ring-2 ring-blue-400" : ""}`}
+              style={{ left: x(start), width: barWidth, height: ROW_HEIGHT - 8 }}
+            >
+              {resizable && (
+                <span
+                  data-edge="start"
+                  onPointerDown={(e) => startDrag(e, row, "start")}
+                  onPointerMove={onPointerMove}
+                  onPointerUp={() => onPointerUp(row)}
+                  className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-blue-300/60"
+                />
+              )}
+              {wide && <span className="truncate">{row.title || t("common.untitled")}</span>}
+              {resizable && (
+                <span
+                  data-edge="end"
+                  onPointerDown={(e) => startDrag(e, row, "end")}
+                  onPointerMove={onPointerMove}
+                  onPointerUp={() => onPointerUp(row)}
+                  className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-blue-300/60"
+                />
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="text-sm">
       <div className="mb-2 flex flex-wrap items-center gap-1">
@@ -204,85 +304,19 @@ export function TimelineView(props: MoreViewProps) {
               ))}
             </div>
           </div>
-          {rows.map((row) => {
-            const r = range(row);
-            const [start, end] = r ? shown(row, r) : ["", ""];
-            const visible = r && end >= from && start <= days[days.length - 1]!;
-            const barWidth = r ? Math.max(px, (daysBetween(start, end) + 1) * px) : 0;
-            // Short bars show their title after them, and keep the whole bar to drag (no ends to resize).
-            const wide = barWidth >= 72;
-            const resizable = editableDates && barWidth >= 28;
-            return (
-              <div
-                key={row.id}
-                className="flex border-b border-neutral-100 last:border-b-0 dark:border-neutral-800/60"
-                style={{ height: ROW_HEIGHT }}
-                data-row={row.id}
-              >
-                <button onClick={() => navigate(rowHref(row))} className={`${titleCol} text-left hover:underline`} title={row.title || t("common.untitled")}>
-                  <RowTitle row={row} />
-                </button>
-                <div
-                  className={`relative ${!r && editableDates ? "cursor-copy" : ""}`}
-                  style={{ width }}
-                  onClick={(e) => {
-                    // A row without a date gets the clicked day.
-                    if (r || !editableDates) return;
-                    const day = addDays(from, Math.floor((e.clientX - e.currentTarget.getBoundingClientRect().left) / px));
-                    actions!.updateCell.mutate({ rowId: row.id, propId: prop.id, value: { start: day, end: null } });
-                  }}
-                  title={!r && editableDates ? t("timeline.setDate") : undefined}
-                >
-                  {today >= from && today <= days[days.length - 1]! && (
-                    <div className="pointer-events-none absolute inset-y-0 w-px bg-red-400/70" style={{ left: x(today) + px / 2 }} />
-                  )}
-                  {visible && !wide && (
-                    // Short bars: the title follows the bar.
-                    <span
-                      className="pointer-events-none absolute top-1/2 -translate-y-1/2 truncate pl-1.5 text-xs text-neutral-600 dark:text-neutral-300"
-                      style={{ left: x(start) + barWidth, maxWidth: 220 }}
-                    >
-                      {row.title || t("common.untitled")}
-                    </span>
-                  )}
-                  {visible && (
-                    <div
-                      role="button"
-                      aria-label={row.title || t("common.untitled")}
-                      data-bar={row.id}
-                      onPointerDown={(e) => startDrag(e, row, "move")}
-                      onPointerMove={onPointerMove}
-                      onPointerUp={() => onPointerUp(row)}
-                      onClick={(e) => !editableDates && (e.stopPropagation(), navigate(rowHref(row)))}
-                      className={`group absolute top-1 flex items-center overflow-hidden rounded-md border border-blue-300 bg-blue-100 px-1.5 text-xs text-blue-900 shadow-sm select-none dark:border-blue-700 dark:bg-blue-900/60 dark:text-blue-100 ${editableDates ? "cursor-grab touch-none active:cursor-grabbing" : "cursor-pointer"} ${drag?.rowId === row.id ? "ring-2 ring-blue-400" : ""}`}
-                      style={{ left: x(start), width: barWidth, height: ROW_HEIGHT - 8 }}
-                    >
-                      {resizable && (
-                        <span
-                          data-edge="start"
-                          onPointerDown={(e) => startDrag(e, row, "start")}
-                          onPointerMove={onPointerMove}
-                          onPointerUp={() => onPointerUp(row)}
-                          className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-blue-300/60"
-                        />
-                      )}
-                      {wide && <span className="truncate">{row.title || t("common.untitled")}</span>}
-                      {resizable && (
-                        <span
-                          data-edge="end"
-                          onPointerDown={(e) => startDrag(e, row, "end")}
-                          onPointerMove={onPointerMove}
-                          onPointerUp={() => onPointerUp(row)}
-                          className="absolute inset-y-0 right-0 w-2 cursor-ew-resize hover:bg-blue-300/60"
-                        />
-                      )}
+          {shownGroups && groupProp
+            ? shownGroups.map(({ group: g, rows: groupRowsShown }) => (
+                <Fragment key={g.key}>
+                  <div className="flex border-b border-neutral-200 bg-neutral-50/60 dark:border-neutral-800 dark:bg-neutral-900/60" data-group={g.key}>
+                    <div className="sticky left-0 z-10 py-1 pl-1">
+                      <GroupHeader group={g} prop={groupProp} open={isOpen(g)} onToggle={() => toggle(g.key)} />
                     </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-          <ShowMoreRows shown={rows.length} total={allRows.length} onMore={more} className="sticky left-0" />
+                  </div>
+                  {groupRowsShown.map((row) => renderRow(row, g.key))}
+                </Fragment>
+              ))
+            : rows.map((row) => renderRow(row))}
+          <ShowMoreRows shown={rows.length} total={total} onMore={more} className="sticky left-0" />
           {!rows.length && <p className="px-2 py-3 text-neutral-400">{t("view.noRows")}</p>}
         </div>
       </div>

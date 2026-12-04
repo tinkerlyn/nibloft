@@ -1,8 +1,11 @@
+import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { FileText, Plus } from "lucide-react";
 import {
+  canMoveBetweenGroups,
   initialValues,
   t,
+  type CellValue,
   type DatabaseData,
   type DatabaseRow,
   type DatabaseViewInfo,
@@ -15,7 +18,8 @@ import type { useDatabaseActions } from "./hooks";
 import { CoverFill } from "../components/PageCover";
 import { pageTitle } from "../lib/tree";
 import { pageIcon } from "../lib/icons";
-import { ShowMoreRows, useShownRows } from "./progressive";
+import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
+import { GroupHeader, groupValues, useRowGroups } from "./grouping";
 
 export interface MoreViewProps {
   data: DatabaseData;
@@ -26,6 +30,8 @@ export interface MoreViewProps {
   ctx: ViewContext;
   rows: DatabaseRow[];
   editable: boolean;
+  /** The view's settings can be changed (its groups fold for everyone); by default when the rows can be. */
+  viewEditable?: boolean;
 }
 
 /** Properties shown on a line or a card: the view's visible ones that have a value. */
@@ -40,7 +46,7 @@ function RowValues({
   rowHref,
   fileUrl,
   className,
-}: Omit<MoreViewProps, "ctx" | "rows" | "editable"> & { row: DatabaseRow; className: string }) {
+}: Omit<MoreViewProps, "ctx" | "rows" | "editable" | "viewEditable"> & { row: DatabaseRow; className: string }) {
   return (
     <>
       {shownProps(data, view, row).map((c) => (
@@ -90,34 +96,57 @@ export function useAddRow({ actions, ctx, view, rowHref }: Pick<MoreViewProps, "
 const newButton =
   "flex items-center gap-1 rounded px-1.5 py-1 text-sm text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
 
-/** One compact line per row, with its properties on the right. */
+/** The settings of the view can be changed (else its groups only fold on this screen). */
+const canEditView = (p: MoreViewProps) => p.viewEditable ?? (!!p.actions && p.editable && !p.data.locked);
+
+/** One compact line per row, with its properties on the right; in groups when the view is grouped. */
 export function ListView(props: MoreViewProps) {
-  const { rows, editable, rowHref } = props;
+  const { rows, editable, rowHref, ctx } = props;
   const navigate = useNavigate();
   const add = useAddRow(props);
-  const { limit, more } = useShownRows(`${props.data.id}|${props.view.id}`);
+  const { prop, groups, isOpen, toggle } = useRowGroups({ ...props, viewEditable: canEditView(props) });
+  const { limit, more } = useShownRows(`${props.data.id}|${props.view.id}|${prop?.id}`);
+  const movable = editable && !!prop && canMoveBetweenGroups(prop.type);
+  const list = (shown: DatabaseRow[]) => (
+    <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
+      {shown.map((row) => (
+        <li
+          key={row.id}
+          onClick={(e) => !(e.target as HTMLElement).closest("a") && navigate(rowHref(row))}
+          aria-label={row.title || t("common.untitled")}
+          className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
+        >
+          <span className="min-w-0 flex-1 truncate font-medium">
+            <RowTitle row={row} />
+          </span>
+          <span className="flex max-w-full flex-wrap items-center justify-end gap-x-3 text-neutral-500">
+            <RowValues {...props} row={row} className="max-w-56 truncate" />
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+  const total = groups ? countGroupRows(groups, isOpen) : rows.length;
   return (
     <div className="text-sm">
-      <ul className="divide-y divide-neutral-100 dark:divide-neutral-800">
-        {rows.slice(0, limit).map((row) => (
-          <li
-            key={row.id}
-            onClick={(e) => !(e.target as HTMLElement).closest("a") && navigate(rowHref(row))}
-            aria-label={row.title || t("common.untitled")}
-            className="flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-0.5 rounded px-2 py-1.5 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
-          >
-            <span className="min-w-0 flex-1 truncate font-medium">
-              <RowTitle row={row} />
-            </span>
-            <span className="flex max-w-full flex-wrap items-center justify-end gap-x-3 text-neutral-500">
-              <RowValues {...props} row={row} className="max-w-56 truncate" />
-            </span>
-          </li>
-        ))}
-      </ul>
-      <ShowMoreRows shown={Math.min(limit, rows.length)} total={rows.length} onMore={more} />
+      {groups && prop
+        ? limitGroups(groups, limit, isOpen).map(({ group: g, rows: shown }) => (
+            <section key={g.key} aria-label={t("table.group", { name: g.label })} className="mb-2" data-group={g.key}>
+              <header className="border-b border-neutral-100 py-1 dark:border-neutral-800">
+                <GroupHeader group={g} prop={prop} open={isOpen(g)} onToggle={() => toggle(g.key)} />
+              </header>
+              {isOpen(g) && list(shown)}
+              {isOpen(g) && movable && shown.length === g.rows.length && (
+                <button data-print-hide onClick={() => add(groupValues(ctx, prop, g.key))} className={newButton}>
+                  <Plus size={14} /> {t("board.new")}
+                </button>
+              )}
+            </section>
+          ))
+        : list(rows.slice(0, limit))}
+      <ShowMoreRows shown={Math.min(limit, total)} total={total} onMore={more} />
       {!rows.length && <p className="px-2 py-3 text-neutral-400">{t("view.noRows")}</p>}
-      {editable && (
+      {editable && !movable && (
         <button onClick={() => add()} className={`${newButton} mt-1`}>
           <Plus size={14} /> {t("board.new")}
         </button>
@@ -132,73 +161,108 @@ const CARD_WIDTH = { small: 140, medium: 180, large: 260 } as const;
 const card =
   "overflow-hidden rounded-lg bg-white shadow-[0_0_0_1px_rgba(15,15,15,0.08),0_2px_4px_rgba(15,15,15,0.06)] transition-colors dark:bg-neutral-800/80 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.07),0_2px_4px_rgba(0,0,0,0.3)]";
 
-/** Cards in a grid, topped by the row's cover or first image, as in Notion. */
+/** Cards in a grid, topped by the row's cover or first image, as in Notion; a grid per group when the view is grouped. */
 export function GalleryView(props: MoreViewProps) {
-  const { rows, editable, rowHref, view, fileUrl } = props;
+  const { rows, editable, rowHref, view, fileUrl, ctx } = props;
   const navigate = useNavigate();
   const add = useAddRow(props);
   const preview = view.config.showPreview !== false;
   const size = view.config.cardSize ?? "medium";
-  const { limit, more } = useShownRows(`${props.data.id}|${view.id}`, 60);
+  const { prop, groups, isOpen, toggle } = useRowGroups({ ...props, viewEditable: canEditView(props) });
+  const { limit, more } = useShownRows(`${props.data.id}|${view.id}|${prop?.id}`, 60);
+  const movable = editable && !!prop && canMoveBetweenGroups(prop.type);
   // Files of a public page go through its link.
   const coverUrl = (cover: string) => {
     const m = /^\/api\/attachments\/(.+)$/.exec(cover);
     return m && fileUrl ? fileUrl(m[1]!) : cover;
   };
   const coverBox = "aspect-[16/9]";
-  return (
-    <div
-      className="grid gap-3 text-sm"
-      style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${CARD_WIDTH[size]}px), 1fr))` }}
-      data-card-size={size}
+  const total = groups ? countGroupRows(groups, isOpen) : rows.length;
+
+  const rowCard = (row: DatabaseRow) => (
+    <article
+      key={row.id}
+      onClick={(e) => !(e.target as HTMLElement).closest("a") && navigate(rowHref(row))}
+      aria-label={row.title || t("common.untitled")}
+      className={`${card} flex cursor-pointer flex-col hover:bg-neutral-50 dark:hover:bg-neutral-700/60`}
     >
-      {rows.slice(0, limit).map((row) => (
-        <article
-          key={row.id}
-          onClick={(e) => !(e.target as HTMLElement).closest("a") && navigate(rowHref(row))}
-          aria-label={row.title || t("common.untitled")}
-          className={`${card} flex cursor-pointer flex-col hover:bg-neutral-50 dark:hover:bg-neutral-700/60`}
-        >
-          {preview && (
-            <div className={`${coverBox} w-full shrink-0 overflow-hidden border-b border-neutral-100 bg-neutral-50 dark:border-neutral-700/60 dark:bg-neutral-900/40`} data-preview>
-              {row.cover ? (
-                // A card is at most twice its narrowest width (two would fit otherwise).
-                <CoverFill cover={coverUrl(row.cover)} position={row.coverPosition} sizes={`${CARD_WIDTH[size] * 2}px`} />
-              ) : (
-                <div className="flex h-full items-center justify-center text-4xl text-neutral-300 dark:text-neutral-600">
-                  {pageIcon(row.icon) ?? <FileText size={32} strokeWidth={1.5} />}
-                </div>
-              )}
+      {preview && (
+        <div className={`${coverBox} w-full shrink-0 overflow-hidden border-b border-neutral-100 bg-neutral-50 dark:border-neutral-700/60 dark:bg-neutral-900/40`} data-preview>
+          {row.cover ? (
+            // A card is at most twice its narrowest width (two would fit otherwise).
+            <CoverFill cover={coverUrl(row.cover)} position={row.coverPosition} sizes={`${CARD_WIDTH[size] * 2}px`} />
+          ) : (
+            <div className="flex h-full items-center justify-center text-4xl text-neutral-300 dark:text-neutral-600">
+              {pageIcon(row.icon) ?? <FileText size={32} strokeWidth={1.5} />}
             </div>
           )}
-          <div className={size === "small" ? "px-2.5 pt-2 pb-2.5" : "px-3 pt-2.5 pb-3"}>
-            <div className="line-clamp-2 font-medium leading-snug break-words">
-              <RowTitle row={row} />
-            </div>
-            <div className="mt-1.5 flex flex-col gap-1 empty:hidden">
-              <RowValues {...props} row={row} className="-mx-2" />
-            </div>
-          </div>
-        </article>
-      ))}
+        </div>
+      )}
+      <div className={size === "small" ? "px-2.5 pt-2 pb-2.5" : "px-3 pt-2.5 pb-3"}>
+        <div className="line-clamp-2 font-medium leading-snug break-words">
+          <RowTitle row={row} />
+        </div>
+        <div className="mt-1.5 flex flex-col gap-1 empty:hidden">
+          <RowValues {...props} row={row} className="-mx-2" />
+        </div>
+      </div>
+    </article>
+  );
+
+  const newCard = (values?: Record<string, CellValue>) => (
+    <button
+      data-print-hide
+      onClick={() => add(values)}
+      className={`${card} group relative flex min-h-20 flex-col text-neutral-400 opacity-70 hover:bg-neutral-50 hover:text-neutral-700 hover:opacity-100 dark:hover:bg-neutral-700/60 dark:hover:text-neutral-200`}
+    >
+      {/* As tall as a card, even alone on its row. */}
+      {preview && <div className={`${coverBox} w-full`} aria-hidden />}
+      <div className={preview ? "h-14" : "h-full"} aria-hidden />
+      <span className="absolute inset-0 flex items-center justify-center gap-1">
+        <Plus size={14} /> {t("view.newPage")}
+      </span>
+    </button>
+  );
+
+  const grid = (children: ReactNode) => (
+    <div className="grid gap-3 text-sm" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${CARD_WIDTH[size]}px), 1fr))` }} data-card-size={size}>
+      {children}
+    </div>
+  );
+
+  if (groups && prop) {
+    return (
+      <div className="space-y-4 text-sm">
+        {limitGroups(groups, limit, isOpen).map(({ group: g, rows: shown }) => (
+          <section key={g.key} aria-label={t("table.group", { name: g.label })} data-group={g.key}>
+            <header className="mb-2">
+              <GroupHeader group={g} prop={prop} open={isOpen(g)} onToggle={() => toggle(g.key)} className="-ml-1" />
+            </header>
+            {isOpen(g) &&
+              grid(
+                <>
+                  {shown.map(rowCard)}
+                  {movable && shown.length === g.rows.length && newCard(groupValues(ctx, prop, g.key))}
+                </>,
+              )}
+          </section>
+        ))}
+        <ShowMoreRows shown={Math.min(limit, total)} total={total} onMore={more} />
+        {!rows.length && <p className="px-2 py-3 text-neutral-400">{t("view.noRows")}</p>}
+        {editable && !movable && grid(newCard())}
+      </div>
+    );
+  }
+
+  return grid(
+    <>
+      {rows.slice(0, limit).map(rowCard)}
       {rows.length > limit && (
         <div className="col-span-full">
           <ShowMoreRows shown={limit} total={rows.length} onMore={more} />
         </div>
       )}
-      {editable && (
-        <button
-          onClick={() => add()}
-          className={`${card} group relative flex min-h-20 flex-col text-neutral-400 opacity-70 hover:bg-neutral-50 hover:text-neutral-700 hover:opacity-100 dark:hover:bg-neutral-700/60 dark:hover:text-neutral-200`}
-        >
-          {/* As tall as a card, even alone on its row. */}
-          {preview && <div className={`${coverBox} w-full`} aria-hidden />}
-          <div className={preview ? "h-14" : "h-full"} aria-hidden />
-          <span className="absolute inset-0 flex items-center justify-center gap-1">
-            <Plus size={14} /> {t("view.newPage")}
-          </span>
-        </button>
-      )}
-    </div>
+      {editable && newCard()}
+    </>,
   );
 }

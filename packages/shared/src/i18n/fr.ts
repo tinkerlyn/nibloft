@@ -353,6 +353,8 @@ export const fr: Messages = {
   "branding.saved": "Enregistré : chacun le voit au prochain chargement de page.",
   "branding.title": "Nom et logo",
   "branding.upload": "Choisir une image…",
+  "branding.weekStart": "La semaine commence le",
+  "branding.weekStartHelp": "Dans tous les calendriers, sélecteurs de date et frises, et pour le filtre « cette semaine », pour tout le monde.",
   "button.addField": "Ajouter un champ",
   "button.addStep": "Ajouter une étape",
   "button.badUrl": "L'adresse doit commencer par https:// ou être une page Nibloft.",

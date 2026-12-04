@@ -97,23 +97,23 @@ export function DatabaseViews(props: ViewProps) {
       {view && <ViewBar data={data} view={view} onSelect={select} actions={actions} editable={viewsEditable} rowsEditable={editable} />}
       {view?.type === "board" ? (
         <div className="pt-2">
-          <BoardView {...props} view={view} ctx={ctx} rows={rows} editable={editable} />
+          <BoardView {...props} view={view} ctx={ctx} rows={rows} editable={editable} viewEditable={viewsEditable} />
         </div>
       ) : view?.type === "list" ? (
         <div className="pt-1">
-          <ListView {...props} view={view} ctx={ctx} rows={rows} editable={editable} />
+          <ListView {...props} view={view} ctx={ctx} rows={rows} editable={editable} viewEditable={viewsEditable} />
         </div>
       ) : view?.type === "gallery" ? (
         <div className="pt-3">
-          <GalleryView {...props} view={view} ctx={ctx} rows={rows} editable={editable} />
+          <GalleryView {...props} view={view} ctx={ctx} rows={rows} editable={editable} viewEditable={viewsEditable} />
         </div>
       ) : view?.type === "timeline" ? (
         <div className="pt-2">
-          <TimelineView {...props} view={view} ctx={ctx} rows={rows} editable={editable} />
+          <TimelineView {...props} view={view} ctx={ctx} rows={rows} editable={editable} viewEditable={viewsEditable} />
         </div>
       ) : view?.type === "calendar" ? (
         <div className="pt-2">
-          <CalendarView {...props} view={view} ctx={ctx} rows={rows} editable={editable} />
+          <CalendarView {...props} view={view} ctx={ctx} rows={rows} editable={editable} viewEditable={viewsEditable} />
         </div>
       ) : (
         <TableView {...props} view={view} ctx={ctx} rows={rows} />

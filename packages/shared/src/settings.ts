@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { APP_NAME_MAX } from "./branding.js";
+import { WEEK_STARTS } from "./dates.js";
 
 /** Choices administrators make for the whole server ("Administration › Security"). */
 export const instanceSettingsInput = z.object({
@@ -13,6 +14,8 @@ export const instanceSettingsInput = z.object({
   setupPending: z.boolean().default(false),
   /** The name shown instead of "Nibloft" (sidebar, sign-in page, browser tab, e-mails); empty keeps "Nibloft". */
   appName: z.string().trim().max(APP_NAME_MAX).default(""),
+  /** The day calendars and date pickers start their weeks on. */
+  weekStart: z.enum(WEEK_STARTS).default("monday"),
   /** The custom logo's file, in the data folder's "branding" directory; null keeps Nibloft's. Set by its own routes. */
   logo: z
     .string()

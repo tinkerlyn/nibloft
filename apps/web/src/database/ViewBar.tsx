@@ -98,7 +98,9 @@ export function ViewBar({
   const advancedFilters = config.filters ?? [];
   const activeFilters = [...simpleFilters, ...advancedFilters].filter((f) => isActiveFilter(f, data)).length;
   const sorts = (config.sorts ?? []).filter((s) => data.properties.some((p) => p.id === s.propertyId)).length;
-  const groupProp = view.type === "board" ? boardGroupProp(data, view) : data.properties.find((p) => p.id === config.groupBy);
+  const groupProp = view.type === "board" ? boardGroupProp(data, view) : data.properties.find((p) => p.id === config.groupBy && canGroupBy(p.type));
+  // A board's cards can be grouped too, in rows across its columns.
+  const subGroupProp = view.type === "board" ? data.properties.find((p) => p.id === config.subGroupBy && p.id !== groupProp?.id && canGroupBy(p.type)) : undefined;
   const dateProp = view.type === "calendar" || view.type === "timeline" ? calendarDateProp(data.properties, config.dateProperty) : undefined;
   const tool = (on: boolean) =>
     `flex items-center gap-1 rounded px-1.5 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 ${on ? "text-blue-600 dark:text-blue-400" : "text-neutral-500"}`;
@@ -155,9 +157,9 @@ export function ViewBar({
               <button className={tool(sorts > 0)} onClick={(e) => setMenu({ kind: "sort", anchor: e.currentTarget })}>
                 <ArrowUpDown size={14} /> {t("view.sort")}{sorts > 0 && ` (${sorts})`}
               </button>
-              {(view.type === "table" || view.type === "board") && (
-                <button className={tool(!!groupProp && view.type === "table")} onClick={(e) => setMenu({ kind: "group", anchor: e.currentTarget })}>
-                  <Rows3 size={14} /> {view.type === "board" ? t("view.columns") : t("view.group")}
+              {view.type !== "calendar" && (
+                <button className={tool(view.type === "board" ? !!subGroupProp : !!groupProp)} onClick={(e) => setMenu({ kind: "group", anchor: e.currentTarget })}>
+                  <Rows3 size={14} /> {t("view.group")}
                 </button>
               )}
               {(view.type === "calendar" || view.type === "timeline") && (
@@ -265,21 +267,47 @@ export function ViewBar({
       )}
       {menu?.kind === "group" && (
         <Popover anchor={menu.anchor} onClose={close} width={240}>
-          <div className="px-2 py-1 text-xs text-neutral-500">{view.type === "board" ? t("view.columnPerValue") : t("view.groupBy")}</div>
-          <div className="max-h-72 overflow-y-auto">
-            {view.type === "table" && (
-              <button className={menuItem} onClick={() => (save({ groupBy: null, collapsedGroups: [] }), close())}>
-                <span className="w-3.5" /> {t("calc.none")} {!groupProp && <span className="ml-auto text-blue-600">✓</span>}
-              </button>
+          <div className="max-h-96 overflow-y-auto">
+            {view.type === "board" && (
+              <>
+                <div className="px-2 py-1 text-xs text-neutral-500">{t("view.columnPerValue")}</div>
+                {data.properties
+                  .filter((p) => canGroupBy(p.type))
+                  .map((p) => (
+                    <button
+                      key={p.id}
+                      className={menuItem}
+                      // The cards can't be grouped by their columns' property.
+                      onClick={() => (save({ groupBy: p.id, collapsedGroups: [], ...(config.subGroupBy === p.id ? { subGroupBy: null, collapsedSubGroups: [] } : {}) }), close())}
+                    >
+                      <PropertyIcon type={p.type} /> <span className="truncate">{p.name}</span>
+                      {groupProp?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
+                    </button>
+                  ))}
+                <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+              </>
             )}
-            {data.properties
-              .filter((p) => canGroupBy(p.type))
-              .map((p) => (
-                <button key={p.id} className={menuItem} onClick={() => (save({ groupBy: p.id, collapsedGroups: [] }), close())}>
-                  <PropertyIcon type={p.type} /> <span className="truncate">{p.name}</span>
-                  {groupProp?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
-                </button>
-              ))}
+            <div className="px-2 py-1 text-xs text-neutral-500">{t("view.groupBy")}</div>
+            {(() => {
+              const field = view.type === "board" ? "subGroupBy" : "groupBy";
+              const folded = view.type === "board" ? "collapsedSubGroups" : "collapsedGroups";
+              const current = view.type === "board" ? subGroupProp : groupProp;
+              return (
+                <>
+                  <button className={menuItem} onClick={() => (save({ [field]: null, [folded]: [] }), close())}>
+                    <span className="w-3.5" /> {t("calc.none")} {!current && <span className="ml-auto text-blue-600">✓</span>}
+                  </button>
+                  {data.properties
+                    .filter((p) => canGroupBy(p.type) && !(view.type === "board" && p.id === groupProp?.id))
+                    .map((p) => (
+                      <button key={p.id} className={menuItem} onClick={() => (save({ [field]: p.id, [folded]: [] }), close())}>
+                        <PropertyIcon type={p.type} /> <span className="truncate">{p.name}</span>
+                        {current?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
+                      </button>
+                    ))}
+                </>
+              );
+            })()}
           </div>
         </Popover>
       )}

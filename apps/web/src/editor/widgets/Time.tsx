@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { NodeViewProps } from "@tiptap/react";
 import { NodeViewWrapper } from "@tiptap/react";
 import { Clock3, Gauge, Hourglass, Minus, Pause, Play, Plus, RotateCcw, SkipForward, Timer } from "lucide-react";
-import { intlLocale, t } from "@nibloft/shared";
+import { daysIntoWeek, intlLocale, t } from "@nibloft/shared";
 import { Widget, empty, isPublic } from "../HomeWidgets";
 import { DatabaseFields, Field, field, useNow, useSettings, useViewRows } from "./shared";
 
@@ -23,7 +23,7 @@ function timeShare(mode: "year" | "month" | "week" | "day", now: Date) {
     start.setDate(1);
     end.setMonth(now.getMonth() + 1, 1);
   } else if (mode === "week") {
-    start.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+    start.setDate(now.getDate() - daysIntoWeek(now));
     end.setTime(start.getTime());
     end.setDate(start.getDate() + 7);
   } else {

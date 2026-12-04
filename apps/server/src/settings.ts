@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { DEFAULT_INSTANCE_SETTINGS, instanceSettingsInput, setAppName, type InstanceSettings } from "@nibloft/shared";
+import { DEFAULT_INSTANCE_SETTINGS, instanceSettingsInput, setAppName, setWeekStart, type InstanceSettings } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { instanceSettings } from "./db/schema.js";
 
@@ -20,10 +20,14 @@ export function saveInstanceSettings(db: Db, input: InstanceSettings): InstanceS
   const saved = getInstanceSettings(db);
   // Texts say the instance's name from now on (see setAppName).
   setAppName(saved.appName);
+  // Date filters ("this week") count from the chosen first day.
+  setWeekStart(saved.weekStart);
   return saved;
 }
 
-/** Hands the saved name to t(), when the server starts. */
+/** Hands the saved name to t(), and the first day of the week to the date filters, when the server starts. */
 export function loadAppName(db: Db): void {
-  setAppName(getInstanceSettings(db).appName);
+  const settings = getInstanceSettings(db);
+  setAppName(settings.appName);
+  setWeekStart(settings.weekStart);
 }

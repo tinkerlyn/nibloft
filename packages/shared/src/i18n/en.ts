@@ -351,6 +351,8 @@ export const en = {
   "branding.saved": "Saved: everyone sees it on their next page load.",
   "branding.title": "Name and logo",
   "branding.upload": "Choose an image…",
+  "branding.weekStart": "Weeks start on",
+  "branding.weekStartHelp": "In every calendar, date picker and timeline, and for the “this week” filter, for everyone.",
   "button.addField": "Add a field",
   "button.addStep": "Add a step",
   "button.badUrl": "The address must start with https:// or be a Nibloft page.",

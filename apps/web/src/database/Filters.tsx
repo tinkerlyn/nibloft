@@ -14,6 +14,8 @@ import {
   intlLocale,
   isActiveFilter,
   localDay,
+  daysIntoWeek,
+  weekStartDay,
   orderedOptions,
   parseRelativePeriod,
   relativePeriodBounds,
@@ -807,7 +809,7 @@ function RelativeDateValue({ value, onChange, compact }: { value: ViewFilter["va
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** A month of days, Monday first. Shows a day or a range; picks days when onPick is given. */
+/** A month of days, from the first day of the week (Monday or Sunday, see Administration). Shows a day or a range; picks days when onPick is given. */
 function MiniCalendar({ start, end, range, onPick }: { start?: string | null; end?: string | null; range?: boolean; onPick?: (day: string) => void }) {
   const today = localDay(new Date());
   const [month, setMonth] = useState(() => (start ?? today).slice(0, 7));
@@ -815,7 +817,7 @@ function MiniCalendar({ start, end, range, onPick }: { start?: string | null; en
   const [hover, setHover] = useState<string | null>(null);
   const [y, m] = month.split("-").map(Number) as [number, number];
   const first = new Date(y, m - 1, 1);
-  const offset = (first.getDay() + 6) % 7;
+  const offset = daysIntoWeek(first);
   const days = Array.from({ length: 42 }, (_, i) => localDay(new Date(y, m - 1, 1 - offset + i)));
   const go = (delta: number) => {
     setSlide(delta);
@@ -825,8 +827,9 @@ function MiniCalendar({ start, end, range, onPick }: { start?: string | null; en
   const previewEnd = range && start && !end && onPick ? hover : null;
   const lastDay = end ?? previewEnd;
   const [lo, hi] = start && lastDay ? ([start, lastDay].sort() as [string, string]) : [start ?? null, start ?? null];
+  // 1 January 2024 was a Monday.
   const weekdays = Array.from({ length: 7 }, (_, i) =>
-    capitalize(new Date(2024, 0, 1 + i).toLocaleDateString(intlLocale(), { weekday: "short" }).replace(".", "").slice(0, 2)),
+    capitalize(new Date(2024, 0, 1 + i - (weekStartDay() === 0 ? 1 : 0)).toLocaleDateString(intlLocale(), { weekday: "short" }).replace(".", "").slice(0, 2)),
   );
 
   return (

@@ -20,6 +20,13 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 - **Spaces in the sidebar**: drag a space by its name to change the order of your spaces (each person keeps their
   own order), and give a space an icon, an emoji or an uploaded image, by clicking the icon before its name (owners
   only, the personal space too) or in the space's settings.
+- **Grouping in galleries, lists and timelines**: "Group" splits the cards, lines or bars by a column, as in tables,
+  each group with its title, how many rows it holds and an arrow to fold it. "New page" in a group fills in its value.
+- **Groups on boards**: besides the column per value, a board's cards can be grouped by another column, in rows across
+  the columns. A card dragged to another row takes that row's value.
+- **First day of the week** (Administration › Branding): Monday (the default) or Sunday, for everyone, in calendars,
+  date pickers, timelines and the "this week" filter. Calendars used to follow the language, so started on Sunday in
+  English.
 
 ### Changed
 
@@ -30,6 +37,11 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
   toggle it is in.
 
 ### Fixed
+
+- A list item in a toggle (in a tab, a column or the page) keeps its block handle while the pointer goes left to it: on
+  the way, over the item's bullet, the handle jumped up to the toggle's title, so the item's own couldn't be reached.
+- The block handle ("+" and dots) is level with the middle of the block's first line, instead of a little above it
+  (more beside headings and toggles).
 
 - The arrow of a toggle (or toggle heading) in a tab or a column can be clicked again: the block handle went beside
   its title, over the arrow. It now goes left of the arrow, as for a toggle elsewhere in the page.

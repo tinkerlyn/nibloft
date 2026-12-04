@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DEFAULT_APP_NAME, setAppName, type Branding } from "@nibloft/shared";
+import { DEFAULT_APP_NAME, setAppName, setWeekStart, type Branding } from "@nibloft/shared";
 import { api } from "./api";
 
 // The instance's own name and logo ("Administration › Branding"). The server writes them in the page (a meta tag),
@@ -21,6 +21,7 @@ function fromPage(): Branding | null {
 
 let current: Branding = fromPage() ?? DEFAULT;
 setAppName(current.customName ? current.name : null);
+setWeekStart(current.weekStart);
 
 /** The name and logo as known now (before the first answer of /api/branding, those of the page). */
 export const brandingNow = () => current;
@@ -42,6 +43,7 @@ function applyBranding(b: Branding) {
   const before = current;
   current = b;
   setAppName(b.customName ? b.name : null);
+  setWeekStart(b.weekStart);
   if (document.title === before.name || document.title === DEFAULT_APP_NAME) document.title = b.name;
   document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-title"]')?.setAttribute("content", b.name);
   if (b.logoUrl !== before.logoUrl || b.logoUrl) {

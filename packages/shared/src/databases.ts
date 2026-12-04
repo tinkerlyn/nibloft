@@ -237,8 +237,12 @@ export interface ViewConfig {
   sorts?: ViewSort[];
   /** Property whose values split the rows into groups (board columns). */
   groupBy?: string | null;
-  /** Groups folded away (table) or hidden (board), by group key. */
+  /** Groups folded away (table, list, gallery, timeline) or hidden (board), by group key. */
   collapsedGroups?: string[];
+  /** Board: property whose values split the cards into groups across all the columns (rows of columns). */
+  subGroupBy?: string | null;
+  /** Board: groups of `subGroupBy` folded away, by group key. */
+  collapsedSubGroups?: string[];
   /** Calendar and timeline: the date column rows are placed on (else the first date column). */
   dateProperty?: string | null;
   /** Calendar: a month or a week at a time. */
@@ -264,6 +268,8 @@ export const viewConfigSchema = z
     sorts: z.array(viewSortSchema).max(20).optional(),
     groupBy: z.string().min(1).max(64).nullable().optional(),
     collapsedGroups: z.array(z.string().max(500)).max(500).optional(),
+    subGroupBy: z.string().min(1).max(64).nullable().optional(),
+    collapsedSubGroups: z.array(z.string().max(500)).max(500).optional(),
     dateProperty: z.string().min(1).max(64).nullable().optional(),
     calendarMode: z.enum(["month", "week"]).optional(),
     timelineScale: z.enum(["day", "week", "month"]).optional(),

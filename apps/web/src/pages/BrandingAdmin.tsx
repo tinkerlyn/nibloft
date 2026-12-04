@@ -1,7 +1,17 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ImageUp } from "lucide-react";
-import { APP_NAME_MAX, DEFAULT_APP_NAME, LOGO_MAX_BYTES, t, type Branding, type InstanceSettings } from "@nibloft/shared";
+import {
+  APP_NAME_MAX,
+  DEFAULT_APP_NAME,
+  LOGO_MAX_BYTES,
+  WEEK_STARTS,
+  intlLocale,
+  t,
+  type Branding,
+  type InstanceSettings,
+  type WeekStart,
+} from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { BrandLogo, useBranding, useSetBranding } from "../lib/branding";
 import { pickFiles } from "../editor/upload";
@@ -35,6 +45,18 @@ export function BrandingAdmin() {
       qc.setQueryData(settingsKey, res.settings);
       setBranding({ ...branding, name: res.settings.appName || DEFAULT_APP_NAME, customName: !!res.settings.appName });
       setSaved(true);
+    } catch (err) {
+      setError(err);
+    }
+  }
+
+  async function saveWeekStart(weekStart: WeekStart) {
+    setError(null);
+    setSaved(false);
+    try {
+      const res = await api<{ settings: InstanceSettings }>("/admin/settings", { method: "PUT", body: { weekStart } });
+      qc.setQueryData(settingsKey, res.settings);
+      setBranding({ ...branding, weekStart: res.settings.weekStart });
     } catch (err) {
       setError(err);
     }
@@ -114,6 +136,36 @@ export function BrandingAdmin() {
               )}
             </div>
             <span className="mt-1 block text-neutral-500">{t("branding.logoHelp")}</span>
+          </div>
+          <div className="text-sm">
+            <span className="mb-1 block font-medium" id="week-start-label">
+              {t("branding.weekStart")}
+            </span>
+            <div
+              className="inline-flex rounded-md border border-neutral-200 p-0.5 dark:border-neutral-700"
+              role="radiogroup"
+              aria-labelledby="week-start-label"
+              data-week-start
+            >
+              {WEEK_STARTS.map((day) => {
+                const on = (settings.data?.weekStart ?? branding.weekStart ?? "monday") === day;
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    disabled={settings.isLoading}
+                    onClick={() => !on && void saveWeekStart(day)}
+                    className={`rounded px-3 py-1 first-letter:uppercase ${on ? "bg-neutral-100 font-medium text-neutral-900 dark:bg-neutral-700 dark:text-neutral-100" : "text-neutral-500 hover:bg-neutral-50 dark:hover:bg-neutral-800"}`}
+                  >
+                    {/* 1 January 2024 was a Monday, 7 January a Sunday. */}
+                    {new Date(2024, 0, day === "monday" ? 1 : 7).toLocaleDateString(intlLocale(), { weekday: "long" })}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="mt-1 block text-neutral-500">{t("branding.weekStartHelp")}</span>
           </div>
           {saved && (
             <p className="flex items-center gap-1 text-sm text-green-600">

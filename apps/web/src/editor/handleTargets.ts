@@ -12,7 +12,8 @@ import type { EditorView } from "@tiptap/pm/view";
  *
  * The same goes for text in a column: near its top or left edge, and in the gap between the columns where its
  * handle sits, the handle used to jump to the whole columns block. And for text in a tab, whose left edge is the tabs
- * block's: the handle went to the whole tabs block.
+ * block's: the handle went to the whole tabs block. And for text in a toggle: left of a list item in it (over its
+ * bullet, on the way to its handle), the handle went up to the whole toggle, and the item's handle couldn't be reached.
  *
  * And for a block in a callout: left of its text, over the callout's emoji and in the margin where its handle sits,
  * the handle went to the whole callout.
@@ -68,7 +69,7 @@ export const HandleTargets = Extension.create({
               const block = atomBlockBeside(view, event.clientX, event.clientY);
               const r =
                 block?.getBoundingClientRect() ??
-                columnTextBeside(view, event.clientX, event.clientY) ??
+                nestedTextBeside(view, event.clientX, event.clientY) ??
                 calloutBlockBeside(view, event.clientX, event.clientY);
               if (r) {
                 // Far enough from the edges for the handle not to prefer the block around it.
@@ -115,26 +116,32 @@ function atomBlockBeside(view: EditorView, x: number, y: number): HTMLElement | 
   return best;
 }
 
+/** Blocks whose text blocks the handle finds from their left, where the block around would otherwise win. */
+const NESTING = ["column", "tabsPanel", "detailsContent"];
+
+/** How far right of the pointer a text block is looked for: the handle's width, and a list's bullet or number. */
+const REACH = 96;
+
 /**
- * The text block in a column (or a tab) that the pointer is on: over it, or up to the width of the handle on its left
- * (the gap between columns). Near its top or its left edge, the handle would otherwise pick the whole columns (or
- * tabs) block.
+ * The text block in a column, a tab or a toggle that the pointer is on: over it, or up to the width of its handle on its
+ * left (the gap between columns, a list item's bullet). Near its top or its left edge, the handle would otherwise pick
+ * the whole columns, tabs or toggle block.
  */
-function columnTextBeside(view: EditorView, x: number, y: number): DOMRect | null {
-  for (let d = 0; d <= 64; d += 8) {
+function nestedTextBeside(view: EditorView, x: number, y: number): DOMRect | null {
+  for (let d = 0; d <= REACH; d += 8) {
     const found = view.posAtCoords({ left: x + d, top: y });
     if (!found) continue;
     const $pos = view.state.doc.resolve(found.pos);
     if (!$pos.parent.isTextblock || $pos.depth < 2) continue;
-    let inColumn = false;
-    for (let depth = $pos.depth - 1; depth > 0; depth--) if (["column", "tabsPanel"].includes($pos.node(depth).type.name)) inColumn = true;
-    if (!inColumn) return null;
+    let nested = false;
+    for (let depth = $pos.depth - 1; depth > 0; depth--) if (NESTING.includes($pos.node(depth).type.name)) nested = true;
+    if (!nested) return null;
     const dom = view.nodeDOM($pos.before());
     if (!(dom instanceof HTMLElement)) return null;
     const r = dom.getBoundingClientRect();
-    if (y < r.top || y > r.bottom || x + d < r.left) return null;
-    // A line further left (in the column before): look further right.
-    if (x > r.right) continue;
+    // Another line (the nearest text was above or below), still left of the text (a bullet, the handle's spot), or a
+    // line further left (in the column before): look further right.
+    if (y < r.top || y > r.bottom || x + d < r.left || x > r.right) continue;
     return r;
   }
   return null;

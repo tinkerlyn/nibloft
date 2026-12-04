@@ -139,7 +139,15 @@ export function BlockHandle({
   }
 
   // The handle goes left of what is drawn before a block's text: a list's bullet or number, a callout's emoji.
-  const position = useMemo(() => ({ placement: "left-start" as const, strategy: "absolute" as const, middleware: [clearMarkers(editor, current)] }), [editor]);
+  // And level with the block's first line of text, rather than with its top.
+  const position = useMemo(
+    () => ({
+      placement: "left-start" as const,
+      strategy: "absolute" as const,
+      middleware: [clearMarkers(editor, current), centerOnFirstLine(editor, current)],
+    }),
+    [editor],
+  );
 
   const button = "flex h-6 w-6 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 dark:hover:bg-neutral-800";
   return (
@@ -229,6 +237,39 @@ function clearMarkers(editor: Editor, current: { current: Block | null }): Middl
         if (overlaps) edge = emojiLeft;
       }
       return edge === ref.left ? {} : { x: x - (ref.left - edge) };
+    },
+  };
+}
+
+/**
+ * Moves the handle down to the middle of the block's first line: placed against the block's top, it sat a little above
+ * a line of text (more beside a heading, whose line is taller), and the "+" and the dots looked higher than the line.
+ * A block of text, or one starting with a line of text (a list item, a toggle's title, a quote's first paragraph);
+ * other blocks (images, databases…) keep their handle at their top.
+ */
+function centerOnFirstLine(editor: Editor, current: { current: Block | null }): Middleware {
+  return {
+    name: "centerOnFirstLine",
+    fn({ y, elements }) {
+      const block = current.current;
+      if (!block || editor.isDestroyed) return {};
+      const { node, pos } = block;
+      let textPos: number | null = null;
+      if (node.isTextblock) textPos = pos;
+      else if (node.firstChild?.isTextblock && node.type.name !== "tabsBlock") textPos = pos + 1;
+      if (textPos === null) return {};
+      const line = editor.view.nodeDOM(textPos);
+      if (!(line instanceof HTMLElement)) return {};
+      const style = getComputedStyle(line);
+      const r = line.getBoundingClientRect();
+      const lineHeight = parseFloat(style.lineHeight);
+      if (!r.height || Number.isNaN(lineHeight)) return {};
+      const middle = r.top + parseFloat(style.paddingTop || "0") + Math.min(lineHeight, r.height) / 2;
+      const ref = elements.reference.getBoundingClientRect();
+      const height = elements.floating.getBoundingClientRect().height;
+      const shift = middle - height / 2 - ref.top;
+      // Never above the block, nor further down than its first line.
+      return shift > 0 && shift < lineHeight ? { y: y + shift } : {};
     },
   };
 }

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { setAppName, tIn } from "@nibloft/shared";
+import { relativePeriodBounds, setAppName, setWeekStart, tIn, weekStartDay } from "@nibloft/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { logoExtension } from "../src/branding.js";
 
@@ -55,11 +55,14 @@ beforeEach(async () => {
   alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
 });
 
-afterEach(() => setAppName(null));
+afterEach(() => {
+  setAppName(null);
+  setWeekStart(null);
+});
 
 describe("branding", () => {
   it("is Nibloft until administrators change it", async () => {
-    expect((await new Client(app).get("/api/branding")).json().branding).toEqual({ name: "Nibloft", customName: false, logoUrl: null });
+    expect((await new Client(app).get("/api/branding")).json().branding).toEqual({ name: "Nibloft", customName: false, logoUrl: null, weekStart: "monday" });
     const page = await new Client(app).get("/login");
     expect(page.body).toContain("<title>Nibloft</title>");
     expect(page.body).toContain('href="/favicon.svg"');
@@ -72,7 +75,7 @@ describe("branding", () => {
     expect((await boris.put("/api/admin/settings", { appName: "x".repeat(41) })).statusCode).toBe(400);
     const res = await boris.put("/api/admin/settings", { appName: "  Acme <Wiki>  " });
     expect(res.json().settings.appName).toBe("Acme <Wiki>");
-    expect((await new Client(app).get("/api/branding")).json().branding).toEqual({ name: "Acme <Wiki>", customName: true, logoUrl: null });
+    expect((await new Client(app).get("/api/branding")).json().branding).toEqual({ name: "Acme <Wiki>", customName: true, logoUrl: null, weekStart: "monday" });
 
     for (const url of ["/", "/index.html", "/page/abc"]) {
       const page = await new Client(app).get(url);
@@ -94,6 +97,21 @@ describe("branding", () => {
     await boris.put("/api/admin/settings", { appName: "" });
     expect(tIn("fr", "setup.title")).toBe("Bienvenue sur Nibloft");
     expect((await new Client(app).get("/")).body).toContain("<title>Nibloft</title>");
+  });
+
+  it("starts weeks on the day administrators choose, for everyone and for the server's date filters", async () => {
+    expect((await alice.put("/api/admin/settings", { weekStart: "sunday" })).statusCode).toBe(403);
+    expect((await boris.put("/api/admin/settings", { weekStart: "tuesday" })).statusCode).toBe(400);
+    expect(weekStartDay()).toBe(1);
+    const res = await boris.put("/api/admin/settings", { weekStart: "sunday" });
+    expect(res.json().settings.weekStart).toBe("sunday");
+    expect((await new Client(app).get("/api/branding")).json().branding.weekStart).toBe("sunday");
+    expect((await new Client(app).get("/")).body).toContain("&quot;weekStart&quot;:&quot;sunday&quot;");
+    expect(weekStartDay()).toBe(0);
+    // "This week", on Wednesday 2 December 2026: from Sunday the 29th to Saturday the 5th.
+    expect(relativePeriodBounds("this:week", new Date(2026, 11, 2))).toEqual(["2026-11-29", "2026-12-05"]);
+    await boris.put("/api/admin/settings", { weekStart: "monday" });
+    expect(relativePeriodBounds("this:week", new Date(2026, 11, 2))).toEqual(["2026-11-30", "2026-12-06"]);
   });
 
   it("takes a logo, shown to everyone, signed in or not, and in the page's icons", async () => {
