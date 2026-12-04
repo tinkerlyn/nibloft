@@ -48,9 +48,14 @@ import { blockRange, blocksIn, deleteRange, duplicateRange, extendTo, moveRange,
 
 /**
  * Which blocks the handle follows, inside others too (a list's items, a column's blocks, a tab's blocks). Not a tab
- * itself: a tab is moved in the row of tabs, and couldn't stand outside its tabs block.
+ * itself: a tab is moved in the row of tabs, and couldn't stand outside its tabs block. Nor a toggle's title line or
+ * the box around its content, which only go with their toggle: over its title, the handle is the whole toggle's,
+ * left of its arrow (beside the title, it covered the arrow, which couldn't be clicked any more).
  */
-const NESTED = { rules: [{ id: "tabsPanel", evaluate: ({ node }: { node: { type: { name: string } } }) => (node.type.name === "tabsPanel" ? 1000 : 0) }] };
+const NOT_HANDLED = ["tabsPanel", "detailsSummary", "detailsContent"];
+const NESTED = {
+  rules: [{ id: "notHandled", evaluate: ({ node }: { node: { type: { name: string } } }) => (NOT_HANDLED.includes(node.type.name) ? 1000 : 0) }],
+};
 
 /**
  * The handles shown left of the block under the mouse, as in Notion: "+" adds a block below it (the "/" menu opens),

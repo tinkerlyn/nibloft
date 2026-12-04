@@ -25,6 +25,9 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Fixed
 
+- The arrow of a toggle (or toggle heading) in a tab or a column can be clicked again: the block handle went beside
+  its title, over the arrow. It now goes left of the arrow, as for a toggle elsewhere in the page.
+
 - Galleries and pages with large photos (covers, images in pages, carousels) are no longer slow to scroll, hover or
   open: attached images are shown from smaller, compressed copies (WebP, at most as wide as where they're shown),
   made once by the server and kept in `cache/images` of the data folder. Downloads and the full-screen viewer still
