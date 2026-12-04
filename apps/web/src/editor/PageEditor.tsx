@@ -32,10 +32,11 @@ import { BlockHandle } from "./BlockHandle";
 import { BlockShortcuts } from "./blockActions";
 import { BlockSelection, BlockSelectionKeys, blockRange } from "./blockSelection";
 import { SelectionSync } from "./selectionSync";
-import { BlockFlash, EditTracking, findBlockById, findTaskByRank, flashBlock } from "./blockAttrs";
+import { BlockFlash, EditTracking, findBlockById, findTaskByRank, findText, flashBlock } from "./blockAttrs";
+import { revealPosition } from "./tabsBlock";
 import { useIsTouch } from "../lib/mobile";
 import type { CommentThread } from "@nibloft/shared";
-import { CommentHighlights, selectionAnchor, setCommentHighlights } from "../comments/highlights";
+import { CommentHighlights, selectionAnchor, setCommentHighlights, threadPosition } from "../comments/highlights";
 import type { DraftAnchor } from "../comments/CommentsPanel";
 import { SkeletonLines } from "../components/Skeleton";
 
@@ -43,6 +44,8 @@ import { SkeletonLines } from "../components/Skeleton";
 export interface EditorComments {
   threads: CommentThread[];
   active: string | null;
+  /** Goes up each time the open thread is picked again: its passage is shown again. */
+  again?: number;
   canComment: boolean;
   onOpen: (threadId: string) => void;
   onComment: (draft: DraftAnchor) => void;
@@ -53,6 +56,15 @@ export function colorFor(id: string): string {
   let h = 0;
   for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
   return COLORS[h % COLORS.length];
+}
+
+/** A part of the address, decoded (as it is when it can't be). */
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
 }
 
 function collabUrl(): string {
@@ -273,18 +285,33 @@ function CollabEditor({
   useEffect(() => {
     if (editor && synced) setCommentHighlights(editor, { threads: threads ?? [], active });
   }, [editor, synced, threads, active]);
+  // The open thread's passage is scrolled to (once the server's copy and the threads are in, for a link to a comment),
+  // after opening the tab or the toggle it is in; again when the thread is picked again.
+  const threadsLoaded = !!threads;
+  const again = comments?.again ?? 0;
   useEffect(() => {
-    if (active) document.querySelector(`.nibloft-content [data-comment-thread="${active}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [active]);
+    if (!active || !editor || !synced) return;
+    const el = document.querySelector<HTMLElement>(`.nibloft-content [data-comment-thread="${active}"]`);
+    const thread = commentsRef.current?.threads.find((th) => th.id === active);
+    let pos = thread ? threadPosition(editor, thread) : null;
+    if (pos === null && el && editor.view.dom.contains(el)) pos = editor.view.posAtDOM(el, 0);
+    if (pos !== null) revealPosition(editor.view, pos);
+    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [active, again, editor, synced, threadsLoaded]);
 
-  // A link to a block ("#block-…", or "#task-3" for the fourth to-do, from "Tasks"): the page scrolls to it once the
-  // server's copy is in, and shows it for a moment.
+  // A link to a block ("#block-…", or "#task-3" for the fourth to-do, from "Tasks"), or to words of the page ("#find=…",
+  // from a search): the page scrolls to it once the server's copy is in, and shows it for a moment.
   const { hash } = useLocation();
   useEffect(() => {
     const id = /^#block-([\w-]+)$/.exec(hash)?.[1];
     const task = /^#task-(\d+)$/.exec(hash)?.[1];
-    if (!editor || !synced || (!id && task === undefined)) return;
-    const pos = id ? findBlockById(editor.state.doc, id) : findTaskByRank(editor.state.doc, Number(task));
+    const words = /^#find=(.+)$/.exec(hash)?.[1];
+    if (!editor || !synced || (!id && task === undefined && !words)) return;
+    const pos = id
+      ? findBlockById(editor.state.doc, id)
+      : words
+        ? findText(editor.state.doc, safeDecode(words))
+        : findTaskByRank(editor.state.doc, Number(task));
     if (pos !== null) return flashBlock(editor, pos);
   }, [editor, synced, hash]);
 

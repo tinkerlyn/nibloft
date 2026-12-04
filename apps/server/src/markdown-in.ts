@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "./collab.js";
-import { OPTION_COLORS } from "@nibloft/shared";
+import { MAX_TAB_TITLE, OPTION_COLORS } from "@nibloft/shared";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 
@@ -29,7 +29,8 @@ export interface MarkdownLinks {
 /**
  * Markdown written by other tools, read by the import from files: wiki links and embeds ("[[Page]]", "![[image.png]]"),
  * callouts ("> [!note]", or a quote starting with an emoji, as Nibloft exports them), "==highlight==", "<u>underline</u>",
- * "<details>" toggles, "%%comments%%", and links between the imported files. Left out, Markdown is read as before (API).
+ * "<details>" toggles, tabs ("<!-- tabs -->", as Nibloft exports them), "%%comments%%", and links between the imported
+ * files. Left out, Markdown is read as before (API).
  */
 export interface MarkdownInOptions {
   links?: MarkdownLinks;
@@ -184,6 +185,51 @@ const CALLOUTS: Record<string, string> = {
 };
 const LEADING_EMOJI = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*)\s+/u;
 
+/** The lines around tabs and before each tab, as Nibloft exports them (markdown.ts). */
+const TABS_OPEN = /^\s*<!--\s*tabs\s*-->\s*$/i;
+const TABS_CLOSE = /^\s*<!--\s*\/tabs\s*-->\s*$/i;
+const TAB = /^\s*<!--\s*tab\s*-->\s*$/i;
+
+/** A tab's attributes: an id of its own unless it has a usable one, and its title as plain text. */
+function tabAttrs(attrs: Record<string, unknown> | undefined): { id: string; title: string } {
+  const id = typeof attrs?.id === "string" && /^[\w-]{1,64}$/.test(attrs.id) ? attrs.id : randomUUID();
+  return { id, title: typeof attrs?.title === "string" ? attrs.title.trim().slice(0, MAX_TAB_TITLE) : "" };
+}
+
+/**
+ * The tabs between "<!-- tabs -->" and "<!-- /tabs -->" (`lines`, without them): each starts at a "<!-- tab -->" line,
+ * and its first line, when it is a heading, is its title. Tabs inside a tab are left to that tab's own reading.
+ */
+function parseTabs(lines: string[], o: Opts): ProseMirrorNode | null {
+  const parts: string[][] = [];
+  let depth = 0;
+  for (const line of lines) {
+    if (TABS_OPEN.test(line)) depth++;
+    else if (TABS_CLOSE.test(line)) depth--;
+    else if (depth === 0 && TAB.test(line)) {
+      parts.push([]);
+      continue;
+    }
+    // Text before the first "<!-- tab -->": a tab of its own.
+    if (!parts.length) {
+      if (!line.trim()) continue;
+      parts.push([]);
+    }
+    parts.at(-1)!.push(line);
+  }
+  if (!parts.length) return null;
+  return {
+    type: "tabsBlock",
+    content: parts.map((part) => {
+      const first = part.findIndex((l) => l.trim());
+      const heading = first >= 0 ? part[first]!.match(/^#{1,6}\s+(.*?)\s*#*\s*$/) : null;
+      const title = heading ? heading[1]!.replace(/\\([\\`*_[\]<>])/g, "$1") : "";
+      const content = parseBlocks(heading ? part.slice(first + 1) : part, o);
+      return { type: "tabsPanel", attrs: tabAttrs({ title }), content: content.length ? content : [{ type: "paragraph" }] };
+    }),
+  };
+}
+
 function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
   const parseInline = (s: string) => inlineNodes(s, [], o);
   const paragraph_ = (s: string) => paragraph(s, o);
@@ -265,6 +311,17 @@ function parseBlocks(lines: string[], o: Opts = BASIC): ProseMirrorNode[] {
           { type: "detailsContent", content: content.length ? content : [{ type: "paragraph" }] },
         ],
       });
+      i = end + 1;
+    } else if (o.extended && TABS_OPEN.test(line)) {
+      // <!-- tabs --> … <!-- /tabs -->: tabs, as Nibloft exports them.
+      let depth = 0;
+      let end = i;
+      for (; end < lines.length; end++) {
+        if (TABS_OPEN.test(lines[end]!)) depth++;
+        else if (TABS_CLOSE.test(lines[end]!) && --depth === 0) break;
+      }
+      const tabs = parseTabs(lines.slice(i + 1, end), o);
+      if (tabs) out.push(tabs);
       i = end + 1;
     } else if (/^\s*>/.test(line)) {
       const body: string[] = [];
@@ -387,7 +444,8 @@ const NODES = new Set([
   "codeBlock", "horizontalRule", "table", "tableRow", "tableHeader", "tableCell", "image", "callout", "details", "detailsSummary",
   "detailsContent", "columns", "column", "fileAttachment", "pageLink", "dateMention", "userMention", "databaseBlock", "calendarBlock", "tableOfContents",
   "recentPages", "favoritesList", "tasksList", "upcomingEvents", "databaseRows", "buttonBlock", "chart", "progressBar", "countdown", "pomodoro",
-  "habitTracker", "clock", "weather", "quoteOfDay", "imageCarousel", "drawing", "video", "mathInline", "mathBlock", "syncedBlock",
+  "habitTracker", "clock", "weather", "quoteOfDay", "imageCarousel", "drawing", "video", "mathInline", "mathBlock", "syncedBlock", "tabsBlock",
+  "tabsPanel",
 ]);
 const MARKS = new Set(["bold", "italic", "strike", "underline", "code", "link", "textColor", "highlight"]);
 /** Marks whose only attribute is one of the blocks' colors, never a free CSS value. */
@@ -431,11 +489,14 @@ export function checkContent(json: unknown, userId: string, maxNodes = 20_000): 
       // An equation is its LaTeX, as text: never longer than the editor draws.
       if (n.type === "mathInline" || n.type === "mathBlock") attrs = { latex: typeof attrs.latex === "string" ? attrs.latex.slice(0, MAX_LATEX) : "" };
       if (n.type === "image") attrs = { ...attrs, ...imageLayout(attrs) };
+      if (n.type === "tabsPanel") attrs = tabAttrs(attrs);
       if (n.type === "dateMention") {
         attrs.id = randomUUID();
         if (attrs.remindUser !== userId) attrs = { ...attrs, reminder: null, remindAt: null, remindUser: null };
       }
     }
+    // A tab always has an id and a title, even when sent without them.
+    if (n.type === "tabsPanel" && !attrs) attrs = tabAttrs(undefined);
     const content = Array.isArray(n.content) ? n.content.map((c) => walk(c, depth + 1)) : undefined;
     return { type: n.type, ...(attrs ? { attrs } : {}), ...(content?.length ? { content } : {}) };
   };

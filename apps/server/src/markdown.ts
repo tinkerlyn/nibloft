@@ -121,6 +121,20 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
       const inner = body ? block(body, links) : "";
       return `<details>\n<summary>${inline(summary?.content, links)}</summary>\n\n${inner}\n\n</details>`;
     }
+    case "tabsBlock": {
+      // Each tab as a titled section, one after the other: its title as a heading, then its blocks. The HTML comments
+      // around them, which Markdown readers don't show, let the import (markdown-in.ts) read them back as tabs.
+      const tabs = (n.content ?? []).map((panel, i) => {
+        const title = typeof panel.attrs?.title === "string" ? panel.attrs.title.trim() : "";
+        const body = (panel.content ?? [])
+          .map((c) => block(c, links))
+          .filter((s) => s !== "")
+          .join("\n\n");
+        const heading = `#### ${escapeText(title || translate("tabsBlock.untitled", { number: i + 1 }))}`;
+        return `<!-- tab -->\n${heading}${body ? `\n\n${body}` : ""}`;
+      });
+      return `<!-- tabs -->\n\n${tabs.join("\n\n")}\n\n<!-- /tabs -->`;
+    }
     case "codeBlock": {
       const code = (n.content ?? []).map((t) => t.text ?? "").join("");
       const fence = code.includes("```") ? "~~~~" : "```";

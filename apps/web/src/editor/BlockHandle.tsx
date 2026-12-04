@@ -47,6 +47,12 @@ import { canTurnIntoSynced, copySyncedBlock, turnIntoSynced, unsyncBlock } from 
 import { blockRange, blocksIn, deleteRange, duplicateRange, extendTo, moveRange, selectBlocks, type BlockRange } from "./blockSelection";
 
 /**
+ * Which blocks the handle follows, inside others too (a list's items, a column's blocks, a tab's blocks). Not a tab
+ * itself: a tab is moved in the row of tabs, and couldn't stand outside its tabs block.
+ */
+const NESTED = { rules: [{ id: "tabsPanel", evaluate: ({ node }: { node: { type: { name: string } } }) => (node.type.name === "tabsPanel" ? 1000 : 0) }] };
+
+/**
  * The handles shown left of the block under the mouse, as in Notion: "+" adds a block below it (the "/" menu opens),
  * and the dots move it by dragging, or open the block's menu with a click.
  */
@@ -133,7 +139,12 @@ export function BlockHandle({
   const button = "flex h-6 w-6 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 dark:hover:bg-neutral-800";
   return (
     <>
-      <DragHandle editor={editor} nested computePositionConfig={position} onNodeChange={({ node, pos }) => (current.current = node ? { node, pos } : null)}>
+      <DragHandle
+        editor={editor}
+        nested={NESTED}
+        computePositionConfig={position}
+        onNodeChange={({ node, pos }) => (current.current = node ? { node, pos } : null)}
+      >
         <div className="nt-block-handle flex items-center pr-1" data-block-handle>
           <button type="button" className={button} onClick={addBelow} title={t("editor.addBelow")} aria-label={t("editor.addBelow")}>
             <Plus size={16} />

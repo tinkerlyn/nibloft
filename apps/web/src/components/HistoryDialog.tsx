@@ -36,6 +36,9 @@ function textLines(node: Node | null | undefined, prefix = ""): string[] {
     const label = node.type === "pageLink" ? `📄 ${String(node.attrs?.title ?? "")}` : node.type === "image" ? "🖼" : node.type;
     return [`${prefix}[${label}]`];
   }
+  // A tab: its title (a renamed tab shows), then its blocks.
+  if (node.type === "tabsPanel")
+    return [`${prefix}[${t("tabsBlock.tab")}] ${String(node.attrs?.title ?? "").trim()}`.trimEnd(), ...children.flatMap((c) => textLines(c, `${prefix}  `))];
   const marker = node.type === "listItem" ? "• " : node.type === "taskItem" ? (node.attrs?.checked ? "☑ " : "☐ ") : node.type === "blockquote" ? "> " : "";
   return children.flatMap((c, i) => textLines(c, marker ? (i === 0 ? prefix + marker : prefix + "  ") : prefix));
 }

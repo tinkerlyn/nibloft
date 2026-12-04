@@ -20,6 +20,7 @@ import {
   ListCollapse,
   Columns2,
   Columns3,
+  PanelTop,
   CalendarDays,
   CalendarClock,
   Clock,
@@ -95,6 +96,13 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
     item("Table of contents", t("command.toc"), <ListTree size={16} />, (e, r) => del(e, r).insertTableOfContents().run(), "toc outline summary headings"),
     item("2 columns", t("command.columns2"), <Columns2 size={16} />, (e, r) => del(e, r).insertColumns(2).run(), "columns side layout"),
     item("3 columns", t("command.columns3"), <Columns3 size={16} />, (e, r) => del(e, r).insertColumns(3).run(), "columns side layout"),
+    item(
+      "Tabs",
+      t("command.tabsBlock"),
+      <PanelTop size={16} />,
+      (e, r) => del(e, r).insertTabsBlock().run(),
+      "tab tabs sections layout onglet onglets registerkarte reiter pestaña pestañas scheda schede",
+    ),
     item("Code", t("command.code"), <Code size={16} />, (e, r) => del(e, r).toggleCodeBlock().run(), "codeblock"),
     item(
       "Mermaid",

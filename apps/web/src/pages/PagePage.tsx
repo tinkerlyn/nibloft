@@ -105,6 +105,12 @@ function PageView({ page }: { page: PageDetail }) {
   // The panel's own close, with its animation.
   const closeComments = useRef<(() => void) | null>(null);
   const [activeThread, setActiveThread] = useState<string | null>(() => search.get("comment"));
+  // How many times the open thread was picked again in the panel: each time, the page shows its passage again.
+  const [threadAgain, setThreadAgain] = useState(0);
+  const pickThread = (id: string | null) => {
+    if (id && id === activeThread) setThreadAgain((n) => n + 1);
+    setActiveThread(id);
+  };
   const [draft, setDraft] = useState<DraftAnchor | null>(null);
   const threads = useComments(page.id, hasComments);
   const openThreads = (threads.data ?? []).filter((th) => !th.resolvedAt).length;
@@ -314,6 +320,7 @@ function PageView({ page }: { page: PageDetail }) {
                       ]
                     : (threads.data ?? []),
                 active: commentsOpen ? (draft ? "draft" : activeThread) : null,
+                again: threadAgain,
                 canComment,
                 onOpen: (id) => {
                   setCommentsOpen(true);
@@ -402,7 +409,7 @@ function PageView({ page }: { page: PageDetail }) {
           pageId={page.id}
           canComment={canComment}
           active={activeThread}
-          onActive={setActiveThread}
+          onActive={pickThread}
           draft={draft}
           onDraftDone={() => setDraft(null)}
           onClose={() => {

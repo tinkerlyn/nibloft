@@ -2,6 +2,7 @@ import { Extension, type ChainedCommands, type Editor } from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { hasAttr } from "./blockAttrs";
+import { blockDepth } from "./tabsBlock";
 
 /** A block of the page, where it starts. */
 export interface Block {
@@ -147,14 +148,18 @@ export function moveBlock(editor: Editor, b: Block, dir: -1 | 1): boolean {
     .run();
 }
 
-/** The block the selection is in (or the selected block): the top-level one, or the list item in a list. */
+/**
+ * The block the selection is in (or the selected block): the top-level one, the list item in a list, or the block of
+ * a tab in a tabs block (it moves among the blocks of its tab).
+ */
 export function blockAtSelection(editor: Editor): Block | null {
   const sel = editor.state.selection;
   if (sel instanceof NodeSelection) return { node: sel.node, pos: sel.from };
   const $from = sel.$from;
+  const top = blockDepth($from);
   for (let d = $from.depth; d > 0; d--) {
     const n = $from.node(d);
-    if (n.type.name === "listItem" || n.type.name === "taskItem" || d === 1) return { node: n, pos: $from.before(d) };
+    if (n.type.name === "listItem" || n.type.name === "taskItem" || d === top) return { node: n, pos: $from.before(d) };
   }
   return null;
 }

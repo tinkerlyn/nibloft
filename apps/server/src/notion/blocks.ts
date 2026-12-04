@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "../collab.js";
 import type { NotionBlock, NotionFile, RichText } from "./api.js";
-import { OPTION_COLORS, videoSource } from "@nibloft/shared";
+import { MAX_TAB_TITLE, OPTION_COLORS, videoSource } from "@nibloft/shared";
 
 /** A Notion block with its children already loaded. */
 export type BlockTree = NotionBlock & { children?: BlockTree[] };
@@ -304,6 +304,22 @@ async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<Pros
       // Its width in the row, when it was resized in Notion: a share of the row (0 to 1).
       const ratio = typeof data.width_ratio === "number" && data.width_ratio > 0 && data.width_ratio <= 1 ? data.width_ratio : null;
       return [{ type: "column", ...(ratio ? { attrs: { width: Math.round(ratio * 10_000) / 10_000 } } : {}), content: nested.length ? nested : [paragraph()] }];
+    }
+    case "tab": {
+      // Notion's tabs: each child is a tab, a paragraph whose text (after its emoji, if it has one) is the tab's title
+      // and whose children are the tab's content. Another kind of child is a tab of its own, without a title.
+      const panels: ProseMirrorNode[] = [];
+      for (const tab of block.children ?? []) {
+        if (tab.archived || tab.in_trash) continue;
+        const own = (tab[tab.type] ?? {}) as { rich_text?: RichText[]; icon?: { emoji?: string } | null };
+        const isTitle = tab.type === "paragraph";
+        const icon = (own.icon ?? (tab.icon as { emoji?: string } | null | undefined))?.emoji;
+        const label = isTitle ? (own.rich_text ?? []).map((r) => r.plain_text).join("") : "";
+        const title = `${icon && isTitle ? `${icon} ` : ""}${label}`.replace(/\s+/g, " ").trim().slice(0, MAX_TAB_TITLE);
+        const content = isTitle ? await convertBlocks(tab.children ?? [], ctx) : await convertBlocks([tab], ctx);
+        panels.push({ type: "tabsPanel", attrs: { id: randomUUID(), title }, content: content.length ? content : [paragraph()] });
+      }
+      return panels.length ? [{ type: "tabsBlock", content: panels }] : [];
     }
     case "synced_block": {
       // The original and its copies show the same synced block; without it, the content stays as ordinary blocks.

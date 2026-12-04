@@ -35,6 +35,9 @@ import { NibloftCodeBlock } from "./codeBlock";
 import { MathBlock, MathInline } from "./mathNodes";
 import { RepeatingTaskItem, TaskRepeatExtension } from "./taskRepeat";
 import { SyncedBlock } from "./syncedBlock";
+import { TabsBlock, TabsPanel } from "./tabsBlock";
+import { TabsBlockView } from "./TabsBlockView";
+import { ReactNodeViewRenderer } from "@tiptap/react";
 import { t } from "@nibloft/shared";
 
 /** Extensions shared by the collaborative editor and the read-only public view. Keep both schemas identical. */
@@ -81,6 +84,14 @@ export function baseExtensions(opts: {
     DetailsContent,
     Columns,
     Column,
+    TabsBlock.configure({
+      nodeView: ReactNodeViewRenderer(TabsBlockView, {
+        // The row of tabs handles its own clicks, keys and drags (the block handle still follows the mouse over it);
+        // the tabs' content is the editor's.
+        stopEvent: ({ event }) => event.type !== "mousemove" && !!(event.target as Element | null)?.closest?.("[data-tabs-bar]"),
+      }),
+    }),
+    TabsPanel,
     FileAttachment,
     PageLink.configure(opts.pageLink ?? {}),
     DateMention,

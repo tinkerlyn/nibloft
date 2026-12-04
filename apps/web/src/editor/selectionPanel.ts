@@ -4,6 +4,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import type { ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { blockDepth } from "./tabsBlock";
 
 /**
  * A panel shown in the page, right under a passage that was selected (a suggestion of a plugin, to accept or discard).
@@ -36,10 +37,11 @@ interface PanelState {
 const key = new PluginKey<PanelState | null>("selectionPanel");
 type Meta = { open: PanelState } | { close: number };
 
-/** Position right after the top-level block holding `pos`. */
+/** Position right after the top-level block holding `pos` (or the block of the tab holding it, in a tabs block). */
 function blockEnd(doc: PMNode, pos: number): number {
   const $pos = doc.resolve(Math.min(pos, doc.content.size));
-  return $pos.depth >= 1 ? $pos.after(1) : $pos.pos;
+  const depth = blockDepth($pos);
+  return depth >= 1 ? $pos.after(depth) : $pos.pos;
 }
 
 export const SelectionPanels = Extension.create({

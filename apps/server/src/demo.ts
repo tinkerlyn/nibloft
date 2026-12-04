@@ -43,6 +43,11 @@ const toggle = (summary: string, ...content: N[]): N => ({
   ],
 });
 const columns = (...cols: N[][]): N => ({ type: "columns", content: cols.map((content) => ({ type: "column", content })) });
+/** A tabs block: each tab, its title then its blocks. */
+const tabs = (...panels: [string, ...N[]][]): N => ({
+  type: "tabsBlock",
+  content: panels.map(([title, ...content]) => ({ type: "tabsPanel", attrs: { id: randomUUID(), title }, content })),
+});
 const table = (rows: string[][]): N => ({
   type: "table",
   content: rows.map((cells, i) => ({ type: "tableRow", content: cells.map((c) => ({ type: i === 0 ? "tableHeader" : "tableCell", content: [p(c)] })) })),
@@ -353,6 +358,27 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
           toggle(
             L("Un bloc dépliable : cliquez sur la flèche", "A toggle: click the arrow"),
             p(L("Le contenu caché apparaît ici. Pratique pour une FAQ ou des détails.", "The hidden content shows here. Handy for a FAQ or details.")),
+          ),
+          tabs(
+            [
+              L("Onglets", "Tabs"),
+              p(
+                L(
+                  "Des onglets rangent du contenu côte à côte : un seul est affiché à la fois. Cliquez sur un onglet pour l'ouvrir.",
+                  "Tabs keep content side by side, one shown at a time. Click a tab to open it.",
+                ),
+              ),
+            ],
+            [
+              L("Dans chaque onglet", "In each tab"),
+              p(
+                L(
+                  "N'importe quels blocs, comme dans le reste de la page. Double-cliquez sur un titre pour le renommer, glissez-le pour le déplacer.",
+                  "Any blocks, as in the rest of the page. Double-click a title to rename it, drag it to move it.",
+                ),
+              ),
+              tasks([false, L("Ajouter un onglet avec +", "Add a tab with +")]),
+            ],
           ),
           table([
             [L("Formule", "Plan"), L("Prix", "Price"), L("Utilisateurs", "Users")],

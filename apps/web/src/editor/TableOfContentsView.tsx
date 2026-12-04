@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { t } from "@nibloft/shared";
+import { revealPosition } from "./tabsBlock";
 
 interface Heading {
   pos: number;
@@ -35,6 +36,8 @@ export function TableOfContentsView({ editor }: NodeViewProps) {
   const top = Math.min(...headings.map((h) => h.level));
 
   function go(pos: number) {
+    // A heading in a tab that isn't open (or in a closed toggle): it is opened first.
+    revealPosition(editor.view, pos + 1);
     const dom = editor.view.nodeDOM(pos);
     (dom instanceof HTMLElement ? dom : dom?.parentElement)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }

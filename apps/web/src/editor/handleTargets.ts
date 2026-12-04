@@ -11,7 +11,8 @@ import type { EditorView } from "@tiptap/pm/view";
  * block's top-left corner, where it finds the block.
  *
  * The same goes for text in a column: near its top or left edge, and in the gap between the columns where its
- * handle sits, the handle used to jump to the whole columns block.
+ * handle sits, the handle used to jump to the whole columns block. And for text in a tab, whose left edge is the tabs
+ * block's: the handle went to the whole tabs block.
  *
  * And for a block in a callout: left of its text, over the callout's emoji and in the margin where its handle sits,
  * the handle went to the whole callout.
@@ -115,8 +116,9 @@ function atomBlockBeside(view: EditorView, x: number, y: number): HTMLElement | 
 }
 
 /**
- * The text block in a column that the pointer is on: over it, or up to the width of the handle on its left (the gap
- * between columns). Near its top or its left edge, the handle would otherwise pick the whole columns block.
+ * The text block in a column (or a tab) that the pointer is on: over it, or up to the width of the handle on its left
+ * (the gap between columns). Near its top or its left edge, the handle would otherwise pick the whole columns (or
+ * tabs) block.
  */
 function columnTextBeside(view: EditorView, x: number, y: number): DOMRect | null {
   for (let d = 0; d <= 64; d += 8) {
@@ -125,7 +127,7 @@ function columnTextBeside(view: EditorView, x: number, y: number): DOMRect | nul
     const $pos = view.state.doc.resolve(found.pos);
     if (!$pos.parent.isTextblock || $pos.depth < 2) continue;
     let inColumn = false;
-    for (let depth = $pos.depth - 1; depth > 0; depth--) if ($pos.node(depth).type.name === "column") inColumn = true;
+    for (let depth = $pos.depth - 1; depth > 0; depth--) if (["column", "tabsPanel"].includes($pos.node(depth).type.name)) inColumn = true;
     if (!inColumn) return null;
     const dom = view.nodeDOM($pos.before());
     if (!(dom instanceof HTMLElement)) return null;

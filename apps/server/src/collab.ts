@@ -117,7 +117,10 @@ export function prosemirrorToText(node: ProseMirrorNode): string {
   if (node.type === "drawing") return drawingText(node.attrs?.strokes);
   if (node.type === "mathInline" || node.type === "mathBlock") return String(node.attrs?.latex ?? "");
   if (node.type === "buttonBlock") return String((node.attrs?.config as { label?: string } | undefined)?.label ?? "");
-  const inner = (node.content ?? []).map(prosemirrorToText).join(BLOCK_TYPES.has(node.type) ? "" : "\n");
+  // A tab's title is found too, on its own line before the tab's content.
+  const title = node.type === "tabsPanel" && typeof node.attrs?.title === "string" ? node.attrs.title.trim() : "";
+  const lines = (node.content ?? []).map(prosemirrorToText);
+  const inner = (title ? [title, ...lines] : lines).join(BLOCK_TYPES.has(node.type) ? "" : "\n");
   return inner.replace(/\n{2,}/g, "\n");
 }
 

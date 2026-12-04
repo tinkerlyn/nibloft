@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
+import { blockDepth } from "./tabsBlock";
 import {
   ArrowDown,
   ArrowUp,
@@ -29,13 +30,15 @@ const LIST_ITEMS = ["listItem", "taskItem"];
 
 /**
  * Moves the block holding the cursor before the previous one (dir = -1) or after the next one (dir = 1).
- * In a list, the list item moves among its siblings; elsewhere, the top-level block moves.
+ * In a list, the list item moves among its siblings; in a tab, the block among the tab's blocks; elsewhere, the
+ * top-level block moves.
  */
 export function moveBlock(editor: Editor, dir: -1 | 1): boolean {
   const { state } = editor;
   const { $from, from, to } = state.selection;
+  const top = blockDepth($from);
   let depth = $from.depth;
-  while (depth > 1 && !LIST_ITEMS.includes($from.node(depth).type.name)) depth--;
+  while (depth > top && !LIST_ITEMS.includes($from.node(depth).type.name)) depth--;
   if (depth < 1) return false;
   const parent = $from.node(depth - 1);
   const index = $from.index(depth - 1);

@@ -8,6 +8,21 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ## [Unreleased]
 
+### Added
+
+- **Tabs block** (`/tabs`): a row of tabs in a page, each holding any blocks, one shown at a time. Tabs are added,
+  renamed, reordered (by dragging or from their menu) and deleted in the row of tabs, with the keyboard too. Which tab
+  is open is each reader's own, as with toggles. Links to a block, the table of contents, comments, search results
+  and the browser's find open the tab their target is in. Every tab is printed under its title. Exported to Markdown
+  as a titled section per tab, read back by the import from files; Notion's tabs are imported as tabs. See
+  [docs/EDITOR.md](docs/EDITOR.md#tabs-content-side-by-side).
+- Choosing a search result found in a page's content scrolls the page to the first word found.
+
+### Changed
+
+- A click on the comment thread already open in the comments panel shows its passage again, opening the tab or the
+  toggle it is in.
+
 ### Fixed
 
 - Galleries and pages with large photos (covers, images in pages, carousels) are no longer slow to scroll, hover or

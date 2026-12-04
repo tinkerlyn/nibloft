@@ -139,7 +139,9 @@ function Thread({
   return (
     <div
       className={`rounded-lg border p-3 transition-colors duration-150 ${active ? "border-amber-300 bg-amber-50/40 dark:border-amber-700 dark:bg-amber-950/20" : "border-neutral-200 dark:border-neutral-800"} ${resolved ? "opacity-70" : ""}`}
-      onClick={() => !active && onActive(thread.id)}
+      // A click on the open thread (not on its buttons, nor in its reply) shows its passage again: it may be in a tab or a
+      // toggle closed since.
+      onClick={(e) => (!active || !(e.target as Element).closest("button, a, input, textarea, [contenteditable]")) && onActive(thread.id)}
       data-thread={thread.id}
     >
       <div className="flex items-start gap-2">

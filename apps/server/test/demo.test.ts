@@ -19,6 +19,7 @@ describe("demo page", () => {
       "callout",
       "tableOfContents",
       "details",
+      "tabsBlock",
       "table",
       "codeBlock",
       "columns",

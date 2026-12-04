@@ -1,7 +1,7 @@
 # Writing, finding and printing
 
 This page explains, for everyday users, the editor and search features that are not obvious at first sight:
-selecting several blocks, text colours, code blocks, equations, the list of all your to-dos, locking a page or a database, the command palette,
+selecting several blocks, text colours, code blocks, equations, tabs, the list of all your to-dos, locking a page or a database, the command palette,
 search filters and saved searches, and printing a page or saving it as PDF. Importing Markdown, HTML, Word or CSV
 files is described in
 [DEPLOYMENT.md](DEPLOYMENT.md#importing-from-files).
@@ -79,6 +79,42 @@ are not drawn.
 In Markdown (export, import, API), an inline equation is written `$…$` and a block between two `$$` lines;
 ` ```math ` blocks are read as equations too. Equations from other tools' exports (HTML pages drawn with KaTeX, the
 API import) are kept as equations.
+
+## Tabs: content side by side
+
+A **tabs block** shows a row of tabs, each with content of its own, one at a time: the steps of a procedure, the same
+instructions for Windows, macOS and Linux, a summary and its details.
+
+- **/tabs** in the "/" menu (*/onglets* in French, */registerkarte*, */pestañas* or */schede* work too) inserts a block
+  with two tabs, the cursor in the first one. A tab holds any blocks: text, lists, images, databases, columns, even
+  another tabs block.
+- **Click** a tab to open it. A click on the open tab shows its menu: **Rename**, **Move left**, **Move right** and
+  **Delete tab**. **Double-click** a tab to rename it. A tab without a name shows "Tab 2" in grey.
+- **+** at the end of the row adds a tab, ready to be named. Drag a tab along the row to put it elsewhere.
+- Deleting a tab deletes its content too (**Ctrl+Z** brings both back), and the tab beside it opens. The last tab
+  left isn't deleted with its content: **Remove the tabs, keep the content** leaves its blocks in the page. As in an
+  empty column, **Backspace** at the start of an empty tab removes it.
+- With the keyboard, once a tab has the focus (after a click on it): **← →** go from tab to tab, **Home** and
+  **End** to the first and the last, **↓** into the open tab's content, **F2** renames, **Ctrl+Shift+← →** (⌘⇧ on a
+  Mac) moves the tab, **Shift+F10** opens its menu, and **Ctrl+Z** undoes there too (right after deleting a tab from
+  its menu, say).
+- Which tab is open is each reader's own, as for toggles: opening one changes nothing for the others and makes no new
+  version of the page. Reloading the page opens the first tab again.
+- A hidden tab opens by itself when it holds what you go to: a link to a block, a heading of the table of contents, a
+  comment chosen in the comments panel (chosen again once you've switched tabs), a search result, the browser's find
+  (**Ctrl+F**), or the cursor moved there by undo.
+- Several people can write in different tabs at the same time. When a tab someone has open is deleted, they see the
+  one beside it.
+- Readers of a public link, and people who may only read or comment, switch tabs too.
+- On a phone the row of tabs scrolls sideways, without moving the page.
+- **Printed**, every tab is shown, one after the other, under its title.
+- **Exports** to Markdown (and the Markdown of the API, the MCP server and the assistant) write each tab as a section:
+  its title as a heading, then its content, between `<!-- tabs -->` and `<!-- /tabs -->` comments that Markdown
+  readers don't show. The import from files reads them back as tabs. Notion's tabs are imported as tabs, with their
+  emoji in the title. Markdown sent through the API keeps those lines as text, as it does for toggles.
+- Moving a tab removes it and adds it again for the others, as when a block is dragged elsewhere: what someone else
+  types in that tab at that very moment can be lost, and comments on its text stay in the comments panel but no longer
+  mark their passage.
 
 ## Tasks: all your to-dos in one list
 
@@ -198,10 +234,14 @@ read-only page, for example) are not listed.
 
 ## Search
 
-Search looks in page titles and content, in attached files (PDF, images and scans, text files), and in the
-**values of databases**: searching "Dupont" also finds the invoice whose "Customer" cell says Dupont. Such a result
-shows the database and the row ("Invoices › INV-12"), with the matching cells under it ("Customer: Dupont · Status:
-Paid"). Text, number, select, status, person, link, e-mail, phone, file and ID columns are searched.
+Search looks in page titles and content (every tab of a tabs block, and its title, included), in attached files
+(PDF, images and scans, text files), and in the **values of databases**: searching "Dupont" also finds the invoice
+whose "Customer" cell says Dupont. Such a result shows the database and the row ("Invoices › INV-12"), with the
+matching cells under it ("Customer: Dupont · Status: Paid"). Text, number, select, status, person, link, e-mail,
+phone, file and ID columns are searched.
+
+Choosing a result found in a page's content opens the page at the first word found, opening the tab or the toggle it
+is in.
 
 ### Filters
 
@@ -231,7 +271,8 @@ The REST API (`GET /api/search`) and the MCP server's search take the same filte
 Choose **Print / Save as PDF** in the page menu (**…** at the top right), or press **Ctrl+P** (⌘P). Only the page is
 printed: no sidebar, buttons or handles, on white even with the dark theme.
 
-- Toggles are printed open, and databases print all their rows (not only the first ones loaded), in the view shown.
+- Toggles are printed open, tabs print each tab under its title, and databases print all their rows (not only the
+  first ones loaded), in the view shown.
 - Rows and blocks are not cut across two sheets.
 - **New sheet before**: nothing, each heading 1, or each heading 1 and 2.
 - **Write the address of links**: the address is printed after each link, for a paper copy.

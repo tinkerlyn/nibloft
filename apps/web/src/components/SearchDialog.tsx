@@ -18,6 +18,7 @@ import { PageGlyph } from "../lib/icons";
 import { useUserDirectory, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { currentActions, matchActions, recentActions, runAction, type Action } from "../lib/actions";
+import { findHash } from "../editor/blockAttrs";
 
 /** Opens the command palette (search and actions) with Ctrl+K (Cmd+K on a Mac). */
 export function useSearchShortcut(open: () => void) {
@@ -226,7 +227,7 @@ export function SearchDialog({ onClose, initial }: { onClose: () => void; initia
     if (item.kind === "saved") return apply(item.search);
     onClose();
     if (item.kind === "action") runAction(item.action);
-    else navigate(`/page/${item.result.id}`);
+    else navigate(`/page/${item.result.id}${findHash(item.result)}`);
   }
 
   function onKeyDown(e: React.KeyboardEvent) {

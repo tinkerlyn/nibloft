@@ -123,6 +123,8 @@ export interface TrashedPage {
 }
 
 export const titleSchema = z.string().max(500);
+/** Longest title a tab of a tabs block keeps: in the editor, through the API and in imports. */
+export const MAX_TAB_TITLE = 200;
 export const iconSchema = z.string().max(64).nullable();
 
 /** Built-in cover gradients, stored as "gradient:<name>". */

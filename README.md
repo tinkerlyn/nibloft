@@ -10,7 +10,7 @@ A calm study workspace: notes, pages and databases in one quiet place, at [app.n
 
 Nibloft is a self-hosted web app with a single administrator (the owner), who invites the people who use it.
 
-- **Pages made of blocks**: text, headings, to-dos, toggles, callouts, tables, code, equations, Mermaid diagrams,
+- **Pages made of blocks**: text, headings, to-dos, toggles, tabs, callouts, tables, code, equations, Mermaid diagrams,
   drawings, images, files and embeds. Live collaboration, comments, mentions, page history and templates.
 - **Databases**: table, board, list, gallery, calendar and timeline views, with filters, sorts, groups, formulas,
   relations, rollups, sub-items and dependencies.
@@ -98,7 +98,7 @@ landing/         Static landing page for nibloft.com (Cloudflare Worker), outsid
 | Guide | |
 | --- | --- |
 | [Deployment](docs/DEPLOYMENT.md) | Docker, variables, updates, HTTPS and security, S3 storage, passkeys, e-mail, imports |
-| [Writing, finding and printing](docs/EDITOR.md) | Editor, equations, synced blocks, linked views, tasks, search, guests, public links |
+| [Writing, finding and printing](docs/EDITOR.md) | Editor, equations, tabs, synced blocks, linked views, tasks, search, guests, public links |
 | [Databases](docs/DATABASES.md) | Sub-items and dependencies |
 | [Buttons](docs/BUTTONS.md) | Buttons, automations and forms |
 | [AI assistant](docs/AI_ASSISTANT.md) | Services, settings and privacy |

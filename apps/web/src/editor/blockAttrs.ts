@@ -3,8 +3,9 @@ import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import { OPTION_COLORS, type OptionColor } from "@nibloft/shared";
+import { OPTION_COLORS, type OptionColor, type SearchResult } from "@nibloft/shared";
 import { randomId } from "../lib/browser";
+import { revealPosition } from "./tabsBlock";
 
 /** A block's color, as in Notion: its text ("red") or its background ("red-bg"). */
 export type BlockColor = OptionColor | `${OptionColor}-bg`;
@@ -88,6 +89,37 @@ export function findBlockById(doc: Node, id: string): number | null {
   doc.descendants((n, pos) => {
     if (found !== null) return false;
     if (n.attrs.blockId === id) found = pos;
+  });
+  return found;
+}
+
+/** Text compared without case or accents, as the search does. */
+const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/**
+ * The end of the link to a search result found in the content of a page: "#find=" and the first word found, which the
+ * page scrolls to (findText), opening the tab or the toggle it is in. Nothing for a match in the title, a file or a
+ * row's cells.
+ */
+export function findHash(r: Pick<SearchResult, "match" | "snippet" | "file">): string {
+  if (r.match !== "content" || r.file) return "";
+  const word = /\u0001([^\u0002]+)\u0002/.exec(r.snippet)?.[1]?.trim();
+  return word ? `#find=${encodeURIComponent(word)}` : "";
+}
+
+/**
+ * Where words found by a search are in the page: the first block of text holding them, or the tab whose title holds
+ * them. Null when they aren't there (anymore).
+ */
+export function findText(doc: Node, words: string): number | null {
+  const wanted = fold(words.trim());
+  if (!wanted) return null;
+  let found: number | null = null;
+  doc.descendants((node, pos) => {
+    if (found !== null) return false;
+    if (node.type.name === "tabsPanel" && typeof node.attrs.title === "string" && fold(node.attrs.title).includes(wanted)) found = pos;
+    else if (node.isTextblock && fold(node.textContent).includes(wanted)) found = pos;
+    return found === null && !node.isTextblock;
   });
   return found;
 }
@@ -212,8 +244,9 @@ export const BlockFlash = Extension.create({
   },
 });
 
-/** Scrolls to the block and shows it for a moment. */
+/** Scrolls to the block and shows it for a moment, first opening the tab or the toggle it is hidden in. */
 export function flashBlock(editor: Editor, pos: number): () => void {
+  revealPosition(editor.view, pos);
   const el = editor.view.nodeDOM(pos);
   if (el instanceof HTMLElement) el.scrollIntoView({ block: "center", behavior: "smooth" });
   editor.view.dispatch(editor.state.tr.setMeta(flashKey, { pos }));

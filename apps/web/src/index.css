@@ -916,6 +916,73 @@ body.nt-resizing-columns * {
 .nibloft-content [data-type="detailsContent"] > * + * {
   @apply mt-2;
 }
+/* A tabs block (tabsBlock.ts, TabsBlockView.tsx): its row of tabs, as a database's views, then the open tab's
+   content. On a phone, or in a narrow column, the row scrolls sideways instead of making the page wider. */
+.nibloft-content .nt-tabs {
+  @apply my-2 min-w-0;
+}
+.nibloft-content .nt-tabs-bar {
+  @apply flex min-w-0 items-center gap-1 border-b border-neutral-200 pb-1 text-sm leading-6 select-none dark:border-neutral-800;
+}
+.nibloft-content .nt-tabs-list {
+  @apply flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.nibloft-content .nt-tabs-list::-webkit-scrollbar {
+  display: none;
+}
+/* The focus ring is drawn inside the tab: the row, which scrolls, would cut one drawn outside. */
+.nibloft-content .nt-tab {
+  @apply relative flex max-w-60 shrink-0 items-center rounded px-2 py-1 text-neutral-500 outline-none hover:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-inset dark:hover:bg-neutral-800 touch:min-h-9 touch:px-3;
+}
+.nibloft-content .nt-tab[aria-selected="true"] {
+  @apply bg-neutral-100 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100;
+}
+.nibloft-content .nt-tab-label {
+  @apply truncate;
+}
+/* A tab without a title shows "Tab 2", paler. */
+.nibloft-content .nt-tab[data-untitled] .nt-tab-label {
+  @apply text-neutral-400 dark:text-neutral-500;
+}
+.nibloft-content .nt-tab[data-dragging] {
+  @apply opacity-50;
+}
+/* Where a tab being dragged would go. */
+.nibloft-content .nt-tab[data-drop]::before {
+  content: "";
+  @apply absolute inset-y-1 w-0.5 rounded-full bg-blue-500;
+}
+.nibloft-content .nt-tab[data-drop="before"]::before {
+  @apply -left-[2px];
+}
+.nibloft-content .nt-tab[data-drop="after"]::before {
+  @apply -right-[2px];
+}
+.nibloft-content .nt-tab-input {
+  @apply bg-white font-medium text-neutral-900 ring-2 ring-blue-500 ring-inset select-text placeholder:font-normal placeholder:text-neutral-400 dark:bg-neutral-900 dark:text-neutral-100;
+}
+.nibloft-content .nt-tabs-add {
+  @apply flex h-7 w-7 shrink-0 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:outline-none dark:hover:bg-neutral-800 dark:hover:text-neutral-300 touch:h-9 touch:w-9;
+}
+.nibloft-content .nt-tabs-panels {
+  @apply min-w-0 pt-2;
+}
+.nibloft-content .nt-tabs-panel > :first-child {
+  @apply mt-0;
+}
+.nibloft-content .nt-tabs-panel > * + * {
+  @apply mt-2;
+}
+/* The tab that opens fades in (the animation starts again each time a tab is opened). */
+.nibloft-content .nt-tabs-panel.is-open {
+  animation: nt-fade-in var(--nt-dur-base) ease-out backwards;
+}
+/* The blocks are already one under the other: printed, each tab's content follows its title. */
+.nibloft-content .tabs-panel-title {
+  @apply font-semibold;
+}
 .nibloft-content .file-attachment {
   @apply flex w-fit items-center gap-2 rounded-md border border-neutral-200 px-3 py-2 text-sm no-underline hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800;
 }
@@ -1228,6 +1295,27 @@ body.nt-resizing-columns * {
     rotate: 90deg;
   }
 
+  /* Tabs blocks: every tab, one after the other, under its title (shown in the base layer below), instead of the
+     row of tabs. */
+  .nibloft-content .nt-tabs-bar {
+    display: none !important;
+  }
+  .nibloft-content .nt-tabs-panel::before {
+    content: attr(data-print-title);
+    display: block;
+    margin: 0.75rem 0 0.375rem;
+    padding-bottom: 0.125rem;
+    border-bottom: 1px solid #d4d4d4;
+    font-weight: 600;
+    break-after: avoid;
+  }
+  .nibloft-content .nt-tabs-panel:first-child::before {
+    margin-top: 0;
+  }
+  .nibloft-content .nt-tabs-panels {
+    padding-top: 0 !important;
+  }
+
   /* Blocks that make no sense split across two sheets. */
   .nibloft-content pre,
   .nibloft-content blockquote,
@@ -1281,8 +1369,10 @@ body.nt-resizing-columns * {
    important rule of an earlier layer wins over any later one. */
 @layer base {
   @media print {
-    .nibloft-content [data-type="detailsContent"][hidden] {
+    .nibloft-content [data-type="detailsContent"][hidden],
+    .nibloft-content .nt-tabs-panel[hidden] {
       display: block !important;
+      content-visibility: visible !important;
     }
   }
 }

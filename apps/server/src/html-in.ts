@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { parse, HTMLElement, TextNode, type Node } from "node-html-parser";
+import { MAX_TAB_TITLE } from "@nibloft/shared";
 import type { ProseMirrorNode } from "./collab.js";
 import type { ImportedFile, MarkdownLinks } from "./markdown-in.js";
 
@@ -237,6 +239,7 @@ function element(el: HTMLElement, marks: Mark[], o: HtmlInOptions): ProseMirrorN
       return [];
     case "div":
       if (hasClass(el, "column-list")) return columns(el, o);
+      if (el.hasAttribute("data-tabs-block")) return tabs(el, o);
       if (hasClass(el, "indented")) return blocks();
       return blocks();
     default:
@@ -418,6 +421,25 @@ function columns(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
     .filter((c) => c.length);
   if (cols.length < 2) return cols.flat();
   return [{ type: "columns", content: cols.map((content) => ({ type: "column", content })) }];
+}
+
+/** Tabs as the editor writes them in HTML (tabsBlock.ts): each tab's title in an attribute, and its content. */
+function tabs(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
+  const isEl = (c: Node, attr: string): c is HTMLElement => c instanceof HTMLElement && c.hasAttribute(attr);
+  const panels = el.childNodes.filter((c): c is HTMLElement => isEl(c, "data-tabs-panel"));
+  if (!panels.length) return toBlocks(convert(el.childNodes, [], o));
+  return [
+    {
+      type: "tabsBlock",
+      content: panels.map((panel) => {
+        const heading = panel.childNodes.find((c) => isEl(c, "data-tabs-title"));
+        const holder = panel.childNodes.find((c): c is HTMLElement => isEl(c, "data-tabs-content"));
+        const content = toBlocks(convert(holder ? holder.childNodes : panel.childNodes.filter((c) => c !== heading), [], o));
+        const title = (panel.getAttribute("data-title") ?? heading?.text ?? "").trim().slice(0, MAX_TAB_TITLE);
+        return { type: "tabsPanel", attrs: { id: randomUUID(), title }, content: content.length ? content : [{ type: "paragraph" }] };
+      }),
+    },
+  ];
 }
 
 /** Inline content only: blocks inside (an image in a heading) give their text. */
