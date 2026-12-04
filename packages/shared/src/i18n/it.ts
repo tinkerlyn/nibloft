@@ -805,8 +805,6 @@ export const it: Catalogue = {
   "linkedView.hint": "Vista collegata: filtri, ordinamenti e viste qui sono propri; le righe sono quelle del database",
   "linkedView.openOriginal": "Apri il database",
   "database.private": "Database privato",
-  "database.pageBadge": "Database",
-  "database.pageHint": "Questa pagina è un database: contiene righe, non testo libero. Scrivi qualche riga nella sua descrizione sotto il titolo oppure, per scrivere intorno, crea una pagina e mostra il database con il comando «Vista collegata».",
   "database.descriptionPlaceholder": "Aggiungi una descrizione…",
   "database.descriptionLabel": "Descrizione del database",
   "database.titleLabel": "Titolo del database",
@@ -2547,5 +2545,6 @@ export const it: Catalogue = {
   "workspace.removeMember": "Rimuovi dallo spazio",
   "workspace.roleOf": "Ruolo di {name}",
   "workspace.settings": "Impostazioni dello spazio",
+  "workspace.reorderHint": "Trascina per cambiare l'ordine dei tuoi spazi",
   "workspace.shared": "Spazio condiviso",
 };

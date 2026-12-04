@@ -799,8 +799,6 @@ export const fr: Messages = {
   "linkedView.hint": "Vue liée : les filtres, tris et vues sont les siens ; les lignes sont celles de la base",
   "linkedView.openOriginal": "Ouvrir la base",
   "database.private": "Base de données privée",
-  "database.pageBadge": "Base de données",
-  "database.pageHint": "Cette page est une base de données : elle contient des lignes, pas de texte libre. Écrivez quelques lignes dans sa description sous le titre, ou, pour écrire autour, créez une page et affichez-y la base avec la commande « Vue liée ».",
   "database.descriptionPlaceholder": "Ajouter une description…",
   "database.descriptionLabel": "Description de la base de données",
   "database.titleLabel": "Titre de la base de données",
@@ -2531,5 +2529,6 @@ export const fr: Messages = {
   "workspace.removeMember": "Retirer de l'espace",
   "workspace.roleOf": "Rôle de {name}",
   "workspace.settings": "Paramètres de l'espace",
+  "workspace.reorderHint": "Faites glisser pour changer l'ordre de vos espaces",
   "workspace.shared": "Espace partagé",
 };

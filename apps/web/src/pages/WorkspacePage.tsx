@@ -9,6 +9,7 @@ import { keys, useGroups, useUserDirectory, useWorkspaces } from "../lib/queries
 import { useSession } from "../lib/session";
 import { workspaceRoleLabel } from "../lib/labels";
 import { Button, ErrorText, Field, Select } from "../components/ui";
+import { IconPicker } from "../components/IconPicker";
 import { t } from "@nibloft/shared";
 
 export function WorkspacePage() {
@@ -34,6 +35,7 @@ export function WorkspacePage() {
   const refreshAll = () => Promise.all([qc.invalidateQueries({ queryKey: ["members", id] }), qc.invalidateQueries({ queryKey: keys.workspaces }), qc.invalidateQueries({ queryKey: ["pages"] })]);
 
   const rename = useMutation({ mutationFn: (n: string) => api(`/workspaces/${id}`, { method: "PATCH", body: { name: n } }), onSuccess: refreshAll });
+  const setIcon = useMutation({ mutationFn: (icon: string | null) => api(`/workspaces/${id}`, { method: "PATCH", body: { icon } }), onSuccess: refreshAll });
   const setMember = useMutation({
     // "group:<id>" picked: the space is opened to the group (never as owner).
     mutationFn: (v: { userId: string; role: WorkspaceRole }) => {
@@ -85,8 +87,10 @@ export function WorkspacePage() {
   return (
     <div className="mx-auto max-w-3xl space-y-10 px-5 py-8 sm:px-8 sm:py-12">
       <div>
+        <IconPicker icon={ws.icon} editable={isOwner} onChange={(icon) => setIcon.mutate(icon)} />
         <p className="text-sm text-neutral-500">{t("workspace.shared")}</p>
         <h1 className="text-2xl font-bold">{ws.name}</h1>
+        <ErrorText error={setIcon.error} />
       </div>
 
       {isOwner && (

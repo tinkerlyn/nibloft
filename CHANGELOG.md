@@ -17,9 +17,15 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
   as a titled section per tab, read back by the import from files; Notion's tabs are imported as tabs. See
   [docs/EDITOR.md](docs/EDITOR.md#tabs-content-side-by-side).
 - Choosing a search result found in a page's content scrolls the page to the first word found.
+- **Spaces in the sidebar**: drag a space by its name to change the order of your spaces (each person keeps their
+  own order), and give a space an icon, an emoji or an uploaded image, by clicking the icon before its name (owners
+  only, the personal space too) or in the space's settings.
 
 ### Changed
 
+- The sidebar is roomier: more space inside each row, between rows and after the icons.
+- Databases no longer carry a mark of their own: no database icon on their icon in the sidebar, tabs, breadcrumb or
+  search, and no "Database" badge under their title. A database without an icon shows the page icon.
 - A click on the comment thread already open in the comments panel shows its passage again, opening the tab or the
   toggle it is in.
 

@@ -6,7 +6,7 @@ import { Rich } from "../components/ui";
 import { PagePage } from "./PagePage";
 import { MenuButton } from "../components/SidebarLayout";
 import { Link } from "react-router-dom";
-import { Database, FileText } from "lucide-react";
+import { FileText } from "lucide-react";
 import { useSharedPages } from "../lib/queries";
 import { pageIcon } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
@@ -59,8 +59,7 @@ export function GuestHomePage() {
                 className="flex items-center gap-3 rounded-lg border border-neutral-200 px-4 py-3 hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"
               >
                 <span className="w-6 shrink-0 text-center text-lg">
-                  {pageIcon(p.icon) ??
-                    (p.kind === "database" ? <Database size={18} className="inline text-neutral-400" /> : <FileText size={18} className="inline text-neutral-400" />)}
+                  {pageIcon(p.icon) ?? <FileText size={18} className="inline text-neutral-400" />}
                 </span>
                 <span className="truncate font-medium">{pageTitle(p.title)}</span>
               </Link>

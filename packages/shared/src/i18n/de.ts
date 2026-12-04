@@ -807,8 +807,6 @@ export const de: Catalogue = {
   "linkedView.hint": "Verknüpfte Ansicht: Filter, Sortierungen und Ansichten hier sind ihre eigenen; die Zeilen sind die der Datenbank",
   "linkedView.openOriginal": "Datenbank öffnen",
   "database.private": "Private Datenbank",
-  "database.pageBadge": "Datenbank",
-  "database.pageHint": "Diese Seite ist eine Datenbank: Sie enthält Zeilen, keinen freien Text. Schreibe ein paar Zeilen in ihre Beschreibung unter dem Titel, oder erstelle eine Seite und zeige die Datenbank dort mit dem Befehl „Verknüpfte Ansicht“ an, um drumherum zu schreiben.",
   "database.descriptionPlaceholder": "Beschreibung hinzufügen…",
   "database.descriptionLabel": "Beschreibung der Datenbank",
   "database.titleLabel": "Titel der Datenbank",
@@ -2551,5 +2549,6 @@ export const de: Catalogue = {
   "workspace.removeMember": "Aus dem Bereich entfernen",
   "workspace.roleOf": "Rolle von {name}",
   "workspace.settings": "Einstellungen des Bereichs",
+  "workspace.reorderHint": "Ziehen, um die Reihenfolge deiner Bereiche zu ändern",
   "workspace.shared": "Geteilter Bereich",
 };

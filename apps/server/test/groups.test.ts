@@ -92,7 +92,7 @@ describe("a space opened to a group", () => {
     expect((await alice.get(`/api/pages/${page}`)).statusCode).toBe(404);
     expect((await boris.put(`/api/workspaces/${ws}/groups`, { groupId: group, role: "editor" })).statusCode).toBe(200);
 
-    expect((await alice.get("/api/workspaces")).json().workspaces).toContainEqual({ id: ws, name: "Marketing", kind: "shared", role: "editor" });
+    expect((await alice.get("/api/workspaces")).json().workspaces).toContainEqual({ id: ws, name: "Marketing", kind: "shared", role: "editor", icon: null });
     expect((await alice.get(`/api/pages/${page}`)).json().page.role).toBe("full");
     expect((await alice.patch(`/api/pages/${page}`, { title: "Plan média 2027" })).statusCode).toBe(200);
     expect((await alice.get(`/api/workspaces/${ws}/pages`)).statusCode).toBe(200);

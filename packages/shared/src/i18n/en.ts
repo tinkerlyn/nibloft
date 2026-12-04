@@ -797,8 +797,6 @@ export const en = {
   "linkedView.hint": "Linked view: filters, sorts and views here are its own; the rows are those of the database",
   "linkedView.openOriginal": "Open the database",
   "database.private": "Private database",
-  "database.pageBadge": "Database",
-  "database.pageHint": "This page is a database: it holds rows, not free text. Write a few lines in its description under the title, or, to write around it, create a page and show the database in it with the “Linked view” command.",
   "database.descriptionPlaceholder": "Add a description…",
   "database.descriptionLabel": "Database description",
   "database.titleLabel": "Database title",
@@ -2521,5 +2519,6 @@ export const en = {
   "workspace.removeMember": "Remove from the space",
   "workspace.roleOf": "Role of {name}",
   "workspace.settings": "Space settings",
+  "workspace.reorderHint": "Drag to change the order of your spaces",
   "workspace.shared": "Shared space",
 } as const;

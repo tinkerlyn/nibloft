@@ -3,6 +3,7 @@ import type { FastifyPluginAsync } from "fastify";
 import {
   atLeast,
   createWorkspaceInput,
+  reorderWorkspacesInput,
   setMemberInput,
   setWorkspaceGroupInput,
   updateWorkspaceInput,
@@ -49,21 +50,34 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   app.get("/", async (req) => {
     const user = requireUser(req);
     const rows = db
-      .selectDistinct({ id: workspaces.id, name: workspaces.name, kind: workspaces.kind, createdAt: workspaces.createdAt })
+      .selectDistinct({ id: workspaces.id, name: workspaces.name, kind: workspaces.kind, icon: workspaces.icon, createdAt: workspaces.createdAt })
       .from(effectiveWorkspaceMembers)
       .innerJoin(workspaces, eq(workspaces.id, effectiveWorkspaceMembers.workspaceId))
       .where(eq(effectiveWorkspaceMembers.userId, user.id))
       .orderBy(workspaces.createdAt)
       .all();
-    // Personal space first, then shared spaces.
-    const result: WorkspaceSummary[] = [...rows.filter((r) => r.kind === "personal"), ...rows.filter((r) => r.kind === "shared")]
+    // In the user's own order; spaces never placed come after: the personal space first, then shared spaces.
+    const order = new Map(user.spaceOrder.map((id, i) => [id, i]));
+    const rank = (r: (typeof rows)[number]) => order.get(r.id) ?? order.size + (r.kind === "personal" ? 0 : 1);
+    const result: WorkspaceSummary[] = rows
+      .map((r, i) => ({ r, i }))
+      .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
+      .map(({ r }) => r)
       // With a personal token: its spaces only, with the role it has there.
       .filter((r) => scopeAllows(r.id))
-      .flatMap(({ id, name, kind }) => {
+      .flatMap(({ id, name, kind, icon }) => {
         const role = getWorkspaceRole(db, user.id, id);
-        return role ? [{ id, name, kind, role }] : [];
+        return role ? [{ id, name, kind, role, icon }] : [];
       });
     return { workspaces: result };
+  });
+
+  // The user's order of their spaces in the sidebar; only their own view changes.
+  app.post("/order", async (req) => {
+    const user = requireUser(req);
+    const { workspaceIds } = parseBody(reorderWorkspacesInput, req.body);
+    db.update(users).set({ spaceOrder: [...new Set(workspaceIds)] }).where(eq(users.id, user.id)).run();
+    return { ok: true };
   });
 
   app.post("/", async (req) => {
@@ -75,15 +89,20 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       tx.insert(workspaceMembers).values({ workspaceId: id, userId: user.id, role: "owner" }).run();
     });
     audit(db, req, { action: "workspace.created", target: { type: "workspace", id, label: input.name } });
-    const workspace: WorkspaceSummary = { id, name: input.name, kind: "shared", role: "owner" };
+    const workspace: WorkspaceSummary = { id, name: input.name, kind: "shared", role: "owner", icon: null };
     return { workspace };
   });
 
   app.patch<{ Params: { id: string } }>("/:id", async (req) => {
     const user = requireUser(req);
     const input = parseBody(updateWorkspaceInput, req.body);
-    requireSharedOwner(user.id, req.params.id);
-    db.update(workspaces).set({ name: input.name }).where(eq(workspaces.id, req.params.id)).run();
+    // The personal space keeps its name (shown in the reader's language) but may have an icon.
+    if (input.name !== undefined) requireSharedOwner(user.id, req.params.id);
+    else requireWorkspaceRole(db, user.id, req.params.id, ["owner"]);
+    db.update(workspaces)
+      .set({ ...(input.name !== undefined && { name: input.name }), ...(input.icon !== undefined && { icon: input.icon }) })
+      .where(eq(workspaces.id, req.params.id))
+      .run();
     return { ok: true };
   });
 

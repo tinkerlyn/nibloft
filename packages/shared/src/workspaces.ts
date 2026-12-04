@@ -12,6 +12,8 @@ export interface WorkspaceSummary {
   name: string;
   kind: WorkspaceKind;
   role: WorkspaceRole;
+  /** An emoji, or "custom:<id>" for an uploaded image (like a page icon); shared by everyone in the space. */
+  icon: string | null;
 }
 
 export interface WorkspaceMember {
@@ -23,5 +25,9 @@ export interface WorkspaceMember {
 
 export const workspaceNameSchema = z.string().trim().min(1).max(100);
 export const createWorkspaceInput = z.object({ name: workspaceNameSchema });
-export const updateWorkspaceInput = z.object({ name: workspaceNameSchema });
+export const updateWorkspaceInput = z
+  .object({ name: workspaceNameSchema.optional(), icon: z.string().max(64).nullable().optional() })
+  .refine((v) => v.name !== undefined || v.icon !== undefined);
+/** The user's own order of their spaces in the sidebar. */
+export const reorderWorkspacesInput = z.object({ workspaceIds: z.array(z.string().min(1)).max(1000) });
 export const setMemberInput = z.object({ userId: z.string().min(1), role: z.enum(WORKSPACE_ROLES) });

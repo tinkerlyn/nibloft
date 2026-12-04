@@ -26,9 +26,9 @@ interface TreeProps {
 }
 
 export function PageTree(props: TreeProps) {
-  if (props.nodes.length === 0) return <p className="px-2 py-1 text-xs text-neutral-400">{t("tree.empty")}</p>;
+  if (props.nodes.length === 0) return <p className="px-2.5 py-1.5 text-xs text-neutral-400">{t("tree.empty")}</p>;
   return (
-    <ul>
+    <ul className="space-y-0.5">
       {props.nodes.map((n) => (
         <PageTreeItem key={n.page.id} node={n} depth={0} {...props} />
       ))}
@@ -131,7 +131,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
         }}
       >
         <button
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-neutral-400 touch:h-8 touch:w-8 hover:bg-neutral-200 dark:hover:bg-neutral-800"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-neutral-400 touch:h-8 touch:w-8 hover:bg-neutral-200 dark:hover:bg-neutral-800"
           onClick={() => setOpen(!open)}
           aria-label={open ? t("tree.collapse") : t("tree.expand")}
         >
@@ -154,7 +154,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
         <NavLink
           to={`/page/${page.id}`}
           className={({ isActive }) =>
-            `flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
+            `flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
           }
         >
           <span className="w-4 shrink-0 text-center">
@@ -183,7 +183,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
       {menu && <PageMenu page={page} all={all} anchor={menu} editable={editable} onClose={() => setMenu(null)} onRename={() => setRenaming(true)} />}
       {open && children.length > 0 && (
-        <ul className="nt-unfold">
+        <ul className="nt-unfold mt-0.5 space-y-0.5">
           {children.map((c) => (
             <PageTreeItem key={c.page.id} node={c} depth={depth + 1} workspaceId={workspaceId} editable={editable} all={all} nodes={[]} />
           ))}

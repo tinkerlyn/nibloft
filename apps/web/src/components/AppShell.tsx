@@ -73,7 +73,8 @@ import { useIsTouch } from "../lib/mobile";
 import { clearOfflineData } from "../lib/offline";
 import { SyncStatus } from "./SyncStatus";
 import { useLiveEvents } from "../lib/live";
-import { PageGlyph } from "../lib/icons";
+import { PageGlyph, pageIcon } from "../lib/icons";
+import { IconPanel, remember } from "./IconPicker";
 import { syncErrorText, useDesktopSync } from "../pages/SyncPage";
 
 export function AppShell() {
@@ -134,7 +135,7 @@ export function AppShell() {
   useAppActions({ capture: () => setCapturing(true), newSpace: () => setCreatingWorkspace(true), hasSync: !!syncLinks });
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-2 rounded-md px-2 py-1.5 text-sm ${isActive ? "bg-neutral-200/70 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`;
+    `flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm ${isActive ? "bg-neutral-200/70 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`;
 
   const sidebar = (
     <>
@@ -162,7 +163,7 @@ export function AppShell() {
       <SyncStatus className="mx-3 mb-2 w-fit" />
       <button
         onClick={() => setSearching(true)}
-        className="mx-2 mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
+        className="mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
       >
         <Search size={16} /> {t("search.button")}
         {!touch && (
@@ -173,7 +174,7 @@ export function AppShell() {
       </button>
       {!guest && <button
         onClick={() => setCapturing(true)}
-        className="mx-2 mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
+        className="mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
         data-quick-capture-button
       >
         <Inbox size={16} /> {t("inbox.capture")}
@@ -187,7 +188,7 @@ export function AppShell() {
         to="/"
         end
         className={({ isActive }) =>
-          `mx-2 mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
+          `mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
         }
       >
         {guest ? <Share2 size={16} /> : <Home size={16} />} {guest ? t("sidebar.shared") : t("home.title")}
@@ -195,7 +196,7 @@ export function AppShell() {
       <NavLink
         to="/reminders"
         className={({ isActive }) =>
-          `mx-2 mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
+          `mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
         }
       >
         <Bell size={16} /> {t("reminders.title")}
@@ -219,28 +220,26 @@ export function AppShell() {
           key={to}
           to={to}
           className={({ isActive }) =>
-            `mx-2 mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
+            `mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
           }
         >
           {icon} {label}
         </NavLink>
       ))}
-      <nav className="flex-1 space-y-5 px-2 py-2 md:overflow-y-auto">
+      <nav className="flex-1 space-y-6 px-2 py-3 md:overflow-y-auto">
         <FavoritesSection />
-        {workspaces.data?.map((ws) => (
-          <WorkspaceSection key={ws.id} workspace={ws} />
-        ))}
+        <SpaceList spaces={workspaces.data ?? []} />
         <SharedSection />
         {!guest && (
           <button
             onClick={() => setCreatingWorkspace(true)}
-            className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-500 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
+            className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-500 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
           >
             <Plus size={16} /> {t("workspace.new")}
           </button>
         )}
       </nav>
-      <div className="space-y-0.5 border-t border-neutral-200 p-2 dark:border-neutral-800">
+      <div className="space-y-1 border-t border-neutral-200 p-2 dark:border-neutral-800">
         {!guest && (
           <NavLink to="/trash" className={linkClass}>
             <Trash2 size={16} /> {t("trash.title")}
@@ -282,7 +281,7 @@ export function AppShell() {
         )}
         <button
           onClick={logout}
-          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
+          className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
         >
           <LogOut size={16} /> {t("auth.logout")}
           {version && (
@@ -335,8 +334,8 @@ function SectionHeader({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="group flex items-center justify-between px-2 pb-1">
-      <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-neutral-500">
+    <div className="group flex items-center justify-between px-2 pb-1.5">
+      <span className="flex min-w-0 items-center gap-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
         {icon}
         <span className="truncate">{label}</span>
       </span>
@@ -345,7 +344,97 @@ function SectionHeader({
   );
 }
 
-function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
+/** A space dragged by its name, to reorder the spaces. */
+const SPACE_TYPE = "application/x-nibloft-space";
+
+/** The user's spaces, in their own order: a space is dragged by its name to another place in the list. */
+function SpaceList({ spaces }: { spaces: WorkspaceSummary[] }) {
+  const qc = useQueryClient();
+  const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
+
+  async function onDrop(e: React.DragEvent, target: string) {
+    const moved = e.dataTransfer.getData(SPACE_TYPE);
+    if (!moved) return;
+    e.preventDefault();
+    const box = e.currentTarget.getBoundingClientRect();
+    const after = e.clientY > box.top + box.height / 2;
+    setDrop(null);
+    if (moved === target) return;
+    const ids = spaces.map((w) => w.id).filter((id) => id !== moved);
+    ids.splice(ids.indexOf(target) + (after ? 1 : 0), 0, moved);
+    const byId = new Map(spaces.map((w) => [w.id, w]));
+    qc.setQueryData<WorkspaceSummary[]>(keys.workspaces, (old) => (old ? ids.flatMap((id) => byId.get(id) ?? []) : old));
+    await api("/workspaces/order", { method: "POST", body: { workspaceIds: ids } }).catch(() => {
+      // Offline: the server's order comes back below.
+    });
+    await qc.invalidateQueries({ queryKey: keys.workspaces });
+  }
+
+  return (
+    <>
+      {spaces.map((ws) => (
+        <div
+          key={ws.id}
+          className={`rounded-md ${drop?.id === ws.id ? (drop.after ? "shadow-[inset_0_-2px_0_0] shadow-blue-500" : "shadow-[inset_0_2px_0_0] shadow-blue-500") : ""}`}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes(SPACE_TYPE)) return;
+            e.preventDefault();
+            const box = e.currentTarget.getBoundingClientRect();
+            setDrop({ id: ws.id, after: e.clientY > box.top + box.height / 2 });
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDrop(null);
+          }}
+          onDrop={(e) => void onDrop(e, ws.id)}
+          data-space-section={ws.id}
+        >
+          <WorkspaceSection workspace={ws} reorderable={spaces.length > 1} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** The space's icon before its name; its owners click it to choose another. */
+function SpaceIcon({ workspace }: { workspace: WorkspaceSummary }) {
+  const qc = useQueryClient();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const own = pageIcon(workspace.icon);
+  const glyph = own ? (
+    <span className="flex h-4 w-4 items-center justify-center text-[15px] leading-none normal-case">{own}</span>
+  ) : workspace.kind === "personal" ? (
+    <User size={13} />
+  ) : (
+    <Users size={13} />
+  );
+  if (workspace.role !== "owner") return glyph;
+
+  async function pick(icon: string | null) {
+    setAnchor(null);
+    if (icon) remember(icon);
+    qc.setQueryData<WorkspaceSummary[]>(keys.workspaces, (old) => old?.map((w) => (w.id === workspace.id ? { ...w, icon } : w)));
+    await api(`/workspaces/${workspace.id}`, { method: "PATCH", body: { icon } }).catch((err: Error) => alert(err.message));
+    await qc.invalidateQueries({ queryKey: keys.workspaces });
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
+        title={workspace.icon ? t("icon.change") : t("icon.add")}
+        aria-label={workspace.icon ? t("icon.change") : t("icon.add")}
+        className="-m-0.5 flex shrink-0 items-center justify-center rounded p-0.5 hover:bg-neutral-200 dark:hover:bg-neutral-800"
+        data-space-icon
+      >
+        {glyph}
+      </button>
+      {anchor && <IconPanel anchor={anchor} hasIcon={!!workspace.icon} onClose={() => setAnchor(null)} onPick={(i) => void pick(i)} />}
+    </>
+  );
+}
+
+function WorkspaceSection({ workspace, reorderable }: { workspace: WorkspaceSummary; reorderable: boolean }) {
   const pages = useWorkspacePages(workspace.id);
   const navigate = useNavigate();
   const refresh = useRefreshPages();
@@ -383,8 +472,16 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
   return (
     <div>
       <div
-        className={`rounded-md ${dropping ? "bg-blue-100 dark:bg-blue-950" : ""}`}
+        className={`rounded-md ${dropping ? "bg-blue-100 dark:bg-blue-950" : ""} ${reorderable ? "cursor-grab active:cursor-grabbing" : ""}`}
         data-space-drop={workspace.id}
+        draggable={reorderable}
+        title={reorderable ? t("workspace.reorderHint") : undefined}
+        onDragStart={(e) => {
+          // Not a link of the header, or something in the icon picker, dragged.
+          if (e.target !== e.currentTarget) return;
+          e.dataTransfer.setData(SPACE_TYPE, workspace.id);
+          e.dataTransfer.effectAllowed = "move";
+        }}
         onDragOver={(e) => {
           if (!canEdit || !e.dataTransfer.types.includes(DRAG_TYPE)) return;
           e.preventDefault();
@@ -393,16 +490,7 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
         onDragLeave={() => setDropping(false)}
         onDrop={onDrop}
       >
-      <SectionHeader
-        icon={
-          workspace.kind === "personal" ? (
-            <User size={12} />
-          ) : (
-            <Users size={12} />
-          )
-        }
-        label={workspaceName(workspace)}
-      >
+      <SectionHeader icon={<SpaceIcon workspace={workspace} />} label={workspaceName(workspace)}>
         {workspace.kind === "shared" && (
           <Link
             to={`/workspace/${workspace.id}`}
@@ -520,13 +608,13 @@ function FavoritesSection() {
             }}
             onDragLeave={() => setDrop(null)}
             onDrop={(e) => onDrop(e, page.id)}
-            className={`group flex items-center rounded-md pr-1 ${line}`}
+            className={`group mb-0.5 flex items-center rounded-md pr-1 ${line}`}
             data-favorite={page.id}
           >
             <NavLink
               to={`/page/${page.id}`}
               className={({ isActive }) =>
-                `flex min-w-0 flex-1 items-center gap-1.5 rounded py-1 pl-2 pr-1 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
+                `flex min-w-0 flex-1 items-center gap-2.5 rounded-md py-1.5 pl-2.5 pr-1.5 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
               }
             >
               <span className="w-4 shrink-0 text-center">

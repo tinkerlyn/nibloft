@@ -39,6 +39,8 @@ export const users = sqliteTable(
     seenVersion: text("seen_version").default(""),
     // The guided tour of what Nibloft can do is still to be shown: true for a new account, false for one from before 3.7.
     tourPending: integer("tour_pending", { mode: "boolean" }).notNull().default(true),
+    // The user's order of their spaces in the sidebar (ids); spaces not in it come after, oldest first.
+    spaceOrder: text("space_order", { mode: "json" }).$type<string[]>().notNull().default([]),
     // Two-factor sign-in: the authenticator app's secret (encrypted with APP_SECRET), null while it is off.
     totpSecret: text("totp_secret"),
     // A secret shown to the user but not confirmed with a code yet.
@@ -138,6 +140,8 @@ export const workspaces = sqliteTable("workspaces", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   kind: text("kind", { enum: ["personal", "shared"] }).notNull(),
+  // An emoji, or "custom:<id>" for an uploaded image, shown before the space's name in the sidebar.
+  icon: text("icon"),
   createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
   createdAt: createdAt(),
 });

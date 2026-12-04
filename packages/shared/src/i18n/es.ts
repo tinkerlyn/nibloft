@@ -805,8 +805,6 @@ export const es: Catalogue = {
   "linkedView.hint": "Vista enlazada: los filtros, ordenaciones y vistas de aquí son propios; las filas son las de la base de datos",
   "linkedView.openOriginal": "Abrir la base de datos",
   "database.private": "Base de datos privada",
-  "database.pageBadge": "Base de datos",
-  "database.pageHint": "Esta página es una base de datos: contiene filas, no texto libre. Escribe unas líneas en su descripción bajo el título o, para escribir alrededor, crea una página y muestra en ella la base con el comando «Vista enlazada».",
   "database.descriptionPlaceholder": "Añadir una descripción…",
   "database.descriptionLabel": "Descripción de la base de datos",
   "database.titleLabel": "Título de la base de datos",
@@ -2548,5 +2546,6 @@ export const es: Catalogue = {
   "workspace.removeMember": "Quitar del espacio",
   "workspace.roleOf": "Rol de {name}",
   "workspace.settings": "Ajustes del espacio",
+  "workspace.reorderHint": "Arrastra para cambiar el orden de tus espacios",
   "workspace.shared": "Espacio compartido",
 };

@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { AppWindow, Copy, CornerUpRight, Database, ExternalLink, FileText, FileUp, Link2, Pencil, Star, Trash2 } from "lucide-react";
+import { AppWindow, Copy, CornerUpRight, ExternalLink, FileText, FileUp, Link2, Pencil, Star, Trash2 } from "lucide-react";
 import { useTabs } from "../lib/tabs";
 import { openInTab } from "./TabBar";
 import { FileImportDialog } from "./FileImport";
@@ -219,12 +219,7 @@ export function MoveDialog({ page, all, onClose }: { page: PageSummary; all: Pag
         {choices.map((p) => (
           <button key={p.id} type="button" className={row} onClick={() => void move(p.id)}>
             <span className="w-4 shrink-0 text-center">
-              {pageIcon(p.icon) ??
-                (p.kind === "database" ? (
-                  <Database size={14} className="inline text-neutral-400" />
-                ) : (
-                  <FileText size={14} className="inline text-neutral-400" />
-                ))}
+              {pageIcon(p.icon) ?? <FileText size={14} className="inline text-neutral-400" />}
             </span>
             <span className="truncate">{pageTitle(p.title)}</span>
           </button>

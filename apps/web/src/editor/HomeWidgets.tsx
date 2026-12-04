@@ -318,7 +318,7 @@ function DatabaseRows({
 
   const title = data ? (
     <Link to={`/page/${id}`} className="hover:underline">
-      {pageIcon(data.icon) ?? "🗃"} {pageTitle(data.title)}
+      {pageIcon(data.icon) ?? "📄"} {pageTitle(data.title)}
       {view && data.views.length > 1 && <span className="font-normal text-neutral-400"> · {view.name}</span>}
     </Link>
   ) : (
