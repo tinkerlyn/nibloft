@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { sendAttachment } from "../attachments.js";
+import { imageWidth, sendImageVariant } from "../image-variants.js";
 import { fileStore, streamToTemp } from "../files.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, notFound, requireUser } from "../http.js";
@@ -37,11 +38,18 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
     return { attachment: { id: row.id, filename: row.filename, mimeType: row.mimeType, size: row.size, url: `/api/attachments/${row.id}` } };
   });
 
-  app.get<{ Params: { id: string }; Querystring: { download?: string } }>("/attachments/:id", async (req, reply) => {
+  // `?w=640`: an image at most that wide, compressed (see image-variants.ts); the file as it is otherwise.
+  app.get<{ Params: { id: string }; Querystring: { download?: string; w?: string } }>("/attachments/:id", async (req, reply) => {
     const user = requireUser(req);
     const a = db.select().from(attachments).where(eq(attachments.id, req.params.id)).get();
     if (!a) throw notFound();
     requirePageRole(db, user.id, a.pageId, "viewer");
-    return sendAttachment(reply, dataDir, a, req.query.download !== undefined, req.headers.range);
+    const download = req.query.download !== undefined;
+    const width = download ? null : imageWidth(req.query.w);
+    if (width) {
+      const sent = await sendImageVariant(reply, dataDir, a, width);
+      if (sent) return sent;
+    }
+    return sendAttachment(reply, dataDir, a, download, req.headers.range);
   });
 };

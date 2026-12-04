@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { eq, inArray } from "drizzle-orm";
 import { attachments, pages, publicLinks } from "../db/schema.js";
 import { sendAttachment } from "../attachments.js";
+import { imageWidth, sendImageVariant } from "../image-variants.js";
 import type { ProseMirrorNode } from "../collab.js";
 import { HttpError, notFound, parseBody } from "../http.js";
 import { verifyPassword } from "../auth/password.js";
@@ -183,10 +184,15 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return { database: { ...data, properties: publicProperties(data.properties), people: {}, templates: [], defaultTemplateId: null } };
   });
 
-  app.get<{ Params: { token: string; id: string } }>("/:token/attachments/:id", async (req, reply) => {
+  app.get<{ Params: { token: string; id: string }; Querystring: { w?: string } }>("/:token/attachments/:id", async (req, reply) => {
     const link = resolve(req, reply);
     const a = db.select().from(attachments).where(eq(attachments.id, req.params.id)).get();
     if (!a || !inScope(link, a.pageId)) throw notFound();
+    const width = imageWidth(req.query.w);
+    if (width) {
+      const sent = await sendImageVariant(reply, app.config.dataDir, a, width);
+      if (sent) return sent;
+    }
     return sendAttachment(reply, app.config.dataDir, a, false, req.headers.range);
   });
 };

@@ -5,6 +5,7 @@ import {
   COPIED_COVER_SOURCES,
   COVER_GRADIENTS,
   COVER_SOURCE_NAMES,
+  imageSrcSet,
   t,
   type CoverCredit,
   type CoverPhoto,
@@ -128,6 +129,8 @@ export function PageCover({
         <img
           ref={img}
           src={cover}
+          srcSet={imageSrcSet(cover)}
+          sizes="100vw"
           alt=""
           draggable={false}
           className={`h-full w-full select-none object-cover ${moving !== null ? "cursor-ns-resize touch-none" : ""}`}
@@ -428,11 +431,20 @@ export function CoverBanner({ cover, position, credit }: { cover: string; positi
 }
 
 /** A cover filling its box: a gradient, or an image cropped at the chosen position. */
-export function CoverFill({ cover, position }: { cover: string; position: number }) {
+/** A cover filling its box; `sizes` is how wide the box is, so that a small copy of an attached image is loaded. */
+export function CoverFill({ cover, position, sizes = "100vw" }: { cover: string; position: number; sizes?: string }) {
   const gradient = gradientOf(cover);
   return gradient ? (
     <div className="h-full w-full" style={{ background: gradient }} />
   ) : (
-    <img src={cover} alt="" loading="lazy" className="h-full w-full object-cover" style={{ objectPosition: `center ${position}%` }} />
+    <img
+      src={cover}
+      srcSet={imageSrcSet(cover)}
+      sizes={sizes}
+      alt=""
+      loading="lazy"
+      className="h-full w-full object-cover"
+      style={{ objectPosition: `center ${position}%` }}
+    />
   );
 }

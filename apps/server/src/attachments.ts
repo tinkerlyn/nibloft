@@ -3,6 +3,7 @@ import type { Db } from "./db/index.js";
 import { attachments } from "./db/schema.js";
 import { t } from "@nibloft/shared";
 import { fileStore, isFileBusy } from "./files.js";
+import { cleanImageCache } from "./image-variants.js";
 
 export type AttachmentRow = typeof attachments.$inferSelect;
 
@@ -88,7 +89,6 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
     const store = fileStore(dataDir);
     const ids: string[] = [];
     for await (const f of store.list()) ids.push(f.id);
-    if (!ids.length) return 0;
     // A file whose writing just ended gets its row in the same turn: let that turn finish, then read the rows.
     await new Promise((r) => setImmediate(r));
     const known = new Set(
@@ -98,6 +98,8 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
         .all()
         .map((r) => r.id),
     );
+    // Smaller copies of images go with their attachment (they aren't counted: they are only a cache).
+    await cleanImageCache(dataDir, known);
     let removed = 0;
     for (const id of ids) {
       if (known.has(id) || isFileBusy(id)) continue;

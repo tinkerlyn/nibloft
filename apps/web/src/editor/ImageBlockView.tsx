@@ -23,7 +23,7 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import { t } from "@nibloft/shared";
+import { imageSrcSet, t } from "@nibloft/shared";
 import { Popover } from "../database/Popover";
 import { useIsTouch } from "../lib/mobile";
 import { openImageViewer } from "./imageViewer";
@@ -158,12 +158,18 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
     );
     const own = frame.current?.querySelector("img");
     openImageViewer(
-      imgs.map((img) => ({ src: img.currentSrc || img.src, alt: img.alt })),
+      // The original, not the smaller copy shown in the page (`src` stays the original's link).
+      imgs.map((img) => ({ src: img.src || img.currentSrc, alt: img.alt })),
       Math.max(0, own ? imgs.indexOf(own as HTMLImageElement) : 0),
     );
   }
 
   const frameStyle: CSSProperties = shownWidth ? { width: shownWidth } : {};
+  // A copy as wide as the image is shown (at most the page's width) instead of the original, often a large photo.
+  // A cropped image is drawn larger than its frame (the frame shows a part `crop.w` of its width).
+  const srcSet = imageSrcSet(src);
+  const scale = 1 / (crop?.w || 1);
+  const sizes = shownWidth ? `${Math.round(shownWidth * scale)}px` : scale === 1 ? "(max-width: 768px) 100vw, 768px" : `${Math.round(768 * scale)}px`;
   const styles = crop ? cropStyles(crop) : null;
   // Comment and full screen are for everyone who can see the bar; the rest changes the page.
   const showBar = !!src && (editable || canComment);
@@ -188,10 +194,10 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
         <div ref={frame} className={`image-frame ${activeThread ? "image-frame-commented" : ""}`} style={frameStyle}>
           {styles ? (
             <div className="image-crop" style={styles.box}>
-              <img src={src} alt={alt} draggable={false} data-image-img="" style={styles.image} />
+              <img src={src} srcSet={srcSet} sizes={sizes} alt={alt} draggable={false} data-image-img="" style={styles.image} />
             </div>
           ) : (
-            <img src={src} alt={alt} draggable={false} data-image-img="" style={shownWidth ? { width: "100%" } : undefined} />
+            <img src={src} srcSet={srcSet} sizes={sizes} alt={alt} draggable={false} data-image-img="" style={shownWidth ? { width: "100%" } : undefined} />
           )}
 
           {showHandles &&

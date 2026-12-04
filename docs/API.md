@@ -188,7 +188,7 @@ Operators, by column type:
 | Request | What it does |
 | --- | --- |
 | `POST /api/pages/:id/attachments` | Uploads a file (`multipart/form-data`, field `file`): `{ "attachment": { "id", "filename", "url" } }`. Put its `url` in the content (`![photo](/api/attachments/…)`) or in a file column. |
-| `GET /api/attachments/:id` | Downloads it (`?download` to save it under its name). |
+| `GET /api/attachments/:id` | Downloads it (`?download` to save it under its name). An image with `?w=640` comes back at most that wide (320, 640, 1280 or 1920: the next one up), as a compressed WebP; the original when it can't be made smaller. |
 
 ## Automations
 

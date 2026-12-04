@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { NodeViewProps } from "@tiptap/react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, CloudSun, Flame, Grid3x3, ImagePlus, Images, MessageSquareQuote, Shuffle, Trash2, Upload } from "lucide-react";
-import { currentLocale, intlLocale, localDay, t } from "@nibloft/shared";
+import { currentLocale, imageSrcSet, intlLocale, localDay, t } from "@nibloft/shared";
 import { pageTitle } from "../../lib/tree";
 import { pickFiles, uploadFile } from "../upload";
 import { Widget, empty, isPublic } from "../HomeWidgets";
@@ -486,6 +486,8 @@ export function CarouselView({ node, updateAttributes, editor, extension }: Node
             <img
               key={`${src}-${i}`}
               src={src}
+              srcSet={imageSrcSet(src)}
+              sizes="(max-width: 768px) 100vw, 768px"
               alt=""
               loading="lazy"
               draggable={false}
@@ -521,7 +523,7 @@ export function CarouselView({ node, updateAttributes, editor, extension }: Node
           <div className="grid grid-cols-4 gap-1.5">
             {a.images.map((src, i) => (
               <div key={`${src}-${i}`} className="group/t relative aspect-square overflow-hidden rounded bg-neutral-100 dark:bg-neutral-800">
-                <img src={src} alt="" className="h-full w-full object-cover" />
+                <img src={src} srcSet={imageSrcSet(src)} sizes="96px" alt="" className="h-full w-full object-cover" />
                 <div className="absolute inset-0 flex items-end justify-between bg-black/40 p-0.5 opacity-0 transition-opacity group-hover/t:opacity-100">
                   <button
                     disabled={i === 0}

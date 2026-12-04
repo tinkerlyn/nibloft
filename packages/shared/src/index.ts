@@ -3,6 +3,7 @@ export * from "./workspaces.js";
 export * from "./groups.js";
 export * from "./pages.js";
 export * from "./covers.js";
+export * from "./images.js";
 export * from "./users.js";
 export * from "./databases.js";
 export * from "./calculations.js";

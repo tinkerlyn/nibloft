@@ -74,7 +74,7 @@ export function RecentPagesView({ extension }: NodeViewProps) {
             data-recent={p.id}
             className="flex w-36 shrink-0 snap-start flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-sm transition hover:shadow-md dark:border-neutral-800 dark:bg-neutral-900"
           >
-            <div className="h-12 bg-neutral-100 dark:bg-neutral-800">{p.cover && <CoverFill cover={p.cover} position={p.coverPosition} />}</div>
+            <div className="h-12 bg-neutral-100 dark:bg-neutral-800">{p.cover && <CoverFill cover={p.cover} position={p.coverPosition} sizes="144px" />}</div>
             <div className="-mt-4 flex flex-1 flex-col gap-1 px-3 pb-3">
               <span className="text-2xl leading-none">{pageIcon(p.icon) ?? (p.kind === "database" ? "🗃" : <FileText size={22} className="text-neutral-400" />)}</span>
               <span className="line-clamp-2 text-sm font-medium">{pageTitle(p.title)}</span>

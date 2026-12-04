@@ -162,7 +162,8 @@ export function GalleryView(props: MoreViewProps) {
           {preview && (
             <div className={`${coverBox} w-full shrink-0 overflow-hidden border-b border-neutral-100 bg-neutral-50 dark:border-neutral-700/60 dark:bg-neutral-900/40`} data-preview>
               {row.cover ? (
-                <CoverFill cover={coverUrl(row.cover)} position={row.coverPosition} />
+                // A card is at most twice its narrowest width (two would fit otherwise).
+                <CoverFill cover={coverUrl(row.cover)} position={row.coverPosition} sizes={`${CARD_WIDTH[size] * 2}px`} />
               ) : (
                 <div className="flex h-full items-center justify-center text-4xl text-neutral-300 dark:text-neutral-600">
                   {pageIcon(row.icon) ?? <FileText size={32} strokeWidth={1.5} />}
