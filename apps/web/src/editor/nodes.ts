@@ -426,6 +426,31 @@ export const Toggle = Details.extend({
       },
     };
   },
+  addNodeView() {
+    const make = this.parent?.();
+    if (!make) return null;
+    // The view of tiptap's toggle keeps the attributes it was drawn with: a toggle turned into one with another
+    // heading (or given a color) showed it only once the page was opened again. They follow the toggle here.
+    return (props) => {
+      const view = make(props);
+      const { dom, update } = view;
+      if (!(dom instanceof HTMLElement) || !update) return view;
+      return {
+        ...view,
+        update: (node, ...rest) => {
+          if (!update(node, ...rest)) return false;
+          for (const [name, value] of [
+            ["data-level", node.attrs.level],
+            ["data-color", node.attrs.color],
+          ] as const) {
+            if (value) dom.setAttribute(name, String(value));
+            else dom.removeAttribute(name);
+          }
+          return true;
+        },
+      };
+    };
+  },
   addCommands() {
     return {
       ...this.parent?.(),

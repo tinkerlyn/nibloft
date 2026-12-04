@@ -38,6 +38,11 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Fixed
 
+- **Turn into** (in a block's menu, from its dots) is offered for toggles and toggle headings too, and lists every
+  block of text the "/" menu has: toggles and toggle headings 1–3 were missing. A toggle turned into another toggle
+  keeps what it holds; turned into anything else, its title becomes that block and what it held follows it. A line,
+  list item or quote turned into a toggle becomes its title, its other lines go inside. A toggle given another heading
+  or a color shows it at once, not only after the page is opened again.
 - A list item in a toggle (in a tab, a column or the page) keeps its block handle while the pointer goes left to it: on
   the way, over the item's bullet, the handle jumped up to the toggle's title, so the item's own couldn't be reached.
 - The block handle ("+" and dots) is level with the middle of the block's first line, instead of a little above it

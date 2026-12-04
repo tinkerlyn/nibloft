@@ -20,6 +20,7 @@ import {
   Lightbulb,
   Link,
   List,
+  ListCollapse,
   ListOrdered,
   MessageSquare,
   Palette,
@@ -308,6 +309,10 @@ const KINDS: { kind: TurnInto; label: () => string; icon: ReactNode }[] = [
   { kind: "taskList", label: () => t("command.todo"), icon: <CheckSquare size={16} /> },
   { kind: "blockquote", label: () => t("command.quote"), icon: <Quote size={16} /> },
   { kind: "callout", label: () => t("command.callout"), icon: <Lightbulb size={16} /> },
+  { kind: "toggle", label: () => t("command.toggle"), icon: <ListCollapse size={16} /> },
+  { kind: "toggleH1", label: () => t("command.toggleH1"), icon: <ListCollapse size={16} /> },
+  { kind: "toggleH2", label: () => t("command.toggleH2"), icon: <ListCollapse size={16} /> },
+  { kind: "toggleH3", label: () => t("command.toggleH3"), icon: <ListCollapse size={16} /> },
   { kind: "codeBlock", label: () => t("command.code"), icon: <Code size={16} /> },
 ];
 
@@ -620,7 +625,7 @@ function BlockMenu({
             <ChevronLeft size={14} /> {sub === "turn" ? t("block.turnInto") : sub === "repeat" ? t("task.repeat") : t("block.color")}
           </button>
         )}
-        <div className={sub === "color" && !query ? "max-h-80 overflow-y-auto" : undefined}>
+        <div className={(sub === "color" || sub === "turn") && !query ? "max-h-80 overflow-y-auto" : undefined}>
           {shown.map((a, i) => (
             <div key={a.id}>
               {(a.id === "link" || a.id === "comment" || a.id === "delete" || (group && a.id === "copy")) && !query && (
