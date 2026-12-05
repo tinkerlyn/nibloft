@@ -25,6 +25,7 @@ import { TextColorPanel } from "./TextColorMenu";
 import { selectionColors } from "./textColors";
 import { selectionMenus } from "../plugins/registry";
 import { runSelectionAction, SelectionMenuEntries } from "../plugins/SelectionMenus";
+import { openLinkEditor } from "./LinkEditor";
 
 const LIST_ITEMS = ["listItem", "taskItem"];
 
@@ -181,20 +182,7 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
       <ToolButton label={t("editor.italic")} active={state.italic} onClick={run(() => editor.chain().focus().toggleItalic().run())}>
         <Italic size={18} />
       </ToolButton>
-      <ToolButton
-        label={t("editor.link")}
-        active={state.link}
-        onClick={run(() => {
-          if (state.link) return editor.chain().focus().unsetLink().run();
-          const url = prompt(t("editor.linkPrompt"));
-          if (url)
-            editor
-              .chain()
-              .focus()
-              .setLink({ href: /^[a-z]+:/i.test(url) ? url : `https://${url}` })
-              .run();
-        })}
-      >
+      <ToolButton label={t("editor.link")} active={state.link} onClick={run(() => openLinkEditor(editor))}>
         <LinkIcon size={18} />
       </ToolButton>
       <ToolButton label={t("editor.textColor")} active={colors || state.colored} onClick={() => setColors((o) => !o)}>

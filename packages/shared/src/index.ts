@@ -24,6 +24,7 @@ export * from "./recurrence.js";
 export * from "./taskRepeat.js";
 export * from "./tasks.js";
 export * from "./video.js";
+export * from "./links.js";
 export * from "./inbox.js";
 export * from "./backups.js";
 export * from "./mail.js";

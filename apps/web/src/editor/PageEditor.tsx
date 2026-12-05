@@ -24,6 +24,7 @@ import { usePlugins } from "../plugins/registry";
 import type { ClientPluginInfo } from "@nibloft/shared";
 import { t } from "@nibloft/shared";
 import { MobileToolbar } from "./MobileToolbar";
+import { LinkEditorHost, openLinkEditor } from "./LinkEditor";
 import { SelectionPanels } from "./selectionPanel";
 import { PluginSelectionButtons } from "../plugins/SelectionMenus";
 import { PagePanels } from "../plugins/PagePanels";
@@ -359,6 +360,8 @@ function CollabEditor({
       {/* Round buttons of plugins at the bottom right (the AI assistant's chat…). */}
       {editor && <PagePanels editor={editor} pageId={page.id} title={page.title} canEdit={canEdit} touch={touch} />}
       {editor && canEdit && <TableMenu editor={editor} />}
+      {/* Links: their toolbar, the menu after pasting one, their dialog. */}
+      {editor && editable && <LinkEditorHost editor={editor} pageId={page.id} />}
       {editor && editable && !touch && (
         <BlockHandle
           editor={editor}
@@ -449,20 +452,7 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
         <Code size={15} />
       </button>
       <TextColorButton editor={editor} />
-      <button
-        className={btn(state.link)}
-        title={t("editor.link")}
-        onClick={() => {
-          if (state.link) return editor.chain().focus().unsetLink().run();
-          const url = prompt(t("editor.linkPrompt"));
-          if (url)
-            editor
-              .chain()
-              .focus()
-              .setLink({ href: /^[a-z]+:/i.test(url) ? url : `https://${url}` })
-              .run();
-        }}
-      >
+      <button className={btn(state.link)} title={t("editor.link")} onClick={() => openLinkEditor(editor)}>
         <LinkIcon size={15} />
       </button>
       {onComment && (

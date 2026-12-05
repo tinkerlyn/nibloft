@@ -28,6 +28,7 @@ import { BlockAttributes } from "./blockAttrs";
 import { HandleTargets } from "./handleTargets";
 import { ColumnResize } from "./columnResize";
 import { LinkClicks } from "./linkClicks";
+import { LinkCards, LinkChip, LinkEditing, LinkPaste, NibloftLink } from "./links";
 import { ImageViewer } from "./imageViewer";
 import { NibloftImage } from "./imageBlock";
 import { Highlight, TextColor } from "./textColors";
@@ -57,7 +58,8 @@ export function baseExtensions(opts: {
     StarterKit.configure({
       // Yjs has its own undo history.
       undoRedo: opts.collaborative ? false : undefined,
-      link: { openOnClick: !opts.collaborative, autolink: true, HTMLAttributes: { rel: "noopener noreferrer nofollow", target: "_blank" } },
+      // Replaced below by the one that can have an icon.
+      link: false,
       heading: { levels: [1, 2, 3] },
       // Where a dragged block will land: drawn by .nt-dropcursor (index.css).
       dropcursor: { color: false, width: 3, class: "nt-dropcursor" },
@@ -66,6 +68,12 @@ export function baseExtensions(opts: {
       // A synced block ends with its last block, without the empty line pages keep at their end.
       ...(opts.syncedAncestors?.length ? { trailingNode: false as const } : {}),
     }),
+    NibloftLink.configure({ openOnClick: !opts.collaborative, autolink: true, HTMLAttributes: { rel: "noopener noreferrer nofollow", target: "_blank" } }),
+    LinkChip.configure({ navigate: opts.navigate ?? null }),
+    LinkCards,
+    LinkEditing,
+    // Pasting a web address offers to show it as a chip or a card.
+    ...(opts.collaborative ? [LinkPaste] : []),
     TextColor,
     Highlight,
     NibloftCodeBlock,

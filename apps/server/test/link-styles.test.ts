@@ -1,0 +1,137 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import * as Y from "yjs";
+import { isBareUrl, linkCards, normalizeHref, safeHref } from "@nibloft/shared";
+import { Client, makeApp, setupAdmin } from "./helpers.js";
+import { extractLinkMeta, fallbackPreview, fetchLinkPreview } from "../src/link-preview.js";
+import { toMarkdown } from "../src/markdown.js";
+import { prosemirrorToText, setProsemirrorJSON, yDocToProsemirrorJSON, type ProseMirrorNode } from "../src/collab.js";
+import type { OutboundResponse } from "../src/net.js";
+
+const links = { file: () => null, page: () => null };
+const page = (content: ProseMirrorNode[]): ProseMirrorNode => ({ type: "doc", content });
+const chip = (href: string, title: string, icon: string | null = null): ProseMirrorNode => ({ type: "linkChip", attrs: { href, title, icon } });
+const cards = (list: unknown[]): ProseMirrorNode => ({ type: "linkCards", attrs: { cards: list } });
+
+describe("link addresses", () => {
+  it("keep what was typed, made usable", () => {
+    expect(normalizeHref("example.com/a")).toBe("https://example.com/a");
+    expect(normalizeHref(" https://example.com ")).toBe("https://example.com");
+    expect(normalizeHref("someone@example.com")).toBe("mailto:someone@example.com");
+    expect(normalizeHref("/page/123")).toBe("/page/123");
+    expect(normalizeHref("localhost:3000/x")).toBe("https://localhost:3000/x");
+    expect(normalizeHref("//example.com/a")).toBe("https://example.com/a");
+    for (const bad of ["", "javascript:alert(1)", "java\tscript:alert(1)", "data:text/html,x", "two words"]) expect(normalizeHref(bad), bad).toBeNull();
+  });
+
+  it("are only drawn when they can't run code", () => {
+    expect(safeHref("https://example.com")).toBe("https://example.com");
+    expect(safeHref("mailto:a@example.com")).toBe("mailto:a@example.com");
+    for (const bad of ["javascript:alert(1)", " JavaScript:x", "data:x", "//evil.example", 42, null]) expect(safeHref(bad), String(bad)).toBeUndefined();
+  });
+
+  it("are recognised when pasted alone", () => {
+    expect(isBareUrl("https://example.com/a?b=c")).toBe(true);
+    expect(isBareUrl("see https://example.com")).toBe(false);
+    expect(isBareUrl("example.com")).toBe(false);
+  });
+
+  it("cards keep only what they can have", () => {
+    expect(linkCards([{ href: "https://a.example", title: "A", image: 3, extra: "x" }, null, "x"])).toEqual([
+      { href: "https://a.example", title: "A", description: "", image: null, icon: null },
+    ]);
+    expect(linkCards("nope")).toEqual([]);
+  });
+});
+
+describe("link previews", () => {
+  const base = new URL("https://www.example.com/articles/1");
+
+  it("read the page's title, description, image and icon", () => {
+    const html = `<html><head>
+      <title>Plain title</title>
+      <meta property="og:title" content="Open &amp; Graph">
+      <meta name="description" content="What it is about">
+      <meta property="og:image" content="/img/cover.png">
+      <meta property="og:site_name" content="Example">
+      <link rel="apple-touch-icon" href="/touch.png">
+      <link rel="shortcut icon" href="/favicon.png">
+    </head></html>`;
+    expect(extractLinkMeta(html, base)).toEqual({
+      url: base.href,
+      title: "Open & Graph",
+      description: "What it is about",
+      image: "https://www.example.com/img/cover.png",
+      icon: "https://www.example.com/favicon.png",
+      site: "Example",
+    });
+  });
+
+  it("fall back on the address itself", () => {
+    expect(extractLinkMeta("<p>nothing</p>", base)).toEqual({ ...fallbackPreview(base), url: base.href });
+    expect(fallbackPreview(base)).toMatchObject({ title: "example.com", icon: "https://www.example.com/favicon.ico", image: null });
+    // An image that would run code is left out.
+    expect(extractLinkMeta(`<meta property="og:image" content="javascript:alert(1)">`, base).image).toBeNull();
+  });
+
+  it("are read through the guarded request, and survive a failure", async () => {
+    const html = Buffer.from(`<title>Caf\xe9</title>`, "latin1");
+    const answer = (body: Buffer, type: string): OutboundResponse => ({
+      status: 200,
+      ok: true,
+      url: new URL("https://latin.example/"),
+      headers: { "content-type": type },
+      body,
+    });
+    expect((await fetchLinkPreview(new URL("https://latin.example/"), async () => answer(html, "text/html; charset=iso-8859-1"))).title).toBe("Café");
+    const failing = await fetchLinkPreview(new URL("https://down.example/x"), async () => {
+      throw new Error("refused");
+    });
+    expect(failing).toMatchObject({ title: "down.example", url: "https://down.example/x" });
+  });
+});
+
+describe("link chips and cards", () => {
+  const doc = page([
+    { type: "paragraph", content: [{ type: "text", text: "See " }, chip("https://example.com", "Example [site]")] },
+    cards([
+      { href: "https://a.example", title: "Alpha", description: "First one", image: null, icon: null },
+      { href: "javascript:alert(1)", title: "Bad", description: "", image: null, icon: null },
+    ]),
+  ]);
+
+  it("are exported to Markdown as links", () => {
+    expect(toMarkdown(doc, links)).toBe("See [Example \\[site\\]](https://example.com)\n\n- [Alpha](https://a.example) — First one\n- Bad");
+  });
+
+  it("are found by search", () => {
+    expect(prosemirrorToText(doc)).toBe("See Example [site]\nAlpha First one\nBad");
+  });
+
+  it("keep their cards through the shared document", () => {
+    const y = new Y.Doc();
+    setProsemirrorJSON(y, doc);
+    expect(linkCards(yDocToProsemirrorJSON(y).content?.[1]?.attrs?.cards)).toHaveLength(2);
+  });
+});
+
+describe("GET /api/link-preview", () => {
+  let app: FastifyInstance;
+  let boris: Client;
+  beforeEach(async () => {
+    app = await makeApp();
+    boris = await setupAdmin(app);
+  });
+  afterEach(async () => {
+    await app.close();
+  });
+
+  it("needs a session and a web address, and never reads the local network", async () => {
+    expect((await app.inject({ method: "GET", url: "/api/link-preview?url=https://example.com" })).statusCode).toBe(401);
+    expect((await boris.get("/api/link-preview?url=javascript:alert(1)")).statusCode).toBe(400);
+    expect((await boris.get("/api/link-preview?url=nope")).statusCode).toBe(400);
+    const local = await boris.get(`/api/link-preview?url=${encodeURIComponent("http://127.0.0.1:1/secret")}`);
+    expect(local.statusCode).toBe(200);
+    expect(local.json().preview).toMatchObject({ title: "127.0.0.1", description: "", image: null });
+  });
+});

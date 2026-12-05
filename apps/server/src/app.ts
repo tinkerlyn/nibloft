@@ -11,6 +11,7 @@ import { createCollab, registerCollabRoute, type Collab } from "./collab.js";
 import { syncMentions } from "./mentions.js";
 import { attachmentRoutes } from "./routes/attachments.js";
 import { coverRoutes } from "./routes/covers.js";
+import { linkPreviewRoutes } from "./routes/link-preview.js";
 import { createCoverSearch, type CoverEndpoints, type CoverSearch } from "./covers.js";
 import { databaseRoutes } from "./routes/databases.js";
 import { cleanOrphanFiles } from "./attachments.js";
@@ -432,6 +433,7 @@ export async function buildApp(opts: {
   await app.register(publicRoutes, { prefix: "/api/public" });
   await app.register(attachmentRoutes, { prefix: "/api" });
   await app.register(coverRoutes, { prefix: "/api" });
+  await app.register(linkPreviewRoutes, { prefix: "/api" });
   await app.register(databaseRoutes, { prefix: "/api/databases" });
   await app.register(exportRoutes, { prefix: "/api" });
   await app.register(searchRoutes, { prefix: "/api/search" });

@@ -10,6 +10,14 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **Links, three ways**: a link can be shown as text (as before), as a **chip** (an icon and a name in a small box,
+  in the line) or as **cards** (image, title and description, side by side like a gallery, opening in a new tab).
+  Pointing at a link, or putting the cursor in it, shows its toolbar: open, switch style, edit, copy, remove. The
+  link's dialog (also Ctrl/Cmd+K, the link button, `/link` and `/link cards`) edits its address, its text, its icon
+  (an emoji, an uploaded icon or the site's), and a card's description and image (uploaded, or the page's own).
+  Pasting a web address offers to show it as a chip or a card; both fill in their title, image and icon from the
+  linked page, read by the server (never on the local network). Links placed one after another as cards share one
+  grid; drag a card to reorder. Exported to Markdown as links.
 - **Tabs block** (`/tabs`): a row of tabs in a page, each holding any blocks, one shown at a time. Tabs are added,
   renamed, reordered (by dragging or from their menu) and deleted in the row of tabs, with the keyboard too. Which tab
   is open is each reader's own, as with toggles. Links to a block, the table of contents, comments, search results

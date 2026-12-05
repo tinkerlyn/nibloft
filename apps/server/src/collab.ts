@@ -3,7 +3,7 @@ import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
 import type {} from "@fastify/websocket";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
-import { atLeast, drawingText } from "@nibloft/shared";
+import { atLeast, drawingText, linkCards } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
@@ -112,6 +112,11 @@ const BLOCK_TYPES = new Set(["paragraph", "heading", "listItem", "taskItem", "bl
 export function prosemirrorToText(node: ProseMirrorNode): string {
   if (node.type === "text") return node.text ?? "";
   if (node.type === "pageLink" || node.type === "pageMention") return String(node.attrs?.title ?? "");
+  if (node.type === "linkChip") return String(node.attrs?.title ?? "");
+  if (node.type === "linkCards")
+    return linkCards(node.attrs?.cards)
+      .map((c) => [c.title, c.description].filter(Boolean).join(" "))
+      .join("\n");
   if (node.type === "dateMention") return String(node.attrs?.date ?? "").replace("T", " ");
   if (node.type === "userMention") return `@${String(node.attrs?.name ?? "")}`;
   if (node.type === "drawing") return drawingText(node.attrs?.strokes);

@@ -25,6 +25,7 @@ import { BlockShortcuts } from "./blockActions";
 import { insertFiles } from "./upload";
 import { colorFor } from "./PageEditor";
 import { copySyncedBlock, unsyncBlock, type SyncedBlockOptions } from "./syncedBlock";
+import { LinkEditorHost } from "./LinkEditor";
 
 export const syncedKey = (id: string) => ["synced-block", id] as const;
 
@@ -268,6 +269,7 @@ function InnerEditor({
   return (
     <div data-synced-inner="">
       <EditorContent editor={editor} />
+      {editor && editable && <LinkEditorHost editor={editor} pageId={id} />}
     </div>
   );
 }

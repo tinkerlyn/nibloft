@@ -1,5 +1,5 @@
 import type { ProseMirrorNode } from "./collab.js";
-import { calendarSources, drawingStrokes, drawingToSvg, t as translate } from "@nibloft/shared";
+import { calendarSources, drawingStrokes, drawingToSvg, linkCards, safeHref, t as translate } from "@nibloft/shared";
 
 /** How links of an exported page point to the other files of the export. */
 export interface MarkdownLinks {
@@ -34,6 +34,11 @@ function inline(nodes: ProseMirrorNode[] | undefined, links: MarkdownLinks): str
         const title = String(n.attrs?.title || translate("common.untitled"));
         const target = links.page(String(n.attrs?.pageId ?? ""));
         return target ? `[${escapeText(title)}](${dest(target)})` : escapeText(title);
+      }
+      if (n.type === "linkChip") {
+        const title = escapeText(String(n.attrs?.title || n.attrs?.href || ""));
+        const href = safeHref(n.attrs?.href);
+        return href ? `[${title}](${dest(href)})` : title;
       }
       if (n.type === "dateMention") return escapeText(String(n.attrs?.date ?? "").replace("T", " "));
       if (n.type === "userMention") return escapeText(`@${String(n.attrs?.name ?? "")}`);
@@ -168,6 +173,15 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
     }
     case "tableOfContents":
       return "";
+    case "linkCards":
+      // A list of links, each with its description.
+      return linkCards(n.attrs?.cards)
+        .map((c) => {
+          const title = escapeText(c.title || c.href);
+          const href = safeHref(c.href);
+          return `- ${href ? `[${title}](${dest(href)})` : title}${c.description ? ` — ${escapeText(c.description)}` : ""}`;
+        })
+        .join("\n");
     case "video":
       return n.attrs?.src ? `[🎬 ${translate("video.title")}](${dest(fileUrl(n.attrs.src, links))})` : "";
     case "drawing":

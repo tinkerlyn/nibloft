@@ -255,7 +255,7 @@ body {
 .nibloft-content h3 {
   @apply mt-4 text-xl font-semibold;
 }
-.nibloft-content a:not(.page-link):not(.file-attachment):not(.home-widget a):not(.calendar-block a) {
+.nibloft-content a:not(.page-link):not(.file-attachment):not(.link-chip):not(.link-cards-block a):not(.home-widget a):not(.calendar-block a) {
   @apply cursor-pointer text-blue-600 underline decoration-blue-300 underline-offset-2 dark:text-blue-400;
 }
 .nibloft-content ul {
@@ -991,6 +991,41 @@ body.nt-resizing-columns * {
 }
 .nibloft-content .page-link-private {
   @apply cursor-default text-neutral-400 no-underline;
+}
+/* A link's icon, before its text: an emoji, an uploaded icon or the site's. */
+.nibloft-content .link-icon {
+  @apply mr-[0.2em] inline-block no-underline;
+}
+.nibloft-content .link-icon img,
+.nibloft-content .link-chip-icon img {
+  @apply m-0 inline-block h-[1em] w-[1em] rounded-[3px] object-contain align-[-0.125em];
+}
+/* A link drawn as a small box in the text: icon and name. */
+.nibloft-content .link-chip {
+  @apply mx-px inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-neutral-200 bg-neutral-50 px-2 py-0.5 align-middle font-medium text-neutral-800 no-underline transition-colors hover:border-neutral-300 hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-800/60 dark:text-neutral-100 dark:hover:border-neutral-600 dark:hover:bg-neutral-800;
+  line-height: 1.6;
+}
+.nibloft-content .link-chip-icon {
+  @apply inline-flex shrink-0 items-center;
+}
+.nibloft-content .link-chip-title {
+  @apply truncate;
+}
+.nibloft-content .link-chip.ProseMirror-selectednode {
+  @apply ring-2 ring-blue-400;
+}
+/* Link cards: a grid, like a gallery. */
+.nibloft-content .link-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13.5rem), 1fr));
+  @apply gap-3;
+}
+.nibloft-content .link-card img {
+  @apply m-0 max-w-full rounded-none;
+}
+.nibloft-content .link-card-drop::before {
+  content: "";
+  @apply absolute top-0 bottom-0 -left-2 w-0.5 rounded bg-blue-500;
 }
 /* A synced block: a thin frame on hover, and its bar ("Synced in 3 pages", copy, unsync) at its top right. */
 .nibloft-content .synced-block {

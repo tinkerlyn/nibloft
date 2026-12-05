@@ -7,7 +7,9 @@ import {
   Heading2,
   Heading3,
   Image as ImageIcon,
+  Link,
   Link2,
+  LayoutGrid,
   List,
   ListOrdered,
   Minus,
@@ -56,6 +58,7 @@ import { insertFiles, insertUploaded, pickFiles } from "./upload";
 import { fileSources } from "../plugins/registry";
 import { t } from "@nibloft/shared";
 import { pageIcon } from "../lib/icons";
+import { openLinkEditor } from "./LinkEditor";
 
 export interface CommandContext {
   pageId: string;
@@ -198,6 +201,26 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       <Brush size={16} />,
       (e, r) => del(e, r).insertDrawing().run(),
       "dessin draw sketch croquis whiteboard tableau blanc canvas miro pen stylo",
+    ),
+    item(
+      "Link",
+      t("command.webLink"),
+      <Link size={16} />,
+      (e, r) => {
+        del(e, r).run();
+        openLinkEditor(e, { kind: "insert", pos: e.state.selection.from });
+      },
+      "url web address href lien adresse chip bookmark",
+    ),
+    item(
+      "Link cards",
+      t("command.linkCards"),
+      <LayoutGrid size={16} />,
+      (e, r) => {
+        del(e, r).run();
+        openLinkEditor(e, { kind: "insert", pos: e.state.selection.from, style: "card" });
+      },
+      "bookmark card gallery url web preview lien carte signet galerie aperçu",
     ),
     item(
       "Video",

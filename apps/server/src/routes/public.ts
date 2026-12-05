@@ -11,7 +11,7 @@ import { getChain, getPageRole, isTrashed } from "../permissions.js";
 import { inlineSyncedBlocks } from "../synced-blocks.js";
 import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
 import { enrichRows, listProperties, listViews, loadDatabase, toRow } from "../databases.js";
-import { atLeast, calendarSources, publicLinkUnlockInput, t } from "@nibloft/shared";
+import { atLeast, calendarSources, linkCards, publicLinkUnlockInput, t } from "@nibloft/shared";
 
 /** Read-only access through a public link. No account needed. */
 export const publicRoutes: FastifyPluginAsync = async (app) => {
@@ -104,6 +104,12 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       attrs.images = attrs.images.map((src) =>
         typeof src === "string" ? src.replace(/^\/api\/attachments\/([0-9a-f-]{36})/, `/api/public/${link.token}/attachments/$1`) : src,
       );
+    // Link cards' images, uploaded to the page, are served through the link too.
+    if (attrs && node.type === "linkCards")
+      attrs.cards = linkCards(attrs.cards).map((c) => ({
+        ...c,
+        image: c.image ? c.image.replace(/^\/api\/attachments\/([0-9a-f-]{36})/, `/api/public/${link.token}/attachments/$1`) : c.image,
+      }));
     if (attrs && "databaseId" in attrs) Object.assign(attrs, { databaseId: null, viewId: null });
     if (attrs) {
       for (const key of ["src", "url"]) {
