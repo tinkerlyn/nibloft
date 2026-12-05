@@ -10,6 +10,10 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **Compact database blocks**: a database or linked view in a page has a ⋯ menu at the right of its title, with
+  "Hide layout selectors" (the view tabs and their +) and "Hide action buttons" (Filter, Sort, Group, Properties,
+  Templates, Automations, the filter chips). With both on, the rows come right under the title, for narrow places such
+  as columns. The filters, sorts and groups still apply. Each block keeps its own choice, also on public links.
 - **Links, three ways**: a link can be shown as text (as before), as a **chip** (an icon and a name in a small box,
   in the line) or as **cards** (image, title and description, side by side like a gallery, opening in a new tab).
   Pointing at a link, or putting the cursor in it, shows its toolbar: open, switch style, edit, copy, remove. The

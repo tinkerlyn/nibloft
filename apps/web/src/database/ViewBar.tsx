@@ -54,6 +54,12 @@ import { api } from "../lib/api";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
+/** Parts of the database's bar a block leaves out: the view tabs, and the filter, sort… buttons. */
+export interface Chrome {
+  hideViews?: boolean;
+  hideTools?: boolean;
+}
+
 export const viewTypeLabel = (type: ViewType) => t(`view.${type}` as MessageKey);
 
 const VIEW_ICONS: Record<ViewType, typeof Table2> = { table: Table2, board: SquareKanban, list: List, gallery: LayoutGrid, calendar: CalendarDays, timeline: GanttChart };
@@ -76,6 +82,7 @@ export function ViewBar({
   actions,
   editable,
   rowsEditable = editable,
+  chrome,
 }: {
   data: DatabaseData;
   view: DatabaseViewInfo;
@@ -85,6 +92,8 @@ export function ViewBar({
   editable: boolean;
   /** The rows can be changed (still true when the database is locked). */
   rowsEditable?: boolean;
+  /** Parts left out, for a database shown in a small space. */
+  chrome?: Chrome;
 }) {
   const [menu, setMenu] = useState<{ kind: "view" | "add" | "filter" | "sort" | "group" | "date" | "props" | "more" | "templates"; anchor: HTMLElement } | null>(null);
   const close = () => setMenu(null);
@@ -108,10 +117,14 @@ export function ViewBar({
 
   // Only one tab row when there is a single view and nothing to configure.
   if (!actions && data.views.length < 2) return null;
+  const showViews = !chrome?.hideViews;
+  // The filters, sorts… still apply when their buttons are hidden.
+  const showTools = !!actions && !chrome?.hideTools;
+  if (!showViews && !showTools) return null;
 
   return (
     <div className="flex flex-wrap items-center gap-1 border-b border-neutral-200 pb-1 text-sm dark:border-neutral-800">
-      <div role="tablist" aria-label={t("view.tabs")} className="flex min-w-0 flex-wrap items-center gap-0.5">
+      <div role="tablist" aria-label={t("view.tabs")} className={`${showViews ? "flex" : "hidden"} min-w-0 flex-wrap items-center gap-0.5`}>
         {data.views.map((v) => (
           <button
             key={v.id}
@@ -143,7 +156,7 @@ export function ViewBar({
           <Lock size={12} /> {t("lock.badge")}
         </span>
       )}
-      {actions && (
+      {showTools && (
         <div className="ml-auto flex items-center gap-0.5" data-print-hide>
           {!editable && rowsEditable && (
             <button className={tool(false)} onClick={() => setAutomations(true)} data-automations-button>
@@ -258,7 +271,7 @@ export function ViewBar({
           }}
         />
       )}
-      {actions && (simpleFilters.length > 0 || advancedFilters.length > 0) && (
+      {showTools && (simpleFilters.length > 0 || advancedFilters.length > 0) && (
         <FilterBar data={data} config={config} editable={editable} onChange={save} focus={filterFocus} setFocus={setFilterFocus} />
       )}
       {menu?.kind === "sort" && (

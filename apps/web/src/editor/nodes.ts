@@ -218,6 +218,9 @@ export const DatabaseBlock = Node.create<{ publicToken: string | null; pageId: s
       pageId: { default: null },
       linked: { default: false, parseHTML: (el) => el.dataset.linked === "true", renderHTML: (a) => (a.linked ? { "data-linked": "true" } : {}) },
       linkId: { default: null, parseHTML: (el) => el.dataset.linkId || null, renderHTML: (a) => (a.linkId ? { "data-link-id": a.linkId } : {}) },
+      // How the block is shown, for small spaces: without its view tabs, without its filter, sort… buttons.
+      hideViews: { default: false, parseHTML: (el) => el.dataset.hideViews === "true", renderHTML: (a) => (a.hideViews ? { "data-hide-views": "true" } : {}) },
+      hideTools: { default: false, parseHTML: (el) => el.dataset.hideTools === "true", renderHTML: (a) => (a.hideTools ? { "data-hide-tools": "true" } : {}) },
     };
   },
   parseHTML() {

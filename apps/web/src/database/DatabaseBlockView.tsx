@@ -1,14 +1,16 @@
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { Link } from "react-router-dom";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, Link2 } from "lucide-react";
+import { ExternalLink, Link2, MoreHorizontal } from "lucide-react";
 import { atLeast, type DatabaseData, type ViewOwner } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";
 import { pageIcon } from "../lib/icons";
 import { DatabaseTable, DatabaseViews } from "./DatabaseTable";
 import { dbKey, useDatabase, useDatabaseList } from "./hooks";
+import { Popover } from "./Popover";
+import type { Chrome } from "./ViewBar";
 import { t } from "@nibloft/shared";
 
 /** Database embedded in a page's content. */
@@ -19,6 +21,9 @@ export function DatabaseBlockView({ node, extension, editor, updateAttributes }:
   const linkId = node.attrs.linkId as string | null;
   // A linked view's own views: they belong to this block in this page.
   const owner = node.attrs.linked && hostId && linkId ? { pageId: hostId, blockId: linkId } : null;
+  const chrome: Chrome = { hideViews: !!node.attrs.hideViews, hideTools: !!node.attrs.hideTools };
+  // Only the page's editors change how the block is shown.
+  const menu = editor.isEditable ? <BlockMenu chrome={chrome} onChange={(patch) => updateAttributes(patch)} /> : null;
   if (node.attrs.linked)
     return (
       <NodeViewWrapper className="database-block my-4" contentEditable={false} data-drag-handle="" data-linked-view="">
@@ -27,9 +32,9 @@ export function DatabaseBlockView({ node, extension, editor, updateAttributes }:
         ) : !pageId ? (
           <div className="rounded border border-dashed border-neutral-300 px-3 py-2 text-sm text-neutral-500 dark:border-neutral-700">🔒 {t("database.private")}</div>
         ) : token ? (
-          <PublicDatabase id={pageId} token={token} owner={owner} />
+          <PublicDatabase id={pageId} token={token} owner={owner} chrome={chrome} />
         ) : (
-          <LinkedDatabase id={pageId} owner={owner} />
+          <LinkedDatabase id={pageId} owner={owner} chrome={chrome} menu={menu} />
         )}
       </NodeViewWrapper>
     );
@@ -38,31 +43,67 @@ export function DatabaseBlockView({ node, extension, editor, updateAttributes }:
       {!pageId ? (
         <div className="rounded border border-dashed border-neutral-300 px-3 py-2 text-sm text-neutral-500 dark:border-neutral-700">🔒 {t("database.private")}</div>
       ) : token ? (
-        <PublicDatabase id={pageId} token={token} />
+        <PublicDatabase id={pageId} token={token} chrome={chrome} />
       ) : (
-        <LiveDatabase id={pageId} />
+        <LiveDatabase id={pageId} chrome={chrome} menu={menu} />
       )}
     </NodeViewWrapper>
   );
 }
 
-function Heading({ title, to }: { title: string; to?: string }) {
-  const text = `🗃 ${pageTitle(title)}`;
-  return <div className="mb-1 text-lg font-semibold">{to ? <Link to={to} className="hover:underline">{text}</Link> : text}</div>;
-}
-
-function LiveDatabase({ id }: { id: string }) {
-  // Shares the cache with the table below, so this costs no extra request.
-  const db = useDatabase(id);
+/** How the block is shown: its view tabs and its filter, sort… buttons can be hidden, for small spaces. */
+function BlockMenu({ chrome, onChange }: { chrome: Chrome; onChange: (patch: Chrome) => void }) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const row = (on: boolean, label: string, onToggle: (on: boolean) => void, attr: string) => (
+    <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm font-normal hover:bg-neutral-100 dark:hover:bg-neutral-800" {...{ [attr]: "" }}>
+      <span className="min-w-0 flex-1">{label}</span>
+      <input type="checkbox" role="switch" checked={on} onChange={(e) => onToggle(e.target.checked)} className="h-3.5 w-3.5 accent-blue-600" />
+    </label>
+  );
   return (
     <>
-      {db.data && (atLeast(db.data.role, "editor") ? <EditableHeading data={db.data} /> : <Heading title={db.data.title} to={`/page/${id}`} />)}
-      <DatabaseTable id={id} compact />
+      <button
+        data-print-hide
+        data-database-block-menu
+        aria-label={t("databaseBlock.options")}
+        title={t("databaseBlock.options")}
+        onClick={(e) => setAnchor(e.currentTarget)}
+        className="ml-auto shrink-0 rounded p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800"
+      >
+        <MoreHorizontal size={16} />
+      </button>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={240}>
+          {row(!!chrome.hideViews, t("databaseBlock.hideViews"), (on) => onChange({ hideViews: on }), "data-hide-views-option")}
+          {row(!!chrome.hideTools, t("databaseBlock.hideTools"), (on) => onChange({ hideTools: on }), "data-hide-tools-option")}
+        </Popover>
+      )}
     </>
   );
 }
 
-function EditableHeading({ data }: { data: DatabaseData }) {
+function Heading({ title, to, menu }: { title: string; to?: string; menu?: ReactNode }) {
+  const text = `🗃 ${pageTitle(title)}`;
+  return (
+    <div className="mb-1 flex items-center gap-1 text-lg font-semibold">
+      <span className="min-w-0 truncate">{to ? <Link to={to} className="hover:underline">{text}</Link> : text}</span>
+      {menu}
+    </div>
+  );
+}
+
+function LiveDatabase({ id, chrome, menu }: { id: string; chrome: Chrome; menu: ReactNode }) {
+  // Shares the cache with the table below, so this costs no extra request.
+  const db = useDatabase(id);
+  return (
+    <>
+      {db.data && (atLeast(db.data.role, "editor") ? <EditableHeading data={db.data} menu={menu} /> : <Heading title={db.data.title} to={`/page/${id}`} menu={menu} />)}
+      <DatabaseTable id={id} compact chrome={chrome} />
+    </>
+  );
+}
+
+function EditableHeading({ data, menu }: { data: DatabaseData; menu?: ReactNode }) {
   const qc = useQueryClient();
   const [title, setTitle] = useState(data.title);
   const save = async () => {
@@ -85,6 +126,7 @@ function EditableHeading({ data }: { data: DatabaseData }) {
       <Link data-print-hide to={`/page/${data.id}`} title={t("database.openFull")} className="rounded p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800">
         <ExternalLink size={16} />
       </Link>
+      {menu}
     </div>
   );
 }
@@ -93,18 +135,18 @@ function EditableHeading({ data }: { data: DatabaseData }) {
  * A database shown with views of its own. The title is the original's, and leads to it: renaming it here would rename
  * the database everywhere.
  */
-function LinkedDatabase({ id, owner }: { id: string; owner: ViewOwner | null }) {
+function LinkedDatabase({ id, owner, chrome, menu }: { id: string; owner: ViewOwner | null; chrome: Chrome; menu: ReactNode }) {
   const db = useDatabase(id, owner);
   if (db.isError) return <div className="rounded border border-dashed border-neutral-300 px-3 py-2 text-sm text-neutral-500 dark:border-neutral-700">🔒 {t("linkedView.unavailable")}</div>;
   return (
     <>
-      {db.data && <LinkedHeading title={db.data.title} icon={db.data.icon} to={`/page/${id}`} />}
-      <DatabaseTable id={id} compact owner={owner} />
+      {db.data && <LinkedHeading title={db.data.title} icon={db.data.icon} to={`/page/${id}`} menu={menu} />}
+      <DatabaseTable id={id} compact owner={owner} chrome={chrome} />
     </>
   );
 }
 
-function LinkedHeading({ title, icon, to }: { title: string; icon: string | null; to?: string }) {
+function LinkedHeading({ title, icon, to, menu }: { title: string; icon: string | null; to?: string; menu?: ReactNode }) {
   const text = (
     <>
       <span>{pageIcon(icon) ?? "🗃"}</span>
@@ -123,6 +165,7 @@ function LinkedHeading({ title, icon, to }: { title: string; icon: string | null
       ) : (
         text
       )}
+      {menu}
     </div>
   );
 }
@@ -162,7 +205,7 @@ function LinkedViewSetup({ editable, onPick }: { editable: boolean; onPick: (id:
   );
 }
 
-export function PublicDatabase({ id, token, owner }: { id: string; token: string; owner?: ViewOwner | null }) {
+export function PublicDatabase({ id, token, owner, chrome }: { id: string; token: string; owner?: ViewOwner | null; chrome?: Chrome }) {
   const suffix = owner ? `?${new URLSearchParams({ page: owner.pageId, block: owner.blockId })}` : "";
   const q = useQuery({
     queryKey: ["public", token, "database", id, owner?.blockId ?? null],
@@ -172,7 +215,7 @@ export function PublicDatabase({ id, token, owner }: { id: string; token: string
   return (
     <>
       {owner ? <LinkedHeading title={q.data.title} icon={q.data.icon} /> : <Heading title={q.data.title} />}
-      <DatabaseViews data={q.data} compact rowHref={(r) => `/p/${token}/${r.id}`} fileUrl={(f) => `/api/public/${token}/attachments/${f}`} />
+      <DatabaseViews data={q.data} compact chrome={chrome} rowHref={(r) => `/p/${token}/${r.id}`} fileUrl={(f) => `/api/public/${token}/attachments/${f}`} />
     </>
   );
 }

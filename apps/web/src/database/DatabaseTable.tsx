@@ -39,7 +39,7 @@ import { Popover } from "./Popover";
 import { newOption } from "./OptionPicker";
 import { formatCalc, numberFormatOf, typeLabel } from "./format";
 import { useActiveView, useDatabase, useDatabaseActions, useDatabaseList } from "./hooks";
-import { ViewBar } from "./ViewBar";
+import { ViewBar, type Chrome } from "./ViewBar";
 import { BoardView } from "./BoardView";
 import { RowCards } from "./RowCards";
 import { GalleryView, ListView } from "./MoreViews";
@@ -62,12 +62,12 @@ const DEFAULT_WIDTH = 180;
 const TITLE_WIDTH = 260;
 
 /** Table view of a database the user is signed in to. */
-export function DatabaseTable({ id, compact, owner }: { id: string; compact?: boolean; owner?: ViewOwner | null }) {
+export function DatabaseTable({ id, compact, owner, chrome }: { id: string; compact?: boolean; owner?: ViewOwner | null; chrome?: Chrome }) {
   const db = useDatabase(id, owner);
   const actions = useDatabaseActions(id, owner);
   if (db.isLoading) return <SkeletonLines count={5} className="py-4" />;
   if (db.isError || !db.data) return <div className="py-4 text-sm text-neutral-500">{t("database.notFound")}</div>;
-  return <DatabaseViews data={db.data} actions={actions} compact={compact} rowHref={(r) => `/page/${r.id}`} />;
+  return <DatabaseViews data={db.data} actions={actions} compact={compact} chrome={chrome} rowHref={(r) => `/page/${r.id}`} />;
 }
 
 type Actions = ReturnType<typeof useDatabaseActions>;
@@ -79,6 +79,8 @@ interface ViewProps {
   compact?: boolean;
   rowHref: (row: DatabaseRow) => string;
   fileUrl?: (id: string) => string;
+  /** Parts of the view bar left out (a database block in a small space). */
+  chrome?: Chrome;
 }
 
 /** A database with its view tabs: the chosen view filters, sorts and groups the rows, as a table or a board. */
@@ -95,7 +97,7 @@ export function DatabaseViews(props: ViewProps) {
   const rows = useMemo(() => applyView(ctx, view?.config ?? {}), [ctx, view?.config]);
   return (
     <div>
-      {view && <ViewBar data={data} view={view} onSelect={select} actions={actions} editable={viewsEditable} rowsEditable={editable} />}
+      {view && <ViewBar data={data} view={view} onSelect={select} actions={actions} editable={viewsEditable} rowsEditable={editable} chrome={props.chrome} />}
       {view?.type === "board" ? (
         <div className="pt-2">
           <BoardView {...props} view={view} ctx={ctx} rows={rows} editable={editable} viewEditable={viewsEditable} />
