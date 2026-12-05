@@ -1,7 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQueries } from "@tanstack/react-query";
-import { Bell, Copy, Home, Inbox, Library, ListChecks, Pin, PinOff, Plus, RefreshCw, Settings, Trash2, User, Users, Waypoints, X } from "lucide-react";
+import {
+  Bell,
+  Columns2,
+  Copy,
+  Home,
+  Inbox,
+  Library,
+  ListChecks,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Settings,
+  Trash2,
+  User,
+  Users,
+  Waypoints,
+  X,
+} from "lucide-react";
 import { t, type PageSummary } from "@nibloft/shared";
 import {
   activate,
@@ -26,6 +44,7 @@ import { PageGlyph } from "../lib/icons";
 import { Popover } from "../database/Popover";
 import { toElement, type MenuAnchor } from "./PageMenu";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
+import { hasSplitRoom, openInSidePane } from "../lib/panes";
 
 const TAB_TYPE = "application/x-nibloft-tab";
 
@@ -109,7 +128,7 @@ export function useTabsSync(userId: string | undefined) {
 }
 
 /** Titles and icons of the pages, from the lists the sidebar already has. */
-function usePageSummaries() {
+export function usePageSummaries() {
   const workspaces = useWorkspaces().data ?? [];
   const shared = useSharedPages().data;
   const lists = useQueries({
@@ -126,7 +145,7 @@ function usePageSummaries() {
 }
 
 /** What a tab shows: its title and icon. */
-function usePlace(path: string, pages: Map<string, PageSummary>): { title: string; icon: ReactNode } {
+export function usePlace(path: string, pages: Map<string, PageSummary>): { title: string; icon: ReactNode } {
   const pathname = path.split("?")[0]!;
   const pageId = /^\/page\/([^/]+)/.exec(pathname)?.[1] ?? "";
   const known = pages.get(pageId);
@@ -396,6 +415,15 @@ function TabMenu({
           </span>
           {t("tabs.duplicate")}
         </button>
+        {/* Beside the tab shown, in its side pane. */}
+        {hasSplitRoom() && (
+          <button role="menuitem" className={item} onClick={run(() => openInSidePane(tab.path))} data-tab-side>
+            <span className="flex w-4 justify-center text-neutral-500">
+              <Columns2 size={15} />
+            </span>
+            {t("split.openToSide")}
+          </button>
+        )}
         <div className="my-1 h-px bg-neutral-200 dark:bg-neutral-800" />
         <button role="menuitem" className={item} onClick={run(() => show((st) => close(st, [tab.id])))}>
           <span className="flex w-4 justify-center text-neutral-500">

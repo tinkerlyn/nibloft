@@ -3,6 +3,7 @@ import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-r
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRight,
+  Columns2,
   Copy,
   CornerUpRight,
   Download,
@@ -53,6 +54,7 @@ import { nextRunText, recurrenceText, RecurrenceDialog, useRecurrence } from "..
 import { PageGlyph, pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
+import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
 
 /** A page, by the id in the address (or the one given, for the home page). */
 export function PagePage({ id: given }: { id?: string }) {
@@ -96,7 +98,11 @@ function PageView({ page }: { page: PageDetail }) {
   const navigate = useNavigate();
   const saveTimer = useRef<number | undefined>(undefined);
   const titleRef = useRef<HTMLTextAreaElement>(null);
+  const root = useRef<HTMLDivElement>(null);
   const [empty, setEmpty] = useState(false);
+  // In a narrow pane of the split view, the margins of a phone; "Open to the side" from the main pane.
+  const narrow = usePaneNarrow();
+  const pane = usePane();
   // Comments: the panel, the open thread, and the passage picked for a new one. "?comment=<thread>" opens a thread.
   const hasComments = page.kind !== "database";
   const canComment = atLeast(page.role, "commenter");
@@ -138,7 +144,8 @@ function PageView({ page }: { page: PageDetail }) {
       el.style.height = "auto";
       el.style.height = `${el.scrollHeight}px`;
     }
-  }, [title]);
+    // Again when its font size changes with the pane's width.
+  }, [title, narrow]);
 
   async function save(patch: {
     title?: string;
@@ -174,6 +181,8 @@ function PageView({ page }: { page: PageDetail }) {
   }
 
   const toggleLock = () => save({ locked: !page.locked });
+  // A narrow pane keeps a phone's margins, but a database keeps room on its left for the rows' handles.
+  const margins = narrow ? (page.kind === "database" ? "px-12" : "px-5") : `px-5 sm:px-12 ${page.fullWidth ? "sm:px-24" : ""}`;
 
   usePalette(page, {
     canEdit: canWrite,
@@ -189,7 +198,7 @@ function PageView({ page }: { page: PageDetail }) {
   });
 
   return (
-    <div>
+    <div ref={root}>
       <header className="print:hidden flex items-center justify-between gap-2 px-3 py-1.5 text-sm max-md:sticky max-md:top-0 max-md:z-30 max-md:border-b max-md:border-neutral-200 max-md:bg-white/95 max-md:backdrop-blur sm:gap-4 md:px-4 md:py-2 dark:max-md:border-neutral-800 dark:max-md:bg-neutral-900/95">
         <nav className="flex min-w-0 items-center gap-1 text-neutral-500">
           <MenuButton />
@@ -208,7 +217,7 @@ function PageView({ page }: { page: PageDetail }) {
         </nav>
         <div className="flex shrink-0 items-center gap-1">
           <SyncStatus />
-          <EditedAt pageId={page.id} updatedAt={page.updatedAt} />
+          {!narrow && <EditedAt pageId={page.id} updatedAt={page.updatedAt} />}
           {hasComments && (
             <Button
               variant="ghost"
@@ -255,7 +264,7 @@ function PageView({ page }: { page: PageDetail }) {
           {canManage && !page.home && (
             <>
               <Button variant="ghost" onClick={() => setSharing(true)} aria-label={t("share.button")}>
-                <Share2 size={16} /> <span className="hidden sm:inline">{t("share.button")}</span>
+                <Share2 size={16} /> <span className={narrow ? "hidden" : "hidden sm:inline"}>{t("share.button")}</span>
               </Button>
               <Button variant="ghost" onClick={trash} title={t("page.trash")}>
                 <Trash2 size={16} />
@@ -269,7 +278,7 @@ function PageView({ page }: { page: PageDetail }) {
         <PageCover pageId={page.id} cover={page.cover} position={page.coverPosition} credit={page.coverCredit} editable={canEdit} onChange={save} />
       )}
       <div
-        className={`mx-auto px-5 pb-24 ${page.cover ? "pt-6" : "pt-8 sm:pt-16"} sm:px-12 ${page.fullWidth ? "max-w-none sm:px-24" : page.kind === "database" ? "max-w-6xl" : "max-w-3xl"}`}
+        className={`mx-auto pb-24 ${page.cover ? "pt-6" : narrow ? "pt-8" : "pt-8 sm:pt-16"} ${margins} ${page.fullWidth ? "max-w-none" : page.kind === "database" ? "max-w-6xl" : "max-w-3xl"}`}
       >
         <div className="flex flex-wrap items-end gap-1">
           {!page.home && <IconPicker icon={page.icon} editable={canEdit} onChange={(icon) => save({ icon })} />}
@@ -291,12 +300,12 @@ function PageView({ page }: { page: PageDetail }) {
               if (e.key === "Enter") {
                 e.preventDefault();
                 // A database has no text: Enter goes to its description.
-                document.querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nibloft-content")?.focus();
+                root.current?.querySelector<HTMLElement>(page.kind === "database" ? "[data-database-description]" : ".nibloft-content")?.focus();
               }
             }}
             placeholder={page.template ? t("template.untitled") : t("common.untitled")}
             aria-label={t("page.titleLabel")}
-            className="w-full resize-none overflow-hidden bg-transparent text-3xl font-bold sm:text-4xl outline-none placeholder:text-neutral-300 dark:placeholder:text-neutral-600"
+            className={`w-full resize-none overflow-hidden bg-transparent text-3xl font-bold outline-none ${narrow ? "" : "sm:text-4xl"} placeholder:text-neutral-300 dark:placeholder:text-neutral-600`}
           />
         )}
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}
@@ -402,6 +411,19 @@ function PageView({ page }: { page: PageDetail }) {
                 }}
               />
             </label>
+          )}
+          {pane === "main" && hasSplitRoom() && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenu(null);
+                openInSidePane(`/page/${page.id}`);
+              }}
+              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              data-open-side
+            >
+              <Columns2 size={15} className="text-neutral-500" /> {t("split.openToSide")}
+            </button>
           )}
           <a
             href={`/api/pages/${page.id}/export`}

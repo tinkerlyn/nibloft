@@ -12,6 +12,8 @@ export interface Tab {
   /** Path and query of the place it shows ("/page/…"). */
   path: string;
   pinned: boolean;
+  /** What its side pane shows, when the tab is split in two (see lib/panes.ts). */
+  side?: string;
 }
 
 export interface TabsState {
@@ -21,6 +23,8 @@ export interface TabsState {
   active: string | null;
   /** Where the next tab opened from the active one goes, so that several land in order after it, as in browsers. */
   insertAt?: number;
+  /** The side pane while the tab bar is off (each tab has its own when it is on). */
+  side?: string;
 }
 
 export const EMPTY: TabsState = { enabled: false, tabs: [], active: null };
@@ -45,7 +49,8 @@ export function follow(state: TabsState, path: string): TabsState {
   if (!active) {
     const existing = state.tabs.find((t) => t.path === path);
     if (existing) return { ...state, active: existing.id, insertAt: undefined };
-    const tab = { id: newId(), path, pinned: false };
+    // The first tab keeps the side pane open before it.
+    const tab = { id: newId(), path, pinned: false, ...(state.side ? { side: state.side } : {}) };
     return { ...state, tabs: [...state.tabs, tab], active: tab.id, insertAt: undefined };
   }
   if (active.pinned) {
@@ -138,6 +143,24 @@ export function insertNear(state: TabsState, path: string, target: string | null
   return { ...move(opened, id, target, after), active: id };
 }
 
+/** The tab whose side pane is meant: the one shown, while the bar is on. */
+const sideTab = (state: TabsState) => (state.enabled ? state.tabs.find((t) => t.id === state.active) : undefined);
+
+/** What the side pane shows (null: there is only one pane). */
+export function sideOf(state: TabsState): string | null {
+  const tab = sideTab(state);
+  return (tab ? tab.side : state.side) ?? null;
+}
+
+/** Shows `path` in the side pane, or closes it (null). */
+export function withSide(state: TabsState, path: string | null): TabsState {
+  if (sideOf(state) === path) return state;
+  const tab = sideTab(state);
+  const side = path ?? undefined;
+  if (tab) return { ...state, tabs: state.tabs.map((t) => (t === tab ? { ...t, side } : t)) };
+  return { ...state, side };
+}
+
 /* The store, shared by the tab bar, the account page and the menus. */
 
 const ENABLED_KEY = "nibloft-tabs-enabled:";
@@ -151,10 +174,13 @@ function read(userId: string): TabsState {
     const enabled = localStorage.getItem(ENABLED_KEY + userId) === "1";
     const saved = JSON.parse(localStorage.getItem(TABS_KEY + userId) ?? "null") as Partial<TabsState> | null;
     const tabs = Array.isArray(saved?.tabs)
-      ? saved.tabs.filter((t): t is Tab => !!t && typeof t.id === "string" && typeof t.path === "string").map((t) => ({ id: t.id, path: t.path, pinned: !!t.pinned }))
+      ? saved.tabs
+          .filter((t): t is Tab => !!t && typeof t.id === "string" && typeof t.path === "string")
+          .map((t) => ({ id: t.id, path: t.path, pinned: !!t.pinned, ...(typeof t.side === "string" ? { side: t.side } : {}) }))
       : [];
     const active = tabs.some((t) => t.id === saved?.active) ? saved!.active! : null;
-    return { enabled, tabs: ordered(tabs), active };
+    const side = typeof saved?.side === "string" ? saved.side : undefined;
+    return { enabled, tabs: ordered(tabs), active, ...(side ? { side } : {}) };
   } catch {
     return EMPTY;
   }
@@ -164,7 +190,7 @@ function save() {
   if (!user) return;
   try {
     localStorage.setItem(ENABLED_KEY + user, state.enabled ? "1" : "0");
-    if (state.tabs.length) localStorage.setItem(TABS_KEY + user, JSON.stringify({ tabs: state.tabs, active: state.active }));
+    if (state.tabs.length || state.side) localStorage.setItem(TABS_KEY + user, JSON.stringify({ tabs: state.tabs, active: state.active, side: state.side }));
     else localStorage.removeItem(TABS_KEY + user);
   } catch {
     // Private browsing: kept for this visit only.
@@ -193,7 +219,15 @@ export const getTabs = () => state;
 
 /** Shows or hides the tab bar; its tabs are kept for when it comes back. */
 export function setTabsEnabled(enabled: boolean) {
-  updateTabs((s) => (s.enabled === enabled ? s : { ...s, enabled }));
+  updateTabs((s) => (s.enabled === enabled ? s : withTabs(s, enabled)));
+}
+
+/** Turns the bar on or off; turned on, the tab shown takes the side pane open on screen if it has none. */
+export function withTabs(state: TabsState, enabled: boolean): TabsState {
+  const next = { ...state, enabled };
+  if (!enabled || !state.side) return next;
+  const tab = next.tabs.find((t) => t.id === next.active);
+  return tab && !tab.side ? { ...next, tabs: next.tabs.map((t) => (t === tab ? { ...t, side: state.side } : t)) } : next;
 }
 
 function subscribe(listener: () => void) {

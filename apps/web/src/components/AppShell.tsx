@@ -69,6 +69,7 @@ import {
   useCaptureShortcut,
 } from "./QuickCapture";
 import { MobileBar, SidebarLayout } from "./SidebarLayout";
+import { SplitView } from "./SplitView";
 import { useIsTouch } from "../lib/mobile";
 import { clearOfflineData } from "../lib/offline";
 import { SyncStatus } from "./SyncStatus";
@@ -300,22 +301,22 @@ export function AppShell() {
 
   return (
     <SidebarLayout sidebar={sidebar} top={<TabBar />}>
-      {!onPage && (
-        <MobileBar>
-          <SyncStatus className="mr-1" />
-          <button
-            onClick={() => setSearching(true)}
-            aria-label={t("search.button")}
-            className="rounded-md p-2 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-          >
-            <Search size={20} />
-          </button>
-        </MobileBar>
-      )}
-      <Outlet />
-      {creatingWorkspace && (
-        <CreateWorkspaceDialog onClose={() => setCreatingWorkspace(false)} />
-      )}
+      <SplitView>
+        {!onPage && (
+          <MobileBar>
+            <SyncStatus className="mr-1" />
+            <button
+              onClick={() => setSearching(true)}
+              aria-label={t("search.button")}
+              className="rounded-md p-2 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+            >
+              <Search size={20} />
+            </button>
+          </MobileBar>
+        )}
+        <Outlet />
+      </SplitView>
+      {creatingWorkspace && <CreateWorkspaceDialog onClose={() => setCreatingWorkspace(false)} />}
       {searching && <SearchDialog onClose={() => setSearching(false)} />}
       <WhatsNewDialog />
       <OnboardingTour />

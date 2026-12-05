@@ -10,6 +10,13 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **Split view**: two places side by side, a page and another page (or the same one, edited in both), the tasks, the
+  graph, a database… "Open to the side" in a page's ⋯ menu, the sidebar's menu and a tab's menu; Alt/Option+click on a
+  page in the sidebar, a page link or a link card; or drag a page from the sidebar onto the right half of the content.
+  Links followed in the side pane stay in it, with a back button in its slim header (swap the panes, open in the main
+  pane, close). The divider resizes them (double-click: two halves). Ctrl/⌘+Shift+\\ opens the page shown to the side
+  or closes the side pane, Ctrl/⌘+Alt+\\ goes to the other pane; the command palette has the same. Each tab keeps its
+  own side pane, remembered on the device; narrow windows show one pane and keep the other for later.
 - **Compact database blocks**: a database or linked view in a page has a ⋯ menu at the right of its title, with
   "Hide layout selectors" (the view tabs and their +) and "Hide action buttons" (Filter, Sort, Group, Properties,
   Templates, Automations, the filter chips). With both on, the rows come right under the title, for narrow places such

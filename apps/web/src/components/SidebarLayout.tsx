@@ -12,6 +12,7 @@ import { useLocation } from "react-router-dom";
 import { ChevronsLeft, ChevronsRight, Menu } from "lucide-react";
 import { isMac } from "./QuickCapture";
 import { t } from "@nibloft/shared";
+import { usePane } from "../lib/panes";
 
 interface SidebarState {
   /** Opens the drawer on phones. */
@@ -273,7 +274,8 @@ export function SidebarLayout({
         />
         <div className="flex min-w-0 flex-1 flex-col print:block">
           {top}
-          <main ref={main} className="min-h-0 min-w-0 flex-1 overflow-y-auto print:overflow-visible">
+          {/* Not scrolled itself: each pane of the split view scrolls (components/SplitView.tsx). */}
+          <main ref={main} className="min-h-0 min-w-0 flex-1 overflow-hidden print:overflow-visible">
             {children}
           </main>
         </div>
@@ -285,7 +287,9 @@ export function SidebarLayout({
 /** Opens the sidebar: the drawer on phones; on wide screens, shown only when the sidebar is put away. */
 export function MenuButton({ className = "" }: { className?: string }) {
   const ctx = useContext(SidebarContext);
-  if (!ctx) return null;
+  // The side pane of the split view is beside the content, never next to the sidebar.
+  const side = usePane() === "side";
+  if (!ctx || side) return null;
   return (
     <button
       onClick={() =>

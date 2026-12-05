@@ -292,7 +292,8 @@ function CollabEditor({
   const again = comments?.again ?? 0;
   useEffect(() => {
     if (!active || !editor || !synced) return;
-    const el = document.querySelector<HTMLElement>(`.nibloft-content [data-comment-thread="${active}"]`);
+    // In this editor: the same page may be open in both panes of the split view.
+    const el = editor.view.dom.querySelector<HTMLElement>(`[data-comment-thread="${active}"]`);
     const thread = commentsRef.current?.threads.find((th) => th.id === active);
     let pos = thread ? threadPosition(editor, thread) : null;
     if (pos === null && el && editor.view.dom.contains(el)) pos = editor.view.posAtDOM(el, 0);

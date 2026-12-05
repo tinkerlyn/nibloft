@@ -8,6 +8,8 @@ import { Avatar } from "../components/Avatar";
 import { Popover } from "../database/Popover";
 import { Button, useClosing } from "../components/ui";
 import { useComments, useThreadUpdate } from "./queries";
+import { createPortal } from "react-dom";
+import { usePaneOverlay } from "../lib/panes";
 
 /** A passage picked in the page, waiting for its first comment. */
 export interface DraftAnchor {
@@ -54,14 +56,18 @@ export function CommentsPanel({
   const list = (threads.data ?? []).filter((th) => showResolved || !th.resolvedAt || th.id === active);
   const resolvedCount = (threads.data ?? []).filter((th) => th.resolvedAt).length;
 
+  const panel = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (active) document.querySelector(`[data-thread="${active}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (active) panel.current?.querySelector(`[data-thread="${active}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [active, threads.data]);
+  // With two panes, it covers the right of its own pane rather than of the window.
+  const overlay = usePaneOverlay();
 
-  return (
+  const aside = (
     <aside
+      ref={panel}
       aria-label={t("comments.title")}
-      className="nt-panel-right fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl sm:w-96 dark:border-neutral-800 dark:bg-neutral-900"
+      className={`nt-panel-right inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${overlay ? "absolute max-w-96" : "fixed sm:w-96"}`}
       data-closing={closing || undefined}
       data-comments-panel
     >
@@ -112,6 +118,7 @@ export function CommentsPanel({
       )}
     </aside>
   );
+  return overlay ? createPortal(aside, overlay) : aside;
 }
 
 function Quote({ text }: { text: string }) {

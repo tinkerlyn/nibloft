@@ -70,7 +70,7 @@ function AdminCard({ id, children }: { id: string; children: ReactNode }) {
 function useCurrentSection(content: React.RefObject<HTMLDivElement | null>) {
   const [current, setCurrent] = useState(SECTIONS[0].id);
   useEffect(() => {
-    const scroller = content.current?.closest("main") ?? null;
+    const scroller = content.current?.closest<HTMLElement>("[data-pane-scroller]") ?? null;
     const target: HTMLElement | Window = scroller ?? window;
     const update = () => {
       const cards = [

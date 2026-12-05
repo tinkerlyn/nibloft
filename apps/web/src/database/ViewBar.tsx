@@ -157,7 +157,8 @@ export function ViewBar({
         </span>
       )}
       {showTools && (
-        <div className="ml-auto flex items-center gap-0.5" data-print-hide>
+        // Wraps in narrow places (a pane of the split view) rather than overflowing.
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-0.5" data-print-hide>
           {!editable && rowsEditable && (
             <button className={tool(false)} onClick={() => setAutomations(true)} data-automations-button>
               <Zap size={14} /> {t("automation.button")}

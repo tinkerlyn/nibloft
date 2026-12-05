@@ -138,7 +138,7 @@ body {
 /* Smooth scrolling: the page (and the comments) glide to where a link, the table of contents or a search takes
    them, and follow the text being typed softly. Only when motion isn't reduced. */
 @media (prefers-reduced-motion: no-preference) {
-  main,
+  [data-pane-scroller],
   .nt-smooth-scroll {
     scroll-behavior: smooth;
   }
@@ -1319,8 +1319,13 @@ body.nt-resizing-columns * {
   .nibloft-content .ProseMirror-gapcursor {
     display: none !important;
   }
+  /* Split view: only the pane being worked in is printed (lib/print.ts). */
+  html:not([data-print-pane="side"]) [data-pane="side"],
+  html[data-print-pane="side"] [data-pane="main"] {
+    display: none !important;
+  }
   /* The page itself fills the sheet: no margins of the screen, no width limit. */
-  main > div > div.mx-auto {
+  [data-pane-scroller] > div > div.mx-auto {
     max-width: none !important;
     padding: 0 !important;
   }

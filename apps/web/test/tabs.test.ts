@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { activate, close, EMPTY, follow, insertNear, move, open, othersOf, rightOf, togglePin, type TabsState } from "../src/lib/tabs";
+import {
+  activate,
+  close,
+  EMPTY,
+  follow,
+  insertNear,
+  move,
+  open,
+  othersOf,
+  rightOf,
+  sideOf,
+  togglePin,
+  withSide,
+  withTabs,
+  type TabsState,
+} from "../src/lib/tabs";
 
 const paths = (s: TabsState) => s.tabs.map((t) => `${t.pinned ? "📌" : ""}${t.path}`);
 const activePath = (s: TabsState) => s.tabs.find((t) => t.id === s.active)?.path;
@@ -97,5 +112,50 @@ describe("tabs of open pages", () => {
     s = insertNear(s, "/page/x", idOf(s, "/page/a"), false);
     expect(paths(s)).toEqual(["/page/x", "/page/a", "/page/b", "/page/c"]);
     expect(activePath(s)).toBe("/page/x");
+  });
+});
+
+describe("the side pane of the split view", () => {
+  it("is one for the device while the tab bar is off", () => {
+    let s = withSide(EMPTY, "/page/x");
+    expect(sideOf(s)).toBe("/page/x");
+    s = withSide(s, null);
+    expect(sideOf(s)).toBeNull();
+  });
+
+  it("belongs to each tab while the bar is on, and follows the tab shown", () => {
+    let s = withSide(three(), "/tasks");
+    expect(sideOf(s)).toBe("/tasks");
+    expect(s.tabs.find((t) => t.path === "/page/b")!.side).toBe("/tasks");
+    s = activate(s, idOf(s, "/page/c"));
+    expect(sideOf(s)).toBeNull();
+    s = withSide(s, "/page/x");
+    s = activate(s, idOf(s, "/page/b"));
+    expect(sideOf(s)).toBe("/tasks");
+  });
+
+  it("stays with its tab when the tab follows a link", () => {
+    let s = withSide(three(), "/page/x");
+    s = follow(s, "/page/d");
+    expect(activePath(s)).toBe("/page/d");
+    expect(sideOf(s)).toBe("/page/x");
+  });
+
+  it("isn't copied to new tabs", () => {
+    const s = open(withSide(three(), "/page/x"), "/page/z");
+    expect(sideOf(s)).toBeNull();
+  });
+
+  it("goes with the tab shown when the bar is turned on, and is kept for when it is off", () => {
+    let s = withSide({ ...three(), enabled: false }, "/page/x");
+    s = withTabs(s, true);
+    expect(sideOf(s)).toBe("/page/x");
+    s = withSide(s, "/page/y");
+    expect(sideOf(withTabs(s, false))).toBe("/page/x");
+  });
+
+  it("is taken by the first tab, opened while it was showing", () => {
+    const s = follow({ ...withSide(EMPTY, "/page/x"), enabled: true }, "/page/a");
+    expect(sideOf(s)).toBe("/page/x");
   });
 });

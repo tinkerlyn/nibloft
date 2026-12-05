@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { currentActions, matchActions, normalize, registerActions, type Action } from "../src/lib/actions";
+import { closeSidePane, openInSidePane, setFocusedPane, setSplitRoom } from "../src/lib/panes";
 
 const action = (id: string, title: string, keywords = "", section: Action["section"] = "go"): Action => ({
   id,
@@ -50,5 +51,27 @@ describe("the command palette's actions", () => {
     expect(ids(currentActions())).toEqual(["go:home"]);
     offStart();
     expect(currentActions()).toEqual([]);
+  });
+});
+
+describe("actions of a split view", () => {
+  it("are those of the pane being worked in, besides the app's own", () => {
+    const one = (id: string) => () => [action(id, id)];
+    const offs = [registerActions("app", one("app")), registerActions("m", one("main"), "main"), registerActions("s", one("side"), "side")];
+    const ids = () => currentActions().map((a) => a.id);
+    try {
+      // One pane: the main one's.
+      expect(ids()).toEqual(["app", "main"]);
+      setSplitRoom(true);
+      openInSidePane("/page/x");
+      setFocusedPane("side");
+      expect(ids()).toEqual(["app", "side"]);
+      setFocusedPane("main");
+      expect(ids()).toEqual(["app", "main"]);
+    } finally {
+      closeSidePane();
+      setSplitRoom(false);
+      offs.forEach((off) => off());
+    }
   });
 });

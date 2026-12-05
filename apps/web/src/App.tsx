@@ -5,26 +5,12 @@ import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordPages";
 import { LoginPage } from "./pages/LoginPage";
 import { InvitePage } from "./pages/InvitePage";
 import { AppShell } from "./components/AppShell";
-import { GuestHomePage, HomePage } from "./pages/HomePage";
-import { AdminPage } from "./pages/AdminPage";
 import { SetupAssistantPage } from "./pages/SetupAssistant";
-import { PagePage } from "./pages/PagePage";
-import { WorkspacePage } from "./pages/WorkspacePage";
-import { TrashPage } from "./pages/TrashPage";
-import { RemindersPage } from "./pages/RemindersPage";
-import { CapturePage } from "./components/QuickCapture";
 import { PublicPage } from "./pages/PublicPage";
-import { AccountPage } from "./pages/AccountPage";
 import { OauthAuthorizePage } from "./pages/OauthAuthorizePage";
 import { PublicFormPage } from "./pages/PublicFormPage";
 import { t } from "@nibloft/shared";
-import { LibraryPage } from "./pages/LibraryPage";
-import { SyncPage } from "./pages/SyncPage";
-import { TasksPage } from "./tasks/TasksPage";
-import { lazy, Suspense } from "react";
-
-// The graph (and its layout code) loads only when opened.
-const GraphPage = lazy(() => import("./pages/GraphPage").then((m) => ({ default: m.GraphPage })));
+import { placeRoutes } from "./routes";
 
 export function App() {
   const location = useLocation();
@@ -79,27 +65,8 @@ function PrivateApp() {
       <Route path="/oauth/authorize" element={<OauthAuthorizePage />} />
       {/* The setup assistant takes the whole screen, without the sidebar. */}
       {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}
-      <Route element={<AppShell />}>
-        <Route index element={user.role === "guest" ? <GuestHomePage /> : <HomePage />} />
-        <Route path="/page/:id" element={<PagePage />} />
-        <Route path="/workspace/:id" element={<WorkspacePage />} />
-        <Route path="/trash" element={<TrashPage />} />
-        <Route path="/pages" element={<LibraryPage />} />
-        <Route
-          path="/graph"
-          element={
-            <Suspense fallback={null}>
-              <GraphPage />
-            </Suspense>
-          }
-        />
-        <Route path="/reminders" element={<RemindersPage />} />
-        <Route path="/tasks" element={<TasksPage />} />
-        <Route path="/capture" element={<CapturePage />} />
-        <Route path="/account" element={<AccountPage />} />
-        <Route path="/sync" element={<SyncPage />} />
-        {user.role === "admin" && <Route path="/admin" element={<AdminPage />} />}
-      </Route>
+      {/* The places of the app, also shown in the side pane of the split view (routes.tsx). */}
+      <Route element={<AppShell />}>{placeRoutes(user)}</Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

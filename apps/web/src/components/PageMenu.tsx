@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { AppWindow, Copy, CornerUpRight, ExternalLink, FileText, FileUp, Link2, Pencil, Star, Trash2 } from "lucide-react";
+import { AppWindow, Columns2, Copy, CornerUpRight, ExternalLink, FileText, FileUp, Link2, Pencil, Star, Trash2 } from "lucide-react";
 import { useTabs } from "../lib/tabs";
 import { openInTab } from "./TabBar";
+import { hasSplitRoom, openInSidePane } from "../lib/panes";
 import { FileImportDialog } from "./FileImport";
 import { t, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
@@ -114,6 +115,11 @@ export function PageMenu({
           </>
         )}
         <Separator />
+        {hasSplitRoom() && (
+          <Item icon={<Columns2 size={15} />} onClick={run(() => openInSidePane(`/page/${page.id}`))}>
+            {t("split.openToSide")}
+          </Item>
+        )}
         {/* With the tab bar on, "new tab" is one of its tabs, and the browser's is a new window. */}
         {tabs && (
           <Item icon={<AppWindow size={15} />} onClick={run(() => openInTab(`/page/${page.id}`))}>

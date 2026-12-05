@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
+import { getFocusedPane } from "./panes";
 
 /**
  * Printing a page (and "Save as PDF", which is the browser's printer of that name).
@@ -66,9 +67,12 @@ function setPrinting(on: boolean) {
     wasDark = root.classList.contains("dark");
     root.classList.remove("dark");
     root.dataset.printing = "";
+    // With two pages side by side, the one being worked in is printed.
+    root.dataset.printPane = getFocusedPane();
   } else {
     if (wasDark) root.classList.add("dark");
     delete root.dataset.printing;
+    delete root.dataset.printPane;
   }
   // At once, before the browser lays the page out for printing.
   flushSync(() => listeners.forEach((l) => l()));

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { getFocusedPane, usePane, type PaneId } from "./panes";
 
 /**
  * The actions of the command palette (Ctrl+K). Each part of the app registers the ones it offers where it is
@@ -23,28 +24,36 @@ export interface Action {
   run: () => void | Promise<unknown>;
 }
 
-const providers = new Map<string, () => Action[]>();
+/** Who offers actions, and the pane of the split view they are drawn in (null: the app's frame). */
+const providers = new Map<string, { actions: () => Action[]; pane: PaneId | null }>();
 
 /** Adds actions until the returned function is called. */
-export function registerActions(owner: string, actions: () => Action[]): () => void {
-  providers.set(owner, actions);
+export function registerActions(owner: string, actions: () => Action[], pane: PaneId | null = null): () => void {
+  const entry = { actions, pane };
+  providers.set(owner, entry);
   return () => {
-    if (providers.get(owner) === actions) providers.delete(owner);
+    if (providers.get(owner) === entry) providers.delete(owner);
   };
 }
 
 /** The actions offered by a component while it is shown; `build` is read again each time the palette opens. */
 export function useRegisterActions(build: () => Action[]) {
   const owner = useId();
+  const pane = usePane();
   const latest = useRef(build);
   latest.current = build;
-  useEffect(() => registerActions(owner, () => latest.current()), [owner]);
+  useEffect(() => registerActions(owner, () => latest.current(), pane), [owner, pane]);
 }
 
 /** Every action that can be done now, page actions first. */
 export function currentActions(): Action[] {
   const order: ActionSection[] = ["page", "create", "go", "settings"];
-  const all = [...providers.values()].flatMap((p) => p()).filter((a) => !a.when || a.when());
+  // With two pages side by side, those of the pane being worked in.
+  const focused = getFocusedPane();
+  const all = [...providers.values()]
+    .filter((p) => !p.pane || p.pane === focused)
+    .flatMap((p) => p.actions())
+    .filter((a) => !a.when || a.when());
   return order.flatMap((section) => all.filter((a) => a.section === section));
 }
 

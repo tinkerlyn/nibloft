@@ -140,6 +140,12 @@ that runs in the server, so it is installed on trust. See [PLUGINS.md](PLUGINS.m
   (`lib/live.ts`) that refresh what is on screen.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content
   merges when the connection returns (Yjs), database changes wait in a queue and are replayed in order.
+- Split view (`components/SplitView.tsx`, `lib/panes.ts`): the places of the app are listed once (`routes.tsx`) and
+  drawn by the main pane, which the address bar drives, and by an optional side pane. The side pane has a router of its
+  own (the outer one's location and routes are hidden from it, since React Router refuses a router in another), whose
+  navigator moves the side pane and keeps its history; so pages use `useParams`, `<Link>`, `useNavigate` as usual, and
+  in the side pane they read and move it. Its place is kept with the tabs (`lib/tabs.ts`); `useSidePane()` tells a
+  component which pane it is in and what the other one shows.
 - Every text shown is a key of `packages/shared/src/i18n/en.ts`, translated in `fr.ts`.
 
 ## Tests
