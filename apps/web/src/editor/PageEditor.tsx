@@ -40,6 +40,8 @@ import type { CommentThread } from "@nibloft/shared";
 import { CommentHighlights, selectionAnchor, setCommentHighlights, threadPosition } from "../comments/highlights";
 import type { DraftAnchor } from "../comments/CommentsPanel";
 import { SkeletonLines } from "../components/Skeleton";
+import { registerEditor } from "../lib/editors";
+import { usePane } from "../lib/panes";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -279,6 +281,9 @@ function CollabEditor({
   useEffect(() => {
     editor?.setEditable(editable);
   }, [editor, editable]);
+  // Known to the reader: a quote of a file goes where the cursor was in this page, when it is open beside the file.
+  const pane = usePane();
+  useEffect(() => (editor ? registerEditor(editor, page.id, pane) : undefined), [editor, page.id, pane]);
 
   // Highlights follow the threads, and wait for the server's copy, where their passages are.
   const threads = comments?.threads;
@@ -398,6 +403,7 @@ const bubbleShown = ({ editor: e, from, to }: { editor: Editor; from: number; to
   !blockRange(e.state.selection) &&
   !e.isActive("image") &&
   !e.isActive("fileAttachment") &&
+  !e.isActive("fileQuote") &&
   !e.isActive("pageLink");
 
 function CommentMenu({ editor, onComment }: { editor: Editor; onComment: () => void }) {

@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { keys } from "./queries";
+import { readerKeys } from "./reader";
 
-type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string };
+type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string } | { type: "annotations"; attachmentId: string };
 
 /**
  * Listens to the server for changes made by others (a page added to a shared space, a new share…) and refetches
@@ -25,7 +26,7 @@ export function useLiveEvents(signedIn: boolean) {
     let opened = false;
     source.onopen = () => {
       // After a lost connection, catch up on what was missed meanwhile.
-      if (opened) void Promise.all([refreshTree(), qc.invalidateQueries({ queryKey: keys.workspaces })]);
+      if (opened) void Promise.all([refreshTree(), qc.invalidateQueries({ queryKey: keys.workspaces }), qc.invalidateQueries({ queryKey: ["annotations"] })]);
       opened = true;
     };
     source.onmessage = (e) => {
@@ -34,6 +35,12 @@ export function useLiveEvents(signedIn: boolean) {
       // Locked or unlocked elsewhere: the page (or database) shows read-only, or editable again, at once.
       else if (event.type === "page")
         void Promise.all([qc.invalidateQueries({ queryKey: keys.page(event.pageId) }), qc.invalidateQueries({ queryKey: ["database", event.pageId] })]);
+      // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
+      else if (event.type === "annotations")
+        void Promise.all([
+          qc.invalidateQueries({ queryKey: readerKeys.annotations(event.attachmentId) }),
+          qc.invalidateQueries({ queryKey: readerKeys.references(event.attachmentId) }),
+        ]);
       else void Promise.all([qc.invalidateQueries({ queryKey: keys.workspaces }), refreshTree()]);
     };
     return () => source.close();

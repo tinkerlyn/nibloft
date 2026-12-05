@@ -38,6 +38,7 @@ import { RepeatingTaskItem, TaskRepeatExtension } from "./taskRepeat";
 import { SyncedBlock } from "./syncedBlock";
 import { TabsBlock, TabsPanel } from "./tabsBlock";
 import { TabsBlockView } from "./TabsBlockView";
+import { FileAttachmentView, FileQuote } from "./fileBlocks";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { t } from "@nibloft/shared";
 
@@ -100,7 +101,9 @@ export function baseExtensions(opts: {
       }),
     }),
     TabsPanel,
-    FileAttachment,
+    // A PDF of this server shows as a card that opens the reader; public pages keep the plain link.
+    opts.publicToken ? FileAttachment : FileAttachment.extend({ addNodeView: () => ReactNodeViewRenderer(FileAttachmentView) }),
+    FileQuote.configure({ live: !opts.publicToken }),
     PageLink.configure(opts.pageLink ?? {}),
     DateMention,
     UserMention,

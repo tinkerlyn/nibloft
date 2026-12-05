@@ -255,7 +255,10 @@ body {
 .nibloft-content h3 {
   @apply mt-4 text-xl font-semibold;
 }
-.nibloft-content a:not(.page-link):not(.file-attachment):not(.link-chip):not(.link-cards-block a):not(.home-widget a):not(.calendar-block a) {
+.nibloft-content
+  a:not(.page-link):not(.file-attachment):not(.file-quote-page):not([data-pdf-card] a):not(.link-chip):not(.link-cards-block a):not(.home-widget a):not(
+    .calendar-block a
+  ) {
   @apply cursor-pointer text-blue-600 underline decoration-blue-300 underline-offset-2 dark:text-blue-400;
 }
 .nibloft-content ul {
@@ -986,6 +989,21 @@ body.nt-resizing-columns * {
 .nibloft-content .file-attachment {
   @apply flex w-fit items-center gap-2 rounded-md border border-neutral-200 px-3 py-2 text-sm no-underline hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800;
 }
+/* A passage quoted from a file (editor/fileBlocks.tsx): a bar of its mark's colour, and its page. */
+.nibloft-content .file-quote {
+  @apply my-2 rounded-r-md border-l-[3px] py-1.5 pr-3 pl-3.5 text-neutral-700 not-italic dark:text-neutral-300;
+  border-left-color: var(--quote-color);
+  background: color-mix(in srgb, var(--quote-color) 9%, transparent);
+}
+.nibloft-content .file-quote.is-selected {
+  @apply ring-2 ring-blue-400/40;
+}
+.nibloft-content .file-quote p {
+  @apply m-0 whitespace-pre-wrap;
+}
+.nibloft-content .file-quote .file-quote-page {
+  @apply mt-1 inline-flex items-center gap-1 rounded px-1 text-xs text-neutral-500 no-underline hover:bg-neutral-900/5 hover:text-neutral-800 dark:hover:bg-white/10 dark:hover:text-neutral-200;
+}
 .nibloft-content .page-link {
   @apply rounded px-0.5 font-medium underline decoration-neutral-300 underline-offset-2 hover:bg-neutral-100 dark:decoration-neutral-600 dark:hover:bg-neutral-800;
 }
@@ -1414,5 +1432,264 @@ body.nt-resizing-columns * {
       display: block !important;
       content-visibility: visible !important;
     }
+  }
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+   PDF reader (src/reader). Pages sit on a quiet grey desk; their marks are drawn in fractions of the page, so a zoom
+   only stretches them.
+   --------------------------------------------------------------------------------------------------------------- */
+:root {
+  --nt-mark-yellow: #facc15;
+  --nt-mark-green: #4ade80;
+  --nt-mark-blue: #60a5fa;
+  --nt-mark-pink: #f472b6;
+  --nt-mark-purple: #c084fc;
+  --nt-mark-orange: #fb923c;
+  --nt-mark-red: #f87171;
+  --nt-mark-gray: #a3a3a3;
+}
+
+.nt-reader-scroller {
+  background: #f5f5f4;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.dark .nt-reader-scroller {
+  background: #0a0a0a;
+}
+
+.nt-reader-page {
+  position: absolute;
+  overflow: hidden;
+  isolation: isolate;
+  background: white;
+  border-radius: 2px;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.05),
+    0 1px 3px rgb(0 0 0 / 0.08);
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  -webkit-touch-callout: none;
+}
+.dark .nt-reader-page {
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.06);
+}
+.nt-reader-placeholder {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, rgb(0 0 0 / 0.03) 50%, transparent 70%) 0 0 / 300% 100%;
+  animation: nt-reader-shimmer 1.6s linear infinite;
+}
+@keyframes nt-reader-shimmer {
+  to {
+    background-position: -150% 0;
+  }
+}
+.nt-reader-canvas-host,
+.nt-reader-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.nt-reader-canvas {
+  animation: nt-fade-in var(--nt-dur-fast) ease-out backwards;
+}
+
+/* Dark mode: pages are dimmed, never inverted (pictures and colours stay true). The marks are dimmed with them. */
+.dark .nt-reader[data-dim] .nt-reader-page {
+  background: #d4d4d4;
+}
+.dark .nt-reader[data-dim] :is(.nt-reader-canvas-host, .nt-reader-marks, .nt-reader-ink, .nt-reader-thumb) {
+  filter: brightness(0.8) contrast(1.05);
+}
+
+/* Highlights multiply with the page, as a marker on paper. */
+.nt-reader-marks,
+.nt-reader-ink,
+.nt-reader-live,
+.nt-reader-finds {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+.nt-reader-marks {
+  mix-blend-mode: multiply;
+}
+.nt-reader-ink .nt-reader-highlight,
+.nt-reader-live .nt-reader-highlight {
+  mix-blend-mode: multiply;
+}
+.nt-reader-ink,
+.nt-reader-live {
+  z-index: 2;
+}
+.nt-reader-flash {
+  animation: nt-reader-flash 0.9s var(--nt-ease-in-out) 2;
+}
+@keyframes nt-reader-flash {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.nt-reader-finds span {
+  position: absolute;
+  border-radius: 2px;
+  background: rgb(250 204 21 / 0.35);
+  mix-blend-mode: multiply;
+}
+.nt-reader-finds span.is-current {
+  background: rgb(249 115 22 / 0.5);
+  outline: 2px solid rgb(249 115 22 / 0.7);
+  outline-offset: 1px;
+}
+
+.nt-reader-links a {
+  position: absolute;
+  z-index: 1;
+  border-radius: 2px;
+}
+.nt-reader-links a:hover {
+  background: rgb(59 130 246 / 0.08);
+}
+.nt-reader-links a:focus-visible {
+  outline: 2px solid rgb(59 130 246 / 0.6);
+}
+
+.nt-reader-note {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -12px 0 0 -12px;
+  border-radius: 7px 7px 7px 2px;
+  color: rgb(0 0 0 / 0.55);
+  background: var(--note);
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.2),
+    0 0 0 1px rgb(0 0 0 / 0.06);
+  cursor: pointer;
+  transition: transform var(--nt-dur-fast) var(--nt-ease-out);
+}
+.nt-reader-note:hover,
+.nt-reader-note.is-active {
+  transform: scale(1.12);
+}
+
+.nt-reader-drag {
+  position: absolute;
+  z-index: 4;
+  border: 1.5px solid var(--c);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--c) 14%, transparent);
+  pointer-events: none;
+}
+
+/* Drawing and framing tools: the text can't be selected meanwhile, and links don't catch the pointer. */
+.nt-reader-scroller:is([data-tool="pen"], [data-tool="region"]) :is(.textLayer, .textLayer span, .nt-reader-links a) {
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+.nt-reader-scroller[data-tool="pen"] .nt-reader-page,
+.nt-reader-scroller[data-tool="region"] .nt-reader-page {
+  cursor: crosshair;
+}
+.nt-reader-scroller[data-tool="highlight"] .textLayer span {
+  cursor: text;
+}
+
+/* The page's text, from PDF.js's viewer (web/pdf_viewer.css): invisible, but selectable and findable. */
+.textLayer {
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 1;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.textLayer > :not(.markedContent),
+.textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.textLayer .markedContent {
+  display: contents;
+}
+.textLayer span[role="img"] {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+.textLayer ::selection {
+  background: rgb(59 130 246 / 0.28);
+  color: transparent;
+}
+.textLayer br::selection {
+  background: transparent;
+}
+.textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.textLayer.selecting .endOfContent {
+  top: 0;
+}
+.textLayer[data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+.textLayer[data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+.textLayer[data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+/* Page thumbnails of the side panel. */
+.nt-reader-thumb {
+  background: white;
+}
+
+@media print {
+  .nt-reader {
+    display: none;
   }
 }

@@ -129,6 +129,15 @@ export function openInSidePane(path: string) {
   sidePaneNavigate(path);
 }
 
+/**
+ * Opens `path` beside the pane `from`, keeping what it shows in view (a quote of a file opens the file next to its
+ * page): in the other pane, or, with no room for two, in the only one.
+ */
+export function openBeside(path: string, from: PaneId | null) {
+  if (from === "side" && room) return mainNavigate?.(path);
+  openInSidePane(path);
+}
+
 export function closeSidePane() {
   backStacks.delete(slotOf(getTabs()));
   focused = "main";

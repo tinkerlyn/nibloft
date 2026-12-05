@@ -13,6 +13,7 @@ are listed in [API.md](API.md#annotations); the shapes are in `packages/shared/s
 - [Limits](#limits)
 - [Quotes in pages](#quotes-in-pages)
 - [Reading position and settings](#reading-position-and-settings)
+- [Web reader](#web-reader)
 - [For a native client](#for-a-native-client)
 - [Not done yet](#not-done-yet)
 
@@ -184,6 +185,52 @@ all).
 | `showOthersAnnotations` | `true` |
 | `quoteTarget` | `side-pane` (or `ask`) |
 
+## Web reader
+
+`/file/<attachment id>` opens a file attached to a page, as a tab or in the side pane of the split view. PDFs open in
+the reader (`apps/web/src/reader`, loaded only then); other files show a card to download them. `?page=12` opens at a
+page and `#annotation=<id>` at an annotation, which flashes. The search, the "Quoted in" chips, the quotes in pages and
+the side panel all link this way.
+
+**Reading.** [PDF.js](https://mozilla.github.io/pdf.js/) (`pdfjs-dist`, pinned) draws the pages near the screen only;
+the others are placeholders of their exact size, so a 300-page file scrolls like a short one. Canvases follow the
+screen's density (at most 8 million pixels a page, Safari's limit), a zoom stretches the drawn page until it settles,
+then draws it again. Its text is an invisible layer to select and find in, and its links work (to a web address, or a
+place of the file). Fit width (the default), fit page, `+`/`−`, Ctrl/⌘+wheel and a pinch zoom around the pointer or
+the fingers. Where each person stopped is saved a moment after they stop scrolling and restored on opening. PDF.js's
+extra files (character maps, standard fonts, decoders) are built under `/assets/pdfjs-<version>/`; it uses its
+JavaScript decoders, as the server's Content-Security-Policy allows no WebAssembly.
+
+**The bar.** The file's name and its page, the page indicator (click it to type a page), the zoom, the tools (Select ·
+Highlight · Pen · Area), the side panel (Annotations, grouped by page and filtered by colour and author; Pages, small
+pictures with a mark where there are annotations; Outline, the PDF's bookmarks) and a ⋯ menu (download, the original,
+fit width or page, find, the reading settings, the file's page to the side). Narrow screens keep the indicator and the
+tools; the rest goes in the menu.
+
+**Annotating.** Selected text gets a toolbar: a colour highlights it (each colour's meaning on hover), then underline,
+strike, comment, copy and "Quote". With the Highlight tool, a selection is highlighted at once. A click on a mark opens
+its popover: colour, comment (saved when the field is left, or with Enter), quote, copy, delete (one's own, or anyone's
+with the editor role), who made it and when. The Area tool frames a part of a page; a double click (or a long press) in
+an empty place pins a note. Changes show at once with an id made by the browser, are sent in order, and come back if
+the server refuses them (with a short message); other people's arrive live.
+
+**Pen.** Pointer events with pressure: a pen, a highlighter and an eraser (a stroke at a time), five colours, three
+widths, undo and redo (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z). Strokes are smoothed and simplified, and each page's strokes of a
+session are one ink annotation, saved a moment after the last one. Once a stylus has touched the page (an Apple
+Pencil), fingers only scroll and zoom; a mouse draws.
+
+**Quotes.** "Quote" adds a `fileQuote` block (highlighting the passage first if needed): where the cursor was in the
+page open in the other pane, else at its end; with no page beside the file, or with `quoteTarget: "ask"`, a dialog
+chooses the page. In the page, the block's "p. 12 →" opens the file at the passage beside the page (Ctrl/⌘+click: a new
+tab). A PDF block in a page is a card with its first page; Alt+click opens it to the side.
+
+**Keys.** ←/→ and Page Up/Down change the page, Home/End go to the first or last, `+`/`−` zoom and `0` fits the width,
+Ctrl/⌘+F finds, H highlights the selection, Esc closes what is open. The command palette lists them too.
+
+**Settings** (My account › Reading): what each colour means and which one new highlights take, the zoom files open at,
+where quotes go, pages dimmed in dark mode (never inverted, so pictures keep their colours), other people's
+annotations shown or not.
+
 ## For a native client
 
 1. Sign in with OAuth like other apps (see [MCP.md](MCP.md)), asking for read-and-write access to the spaces wanted.
@@ -202,4 +249,6 @@ all).
 
 - Replacing a file and placing its annotations again: `fileSha` and the quotes are kept for it, nothing does it yet.
 - The workspace export (zip) and the desktop sync don't carry annotations; backups do (they copy the database).
-- Public links don't show annotations.
+- Public links don't show annotations, and a quote in a public page doesn't link to its file.
+- The web reader doesn't open password-protected PDFs (it offers to download them) nor fill PDF forms.
+- Ink is drawn by the web, and kept as PencilKit data only when a native app sends it.

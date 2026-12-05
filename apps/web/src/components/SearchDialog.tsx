@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bookmark, BookmarkPlus, ChevronDown, ChevronRight, Paperclip, Search, X } from "lucide-react";
+import { Bookmark, BookmarkPlus, ChevronDown, ChevronRight, Highlighter, Paperclip, PenLine, Search, SquareDashed, StickyNote, X } from "lucide-react";
 import {
   EDITED_SINCE_PRESETS,
   SEARCH_KINDS,
@@ -19,6 +19,7 @@ import { useUserDirectory, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { currentActions, matchActions, recentActions, runAction, type Action } from "../lib/actions";
 import { findHash } from "../editor/blockAttrs";
+import { ANNOTATION_HEX, isPdfFile, readerPath } from "../lib/reader";
 
 /** Opens the command palette (search and actions) with Ctrl+K (Cmd+K on a Mac). */
 export function useSearchShortcut(open: () => void) {
@@ -106,8 +107,25 @@ function FilterSelect({
 }
 
 function ResultIcon({ r }: { r: SearchResult }) {
+  if (r.annotation) {
+    // A mark of a file: its kind, on its colour.
+    const Icon = { note: StickyNote, ink: PenLine, region: SquareDashed }[r.annotation.kind] ?? Highlighter;
+    const hex = (ANNOTATION_HEX as Record<string, string>)[r.annotation.color] ?? ANNOTATION_HEX.yellow;
+    return (
+      <span className="inline-flex h-4 w-4 items-center justify-center rounded text-neutral-700 dark:text-neutral-200" style={{ background: `${hex}66` }}>
+        <Icon size={11} />
+      </span>
+    );
+  }
   return <PageGlyph icon={r.icon} kind={r.kind} size={16} />;
 }
+
+/** Where a result opens: an annotation in the file reader, a page otherwise (at the words found). */
+const resultPath = (r: SearchResult) => (r.file && r.annotation ? readerPath(r.file.id, { annotationId: r.annotation.id }) : `/page/${r.id}${findHash(r)}`);
+
+/** The reader's path for a result's file, when the reader opens it (a PDF). */
+const inReader = (r: SearchResult) =>
+  !r.file ? null : r.annotation ? readerPath(r.file.id, { annotationId: r.annotation.id }) : isPdfFile({ name: r.file.name }) ? readerPath(r.file.id) : null;
 
 /** Actions listed with nothing typed, or above the pages found. */
 const IDLE_ACTIONS = 6;
@@ -227,7 +245,7 @@ export function SearchDialog({ onClose, initial }: { onClose: () => void; initia
     if (item.kind === "saved") return apply(item.search);
     onClose();
     if (item.kind === "action") runAction(item.action);
-    else navigate(`/page/${item.result.id}${findHash(item.result)}`);
+    else navigate(resultPath(item.result));
   }
 
   function onKeyDown(e: React.KeyboardEvent) {
@@ -493,15 +511,28 @@ export function SearchDialog({ onClose, initial }: { onClose: () => void; initia
                   {r.path.length > 0 && <span className="block truncate text-xs text-neutral-500">{r.path.join(" / ")}</span>}
                   {r.file && (
                     <a
-                      href={`/api/attachments/${r.file.id}`}
-                      target="_blank"
+                      // A PDF opens in the reader (at the annotation found); other files as they are, in a new tab.
+                      href={inReader(r) ?? `/api/attachments/${r.file.id}`}
+                      target={inReader(r) ? undefined : "_blank"}
                       rel="noopener"
-                      onClick={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const to = inReader(r);
+                        if (!to || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                        e.preventDefault();
+                        onClose();
+                        navigate(to);
+                      }}
                       title={t("search.openFile")}
                       data-file-result={r.file.id}
                       className="mt-0.5 flex w-fit max-w-full items-center gap-1 truncate rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-700 hover:underline dark:bg-neutral-800 dark:text-neutral-300"
                     >
                       <Paperclip size={12} className="shrink-0" /> <span className="truncate">{r.file.name}</span>
+                      {r.annotation && (
+                        <span className="shrink-0 text-neutral-500">
+                          · {t("fileQuote.page", { page: r.annotation.page + 1 })} · {t(`reader.kind.${r.annotation.kind}` as "reader.kind.highlight")}
+                        </span>
+                      )}
                     </a>
                   )}
                   {r.snippet && (

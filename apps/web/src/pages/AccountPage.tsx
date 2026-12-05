@@ -31,6 +31,7 @@ import { clearOfflineData } from "../lib/offline";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { Credits } from "../components/Credits";
+import { ReadingSettings } from "../components/ReadingSettings";
 
 export function AccountPage() {
   const { user } = useSession();
@@ -64,6 +65,9 @@ export function AccountPage() {
       </Section>
       <LanguageSection user={user} />
       <ThemeSection />
+      <Section title={t("reading.title")} id="reading">
+        <ReadingSettings />
+      </Section>
       <EmailPrefsSection />
       {/* A guest has no space to import into, and no tokens nor connected apps. */}
       {user.role !== "guest" && (

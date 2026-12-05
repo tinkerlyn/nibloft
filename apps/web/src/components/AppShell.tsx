@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
+import { Toasts } from "./Toasts";
 import {
   disablePush,
   useReminderNotifications,
@@ -100,7 +101,9 @@ export function AppShell() {
   // Pages (and the home page) have their own header with the menu button.
   const onPageRoute = useMatch("/page/:id");
   const onHome = useMatch({ path: "/", end: true });
-  const onPage = onPageRoute || onHome;
+  // The file reader has its own bar too.
+  const onFile = useMatch("/file/:attachmentId");
+  const onPage = onPageRoute || onHome || onFile;
   useSearchShortcut(useCallback(() => setSearching(true), []));
   useCaptureShortcut(useCallback(() => setCapturing(true), []));
   // "Capture" from the installed app's icon menu opens "/?capture".
@@ -319,6 +322,7 @@ export function AppShell() {
       {creatingWorkspace && <CreateWorkspaceDialog onClose={() => setCreatingWorkspace(false)} />}
       {searching && <SearchDialog onClose={() => setSearching(false)} />}
       <WhatsNewDialog />
+      <Toasts />
       <OnboardingTour />
       {capturing && !guest && <QuickCaptureDialog onClose={() => setCapturing(false)} />}
     </SidebarLayout>

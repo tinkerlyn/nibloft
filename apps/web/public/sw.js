@@ -33,7 +33,8 @@ self.addEventListener("fetch", (event) => {
         .then((res) => {
           // Answers the server asks not to keep (a public link with a password or an end date) stay out of the copy.
           const keep = !(res.headers.get("cache-control") || "").includes("no-store");
-          if (res.ok && keep) {
+          // Parts of a file (the PDF reader asks for ranges) can't be kept: the cache only takes whole answers.
+          if (res.ok && keep && res.status !== 206) {
             const copy = res.clone();
             caches.open(API_CACHE).then((c) => c.put(req, copy));
           } else if (!keep || res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {

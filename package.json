@@ -17,6 +17,7 @@
   "pnpm": {
     "onlyBuiltDependencies": ["esbuild", "@node-rs/argon2"],
     "ignoredBuiltDependencies": ["better-sqlite3", "sharp"],
+    "ignoredOptionalDependencies": ["@napi-rs/canvas"],
     "overrides": {
       "cross-spawn@>=7.0.0 <7.1.0": "^7.1.0"
     }

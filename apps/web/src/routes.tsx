@@ -12,6 +12,7 @@ import { AccountPage } from "./pages/AccountPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { SyncPage } from "./pages/SyncPage";
 import { TasksPage } from "./tasks/TasksPage";
+import { FilePage } from "./pages/FilePage";
 
 // The graph (and its layout code) loads only when opened.
 const GraphPage = lazy(() => import("./pages/GraphPage").then((m) => ({ default: m.GraphPage })));
@@ -25,6 +26,7 @@ export function placeRoutes(user: Pick<PublicUser, "role">) {
     <>
       <Route index element={user.role === "guest" ? <GuestHomePage /> : <HomePage />} />
       <Route path="/page/:id" element={<PagePage />} />
+      <Route path="/file/:attachmentId" element={<FilePage />} />
       <Route path="/workspace/:id" element={<WorkspacePage />} />
       <Route path="/trash" element={<TrashPage />} />
       <Route path="/pages" element={<LibraryPage />} />

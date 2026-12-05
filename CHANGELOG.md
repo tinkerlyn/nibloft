@@ -10,6 +10,15 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **PDF reader**: PDFs attached to pages open in the app, in a tab or beside the page in the split view. Smooth on
+  long files (only the pages on screen are drawn), sharp on every screen, with selectable text, working links, fit
+  width or page, pinch and Ctrl/⌘+wheel zoom, find (Ctrl/⌘+F), the outline and page thumbnails, and the place where you
+  stopped. Select text to highlight, underline, strike, comment or copy it; frame an area; pin a note with a double
+  click in a margin; write with a pen or a highlighter (with an Apple Pencil, fingers only scroll). Annotations are
+  listed by page, filtered by colour or author, and arrive live from others. "Quote" puts the passage in the page open
+  beside the file, as a quote block whose "p. 12 →" opens the file there; PDF blocks in pages become cards with their
+  first page. My account has a new Reading section (what each colour means, the opening zoom, where quotes go, dimmed
+  pages in dark mode). Search finds annotations and opens them. See [docs/READER.md](docs/READER.md#web-reader).
 - **Annotations of attached files, on the server** (for the coming PDF reader, on the web and later on an iPad): highlights,
   underlines, strikes, notes pinned on a page, regions and handwriting, in eight colors whose meaning each person
   names ("Key term", "Example"…). Annotating needs the "commenter" role on the file's page; changing other people's

@@ -5,6 +5,7 @@ import {
   Bell,
   Columns2,
   Copy,
+  FileText,
   Home,
   Inbox,
   Library,
@@ -38,6 +39,7 @@ import {
   type Tab,
 } from "../lib/tabs";
 import { fetchWorkspacePages, keys, usePage, useSharedPages, useWorkspaces } from "../lib/queries";
+import { useFileInfo } from "../lib/reader";
 import { workspaceName } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { PageGlyph } from "../lib/icons";
@@ -49,7 +51,7 @@ import { hasSplitRoom, openInSidePane } from "../lib/panes";
 const TAB_TYPE = "application/x-nibloft-tab";
 
 /** The places of the app a tab can show (not the setup assistant, public links or the API). */
-const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin)?\/?$/;
+const TAB_PATH = /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin)?\/?$/;
 export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 
 const here = () => location.pathname + location.search;
@@ -152,6 +154,9 @@ export function usePlace(path: string, pages: Map<string, PageSummary>): { title
   // Pages not in the sidebar (a database's rows): fetched on their own.
   const detail = usePage(pageId, !!pageId && !known).data;
   const workspaces = useWorkspaces().data;
+  // A file in the reader: its name.
+  const fileId = /^\/file\/([^/]+)/.exec(pathname)?.[1] ?? "";
+  const file = useFileInfo(fileId, !!fileId).data;
   const icon = (node: ReactNode) => <span className="flex w-4 shrink-0 justify-center text-neutral-500">{node}</span>;
   if (pageId) {
     const page = known ?? detail;
@@ -160,6 +165,7 @@ export function usePlace(path: string, pages: Map<string, PageSummary>): { title
       icon: <span className="w-4 shrink-0 text-center">{page ? <PageGlyph icon={page.icon} kind={page.kind} /> : null}</span>,
     };
   }
+  if (fileId) return { title: file?.file.filename ?? "…", icon: icon(<FileText size={14} />) };
   const spaceId = /^\/workspace\/([^/]+)/.exec(pathname)?.[1];
   if (spaceId) {
     const ws = workspaces?.find((w) => w.id === spaceId);
