@@ -67,14 +67,16 @@ async function request<T>(path: string, init: { method?: string; body?: unknown;
     setReachable(false);
     throw new ApiError(0, "offline", t("offline.unavailable"));
   }
-  if (GATEWAY_ERRORS.has(res.status)) {
+  const gateway = GATEWAY_ERRORS.has(res.status);
+  const data = res.headers.get("content-type")?.includes("application/json") ? await (gateway ? res.json().catch(() => null) : res.json()) : null;
+  // The server's own errors (a photo library or webhook that failed) carry a code; a proxy's don't.
+  if (gateway && typeof data?.error !== "string") {
     setReachable(false);
     throw new ApiError(0, "offline", t("offline.unavailable"));
   }
   // The service worker marks the answers it takes from its offline copy.
   setReachable(!res.headers.has("x-nibloft-offline"));
   if (res.status === 304 && init.etag) return { data: null, etag: init.etag };
-  const data = res.headers.get("content-type")?.includes("application/json") ? await res.json() : null;
   if (!res.ok) {
     throw new ApiError(res.status, data?.error ?? "error", data?.message ?? t("common.errorStatus", { status: res.status }));
   }

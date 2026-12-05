@@ -67,6 +67,8 @@ export async function startFakeLibraries(): Promise<FakeLibraries> {
       return res.end(PNG);
     }
     if (p === "/openverse/v1/images/") {
+      // As Openverse does for requests without a key.
+      if (Number(url.searchParams.get("page_size") ?? 20) > 20) return json(401, { detail: "page_size may not exceed 20 for anonymous requests" });
       const all = [openverse("ov1", "by"), openverse("ov2", "by-nc"), openverse("ov3", "by-sa")];
       const results = url.searchParams.get("license_type") === "commercial" ? all.filter((r) => !r.license.includes("nc")) : all;
       return json(200, { result_count: results.length, page_count: 2, results });

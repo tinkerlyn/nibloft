@@ -29,6 +29,8 @@ import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 
 const ROW = "default";
 const PER_PAGE = 24;
+/** Openverse refuses more than 20 a page to requests without a key. */
+const OPENVERSE_PER_PAGE = 20;
 const CACHE_MS = 60 * 60 * 1000;
 const CACHE_MAX = 300;
 const USER_AGENT = "Nibloft";
@@ -252,7 +254,7 @@ export function createCoverSearch(opts: { db: Db; appSecret: string; endpoints?:
       if (source === "openverse") {
         // Without licences that forbid commercial use, unless administrators allow them.
         const filter = nc ? "" : "&license_type=commercial";
-        const body = await call(source, `/v1/images/?q=${query}&page=${page}&page_size=${PER_PAGE}&mature=false${filter}`);
+        const body = await call(source, `/v1/images/?q=${query}&page=${page}&page_size=${OPENVERSE_PER_PAGE}&mature=false${filter}`);
         const results = Array.isArray(body.results) ? (body.results as Json[]) : [];
         const photos = results.map(openversePhoto).filter((p): p is LibraryPhoto => !!p);
         return { photos: photos.map(forBrowser), more: (num(body.page_count) ?? 0) > page };
