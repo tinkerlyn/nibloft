@@ -17,6 +17,8 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
   as a titled section per tab, read back by the import from files; Notion's tabs are imported as tabs. See
   [docs/EDITOR.md](docs/EDITOR.md#tabs-content-side-by-side).
 - Choosing a search result found in a page's content scrolls the page to the first word found.
+- **Page properties of a database row** (row page's ⋯ menu): show all of its properties under the title, hide the
+  empty ones, or hide them all. Each row keeps its own choice, also on public links and through the desktop sync.
 - **Spaces in the sidebar**: drag a space by its name to change the order of your spaces (each person keeps their
   own order), and give a space an icon, an emoji or an uploaded image, by clicking the icon before its name (owners
   only, the personal space too) or in the space's settings.

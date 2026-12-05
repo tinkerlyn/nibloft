@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { coverCreditSchema, DESCRIPTION_MAX, t } from "@nibloft/shared";
+import { coverCreditSchema, DESCRIPTION_MAX, PROPERTIES_VIEWS, t } from "@nibloft/shared";
 import { fileStore } from "../files.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
@@ -33,6 +33,7 @@ const page = z.object({
   // Absent from older peers.
   locked: z.boolean().optional(),
   description: z.string().max(DESCRIPTION_MAX).optional(),
+  propertiesView: z.enum(PROPERTIES_VIEWS).optional(),
   fieldClock: z.record(z.string(), ms),
   content: z.string().nullable(),
 });

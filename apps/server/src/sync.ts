@@ -1,4 +1,4 @@
-import type { CoverCredit } from "@nibloft/shared";
+import type { CoverCredit, PropertiesView } from "@nibloft/shared";
 /**
  * Sync of a space between two Niblofts: the desktop app's local server and a Nibloft server.
  *
@@ -47,6 +47,7 @@ export const PAGE_FIELDS = [
   "defaultTemplateId",
   "locked",
   "description",
+  "propertiesView",
 ] as const;
 type PageField = (typeof PAGE_FIELDS)[number];
 
@@ -72,6 +73,8 @@ export interface SyncPage {
   locked?: boolean;
   /** Absent from peers older than database descriptions. */
   description?: string;
+  /** Absent from peers older than hiding a row's properties. */
+  propertiesView?: PropertiesView;
   /** Travels with `cover` (same clock). Absent from peers older than cover search. */
   coverCredit?: CoverCredit | null;
   fieldClock: Record<string, number>;
@@ -200,6 +203,7 @@ const toSyncPage = (r: typeof pages.$inferSelect): SyncPage => ({
   icon: r.icon,
   description: r.description,
   fullWidth: r.fullWidth,
+  propertiesView: r.propertiesView,
   cover: r.cover,
   coverPosition: r.coverPosition,
   coverCredit: r.coverCredit ?? null,
@@ -650,6 +654,7 @@ export async function applyChanges(
                   defaultTemplateId: p.defaultTemplateId,
                   locked: p.locked ?? false,
                   description: p.description ?? "",
+                  propertiesView: p.propertiesView ?? "all",
                   fieldClock: p.fieldClock,
                   syncClock: Math.max(0, ...Object.values(p.fieldClock)),
                 })
@@ -677,6 +682,7 @@ export async function applyChanges(
               if ("defaultTemplateId" in f) set.defaultTemplateId = f.defaultTemplateId as string | null;
               if ("locked" in f) set.locked = Boolean(f.locked);
               if ("description" in f) set.description = (f.description as string | undefined) ?? "";
+              if ("propertiesView" in f) set.propertiesView = (f.propertiesView as PropertiesView | undefined) ?? "all";
               tx.update(pages).set(set).where(eq(pages.id, p.id)).run();
               applied++;
             }

@@ -1,6 +1,6 @@
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CellValue, CoverCredit, DatabaseProperty, PageSummary, RelatedRow } from "@nibloft/shared";
+import type { CellValue, CoverCredit, DatabaseProperty, PageSummary, PropertiesView, RelatedRow } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { buildTree, pageTitle, type TreeNode } from "../lib/tree";
 import type { JSONContent } from "@tiptap/core";
@@ -8,7 +8,7 @@ import { PublicContent } from "../editor/PublicContent";
 import { Cell } from "../database/Cell";
 import { PropertyLabel } from "../database/RowProperties";
 import { PublicDatabase } from "../database/DatabaseBlockView";
-import { t } from "@nibloft/shared";
+import { cellHasValue, t } from "@nibloft/shared";
 import { MobileBar, SidebarLayout } from "../components/SidebarLayout";
 import { CoverBanner } from "../components/PageCover";
 import { PageGlyph, pageIcon } from "../lib/icons";
@@ -22,7 +22,7 @@ export function PublicPage() {
   const currentId = pageId ?? site.data?.root.id;
   const page = useQuery({
     queryKey: ["public", token, currentId],
-    queryFn: async () => (await api<{ page: PageSummary & { updatedAt: string; content: JSONContent | null; row: PublicRow | null; fullWidth: boolean; cover: string | null; coverPosition: number; coverCredit?: CoverCredit | null; description?: string } }>(`/public/${token}/pages/${currentId}`)).page,
+    queryFn: async () => (await api<{ page: PageSummary & { updatedAt: string; content: JSONContent | null; row: PublicRow | null; fullWidth: boolean; propertiesView?: PropertiesView; cover: string | null; coverPosition: number; coverCredit?: CoverCredit | null; description?: string } }>(`/public/${token}/pages/${currentId}`)).page,
     enabled: !!currentId,
   });
 
@@ -51,7 +51,7 @@ export function PublicPage() {
             <>
               {page.data.icon && <div className="mb-2 text-5xl">{pageIcon(page.data.icon)}</div>}
               <h1 className="text-3xl font-bold sm:text-4xl">{pageTitle(page.data.title)}</h1>
-              {page.data.row && <PublicRowProperties row={page.data.row} token={token} rowId={page.data.id} />}
+              {page.data.row && <PublicRowProperties row={page.data.row} token={token} rowId={page.data.id} view={page.data.propertiesView ?? "all"} />}
               {page.data.kind === "database" && page.data.description && (
                 <p className="mt-2 whitespace-pre-wrap text-sm text-neutral-600 dark:text-neutral-300">{page.data.description}</p>
               )}
@@ -96,12 +96,13 @@ interface PublicRow {
   rollupTargets: Record<string, DatabaseProperty | null>;
 }
 
-function PublicRowProperties({ row, token, rowId }: { row: PublicRow; token: string; rowId: string }) {
+function PublicRowProperties({ row, token, rowId, view }: { row: PublicRow; token: string; rowId: string; view: PropertiesView }) {
+  // The row's own choice in its page menu: all its properties, only those with a value, or none.
+  const shown = row.properties.filter((p) => p.type !== "title" && view !== "hidden" && (view === "all" || cellHasValue(p, row.values[p.id])));
+  if (!shown.length) return null;
   return (
     <div className="mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800">
-      {row.properties
-        .filter((p) => p.type !== "title")
-        .map((p) => (
+      {shown.map((p) => (
           <div key={p.id} className="flex items-start gap-2">
             <PropertyLabel prop={p} />
             <div className="min-w-0 flex-1">

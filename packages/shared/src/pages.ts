@@ -46,6 +46,10 @@ export interface PageSummary {
   position: number;
 }
 
+/** How a database row opened as a page shows its properties: all of them, only those with a value, or none. */
+export const PROPERTIES_VIEWS = ["all", "filled", "hidden"] as const;
+export type PropertiesView = (typeof PROPERTIES_VIEWS)[number];
+
 export interface PageDetail extends PageSummary {
   role: PageRole;
   /** Ancestors the user can see, from the root down to the parent. */
@@ -54,6 +58,8 @@ export interface PageDetail extends PageSummary {
   description: string;
   /** Content uses the whole window width instead of a centered column. */
   fullWidth: boolean;
+  /** Rows only: which of the row's properties show under its title. */
+  propertiesView: PropertiesView;
   cover: string | null;
   coverPosition: number;
   /** The photographer of a cover found in a photo library. */
@@ -161,6 +167,8 @@ export const updatePageInput = z.object({
   /** Databases only: the few lines shown under the title. */
   description: z.string().max(DESCRIPTION_MAX).optional(),
   fullWidth: z.boolean().optional(),
+  /** Rows only: which of the row's properties show under its title. */
+  propertiesView: z.enum(PROPERTIES_VIEWS).optional(),
   cover: coverSchema.optional(),
   coverPosition: z.number().int().min(0).max(100).optional(),
   /** Goes with `cover`: a cover changed without it has no credit. */

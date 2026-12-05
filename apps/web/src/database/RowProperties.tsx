@@ -1,5 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { atLeast, type CellValue, type DatabaseProperty, type DatabaseRow, type PageRole, type RelatedRow, type SelectOption } from "@nibloft/shared";
+import {
+  atLeast,
+  cellHasValue,
+  type CellValue,
+  type DatabaseProperty,
+  type DatabaseRow,
+  type PageRole,
+  type PropertiesView,
+  type RelatedRow,
+  type SelectOption,
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { sendOrQueue, useOfflineQueue, withQueuedRow } from "../lib/offline";
 import { Cell } from "./Cell";
@@ -32,8 +42,21 @@ export function PropertyLabel({ prop }: { prop: DatabaseProperty }) {
   );
 }
 
-/** Property list shown above the content of a database row opened as a page. */
-export function RowProperties({ databaseId, rowId, locked = false }: { databaseId: string; rowId: string; locked?: boolean }) {
+/**
+ * Property list shown above the content of a database row opened as a page. `view` (chosen per row in its page menu)
+ * shows them all, only those with a value, or none.
+ */
+export function RowProperties({
+  databaseId,
+  rowId,
+  locked = false,
+  view = "all",
+}: {
+  databaseId: string;
+  rowId: string;
+  locked?: boolean;
+  view?: PropertiesView;
+}) {
   const qc = useQueryClient();
   const key = ["database-row", rowId] as const;
   const { pending } = useOfflineQueue();
@@ -55,8 +78,9 @@ export function RowProperties({ databaseId, rowId, locked = false }: { databaseI
     onSettled: () => qc.invalidateQueries({ queryKey: ["database"] }),
   });
 
-  if (!q.data) return null;
+  if (!q.data || view === "hidden") return null;
   const { properties, row, role, people, related, rollupTargets } = q.data;
+  const shown = properties.filter((p) => p.type !== "title" && (view === "all" || cellHasValue(p, row.values[p.id])));
   // A row locked on its own keeps its cells too.
   const editable = atLeast(role, "editor") && !locked;
 
@@ -69,29 +93,28 @@ export function RowProperties({ databaseId, rowId, locked = false }: { databaseI
   };
 
   return (
-    <div className="mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800" aria-label={t("row.properties")}>
-      {properties
-        .filter((p) => p.type !== "title")
-        .map((p) => (
-          <div key={p.id} className="flex items-start gap-2">
-            <PropertyLabel prop={p} />
-            <div className="min-w-0 flex-1">
-              <Cell
-                prop={p}
-                value={row.values[p.id] ?? null}
-                rowId={row.id}
-                databaseId={databaseId}
-                people={people}
-                related={related}
-                rollupTarget={rollupTargets[p.id]}
-                editable={editable}
-                variant="panel"
-                onChange={(value) => update.mutate({ propId: p.id, value })}
-                onCreateOption={createOption(p)}
-              />
-            </div>
+    // With every property empty and "only those with a value", no line is left under the title.
+    <div className={shown.length ? "mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800" : ""} aria-label={t("row.properties")}>
+      {shown.map((p) => (
+        <div key={p.id} className="flex items-start gap-2">
+          <PropertyLabel prop={p} />
+          <div className="min-w-0 flex-1">
+            <Cell
+              prop={p}
+              value={row.values[p.id] ?? null}
+              rowId={row.id}
+              databaseId={databaseId}
+              people={people}
+              related={related}
+              rollupTarget={rollupTargets[p.id]}
+              editable={editable}
+              variant="panel"
+              onChange={(value) => update.mutate({ propId: p.id, value })}
+              onCreateOption={createOption(p)}
+            />
           </div>
-        ))}
+        </div>
+      ))}
       <RowStructure databaseId={databaseId} rowId={rowId} />
     </div>
   );

@@ -21,7 +21,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { atLeast, t, type CoverCredit, type PageDetail, type PageSummary } from "@nibloft/shared";
+import { atLeast, PROPERTIES_VIEWS, t, type CoverCredit, type PageDetail, type PageSummary, type PropertiesView } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
 import { keys, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
@@ -145,6 +145,7 @@ function PageView({ page }: { page: PageDetail }) {
     icon?: string | null;
     description?: string;
     fullWidth?: boolean;
+    propertiesView?: PropertiesView;
     cover?: string | null;
     coverPosition?: number;
     coverCredit?: CoverCredit | null;
@@ -300,7 +301,7 @@ function PageView({ page }: { page: PageDetail }) {
         )}
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}
         {page.template && <TemplateBanner page={page} canEdit={canEdit} />}
-        {page.kind === "row" && page.parentId && <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} />}
+        {page.kind === "row" && page.parentId && <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} view={page.propertiesView} />}
         {offerTemplates && empty && <TemplatePicker page={page} />}
         <div className="mt-4">
           {page.kind === "database" ? (
@@ -363,6 +364,29 @@ function PageView({ page }: { page: PageDetail }) {
                 onChange={(e) => save({ fullWidth: e.target.checked })}
               />
             </label>
+          )}
+          {canWrite && page.kind === "row" && (
+            <div className="px-2 py-1.5" data-properties-view>
+              <div className="mb-1 text-neutral-700 dark:text-neutral-300">{t("page.propertiesView")}</div>
+              <div className="flex rounded-md border border-neutral-200 p-0.5 dark:border-neutral-700" role="radiogroup" aria-label={t("page.propertiesView")}>
+                {PROPERTIES_VIEWS.map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    role="radio"
+                    aria-checked={page.propertiesView === v}
+                    onClick={() => save({ propertiesView: v })}
+                    className={`flex-1 rounded px-2 py-1 text-xs ${
+                      page.propertiesView === v
+                        ? "bg-neutral-100 font-medium text-neutral-900 dark:bg-neutral-700 dark:text-neutral-100"
+                        : "text-neutral-500 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                    }`}
+                  >
+                    {t(v === "all" ? "page.propertiesAll" : v === "filled" ? "page.propertiesFilled" : "page.propertiesHidden")}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
           {canWrite && page.kind === "page" && !page.home && (
             <label className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">

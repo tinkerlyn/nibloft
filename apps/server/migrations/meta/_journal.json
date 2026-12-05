@@ -358,6 +358,13 @@
       "when": 1796384864475,
       "tag": "0052_space_icon_order",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "6",
+      "when": 1796472782774,
+      "tag": "0053_page_properties_view",
+      "breakpoints": true
     }
   ]
 }

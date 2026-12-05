@@ -179,6 +179,8 @@ export const pages = sqliteTable(
     // Databases only: a few lines shown under the title (a database page has rows, not free text).
     description: text("description").notNull().default(""),
     fullWidth: integer("full_width", { mode: "boolean" }).notNull().default(false),
+    /** Rows only: which of the row's properties show under its title — all, only those with a value, or none. */
+    propertiesView: text("properties_view", { enum: ["all", "filled", "hidden"] }).notNull().default("all"),
     /** Banner at the top of the page: an attachment, an image link or a built-in gradient (see coverSchema). */
     cover: text("cover"),
     /** Vertical position of the cover image, from 0 (top) to 100 (bottom). */

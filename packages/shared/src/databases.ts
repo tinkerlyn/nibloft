@@ -174,6 +174,25 @@ export type CellValue = string | number | boolean | string[] | DateValue | FileV
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/, { error: () => t("validation.invalidDate") });
 
+/**
+ * Whether a cell has something to show, for "only properties with a value" on an opened row. An unchecked box, an empty
+ * list and a formula or rollup without a result count as empty; a button is an action, never empty.
+ */
+export function cellHasValue(prop: Pick<DatabaseProperty, "type">, v: CellValue | undefined): boolean {
+  return prop.type === "button" || filled(v);
+}
+
+function filled(v: CellValue | undefined): boolean {
+  if (v === null || v === undefined || v === "" || v === false) return false;
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v !== "object" || !("kind" in v)) return true;
+  // A rollup listing the cells it gathers, or a formula's list.
+  if (v.kind === "list") return "values" in v ? v.values.some(filled) : v.value.length > 0;
+  if (v.kind === "text") return v.value !== "";
+  if (v.kind === "boolean") return v.value;
+  return true;
+}
+
 /** Validation of a value written by a user, per property type. */
 export function valueSchema(type: PropertyType): z.ZodType<CellValue> {
   switch (type) {
