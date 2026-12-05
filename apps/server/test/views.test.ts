@@ -8,7 +8,9 @@ import {
   relativePeriodBounds,
   groupRows,
   initialValues,
+  moveGroup,
   moveToGroup,
+  orderGroups,
   rowDays,
   shiftDate,
   type DatabaseProperty,
@@ -178,6 +180,24 @@ describe("filters, sorts and groups", () => {
     expect(moveToGroup(status, "s1", "s1", "s2")).toBe("s2");
     expect(moveToGroup(owner, ["u1", "u2"], "u1", "")).toEqual(["u2"]);
     expect(moveToGroup(paid, false, "false", "true")).toBe(true);
+  });
+
+  it("puts groups in the order the view saved, moved by hand", () => {
+    // Alice, Boris, then rows without an owner: the group without a value can be moved too.
+    expect(groupRows(owner, rows, ctx, ["", "u1", "u2"]).map((x) => x.label)).toEqual(["Sans owner", "Boris", "Alice"]);
+    expect(groupRows(status, rows, ctx, ["s2"]).map((x) => x.label)).toEqual(["À payer", "Payée", "Sans status"]);
+    expect(groupRows(status, rows, ctx, ["", "s1"]).map((x) => x.label)).toEqual(["Sans status", "Payée", "À payer"]);
+    // Groups the order doesn't name (a new option) keep their natural place; unknown keys are ignored.
+    const g = (...keys: string[]) => keys.map((key) => ({ key }));
+    expect(orderGroups(g("a", "new", "b", "c"), ["c", "gone", "b", "a"]).map((x) => x.key)).toEqual(["c", "new", "b", "a"]);
+    expect(orderGroups(g("a", "b"), []).map((x) => x.key)).toEqual(["a", "b"]);
+
+    expect(moveGroup(["a", "b", "c"], "c", "a", false)).toEqual(["c", "a", "b"]);
+    expect(moveGroup(["a", "b", "c"], "a", "c", true)).toEqual(["b", "c", "a"]);
+    expect(moveGroup(["a", "b", "c"], "a", "b", false)).toEqual(["a", "b", "c"]);
+    expect(moveGroup(["a", "b", "c"], "a", "a", true)).toEqual(["a", "b", "c"]);
+    // Groups saved before but filtered out now stay in the order, after the others.
+    expect(moveGroup(["a", "b"], "b", "a", false, ["x", "a", "b"])).toEqual(["b", "a", "x"]);
   });
 
   it("status columns filter, sort and group by category, then by option", () => {

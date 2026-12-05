@@ -5,6 +5,7 @@ import {
   Download,
   GitFork,
   Link2,
+  ArrowDownUp,
   Eye,
   LayoutTemplate,
   EyeOff,
@@ -278,7 +279,15 @@ export function ViewBar({
                       key={p.id}
                       className={menuItem}
                       // The cards can't be grouped by their columns' property.
-                      onClick={() => (save({ groupBy: p.id, collapsedGroups: [], ...(config.subGroupBy === p.id ? { subGroupBy: null, collapsedSubGroups: [] } : {}) }), close())}
+                      onClick={() => (
+                        save({
+                          groupBy: p.id,
+                          collapsedGroups: [],
+                          groupOrder: [],
+                          ...(config.subGroupBy === p.id ? { subGroupBy: null, collapsedSubGroups: [], subGroupOrder: [] } : {}),
+                        }),
+                        close()
+                      )}
                     >
                       <PropertyIcon type={p.type} /> <span className="truncate">{p.name}</span>
                       {groupProp?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
@@ -291,16 +300,17 @@ export function ViewBar({
             {(() => {
               const field = view.type === "board" ? "subGroupBy" : "groupBy";
               const folded = view.type === "board" ? "collapsedSubGroups" : "collapsedGroups";
+              const ordered = view.type === "board" ? "subGroupOrder" : "groupOrder";
               const current = view.type === "board" ? subGroupProp : groupProp;
               return (
                 <>
-                  <button className={menuItem} onClick={() => (save({ [field]: null, [folded]: [] }), close())}>
+                  <button className={menuItem} onClick={() => (save({ [field]: null, [folded]: [], [ordered]: [] }), close())}>
                     <span className="w-3.5" /> {t("calc.none")} {!current && <span className="ml-auto text-blue-600">✓</span>}
                   </button>
                   {data.properties
                     .filter((p) => canGroupBy(p.type) && !(view.type === "board" && p.id === groupProp?.id))
                     .map((p) => (
-                      <button key={p.id} className={menuItem} onClick={() => (save({ [field]: p.id, [folded]: [] }), close())}>
+                      <button key={p.id} className={menuItem} onClick={() => (save({ [field]: p.id, [folded]: [], [ordered]: [] }), close())}>
                         <PropertyIcon type={p.type} /> <span className="truncate">{p.name}</span>
                         {current?.id === p.id && <span className="ml-auto text-blue-600">✓</span>}
                       </button>
@@ -308,6 +318,15 @@ export function ViewBar({
                 </>
               );
             })()}
+            {/* Groups moved by hand (by dragging their titles) go back to their natural order. */}
+            {(config.groupOrder?.length || config.subGroupOrder?.length) && (groupProp || subGroupProp) ? (
+              <>
+                <div className="my-1 border-t border-neutral-200 dark:border-neutral-700" />
+                <button className={menuItem} onClick={() => (save({ groupOrder: [], subGroupOrder: [] }), close())}>
+                  <ArrowDownUp size={14} className="shrink-0 text-neutral-400" /> {t("view.resetGroupOrder")}
+                </button>
+              </>
+            ) : null}
           </div>
         </Popover>
       )}

@@ -579,9 +579,10 @@ function groupKeysOf(prop: DatabaseProperty, row: DatabaseRow, ctx: ViewContext)
 
 /**
  * Groups the (already filtered and sorted) rows by a column. Select columns list all their options,
- * in order, so empty groups can still receive rows; other groups follow their natural order.
+ * in order, so empty groups can still receive rows; other groups follow their natural order,
+ * unless the view puts them in its own (`order`, groups moved by hand).
  */
-export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: ViewContext): RowGroup[] {
+export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: ViewContext, order?: string[] | null): RowGroup[] {
   const groups = new Map<string, RowGroup>();
   const empty: RowGroup = { key: "", label: t("group.none", { name: prop.name.toLowerCase() }), rows: [] };
   if (hasOptions(prop.type)) {
@@ -606,7 +607,32 @@ export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: View
   else if (!hasOptions(prop.type) && prop.type !== "checkbox")
     list.sort((a, b) => collator.compare(a.label, b.label));
   if (prop.type !== "checkbox") list = [...list, empty];
-  return list;
+  return orderGroups(list, order);
+}
+
+/**
+ * Puts groups in the order a view saved (groups moved by hand). The groups it doesn't name (a new option, a new value)
+ * keep their natural place among the others.
+ */
+export function orderGroups<T extends { key: string }>(groups: T[], order?: string[] | null): T[] {
+  if (!order?.length) return groups;
+  const rank = new Map(order.map((k, i) => [k, i]));
+  const listed = groups.filter((g) => rank.has(g.key)).sort((a, b) => rank.get(a.key)! - rank.get(b.key)!);
+  let i = 0;
+  return groups.map((g) => (rank.has(g.key) ? listed[i++]! : g));
+}
+
+/**
+ * Order a view saves when group `key` is dropped before (or after) group `target`, from the groups shown in order.
+ * Groups saved before but not shown now (filtered out) stay in the list, at the end.
+ */
+export function moveGroup(keys: string[], key: string, target: string, after: boolean, saved: string[] = []): string[] {
+  const rest = keys.filter((k) => k !== key);
+  const at = rest.indexOf(target);
+  if (key === target || at < 0 || !keys.includes(key)) return keys;
+  rest.splice(at + (after ? 1 : 0), 0, key);
+  const shown = new Set(rest);
+  return [...rest, ...saved.filter((k) => !shown.has(k))].slice(0, 500);
 }
 
 /** New value of a cell when its row moves from one group to another. */

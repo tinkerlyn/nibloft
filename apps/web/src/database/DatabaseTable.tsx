@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ChevronDown, ChevronRight, GripVertical, Maximize2, Plus, Trash2 } from "lucide-react";
 import { SkeletonLines } from "../components/Skeleton";
@@ -56,6 +56,7 @@ import { RowMenu } from "./RowMenu";
 import type { MenuAnchor } from "../components/PageMenu";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { useFoldedRows } from "./subItems";
+import { GroupDropLine, GroupGrip, saveGroupOrder, useGroupDrag } from "./grouping";
 
 const DEFAULT_WIDTH = 180;
 const TITLE_WIDTH = 260;
@@ -152,8 +153,16 @@ export function TableView({
   const structure = editable && !data.locked;
   const groupProp = data.properties.find((p) => p.id === view?.config.groupBy && canGroupBy(p.type));
   // Empty groups are left out of tables (boards show them, to drop cards in).
-  const groups = useMemo(() => (groupProp ? groupRows(groupProp, rows, ctx).filter((g) => g.rows.length) : null), [groupProp, rows, ctx]);
+  const groupOrder = view?.config.groupOrder;
+  const groups = useMemo(
+    () => (groupProp ? groupRows(groupProp, rows, ctx, groupOrder).filter((g) => g.rows.length) : null),
+    [groupProp, rows, ctx, groupOrder],
+  );
   const collapsed = new Set(view?.config.collapsedGroups ?? []);
+  // Groups are moved by their title, when the view's settings can be changed.
+  const groupDrag = useGroupDrag(
+    view && actions && structure && groups ? (key, target, after) => saveGroupOrder(actions, view, "groupOrder", groups, key, target, after) : undefined,
+  );
   // Thousands of rows: only the first ones are put on the page, the next ones come while scrolling.
   const { limit, more } = useShownRows(`${data.id}|${view?.id}|${groupProp?.id}`);
   const toggleGroup = (key: string) => {
@@ -571,8 +580,15 @@ export function TableView({
               const open = !collapsed.has(g.key);
               const cut = shownRows.length < g.rows.length;
               return (
-                <Fragment key={g.key}>
-                  <div role="row" aria-label={t("table.group", { name: g.label })} className="flex items-center gap-1.5 border-b border-neutral-200 py-1.5 pl-1 dark:border-neutral-800">
+                <div key={g.key} role="rowgroup" className="relative" {...groupDrag.target(g.key)}>
+                  <GroupDropLine side={groupDrag.side(g.key)} />
+                  <div
+                    role="row"
+                    aria-label={t("table.group", { name: g.label })}
+                    {...groupDrag.source(g.key)}
+                    className={`group/group-title relative flex items-center gap-1.5 border-b border-neutral-200 py-1.5 pl-1 dark:border-neutral-800 ${groupDrag.active === g.key ? "opacity-50" : ""}`}
+                  >
+                    {groupDrag.enabled && <GroupGrip />}
                     <button
                       aria-label={open ? t("table.collapseGroup") : t("table.expandGroup")}
                       aria-expanded={open}
@@ -597,7 +613,7 @@ export function TableView({
                     </button>
                   )}
                   {open && !cut && renderCalcs(g.rows)}
-                </Fragment>
+                </div>
               );
             })
           ) : (

@@ -19,7 +19,7 @@ import { CoverFill } from "../components/PageCover";
 import { pageTitle } from "../lib/tree";
 import { pageIcon } from "../lib/icons";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
-import { GroupHeader, groupValues, useRowGroups } from "./grouping";
+import { GroupDropLine, GroupHeader, groupValues, useGroupDrag, useRowGroups } from "./grouping";
 
 export interface MoreViewProps {
   data: DatabaseData;
@@ -104,7 +104,8 @@ export function ListView(props: MoreViewProps) {
   const { rows, editable, rowHref, ctx } = props;
   const navigate = useNavigate();
   const add = useAddRow(props);
-  const { prop, groups, isOpen, toggle } = useRowGroups({ ...props, viewEditable: canEditView(props) });
+  const { prop, groups, isOpen, toggle, move } = useRowGroups({ ...props, viewEditable: canEditView(props) });
+  const drag = useGroupDrag(move);
   const { limit, more } = useShownRows(`${props.data.id}|${props.view.id}|${prop?.id}`);
   const movable = editable && !!prop && canMoveBetweenGroups(prop.type);
   const list = (shown: DatabaseRow[]) => (
@@ -131,9 +132,10 @@ export function ListView(props: MoreViewProps) {
     <div className="text-sm">
       {groups && prop
         ? limitGroups(groups, limit, isOpen).map(({ group: g, rows: shown }) => (
-            <section key={g.key} aria-label={t("table.group", { name: g.label })} className="mb-2" data-group={g.key}>
+            <section key={g.key} aria-label={t("table.group", { name: g.label })} className="relative mb-2" data-group={g.key} {...drag.target(g.key)}>
+              <GroupDropLine side={drag.side(g.key)} />
               <header className="border-b border-neutral-100 py-1 dark:border-neutral-800">
-                <GroupHeader group={g} prop={prop} open={isOpen(g)} onToggle={() => toggle(g.key)} />
+                <GroupHeader group={g} prop={prop} open={isOpen(g)} onToggle={() => toggle(g.key)} drag={drag} />
               </header>
               {isOpen(g) && list(shown)}
               {isOpen(g) && movable && shown.length === g.rows.length && (
@@ -168,7 +170,8 @@ export function GalleryView(props: MoreViewProps) {
   const add = useAddRow(props);
   const preview = view.config.showPreview !== false;
   const size = view.config.cardSize ?? "medium";
-  const { prop, groups, isOpen, toggle } = useRowGroups({ ...props, viewEditable: canEditView(props) });
+  const { prop, groups, isOpen, toggle, move } = useRowGroups({ ...props, viewEditable: canEditView(props) });
+  const drag = useGroupDrag(move);
   const { limit, more } = useShownRows(`${props.data.id}|${view.id}|${prop?.id}`, 60);
   const movable = editable && !!prop && canMoveBetweenGroups(prop.type);
   // Files of a public page go through its link.
@@ -234,9 +237,10 @@ export function GalleryView(props: MoreViewProps) {
     return (
       <div className="space-y-4 text-sm">
         {limitGroups(groups, limit, isOpen).map(({ group: g, rows: shown }) => (
-          <section key={g.key} aria-label={t("table.group", { name: g.label })} data-group={g.key}>
+          <section key={g.key} aria-label={t("table.group", { name: g.label })} className="relative" data-group={g.key} {...drag.target(g.key)}>
+            <GroupDropLine side={drag.side(g.key)} gap />
             <header className="mb-2">
-              <GroupHeader group={g} prop={prop} open={isOpen(g)} onToggle={() => toggle(g.key)} className="-ml-1" />
+              <GroupHeader group={g} prop={prop} open={isOpen(g)} onToggle={() => toggle(g.key)} className="-ml-1" drag={drag} />
             </header>
             {isOpen(g) &&
               grid(

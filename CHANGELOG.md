@@ -26,6 +26,10 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
   each group with its title, how many rows it holds and an arrow to fold it. "New page" in a group fills in its value.
 - **Groups on boards**: besides the column per value, a board's cards can be grouped by another column, in rows across
   the columns. A card dragged to another row takes that row's value.
+- **Groups in your own order**: drag a group by its title (or the ⋮⋮ beside it) to move it, in tables, lists,
+  galleries and timelines, and a board's columns and rows of columns too. Each view keeps its own order; groups that
+  appear later (a new option, a new value) take their usual place, and "Group" › "Reset group order" brings back the
+  usual order.
 - **First day of the week** (Administration › Branding): Monday (the default) or Sunday, for everyone, in calendars,
   date pickers, timelines and the "this week" filter. Calendars used to follow the language, so started on Sunday in
   English.

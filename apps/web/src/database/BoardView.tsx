@@ -24,7 +24,7 @@ import { t } from "@nibloft/shared";
 import { pageIcon } from "../lib/icons";
 import { ShowMoreRows } from "./progressive";
 import { usePrinting } from "../lib/print";
-import { GroupHeader, groupValues, useRowGroups } from "./grouping";
+import { GroupDropLine, GroupGrip, GroupHeader, groupValues, saveGroupOrder, useGroupDrag, useRowGroups } from "./grouping";
 
 /** Cards shown at first in each column, and added each time it is scrolled to the bottom. */
 const CARDS_BATCH = 50;
@@ -66,17 +66,25 @@ export function BoardView({
 }) {
   const navigate = useNavigate();
   const prop = boardGroupProp(data, view);
-  const groups = useMemo(() => (prop ? groupRows(prop, rows, ctx) : []), [prop, rows, ctx]);
+  const groupOrder = view.config.groupOrder;
+  const groups = useMemo(() => (prop ? groupRows(prop, rows, ctx, groupOrder) : []), [prop, rows, ctx, groupOrder]);
+  const settable = viewEditable ?? (!!actions && editable && !data.locked);
   const lanes = useRowGroups({
     data,
     view,
     ctx,
     rows,
     actions,
-    viewEditable: viewEditable ?? (!!actions && editable && !data.locked),
+    viewEditable: settable,
     by: "subGroupBy",
     exclude: prop?.id,
   });
+  // Columns are moved by their title, and rows of columns by theirs, when the view's settings can be changed.
+  const columnDrag = useGroupDrag(
+    settable && actions ? (key, target, after) => saveGroupOrder(actions, view, "groupOrder", groups, key, target, after) : undefined,
+    "x",
+  );
+  const laneDrag = useGroupDrag(lanes.move);
   const sub = lanes.prop;
   const [dragging, setDragging] = useState<{ rowId: string; from: string; lane: string | null } | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -112,9 +120,13 @@ export function BoardView({
   };
 
   const header = (g: RowGroup, count: number) => (
-    <header className="flex items-center gap-1.5 px-1 py-0.5">
+    <header
+      {...columnDrag.source(g.key)}
+      className={`group/group-title flex min-h-6 items-center gap-1.5 px-1 py-0.5 ${columnDrag.enabled ? "cursor-grab active:cursor-grabbing" : ""}`}
+    >
       {g.option ? <OptionChip option={g.option} status={prop?.type === "status"} /> : <span className="font-medium">{g.label}</span>}
       <span className="text-xs text-neutral-400">{count}</span>
+      {columnDrag.enabled && <GroupGrip inline className="ml-auto h-5" />}
     </header>
   );
 
@@ -122,20 +134,26 @@ export function BoardView({
   const column = (g: RowGroup, cards: DatabaseRow[], lane: RowGroup | null) => {
     const spot = lane ? `${lane.key}|${g.key}` : g.key;
     const limit = limitOf(spot);
+    const columnTarget = columnDrag.target(g.key);
     return (
       <section
         key={g.key}
         aria-label={t("board.column", { name: g.label })}
         onDragOver={(e) => {
+          columnTarget.onDragOver?.(e);
           if (!dragging) return;
           e.preventDefault();
           setOver(spot);
         }}
         onDragLeave={() => setOver((o) => (o === spot ? null : o))}
-        onDrop={() => drop(g.key, lane?.key ?? null)}
+        onDrop={(e) => {
+          columnTarget.onDrop?.(e);
+          if (dragging) drop(g.key, lane?.key ?? null);
+        }}
         data-column={g.key}
-        className={`flex w-64 shrink-0 flex-col gap-1.5 rounded-lg p-1.5 ${over === spot ? "bg-blue-50 dark:bg-blue-950/40" : "bg-neutral-50 dark:bg-neutral-900"}`}
+        className={`relative flex w-64 shrink-0 flex-col gap-1.5 rounded-lg p-1.5 ${over === spot ? "bg-blue-50 dark:bg-blue-950/40" : "bg-neutral-50 dark:bg-neutral-900"} ${columnDrag.active === g.key ? "opacity-50" : ""}`}
       >
+        <GroupDropLine side={columnDrag.side(g.key)} axis="x" />
         {!lane && header(g, cards.length)}
         {(cards.length > limit ? cards.slice(0, limit) : cards).map((row) => (
           <article
@@ -213,7 +231,8 @@ export function BoardView({
       <div className="w-max min-w-full">
         <div className="flex gap-3 px-1.5">
           {groups.map((g) => (
-            <div key={g.key} className="w-64 shrink-0">
+            <div key={g.key} className="relative w-64 shrink-0" {...columnDrag.target(g.key)}>
+              <GroupDropLine side={columnDrag.side(g.key)} axis="x" />
               {header(g, g.rows.length)}
             </div>
           ))}
@@ -222,9 +241,16 @@ export function BoardView({
           const ids = new Set(lane.rows.map((r) => r.id));
           const open = lanes.isOpen(lane);
           return (
-            <section key={lane.key} aria-label={t("table.group", { name: lane.label })} className="mt-2 border-t border-neutral-200 pt-1.5 dark:border-neutral-800" data-group={lane.key}>
+            <section
+              key={lane.key}
+              aria-label={t("table.group", { name: lane.label })}
+              className="relative mt-2 border-t border-neutral-200 pt-1.5 dark:border-neutral-800"
+              data-group={lane.key}
+              {...laneDrag.target(lane.key)}
+            >
+              <GroupDropLine side={laneDrag.side(lane.key)} />
               <div className="sticky left-0 w-fit max-w-[80vw] pb-1">
-                <GroupHeader group={lane} prop={sub} open={open} onToggle={() => lanes.toggle(lane.key)} />
+                <GroupHeader group={lane} prop={sub} open={open} onToggle={() => lanes.toggle(lane.key)} drag={laneDrag} inline />
               </div>
               {open && <div className="flex gap-3">{groups.map((g) => column(g, g.rows.filter((r) => ids.has(r.id)), lane))}</div>}
             </section>

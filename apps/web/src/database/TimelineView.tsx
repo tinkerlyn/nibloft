@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
@@ -16,7 +16,7 @@ import {
 } from "@nibloft/shared";
 import { RowTitle, type MoreViewProps } from "./MoreViews";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
-import { GroupHeader, useRowGroups } from "./grouping";
+import { GroupDropLine, GroupHeader, useGroupDrag, useRowGroups } from "./grouping";
 
 type Scale = "day" | "week" | "month";
 
@@ -41,7 +41,8 @@ export function TimelineView(props: MoreViewProps) {
   const { data, actions, view, rows: allRows, editable, rowHref } = props;
   const navigate = useNavigate();
   const viewEditable = props.viewEditable ?? (!!actions && editable && !data.locked);
-  const { prop: groupProp, groups, isOpen, toggle } = useRowGroups({ ...props, viewEditable });
+  const { prop: groupProp, groups, isOpen, toggle, move } = useRowGroups({ ...props, viewEditable });
+  const groupDrag = useGroupDrag(move);
   // A line per row: thousands of rows are shown a batch at a time.
   const { limit, more } = useShownRows(`${data.id}|${view.id}|${groupProp?.id}`);
   // Grouped: each group's title, then its rows (a row in several groups, by a multi-select, is on a line in each).
@@ -306,14 +307,16 @@ export function TimelineView(props: MoreViewProps) {
           </div>
           {shownGroups && groupProp
             ? shownGroups.map(({ group: g, rows: groupRowsShown }) => (
-                <Fragment key={g.key}>
+                // Positioned only while a group is dragged (for its drop line), so the dependency arrows stay on top.
+                <div key={g.key} className={groupDrag.active ? "relative" : undefined} {...groupDrag.target(g.key)}>
+                  <GroupDropLine side={groupDrag.side(g.key)} />
                   <div className="flex border-b border-neutral-200 bg-neutral-50/60 dark:border-neutral-800 dark:bg-neutral-900/60" data-group={g.key}>
                     <div className="sticky left-0 z-10 py-1 pl-1">
-                      <GroupHeader group={g} prop={groupProp} open={isOpen(g)} onToggle={() => toggle(g.key)} />
+                      <GroupHeader group={g} prop={groupProp} open={isOpen(g)} onToggle={() => toggle(g.key)} drag={groupDrag} inline />
                     </div>
                   </div>
                   {groupRowsShown.map((row) => renderRow(row, g.key))}
-                </Fragment>
+                </div>
               ))
             : rows.map((row) => renderRow(row))}
           <ShowMoreRows shown={rows.length} total={total} onMore={more} className="sticky left-0" />
