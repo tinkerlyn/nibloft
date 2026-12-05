@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { blob, index, type AnySQLiteColumn, integer, primaryKey, sqliteTable, sqliteView, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { blob, index, type AnySQLiteColumn, integer, primaryKey, real, sqliteTable, sqliteView, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type { CoverCredit } from "@nibloft/shared";
 
 const createdAt = () =>
@@ -41,6 +41,8 @@ export const users = sqliteTable(
     tourPending: integer("tour_pending", { mode: "boolean" }).notNull().default(true),
     // The user's order of their spaces in the sidebar (ids); spaces not in it come after, oldest first.
     spaceOrder: text("space_order", { mode: "json" }).$type<string[]>().notNull().default([]),
+    // Settings of the file reader (ReaderSettings, without the defaults), shared by the user's devices.
+    readerSettings: text("reader_settings", { mode: "json" }).$type<Record<string, unknown>>().notNull().default({}),
     // Two-factor sign-in: the authenticator app's secret (encrypted with APP_SECRET), null while it is off.
     totpSecret: text("totp_secret"),
     // A secret shown to the user but not confirmed with a code yet.
@@ -369,6 +371,10 @@ export const attachments = sqliteTable(
     textStatus: text("text_status", { enum: ["pending", "done", "unsupported", "failed"] })
       .notNull()
       .default("pending"),
+    // SHA-256 of the content (hex): set at upload, or the first time it is asked for (files brought by imports, copies…).
+    sha256: text("sha256"),
+    // Pages of a PDF, counted the first time the reader asks; null until then or when it can't be counted.
+    pageCount: integer("page_count"),
   },
   (t) => [index("attachments_page_idx").on(t.pageId)],
 );
@@ -1029,3 +1035,91 @@ export const auditEvents = sqliteTable(
     index("audit_events_action_idx").on(t.action, t.createdAt),
   ],
 );
+
+/**
+ * Annotations on attached files (annotations.ts, docs/READER.md). Ids are made by clients, so that a device offline can
+ * create them. A deleted one stays as a tombstone (deletedAt) for a while, so that devices that sync hear of it.
+ */
+export const fileAnnotations = sqliteTable(
+  "file_annotations",
+  {
+    id: text("id").primaryKey(),
+    attachmentId: text("attachment_id")
+      .notNull()
+      .references(() => attachments.id, { onDelete: "cascade" }),
+    // highlight, underline, strike, note, region, ink (ANNOTATION_KINDS); free text so that new kinds need no migration.
+    kind: text("kind").notNull(),
+    color: text("color").notNull(),
+    // The first page it is on, from 0.
+    page: integer("page").notNull(),
+    // Versioned JSON (v: 1), coordinates as fractions of the page: see packages/shared/src/annotations.ts.
+    anchor: text("anchor", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+    // The quoted text of a text annotation, copied out of the anchor for search.
+    quote: text("quote"),
+    comment: text("comment"),
+    // SHA-256 of the file the anchor was made on, to place it again if the file is replaced.
+    fileSha: text("file_sha"),
+    // Grows by one on each change; clients send the one they saw to detect conflicts.
+    rev: integer("rev").notNull().default(1),
+    // When it last changed, from the "annotations" counter: the cursor of GET …/annotations?since=.
+    seq: integer("seq").notNull(),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedBy: text("updated_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [index("file_annotations_page_idx").on(t.attachmentId, t.page), index("file_annotations_seq_idx").on(t.attachmentId, t.seq)],
+);
+
+/** Numbers that only grow (by name), such as the sequence of annotation changes. */
+export const counters = sqliteTable("counters", {
+  name: text("name").primaryKey(),
+  value: integer("value").notNull().default(0),
+});
+
+/** Where each user stopped reading a file, so that another device opens it there. */
+export const readingStates = sqliteTable(
+  "reading_states",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    attachmentId: text("attachment_id")
+      .notNull()
+      .references(() => attachments.id, { onDelete: "cascade" }),
+    page: integer("page").notNull(),
+    // How far down the page, 0..1.
+    offset: real("offset").notNull(),
+    // "fit-width", "fit-page" or a number; null for the reader's default.
+    zoom: text("zoom", { mode: "json" }).$type<string | number>(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.attachmentId] })],
+);
+
+/**
+ * Passages of files quoted in pages (fileQuote blocks), for "Quoted in" in the reader. Derived from the content: rebuilt
+ * for a page when its content changes (annotations.ts), like page_tasks.
+ */
+export const annotationReferences = sqliteTable(
+  "annotation_references",
+  {
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    // Its rank among the quotes of the page.
+    position: integer("position").notNull(),
+    // No foreign keys: a quote stays in the page when its file or its annotation goes.
+    attachmentId: text("attachment_id").notNull(),
+    annotationId: text("annotation_id"),
+    blockId: text("block_id"),
+    page: integer("page").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.pageId, t.position] }), index("annotation_references_file_idx").on(t.attachmentId)],
+);
+
+/** Pages whose quotes must be read again (their content changed): filled by triggers. */
+export const annotationReferencesStale = sqliteTable("annotation_references_stale", {
+  pageId: text("page_id").primaryKey(),
+});

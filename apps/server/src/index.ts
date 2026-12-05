@@ -5,6 +5,7 @@ import { purgeOldAuditEvents } from "./audit.js";
 import { cleanOrphanFiles } from "./attachments.js";
 import { fileStore } from "./files.js";
 import { purgeOrphanViews } from "./databases.js";
+import { purgeAnnotationTombstones } from "./annotations.js";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
 
@@ -26,10 +27,12 @@ purgeExpiredSessions(db);
 void cleanOrphanFiles(db, config.dataDir).catch((err) => app.log.warn({ err }, "Couldn't remove orphan files"));
 purgeOrphanViews(db);
 purgeOldAuditEvents(db);
+purgeAnnotationTombstones(db);
 setInterval(() => {
   purgeExpiredSessions(db);
   purgeOrphanViews(db);
   purgeOldAuditEvents(db);
+  purgeAnnotationTombstones(db);
 }, 60 * 60 * 1000).unref();
 
 const shutdown = async () => {

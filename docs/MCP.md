@@ -54,6 +54,7 @@ Agents that only know OAuth connect as Claude does above.
 | `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages and databases of one. |
 | `read_page` | A page as Markdown, with its place in the tree; for a database row, its cell values too. |
 | `list_databases`, `get_database` | Databases, and a database's columns, select options and views. |
+| `list_file_annotations` | The annotations made on an attached file (a PDF) in the reader, page by page: kind, color and what it means to you, the passage quoted, the comment, the author. |
 | `query_database` | Rows filtered and sorted, with their values by column name. |
 | `create_page` | A new page, with its content in Markdown. |
 | `capture_to_inbox` | Drops a quick note in your inbox, to file later. |

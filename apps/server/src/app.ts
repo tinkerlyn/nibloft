@@ -10,6 +10,7 @@ import websocket from "@fastify/websocket";
 import { createCollab, registerCollabRoute, type Collab } from "./collab.js";
 import { syncMentions } from "./mentions.js";
 import { attachmentRoutes } from "./routes/attachments.js";
+import { annotationRoutes } from "./routes/annotations.js";
 import { coverRoutes } from "./routes/covers.js";
 import { linkPreviewRoutes } from "./routes/link-preview.js";
 import { createCoverSearch, type CoverEndpoints, type CoverSearch } from "./covers.js";
@@ -77,7 +78,7 @@ import { auditRoutes } from "./routes/audit.js";
 import { oauthDiscoveryRoutes, oauthRoutes } from "./routes/oauth.js";
 import { mcpRoutes } from "./mcp.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
-import { users } from "./db/schema.js";
+import { attachments, users } from "./db/schema.js";
 import { eq } from "drizzle-orm";
 import { buttonRoutes, publicFormRoutes } from "./routes/buttons.js";
 import { settingsRoutes } from "./routes/settings.js";
@@ -319,6 +320,9 @@ export async function buildApp(opts: {
     const params = req.params as { id?: string; rowId?: string; pageId?: string };
     // The page changed, or the one made (named in the answer).
     let pageId = params.rowId ?? params.pageId ?? params.id ?? null;
+    // An attached file's annotations: the page the file is in.
+    if (action.startsWith("annotation.") && params.id)
+      pageId = opts.db.select({ pageId: attachments.pageId }).from(attachments).where(eq(attachments.id, params.id)).get()?.pageId ?? null;
     // A comment thread names its page in the answer.
     if (action.startsWith("comment.") && !params.pageId && typeof payload === "string") {
       try {
@@ -341,7 +345,7 @@ export async function buildApp(opts: {
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof HttpError) {
-      return reply.status(err.statusCode).send({ error: err.code, message: err.message });
+      return reply.status(err.statusCode).send({ ...err.data, error: err.code, message: err.message });
     }
     const { statusCode, message } = err as { statusCode?: number; message?: string };
     if (statusCode && statusCode < 500) {
@@ -432,6 +436,7 @@ export async function buildApp(opts: {
   await app.register(userRoutes, { prefix: "/api/users" });
   await app.register(publicRoutes, { prefix: "/api/public" });
   await app.register(attachmentRoutes, { prefix: "/api" });
+  await app.register(annotationRoutes, { prefix: "/api" });
   await app.register(coverRoutes, { prefix: "/api" });
   await app.register(linkPreviewRoutes, { prefix: "/api" });
   await app.register(databaseRoutes, { prefix: "/api/databases" });

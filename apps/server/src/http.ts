@@ -7,6 +7,8 @@ export class HttpError extends Error {
     public statusCode: number,
     public code: string,
     message: string,
+    /** More to send with the error, e.g. the current version of what a conflicting change was about. */
+    public data?: Record<string, unknown>,
   ) {
     super(message);
   }

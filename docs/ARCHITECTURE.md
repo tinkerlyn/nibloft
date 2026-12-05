@@ -7,6 +7,7 @@ A map of the code for whoever wants to read it, fork it or write a plugin. To ru
 - [A request, from the browser to the database](#a-request-from-the-browser-to-the-database)
 - [Who can see what](#who-can-see-what)
 - [Page content and collaborative editing](#page-content-and-collaborative-editing)
+- [Annotations of files](#annotations-of-files)
 - [Databases](#databases)
 - [Work that runs by itself](#work-that-runs-by-itself)
 - [Requests the server makes](#requests-the-server-makes)
@@ -88,6 +89,15 @@ Anything on the server that writes into a page (the API's Markdown, the MCP serv
 goes through `writeContent` in `collab.ts`, so that people with the page open see the change arrive like anyone
 else's. `markdown.ts` and `markdown-in.ts` turn content into Markdown and back; `history.ts` keeps versions.
 
+## Annotations of files
+
+The file reader's annotations (highlights, notes, ink…) are rows of `file_annotations`, tied to an attachment and
+seen by whoever can read its page (`annotations.ts`, `routes/annotations.ts`). They are made to sync with devices that
+work offline: ids come from the client, each change takes the next number of a counter, deletions stay as tombstones
+for 90 days, and `rev` tells conflicts apart. Quotes of files in pages (`fileQuote` blocks) are read into
+`annotation_references` like to-dos (triggers mark the pages, the list is rebuilt when asked for). The protocol is in
+[READER.md](READER.md).
+
 ## Databases
 
 A database is a page of kind `database`; its rows are pages too (which is why a row opens as a page, can be
@@ -110,7 +120,7 @@ No queue: timers in the server process, each reading what is due from the databa
 | Reminders, notifications, e-mails | `reminders.ts`, `mail.ts` |
 | Text of attached files (PDF, OCR) for search | `extract.ts` |
 | Automatic backups | `backups.ts` |
-| Old lines of the activity log, expired sessions | `audit.ts`, `auth/sessions.ts` (hourly, from `index.ts`) |
+| Old lines of the activity log, expired sessions, old tombstones of annotations | `audit.ts`, `auth/sessions.ts`, `annotations.ts` (hourly, from `index.ts`) |
 | Plugins' scheduled tasks | `plugins.ts` |
 
 A button's steps run as the person who clicks it (for a public form, as the author of its link); an automation's or a
@@ -164,6 +174,7 @@ have unit tests in the same folder (`formula.test.ts`, `views.test.ts`…). `pnp
 | a request's shape | `packages/shared/src/*.ts` (the zod schema), then the route |
 | a button or automation step | `packages/shared/src/buttons.ts`, `apps/server/src/buttons.ts` |
 | an editor block | `apps/web/src/editor/` |
+| annotations of files, the reader's sync | `apps/server/src/annotations.ts`, `packages/shared/src/annotations.ts`, [READER.md](READER.md) |
 | a database view or cell | `apps/web/src/database/`, `packages/shared/src/views.ts` |
 | the instance's options | `packages/shared/src/settings.ts`, `apps/server/src/settings.ts` |
 | security headers, proxies, rate limits | `apps/server/src/app.ts`, `apps/server/src/config.ts` |

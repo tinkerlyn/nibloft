@@ -4,6 +4,7 @@ import { attachments } from "./db/schema.js";
 import { t } from "@nibloft/shared";
 import { fileStore, isFileBusy } from "./files.js";
 import { cleanImageCache } from "./image-variants.js";
+import { cleanPdfPageCache } from "./pdf.js";
 
 export type AttachmentRow = typeof attachments.$inferSelect;
 
@@ -100,6 +101,7 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
     );
     // Smaller copies of images go with their attachment (they aren't counted: they are only a cache).
     await cleanImageCache(dataDir, known);
+    await cleanPdfPageCache(dataDir, known);
     let removed = 0;
     for (const id of ids) {
       if (known.has(id) || isFileBusy(id)) continue;

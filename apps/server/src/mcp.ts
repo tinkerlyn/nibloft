@@ -4,10 +4,22 @@ import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
-import { OPTION_COLORS, SEARCH_KINDS, uniqueIdText, type CellValue, type DatabaseProperty, type RelatedRow, type WorkspaceSummary } from "@nibloft/shared";
+import {
+  anchorQuote,
+  OPTION_COLORS,
+  SEARCH_KINDS,
+  uniqueIdText,
+  type AnnotationsResponse,
+  type CellValue,
+  type DatabaseProperty,
+  type FileInfo,
+  type ReaderSettings,
+  type RelatedRow,
+  type WorkspaceSummary,
+} from "@nibloft/shared";
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 
 const INSTRUCTIONS = `Nibloft is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
 A page can be a plain page, a database (a table whose rows are pages with cell values) or a database row.
@@ -279,6 +291,44 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
         total: res.total,
         nextCursor: res.nextCursor,
         rows: res.rows.map((r) => ({ id: r.id, title: r.title, values: readable(res.properties, r.values, res.people, res.related), updatedAt: r.updatedAt })),
+      });
+    },
+  );
+
+  tool(
+    "list_file_annotations",
+    {
+      title: "List the annotations of a file",
+      description:
+        "The annotations people made on an attached file (a PDF) in the reader: highlights, underlines, strikes, notes, regions and ink, " +
+        "page by page, with their color and what it means to you, the passage quoted and the comment. The file's id is in the page's " +
+        "content (/api/attachments/<id>) or in search results (file.id).",
+      inputSchema: { fileId: id("attached file") },
+      annotations: read,
+    },
+    async ({ fileId }) => {
+      const fid = encodeURIComponent(fileId);
+      const [{ annotations }, { settings }, info] = await Promise.all([
+        call<AnnotationsResponse>("GET", `/attachments/${fid}/annotations`),
+        call<{ settings: ReaderSettings }>("GET", "/me/reader-settings"),
+        call<FileInfo>("GET", `/attachments/${fid}/info`),
+      ]);
+      return json({
+        file: { id: info.file.id, name: info.file.filename, pages: info.file.pageCount, page: { id: info.page.id, title: info.page.title } },
+        annotations: annotations.map((a) => {
+          const quote = anchorQuote(a.anchor);
+          return {
+            id: a.id,
+            page: a.page + 1,
+            kind: a.kind,
+            color: a.color,
+            ...(settings.colorLabels[a.color] ? { label: settings.colorLabels[a.color] } : {}),
+            ...(quote ? { quote } : {}),
+            ...(a.comment ? { comment: a.comment } : {}),
+            author: a.createdByName,
+            updatedAt: a.updatedAt,
+          };
+        }),
       });
     },
   );

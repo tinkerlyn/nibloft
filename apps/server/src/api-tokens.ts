@@ -26,6 +26,9 @@ export function withTokenScope<T>(scope: TokenScope | null, fn: () => T): T {
 
 export const currentTokenScope = (): TokenScope | undefined => storage.getStore();
 
+/** Runs `fn` without the scope of the request that led to it (work done for other people, e.g. telling them of a change). */
+export const withoutTokenScope = <T>(fn: () => T): T => storage.exit(fn);
+
 /** Whether the current request may reach this space: always, unless made with a token limited to other spaces. */
 export function scopeAllows(workspaceId: string): boolean {
   const scope = storage.getStore();
@@ -108,6 +111,12 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/workspaces\/[^/]+\/pages$/],
   ["GET", /^\/api\/search$/],
   ["GET", /^\/api\/attachments\/[^/]+$/],
+  // The file reader (routes/annotations.ts): annotations, where you stopped reading, your reader settings.
+  ["GET", /^\/api\/attachments\/[^/]+\/(info|thumbnail|references|annotations)$/],
+  ["POST", /^\/api\/attachments\/[^/]+\/annotations\/batch$/],
+  ["GET PUT PATCH DELETE", /^\/api\/attachments\/[^/]+\/annotations\/(?!batch$)[^/]+$/],
+  ["GET PUT", /^\/api\/attachments\/[^/]+\/reading-state$/],
+  ["GET PUT", /^\/api\/me\/reader-settings$/],
   ["POST", /^\/api\/pages\/[^/]+\/attachments$/],
   ["GET POST", /^\/api\/pages$/],
   ["GET PATCH DELETE", /^\/api\/pages\/(?!shared$)[^/]+$/],
@@ -157,6 +166,10 @@ const ACTIONS: Record<string, AgentAction> = {
   "POST /api/comments/threads/:threadId/resolve": "comment.resolve",
   "PUT /api/pages/:id/recurrence": "recurrence.set",
   "DELETE /api/pages/:id/recurrence": "recurrence.remove",
+  "PUT /api/attachments/:id/annotations/:annotationId": "annotation.set",
+  "PATCH /api/attachments/:id/annotations/:annotationId": "annotation.set",
+  "POST /api/attachments/:id/annotations/batch": "annotation.set",
+  "DELETE /api/attachments/:id/annotations/:annotationId": "annotation.remove",
   "POST /api/databases": "database.create",
   "POST /api/databases/:id/rows": "row.create",
   "PATCH /api/databases/:id/rows/:rowId": "row.update",

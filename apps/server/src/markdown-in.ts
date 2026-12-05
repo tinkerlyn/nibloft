@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "./collab.js";
-import { MAX_TAB_TITLE, OPTION_COLORS } from "@nibloft/shared";
+import { fileQuoteAttrs, MAX_TAB_TITLE, OPTION_COLORS } from "@nibloft/shared";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 
@@ -445,7 +445,7 @@ const NODES = new Set([
   "detailsContent", "columns", "column", "fileAttachment", "pageLink", "dateMention", "userMention", "databaseBlock", "calendarBlock", "tableOfContents",
   "recentPages", "favoritesList", "tasksList", "upcomingEvents", "databaseRows", "buttonBlock", "chart", "progressBar", "countdown", "pomodoro",
   "habitTracker", "clock", "weather", "quoteOfDay", "imageCarousel", "drawing", "video", "mathInline", "mathBlock", "syncedBlock", "tabsBlock",
-  "tabsPanel",
+  "tabsPanel", "fileQuote",
 ]);
 const MARKS = new Set(["bold", "italic", "strike", "underline", "code", "link", "textColor", "highlight"]);
 /** Marks whose only attribute is one of the blocks' colors, never a free CSS value. */
@@ -497,6 +497,12 @@ export function checkContent(json: unknown, userId: string, maxNodes = 20_000): 
     }
     // A tab always has an id and a title, even when sent without them.
     if (n.type === "tabsPanel" && !attrs) attrs = tabAttrs(undefined);
+    // A quote of a file must name it; its other attrs are cleaned like the editor's.
+    if (n.type === "fileQuote") {
+      const quote = fileQuoteAttrs(attrs);
+      if (!quote) throw new ContentError("fileQuote without attachmentId");
+      attrs = { ...quote };
+    }
     const content = Array.isArray(n.content) ? n.content.map((c) => walk(c, depth + 1)) : undefined;
     return { type: n.type, ...(attrs ? { attrs } : {}), ...(content?.length ? { content } : {}) };
   };

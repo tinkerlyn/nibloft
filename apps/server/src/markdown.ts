@@ -1,5 +1,5 @@
 import type { ProseMirrorNode } from "./collab.js";
-import { calendarSources, drawingStrokes, drawingToSvg, linkCards, safeHref, t as translate } from "@nibloft/shared";
+import { calendarSources, drawingStrokes, drawingToSvg, fileQuoteAttrs, linkCards, safeHref, t as translate } from "@nibloft/shared";
 
 /** How links of an exported page point to the other files of the export. */
 export interface MarkdownLinks {
@@ -163,6 +163,16 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
     }
     case "fileAttachment":
       return `[📎 ${escapeText(String(n.attrs?.name ?? "file"))}](${dest(fileUrl(n.attrs?.url, links))})`;
+    case "fileQuote": {
+      // A passage quoted from a file: a quote ending with its page, which links to the file.
+      const q = fileQuoteAttrs(n.attrs);
+      if (!q) return "";
+      const label = translate("fileQuote.page", { page: q.page + 1 });
+      const target = links.file(q.attachmentId) ?? `/api/attachments/${q.attachmentId}`;
+      const lines = q.quote.split(/\r?\n/).map((l) => escapeText(l.trim()));
+      lines[lines.length - 1] = `${lines[lines.length - 1]} ([${label}](${dest(target)}))`.trimStart();
+      return lines.map((l) => (l ? `> ${l}` : ">")).join("\n");
+    }
     case "pageLink":
     case "pageMention":
       return inline([n], links);

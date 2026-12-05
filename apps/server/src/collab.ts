@@ -121,6 +121,8 @@ export function prosemirrorToText(node: ProseMirrorNode): string {
   if (node.type === "userMention") return `@${String(node.attrs?.name ?? "")}`;
   if (node.type === "drawing") return drawingText(node.attrs?.strokes);
   if (node.type === "mathInline" || node.type === "mathBlock") return String(node.attrs?.latex ?? "");
+  // A passage quoted from a file: its text is the page's own, for search.
+  if (node.type === "fileQuote") return String(node.attrs?.quote ?? "");
   if (node.type === "buttonBlock") return String((node.attrs?.config as { label?: string } | undefined)?.label ?? "");
   // A tab's title is found too, on its own line before the tab's content.
   const title = node.type === "tabsPanel" && typeof node.attrs?.title === "string" ? node.attrs.title.trim() : "";

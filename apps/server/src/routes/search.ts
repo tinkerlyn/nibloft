@@ -89,6 +89,10 @@ type Row = {
   updatedAt: number;
   fileId?: string;
   fileName?: string;
+  annotationId?: string;
+  annotationPage?: number;
+  annotationKind?: string;
+  annotationColor?: string;
 };
 
 /** Pages and files matching the words and the filters, best first, before the permission check. */
@@ -98,6 +102,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters): R
   const wantFiles = !filters.kind || filters.kind === "file";
   let rows: Row[] = [];
   let files: Row[] = [];
+  let notes: Row[] = [];
   if (query) {
     if (wantPages) {
       const c = conditions(filters, false);
@@ -128,8 +133,23 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters): R
             LIMIT ${CANDIDATES}`,
         )
         .all(query, ...c.params) as Row[];
+      // And in annotations of those files (the passage marked, the comment): the reader opens at the annotation. The
+      // author and date filters are then the annotation's.
+      const where = c.where.replace("a.created_by", "n.created_by").replace("a.created_at", "n.updated_at");
+      notes = client
+        .prepare(
+          `SELECT p.id, p.title, p.icon, p.kind, p.parent_id AS parentId, p.updated_at AS updatedAt, a.id AS fileId, a.filename AS fileName,
+                  n.id AS annotationId, n.page AS annotationPage, n.kind AS annotationKind, n.color AS annotationColor,
+                  snippet(annotations_fts, 2, char(1), char(2), '…', 14) AS snippet, bm25(annotations_fts) AS score
+             FROM annotations_fts f JOIN file_annotations n ON n.id = f.annotation_id JOIN attachments a ON a.id = n.attachment_id
+                  JOIN pages p ON p.id = a.page_id
+            WHERE annotations_fts MATCH ? AND n.deleted_at IS NULL AND ${where}
+            ORDER BY score
+            LIMIT ${CANDIDATES}`,
+        )
+        .all(query, ...c.params) as Row[];
     }
-    return [...rows, ...files].sort((a, b) => a.score - b.score);
+    return [...rows, ...files, ...notes].sort((a, b) => a.score - b.score);
   }
 
   // No words, only filters: the most recently changed first.
@@ -196,7 +216,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       const host = found.kind === "block" && found.parentId ? db.select().from(pages).where(eq(pages.id, found.parentId)).get() : null;
       if (found.kind === "block" && (!host || host.kind === "block")) continue;
       const r: Row = host ? { ...found, id: host.id, title: host.title, icon: host.icon, kind: host.kind, titleSnippet: undefined } : found;
-      const key = r.fileId ?? r.id;
+      const key = r.annotationId ? `a:${r.annotationId}` : (r.fileId ?? r.id);
       if (seen.has(key)) continue;
       seen.add(key);
       const chain = getChain(db, r.id);
@@ -212,6 +232,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
         ...describe(r),
         updatedAt: new Date(r.updatedAt).toISOString(),
         ...(r.fileId ? { file: { id: r.fileId, name: r.fileName! } } : {}),
+        ...(r.annotationId ? { annotation: { id: r.annotationId, page: r.annotationPage!, kind: r.annotationKind!, color: r.annotationColor! } } : {}),
       });
       if (results.length >= limit) break;
     }

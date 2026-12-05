@@ -115,6 +115,43 @@ describe("MCP server", () => {
     expect(res.error).toBe(true);
     expect(res.text).toMatch(/introuvable|not found/i);
   });
+
+  it("lists the annotations of a file, with what their colors mean to the user", async () => {
+    const page = await boris.createPage(team, "Cours");
+    const boundary = "----nibloft";
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="cours.pdf"\r\nContent-Type: application/pdf\r\n\r\n`),
+      Buffer.from("%PDF-1.4 not really"),
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const up = await boris.request("POST", `/api/pages/${page}/attachments`, body, { "content-type": `multipart/form-data; boundary=${boundary}` });
+    const file = up.json().attachment.id as string;
+    const id = "0b6e3b8e-4c1e-4c55-9e43-2f0d1b9a7c11";
+    const anchor = { v: 1, pages: [{ page: 4, rects: [[0.1, 0.1, 0.5, 0.02]] }], text: { quote: "théorème central limite" } };
+    await boris.put(`/api/attachments/${file}/annotations/${id}`, { kind: "highlight", color: "yellow", anchor, comment: "Au partiel" });
+    const client = await connect(await token([team], true));
+    const res = await call(client, "list_file_annotations", { fileId: file });
+    expect(res.error, res.text).toBe(false);
+    expect(res.json()).toEqual({
+      file: { id: file, name: "cours.pdf", pages: null, page: { id: page, title: "Cours" } },
+      annotations: [
+        {
+          id,
+          page: 5,
+          kind: "highlight",
+          color: "yellow",
+          label: "Terme clé",
+          quote: "théorème central limite",
+          comment: "Au partiel",
+          author: "Boris",
+          updatedAt: expect.any(String),
+        },
+      ],
+    });
+    // Out of the token's spaces: as if it didn't exist.
+    const other = await connect(await token([personal], true));
+    expect((await call(other, "list_file_annotations", { fileId: file })).error).toBe(true);
+  });
 });
 
 describe("OAuth", () => {

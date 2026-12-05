@@ -251,6 +251,8 @@ export interface SearchResult {
   snippet: string;
   /** Set when the match is in a file attached to the page (its name or its text). */
   file?: { id: string; name: string };
+  /** Set (with `file`) when the match is in an annotation of that file, its quote or its comment: open it at /file/<file id>#annotation=<id>. */
+  annotation?: { id: string; page: number; kind: string; color: string };
   /** Where the words were found: the title, the content, or (rows) the values of the cells. */
   match?: "title" | "content" | "cells";
   /** When the page last changed (ISO). */

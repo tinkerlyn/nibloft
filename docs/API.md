@@ -189,6 +189,30 @@ Operators, by column type:
 | --- | --- |
 | `POST /api/pages/:id/attachments` | Uploads a file (`multipart/form-data`, field `file`): `{ "attachment": { "id", "filename", "url" } }`. Put its `url` in the content (`![photo](/api/attachments/…)`) or in a file column. |
 | `GET /api/attachments/:id` | Downloads it (`?download` to save it under its name). An image with `?w=640` comes back at most that wide (320, 640, 1280 or 1920: the next one up), as a compressed WebP; the original when it can't be made smaller. |
+| `GET /api/attachments/:id/info` | What the reader needs: `{ "file": { "id", "filename", "mimeType", "size", "sha256", "pageCount", "url", "createdAt" }, "page": { "id", "title", "icon", "kind" }, "workspace": { "id", "name", "kind" }, "permissions": { "role", "canAnnotate", "canEditAll" } }`. `pageCount` is null when the server can't count the pages (not a PDF, no poppler). |
+| `GET /api/attachments/:id/thumbnail?page=0&width=320` | A page of a PDF as a PNG (widths 160, 320, 640, 1280, 1920: the next one up). 404 for a page that doesn't exist or a file that isn't a PDF, 501 when the server has no `pdftoppm`. |
+
+### Annotations
+
+Highlights, underlines, strikes, notes, regions and handwriting on an attached file, as made in the file reader. They
+are seen by whoever can read the file's page; adding one needs the "commenter" role, changing or deleting someone
+else's the "editor" role. The full protocol (anchors, sync, conflicts, limits) is in [READER.md](READER.md).
+
+| Request | What it does |
+| --- | --- |
+| `GET /api/attachments/:id/annotations` | `{ "annotations", "deleted": [], "cursor", "full": true }`: every live annotation. |
+| `GET /api/attachments/:id/annotations?since=<cursor>` | What changed after the cursor of an earlier answer: changed annotations, ids of `deleted` ones, a new `cursor`. `full` is true (and `annotations` is everything) when the cursor is older than the deletions kept (90 days). |
+| `GET /api/attachments/:id/annotations/:annotationId` | `{ "annotation" }`, deleted ones too (`deletedAt` set). |
+| `PUT /api/attachments/:id/annotations/:annotationId` | Creates or replaces it, the id being a UUID you make: `{ "kind", "color", "anchor", "comment"?, "fileSha"?, "baseRev"? }`. Sending the same again changes nothing. With `baseRev`, answers `409` and the current `annotation` when it changed since. |
+| `PATCH /api/attachments/:id/annotations/:annotationId` | Changes `color`, `comment` and/or `anchor` (`baseRev` as above). |
+| `DELETE /api/attachments/:id/annotations/:annotationId` | Deletes it (`?baseRev=` as above). Deleting it again answers the same. |
+| `POST /api/attachments/:id/annotations/batch` | `{ "operations": [{ "op": "put" \| "patch" \| "delete", "id", "body"?, "baseRev"? }] }`, at most 200, applied in order in one transaction: `{ "results": [{ "id", "status", "annotation"?, "error"?, "message"? }], "cursor" }`. |
+| `GET /api/attachments/:id/references` | Pages you can read that quote the file (`fileQuote` blocks), by annotation: `{ "references": [{ "annotationId" or null, "pages": [{ "id", "title", "icon", "workspaceId" }] }] }`. |
+| `GET`, `PUT /api/attachments/:id/reading-state` | Where you stopped reading it: `{ "page", "offset", "zoom"?, "at"? }` (`offset`: 0 to 1 down the page). An older `at` than the one kept is ignored. `GET` answers `{ "readingState": null }` at first. |
+| `GET`, `PUT /api/me/reader-settings` | Your reader settings: `colorLabels` (what each color means to you), `defaultColor`, `defaultZoom`, `dimPagesInDarkMode`, `showOthersAnnotations`, `quoteTarget`. `PUT` changes the ones given. |
+
+A read-only token can read all of it; writing needs a read-and-write token. Changes made with a token show in its
+activity as `annotation.set` and `annotation.remove`.
 
 ## Automations
 
@@ -250,8 +274,9 @@ app's Notifications, and on their devices when they turned notifications on). No
 
 ## Search
 
-`GET /api/search?q=words&limit=20` searches titles, content, the values of database rows and attached files (PDFs,
-scans) of the token's spaces: `{ "results": [{ "id", "title", "kind", "path", "snippet", "match"?, "updatedAt", "file"? }] }`.
+`GET /api/search?q=words&limit=20` searches titles, content, the values of database rows, attached files (PDFs,
+scans) and their annotations of the token's spaces: `{ "results": [{ "id", "title", "kind", "path", "snippet", "match"?, "updatedAt", "file"?, "annotation"? }] }`.
+A match in an annotation (its quoted passage or its comment) has `file` and `annotation: { "id", "page", "kind", "color" }`.
 A row is found by its cells as well as its title: searching `dupont` finds the invoice whose "Customer" is Dupont, with
 the snippet `Customer: Dupont · Status: Paid` and `"match": "cells"`. Text, number, select, status, person, link,
 e-mail, phone, file and ID columns are searched; computed ones (formulas, rollups) are not.

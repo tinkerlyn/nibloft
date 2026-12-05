@@ -10,6 +10,14 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **Annotations of attached files, on the server** (for the coming PDF reader, on the web and later on an iPad): highlights,
+  underlines, strikes, notes pinned on a page, regions and handwriting, in eight colors whose meaning each person
+  names ("Key term", "Example"…). Annotating needs the "commenter" role on the file's page; changing other people's
+  annotations, "editor". Made to sync: ids come from the device, writes can be replayed safely, changes are read back
+  from a cursor, conflicts are told apart. Also where each person stopped reading a file, their reader settings, the
+  pages that quote a passage of a file (a new `fileQuote` block, exported to Markdown as a quote with its page), search
+  in annotations, small pictures of PDF pages, and an MCP tool `list_file_annotations`. See
+  [docs/READER.md](docs/READER.md).
 - **Split view**: two places side by side, a page and another page (or the same one, edited in both), the tasks, the
   graph, a database… "Open to the side" in a page's ⋯ menu, the sidebar's menu and a tab's menu; Alt/Option+click on a
   page in the sidebar, a page link or a link card; or drag a page from the sidebar onto the right half of the content.

@@ -2,15 +2,19 @@ import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import type { ServerResponse } from "node:http";
 import type { Db } from "./db/index.js";
 import { requireUser } from "./http.js";
+import { getPageRole } from "./permissions.js";
+import { withoutTokenScope } from "./api-tokens.js";
 
 /**
  * What the open tabs are told, so that they refetch it:
  * - "pages": the page tree of a space changed (a page added, renamed, moved, trashed…);
  * - "access": the spaces or the pages shared with you changed;
- * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once.
+ * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once;
+ * - "annotations": the annotations of an attached file changed: readers showing it ask what changed (GET …?since=).
  * Only the fact that something changed is sent, never what: the tab asks for it with its usual access checks.
  */
-export type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string };
+export type LiveEvent =
+  { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string } | { type: "annotations"; attachmentId: string };
 
 /**
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
@@ -23,6 +27,7 @@ export function createLiveEvents(db: Db) {
   const changedUsers = new Set<string>();
   const renamedSpaces = new Set<string>();
   const changedPages = new Set<string>();
+  const changedFiles = new Set<string>();
   let timer: NodeJS.Timeout | null = null;
 
   const flush = () => {
@@ -30,9 +35,11 @@ export function createLiveEvents(db: Db) {
     const spaces = [...changedSpaces];
     const renamed = [...renamedSpaces];
     const lockedPages = [...changedPages];
+    const files = [...changedFiles];
     changedSpaces.clear();
     renamedSpaces.clear();
     changedPages.clear();
+    changedFiles.clear();
     if (!clients.size) return changedUsers.clear();
     const audience = sqlite.prepare(
       `SELECT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?
@@ -52,11 +59,29 @@ export function createLiveEvents(db: Db) {
       if (!row) continue;
       for (const { userId } of audience.all(row.workspaceId, row.workspaceId) as { userId: string }[]) send(userId, { type: "page", pageId });
     }
+    // Annotations: only to the people connected who can read the file's page.
+    const pageOf = sqlite.prepare("SELECT page_id AS pageId FROM attachments WHERE id = ?");
+    for (const attachmentId of files) {
+      const row = pageOf.get(attachmentId) as { pageId: string } | undefined;
+      if (!row) continue;
+      // The timer runs in the context of the request that made the change: its token's limits are not the readers'.
+      for (const userId of clients.keys())
+        if (withoutTokenScope(() => getPageRole(db, userId, row.pageId))) send(userId, { type: "annotations", attachmentId });
+    }
   };
 
   const changed = (kind: string, id: string | null) => {
     if (!id) return null;
-    (kind === "space" ? changedSpaces : kind === "renamed" ? renamedSpaces : kind === "page" ? changedPages : changedUsers).add(id);
+    (kind === "space"
+      ? changedSpaces
+      : kind === "renamed"
+        ? renamedSpaces
+        : kind === "page"
+          ? changedPages
+          : kind === "file"
+            ? changedFiles
+            : changedUsers
+    ).add(id);
     // A burst of changes (an import, a copied template) makes one message.
     timer ??= setTimeout(flush, 150);
     return null;
@@ -75,6 +100,10 @@ export function createLiveEvents(db: Db) {
       BEGIN SELECT nibloft_changed('space', OLD.workspace_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_lock AFTER UPDATE OF locked ON main.pages WHEN OLD.locked IS NOT NEW.locked
       BEGIN SELECT nibloft_changed('page', NEW.id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_annotation_insert AFTER INSERT ON main.file_annotations
+      BEGIN SELECT nibloft_changed('file', NEW.attachment_id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_annotation_update AFTER UPDATE ON main.file_annotations
+      BEGIN SELECT nibloft_changed('file', NEW.attachment_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_space_rename AFTER UPDATE OF name ON main.workspaces
       BEGIN SELECT nibloft_changed('renamed', NEW.id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_member_insert AFTER INSERT ON main.workspace_members

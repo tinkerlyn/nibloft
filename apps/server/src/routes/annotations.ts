@@ -1,0 +1,171 @@
+import fs from "node:fs";
+import type { FastifyPluginAsync } from "fastify";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import {
+  annotationBatchInput,
+  annotationInput,
+  annotationPatchInput,
+  readerSettingsInput,
+  readingStateInput,
+  t,
+  type FileInfo,
+  type PageRole,
+} from "@nibloft/shared";
+import {
+  annotationCursor,
+  applyAnnotationBatch,
+  canAnnotate,
+  deleteAnnotation,
+  fileAccess,
+  filePermissions,
+  getAnnotation,
+  getReaderSettings,
+  getReadingState,
+  listAnnotations,
+  listReferences,
+  parseCursor,
+  patchAnnotation,
+  putAnnotation,
+  setReadingState,
+  updateReaderSettings,
+  type WriteContext,
+} from "../annotations.js";
+import { attachmentSha256, pageImageWidth, pdfPageCount, pdfPageImage } from "../pdf.js";
+import { workspaces } from "../db/schema.js";
+import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+
+type Params = { id: string };
+type AnnotationParams = { id: string; annotationId: string };
+
+/** The file reader: annotations of attached files, reading positions, reader settings (see annotations.ts, docs/READER.md). */
+export const annotationRoutes: FastifyPluginAsync = async (app) => {
+  const { db } = app;
+  const dataDir = app.config.dataDir;
+
+  /** For writes: the caller may annotate the file, and new anchors get the file's current SHA-256. */
+  async function writeContext(userId: string, attachmentId: string): Promise<WriteContext> {
+    const { attachment, role } = fileAccess(db, userId, attachmentId);
+    if (!canAnnotate(role)) throw new HttpError(403, "forbidden", t("error.cannotAnnotate"));
+    return { userId, role: role as PageRole, attachmentId, fileSha: await attachmentSha256(db, dataDir, attachment) };
+  }
+
+  app.get<{ Params: Params }>("/attachments/:id/info", async (req): Promise<FileInfo> => {
+    const user = requireUser(req);
+    const { attachment: a, page, role } = fileAccess(db, user.id, req.params.id);
+    const [sha256, pageCount] = await Promise.all([attachmentSha256(db, dataDir, a), pdfPageCount(db, dataDir, a)]);
+    const space = db.select().from(workspaces).where(eq(workspaces.id, page.workspaceId)).get()!;
+    return {
+      file: {
+        id: a.id,
+        filename: a.filename,
+        mimeType: a.mimeType,
+        size: a.size,
+        sha256,
+        pageCount,
+        url: `/api/attachments/${a.id}`,
+        createdAt: a.createdAt.toISOString(),
+      },
+      page: { id: page.id, title: page.title, icon: page.icon, kind: page.kind },
+      workspace: { id: space.id, name: space.name, kind: space.kind },
+      permissions: filePermissions(role),
+    };
+  });
+
+  // A page of a PDF as a PNG, `?page=0&width=640` (widths: pdf.ts). 501 when the server can't draw pages: the reader
+  // then draws them itself.
+  app.get<{ Params: Params; Querystring: { page?: string; width?: string } }>("/attachments/:id/thumbnail", async (req, reply) => {
+    const user = requireUser(req);
+    const { attachment } = fileAccess(db, user.id, req.params.id);
+    const page = /^\d{1,6}$/.test(req.query.page ?? "0") ? Number(req.query.page ?? 0) : -1;
+    if (page < 0) throw new HttpError(400, "invalid_input", t("error.invalidField", { field: "page", message: "a page number from 0" }));
+    const file = await pdfPageImage(dataDir, attachment, page, pageImageWidth(req.query.width));
+    if (file === "unavailable") throw new HttpError(501, "page_render_unavailable", t("error.pageRenderUnavailable"));
+    if (!file) throw notFound();
+    const stat = await fs.promises.stat(file);
+    return reply
+      .header("content-type", "image/png")
+      .header("content-length", stat.size)
+      .header("x-content-type-options", "nosniff")
+      .header("content-security-policy", "default-src 'none'; sandbox")
+      .header("cache-control", "private, max-age=3600")
+      .send(fs.createReadStream(file));
+  });
+
+  // All the live annotations, or with `?since=<cursor>` what changed after it (deleted ones as ids).
+  app.get<{ Params: Params; Querystring: { since?: string } }>("/attachments/:id/annotations", async (req) => {
+    const user = requireUser(req);
+    fileAccess(db, user.id, req.params.id);
+    return listAnnotations(db, req.params.id, parseCursor(req.query.since));
+  });
+
+  app.get<{ Params: AnnotationParams }>("/attachments/:id/annotations/:annotationId", async (req) => {
+    const user = requireUser(req);
+    fileAccess(db, user.id, req.params.id);
+    const annotation = getAnnotation(db, req.params.id, req.params.annotationId);
+    if (!annotation) throw notFound();
+    return { annotation };
+  });
+
+  app.post<{ Params: Params }>("/attachments/:id/annotations/batch", async (req) => {
+    const user = requireUser(req);
+    const { operations } = parseBody(annotationBatchInput, req.body);
+    const ctx = await writeContext(user.id, req.params.id);
+    const results = applyAnnotationBatch(db, ctx, operations);
+    return { results, cursor: annotationCursor(db) };
+  });
+
+  app.put<{ Params: AnnotationParams }>("/attachments/:id/annotations/:annotationId", async (req) => {
+    const user = requireUser(req);
+    const ctx = await writeContext(user.id, req.params.id);
+    const input = parseBody(annotationInput, req.body);
+    return { annotation: db.transaction((tx) => putAnnotation(tx, ctx, req.params.annotationId, input)) };
+  });
+
+  app.patch<{ Params: AnnotationParams }>("/attachments/:id/annotations/:annotationId", async (req) => {
+    const user = requireUser(req);
+    const ctx = await writeContext(user.id, req.params.id);
+    const input = parseBody(annotationPatchInput, req.body);
+    return { annotation: db.transaction((tx) => patchAnnotation(tx, ctx, req.params.annotationId, input)) };
+  });
+
+  // `?baseRev=3`: only if it is still at that rev.
+  app.delete<{ Params: AnnotationParams; Querystring: { baseRev?: string } }>("/attachments/:id/annotations/:annotationId", async (req) => {
+    const user = requireUser(req);
+    const ctx = await writeContext(user.id, req.params.id);
+    const { baseRev } = parseBody(z.object({ baseRev: z.coerce.number().int().min(0).optional() }), req.query);
+    return { annotation: db.transaction((tx) => deleteAnnotation(tx, ctx, req.params.annotationId, baseRev)) };
+  });
+
+  // The pages that quote the file (fileQuote blocks), by annotation, among those the caller can read.
+  app.get<{ Params: Params }>("/attachments/:id/references", async (req) => {
+    const user = requireUser(req);
+    fileAccess(db, user.id, req.params.id);
+    return listReferences(db, user.id, req.params.id);
+  });
+
+  // Where the caller stopped reading the file (their own; any reader of the file may keep one).
+  app.get<{ Params: Params }>("/attachments/:id/reading-state", async (req) => {
+    const user = requireUser(req);
+    fileAccess(db, user.id, req.params.id);
+    return { readingState: getReadingState(db, user.id, req.params.id) };
+  });
+
+  app.put<{ Params: Params }>("/attachments/:id/reading-state", async (req) => {
+    const user = requireUser(req);
+    fileAccess(db, user.id, req.params.id);
+    const input = parseBody(readingStateInput, req.body);
+    return { readingState: setReadingState(db, user.id, req.params.id, input) };
+  });
+
+  app.get("/me/reader-settings", async (req) => {
+    const user = requireUser(req);
+    return { settings: getReaderSettings(db, user.id) };
+  });
+
+  app.put("/me/reader-settings", async (req) => {
+    const user = requireUser(req);
+    const input = parseBody(readerSettingsInput, req.body);
+    return { settings: updateReaderSettings(db, user.id, input) };
+  });
+};

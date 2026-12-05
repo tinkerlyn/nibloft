@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { sendAttachment } from "../attachments.js";
 import { imageWidth, sendImageVariant } from "../image-variants.js";
 import { fileStore, streamToTemp } from "../files.js";
+import { sha256OfFile } from "../pdf.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
@@ -27,11 +28,13 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
       await fs.promises.rm(tmp.file, { force: true });
       throw tooLarge();
     }
+    // Hashed while it is still on the disk: the file reader's annotations remember which version they were made on.
+    const sha256 = await sha256OfFile(tmp.file);
     const size = await store.putFile(id, tmp.file, file.mimetype || "application/octet-stream");
     const filename = (file.filename || "file").replace(/[\\/\r\n]/g, "_").slice(0, 255);
     const row = db
       .insert(attachments)
-      .values({ id, pageId: req.params.id, filename, mimeType: file.mimetype || "application/octet-stream", size, createdBy: user.id })
+      .values({ id, pageId: req.params.id, filename, mimeType: file.mimetype || "application/octet-stream", size, sha256, createdBy: user.id })
       .returning()
       .get();
     app.extractor.wake();
