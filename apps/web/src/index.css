@@ -811,6 +811,11 @@ body.nt-marquee-active .drag-handle {
     @apply -left-4;
   }
 }
+/* A database in a page: no space of its own above its title, which lines up with the text beside it (a callout's emoji,
+   the next column); some below its rows. On the node view's outer element, so a callout's last block loses it. */
+.nibloft-content .node-databaseBlock {
+  @apply mb-4;
+}
 /* The emoji sits in the left margin; the blocks of the callout go one under the other. */
 .nibloft-content .callout {
   @apply relative rounded-lg bg-neutral-100 py-4 pr-4 pl-12 dark:bg-neutral-800;
