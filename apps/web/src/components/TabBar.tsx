@@ -183,7 +183,8 @@ export function usePlace(path: string, pages: Map<string, PageSummary>): { title
     "/sync": [t("sync.title"), <RefreshCw size={14} key="i" />],
     "/admin": [t("admin.title"), <Settings size={14} key="i" />],
   };
-  const [title, glyph] = places[pathname.replace(/(.)\/$/, "$1")] ?? [pathname, null];
+  // A settings area's sections (/admin/sso) are under its name.
+  const [title, glyph] = places[pathname.replace(/(.)\/$/, "$1").replace(/^\/(admin|account)\/.*/, "/$1")] ?? [pathname, null];
   return { title, icon: icon(glyph) };
 }
 

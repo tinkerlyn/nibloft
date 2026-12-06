@@ -176,7 +176,7 @@ export function createMailer(opts: { db: Db; appSecret: string; appUrl: string; 
         subject: n.title,
         text: n.body ? `${n.title}\n\n${n.body}` : n.title,
         action: { label: tIn(locale, "mail.open"), url: new URL(n.url, opts.appUrl).toString() },
-        footer: tIn(locale, "mail.footer", { url: `${opts.appUrl}/account#email` }),
+        footer: tIn(locale, "mail.footer", { url: `${opts.appUrl}/account/emails` }),
       });
     } catch (err) {
       opts.log.warn({ err }, "Couldn't send an e-mail");

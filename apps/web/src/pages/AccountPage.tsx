@@ -1,10 +1,11 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Monitor, Moon, Settings, Sun } from "lucide-react";
+import { BookOpen, Bot, Import, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
   EMAIL_KINDS,
+  type ConnectedAccount,
   t,
   type DateOrder,
   type EmailKind,
@@ -32,78 +33,136 @@ import { clearOfflineData } from "../lib/offline";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { Credits } from "../components/Credits";
+import { SettingsLayout, useSettingsSection, type SettingsSection } from "../components/SettingsLayout";
 import { ReadingSettings } from "../components/ReadingSettings";
+
+/** Ids the sections had when they were all on one page (links to /account#mcp), and where they are now. */
+const OLD_IDS: Record<string, string> = { "two-factor": "security", passkeys: "security", email: "emails", mcp: "api" };
 
 export function AccountPage() {
   const { user } = useSession();
-  const { hash } = useLocation();
   const services = useConnectedServices();
-  // Links to a section (#import) open the page there.
-  useEffect(() => {
-    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView();
-  }, [hash]);
+  // A guest has no space to import into, and no tokens nor connected apps.
+  const member = user?.role !== "guest";
+  const sections: SettingsSection[] = [
+    { id: "profile", icon: UserRound, label: () => t("account.profile") },
+    { id: "security", icon: ShieldCheck, label: () => t("account.nav.security") },
+    { id: "language", icon: Languages, label: () => t("account.language") },
+    { id: "appearance", icon: Palette, label: () => t("account.appearance") },
+    { id: "reading", icon: BookOpen, label: () => t("reading.title") },
+    { id: "emails", icon: Mail, label: () => t("account.emails") },
+    ...(member
+      ? [
+          { id: "import", icon: Import, label: () => t("account.import") },
+          { id: "demo", icon: Sparkles, label: () => t("account.demo") },
+          ...(services.data?.length ? [{ id: "services", icon: Plug, label: () => t("services.title") }] : []),
+          { id: "api", icon: Bot, label: () => t("account.nav.agents") },
+        ]
+      : []),
+    { id: "delete", icon: Trash2, label: () => t("account.danger") },
+  ];
+  // Connected services show only once known to be there: a link to them waits for that.
+  const { current, redirect } = useSettingsSection("/account", sections, OLD_IDS, !member || !services.isPending);
   if (!user) return null;
+  if (!current) return redirect;
   return (
-    <div className="mx-auto max-w-2xl space-y-10 px-5 py-8 sm:px-8 sm:py-12">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold">{t("account.title")}</h1>
-        {/* Also reachable from here, should the sidebar's footer be out of reach. */}
-        {user.role === "admin" && (
+    <SettingsLayout
+      title={t("account.title")}
+      action={
+        // Also reachable from here, should the sidebar's footer be out of reach.
+        user.role === "admin" && (
           <Link
             to="/admin"
             className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
           >
             <Settings size={16} /> {t("admin.title")}
           </Link>
-        )}
-      </div>
-      <ProfileSection user={user} />
-      <EmailSection user={user} />
-      <PasswordSection />
-      <TwoFactorSection />
-      <Section title={t("passkeys.title")} id="passkeys">
-        <PasskeysPanel />
-      </Section>
-      <LanguageSection user={user} />
-      <ThemeSection />
-      <Section title={t("reading.title")} id="reading">
-        <ReadingSettings />
-      </Section>
-      <EmailPrefsSection />
-      {/* A guest has no space to import into, and no tokens nor connected apps. */}
-      {user.role !== "guest" && (
+        )
+      }
+      base="/account"
+      sections={sections}
+      current={current}
+      navLabel={t("account.nav.label")}
+      footer={
+        <footer className="text-xs text-neutral-500">
+          <Credits />
+        </footer>
+      }
+    >
+      <AccountSection id={current} user={user} services={services.data ?? []} />
+    </SettingsLayout>
+  );
+}
+
+function AccountSection({ id, user, services }: { id: string; user: PublicUser; services: ConnectedAccount[] }) {
+  switch (id) {
+    case "profile":
+      return (
         <>
-          <ImportSection />
-          <DemoSection />
-          {!!services.data?.length && (
-            <Section title={t("services.title")} id="services">
-              <ConnectedServices accounts={services.data} />
-            </Section>
-          )}
-          <Section title={t("mcp.title")} id="mcp">
+          <ProfileSection user={user} />
+          <EmailSection user={user} />
+        </>
+      );
+    case "security":
+      return (
+        <>
+          <PasswordSection />
+          <TwoFactorSection />
+          <Section title={t("passkeys.title")}>
+            <PasskeysPanel />
+          </Section>
+        </>
+      );
+    case "language":
+      return <LanguageSection user={user} />;
+    case "appearance":
+      return <ThemeSection />;
+    case "reading":
+      return (
+        <Section title={t("reading.title")}>
+          <ReadingSettings />
+        </Section>
+      );
+    case "emails":
+      return <EmailPrefsSection />;
+    case "import":
+      return <ImportSection />;
+    case "demo":
+      return <DemoSection />;
+    case "services":
+      return (
+        <Section title={t("services.title")}>
+          <ConnectedServices accounts={services} />
+        </Section>
+      );
+    case "api":
+      return (
+        <>
+          <Section title={t("mcp.title")}>
             <McpConnect />
           </Section>
-          <Section title={t("tokens.title")} id="api">
+          <Section title={t("tokens.title")}>
             <div className="space-y-6">
               <ApiTokens />
               <AgentActivityList />
             </div>
           </Section>
         </>
-      )}
-      <DeleteSection />
-      <footer className="border-t border-neutral-200 pt-4 text-xs text-neutral-500 dark:border-neutral-800">
-        <Credits />
-      </footer>
-    </div>
-  );
+      );
+    case "delete":
+      return <DeleteSection />;
+    default:
+      return null;
+  }
 }
 
-function Section({ title, children, id }: { title: string; children: ReactNode; id?: string }) {
+/** A part of a section's page, under its heading. */
+function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section id={id} className="scroll-mt-16">
-      <h2 className="mb-3 border-b border-neutral-200 pb-2 text-lg font-semibold dark:border-neutral-800">{title}</h2>
-      {children}
+    <section>
+      <h2 className="mb-3 text-lg font-semibold">{title}</h2>
+      {/* Forms keep a readable width on wide screens. */}
+      <div className="max-w-2xl">{children}</div>
     </section>
   );
 }
@@ -489,11 +548,7 @@ function TwoFactorSection() {
       </form>
     );
   }
-  return (
-    <Section title={t("twoFactor.title")} id="two-factor">
-      {body}
-    </Section>
-  );
+  return <Section title={t("twoFactor.title")}>{body}</Section>;
 }
 
 const THEMES: { value: ThemeChoice; label: () => string; icon: ReactNode }[] = [
@@ -590,7 +645,7 @@ function EmailPrefsSection() {
   };
   if (!prefs.data) return null;
   return (
-    <Section title={t("account.emails")} id="email">
+    <Section title={t("account.emails")}>
       {!prefs.data.enabled ? (
         <p className="text-sm text-neutral-500">{t("account.emailsOff")}</p>
       ) : (
@@ -619,7 +674,7 @@ function DemoSection() {
   const refresh = useRefreshPages();
   const [busy, setBusy] = useState(false);
   return (
-    <Section title={t("account.demo")} id="demo">
+    <Section title={t("account.demo")}>
       <p className="mb-3 text-sm text-neutral-600 dark:text-neutral-400">{t("account.demoHelp")}</p>
       <Button
         disabled={busy}
@@ -645,7 +700,7 @@ function DemoSection() {
 
 function ImportSection() {
   return (
-    <Section title={t("account.import")} id="import">
+    <Section title={t("account.import")}>
       <p className="mb-2 text-sm text-neutral-600 dark:text-neutral-400">{t("account.importIntro")}</p>
       <ul className="mb-5 list-disc space-y-1 pl-5 text-sm text-neutral-600 dark:text-neutral-400">
         {(["account.importFiles", "account.importNotion", "account.importCsv", "account.importBackup"] as const).map((k) => (
@@ -713,7 +768,7 @@ function DeleteSection() {
   }
 
   return (
-    <Section title={t("account.danger")} id="delete">
+    <Section title={t("account.danger")}>
       <div className="space-y-8">
         {owned.length > 0 && (
           <form className="space-y-3" onSubmit={empty}>

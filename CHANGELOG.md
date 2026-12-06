@@ -81,6 +81,11 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Changed
 
+- **Administration and My account, one section per page**: the menu on the left (a row of tabs on phones) now opens
+  each section on its own page, at its own address (`/admin/sso`, `/account/security`…), instead of scrolling one long
+  page. My account gets the same menu; its parts are grouped into Profile, Sign-in and security, Language, Appearance,
+  Reading, E-mails, Import, Demo page, Connected services, AI agents and API, and Delete data. Old links to a section
+  (`/admin#sso`, `/account#mcp`) still open the right page.
 - The sidebar is roomier: more space inside each row, between rows and after the icons.
 - Databases no longer carry a mark of their own: no database icon on their icon in the sidebar, tabs, breadcrumb or
   search, and no "Database" badge under their title. A database without an icon shows the page icon.

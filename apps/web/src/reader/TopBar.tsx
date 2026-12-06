@@ -270,7 +270,7 @@ export function TopBar({
               </button>
             )}
             <div className="my-1 h-px bg-neutral-100 dark:bg-neutral-800" />
-            <Link role="menuitem" className={menuRow} to="/account#reading">
+            <Link role="menuitem" className={menuRow} to="/account/reading">
               <Settings2 size={15} className="text-neutral-500" /> {t("reader.settings")}
             </Link>
           </div>
