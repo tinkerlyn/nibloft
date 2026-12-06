@@ -52,7 +52,7 @@ export function createRecurrences(app: FastifyInstance) {
     if (!template?.template || !atLeast(getPageRole(db, author.id, template.id), "viewer")) throw new Error("The template is gone.");
     const locale = author.locale as Locale;
     const date = dayIn(at, rule.timeZone);
-    const label = new Date(`${date}T12:00:00Z`).toLocaleDateString(intlLocale(locale), {
+    const label = new Date(`${date}T12:00:00Z`).toLocaleDateString(intlLocale(locale, author.dateOrder), {
       weekday: "short",
       day: "numeric",
       month: "short",

@@ -10,6 +10,10 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **Date order**, in My account › Language: day first (23/01/2027) or month first (01/23/2027), or automatic, as
+  before (the month first in English only). It decides how a typed date is read, after `@` in a page and in buttons'
+  steps, so `@23/01/2027` works in English. In English with the day first, dates are also written the British way
+  ("23 Jan 2027"), the clock keeping its 12 hours.
 - **Database block titles, styled**: the ⋯ menu of a database or linked view in a page now styles its title like the
   page's own text: default, text or heading 1–3; bold, italic, underline, strikethrough; one of the nine colors.
   "Collapsible" puts a chevron before the title that folds the rows away, like a toggle heading (each reader's own, kept

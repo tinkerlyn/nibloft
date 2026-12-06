@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completion, localeLabel, matchLocale, tIn, type Catalogue, type Locale } from "@nibloft/shared";
+import { completion, currentDateOrder, dateOrderFor, intlLocale, localeLabel, matchLocale, numberFormat, setDateOrder, tIn, type Catalogue, type Locale } from "@nibloft/shared";
 import { CATALOGUES } from "../../../packages/shared/src/i18n/index.js";
 import { en } from "../../../packages/shared/src/i18n/en.js";
 import { fr } from "../../../packages/shared/src/i18n/fr.js";
@@ -96,5 +96,45 @@ describe("languages", () => {
     expect((await visitor.request("GET", "/api/auth/me", undefined, { "accept-language": "fr" })).json().message).toBe("Connexion requise.");
     expect((await visitor.request("GET", "/api/auth/me", undefined, { "accept-language": "pt" })).json().message).toBe("Please sign in.");
     expect((await visitor.request("GET", "/api/auth/me", undefined, { "accept-language": "es" })).json().message).toBe("Inicia sesión.");
+  });
+
+  it("an account keeps the order of day and month chosen, or follows its language", async () => {
+    const app = await makeApp();
+    const c = new Client(app);
+    await c.post("/api/setup", ACCOUNT, { "accept-language": "en-US" });
+    expect((await c.get("/api/auth/me")).json().user.dateOrder).toBeNull();
+    expect((await c.patch("/api/auth/me", { dateOrder: "dmy" })).json().user.dateOrder).toBe("dmy");
+    // Changing the language keeps it.
+    expect((await c.patch("/api/auth/me", { locale: "fr" })).json().user.dateOrder).toBe("dmy");
+    expect((await c.patch("/api/auth/me", { dateOrder: "ymd" })).statusCode).toBe(400);
+    expect((await c.patch("/api/auth/me", { dateOrder: null })).json().user.dateOrder).toBeNull();
+  });
+
+  it("reads and writes dates in the order chosen, whatever the language", () => {
+    expect(dateOrderFor("en")).toBe("mdy");
+    expect(dateOrderFor("fr")).toBe("dmy");
+    expect(dateOrderFor("en", "dmy")).toBe("dmy");
+    expect(dateOrderFor("de", "mdy")).toBe("mdy");
+
+    const day = new Date(2027, 0, 23, 14, 5);
+    const written = () => day.toLocaleDateString(intlLocale("en"), { day: "numeric", month: "short", year: "numeric" });
+    expect(currentDateOrder()).toBe("mdy");
+    expect(written()).toBe("Jan 23, 2027");
+    setDateOrder("dmy");
+    try {
+      expect(currentDateOrder()).toBe("dmy");
+      // English with the day first is written the British way, keeping the 12-hour clock and the dollar sign.
+      expect(written()).toBe("23 Jan 2027");
+      expect(day.toLocaleDateString(intlLocale("en"))).toBe("23/01/2027");
+      expect(day.toLocaleTimeString(intlLocale("en"), { hour: "numeric", minute: "2-digit" }).toLowerCase()).toBe("2:05 pm");
+      expect(numberFormat({ style: "currency", currency: "USD" }).format(5)).toBe("$5.00");
+      // Other languages already write the day first.
+      expect(intlLocale("fr")).toBe("fr-FR");
+    } finally {
+      setDateOrder(null);
+    }
+    // The server passes each person's choice.
+    expect(intlLocale("en", "dmy")).toBe("en-GB-u-hc-h12");
+    expect(intlLocale("en", null)).toBe("en-US");
   });
 });

@@ -103,6 +103,24 @@ describe("buttons", () => {
     expect((await boris.get(`/api/pages/${created[0].id}/content`)).json().markdown).toBe("Saisie par Boris depuis « Tableau de bord ».");
   });
 
+  it("read a typed date in the order of the person who clicks", async () => {
+    const page = await pageWithButton({ steps: [{ type: "add_row", databaseId: db, values: { [col.Nom!]: "Loyer", [col.Date!]: "03/04/2027" } }] });
+    const added = async () => {
+      const res = await run(boris, { source: { kind: "block", pageId: page, blockId: "btn-1" } });
+      expect(res.statusCode, res.body).toBe(200);
+      return (await boris.get(`/api/databases/${db}/rows/${res.json().created[0].id}`)).json().row.values[col.Date!].start;
+    };
+    // The language's order: the month first in English, the day first otherwise; or the one chosen in the account.
+    await boris.patch("/api/auth/me", { locale: "en" });
+    expect(await added()).toBe("2027-03-04");
+    await boris.patch("/api/auth/me", { dateOrder: "dmy" });
+    expect(await added()).toBe("2027-04-03");
+    await boris.patch("/api/auth/me", { locale: "fr", dateOrder: null });
+    expect(await added()).toBe("2027-04-03");
+    await boris.patch("/api/auth/me", { dateOrder: "mdy" });
+    expect(await added()).toBe("2027-03-04");
+  });
+
   it("change the current row, create a page and call a webhook from a button column", async () => {
     const received: unknown[] = [];
     const server = http.createServer((req, res) => {

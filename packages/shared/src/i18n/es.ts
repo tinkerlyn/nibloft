@@ -11,6 +11,11 @@ export const es: Catalogue = {
   "account.confirmPassword": "Confirma la nueva contraseña",
   "account.currentPassword": "Contraseña actual",
   "account.danger": "Eliminar datos",
+  "account.dateOrder": "Orden de las fechas",
+  "account.dateOrderAuto": "Automático (según el idioma)",
+  "account.dateOrderDmy": "Primero el día: 23/01/2027",
+  "account.dateOrderHelp": "Cómo se leen las fechas que escribes («@03/04», botones) y, en inglés, cómo se escriben las fechas.",
+  "account.dateOrderMdy": "Primero el mes: 01/23/2027",
   "account.deleteAccount": "Eliminar mi cuenta",
   "account.deleteAccountButton": "Eliminar mi cuenta definitivamente",
   "account.deleteAccountHelp":

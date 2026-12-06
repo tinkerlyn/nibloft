@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   buttonConfigSchema,
   cellFromText,
+  dateOrderFor,
   fillTemplate,
   FormulaError,
   FORMULA_TEMPLATE,
@@ -247,7 +248,7 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
     for (const [key, text] of Object.entries(values)) {
       const prop = properties.find((p) => p.id === key);
       if (!prop) continue;
-      let value = cellFromText(prop.type, fill(text), { now, userId: anonymous ? "" : user.id, order: user.locale === "en" ? "mdy" : "dmy" });
+      let value = cellFromText(prop.type, fill(text), { now, userId: anonymous ? "" : user.id, order: dateOrderFor(user.locale, user.dateOrder) });
       if (value === undefined) continue;
       // "me" is nobody for an answer without an account.
       if (prop.type === "person") value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v)));

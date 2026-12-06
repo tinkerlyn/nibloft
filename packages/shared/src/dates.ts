@@ -32,8 +32,17 @@ export interface ParsedDate {
   remind: boolean;
 }
 
-/** Order of day and month in "03/04": the day first in French (and German, Spanish, Italian), the month first in English. */
-export type DateOrder = "dmy" | "mdy";
+/**
+ * Order of day and month in "03/04": the day first in French (and German, Spanish, Italian), the month first in English,
+ * unless the person chose otherwise in their account.
+ */
+export const DATE_ORDERS = ["dmy", "mdy"] as const;
+export type DateOrder = (typeof DATE_ORDERS)[number];
+
+/** The order someone reads "03/04" in: their choice, otherwise their language's (the month first only in English). */
+export function dateOrderFor(locale: string, chosen?: DateOrder | null): DateOrder {
+  return chosen ?? (locale === "en" ? "mdy" : "dmy");
+}
 
 // prettier-ignore
 const WEEKDAYS: Record<string, number> = {

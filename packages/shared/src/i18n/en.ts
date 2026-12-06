@@ -9,6 +9,11 @@ export const en = {
   "account.confirmPassword": "Confirm the new password",
   "account.currentPassword": "Current password",
   "account.danger": "Delete data",
+  "account.dateOrder": "Date order",
+  "account.dateOrderAuto": "Automatic (from the language)",
+  "account.dateOrderDmy": "Day first: 23/01/2027",
+  "account.dateOrderHelp": "How the dates you type are read (“@03/04”, buttons) and, in English, how dates are written.",
+  "account.dateOrderMdy": "Month first: 01/23/2027",
   "account.deleteAccount": "Delete my account",
   "account.deleteAccountButton": "Delete my account for good",
   "account.deleteAccountHelp":

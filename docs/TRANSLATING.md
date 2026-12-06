@@ -12,7 +12,8 @@ What follows the language:
 - the names and keywords of emojis in the icon picker, and the validation messages of forms.
 
 Dates written in plain words in a page (`@tomorrow 9am`, `@morgen um 9 Uhr`, `@el próximo viernes`, `@domani alle 15`)
-are understood in every language, whatever the one chosen.
+are understood in every language, whatever the one chosen. `@03/04` is read with the month first in English and the
+day first in the other languages, unless the person chose otherwise (*Date order* in My account › Language).
 
 ## Adding or finishing a language
 

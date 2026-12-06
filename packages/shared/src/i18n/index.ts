@@ -1,3 +1,4 @@
+import { dateOrderFor, type DateOrder } from "../dates.js";
 import { de } from "./de.js";
 import { en } from "./en.js";
 import { es } from "./es.js";
@@ -72,9 +73,27 @@ export function matchLocale(wanted: readonly string[] | string | null | undefine
   return DEFAULT_LOCALE;
 }
 
-/** BCP 47 tag for Intl.DateTimeFormat, Intl.NumberFormat and toLocaleString. */
-export function intlLocale(locale: Locale = currentLocale()): string {
-  return INTL[locale];
+let chosenDateOrder: DateOrder | null = null;
+
+/**
+ * The order of day and month the signed-in person chose in their account (null: their language's). The browser sets
+ * it; the server, serving many people, passes each one's to dateOrderFor() and intlLocale() instead.
+ */
+export function setDateOrder(order: DateOrder | null | undefined): void {
+  chosenDateOrder = order ?? null;
+}
+
+/** The order "03/04" is read in for the person using the interface. */
+export function currentDateOrder(): DateOrder {
+  return dateOrderFor(currentLocale(), chosenDateOrder);
+}
+
+/**
+ * BCP 47 tag for Intl.DateTimeFormat, Intl.NumberFormat and toLocaleString. In English with the day first, dates are
+ * written the British way ("23 Jan 2027", "23/01/2027"), the clock keeping its 12 hours.
+ */
+export function intlLocale(locale: Locale = currentLocale(), order: DateOrder | null = chosenDateOrder): string {
+  return locale === "en" && order === "dmy" ? "en-GB-u-hc-h12" : INTL[locale];
 }
 
 /**
@@ -91,7 +110,8 @@ function cached<T extends Intl.NumberFormat | Intl.DateTimeFormat | Intl.Collato
   }
   return f;
 }
-export const numberFormat = (options?: Intl.NumberFormatOptions, locale: string = intlLocale()) =>
+// Numbers keep the language's own format: the British one would write dollars "US$".
+export const numberFormat = (options?: Intl.NumberFormatOptions, locale: string = INTL[currentLocale()]) =>
   cached("n", locale, options, () => new Intl.NumberFormat(locale, options));
 export const dateTimeFormat = (options?: Intl.DateTimeFormatOptions, locale: string = intlLocale()) =>
   cached("d", locale, options, () => new Intl.DateTimeFormat(locale, options));

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DATE_ORDERS, type DateOrder } from "./dates.js";
 import { LOCALES, t, type Locale } from "./i18n/index.js";
 
 /** A guest only sees the pages shared with them: no space of their own, no shared spaces, no directory, no tokens. */
@@ -115,6 +116,8 @@ export const updateMeInput = z
     newPassword: passwordSchema.optional(),
     currentPassword: z.string().max(256).optional(),
     locale: localeSchema.optional(),
+    /** How "03/04" is read and dates are written; null follows the language. */
+    dateOrder: z.enum(DATE_ORDERS).nullable().optional(),
   })
   .strict();
 export type UpdateMeInput = z.infer<typeof updateMeInput>;
@@ -132,6 +135,8 @@ export interface PublicUser {
   disabled: boolean;
   /** Interface language. */
   locale: Locale;
+  /** Order of day and month the person chose ("03/04" read as 3 April with "dmy"); null follows the language. */
+  dateOrder: DateOrder | null;
   /** Signing in with the password also asks for a code from an authenticator app. */
   twoFactor: boolean;
   createdAt: string;

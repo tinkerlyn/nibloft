@@ -10,6 +10,11 @@ export const fr: Messages = {
   "account.confirmPassword": "Confirmer le nouveau mot de passe",
   "account.currentPassword": "Mot de passe actuel",
   "account.danger": "Supprimer des données",
+  "account.dateOrder": "Ordre des dates",
+  "account.dateOrderAuto": "Automatique (selon la langue)",
+  "account.dateOrderDmy": "Jour d'abord : 23/01/2027",
+  "account.dateOrderHelp": "Comment sont lues les dates que vous tapez (« @03/04 », boutons) et, en anglais, comment les dates sont écrites.",
+  "account.dateOrderMdy": "Mois d'abord : 01/23/2027",
   "account.deleteAccount": "Supprimer mon compte",
   "account.deleteAccountButton": "Supprimer définitivement mon compte",
   "account.deleteAccountHelp":

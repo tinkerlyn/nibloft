@@ -124,7 +124,9 @@ list* in the "/" menu); database rows keep their own filtered views.
 
 - **By page** (the default) shows the to-dos page by page, the pages changed last first, in the order of each page.
 - **By date** sorts them by the first date written in their line (`@friday`, `@2026-12-01`): *Overdue* (in red),
-  *Today*, *Next 7 days*, *Later* and *No date*. Each to-do then says which page it is in.
+  *Today*, *Next 7 days*, *Later* and *No date*. Each to-do then says which page it is in. Only a date chosen in the
+  `@` menu counts: a date typed as plain text ("12/12/2026") stays text, and its to-do goes under *No date*. Whether
+  `@03/04` is 3 April or 4 March depends on *Date order* in My account › Language.
 - Filters: a **space**, **Mentioning me** (to-dos with your `@name`) and **With a date**.
 - **Check a box** in the list and it is checked in its page, for everyone who has it open, and kept in the page's
   history. A repeating to-do behaves as in its page: it unchecks by itself on its next day, with its date moved.

@@ -11,6 +11,11 @@ export const de: Catalogue = {
   "account.confirmPassword": "Neues Passwort bestätigen",
   "account.currentPassword": "Aktuelles Passwort",
   "account.danger": "Daten löschen",
+  "account.dateOrder": "Datumsreihenfolge",
+  "account.dateOrderAuto": "Automatisch (nach Sprache)",
+  "account.dateOrderDmy": "Tag zuerst: 23.01.2027",
+  "account.dateOrderHelp": "Wie eingegebene Daten gelesen werden („@03/04“, Schaltflächen) und, auf Englisch, wie Daten geschrieben werden.",
+  "account.dateOrderMdy": "Monat zuerst: 01/23/2027",
   "account.deleteAccount": "Mein Konto löschen",
   "account.deleteAccountButton": "Mein Konto endgültig löschen",
   "account.deleteAccountHelp":

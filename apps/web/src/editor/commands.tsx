@@ -48,7 +48,7 @@ import {
   RefreshCw,
   Users,
 } from "lucide-react";
-import { currentLocale, parseNaturalDate, pluginNodeName, type ClientPluginInfo, type GroupSummary, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
+import { currentDateOrder, parseNaturalDate, pluginNodeName, type ClientPluginInfo, type GroupSummary, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
 import { formatMentionDate } from "../lib/reminders";
 import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";
@@ -347,7 +347,7 @@ export function mentionItems(ctx: CommandContext) {
         ),
       );
     const date = (text: string) => {
-      const found = parseNaturalDate(text, new Date(), currentLocale() === "en" ? "mdy" : "dmy");
+      const found = parseNaturalDate(text, new Date(), currentDateOrder());
       if (!found) return [];
       const remind = found.remind && !!ctx.userId;
       return [

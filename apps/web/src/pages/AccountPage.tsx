@@ -6,6 +6,7 @@ import {
   AVATAR_MAX_BYTES,
   EMAIL_KINDS,
   t,
+  type DateOrder,
   type EmailKind,
   type EmailPrefs,
   type Locale,
@@ -503,12 +504,12 @@ const THEMES: { value: ThemeChoice; label: () => string; icon: ReactNode }[] = [
 
 function LanguageSection({ user }: { user: PublicUser }) {
   const [error, setError] = useState<unknown>(null);
-  async function change(locale: Locale) {
+  async function change(body: { locale: Locale } | { dateOrder: DateOrder | null }) {
     setError(null);
     try {
-      await api("/auth/me", { method: "PATCH", body: { locale } });
-      setLocale(locale);
-      // Everything on screen (and plugins) is drawn again in the new language.
+      await api("/auth/me", { method: "PATCH", body });
+      if ("locale" in body) setLocale(body.locale);
+      // Everything on screen (and plugins) is drawn again in the new language, or with the dates in the new order.
       window.location.reload();
     } catch (err) {
       setError(err);
@@ -516,9 +517,23 @@ function LanguageSection({ user }: { user: PublicUser }) {
   }
   return (
     <Section title={t("account.language")}>
-      <div className="max-w-xs">
-        <LanguageSelect value={user.locale} onChange={change} />
+      <div className="max-w-xs space-y-4">
+        <LanguageSelect value={user.locale} onChange={(locale) => void change({ locale })} />
+        <label className="block">
+          <span className="mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300">{t("account.dateOrder")}</span>
+          <Select
+            value={user.dateOrder ?? "auto"}
+            onChange={(e) => void change({ dateOrder: e.target.value === "auto" ? null : (e.target.value as DateOrder) })}
+            className="w-full py-2"
+            data-date-order
+          >
+            <option value="auto">{t("account.dateOrderAuto")}</option>
+            <option value="dmy">{t("account.dateOrderDmy")}</option>
+            <option value="mdy">{t("account.dateOrderMdy")}</option>
+          </Select>
+        </label>
       </div>
+      <p className="mt-2 text-xs text-neutral-500">{t("account.dateOrderHelp")}</p>
       <ErrorText error={error} />
     </Section>
   );

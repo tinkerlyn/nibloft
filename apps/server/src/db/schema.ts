@@ -23,6 +23,8 @@ export const users = sqliteTable(
     avatar: text("avatar"),
     // Interface language ("en", "fr"…).
     locale: text("locale").notNull().default("en"),
+    // Order of day and month in typed and written dates ("dmy", "mdy"); null follows the language.
+    dateOrder: text("date_order", { enum: ["dmy", "mdy"] }),
     // The user's home page (a page of their personal workspace), created on first visit.
     homePageId: text("home_page_id"),
     // The page quick notes land in (in their personal workspace), created on first capture.

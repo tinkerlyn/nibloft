@@ -1,0 +1,1 @@
+ALTER TABLE `users` ADD `date_order` text;
