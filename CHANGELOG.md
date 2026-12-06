@@ -10,6 +10,11 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **Database block titles, styled**: the ⋯ menu of a database or linked view in a page now styles its title like the
+  page's own text: default, text or heading 1–3; bold, italic, underline, strikethrough; one of the nine colors.
+  "Collapsible" puts a chevron before the title that folds the rows away, like a toggle heading (each reader's own, kept
+  in the browser). "Hide link" makes the title plain text, not a blue link to the database (and takes the open button
+  away); "Hide icon" leaves out the database's icon and the linked-view marker.
 - **PDF reader**: PDFs attached to pages open in the app, in a tab or beside the page in the split view. Smooth on
   long files (only the pages on screen are drawn), sharp on every screen, with selectable text, working links, fit
   width or page, pinch and Ctrl/⌘+wheel zoom, find (Ctrl/⌘+F), the outline and page thumbnails, and the place where you

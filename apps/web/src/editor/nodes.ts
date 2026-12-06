@@ -221,6 +221,19 @@ export const DatabaseBlock = Node.create<{ publicToken: string | null; pageId: s
       // How the block is shown, for small spaces: without its view tabs, without its filter, sort… buttons.
       hideViews: { default: false, parseHTML: (el) => el.dataset.hideViews === "true", renderHTML: (a) => (a.hideViews ? { "data-hide-views": "true" } : {}) },
       hideTools: { default: false, parseHTML: (el) => el.dataset.hideTools === "true", renderHTML: (a) => (a.hideTools ? { "data-hide-tools": "true" } : {}) },
+      // How its title is shown: as plain text rather than a link, without the database's icon.
+      hideLink: { default: false, parseHTML: (el) => el.dataset.hideLink === "true", renderHTML: (a) => (a.hideLink ? { "data-hide-link": "true" } : {}) },
+      hideIcon: { default: false, parseHTML: (el) => el.dataset.hideIcon === "true", renderHTML: (a) => (a.hideIcon ? { "data-hide-icon": "true" } : {}) },
+      // The title's style (text, heading 1…3), its bold, italic, underline, strike and color; folding the rows away.
+      // BlockLook.tsx reads them, ignoring values it doesn't know.
+      titleStyle: { default: null, parseHTML: (el) => el.dataset.titleStyle || null, renderHTML: (a) => (a.titleStyle ? { "data-title-style": a.titleStyle } : {}) },
+      titleFormat: {
+        default: [],
+        parseHTML: (el) => (el.dataset.titleFormat ?? "").split(" ").filter(Boolean),
+        renderHTML: (a) => (Array.isArray(a.titleFormat) && a.titleFormat.length ? { "data-title-format": a.titleFormat.join(" ") } : {}),
+      },
+      titleColor: { default: null, parseHTML: (el) => el.dataset.titleColor || null, renderHTML: (a) => (a.titleColor ? { "data-title-color": a.titleColor } : {}) },
+      collapsible: { default: false, parseHTML: (el) => el.dataset.collapsible === "true", renderHTML: (a) => (a.collapsible ? { "data-collapsible": "true" } : {}) },
     };
   },
   parseHTML() {
