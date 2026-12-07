@@ -55,15 +55,15 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
     try {
       for await (const part of req.parts({ limits: { fileSize: maxBytes, files: MAX_UPLOADS, parts: MAX_UPLOADS + 10 } })) {
         if (part.type === "field") {
+          if (uploads.length && (part.fieldname === "workspaceId" || part.fieldname === "parentId"))
+            throw new HttpError(400, "import_target_order", t("fileImport.error.targetOrder"));
           if (part.fieldname === "workspaceId") workspaceId = String(part.value);
-          if (part.fieldname === "parentId" && part.value) parentId = String(part.value);
+          if (part.fieldname === "parentId") parentId = part.value ? String(part.value) : null;
           continue;
         }
         if (!uploads.length) {
-          // Who may import there is checked before anything is written.
+          // Check before staging any files.
           checkTarget(user.id, workspaceId, parentId);
-          if ([...jobs.values()].some((j) => j.workspaceId === workspaceId && j.status === "running"))
-            throw new HttpError(409, "import_running", t("error.importRunning"));
         }
         const disk = path.join(workDir, `u${uploads.length}`);
         await pipeline(part.file, fs.createWriteStream(disk));
@@ -74,6 +74,10 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
         uploads.push({ name: (part.filename || "file").slice(0, 255), disk, size });
       }
       if (!uploads.length) throw new HttpError(400, "no_file", t("fileImport.error.noFiles"));
+      // The target or the user's permissions could have changed while the files were being uploaded.
+      checkTarget(user.id, workspaceId, parentId);
+      if ([...jobs.values()].some((j) => j.workspaceId === workspaceId && j.status === "running"))
+        throw new HttpError(409, "import_running", t("error.importRunning"));
 
       const job: FileImportServerJob = {
         id,

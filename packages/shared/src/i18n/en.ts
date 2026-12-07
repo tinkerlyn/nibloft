@@ -1021,9 +1021,11 @@ export const en = {
   "fileImport.done": "Import finished.",
   "fileImport.drop": "Drop files or a .zip here, or {choose}.",
   "fileImport.error.noFiles": "No file was sent.",
+  "fileImport.error.targetOrder": "Send the space and parent page fields before the files.",
   "fileImport.error.tooLarge": "Once uncompressed, the files are larger than {max} MB.",
   "fileImport.error.tooManyFiles": "The archive holds more than {max} files.",
   "fileImport.error.uploadTooLarge": "The files sent are larger than {max} MB.",
+  "fileImport.error.wordTooLarge": "The Word document {name} exceeds the uncompressed size limit.",
   "fileImport.failed": "The import stopped: {error}",
   "fileImport.filesPage": "Imported files",
   "fileImport.intro":

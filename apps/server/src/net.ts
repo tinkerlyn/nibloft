@@ -75,6 +75,8 @@ export interface OutboundOptions {
   allowPrivate?: boolean;
   /** Redirections followed (each checked like the first address). Default: none. */
   maxRedirects?: number;
+  /** Additional URL restrictions, checked before every request. */
+  allowUrl?: (url: URL) => boolean;
   /** How much of the answer is read. Default: nothing (status and headers only). */
   maxBytes?: number;
   /**
@@ -168,6 +170,7 @@ export async function outboundRequest(target: string | URL, opts: OutboundOption
   const deadline = Date.now() + (opts.timeoutMs ?? 10_000);
   for (let hop = 0; ; hop++) {
     if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("http or https only");
+    if (opts.allowUrl && !opts.allowUrl(url)) throw new Error("outbound URL refused");
     const res = await requestOnce(url, opts, deadline);
     const location = res.headers.location;
     if (res.status < 300 || res.status >= 400 || !location || hop >= (opts.maxRedirects ?? 0)) return res;

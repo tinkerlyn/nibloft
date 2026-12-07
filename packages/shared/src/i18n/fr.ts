@@ -1023,9 +1023,11 @@ export const fr: Messages = {
   "fileImport.done": "Import terminé.",
   "fileImport.drop": "Déposez des fichiers ou un .zip ici, ou {choose}.",
   "fileImport.error.noFiles": "Aucun fichier n'a été envoyé.",
+  "fileImport.error.targetOrder": "Envoyez les champs de l’espace et de la page parente avant les fichiers.",
   "fileImport.error.tooLarge": "Une fois décompressés, les fichiers dépassent {max} Mo.",
   "fileImport.error.tooManyFiles": "L'archive contient plus de {max} fichiers.",
   "fileImport.error.uploadTooLarge": "Les fichiers envoyés dépassent {max} Mo.",
+  "fileImport.error.wordTooLarge": "Le document Word {name} dépasse la taille maximale après décompression.",
   "fileImport.failed": "L'import s'est arrêté : {error}",
   "fileImport.filesPage": "Fichiers importés",
   "fileImport.intro":

@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import yazl from "yazl";
@@ -39,10 +41,13 @@ function zip(entries: Record<string, string | Buffer>): Promise<Buffer> {
   });
 }
 
-function form(fields: Record<string, string>, files: { name: string; data: Buffer | string }[]) {
+function form(fields: Record<string, string>, files: { name: string; data: Buffer | string }[], later: Record<string, string> = {}) {
   const boundary = "----nibloft-import";
   const parts: Buffer[] = [];
-  for (const [k, v] of Object.entries(fields)) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+  const appendFields = (fields: Record<string, string>) => {
+    for (const [k, v] of Object.entries(fields)) parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`));
+  };
+  appendFields(fields);
   for (const f of files) {
     parts.push(
       Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="${f.name}"\r\nContent-Type: application/octet-stream\r\n\r\n`),
@@ -50,6 +55,7 @@ function form(fields: Record<string, string>, files: { name: string; data: Buffe
     parts.push(Buffer.isBuffer(f.data) ? f.data : Buffer.from(f.data));
     parts.push(Buffer.from("\r\n"));
   }
+  appendFields(later);
   parts.push(Buffer.from(`--${boundary}--\r\n`));
   return { body: Buffer.concat(parts), headers: { "content-type": `multipart/form-data; boundary=${boundary}` } };
 }
@@ -81,6 +87,21 @@ const contentOf = (id: string) => app.db.select({ json: pages.contentJson }).fro
 const find = (n: ProseMirrorNode, type: string): ProseMirrorNode[] => [...(n.type === type ? [n] : []), ...(n.content ?? []).flatMap((c) => find(c, type))];
 
 describe("import from files", () => {
+  it.each(["workspaceId", "parentId"])("rejects a %s field after a file without starting an import", async (field) => {
+    const parent = await boris.createPage(ws, "Archives");
+    const before = live();
+    const { body, headers } = form({ workspaceId: ws, parentId: parent }, [{ name: "note.md", data: "# Note" }], {
+      [field]: field === "workspaceId" ? ws : parent,
+    });
+    const res = await boris.request("POST", "/api/import/files", body, headers);
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error).toBe("import_target_order");
+    expect((await boris.get(`/api/import/files?workspaceId=${ws}`)).json().job).toBeNull();
+    expect(live()).toEqual(before);
+    expect(app.db.select().from(attachments).all()).toEqual([]);
+    expect(fs.readdirSync(path.join(app.config.dataDir, "tmp"))).toEqual([]);
+  });
+
   it("imports a folder of notes: subpages, wiki links, images and callouts", async () => {
     const vault = await zip({
       "Vault/Home.md":
@@ -213,6 +234,31 @@ describe("import from files", () => {
       { type: "text", text: "important", marks: [{ type: "bold" }] },
     ]);
     expect(String(find(doc, "image")[0]!.attrs!.src)).toMatch(/^\/api\/attachments\//);
+  });
+
+  it.each([false, true])("rejects oversized Word entries before page creation (in ZIP: %s)", async (nested) => {
+    // Lower the configured limit so a small, ordinary XML part can exercise preflight.
+    app.config.maxUploadMb = 0.001;
+    const docx = await zip({ "word/document.xml": `<document>${"Some text. ".repeat(120)}</document>` });
+    const files = nested ? [{ name: "Folder.zip", data: await zip({ "Notes.docx": docx }) }] : [{ name: "Notes.docx", data: docx }];
+    const before = live();
+    const job = await runImport([{ name: "note.md", data: "# Note" }, ...files], {}, boris, "failed");
+    expect(job.phase).toBe("read");
+    expect(job.error).toContain("Notes.docx dépasse la taille maximale");
+    expect(live()).toEqual(before);
+    expect(app.db.select().from(attachments).all()).toEqual([]);
+  });
+
+  it("stops a ZIP when its expanded files reach the import limit", async () => {
+    await app.close();
+    app = await makeApp(undefined, { IMPORT_MAX_MB: "0.001" });
+    boris = await setupAdmin(app);
+    ws = await boris.personalWorkspace();
+    const data = await zip({ "one.md": "First note. ".repeat(200), "two.md": "Second note. ".repeat(200) });
+    const before = live();
+    const job = await runImport([{ name: "Notes.zip", data }], {}, boris, "failed");
+    expect(job.error).toContain("Une fois décompressés");
+    expect(live()).toEqual(before);
   });
 
   it("leaves out paths going outside the archive, and undoes the import", async () => {

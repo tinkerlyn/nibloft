@@ -1,11 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import http from "node:http";
+import https from "node:https";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import { databaseProperties, pages } from "../src/db/schema.js";
 import type { ProseMirrorNode } from "../src/collab.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
-import { fakeNotion } from "./notion-fake.js";
+import { fakeNotion, NOTION_FILE_ORIGIN } from "./notion-fake.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -15,11 +17,18 @@ let ws = "";
 beforeEach(async () => {
   notion = fakeNotion();
   const base = await notion.start();
+  // Keep the real download and redirect policy while serving the allowlisted host locally.
+  const request = (url: URL, options: https.RequestOptions, callback: (response: http.IncomingMessage) => void) => {
+    if (url.origin !== NOTION_FILE_ORIGIN) throw new Error(`Unexpected file request to ${url.origin}`);
+    return http.request(new URL(url.pathname + url.search, base), { method: options.method, headers: options.headers }, callback);
+  };
+  vi.spyOn(https, "request").mockImplementation(request as typeof https.request);
   app = await makeApp(undefined, { NOTION_API_URL: base, NOTION_REQUEST_INTERVAL: "0" });
   boris = await setupAdmin(app);
   ws = await boris.personalWorkspace();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await app.close();
   await notion.stop();
 });
@@ -47,6 +56,24 @@ const getDb = async (id: string): Promise<DatabaseData> => (await boris.get(`/ap
 const prop = (d: DatabaseData, name: string) => d.properties.find((p) => p.name === name) as DatabaseProperty;
 
 describe("Notion import", () => {
+  it("skips an icon when the file host redirects to a local address", async () => {
+    notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/redirect.png`);
+    const { job } = await runImport();
+    expect(notion.fileRequests).toContain("/files/redirect.png");
+    expect(notion.fileRequests).not.toContain("/files/local.png");
+    expect(job.report.details.icon).toEqual([expect.objectContaining({ where: "Notes", info: "redirect.png" })]);
+  });
+
+  it.each(["https://example.amazonaws.com/i.png", "https://s3.us-west-2.amazonaws.com/example/i.png"])(
+    "skips an icon from an unrecognized S3 destination (%s)",
+    async (url) => {
+      notion.setNotesIcon(url);
+      const { job } = await runImport();
+      expect(vi.mocked(https.request).mock.calls.map(([url]) => url)).not.toContainEqual(new URL(url));
+      expect(job.report.details.icon).toEqual([expect.objectContaining({ where: "Notes", info: "i.png" })]);
+    },
+  );
+
   it("imports pages, databases, rows and content", async () => {
     const status = await runImport();
     expect(status.connected).toBe(true);

@@ -402,8 +402,11 @@ to see the files concerned. **Undo the import** moves everything it made to the 
 restored.
 
 Limits: `IMPORT_MAX_MB` (500 MB by default) for the files sent at once; once uncompressed, archives may hold up to
-four times as much. Paths leaving the archive are refused. Views, comments and history of other tools are not
-imported. Behind a reverse proxy, raise its body size limit to `IMPORT_MAX_MB` (see the Nginx example above).
+four times as much and contain up to 20,000 entries per import, including the contents of Word documents.
+A Word document can expand to at most 100 MiB, with up to 5 MiB for each XML part and the embedded style map.
+Each Word entry is also subject to `MAX_UPLOAD_MB`. Paths leaving the archive are refused. Views, comments and
+history of other tools are not imported. Behind a reverse proxy, raise its body size limit to `IMPORT_MAX_MB`
+(see the Nginx example above).
 
 ## Importing from other tools through their API
 
@@ -430,6 +433,8 @@ What is imported:
 What is not, or differently:
 
 - The API doesn't give the views: each database gets a table view.
+- The server copies assets from recognized Notion file hosts. External files and covers stay links, and external image
+  icons outside those hosts are skipped.
 - Formulas using `link()` or `email()`, which Nibloft's formulas don't have, keep their values in a text column.
 - Comments and page history are left out. Toggles, columns, callouts and covers are kept.
 - The API doesn't say whether a page was private or shared with a team: everything goes into the space chosen for

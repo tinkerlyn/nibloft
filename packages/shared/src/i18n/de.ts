@@ -1031,9 +1031,11 @@ export const de: Catalogue = {
   "fileImport.done": "Import abgeschlossen.",
   "fileImport.drop": "Lege Dateien oder ein .zip hier ab, oder {choose}.",
   "fileImport.error.noFiles": "Es wurde keine Datei gesendet.",
+  "fileImport.error.targetOrder": "Senden Sie die Felder für den Bereich und die übergeordnete Seite vor den Dateien.",
   "fileImport.error.tooLarge": "Entpackt sind die Dateien größer als {max} MB.",
   "fileImport.error.tooManyFiles": "Das Archiv enthält mehr als {max} Dateien.",
   "fileImport.error.uploadTooLarge": "Die gesendeten Dateien sind größer als {max} MB.",
+  "fileImport.error.wordTooLarge": "Das Word-Dokument {name} überschreitet die maximale Größe nach dem Entpacken.",
   "fileImport.failed": "Der Import wurde abgebrochen: {error}",
   "fileImport.filesPage": "Importierte Dateien",
   "fileImport.intro":

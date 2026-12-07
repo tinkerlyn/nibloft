@@ -55,6 +55,7 @@ export interface FileImportOptions {
 
 const PAGE_EXT = new Set([".md", ".markdown", ".txt", ".html", ".htm", ".docx"]);
 const MAX_TEXT_BYTES = 5 * 1024 * 1024;
+const MAX_WORD_BYTES = 100 * 1024 * 1024;
 const MAX_NODES = 100_000;
 /** Folders and files tools keep for themselves: their settings, the trash, the system's files. */
 const SKIPPED = /(^|\/)(__MACOSX|\.obsidian|\.trash|\.git|\.vscode|\.idea|node_modules|\.DS_Store|Thumbs\.db|desktop\.ini)(\/|$)|(^|\/)\._/i;
@@ -133,6 +134,13 @@ const decodeName = (raw: Buffer, utf8: boolean) => {
   }
 };
 
+type ArchiveState = { total: number; entries: number; nested: number };
+
+function countArchiveEntries(state: ArchiveState, count: number, limits: ImportLimits) {
+  state.entries += count;
+  if (state.entries > limits.maxEntries) throw new ImportLimitError(t("fileImport.error.tooManyFiles", { max: limits.maxEntries }));
+}
+
 /**
  * Unpacks an archive into `workDir`, entry by entry, counting the bytes really written: an archive cannot claim
  * small sizes and grow beyond the limits. Entries are stored under numbered names, never under their own path.
@@ -142,7 +150,7 @@ async function unzip(
   prefix: string,
   workDir: string,
   limits: ImportLimits,
-  state: { total: number; entries: number; nested: number },
+  state: ArchiveState,
   note: (what: string, detail?: NotionImportDetail) => void,
 ): Promise<SourceFile[]> {
   const zip = await new Promise<yauzl.ZipFile>((resolve, reject) =>
@@ -152,9 +160,16 @@ async function unzip(
   );
   const out: SourceFile[] = [];
   const nested: { disk: string; path: string }[] = [];
+  let entryNumber = state.entries;
   await new Promise<void>((resolve, reject) => {
     zip.on("error", reject);
     zip.on("end", resolve);
+    try {
+      countArchiveEntries(state, zip.entryCount, limits);
+    } catch (e) {
+      reject(e);
+      return;
+    }
     zip.on("entry", (entry: yauzl.Entry) => {
       const raw = decodeName(entry.fileName as unknown as Buffer, (entry.generalPurposeBitFlag & 0x800) !== 0);
       const name = raw.endsWith("/") ? null : safeEntryPath(raw);
@@ -168,10 +183,6 @@ async function unzip(
         zip.readEntry();
         return;
       }
-      if (++state.entries > limits.maxEntries) {
-        reject(new ImportLimitError(t("fileImport.error.tooManyFiles", { max: limits.maxEntries })));
-        return;
-      }
       if (entry.uncompressedSize > limits.maxFileBytes) {
         note("fileTooLarge", { where: full });
         zip.readEntry();
@@ -183,7 +194,7 @@ async function unzip(
           zip.readEntry();
           return;
         }
-        const disk = path.join(workDir, `e${state.entries}`);
+        const disk = path.join(workDir, `e${entryNumber++}`);
         const sink = fs.createWriteStream(disk);
         let size = 0;
         let failed: Error | null = null;
@@ -193,11 +204,16 @@ async function unzip(
           if (state.total > limits.maxTotalBytes) {
             failed = new ImportLimitError(t("fileImport.error.tooLarge", { max: Math.round(limits.maxTotalBytes / 1024 / 1024) }));
             stream.destroy();
+            sink.destroy();
           }
         });
         stream.on("error", (e) => {
           failed ??= e;
           sink.destroy();
+        });
+        sink.on("error", (e) => {
+          failed ??= e;
+          stream.destroy();
         });
         stream.pipe(sink);
         const done = () => {
@@ -216,7 +232,7 @@ async function unzip(
       });
     });
     zip.readEntry();
-  });
+  }).finally(() => zip.close());
   for (const n of nested) {
     try {
       out.push(...(await unzip(n.disk, n.path, workDir, limits, state, note)));
@@ -229,6 +245,56 @@ async function unzip(
 }
 
 export class ImportLimitError extends Error {}
+
+/** Checks the central directory before any Word document is converted or any page is created. */
+async function wordEntries(file: SourceFile, limits: ImportLimits, state: ArchiveState): Promise<Map<string, yauzl.Entry>> {
+  const zip = await yauzl.openPromise(file.disk, { lazyEntries: true, autoClose: false, validateEntrySizes: true });
+  try {
+    countArchiveEntries(state, zip.entryCount, limits);
+    const entries = new Map<string, yauzl.Entry>();
+    let total = 0;
+    const tooLarge = () => new ImportLimitError(t("fileImport.error.wordTooLarge", { name: file.path }));
+    for await (const entry of zip.eachEntry()) {
+      const name = entry.fileName;
+      total += entry.uncompressedSize;
+      state.total += entry.uncompressedSize;
+      if (entry.uncompressedSize > limits.maxFileBytes || total > MAX_WORD_BYTES || state.total > limits.maxTotalBytes) throw tooLarge();
+      if ((/\.(xml|rels)$/i.test(name) || name === "mammoth/style-map") && entry.uncompressedSize > MAX_TEXT_BYTES) throw tooLarge();
+      if (!name.endsWith("/")) entries.set(name, entry);
+    }
+    return entries;
+  } finally {
+    zip.close();
+  }
+}
+
+async function convertWord(file: SourceFile, entries: Map<string, yauzl.Entry>, options: Parameters<typeof mammoth.convertToHtml>[1]) {
+  const zip = await yauzl.openPromise(file.disk, { lazyEntries: true, autoClose: false, validateEntrySizes: true });
+  try {
+    let remaining = MAX_WORD_BYTES;
+    // Mammoth accepts a custom ZIP reader at runtime. Use the same entries and size checks for every read.
+    const input = {
+      file: {
+        exists: (name: string) => entries.has(name),
+        async read(name: string, encoding?: string) {
+          const entry = entries.get(name);
+          if (!entry) throw new Error("Missing Word archive entry");
+          // A document can refer to the same image many times.
+          if (entry.uncompressedSize > remaining || (encoding && entry.uncompressedSize > MAX_TEXT_BYTES))
+            throw new ImportLimitError(t("fileImport.error.wordTooLarge", { name: file.path }));
+          remaining -= entry.uncompressedSize;
+          const chunks: Buffer[] = [];
+          for await (const chunk of await zip.openReadStreamPromise(entry)) chunks.push(chunk);
+          const data = Buffer.concat(chunks, entry.uncompressedSize);
+          return encoding ? new TextDecoder(encoding).decode(data) : data;
+        },
+      },
+    };
+    return await mammoth.convertToHtml(input as unknown as Parameters<typeof mammoth.convertToHtml>[0], options);
+  } finally {
+    zip.close();
+  }
+}
 
 /** A page, database or folder of the import, as the tree of pages it becomes. */
 interface ImportNode {
@@ -357,25 +423,36 @@ export function buildTree(files: SourceFile[]): ImportNode[] {
 }
 
 /** Reads the files sent (unpacking archives) as the files of the import. */
-async function readUploads(
-  o: FileImportOptions,
-  note: (what: string, detail?: NotionImportDetail) => void,
-): Promise<{ roots: { name: string; files: SourceFile[]; archive: boolean }[] }> {
+async function readUploads(o: FileImportOptions, note: (what: string, detail?: NotionImportDetail) => void) {
   const state = { total: 0, entries: 0, nested: 0 };
   const roots: { name: string; files: SourceFile[]; archive: boolean }[] = [];
+  const word = new Map<SourceFile, Map<string, yauzl.Entry>>();
   for (const up of o.uploads) {
     const name = up.name.replace(/[\\/]/g, "_");
-    if (/\.zip$/i.test(name)) {
+    let files: SourceFile[];
+    const archive = /\.zip$/i.test(name);
+    if (archive) {
       try {
-        roots.push({ name: cleanName(name, true), files: await unzip(up.disk, "", o.workDir, o.limits, state, note), archive: true });
+        files = await unzip(up.disk, "", o.workDir, o.limits, state, note);
       } catch (e) {
         if (e instanceof ImportLimitError) throw e;
         note("unreadable", { where: name });
+        files = [];
       }
-    } else roots.push({ name, files: [{ path: name, size: up.size, disk: up.disk }], archive: false });
+    } else files = [{ path: name, size: up.size, disk: up.disk }];
+    for (const file of files) {
+      if (path.extname(file.path).toLowerCase() !== ".docx") continue;
+      try {
+        word.set(file, await wordEntries(file, o.limits, state));
+      } catch (e) {
+        if (e instanceof ImportLimitError) throw e;
+        note("unreadable", { where: file.path });
+      }
+    }
+    roots.push({ name: archive ? cleanName(name, true) : name, files, archive });
     o.job.done++;
   }
-  return { roots };
+  return { roots, word };
 }
 
 const readText = (f: SourceFile) => {
@@ -408,7 +485,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
 
   // --- 1. The files, archives unpacked ----------------------------------------------------------
   step("read", o.uploads.length);
-  const { roots } = await readUploads(o, note);
+  const { roots, word } = await readUploads(o, note);
   const top: ImportNode[] = [];
   for (const root of roots) {
     const nodes = buildTree(root.files);
@@ -704,6 +781,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
       let doc: ProseMirrorNode = { type: "doc", content: [] };
       if (n.file) {
         const ext = path.extname(n.file.path).toLowerCase();
+        const wordArchive = word.get(n.file);
         const links = linksFor(n);
         const htmlOptions = {
           links,
@@ -715,18 +793,16 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         if (ext === ".md" || ext === ".markdown") doc = markdownDoc(n, readText(n.file), links);
         else if (ext === ".txt") doc = textDoc(readText(n.file));
         else if (ext === ".html" || ext === ".htm") doc = parseHtml(readText(n.file), htmlOptions).doc;
-        else if (ext === ".docx") {
-          const result = await mammoth.convertToHtml(
-            { path: n.file.disk },
-            {
-              convertImage: mammoth.images.imgElement(async (image) => {
-                const data = await image.readAsBuffer();
-                const file = htmlOptions.dataFile(image.contentType, data);
-                return { src: file?.url ?? "" };
-              }),
-            },
-          );
-          for (const m of result.messages) if (m.type === "warning") note("wordFormatting", { where: n.file.path, info: m.message.slice(0, 200) });
+        else if (wordArchive) {
+          const result = await convertWord(n.file, wordArchive, {
+            convertImage: mammoth.images.imgElement(async (image) => {
+              const data = await image.readAsBuffer();
+              const file = htmlOptions.dataFile(image.contentType, data);
+              return { src: file?.url ?? "" };
+            }),
+          });
+          for (const m of result.messages)
+            note(m.type === "warning" ? "wordFormatting" : "unreadable", { where: n.file.path, info: m.message.slice(0, 200) });
           doc = parseHtml(result.value, { ...htmlOptions, title: n.title ?? n.name }).doc;
         }
       }

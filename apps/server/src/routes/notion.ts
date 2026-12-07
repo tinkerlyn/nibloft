@@ -10,16 +10,12 @@ import { requestLocale, withLocale } from "../i18n.js";
 import { NotionClient, NotionError } from "../notion/api.js";
 import { runNotionImport, type ImportJob } from "../notion/importer.js";
 
-// Notion's file storage: files elsewhere are never downloaded by the server, they stay links.
-const NOTION_FILE_HOSTS = /(^|\.)(amazonaws\.com|notion\.so|notion-static\.com|notionusercontent\.com)$/;
-
 /** Import of a Notion workspace into a space, run in the background; the browser follows its progress. */
 export const notionRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
   const key = secretKey(app.config.appSecret, "nibloft-notion-token");
   // Latest job of each space. Kept in memory: a restart forgets the progress, not what was imported.
   const jobs = new Map<string, ImportJob>();
-  const apiOrigin = new URL(app.config.notionApiUrl).origin;
 
   const publicJob = (job: ImportJob | undefined) => {
     if (!job) return null;
@@ -88,7 +84,6 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
         client,
         dataDir: app.config.dataDir,
         maxFileBytes: app.config.maxUploadMb * 1024 * 1024,
-        fileHosts: (url) => (url.protocol === "https:" && NOTION_FILE_HOSTS.test(url.hostname)) || url.origin === apiOrigin,
         workspaceId: input.workspaceId,
         parentId: input.parentId ?? null,
         refresh: input.refresh ?? false,

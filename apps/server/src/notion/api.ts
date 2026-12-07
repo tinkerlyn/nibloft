@@ -1,6 +1,30 @@
 /** Minimal client of Notion's public API (version 2022-06-28), used by the importer. */
 
+import { addAbortSignal } from "node:stream";
+import { outboundRequest } from "../net.js";
+
 export const NOTION_VERSION = "2022-06-28";
+
+const FILE_HOSTS = new Set([
+  "prod-files-secure.s3.us-west-2.amazonaws.com",
+  "prod-files-secure.s3-us-west-2.amazonaws.com",
+  "secure.notion-static.com",
+  "file.notion.so",
+  "img.notionusercontent.com",
+  "images.notionusercontent.com",
+  "www.notion.so",
+  "notion.so",
+]);
+
+function isNotionFileUrl(url: URL): boolean {
+  if (url.protocol !== "https:" || url.port || url.username || url.password) return false;
+  if (FILE_HOSTS.has(url.hostname)) return true;
+  // The regional S3 endpoints also serve other customers' buckets.
+  return (
+    (url.hostname === "s3.us-west-2.amazonaws.com" || url.hostname === "s3-us-west-2.amazonaws.com") &&
+    /^\/(prod-files-secure|secure\.notion-static\.com)\//.test(url.pathname)
+  );
+}
 
 export interface RichText {
   type: "text" | "mention" | "equation";
@@ -263,16 +287,32 @@ export class NotionClient {
     return this.all<NotionUser>("GET", "/users");
   }
 
-  /** Downloads a file (Notion's own file addresses expire after an hour). */
-  async download(url: string, maxBytes: number): Promise<{ data: Buffer; type: string } | null> {
+  /** Copies files from Notion's storage. Other files stay links. */
+  async download(url: string | URL, maxBytes: number): Promise<{ data: Buffer; type: string } | null> {
+    const timeoutMs = 120_000;
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(120_000) });
-      if (!res.ok || !res.body) return null;
-      const length = Number(res.headers.get("content-length"));
-      if (length > maxBytes) return null;
-      const data = Buffer.from(await res.arrayBuffer());
-      if (data.length > maxBytes) return null;
-      return { data, type: (res.headers.get("content-type") ?? "application/octet-stream").split(";")[0]!.trim() };
+      const { ok, stream, headers } = await outboundRequest(url, {
+        timeoutMs,
+        stream: true,
+        maxRedirects: 5,
+        allowUrl: isNotionFileUrl,
+        headers: { "accept-encoding": "identity" },
+      });
+      if (!stream) return null;
+      try {
+        if (!ok || Number(headers["content-length"]) > maxBytes || (headers["content-encoding"] && headers["content-encoding"] !== "identity")) return null;
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of addAbortSignal(signal, stream)) {
+          size += chunk.length;
+          if (size > maxBytes) return null;
+          chunks.push(chunk);
+        }
+        return { data: Buffer.concat(chunks, size), type: (headers["content-type"] ?? "application/octet-stream").split(";")[0]!.trim() };
+      } finally {
+        stream.destroy();
+      }
     } catch {
       return null;
     }

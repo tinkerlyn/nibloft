@@ -51,8 +51,6 @@ export interface ImportOptions {
   client: NotionClient;
   dataDir: string;
   maxFileBytes: number;
-  /** Hosts files may be downloaded from (Notion's storage); other files stay links. */
-  fileHosts: (url: URL) => boolean;
   workspaceId: string;
   /** Where top-level Notion pages go: a page of the space, or its root. */
   parentId: string | null;
@@ -607,13 +605,6 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
 
   // --- 5. Page contents --------------------------------------------------------------------------
   async function saveFile(pageId: string, url: string, name: string) {
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      return null;
-    }
-    if (!o.fileHosts(parsed)) return null;
     const file = await client.download(url, o.maxFileBytes);
     if (!file) return null;
     const id = randomUUID();
@@ -653,9 +644,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
     } catch {
       return null;
     }
-    // Only from Notion's storage, like the other files.
-    if (!o.fileHosts(url)) return null;
-    const file = await client.download(url.href, ICON_MAX_BYTES);
+    const file = await client.download(url, ICON_MAX_BYTES);
     const ext = file && imageExtension(file.data);
     if (!file || !ext) return null;
     const hash = hashOf(file.data);

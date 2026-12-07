@@ -3,6 +3,8 @@ import type { AddressInfo } from "node:net";
 
 /** A small stand-in for Notion's API, serving a fixed workspace. */
 
+export const NOTION_FILE_ORIGIN = "https://prod-files-secure.s3.us-west-2.amazonaws.com";
+
 const rt = (text: string, extra: Record<string, unknown> = {}) => ({
   type: "text",
   plain_text: text,
@@ -204,6 +206,8 @@ export function fakeNotion() {
     database(IDS.wiki, { type: "database_id", database_id: IDS.tasks }, "Glossary", { Term: { id: "title", name: "Term", type: "title", title: {} } }, false);
 
   let base = "";
+  let notesIconUrl = "https://x/i.png";
+  const fileRequests: string[] = [];
   const homeBlocks = () => [
     block("b1", "heading_1", { rich_text: [rt("Welcome")] }),
     block("b2", "paragraph", {
@@ -230,7 +234,7 @@ export function fakeNotion() {
     block("b8", "code", { rich_text: [rt("let x = 1;")], language: "javascript" }),
     block("b9", "quote", { rich_text: [rt("Quoted")] }),
     block("b10", "divider", {}),
-    block("b11", "image", { type: "file", file: { url: `${base}/files/pic.png?X-Amz=1` }, caption: [rt("A picture")] }),
+    block("b11", "image", { type: "file", file: { url: `${NOTION_FILE_ORIGIN}/files/pic.png?X-Amz=1` }, caption: [rt("A picture")] }),
     block("b12", "table", { table_width: 2, has_column_header: true, has_row_header: false }, [
       block("r1", "table_row", { cells: [[rt("A")], [rt("B")]] }),
       block("r2", "table_row", { cells: [[rt("1")], [rt("2")]] }),
@@ -276,6 +280,7 @@ export function fakeNotion() {
     for await (const c of req) chunks.push(c as Buffer);
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
     const url = new URL(req.url!, "http://x");
+    if (url.pathname.startsWith("/files/")) fileRequests.push(url.pathname);
     const send = (status: number, data: unknown) => {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(data));
@@ -284,6 +289,8 @@ export function fakeNotion() {
       res.writeHead(200, { "content-type": "image/png" });
       return res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
     }
+    if (url.pathname === "/files/redirect.png") return res.writeHead(302, { location: `${base}/files/local.png` }).end();
+    if (url.pathname === "/files/cover.png") return res.writeHead(302, { location: "/files/pic.png" }).end();
     if (req.headers.authorization !== "Bearer secret_good_token") return send(401, { code: "unauthorized", message: "API token is invalid." });
     const p = url.pathname;
     const cursor = body.start_cursor ?? url.searchParams.get("start_cursor");
@@ -295,15 +302,29 @@ export function fakeNotion() {
         200,
         list(
           [
-            page(IDS.home, { type: "workspace", workspace: true }, "Home", "2024-01-02T09:00:00.000Z", { type: "emoji", emoji: "🏠" }, { type: "file", file: { url: `${base}/files/pic.png?cover=1` } }),
-            page(IDS.notes, { type: "page_id", page_id: IDS.home }, "Notes", notesEdited, { type: "external", external: { url: "https://x/i.png" } }, {
-              type: "external",
-              external: { url: "/images/page-cover/gradients_8.png" },
-            }),
+            page(
+              IDS.home,
+              { type: "workspace", workspace: true },
+              "Home",
+              "2024-01-02T09:00:00.000Z",
+              { type: "emoji", emoji: "🏠" },
+              { type: "file", file: { url: `${NOTION_FILE_ORIGIN}/files/cover.png` } },
+            ),
+            page(
+              IDS.notes,
+              { type: "page_id", page_id: IDS.home },
+              "Notes",
+              notesEdited,
+              { type: "external", external: { url: notesIconUrl } },
+              {
+                type: "external",
+                external: { url: "/images/page-cover/gradients_8.png" },
+              },
+            ),
             database(IDS.tasks, { type: "page_id", page_id: IDS.home }, "Tasks", tasksSchema, true),
             {
               ...database(IDS.projects, { type: "workspace", workspace: true }, "Projects", projectsSchema, false),
-              icon: { type: "file", file: { url: `${base}/files/pic.png?icon=1` } },
+              icon: { type: "file", file: { url: `${NOTION_FILE_ORIGIN}/files/pic.png?icon=1` } },
               description: [rt("Every project, "), rt("by client.")],
             },
             wiki(),
@@ -324,6 +345,10 @@ export function fakeNotion() {
   });
 
   return {
+    fileRequests,
+    setNotesIcon(url: string) {
+      notesIconUrl = url;
+    },
     async start() {
       await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
       base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
