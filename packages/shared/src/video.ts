@@ -1,8 +1,7 @@
 /**
  * Video blocks: a link to a video site, shown in its player, or a video file, shown in the browser's player.
  *
- * Only sites whose player address is known are embedded (YouTube, Vimeo, Dailymotion, Loom, PeerTube, Twitch,
- * Google Drive): the block never loads an address it was given as is, so a page can't frame any site through it.
+ * A block builds the player URL for a supported provider. PeerTube players are limited to origins the instance trusts.
  */
 export type VideoSource = { kind: "player"; provider: VideoProvider; embedUrl: string } | { kind: "file"; url: string };
 
@@ -21,6 +20,8 @@ export const VIDEO_PROVIDER_NAMES: Record<VideoProvider, string> = {
 /** Video files the browsers can play. */
 const VIDEO_FILE = /\.(mp4|m4v|webm|ogv|mov)$/i;
 const ID = /^[\w-]+$/;
+
+export const DEFAULT_PEERTUBE_ORIGINS: readonly string[] = ["https://framatube.org"];
 
 /** "1h2m3s", "90s", "90" → seconds. */
 function seconds(value: string | null): number {
@@ -95,8 +96,9 @@ function drive(url: URL): string | null {
   return m ? `https://drive.google.com/file/d/${m[1]}/preview` : null;
 }
 
-/** A PeerTube video, on any instance: /w/<id> or /videos/watch/<uuid>. */
-function peertube(url: URL): string | null {
+/** A PeerTube player must come from an explicitly trusted origin. */
+function peertube(url: URL, origins: readonly string[]): string | null {
+  if (!origins.includes(url.origin)) return null;
   const m = /^\/(?:w|videos\/watch|videos\/embed)\/([\w-]{8,})\/?$/.exec(url.pathname);
   return m ? `${url.origin}/videos/embed/${m[1]}` : null;
 }
@@ -105,7 +107,11 @@ function peertube(url: URL): string | null {
  * How to show a video from the address someone gave, or null when it isn't one. `parent` is this site's host name,
  * which Twitch's player asks for.
  */
-export function videoSource(input: string | null | undefined, parent?: string): VideoSource | null {
+export function videoSource(
+  input: string | null | undefined,
+  parent?: string,
+  peertubeOrigins: readonly string[] = DEFAULT_PEERTUBE_ORIGINS,
+): VideoSource | null {
   const raw = (input ?? "").trim();
   if (!raw) return null;
   // Files attached to a page (on a public page, through its link).
@@ -117,16 +123,20 @@ export function videoSource(input: string | null | undefined, parent?: string): 
     return null;
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  const players: [VideoProvider, string | null][] = [
-    ["youtube", youtube(url)],
-    ["vimeo", vimeo(url)],
-    ["dailymotion", dailymotion(url)],
-    ["loom", loom(url)],
-    ["twitch", twitch(url, parent)],
-    ["drive", drive(url)],
-    ["peertube", peertube(url)],
-  ];
-  for (const [provider, embedUrl] of players) if (embedUrl) return { kind: "player", provider, embedUrl };
+  if (url.protocol === "https:" && !url.username && !url.password) {
+    const players: [VideoProvider, string | null][] = [
+      ["youtube", youtube(url)],
+      ["vimeo", vimeo(url)],
+      ["dailymotion", dailymotion(url)],
+      ["loom", loom(url)],
+      ["twitch", twitch(url, parent)],
+      ["drive", drive(url)],
+      ["peertube", peertube(url, peertubeOrigins)],
+    ];
+    for (const [provider, embedUrl] of players) {
+      if (embedUrl && new URL(embedUrl).hostname !== parent) return { kind: "player", provider, embedUrl };
+    }
+  }
   if (VIDEO_FILE.test(url.pathname)) return { kind: "file", url: url.toString() };
   return null;
 }

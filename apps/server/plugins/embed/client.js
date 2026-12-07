@@ -8,7 +8,6 @@ const TEXTS = {
     open: "Open",
     change: "Change link",
     invalid: "Invalid address.",
-    frame: "Embedded content",
   },
   fr: {
     placeholder: "Collez un lien : YouTube, Vimeo, Spotify, Google Maps, Figma ou n'importe quelle page",
@@ -17,7 +16,6 @@ const TEXTS = {
     open: "Ouvrir",
     change: "Changer le lien",
     invalid: "Adresse invalide.",
-    frame: "Contenu intégré",
   },
 };
 
@@ -25,42 +23,56 @@ const TEXTS = {
 const PROVIDERS = [
   {
     name: "YouTube",
-    match: /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/,
+    match: /^(?:(?:(?:www|m)\.)?youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/,
     src: (m) => `https://www.youtube-nocookie.com/embed/${m[1]}`,
   },
-  { name: "Vimeo", match: /vimeo\.com\/(?:video\/)?(\d+)/, src: (m) => `https://player.vimeo.com/video/${m[1]}` },
+  { name: "Vimeo", match: /^(?:(?:www|player)\.)?vimeo\.com\/(?:video\/)?(\d+)/, src: (m) => `https://player.vimeo.com/video/${m[1]}` },
   {
     name: "Dailymotion",
-    match: /(?:dailymotion\.com\/video\/|dai\.ly\/)([a-z0-9]+)/i,
+    match: /^(?:(?:www\.)?dailymotion\.com\/video\/|dai\.ly\/)([a-z0-9]+)/i,
     src: (m) => `https://www.dailymotion.com/embed/video/${m[1]}`,
   },
   {
     name: "Spotify",
-    match: /open\.spotify\.com\/(?:intl-[a-z]+\/)?(track|album|playlist|episode|show|artist)\/(\w+)/,
+    match: /^open\.spotify\.com\/(?:intl-[a-z]+\/)?(track|album|playlist|episode|show|artist)\/(\w+)/,
     src: (m) => `https://open.spotify.com/embed/${m[1]}/${m[2]}`,
     height: (m) => (m[1] === "track" || m[1] === "episode" ? 152 : 352),
   },
-  { name: "Loom", match: /loom\.com\/(?:share|embed)\/(\w+)/, src: (m) => `https://www.loom.com/embed/${m[1]}` },
+  { name: "Loom", match: /^(?:www\.)?loom\.com\/(?:share|embed)\/(\w+)/, src: (m) => `https://www.loom.com/embed/${m[1]}` },
   {
     name: "Figma",
-    match: /figma\.com\/(?:file|design|proto|board)\/\w+/,
+    match: /^(?:www\.)?figma\.com\/(?:file|design|proto|board)\/\w+/,
     src: (_m, url) => `https://www.figma.com/embed?embed_host=nibloft&url=${encodeURIComponent(url)}`,
   },
-  { name: "Google Maps", match: /google\.[a-z.]+\/maps\/embed/, src: (_m, url) => url, height: () => 400 },
+  { name: "Google Maps", match: /^(?:(?:www|maps)\.)?google\.com\/maps\/embed(?:[/?]|$)/, src: (_m, url) => url, height: () => 400 },
   {
     name: "CodePen",
-    match: /codepen\.io\/([\w-]+)\/(?:pen|embed)\/(\w+)/,
+    match: /^codepen\.io\/([\w-]+)\/(?:pen|embed)\/(\w+)/,
     src: (m) => `https://codepen.io/${m[1]}/embed/${m[2]}?default-tab=result`,
     height: () => 400,
   },
 ];
 
-export function findProvider(url) {
+export function findProvider(raw) {
+  const url = webUrl(raw);
+  if (!url || url.protocol !== "https:" || url.username || url.password) return null;
+  const address = url.host + url.pathname + url.search;
   for (const p of PROVIDERS) {
-    const m = url.match(p.match);
-    if (m) return { name: p.name, src: p.src(m, url), height: p.height ? p.height(m) : null };
+    const m = address.match(p.match);
+    if (!m) continue;
+    const src = p.src(m, url.href);
+    if (new URL(src).origin !== globalThis.location?.origin) return { name: p.name, src, height: p.height ? p.height(m) : null };
   }
   return null;
+}
+
+function webUrl(raw) {
+  if (typeof raw !== "string" || !/^https?:\/\//i.test(raw)) return null;
+  try {
+    return new URL(raw);
+  } catch {
+    return null;
+  }
 }
 
 function normalizeUrl(raw) {
@@ -68,12 +80,7 @@ function normalizeUrl(raw) {
   // Google Maps "Share > Embed a map" gives an <iframe> snippet: keep its address.
   const fromIframe = text.match(/<iframe[^>]*\ssrc="([^"]+)"/i);
   const candidate = fromIframe ? fromIframe[1].replace(/&amp;/g, "&") : /^[\w-]+(\.[\w-]+)+/.test(text) ? `https://${text}` : text;
-  try {
-    const url = new URL(candidate);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
-  } catch {
-    return null;
-  }
+  return webUrl(candidate)?.href ?? null;
 }
 
 const box = {
@@ -213,7 +220,8 @@ export function activate(nibloft) {
   }
 
   function Embed({ data, setData, editable }) {
-    if (!data.url || data.editing) {
+    const url = webUrl(data.url)?.href;
+    if (!url || data.editing) {
       if (!editable) return null;
       return h(UrlForm, {
         initial: data.url,
@@ -238,20 +246,22 @@ export function activate(nibloft) {
         },
       });
     }
+    // Page editors control saved block data. Rebuild the frame from a supported link every time it is rendered.
+    const provider = data.kind === "frame" ? findProvider(url) : null;
     const content =
-      data.kind === "frame"
+      provider
         ? h("iframe", {
-            src: data.src,
-            title: data.provider ?? text.frame,
+            src: provider.src,
+            title: provider.name,
             loading: "lazy",
             allow: "autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture",
             allowFullScreen: true,
             referrerPolicy: "strict-origin-when-cross-origin",
             sandbox: "allow-scripts allow-same-origin allow-popups allow-presentation allow-forms",
-            style: { display: "block", width: "100%", border: "none", ...(data.height ? { height: `${data.height}px` } : { aspectRatio: "16 / 9" }) },
+            style: { display: "block", width: "100%", border: "none", ...(provider.height ? { height: `${provider.height}px` } : { aspectRatio: "16 / 9" }) },
           })
-        : h(LinkCard, { data });
-    return h("div", { style: { position: "relative", ...(data.kind === "frame" ? box : {}) } }, content, editable && h(Toolbar, { data, setData }));
+        : h(LinkCard, { data: { ...data, url } });
+    return h("div", { style: { position: "relative", ...(provider ? box : {}) } }, content, editable && h(Toolbar, { data: { ...data, url }, setData }));
   }
 
   nibloft.registerBlock("embed", Embed);

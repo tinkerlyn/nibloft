@@ -6,6 +6,15 @@ search filters and saved searches, and printing a page or saving it as PDF. Impo
 files is described in
 [DEPLOYMENT.md](DEPLOYMENT.md#importing-from-files).
 
+## Embedding videos and links
+
+Use `/video` for video files and HTTPS links to supported players. PeerTube videos play when their
+origin is listed under **Administration › Security › Trusted PeerTube origins**. Existing videos from
+other PeerTube instances appear as links on read-only pages.
+
+Use `/embed` to show content from a supported provider or a preview card for other links. For Google
+Maps, paste the HTTPS address from **Share › Embed a map** on `google.com`, or paste the iframe snippet.
+
 ## Selecting several blocks
 
 Several blocks can be selected at once, to copy, cut, delete, duplicate or move them together. Selected blocks are

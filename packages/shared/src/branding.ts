@@ -18,4 +18,6 @@ export interface Branding {
   logoUrl: string | null;
   /** The day weeks start on (calendars, date pickers): shown to everyone, public pages too. Missing in older pages. */
   weekStart?: WeekStart;
+  /** The PeerTube player origins trusted by this instance, including on public pages. */
+  peertubeOrigins?: readonly string[];
 }

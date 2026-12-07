@@ -32,7 +32,7 @@ export const logoUrl = (logo: string | null) => (logo ? `/api/branding/logo?v=${
 
 export function getBranding(db: Db): Branding {
   const s = getInstanceSettings(db);
-  return { name: s.appName || DEFAULT_APP_NAME, customName: !!s.appName, logoUrl: logoUrl(s.logo), weekStart: s.weekStart };
+  return { name: s.appName || DEFAULT_APP_NAME, customName: !!s.appName, logoUrl: logoUrl(s.logo), weekStart: s.weekStart, peertubeOrigins: s.peertubeOrigins };
 }
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);

@@ -4,8 +4,21 @@ import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } 
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { Mark, Node as PMNode } from "@tiptap/pm/model";
 import { ReactNodeViewRenderer } from "@tiptap/react";
-import { customIconId, customIconUrl, displayHref, isBareUrl, linkCards, safeHref, t, videoSource, type LinkCard, type LinkStyle } from "@nibloft/shared";
+import {
+  customIconId,
+  customIconUrl,
+  displayHref,
+  isBareUrl,
+  linkCards,
+  linkHref,
+  safeHref,
+  t,
+  videoSource,
+  type LinkCard,
+  type LinkStyle,
+} from "@nibloft/shared";
 import { LinkCardsView } from "./LinkCardsView";
+import { brandingNow } from "../lib/branding";
 
 /*
  * Links come in three styles (see LinkStyle): text with a link mark (which may start with an icon), a chip (an inline
@@ -69,6 +82,12 @@ function linkIconDecorations(doc: PMNode): DecorationSet {
 
 /** The text link: a link mark that may carry an icon, drawn before its text. */
 export const NibloftLink = Link.extend({
+  addOptions() {
+    return { ...this.parent!(), isAllowedUri: (href) => !!linkHref(href) };
+  },
+  renderHTML(props) {
+    return this.parent!({ ...props, HTMLAttributes: { ...props.HTMLAttributes, href: safeHref(props.HTMLAttributes.href) ?? "" } });
+  },
   addAttributes() {
     return {
       ...this.parent?.(),
@@ -107,9 +126,11 @@ export const NibloftLink = Link.extend({
 
 /** Opens a link in a new tab, or a page of this site in the app. */
 export function openHref(href: string, navigate?: ((path: string) => void) | null, newTab = false) {
+  const safe = safeHref(href);
+  if (!safe) return;
   let url: URL;
   try {
-    url = new URL(href, location.href);
+    url = new URL(safe, location.href);
   } catch {
     return;
   }
@@ -509,7 +530,12 @@ export const LinkPaste = Extension.create({
             const { $from, empty } = state.selection;
             if (!empty || !$from.parent.isTextblock || $from.parent.type.spec.code) return false;
             // A video's address in an empty line becomes the video (see the Video block).
-            if ($from.parent.type.name === "paragraph" && !$from.parent.content.size && videoSource(text, location.hostname)?.kind === "player") return false;
+            if (
+              $from.parent.type.name === "paragraph" &&
+              !$from.parent.content.size &&
+              videoSource(text, location.hostname, brandingNow().peertubeOrigins)?.kind === "player"
+            )
+              return false;
             const href = safeHref(text);
             if (!href) return false;
             const from = $from.pos;

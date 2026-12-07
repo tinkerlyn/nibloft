@@ -1,5 +1,6 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { safeHref } from "@nibloft/shared";
 
 /**
  * Opens text links when they are clicked in the editable editor (a contenteditable link does nothing on its own).
@@ -22,9 +23,11 @@ export const LinkClicks = Extension.create<{ navigate: ((path: string) => void) 
             const link = (event.target as HTMLElement | null)?.closest?.<HTMLAnchorElement>("a[href]");
             // Blocks drawn by their own components (page links, widgets...) handle their own links.
             if (!link || !view.dom.contains(link) || link.closest('[contenteditable="false"]')) return false;
+            const href = safeHref(link.getAttribute("href"));
+            if (!href) return false;
             let url: URL;
             try {
-              url = new URL(link.href, location.href);
+              url = new URL(href, location.href);
             } catch {
               return false;
             }

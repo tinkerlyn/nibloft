@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import * as Y from "yjs";
-import { isBareUrl, linkCards, normalizeHref, safeHref } from "@nibloft/shared";
+import { isBareUrl, linkCards, linkHref, normalizeHref, safeHref } from "@nibloft/shared";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { extractLinkMeta, fallbackPreview, fetchLinkPreview } from "../src/link-preview.js";
 import { toMarkdown } from "../src/markdown.js";
+import { parseHtml } from "../src/html-in.js";
+import { checkContent, parseInline } from "../src/markdown-in.js";
 import { prosemirrorToText, setProsemirrorJSON, yDocToProsemirrorJSON, type ProseMirrorNode } from "../src/collab.js";
 import type { OutboundResponse } from "../src/net.js";
 
@@ -28,6 +30,37 @@ describe("link addresses", () => {
     expect(safeHref("https://example.com")).toBe("https://example.com");
     expect(safeHref("mailto:a@example.com")).toBe("mailto:a@example.com");
     for (const bad of ["javascript:alert(1)", " JavaScript:x", "data:x", "//evil.example", 42, null]) expect(safeHref(bad), String(bad)).toBeUndefined();
+  });
+
+  it("rejects ambiguous paths and interrupted schemes", () => {
+    expect(safeHref("//evil.com")).toBeUndefined();
+    expect(linkHref("//evil.com")).toBeNull();
+    for (const bad of ["/\\evil.com", "/%5Cevil.com", "/%2fevil.com", "\\\\evil.com", "/\t/evil.com", "/\n\\evil.com", "java\tscript:", "java\nscript:"]) {
+      expect(safeHref(bad), bad).toBeUndefined();
+      expect(normalizeHref(bad), bad).toBeNull();
+      expect(linkHref(bad), bad).toBeNull();
+    }
+    for (const path of ["/", "/page/abc?view=1#heading", "/docs/team%20notes", "#heading"]) {
+      expect(safeHref(path)).toBe(path);
+      expect(normalizeHref(path)).toBe(path);
+      expect(linkHref(path)).toBe(path);
+    }
+  });
+
+  it("keeps safe text link destinations through JSON import and Markdown export", () => {
+    const textWithHref = (text: string, href: string): ProseMirrorNode => ({ type: "text", text, marks: [{ type: "link", attrs: { href } }] });
+    const doc = page([
+      { type: "paragraph", content: [textWithHref("Unsafe", "/\\evil.com"), { type: "text", text: " " }, textWithHref("Notes", "/page/notes")] },
+    ]);
+    expect(toMarkdown(doc, links)).toBe("Unsafe [Notes](/page/notes)");
+    expect(toMarkdown(checkContent(doc, "reader"), links)).toBe("Unsafe [Notes](/page/notes)");
+  });
+
+  it("uses the same destinations when importing Markdown and HTML links", () => {
+    const markdown = parseInline("[Unsafe](/%5Cevil.com) [Notes](/page/notes)");
+    expect(toMarkdown(page([{ type: "paragraph", content: markdown }]), links)).toBe("Unsafe [Notes](/page/notes)");
+    const { doc } = parseHtml('<p><a href="/&#92;evil.com">Unsafe</a> <a href="/page/notes">Notes</a></p>');
+    expect(toMarkdown(doc, links)).toBe("Unsafe [Notes](/page/notes)");
   });
 
   it("are recognised when pasted alone", () => {

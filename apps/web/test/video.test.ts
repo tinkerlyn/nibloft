@@ -43,4 +43,24 @@ describe("video links", () => {
     expect(videoSource("https://evil.example/embed?u=https://youtube.com/watch?v=dQw4w9WgXcQ")).toBeNull();
     expect(videoSource("")).toBeNull();
   });
+
+  it("only frames PeerTube links from allowed HTTPS origins outside this app", () => {
+    const origins = ["https://videos.example.org"];
+    const source = (url: string, parent = "notes.example.org") => videoSource(url, parent, origins);
+    for (const path of ["/w/abcdefgh", "/videos/watch/abcdefgh", "/videos/embed/abcdefgh"]) {
+      expect(source(`https://videos.example.org${path}`)).toMatchObject({
+        kind: "player",
+        provider: "peertube",
+        embedUrl: "https://videos.example.org/videos/embed/abcdefgh",
+      });
+      expect(source(`https://other.example.org${path}`)).toBeNull();
+    }
+    expect(source("http://videos.example.org/w/abcdefgh")).toBeNull();
+    expect(source("https://videos.example.org:8443/w/abcdefgh")).toBeNull();
+    expect(source("https://videos.example.org.other.example/w/abcdefgh")).toBeNull();
+    expect(source("https://videos.example.org/w/abcdefgh", "videos.example.org")).toBeNull();
+    expect(videoSource("https://framatube.org/w/abcdefgh", "notes.example.org", [])).toBeNull();
+    expect(videoSource("http://youtube.com/watch?v=dQw4w9WgXcQ")).toBeNull();
+    expect(videoSource("https://youtu.be/dQw4w9WgXcQ", "www.youtube-nocookie.com")).toBeNull();
+  });
 });

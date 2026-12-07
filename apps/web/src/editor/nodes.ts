@@ -9,6 +9,7 @@ import { DateMentionView } from "./DateMentionView";
 import { ButtonBlockView } from "./ButtonBlockView";
 import { DrawingBlockView } from "./DrawingBlockView";
 import { VideoBlockView } from "./VideoBlockView";
+import { brandingNow } from "../lib/branding";
 import { TableOfContentsView } from "./TableOfContentsView";
 import { columnsTemplate, validWidth } from "./columnResize";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -875,7 +876,7 @@ export const Video = Node.create<{ pageId: string | null }>({
         props: {
           handlePaste(view, event) {
             const text = event.clipboardData?.getData("text/plain")?.trim() ?? "";
-            if (!text || /\s/.test(text) || videoSource(text, window.location.hostname)?.kind !== "player") return false;
+            if (!text || /\s/.test(text) || videoSource(text, window.location.hostname, brandingNow().peertubeOrigins)?.kind !== "player") return false;
             const { $from, empty } = view.state.selection;
             if (!empty || $from.parent.type.name !== "paragraph" || $from.parent.content.size > 0) return false;
             const pos = $from.before();

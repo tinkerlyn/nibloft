@@ -31,6 +31,7 @@ import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
 import { assignUniqueIds, checkFormula, listProperties } from "../databases.js";
 import { nextPosition } from "../pages.js";
 import { getPageRole } from "../permissions.js";
+import { getInstanceSettings } from "../settings.js";
 import {
   NotionClient,
   type NotionDatabase,
@@ -711,11 +712,13 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
   };
 
   const withContent = [...items.entries()].filter(([id, item]) => item.kind !== "database" && target.get(id)!.changed);
+  const { peertubeOrigins } = getInstanceSettings(db);
   step("content", withContent.length);
   for (const [id, item] of withContent) {
     const pageId = target.get(id)!.id;
     const blocks = await loadBlocks((item as Exclude<Item, { kind: "database" }>).page.id);
     const doc = await blocksToDoc(blocks, {
+      peertubeOrigins,
       pageFor: (notionId) => {
         const x = pageFor(notionId);
         // Full-page databases are linked; inline ones are shown in the page.

@@ -62,7 +62,13 @@ afterEach(() => {
 
 describe("branding", () => {
   it("is Nibloft until administrators change it", async () => {
-    expect((await new Client(app).get("/api/branding")).json().branding).toEqual({ name: "Nibloft", customName: false, logoUrl: null, weekStart: "monday" });
+    expect((await new Client(app).get("/api/branding")).json().branding).toEqual({
+      name: "Nibloft",
+      customName: false,
+      logoUrl: null,
+      weekStart: "monday",
+      peertubeOrigins: ["https://framatube.org"],
+    });
     const page = await new Client(app).get("/login");
     expect(page.body).toContain("<title>Nibloft</title>");
     expect(page.body).toContain('href="/favicon.svg"');
@@ -75,7 +81,12 @@ describe("branding", () => {
     expect((await boris.put("/api/admin/settings", { appName: "x".repeat(41) })).statusCode).toBe(400);
     const res = await boris.put("/api/admin/settings", { appName: "  Acme <Wiki>  " });
     expect(res.json().settings.appName).toBe("Acme <Wiki>");
-    expect((await new Client(app).get("/api/branding")).json().branding).toEqual({ name: "Acme <Wiki>", customName: true, logoUrl: null, weekStart: "monday" });
+    expect((await new Client(app).get("/api/branding")).json().branding).toMatchObject({
+      name: "Acme <Wiki>",
+      customName: true,
+      logoUrl: null,
+      weekStart: "monday",
+    });
 
     for (const url of ["/", "/index.html", "/page/abc"]) {
       const page = await new Client(app).get(url);
@@ -112,6 +123,23 @@ describe("branding", () => {
     expect(relativePeriodBounds("this:week", new Date(2026, 11, 2))).toEqual(["2026-11-29", "2026-12-05"]);
     await boris.put("/api/admin/settings", { weekStart: "monday" });
     expect(relativePeriodBounds("this:week", new Date(2026, 11, 2))).toEqual(["2026-11-30", "2026-12-06"]);
+  });
+
+  it("only lets administrators publish exact HTTPS origins for PeerTube players", async () => {
+    const anon = new Client(app);
+    const update = (peertubeOrigins: string[]) => boris.put("/api/admin/settings", { peertubeOrigins });
+    expect((await alice.put("/api/admin/settings", { peertubeOrigins: [] })).statusCode).toBe(403);
+    for (const invalid of ["http://videos.example.org", "https://*.example.org", "https://videos.example.org/w/abcdefgh", "https://name@videos.example.org"]) {
+      expect((await update([invalid])).statusCode).toBe(400);
+    }
+    const origins = ["https://videos.example.org:8443"];
+    expect((await update(["https://Videos.Example.org:8443/"])).json().settings.peertubeOrigins).toEqual(origins);
+    expect((await anon.get("/api/branding")).json().branding.peertubeOrigins).toEqual(origins);
+    expect((await anon.get("/p/example")).body).toContain("&quot;peertubeOrigins&quot;:[&quot;https://videos.example.org:8443&quot;]");
+    await boris.put("/api/admin/settings", { webhookPrivateNetworks: true });
+    expect((await anon.get("/api/branding")).json().branding.peertubeOrigins).toEqual(origins);
+    expect((await update([])).json().settings.peertubeOrigins).toEqual([]);
+    expect((await anon.get("/api/branding")).json().branding.peertubeOrigins).toEqual([]);
   });
 
   it("takes a logo, shown to everyone, signed in or not, and in the page's icons", async () => {

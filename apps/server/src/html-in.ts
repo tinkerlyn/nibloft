@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parse, HTMLElement, TextNode, type Node } from "node-html-parser";
-import { MAX_TAB_TITLE } from "@nibloft/shared";
+import { MAX_TAB_TITLE, safeHref } from "@nibloft/shared";
 import type { ProseMirrorNode } from "./collab.js";
 import type { ImportedFile, MarkdownLinks } from "./markdown-in.js";
 
@@ -231,7 +231,8 @@ function element(el: HTMLElement, marks: Mark[], o: HtmlInOptions): ProseMirrorN
     case "embed": {
       const src = el.getAttribute("src") ?? "";
       o.note?.("embed", src);
-      return SAFE_URL.test(src) ? [{ type: "paragraph", content: [{ type: "text", text: src, marks: [linkMark(src)] }] }] : [];
+      const href = safeHref(src);
+      return href ? [{ type: "paragraph", content: [{ type: "text", text: href, marks: [linkMark(href)] }] }] : [];
     }
     case "form":
     case "nav":
@@ -265,7 +266,9 @@ function equation(el: HTMLElement): ProseMirrorNode[] {
 function anchor(el: HTMLElement, marks: Mark[], o: HtmlInOptions): ProseMirrorNode[] {
   const href = (el.getAttribute("href") ?? "").trim();
   if (!href || href.startsWith("#") || /^(javascript|data|vbscript):/i.test(href)) return convert(el.childNodes, marks, o);
-  if (SAFE_URL.test(href)) return convert(el.childNodes, [...marks.filter((m) => m.type !== "link"), linkMark(href)], o);
+  const safe = safeHref(href);
+  const linkMarks = (url: string) => [...marks.filter((m) => m.type !== "link"), linkMark(url)];
+  if (safe && SAFE_URL.test(safe)) return convert(el.childNodes, linkMarks(safe), o);
   // A link to another file of the import.
   const page = o.links?.page(href, false);
   if (page) {
@@ -274,10 +277,10 @@ function anchor(el: HTMLElement, marks: Mark[], o: HtmlInOptions): ProseMirrorNo
   }
   const file = o.links?.file(href, false);
   if (file) {
-    const inner = convert(el.childNodes, [...marks.filter((m) => m.type !== "link"), linkMark(file.url)], o);
+    const inner = convert(el.childNodes, linkMarks(file.url), o);
     return inner.length ? inner : [{ type: "text", text: file.name, marks: [linkMark(file.url)] }];
   }
-  return convert(el.childNodes, marks, o);
+  return convert(el.childNodes, safe ? linkMarks(safe) : marks, o);
 }
 
 /** A file of the import as a block: an image, a video, or the file. */
@@ -304,7 +307,8 @@ function image(src: string, alt: string, o: HtmlInOptions): ProseMirrorNode[] {
 function media(src: string, o: HtmlInOptions): ProseMirrorNode[] {
   src = src.trim();
   if (!src) return [];
-  if (/^https?:\/\//i.test(src)) return [{ type: "paragraph", content: [{ type: "text", text: src, marks: [linkMark(src)] }] }];
+  const href = safeHref(src);
+  if (href && /^https?:\/\//i.test(href)) return [{ type: "paragraph", content: [{ type: "text", text: href, marks: [linkMark(href)] }] }];
   const file = SAFE_URL.test(src) ? null : o.links?.file(src, false);
   return file ? [fileBlock(file)] : [];
 }
@@ -401,9 +405,9 @@ function figure(el: HTMLElement, o: HtmlInOptions): ProseMirrorNode[] {
   }
   const bookmark = el.querySelector("a.bookmark");
   if (bookmark) {
-    const href = bookmark.getAttribute("href") ?? "";
+    const href = safeHref(bookmark.getAttribute("href"));
     const label = bookmark.querySelector(".bookmark-title")?.text.trim() || href;
-    return SAFE_URL.test(href) ? [{ type: "paragraph", content: [{ type: "text", text: label, marks: [linkMark(href)] }] }] : [];
+    return href ? [{ type: "paragraph", content: [{ type: "text", text: label, marks: [linkMark(href)] }] }] : [];
   }
   return toBlocks(
     convert(

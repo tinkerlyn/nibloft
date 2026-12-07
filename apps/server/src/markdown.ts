@@ -66,8 +66,8 @@ function inline(nodes: ProseMirrorNode[] | undefined, links: MarkdownLinks): str
       if (has("strike")) wrap("~~");
       if (has("underline")) wrap("<u>", "</u>");
       if (has("highlight")) wrap("==");
-      const link = has("link");
-      if (link?.attrs?.href) t = `[${t}](${dest(String(link.attrs.href))})`;
+      const href = safeHref(has("link")?.attrs?.href);
+      if (href) t = `[${t}](${dest(href)})`;
       return t;
     })
     .join("");
@@ -192,8 +192,10 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
           return `- ${href ? `[${title}](${dest(href)})` : title}${c.description ? ` — ${escapeText(c.description)}` : ""}`;
         })
         .join("\n");
-    case "video":
-      return n.attrs?.src ? `[🎬 ${translate("video.title")}](${dest(fileUrl(n.attrs.src, links))})` : "";
+    case "video": {
+      const src = safeHref(n.attrs?.src);
+      return src ? `[🎬 ${translate("video.title")}](${dest(fileUrl(src, links))})` : "";
+    }
     case "drawing":
       // The drawing goes along as an image, inside the file.
       return drawingStrokes(n.attrs?.strokes).length
@@ -213,7 +215,8 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
       if (n.type.startsWith("plugin_")) {
         try {
           const data = JSON.parse(String(n.attrs?.data ?? "{}")) as { url?: unknown; title?: unknown };
-          if (typeof data.url === "string") return `[${escapeText(String(data.title || data.url))}](${dest(data.url)})`;
+          const href = safeHref(data.url);
+          if (href) return `[${escapeText(String(data.title || href))}](${dest(href)})`;
         } catch {
           // Unreadable data: nothing to export.
         }

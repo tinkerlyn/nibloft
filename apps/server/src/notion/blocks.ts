@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "../collab.js";
 import type { NotionBlock, NotionFile, RichText } from "./api.js";
-import { MAX_TAB_TITLE, OPTION_COLORS, videoSource } from "@nibloft/shared";
+import { MAX_TAB_TITLE, OPTION_COLORS, safeHref, videoSource } from "@nibloft/shared";
 
 /** A Notion block with its children already loaded. */
 export type BlockTree = NotionBlock & { children?: BlockTree[] };
 
 export interface ConvertContext {
+  peertubeOrigins?: readonly string[];
   /** The Nibloft page an imported Notion page or database became, or null when it isn't part of the import. */
   pageFor: (notionId: string) => { id: string; title: string; inline?: boolean } | null;
   /** Stores a file hosted by Notion as an attachment of the page being converted; null when it couldn't be downloaded. */
@@ -24,6 +25,12 @@ type Mark = { type: string; attrs?: Record<string, unknown> };
 
 const text = (s: string, marks: Mark[] = []): ProseMirrorNode => (marks.length ? { type: "text", text: s, marks } : { type: "text", text: s });
 const paragraph = (content: ProseMirrorNode[] = []): ProseMirrorNode => (content.length ? { type: "paragraph", content } : { type: "paragraph" });
+const link = (href: string): Mark => ({ type: "link", attrs: { href, target: "_blank", rel: "noopener noreferrer nofollow", class: null } });
+
+function linkedText(label: string, url: string): ProseMirrorNode {
+  const href = safeHref(url);
+  return text(label, href ? [link(href)] : []);
+}
 
 /** Notion's rich text as inline nodes: marks, links, and mentions of pages turned into links to the imported pages. */
 export function richText(items: RichText[] | undefined, ctx: Pick<ConvertContext, "pageFor" | "note">): ProseMirrorNode[] {
@@ -40,7 +47,7 @@ export function richText(items: RichText[] | undefined, ctx: Pick<ConvertContext
     const color = /^([a-z]+?)(_background)?$/.exec(a.color ?? "");
     if (color && (OPTION_COLORS as readonly string[]).includes(color[1]!))
       marks.push({ type: color[2] ? "highlight" : "textColor", attrs: { color: color[1] } });
-    const href = item.type === "text" ? item.text?.link?.url : item.href;
+    const href = safeHref(item.type === "text" ? item.text?.link?.url : item.href);
     if (item.type === "mention" && (item.mention?.type === "page" || item.mention?.type === "database")) {
       const id = item.mention.page?.id ?? item.mention.database?.id ?? "";
       const target = ctx.pageFor(id);
@@ -67,8 +74,7 @@ export function richText(items: RichText[] | undefined, ctx: Pick<ConvertContext
       out.push({ type: "pageLink", attrs: { pageId: internal.id, title: internal.title || item.plain_text } });
       continue;
     }
-    if (href && /^(https?:|mailto:)/i.test(href))
-      marks.push({ type: "link", attrs: { href, target: "_blank", rel: "noopener noreferrer nofollow", class: null } });
+    if (href) marks.push(link(href));
     // Line breaks inside a block become hard breaks.
     item.plain_text.split("\n").forEach((part, i) => {
       if (i > 0) out.push({ type: "hardBreak" });
@@ -213,16 +219,8 @@ async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<Pros
         }
         return [/^video\/(mp4|webm)$/.test(saved.mimeType) ? { type: "video", attrs: { src: saved.url } } : { type: "fileAttachment", attrs: saved }];
       }
-      if (videoSource(url, "localhost")) return [{ type: "video", attrs: { src: url } }];
-      return url
-        ? [
-            paragraph([
-              text(file.name || plainText(file.caption) || url, [
-                { type: "link", attrs: { href: url, target: "_blank", rel: "noopener noreferrer nofollow", class: null } },
-              ]),
-            ]),
-          ]
-        : [];
+      if (videoSource(url, "localhost", ctx.peertubeOrigins)) return [{ type: "video", attrs: { src: url } }];
+      return url ? [paragraph([linkedText(file.name || plainText(file.caption) || url, url)])] : [];
     }
     case "file":
     case "pdf":
@@ -238,15 +236,7 @@ async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<Pros
         return [{ type: "fileAttachment", attrs: saved }];
       }
       // Files hosted elsewhere (YouTube…) stay links.
-      return url
-        ? [
-            paragraph([
-              text(file.name || plainText(file.caption) || url, [
-                { type: "link", attrs: { href: url, target: "_blank", rel: "noopener noreferrer nofollow", class: null } },
-              ]),
-            ]),
-          ]
-        : [];
+      return url ? [paragraph([linkedText(file.name || plainText(file.caption) || url, url)])] : [];
     }
     case "bookmark":
     case "embed":
@@ -254,7 +244,7 @@ async function convertBlock(block: BlockTree, ctx: ConvertContext): Promise<Pros
       const url = String(data.url ?? "");
       if (!url) return [];
       const caption = plainText(data.caption as RichText[] | undefined);
-      return [paragraph([text(caption || url, [{ type: "link", attrs: { href: url, target: "_blank", rel: "noopener noreferrer nofollow", class: null } }])])];
+      return [paragraph([linkedText(caption || url, url)])];
     }
     case "table": {
       const hasHeader = !!data.has_column_header;

@@ -193,6 +193,11 @@ Visitors who already unlocked the link can keep using it while new unlock attemp
 And what is on by default and may be turned off: **Link existing accounts by their e-mail address** in the SSO
 settings (see [SSO.md](SSO.md#linking-existing-accounts)).
 
+**PeerTube players.** Use **Administration › Security › Trusted PeerTube origins** to choose which instances
+may supply players, including on shared and public pages. Enter one HTTPS origin per line, with the port if
+needed. The default is `https://framatube.org`. Clear the list to disable PeerTube players. Existing videos
+from other PeerTube instances are shown as links in read-only pages. Reload open pages to pick up changes.
+
 **Who can do what.** Keep these in mind when you invite people:
 
 - An **administrator** can read every backup, install plugins and change every setting: it is full control of the data.

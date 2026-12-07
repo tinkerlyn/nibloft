@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "./collab.js";
-import { fileQuoteAttrs, MAX_TAB_TITLE, OPTION_COLORS } from "@nibloft/shared";
+import { fileQuoteAttrs, MAX_TAB_TITLE, OPTION_COLORS, safeHref } from "@nibloft/shared";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 
-/** Addresses a link, an image or a file may point to: the web, email, and the server's own files. */
+/** Web addresses and the server's own attachments keep their destination when resolving imports. */
 const SAFE_URL = /^(https?:\/\/|mailto:|\/api\/attachments\/)/i;
 
 const text = (value: string, marks: Mark[]): ProseMirrorNode => (marks.length ? { type: "text", text: value, marks } : { type: "text", text: value });
@@ -110,13 +110,15 @@ function inlineNodes(src: string, marks: Mark[], o: Opts): ProseMirrorNode[] {
       flush();
       const href = o.extended ? linkTarget(m[2]!) : m[2]!;
       const label = m[1]!;
-      if (SAFE_URL.test(href)) out.push(...parseInline(label, [...marks, linkMark(href)]));
+      const safe = safeHref(href);
+      if (safe && SAFE_URL.test(safe)) out.push(...parseInline(label, [...marks, linkMark(safe)]));
       else {
         // A link to another file of the import.
         const page = o.links?.page(href, false);
         const file = page ? null : o.links?.file(href, false);
         if (page) out.push({ type: "pageLink", attrs: { pageId: page.id, title: page.title } });
         else if (file) out.push(...parseInline(label || file.name, [...marks, linkMark(file.url)]));
+        else if (safe) out.push(...parseInline(label, [...marks, linkMark(safe)]));
         else if (label) out.push(...parseInline(label, marks));
       }
       i += m[0].length;
@@ -474,7 +476,7 @@ export function checkContent(json: unknown, userId: string, maxNodes = 20_000): 
       const marks = (Array.isArray(n.marks) ? n.marks : []).filter(
         (m) =>
           MARKS.has(m?.type) &&
-          (m.type !== "link" || SAFE_URL.test(String(m.attrs?.href ?? ""))) &&
+          (m.type !== "link" || safeHref(m.attrs?.href)) &&
           (!COLOR_MARKS.has(m.type) || isOptionColor(m.attrs?.color)),
       );
       const copy = (m: (typeof marks)[number]) =>
@@ -483,7 +485,8 @@ export function checkContent(json: unknown, userId: string, maxNodes = 20_000): 
     }
     let attrs = n.attrs && typeof n.attrs === "object" ? { ...n.attrs } : undefined;
     if (attrs) {
-      for (const key of ["src", "url", "href"]) if (key in attrs && attrs[key] !== null && !SAFE_URL.test(String(attrs[key]))) attrs[key] = null;
+      for (const key of ["src", "url"]) if (key in attrs && attrs[key] !== null && !SAFE_URL.test(String(attrs[key]))) attrs[key] = null;
+      if ("href" in attrs) attrs.href = safeHref(attrs.href) ?? null;
       // A mention sent through the API is the sender's.
       if (n.type === "userMention") attrs = { ...attrs, id: typeof attrs.id === "string" && attrs.id ? attrs.id : randomUUID(), by: userId };
       // An equation is its LaTeX, as text: never longer than the editor draws.

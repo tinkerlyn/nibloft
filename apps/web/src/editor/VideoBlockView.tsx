@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { Film, Upload } from "lucide-react";
-import { t, VIDEO_PROVIDER_NAMES, videoSource } from "@nibloft/shared";
+import { safeHref, t, VIDEO_PROVIDER_NAMES, videoSource } from "@nibloft/shared";
+import { useBranding } from "../lib/branding";
 import { pickFiles, uploadFile } from "./upload";
 
 /** Players get a sandbox: their own scripts and full screen, nothing on this site. */
-const SANDBOX = "allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox";
+const SANDBOX = "allow-scripts allow-same-origin allow-presentation allow-popups";
 const ALLOW = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen";
 
 /** A video: a site's player (YouTube, Vimeo…) or a video file. Empty, it asks for a link or a file. */
@@ -13,15 +14,19 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
   const pageId = (extension.options as { pageId: string | null }).pageId;
   const editable = editor.isEditable;
   const src = (node.attrs.src as string | null) ?? "";
-  const source = videoSource(src, typeof window === "undefined" ? undefined : window.location.hostname);
-  const [value, setValue] = useState("");
+  const { peertubeOrigins } = useBranding();
+  const source = videoSource(src, window.location.hostname, peertubeOrigins);
+  const fallbackHref = safeHref(src);
+  const [value, setValue] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!videoSource(value, window.location.hostname)) return setError(t("video.unsupported"));
-    updateAttributes({ src: value.trim() });
+    const input = (value ?? src).trim();
+    if (!videoSource(input, window.location.hostname, peertubeOrigins)) return setError(t("video.unsupported"));
+    updateAttributes({ src: input });
+    setValue(null);
   }
 
   async function upload() {
@@ -33,6 +38,7 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
     try {
       const up = await uploadFile(pageId, file);
       updateAttributes({ src: up.url });
+      setValue(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -53,7 +59,7 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
             allow={ALLOW}
             allowFullScreen
             sandbox={SANDBOX}
-            referrerPolicy="strict-origin-when-cross-origin"
+            referrerPolicy={source.provider === "peertube" ? "no-referrer" : "strict-origin-when-cross-origin"}
             loading="lazy"
           />
         </div>
@@ -74,8 +80,8 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
       <div
         className={`rounded-lg border border-neutral-200 bg-neutral-50 p-3 dark:border-neutral-800 dark:bg-neutral-900 ${selected ? "ring-2 ring-blue-400" : ""}`}
       >
-        {src && !editable ? (
-          <a href={src} target="_blank" rel="noopener noreferrer nofollow" className="text-sm underline">
+        {fallbackHref && !editable ? (
+          <a href={fallbackHref} target="_blank" rel="noopener noreferrer nofollow" className="text-sm underline">
             {src}
           </a>
         ) : !editable ? (
@@ -87,7 +93,7 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
             <Film size={16} className="shrink-0 text-neutral-500" />
             <input
               autoFocus={!src}
-              value={value || src}
+              value={value ?? src}
               onChange={(e) => {
                 setValue(e.target.value);
                 setError(null);
