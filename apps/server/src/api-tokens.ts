@@ -140,12 +140,15 @@ const ALLOWED: [methods: string, path: RegExp][] = [
 // Reading with a request body: allowed to read-only tokens.
 const READS = [/^\/api\/databases\/[^/]+\/query$/];
 
-/** Why a token can't make this request, or null when it can. */
-export function tokenRefusal(scope: TokenScope, method: string, url: string): "not_allowed" | "read_only" | null {
-  const path = url.split("?")[0]!;
+/**
+ * Why a token can't make this request, or null when it can. `route` is the route the request matched, as registered
+ * ("/api/pages/:id"; null when none did), never the address as sent: the router decodes "%73hared" to "shared", so a
+ * test on the raw address could be dodged. "/api/pages/shared" is a route of its own, kept apart from "/api/pages/:id".
+ */
+export function tokenRefusal(scope: TokenScope, method: string, route: string | null): "not_allowed" | "read_only" | null {
   const m = method === "HEAD" ? "GET" : method;
-  if (!ALLOWED.some(([methods, re]) => methods.split(" ").includes(m) && re.test(path))) return "not_allowed";
-  if (scope.readOnly && m !== "GET" && !READS.some((re) => re.test(path))) return "read_only";
+  if (!route || !ALLOWED.some(([methods, re]) => methods.split(" ").includes(m) && re.test(route))) return "not_allowed";
+  if (scope.readOnly && m !== "GET" && !READS.some((re) => re.test(route))) return "read_only";
   return null;
 }
 

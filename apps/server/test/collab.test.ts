@@ -154,6 +154,147 @@ describe("real-time editing", { timeout: 15000 }, () => {
     expect(textOf(again.doc)).toContain("Après le retrait");
   });
 
+  /** Counts how often a session's socket was closed. */
+  function closings(s: ReturnType<typeof connect>) {
+    let n = 0;
+    s.provider.configuration.websocketProvider.on("disconnect", () => n++);
+    return () => n;
+  }
+
+  it("moving a page under another parent ends its sessions, and only its own", async () => {
+    const ws = await boris.personalWorkspace();
+    const shared = await boris.createPage(ws, "Projet");
+    const child = await boris.createPage(ws, "Compte rendu", shared);
+    const elsewhere = await boris.createPage(ws, "Ailleurs");
+    const other = await boris.createPage(ws, "Autre");
+    await boris.put(`/api/pages/${shared}/shares`, { userId: await alice.id(), role: "editor" });
+    await boris.put(`/api/pages/${other}/shares`, { userId: await alice.id(), role: "editor" });
+
+    const owner = connect(boris, child);
+    const moved = connect(alice, child);
+    const ownerOther = connect(boris, other);
+    const untouched = connect(alice, other);
+    for (const s of [owner, moved, ownerOther, untouched]) expect(await s.synced).toBe(true);
+    const untouchedClosed = closings(untouched);
+
+    expect((await boris.post(`/api/pages/${child}/move`, { parentId: elsewhere })).statusCode).toBe(200);
+    await wait(1500);
+    write(owner.doc, "Après le déplacement");
+    write(ownerOther.doc, "Toujours partagé");
+    await wait(500);
+    expect(textOf(moved.doc)).not.toContain("Après le déplacement");
+    // Alice's other page kept its session, uninterrupted.
+    expect(textOf(untouched.doc)).toContain("Toujours partagé");
+    expect(untouchedClosed()).toBe(0);
+  });
+
+  it("putting database rows in the trash ends their sessions, and only theirs", async () => {
+    const ws = await boris.personalWorkspace();
+    const d = (await boris.post("/api/databases", { workspaceId: ws, parentId: null, title: "Tâches" })).json().database;
+    const row = (await boris.post(`/api/databases/${d.id}/rows`, { values: {} })).json().row.id as string;
+    const kept = (await boris.post(`/api/databases/${d.id}/rows`, { values: {} })).json().row.id as string;
+    await boris.put(`/api/pages/${d.id}/shares`, { userId: await alice.id(), role: "editor" });
+
+    const trashed = connect(alice, row);
+    const other = connect(alice, kept);
+    const owner = connect(boris, kept);
+    for (const s of [trashed, other, owner]) expect(await s.synced).toBe(true);
+    const otherClosed = closings(other);
+
+    expect((await boris.post(`/api/databases/${d.id}/rows/delete`, { ids: [row] })).statusCode).toBe(200);
+    await wait(1500);
+    write(trashed.doc, "Écrit dans la corbeille");
+    write(owner.doc, "Ligne gardée");
+    await wait(500);
+    expect(textOf(other.doc)).toContain("Ligne gardée");
+    expect(otherClosed()).toBe(0);
+    // Nobody is editing the trashed row any more, and what was written there after is not kept.
+    expect(app.collab.documents.get(row)?.getConnectionsCount() ?? 0).toBe(0);
+    await wait(2000);
+    expect((await boris.get(`/api/pages/${row}/content?format=markdown`)).body).not.toContain("Écrit dans la corbeille");
+  });
+
+  it("changing one's password or signing out ends the sessions it signed out, and only those", async () => {
+    const ws = await boris.personalWorkspace();
+    const page = await boris.createPage(ws, "Notes");
+    await boris.put(`/api/pages/${page}/shares`, { userId: await alice.id(), role: "editor" });
+    // Alice on two devices: the second one signs in on its own.
+    const laptop = new Client(app);
+    expect((await laptop.post("/api/auth/login", { email: "alice@example.com", password: "alice-password" })).statusCode).toBe(200);
+    const phone = new Client(app);
+    expect((await phone.post("/api/auth/login", { email: "alice@example.com", password: "alice-password" })).statusCode).toBe(200);
+
+    const owner = connect(boris, page);
+    const onLaptop = connect(laptop, page);
+    const onPhone = connect(phone, page);
+    const elsewhere = connect(eve, await eve.createPage(await eve.personalWorkspace(), "Eve"));
+    for (const s of [owner, onLaptop, onPhone, elsewhere]) expect(await s.synced).toBe(true);
+    const ownerClosed = closings(owner);
+    const elsewhereClosed = closings(elsewhere);
+
+    // Signing out on the phone ends the phone's session only.
+    expect((await phone.post("/api/auth/logout")).statusCode).toBe(200);
+    await wait(1500);
+    write(owner.doc, "Après la déconnexion");
+    await wait(500);
+    expect(textOf(onPhone.doc)).not.toContain("Après la déconnexion");
+    expect(textOf(onLaptop.doc)).toContain("Après la déconnexion");
+
+    // A password changed from another device signs the laptop out, live editing included.
+    expect((await alice.patch("/api/auth/me", { currentPassword: "alice-password", newPassword: "alice-new-password" })).statusCode).toBe(200);
+    await wait(1500);
+    write(owner.doc, "Après le nouveau mot de passe");
+    await wait(500);
+    expect(textOf(onLaptop.doc)).not.toContain("Après le nouveau mot de passe");
+    expect(ownerClosed()).toBe(0);
+    expect(elsewhereClosed()).toBe(0);
+  });
+
+  it("taking someone out of a group ends the sessions the group gave them", async () => {
+    const ws = (await boris.post("/api/workspaces", { name: "Marketing" })).json().workspace.id as string;
+    const inSpace = await boris.createPage(ws, "Plan média");
+    const shared = await boris.createPage(await boris.personalWorkspace(), "Compte rendu");
+    const aliceId = await alice.id();
+    const group = (await boris.post("/api/admin/groups", { name: "Marketing" })).json().group.id as string;
+    await boris.put(`/api/admin/groups/${group}/members`, { userId: aliceId });
+    await boris.put(`/api/workspaces/${ws}/groups`, { groupId: group, role: "editor" });
+    await boris.put(`/api/pages/${shared}/group-shares`, { groupId: group, role: "editor" });
+
+    const owner = [connect(boris, inSpace), connect(boris, shared)];
+    const member = [connect(alice, inSpace), connect(alice, shared)];
+    for (const s of [...owner, ...member]) expect(await s.synced).toBe(true);
+
+    expect((await boris.delete(`/api/admin/groups/${group}/members/${aliceId}`)).statusCode).toBe(200);
+    await wait(1500);
+    for (const [i, s] of member.entries()) {
+      write(owner[i]!.doc, "Après le départ du groupe");
+      write(s.doc, "Écrit après le départ");
+    }
+    await wait(500);
+    for (const [i, s] of member.entries()) {
+      expect(textOf(s.doc)).not.toContain("Après le départ du groupe");
+      expect(textOf(owner[i]!.doc)).not.toContain("Écrit après le départ");
+    }
+  });
+
+  it("deleting a group ends the sessions it gave", async () => {
+    const ws = (await boris.post("/api/workspaces", { name: "Marketing" })).json().workspace.id as string;
+    const page = await boris.createPage(ws, "Plan média");
+    const group = (await boris.post("/api/admin/groups", { name: "Marketing" })).json().group.id as string;
+    await boris.put(`/api/admin/groups/${group}/members`, { userId: await alice.id() });
+    await boris.put(`/api/workspaces/${ws}/groups`, { groupId: group, role: "editor" });
+    const a = connect(boris, page);
+    const b = connect(alice, page);
+    expect(await a.synced).toBe(true);
+    expect(await b.synced).toBe(true);
+
+    expect((await boris.delete(`/api/admin/groups/${group}`)).statusCode).toBe(200);
+    await wait(1500);
+    write(a.doc, "Après la suppression du groupe");
+    await wait(500);
+    expect(textOf(b.doc)).not.toContain("Après la suppression du groupe");
+  });
+
   it("the content is visible through the public link, without leaking linked private pages", async () => {
     const ws = await boris.personalWorkspace();
     const page = await boris.createPage(ws, "Recette");

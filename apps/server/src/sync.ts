@@ -36,6 +36,7 @@ import { editContent, encodeContent } from "./collab.js";
 import type { Db, DbLike } from "./db/index.js";
 import { getChain, getPageRole, isTrashed } from "./permissions.js";
 import { atLeast } from "@nibloft/shared";
+import { listDescendants } from "./pages.js";
 import { attachments, commentThreads, comments, databaseProperties, databaseViews, pages, syncChanges, syncLinks, syncState, users } from "./db/schema.js";
 
 /** The fields of a page kept from the side that changed them last, as named in `field_clock`. */
@@ -630,6 +631,10 @@ export async function applyChanges(
   const contentToMerge: { id: string; update: Uint8Array }[] = [];
   const filesToRemove: string[] = [];
   let cleanThumbnails = false;
+  // Pages moved, put in the trash or deleted: their open editors are checked again once the changes are in.
+  const pagesToClose: string[] = [];
+  // What the changes moved, trashed or deleted, also reported to the caller when it asks.
+  const relocated = opts.relocated ?? new Set<string>();
 
   if (opts.users && !opts.pusher) await addPeople(db, opts.users);
   // Files first, outside the transaction: an attachment is added only once its file is here.
@@ -750,6 +755,7 @@ export async function applyChanges(
               if (!opts.followMoves || !tx.select({ id: syncLinks.workspaceId }).from(syncLinks).where(eq(syncLinks.workspaceId, row.workspaceId)).get())
                 continue;
               tx.update(pages).set({ workspaceId }).where(eq(pages.id, p.id)).run();
+              pagesToClose.push(p.id);
               row = { ...row, workspaceId };
             }
             if (!row) {
@@ -804,7 +810,7 @@ export async function applyChanges(
               const f = merged.fields;
               const set: Partial<typeof pages.$inferInsert> = { fieldClock: merged.fieldClock, props: merged.props };
               if ("parentId" in f) set.parentId = f.parentId as string | null;
-              if ("parentId" in f || ("deletedAt" in f && f.deletedAt !== null)) opts.relocated?.add(p.id);
+              if ("parentId" in f || ("deletedAt" in f && f.deletedAt !== null)) relocated.add(p.id);
               if ("kind" in f) set.kind = f.kind as SyncPage["kind"];
               if ("title" in f) set.title = f.title as string;
               if ("icon" in f) set.icon = f.icon as string | null;
@@ -825,6 +831,7 @@ export async function applyChanges(
               if ("propertiesView" in f) set.propertiesView = (f.propertiesView as PropertiesView | undefined) ?? "all";
               if (opts.pusher) set.updatedBy = opts.pusher;
               tx.update(pages).set(set).where(eq(pages.id, p.id)).run();
+              if ("parentId" in f || "deletedAt" in f) pagesToClose.push(p.id);
               applied++;
             }
             if (p.content && mergeContent(row.contentState, p.content)) {
@@ -920,7 +927,7 @@ export async function applyChanges(
             if (!forGood.has(c.id)) {
               // On a server, a page still in use goes to the trash rather than away for good (see forGood).
               tx.update(pages).set({ deletedAt: new Date(), deletedBy: opts.pusher }).where(eq(pages.id, c.id)).run();
-              opts.relocated?.add(c.id);
+              relocated.add(c.id);
               applied++;
               continue;
             }
@@ -929,8 +936,9 @@ export async function applyChanges(
               for (const a of tx.select({ id: attachments.id }).from(attachments).where(eq(attachments.pageId, c.id)).all())
                 if (isAttachmentId(a.id)) filesToRemove.push(a.id);
             // Columns, views and rows of a database go with it; rows' pages are its children.
+            pagesToClose.push(c.id, ...listDescendants(db, c.id, { includeTrashed: true }).map((d) => d.id));
             tx.delete(pages).where(eq(pages.id, c.id)).run();
-            opts.relocated?.add(c.id);
+            relocated.add(c.id);
             cleanThumbnails = true;
             applied++;
           } else {
@@ -946,6 +954,7 @@ export async function applyChanges(
   } finally {
     release();
   }
+  collab?.closePages([...new Set([...pagesToClose, ...relocated])]);
 
   if (dataDir) {
     for (const id of filesToRemove)

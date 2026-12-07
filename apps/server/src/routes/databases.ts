@@ -745,6 +745,8 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       .set({ deletedAt: new Date(), deletedBy: user.id })
       .where(and(inArray(pages.id, ids), eq(pages.parentId, req.params.id)))
       .run();
+    // Rows in the trash can't be edited any more: their open editors are cut off.
+    app.collab.closePages(ids);
     return { ok: true };
   });
 

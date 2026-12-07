@@ -391,8 +391,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       if (page.parentId) await unlinkChildPage(app.collab, db, page.parentId, page.id);
       if (input.parentId && !hasLinkLine(app.collab, db, input.parentId, page.id)) await linkChildPage(app.collab, db, input.parentId, page);
     }
-    // Open editors are checked again: members of the old space who lost access are cut off.
-    if (crossing) app.collab.revalidateAll();
+    // Its open editors (and its subpages') are checked again: members of the old space, and people it was shared with
+    // through its old parents (shares are inherited), who lost access are cut off.
+    if (crossing || input.parentId !== page.parentId) app.collab.closePages([page.id]);
     return { page: toSummary(getPageMeta(db, page.id)!), moved: crossing ? ids.length : 0 };
   });
 
@@ -402,6 +403,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const { page } = requirePageRole(db, user.id, req.params.id, "full");
     if (homePageOf(db, user.id) === req.params.id) throw new HttpError(400, "home_page", t("error.homePage"));
     db.update(pages).set({ deletedAt: new Date(), deletedBy: user.id }).where(eq(pages.id, req.params.id)).run();
+    // A page in the trash (and its subpages) can't be edited any more: open editors are cut off.
+    app.collab.closePages([page.id]);
     audit(db, req, { action: "page.trashed", target: pageTarget(page) });
     return { ok: true };
   });
@@ -429,6 +432,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     if (!page.deletedAt) throw new HttpError(400, "not_trashed", t("error.trashFirst"));
     const ids = [page.id, ...listDescendants(db, page.id, { includeTrashed: true }).map((p) => p.id)];
     db.delete(pages).where(inArray(pages.id, ids)).run();
+    for (const id of ids) if (app.collab.documents.has(id)) app.collab.closeConnections(id);
     audit(db, req, { action: "page.deleted", target: { type: "page", id: page.id, label: page.title }, details: { pages: ids.length } });
     return { ok: true };
   });

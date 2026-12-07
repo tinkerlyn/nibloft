@@ -20,9 +20,10 @@ export const isGuest = (user: Pick<UserRow, "role"> | null | undefined) => user?
 export const guestsAllowed = (db: Db) => getInstanceSettings(db).allowGuests;
 
 /**
- * What a guest may not do, by method and path: create a space, have a home page or an inbox (they live in a space of
+ * What a guest may not do, by method and route: create a space, have a home page or an inbox (they live in a space of
  * one's own), make API tokens or connect apps, look people up or list groups, share a page or publish it, invite other
- * guests, import files.
+ * guests, import files. The routes are those the request matched, as registered ("/api/pages/:id/shares"), never the
+ * address as sent: the router decodes "%77orkspaces" to "workspaces", so a test on the raw address could be dodged.
  */
 const GUEST_DENIED: { methods: string[] | "*"; path: RegExp }[] = [
   { methods: ["POST"], path: /^\/api\/workspaces\/?$/ },
@@ -37,10 +38,10 @@ const GUEST_DENIED: { methods: string[] | "*"; path: RegExp }[] = [
   { methods: "*", path: /^\/api\/import\// },
 ];
 
-/** Whether a guest is refused this request. */
-export function guestRefused(method: string, url: string): boolean {
-  const path = url.split("?")[0]!;
-  return GUEST_DENIED.some((d) => (d.methods === "*" || d.methods.includes(method)) && d.path.test(path));
+/** Whether a guest is refused this request, by the route it matched (none: it ends in a 404 anyway). */
+export function guestRefused(method: string, route: string | null): boolean {
+  if (!route) return false;
+  return GUEST_DENIED.some((d) => (d.methods === "*" || d.methods.includes(method)) && d.path.test(route));
 }
 
 export const guestForbidden = () => new HttpError(403, "guest_forbidden", t("error.guestForbidden"));

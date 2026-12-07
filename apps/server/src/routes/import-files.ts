@@ -139,6 +139,8 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
     if (!job) throw notFound();
     if (job.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
     const trashed = undoFileImport(db, job, user.id);
+    // The imported pages are in the trash: their open editors are cut off.
+    app.collab.closePages(job.created);
     return { job: publicJob(job), trashed };
   });
 };

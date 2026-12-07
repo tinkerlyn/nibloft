@@ -12,6 +12,7 @@ import { getPageRole } from "./permissions.js";
 import { recordSnapshot } from "./history.js";
 import { syncReminders } from "./reminders.js";
 import { isLocked } from "./locks.js";
+import { listDescendants } from "./pages.js";
 
 /** Name of the Y.XmlFragment holding the page body (TipTap's default). */
 export const CONTENT_FIELD = "default";
@@ -141,7 +142,8 @@ export function encodeContent(doc: Y.Doc) {
  * Access is checked against the same permission rules as the REST API, per document.
  */
 export function createCollab(db: Db) {
-  const sockets = new Set<WebSocketLike & { close(code?: number, reason?: string): void }>();
+  // Every live socket, with the person and the session (its cookie) it was opened with.
+  const sockets = new Map<WebSocketLike & { close(code?: number, reason?: string): void }, { userId: string; session: string }>();
   // Who edited each open page since its last version.
   const editors = new Map<string, Set<string>>();
   // Who changed each document last since it was stored, for "Last edited by".
@@ -204,7 +206,28 @@ export function createCollab(db: Db) {
      * so anyone who just lost access is cut off while everybody else keeps editing.
      */
     revalidateAll() {
-      for (const socket of sockets) socket.close(4000, "revalidate");
+      for (const socket of sockets.keys()) socket.close(4000, "revalidate");
+    },
+    /**
+     * Ends the live editing sessions of these pages and of all their subpages (moved, put in the trash, deleted):
+     * those who can no longer reach them are cut off when they reconnect, and everyone else's other pages stay open.
+     */
+    closePages(pageIds: Iterable<string>) {
+      for (const id of pageIds) {
+        for (const pageId of [id, ...listDescendants(db, id, { includeTrashed: true }).map((p) => p.id)]) {
+          if (hocuspocus.documents.has(pageId)) hocuspocus.closeConnections(pageId);
+        }
+      }
+    },
+    /**
+     * Closes the sockets opened with a session that has ended (signed out, password changed or reset), of one person
+     * or of everyone: a socket is only checked when it opens, so it would otherwise keep editing.
+     */
+    closeEndedSessions(userId?: string) {
+      for (const [socket, s] of sockets) {
+        if (userId && s.userId !== userId) continue;
+        if (findSessionUser(db, s.session)?.id !== s.userId) socket.close(4000, "revalidate");
+      }
     },
   });
 }
@@ -228,7 +251,7 @@ export async function registerCollabRoute(app: FastifyInstance, collab: Collab) 
     for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
     const request = new Request(`http://localhost${req.url}`, { headers });
     const connection = collab.handleConnection(socket, request, { userId: user.id });
-    collab.sockets.add(socket);
+    collab.sockets.set(socket, { userId: user.id, session: token! });
     socket.on("message", (data: Buffer) => connection.handleMessage(new Uint8Array(data)));
     socket.on("pong", () => connection.touch());
     socket.on("close", (code: number, reason: Buffer) => {

@@ -1,7 +1,7 @@
 import { createSearchIndexer } from "./search-index.js";
 import fs from "node:fs";
 import path from "node:path";
-import Fastify, { LogController, type FastifyInstance } from "fastify";
+import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
@@ -113,6 +113,64 @@ declare module "fastify" {
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 // Called by apps from anywhere, without cookies: no cross-site check.
 const APP_ENDPOINTS = /^\/api\/oauth\/(token|register|revoke)$/;
+
+/**
+ * The route a request matched, as registered ("/api/pages/:id"), or null when none did (it ends in a 404). The checks
+ * below that depend on where a request goes look at this, never at the address as sent: the router decodes it first
+ * ("/api/%77orkspaces" reaches "/api/workspaces") and stops at "?" or "#", so a test on the raw address can be dodged.
+ */
+const matchedRoute = (req: FastifyRequest): string | null => req.routeOptions.url ?? null;
+
+/**
+ * The path of a request as routers read it, the server's and the browser app's alike: decoded, without the query or
+ * the fragment ("/%6Fauth/authorize" shows the page where apps are allowed). For requests that match no route here,
+ * like the pages of the browser app.
+ */
+function decodedPath(url: string): string {
+  const path = url.split(/[?#]/, 1)[0]!;
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Changes after which someone may reach less than before, by method and route: shares and group shares taken back,
+ * spaces deleted or emptied, space members and groups removed or given a lower role, group members removed and groups
+ * deleted (here or through SCIM), accounts disabled, deleted or demoted, guests turned off. Live editing only checks
+ * access when a connection opens, so these drop every live editing session: clients reconnect at once and are checked
+ * again. Pages moved or put in the trash only close their own sessions (see collab.closePages, in their routes).
+ */
+const ACCESS_CHANGES: [methods: string, route: RegExp][] = [
+  ["DELETE", /^\/api\/auth\/me$/],
+  ["PUT DELETE", /^\/api\/pages\/[^/]+\/(shares|group-shares)(\/[^/]+)?$/],
+  ["DELETE", /^\/api\/workspaces\/[^/]+(\/content)?$/],
+  ["PUT DELETE", /^\/api\/workspaces\/[^/]+\/(members|groups)(\/[^/]+)?$/],
+  ["PATCH DELETE", /^\/api\/admin\/users\/.+$/],
+  ["PUT", /^\/api\/admin\/settings$/],
+  ["DELETE", /^\/api\/admin\/groups\/[^/]+(\/members\/[^/]+)?$/],
+  ["PUT", /^\/api\/admin\/groups\/[^/]+\/members$/],
+  ["PUT PATCH DELETE", new RegExp(`^${SCIM_PATH}/(Users|Groups)/[^/]+$`)],
+];
+
+/** Sign-outs and password changes and resets: the sessions they end lose their live editing sockets too. */
+const SESSION_ENDS: [methods: string, route: RegExp][] = [
+  ["POST", /^\/api\/auth\/(logout|reset)$/],
+  ["PATCH", /^\/api\/auth\/me$/],
+];
+
+/** Deletions that may leave attached files no page uses any more. */
+const FILE_DELETIONS: [methods: string, route: RegExp][] = [
+  ["DELETE", /^\/api\/auth\/me$/],
+  ["DELETE", /^\/api\/pages\/[^/]+(\/permanent)?$/],
+  ["DELETE", /^\/api\/workspaces\/[^/]+(\/content)?$/],
+];
+
+/** Whether a request (by method and matched route) is one of these. */
+function isOneOf(list: [methods: string, route: RegExp][], method: string, route: string | null): boolean {
+  return !!route && list.some(([methods, re]) => methods.split(" ").includes(method) && re.test(route));
+}
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -258,10 +316,12 @@ export async function buildApp(opts: {
     if (https) reply.header("strict-transport-security", "max-age=15552000");
     // Public pages and forms may be shown inside another site; the rest of Nibloft may not, and the page where
     // users allow apps not even inside Nibloft.
-    const frames = /^\/(p|f)\//.test(req.url) ? null : req.url.startsWith("/oauth/") ? "'none'" : "'self'";
+    // Decoded: the browser app's router decodes the address too. Public only as sent, as the browser app checks it.
+    const decoded = decodedPath(req.url);
+    const frames = /^\/(p|f)\//.test(req.url) && /^\/(p|f)\//.test(decoded) ? null : decoded.startsWith("/oauth/") ? "'none'" : "'self'";
     if (frames) reply.header("x-frame-options", frames === "'none'" ? "DENY" : "SAMEORIGIN");
     // The interface only runs its own code and the plugins' (served by this server). Files and API answers set their own.
-    if (!req.url.startsWith("/api/")) {
+    if (!decoded.startsWith("/api/")) {
       const policy: string[] = [];
       if (cspEnabled) {
         const sources = new Set([...connectSources, ...app.plugins.clientConnectOrigins()]);
@@ -271,7 +331,8 @@ export async function buildApp(opts: {
       if (policy.length > 0) reply.header("content-security-policy", policy.join("; "));
     }
     // CSRF: browsers always send Origin on cross-site mutations; reject those not coming from the app itself.
-    if (!SAFE_METHODS.has(req.method) && req.url.startsWith("/api/") && !APP_ENDPOINTS.test(req.url.split("?")[0]!)) {
+    const route = matchedRoute(req);
+    if (!SAFE_METHODS.has(req.method) && route?.startsWith("/api/") && !APP_ENDPOINTS.test(route)) {
       const origin = req.headers.origin;
       if (origin && origin !== opts.config.appUrl && origin !== `${req.protocol}://${req.host}`) {
         throw new HttpError(
@@ -283,14 +344,14 @@ export async function buildApp(opts: {
     }
     // Personal API tokens ("Authorization: Bearer nt_…"), for scripts and other apps.
     // (SCIM has its own token, checked by its routes.)
-    const bearer = req.url.startsWith("/api/") && !req.url.startsWith(SCIM_PATH) ? /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] : undefined;
+    const bearer = route?.startsWith("/api/") && !route.startsWith(SCIM_PATH) ? /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] : undefined;
     if (bearer) {
       const say = (key: "error.badToken" | "error.tokenNotAllowed" | "error.tokenReadOnly" | "error.tooManyRequests") =>
         withLocale(requestLocale(req), () => t(key));
       const found = findTokenUser(opts.db, bearer);
       if (!found) throw new HttpError(401, "bad_token", say("error.badToken"));
       req.user = found.user;
-      const refusal = tokenRefusal(found.scope, req.method, req.url);
+      const refusal = tokenRefusal(found.scope, req.method, route);
       if (refusal) throw new HttpError(403, `token_${refusal}`, say(refusal === "read_only" ? "error.tokenReadOnly" : "error.tokenNotAllowed"));
       if (!tokenLimiter(found.scope.tokenId)) throw new HttpError(429, "too_many_requests", say("error.tooManyRequests"));
       req.tokenScope = found.scope;
@@ -323,7 +384,7 @@ export async function buildApp(opts: {
       req.user = null;
       return;
     }
-    if (req.tokenScope || guestRefused(req.method, req.url)) throw withLocale(requestLocale(req), () => guestForbidden());
+    if (req.tokenScope || guestRefused(req.method, matchedRoute(req))) throw withLocale(requestLocale(req), () => guestForbidden());
   });
   // From here on (the body is parsed), t() speaks the user's language until the response is sent,
   // and permission checks stay within the token's scope for requests made with one.
@@ -373,28 +434,17 @@ export async function buildApp(opts: {
     return reply.status(500).send({ error: "internal", message: withLocale(requestLocale(req), () => t("error.internal")) });
   });
 
-  // When access may have been taken away, drop live editing sessions: clients reconnect at once
-  // and go through the permission check again.
-  const ACCESS_CHANGES = [
-    /^\/api\/pages\/[^/]+\/shares/,
-    /^\/api\/pages\/[^/]+(\/permanent)?$/,
-    /^\/api\/workspaces\/[^/]+(\/members.*|\/content)?$/,
-    /^\/api\/admin\/users\//,
-  ];
+  // When access may have been taken away, drop live editing sessions (see ACCESS_CHANGES); when sessions ended, theirs.
   app.addHook("onResponse", async (req, reply) => {
-    if (SAFE_METHODS.has(req.method) || reply.statusCode >= 400) return;
-    const url = req.url.split("?")[0];
-    const accountDeleted = req.method === "DELETE" && url === "/api/auth/me";
-    if (!accountDeleted && !ACCESS_CHANGES.some((r) => r.test(url))) return;
-    if (req.method === "PATCH" && url.startsWith("/api/pages/")) return; // title/icon edits
-    collab.revalidateAll();
+    if (reply.statusCode >= 400) return;
+    const route = matchedRoute(req);
+    if (isOneOf(ACCESS_CHANGES, req.method, route)) collab.revalidateAll();
+    else if (isOneOf(SESSION_ENDS, req.method, route)) collab.closeEndedSessions(req.user?.id);
   });
   // Deletions take the files of what they deleted: from the data folder before answering (quick), from a bucket in
   // the background (it has to be listed).
   app.addHook("onSend", async (req, reply, payload) => {
-    if (req.method !== "DELETE" || reply.statusCode >= 400) return payload;
-    const url = req.url.split("?")[0];
-    if (url !== "/api/auth/me" && !ACCESS_CHANGES.some((r) => r.test(url))) return payload;
+    if (reply.statusCode >= 400 || !isOneOf(FILE_DELETIONS, req.method, matchedRoute(req))) return payload;
     const cleaning = cleanOrphanFiles(opts.db, opts.config.dataDir).catch((err) => req.log.warn({ err }, "Couldn't remove the files of deleted pages"));
     if (fileStore(opts.config.dataDir).kind === "folder") await cleaning;
     return payload;
@@ -516,7 +566,7 @@ export async function buildApp(opts: {
     });
     // Single-page app: unknown non-API GET routes serve index.html, with the instance's name and logo in it.
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === "GET" && !req.url.startsWith("/api/")) {
+      if (req.method === "GET" && !decodedPath(req.url).startsWith("/api/")) {
         const html = brandIndexHtml(fs.readFileSync(indexFile, "utf8"), getBranding(app.db), logoType(getInstanceSettings(app.db).logo));
         return reply.header("content-type", "text/html; charset=utf-8").header("cache-control", "no-cache").send(html);
       }
