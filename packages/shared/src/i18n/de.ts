@@ -274,8 +274,7 @@ export const de: Catalogue = {
   "automation.edit": "Automation bearbeiten",
   "automation.empty": "Noch keine Automationen.",
   "automation.enabled": "Ein",
-  "automation.help":
-    "Wenn mit einer Zeile etwas passiert, führe Schritte darauf aus, wie ein Button es täte. Sie laufen im Namen der Person, die sie eingerichtet hat.",
+  "automation.help": "Eine Automation läuft im Namen der Person, die sie zuletzt erstellt, bearbeitet oder wieder aktiviert hat.",
   "automation.lastRun": "Zuletzt ausgeführt {when}, für „{row}“.",
   "automation.lastRunAt": "Zuletzt ausgeführt {when}.",
   "automation.lastRunFailed": "Fehlgeschlagen {when}, für „{row}“:",
@@ -283,6 +282,9 @@ export const de: Catalogue = {
   "automation.name": "Name",
   "automation.new": "Neue Automation",
   "automation.noColumn": "Keine passende Spalte",
+  "automation.pausedAccount": "Angehalten, weil das Konto für die Ausführung nicht verfügbar ist.",
+  "automation.pausedPermission": "Angehalten, weil {name} diese Datenbank nicht mehr bearbeiten kann.",
+  "automation.runsAs": "Läuft im Namen von {name}",
   "automation.scheduleEnd": "Bis (optional)",
   "automation.scheduleHelp": "Die Schritte unten wirken auf keine Zeile: Sie können Zeilen hinzufügen, Seiten erstellen oder einen Webhook aufrufen.",
   "automation.scheduleNoRow":

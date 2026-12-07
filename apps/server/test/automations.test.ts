@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { eq } from "drizzle-orm";
 import { zonedInstant } from "@nibloft/shared";
+import { automations, users } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -35,8 +37,117 @@ const addRow = async (title: string, values: Record<string, unknown> = {}) =>
 const values = async (row: string) => (await boris.get(`/api/databases/${db}/rows/${row}`)).json().row.values;
 const automation = (body: unknown) => boris.post(`/api/databases/${db}/automations`, body);
 const settle = () => app.automations.idle();
+const readAutomations = async () => (await boris.get(`/api/databases/${db}/automations`)).json().automations;
+
+async function inviteEditor() {
+  const editor = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+  const id = await editor.id();
+  expect((await boris.put(`/api/pages/${db}/shares`, { userId: id, role: "editor" })).statusCode).toBe(200);
+  return { editor, id };
+}
 
 describe("automations", () => {
+  it.each(["resuming", "editing"] as const)("%s an automation makes it run as the editor", async (action) => {
+    const { editor } = await inviteEditor();
+    const target = (await boris.post("/api/databases", { workspaceId: ws, parentId: null, title: "Privé" })).json().database.id;
+    expect((await editor.get(`/api/databases/${target}`)).statusCode).toBe(404);
+    const steps = [
+      { type: "update_row", values: { [note]: "{{user}}" } },
+      { type: "add_row", databaseId: target, values: {} },
+    ];
+    const rowAdded = { type: "row_added" };
+    const trigger = action === "resuming" ? rowAdded : { type: "property_changed", propertyId: note };
+    const made = await automation({ enabled: false, trigger, steps });
+    expect(made.statusCode).toBe(200);
+    const path = `/api/automations/${made.json().automation.id}`;
+    const changed =
+      action === "resuming"
+        ? await editor.post(`${path}/enabled`, { enabled: true })
+        : await editor.put(path, { enabled: true, trigger: rowAdded, steps: [{ ...steps[0], values: { [note]: "Edited by {{user}}" } }, steps[1]] });
+    expect(changed.statusCode).toBe(200);
+    const row = await addRow("Source");
+    await settle();
+    expect((await values(row))[note]).toBe(action === "resuming" ? "Alice" : "Edited by Alice");
+    expect((await boris.get(`/api/databases/${target}`)).json().database.rows).toHaveLength(0);
+    expect(await readAutomations()).toMatchObject([{ enabled: true, createdByName: "Alice", runs: [{ rowId: row, error: expect.any(String) }] }]);
+  });
+
+  it("allows the author and an administrator to resume, and preserves the run account when paused", async () => {
+    const { editor } = await inviteEditor();
+    const made = await editor.post(`/api/databases/${db}/automations`, {
+      enabled: false,
+      trigger: { type: "row_added" },
+      steps: [{ type: "update_row", values: { [note]: "{{user}}" } }],
+    });
+    expect(made.statusCode).toBe(200);
+    const path = `/api/automations/${made.json().automation.id}/enabled`;
+    expect((await editor.post(path, { enabled: true })).json().automation).toMatchObject({ enabled: true, createdByName: "Alice" });
+    expect((await boris.post(path, { enabled: true })).json().automation).toMatchObject({ enabled: true, createdByName: "Alice" });
+    expect((await boris.post(path, { enabled: false })).json().automation).toMatchObject({ enabled: false, createdByName: "Alice" });
+    expect((await boris.post(path, { enabled: true })).json().automation).toMatchObject({ enabled: true, createdByName: "Boris" });
+    expect((await values(await addRow("Source")))[note]).toBe("Boris");
+  });
+
+  it("checks a scoped token's access to targets before resuming", async () => {
+    const shared = (await boris.post("/api/workspaces", { name: "Shared" })).json().workspace.id;
+    const target = (await boris.post("/api/databases", { workspaceId: shared, parentId: null, title: "Target" })).json().database.id;
+    const issued = await boris.post("/api/tokens", { name: "Source only", workspaceIds: [ws], readOnly: false, expiresInDays: null });
+    expect(issued.statusCode, issued.body).toBe(200);
+    const { token } = issued.json();
+    const made = await automation({ enabled: false, trigger: { type: "row_added" }, steps: [{ type: "add_row", databaseId: target, values: {} }] });
+    expect(made.statusCode).toBe(200);
+    const path = `/api/automations/${made.json().automation.id}/enabled`;
+    expect((await boris.post(path, { enabled: true }, { authorization: `Bearer ${token}` })).statusCode).toBe(404);
+    expect(await readAutomations()).toMatchObject([{ enabled: false }]);
+  });
+
+  it.each(["disabled", "demoted to viewer"] as const)("pauses and records a reason when the author is %s", async (status) => {
+    const { editor, id } = await inviteEditor();
+    const made = await editor.post(`/api/databases/${db}/automations`, {
+      trigger: { type: "row_added" },
+      steps: [{ type: "update_row", values: { [note]: "Ran" } }],
+    });
+    expect(made.statusCode).toBe(200);
+    const changed =
+      status === "disabled"
+        ? await boris.patch(`/api/admin/users/${id}`, { disabled: true })
+        : await boris.put(`/api/pages/${db}/shares`, { userId: id, role: "viewer" });
+    expect(changed.statusCode).toBe(200);
+    const row = await addRow("Source");
+    await settle();
+    expect((await values(row))[note]).toBeNull();
+    await addRow("Another row");
+    const [paused] = await readAutomations();
+    expect(paused).toMatchObject({ enabled: false, createdByName: "Alice", runs: [{ rowId: row, error: expect.stringMatching(/mise en pause/i) }] });
+  });
+
+  it("discards queued runs after their automation has been replaced", async () => {
+    const { id } = await inviteEditor();
+    const row = await addRow("Source");
+    const made = await automation({ trigger: { type: "row_added" }, steps: [{ type: "update_row", values: { [note]: "{{user}}" } }] });
+    expect(made.statusCode).toBe(200);
+    const pending = app.automations.rowChanged({ databaseId: db, rowId: row, before: null, after: {} });
+    // Replace the run account after matching the trigger and before the queue starts the run.
+    app.db.update(automations).set({ createdBy: id }).where(eq(automations.id, made.json().automation.id)).run();
+    await pending;
+    expect((await values(row))[note]).toBeNull();
+    expect(await readAutomations()).toMatchObject([{ enabled: true, createdByName: "Alice", runs: [] }]);
+  });
+
+  it("discards queued runs when deleting the author removes the automation", async () => {
+    const { editor, id } = await inviteEditor();
+    const row = await addRow("Source");
+    const config = { trigger: { type: "row_added" }, steps: [{ type: "update_row", values: { [note]: "{{user}}" } }] };
+    expect((await editor.post(`/api/databases/${db}/automations`, config)).statusCode).toBe(200);
+    const pending = app.automations.rowChanged({ databaseId: db, rowId: row, before: null, after: {} });
+    app.db.delete(users).where(eq(users.id, id)).run();
+    await pending;
+    expect((await values(row))[note]).toBeNull();
+    expect(await readAutomations()).toEqual([]);
+    expect((await automation(config)).statusCode).toBe(200);
+    expect((await values(await addRow("Another row")))[note]).toBe("Boris");
+  });
+
   it("runs steps on the row when one is added, or when a column takes a value", async () => {
     expect(
       (await automation({ name: "Nouvelle", trigger: { type: "row_added" }, steps: [{ type: "update_row", values: { [statut]: "À payer" } }] })).statusCode,

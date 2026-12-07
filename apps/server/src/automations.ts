@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import {
@@ -7,6 +8,7 @@ import {
   buttonStepSchema,
   DAY_REMINDER_HOUR,
   nextScheduledRun,
+  t,
   type Automation,
   type AutomationTrigger,
   type ButtonStep,
@@ -18,6 +20,7 @@ import { listProperties, getRowPage, listRowPages, toRow } from "./databases.js"
 import { getPageRole } from "./permissions.js";
 import { actingAs, cellText, runButton } from "./buttons.js";
 import { INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
+import { withoutTokenScope } from "./api-tokens.js";
 
 /** Marks the API calls automations make: what they change doesn't set off automations again. */
 export const AUTOMATION_HEADER = "x-nibloft-automation";
@@ -94,7 +97,17 @@ export function createAutomations(app: FastifyInstance) {
   let queue: Promise<void> = Promise.resolve();
 
   /** Runs an automation's steps on a row, or on none (on a schedule). `key` makes it run once for that key. */
-  async function run(a: AutomationRow, rowId: string | null, key: string | null = null) {
+  async function run(matched: AutomationRow, rowId: string | null, key: string | null = null) {
+    // A queued trigger may outlive a pause, edit, or deletion of the automation it matched.
+    const a = db.select().from(automations).where(eq(automations.id, matched.id)).get();
+    if (
+      !a?.enabled ||
+      a.createdBy !== matched.createdBy ||
+      a.name !== matched.name ||
+      !isDeepStrictEqual(a.trigger, matched.trigger) ||
+      !isDeepStrictEqual(a.steps, matched.steps)
+    )
+      return;
     const runId = randomUUID();
     if (key) {
       // Claimed first: a date sets an automation off only once, even if two checks overlap.
@@ -102,10 +115,17 @@ export function createAutomations(app: FastifyInstance) {
       if (!claimed) return;
     }
     let error: string | null = null;
+    let pause = false;
     try {
       const author = db.select().from(users).where(eq(users.id, a.createdBy)).get();
-      if (!author || author.disabled) throw new Error("The person who set up this automation no longer has an account.");
-      if (!atLeast(getPageRole(db, author.id, a.databaseId), "editor")) throw new Error(`${author.name} can no longer edit this database.`);
+      if (!author || author.disabled) {
+        pause = true;
+        throw new Error(t("automation.pausedAccount"));
+      }
+      if (!withoutTokenScope(() => atLeast(getPageRole(db, author.id, a.databaseId), "editor"))) {
+        pause = true;
+        throw new Error(t("automation.pausedPermission", { name: author.name }));
+      }
       const runner = actingAs(author, author.locale);
       runner.anonymous = false;
       runner.headers[AUTOMATION_HEADER] = "1";
@@ -127,8 +147,13 @@ export function createAutomations(app: FastifyInstance) {
       error = err instanceof Error ? err.message : String(err);
       app.log.warn({ err, automation: a.id }, "An automation failed");
     }
-    if (key) db.update(automationRuns).set({ error }).where(eq(automationRuns.id, runId)).run();
-    else db.insert(automationRuns).values({ id: runId, automationId: a.id, rowId, error }).run();
+    // A deletion while a step was running removes the automation and its history together.
+    if (!db.select({ id: automations.id }).from(automations).where(eq(automations.id, a.id)).get()) return;
+    db.transaction((tx) => {
+      if (pause) tx.update(automations).set({ enabled: false }).where(eq(automations.id, a.id)).run();
+      if (key) tx.update(automationRuns).set({ error }).where(eq(automationRuns.id, runId)).run();
+      else tx.insert(automationRuns).values({ id: runId, automationId: a.id, rowId, error }).run();
+    });
     // Only the latest runs are kept (dates reached stay, so they don't go off again; a schedule only needs its last one).
     const old = db
       .select({ id: automationRuns.id, key: automationRuns.key })

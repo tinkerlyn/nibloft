@@ -46,6 +46,7 @@ export function AutomationsDialog({ data, onClose }: { data: DatabaseData; onClo
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{a.name || triggerText(a.trigger, data.properties)}</span>
                   {a.name && <span className="block truncate text-xs text-neutral-500">{triggerText(a.trigger, data.properties)}</span>}
+                  <span className="block truncate text-xs text-neutral-500">{t("automation.runsAs", { name: a.createdByName })}</span>
                 </span>
                 <input
                   type="checkbox"

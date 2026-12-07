@@ -39,12 +39,12 @@ export const automationRoutes: FastifyPluginAsync = async (app) => {
   }
 
   /**
-   * An automation runs later as whoever saved it, with all their rights. Saved with an API token, its steps may
-   * therefore only name databases, pages and templates the token reaches: a token never sets up work outside its spaces.
+   * An automation runs later with the account's own rights. When a token saves or resumes it, its steps may only
+   * name databases, pages and templates the token reaches.
    */
-  function checkTargets(req: FastifyRequest, userId: string, input: ReturnType<typeof automationInput.parse>) {
+  function checkTargets(req: FastifyRequest, userId: string, steps: unknown) {
     if (!req.tokenScope) return;
-    for (const step of input.steps) {
+    for (const step of automationInput.shape.steps.parse(steps)) {
       const targets = step.type === "add_row" ? [step.databaseId] : step.type === "create_page" ? [step.parentId, step.templateId] : [];
       for (const id of targets) if (id && !getPageRole(db, userId, id)) throw notFound();
     }
@@ -62,7 +62,7 @@ export const automationRoutes: FastifyPluginAsync = async (app) => {
     const database = requireDatabase(user.id, req.params.id);
     const input = parseBody(automationInput, req.body);
     checkTrigger(database.id, input);
-    checkTargets(req, user.id, input);
+    checkTargets(req, user.id, input.steps);
     const row = db
       .insert(automations)
       .values({
@@ -92,7 +92,7 @@ export const automationRoutes: FastifyPluginAsync = async (app) => {
     const current = own(user.id, req.params.id);
     const input = parseBody(automationInput, req.body);
     checkTrigger(current.databaseId, input);
-    checkTargets(req, user.id, input);
+    checkTargets(req, user.id, input.steps);
     const row = db
       .update(automations)
       .set({ name: input.name, enabled: input.enabled, trigger: input.trigger, steps: input.steps, createdBy: user.id })
@@ -102,12 +102,19 @@ export const automationRoutes: FastifyPluginAsync = async (app) => {
     return { automation: toAutomation(db, row!) };
   });
 
-  // Pausing doesn't change who it runs as.
+  // Resuming takes over the run account just like saving an edit. Pausing preserves it.
   app.post<{ Params: { id: string } }>("/automations/:id/enabled", async (req) => {
     const user = requireUser(req);
     const current = own(user.id, req.params.id);
     const { enabled } = parseBody(automationInput.pick({ enabled: true }).required(), req.body);
-    const row = db.update(automations).set({ enabled }).where(eq(automations.id, current.id)).returning().get();
+    if (enabled === current.enabled) return { automation: toAutomation(db, current) };
+    if (enabled) checkTargets(req, user.id, current.steps);
+    const row = db
+      .update(automations)
+      .set({ enabled, createdBy: enabled ? user.id : current.createdBy })
+      .where(eq(automations.id, current.id))
+      .returning()
+      .get();
     return { automation: toAutomation(db, row!) };
   });
 

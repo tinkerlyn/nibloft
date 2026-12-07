@@ -217,10 +217,12 @@ activity as `annotation.set` and `annotation.remove`.
 ## Automations
 
 "When something happens to a row, run steps on it." Steps are the same as buttons' (see the `ButtonStep` type in
-`packages/shared/src/buttons.ts`), without "open". They run as the person who last saved the automation, and what
-they change doesn't set off other automations. Managing them needs the "editor" role on the database.
+`packages/shared/src/buttons.ts`), without "open". Saving or resuming an automation makes it run as you. Pausing
+preserves the current run account. Changes made by automations never set off other automations. Managing an automation
+needs the "editor" role on the database. If the run account is disabled or loses edit access to the database, the next
+trigger pauses the automation and records the reason in its run history.
 
-An automation saved with a token still runs as you, with all your rights. Its steps may therefore only name
+An automation saved or resumed with a token still runs as you, with all your rights. Its steps may therefore only name
 databases, pages and templates in the token's spaces: anything else is answered with 404.
 
 | Request | What it does |

@@ -123,8 +123,9 @@ No queue: timers in the server process, each reading what is due from the databa
 | Old lines of the activity log, expired sessions, old tombstones of annotations | `audit.ts`, `auth/sessions.ts`, `annotations.ts` (hourly, from `index.ts`) |
 | Plugins' scheduled tasks | `plugins.ts` |
 
-A button's steps run as the person who clicks it (for a public form, as the author of its link); an automation's or a
-recurring template's as the person who last saved it. Always with their rights at the time of the run.
+A button's steps run as the person who clicks it (for a public form, as the author of its link). An automation runs as
+the person who last saved or resumed it, and a recurring template runs as the person who last saved its schedule.
+Each uses that account's rights at the time of the run.
 
 ## Requests the server makes
 

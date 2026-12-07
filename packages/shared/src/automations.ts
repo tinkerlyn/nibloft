@@ -4,8 +4,8 @@ import { dayIn, nextOccurrence, recurrenceInput } from "./recurrence.js";
 
 /**
  * Database automations: when something happens to a row, run steps, the same steps as buttons, on that row
- * ({{row.<column>}} and "change the current row" refer to it). They run as the person who set them up, and what they
- * change doesn't set off other automations.
+ * ({{row.<column>}} and "change the current row" refer to it). They run as the person who last saved or resumed them,
+ * and what they change doesn't set off other automations.
  */
 export const automationTriggerSchema = z.discriminatedUnion("type", [
   /** A row is added to the database. */
@@ -62,6 +62,7 @@ export interface Automation {
   enabled: boolean;
   trigger: AutomationTrigger;
   steps: z.infer<typeof buttonStepSchema>[];
+  /** The current run account's name. */
   createdByName: string;
   /** The last runs, latest first. */
   runs: AutomationRun[];
