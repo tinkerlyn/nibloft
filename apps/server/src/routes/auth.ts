@@ -1,14 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import type { FastifyPluginAsync } from "fastify";
 import { AVATAR_MAX_BYTES, deleteMeInput, loginInput, t, updateMeInput } from "@nibloft/shared";
 import { and, count, countDistinct, eq, inArray, ne } from "drizzle-orm";
+import { loginDevice, rememberLoginDevice } from "../auth/login-device.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../auth/password.js";
+import { passwordAttemptLimiter } from "../auth/password-attempts.js";
 import { deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
 import { effectiveWorkspaceMembers, users, workspaceMembers, workspaces } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
-import { avatarsDir, toPublicUser, type UserRow } from "../users.js";
+import { avatarsDir, toPublicUser } from "../users.js";
 import { imageExtension } from "../images.js";
 import { clearSessionCookie, startSession } from "./session-cookie.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
@@ -16,31 +18,22 @@ import { passwordAllowed, ssoOnlyMessage } from "./sso.js";
 import { startTwoFactorChallenge } from "./two-factor.js";
 import { audit } from "../audit.js";
 
-/** Wrong passwords allowed for one account before it has to wait. */
-const LOGIN_FAILURES_MAX = 20;
-const LOGIN_FAILURE_WINDOW_MS = 15 * 60_000;
-
 export const authRoutes: FastifyPluginAsync = async (app) => {
-  // Wrong passwords for one account, whatever address they come from (the limit per address is spread over many by a botnet).
-  const failures = new Map<string, number[]>();
-  const recentFailures = (email: string, now = Date.now()) => (failures.get(email) ?? []).filter((at) => now - at < LOGIN_FAILURE_WINDOW_MS);
-  const failed = (req: FastifyRequest, email: string, user?: UserRow) => {
-    audit(app.db, req, { action: "auth.login_failed", actor: user ?? null, details: { email, reason: "bad_credentials" } });
-    const now = Date.now();
-    failures.set(email, [...recentFailures(email, now), now]);
-    if (failures.size > 5000) for (const [k] of failures) if (!recentFailures(k, now).length) failures.delete(k);
-    return new HttpError(401, "bad_credentials", t("error.badCredentials"));
-  };
+  const startAttempt = passwordAttemptLimiter();
 
   app.post("/login", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     const input = parseBody(loginInput, req.body);
-    if (recentFailures(input.email).length >= LOGIN_FAILURES_MAX) throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
     const user = app.db.select().from(users).where(eq(users.email, input.email)).get();
-    if (!user) {
-      await burnPasswordCheck(input.password);
-      throw failed(req, input.email);
+    const device = user && loginDevice(app, req, user.id);
+    const releaseAttempt = startAttempt(req.ip, input.email, user?.id, device);
+    if (!releaseAttempt) throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
+    if (!user) await burnPasswordCheck(input.password);
+    const matched = !!user && (await verifyPassword(user.passwordHash, input.password));
+    if (!matched || !user) {
+      audit(app.db, req, { action: "auth.login_failed", actor: user ?? null, details: { email: input.email, reason: "bad_credentials" } });
+      throw new HttpError(401, "bad_credentials", t("error.badCredentials"));
     }
-    if (!(await verifyPassword(user.passwordHash, input.password))) throw failed(req, input.email, user);
+    releaseAttempt();
     const refused = (reason: string) => audit(app.db, req, { action: "auth.login_failed", actor: user, details: { email: input.email, reason } });
     if (user.disabled) {
       refused("disabled");
@@ -54,13 +47,13 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       refused("guests_off");
       throw guestsOff();
     }
-    failures.delete(input.email);
     // The password alone is not enough: the code from the authenticator app comes next (POST /login/2fa).
     if (user.totpSecret) {
       startTwoFactorChallenge(app, reply, user.id);
       return { twoFactorRequired: true };
     }
     startSession(app, reply, user.id);
+    rememberLoginDevice(app, req, reply, user.id);
     audit(app.db, req, { action: "auth.login", actor: user, details: { method: "password" } });
     return { user: toPublicUser(user) };
   });

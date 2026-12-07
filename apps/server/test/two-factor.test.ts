@@ -88,11 +88,15 @@ describe("two-factor sign-in", () => {
     expect(challenge).toBeTruthy();
     // No session yet.
     expect((await c.get("/api/auth/me")).statusCode).toBe(401);
+    expect(res.cookies.find((cookie) => cookie.name === "nibloft_login_device")).toBeUndefined();
 
-    expect((await secondStep(c, challenge, "000000")).statusCode).toBe(401);
+    const badCode = await secondStep(c, challenge, "000000");
+    expect(badCode.statusCode).toBe(401);
+    expect(badCode.cookies.find((cookie) => cookie.name === "nibloft_login_device")).toBeUndefined();
     const ok = await secondStep(c, challenge, codeNow(secret, 1));
     expect(ok.statusCode).toBe(200);
     expect(ok.json().user.email).toBe(ADMIN.email);
+    expect(ok.cookies.find((cookie) => cookie.name === "nibloft_login_device")?.value).toBeTruthy();
     expect((await c.get("/api/auth/me")).statusCode).toBe(200);
     // The challenge is used up.
     expect((await secondStep(new Client(app), challenge, codeNow(secret, 1))).statusCode).toBe(401);

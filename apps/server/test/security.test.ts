@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
 afterEach(async () => {
+  vi.restoreAllMocks();
   await app.close();
 });
 
@@ -86,17 +87,73 @@ describe("reverse proxies", () => {
 });
 
 describe("sign-in", () => {
-  it("makes an account wait after many wrong passwords, wherever they come from", async () => {
+  const deviceCookie = "nibloft_login_device";
+  const login = (n: number, password: string, device?: string, email = ADMIN.email) =>
+    app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { email, password },
+      remoteAddress: "127.0.0.1",
+      headers: { "x-forwarded-for": `198.51.100.${n}`, ...(device ? { cookie: `${deviceCookie}=${device}` } : {}) },
+    });
+
+  it("caps concurrent attempts across addresses and lets only the matching remembered device bypass the cap", async () => {
+    app = await makeApp(undefined, { APP_URL: "https://notes.example.com" });
+    const admin = await setupAdmin(app);
+    const alice = { name: "Alice", email: "alice@example.com", password: "alice-password" };
+    await inviteUser(app, admin, alice);
+    const aliceLogin = await login(101, alice.password, undefined, alice.email);
+    const aliceDevice = aliceLogin.cookies.find((c) => c.name === deviceCookie)!.value;
+    const first = await login(100, ADMIN.password);
+    const remembered = first.cookies.find((c) => c.name === deviceCookie)!;
+    expect(remembered).toMatchObject({ httpOnly: true, secure: true, sameSite: "Lax", path: "/api/auth/login" });
+    expect(remembered.expires!.getTime()).toBeGreaterThan(Date.now() + 30 * 24 * 60 * 60_000);
+
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const responses = await Promise.all(Array.from({ length: 24 }, (_, i) => login(i + 1, "wrong-password")));
+    expect(responses.map((res) => res.statusCode).sort()).toEqual([...Array(20).fill(401), ...Array(4).fill(429)]);
+
+    const [nonce, expiration] = remembered.value.split(".");
+    const forged = `${nonce}.${expiration}.${"x".repeat(43)}`;
+    expect((await login(105, ADMIN.password, forged)).statusCode).toBe(429);
+    expect((await login(106, ADMIN.password, aliceDevice)).statusCode).toBe(429);
+    const recognized = await login(107, ADMIN.password, remembered.value);
+    expect(recognized.statusCode).toBe(200);
+    expect(recognized.json().user.email).toBe(ADMIN.email);
+    expect(recognized.cookies.find((c) => c.name === deviceCookie)?.value.split(".")[0]).toBe(nonce);
+    expect((await login(108, ADMIN.password)).statusCode).toBe(429);
+    expect((await login(108, alice.password, undefined, alice.email)).statusCode).toBe(200);
+
+    clock.mockReturnValue(now + 15 * 60_000 + 1);
+    expect((await login(109, ADMIN.password)).statusCode).toBe(200);
+  });
+
+  it("gives a remembered device its own failure budget across addresses", async () => {
     app = await makeApp();
     await setupAdmin(app);
-    const login = (password: string, n: number) =>
-      app.inject({ method: "POST", url: "/api/auth/login", payload: { email: ADMIN.email, password }, remoteAddress: `198.51.100.${n}` });
-    for (let i = 0; i < 20; i++) expect((await login("wrong-password", i)).statusCode).toBe(401);
-    // Even the right password waits now.
-    expect((await login(ADMIN.password, 100)).statusCode).toBe(429);
-    // Other accounts aren't held up.
-    const other = await app.inject({ method: "POST", url: "/api/auth/login", payload: { email: "x@example.com", password: "p" }, remoteAddress: "198.51.100.101" });
-    expect(other.statusCode).toBe(401);
+    const first = await login(100, ADMIN.password);
+    const device = first.cookies.find((c) => c.name === deviceCookie)!.value;
+    for (let i = 1; i <= 10; i++) expect((await login(i, "wrong-password", device)).statusCode).toBe(401);
+    expect((await login(11, ADMIN.password, device)).statusCode).toBe(429);
+
+    // The device's ten failures leave the shared budget available.
+    for (let i = 21; i <= 31; i++) expect((await login(i, "wrong-password")).statusCode).toBe(401);
+    expect((await login(32, ADMIN.password)).statusCode).toBe(200);
+  });
+
+  it("limits one address across many emails using the trusted client IP", async () => {
+    app = await makeApp(undefined, { TRUST_PROXY: "false" });
+    const login = (n: number) =>
+      app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        payload: { email: `account-${n}@example.com`, password: "wrong-password" },
+        remoteAddress: "198.51.100.7",
+        headers: { "x-forwarded-for": `203.0.113.${n + 1}` },
+      });
+    for (let i = 0; i < 10; i++) expect((await login(i)).statusCode).toBe(401);
+    expect((await login(10)).statusCode).toBe(429);
   });
 });
 

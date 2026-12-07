@@ -3,6 +3,7 @@ import { audit } from "../audit.js";
 import QRCode from "qrcode";
 import { appName, t, twoFactorCodeInput, twoFactorPasswordInput, type TwoFactorSetup, type TwoFactorStatus } from "@nibloft/shared";
 import { and, eq, gt, lt } from "drizzle-orm";
+import { rememberLoginDevice } from "../auth/login-device.js";
 import { verifyPassword } from "../auth/password.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { checkTotp, hashRecoveryCode, newRecoveryCodes, newTotpSecret, otpauthUrl } from "../auth/totp.js";
@@ -101,6 +102,7 @@ export const twoFactorRoutes: FastifyPluginAsync = async (app) => {
     db.delete(loginChallenges).where(eq(loginChallenges.tokenHash, challenge.tokenHash)).run();
     reply.clearCookie(CHALLENGE_COOKIE, { path: "/api/auth" });
     startSession(app, reply, user.id);
+    rememberLoginDevice(app, req, reply, user.id);
     audit(db, req, { action: "auth.login", actor: user, details: { method: user.totpSecret ? "password_2fa" : "password" } });
     return { user: toPublicUser(user) };
   });

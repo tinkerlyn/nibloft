@@ -99,15 +99,20 @@ describe("public link with a password", () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it("limits password attempts per link", async () => {
+  it("limits unlock attempts across addresses while an unlocked visitor can still read", async () => {
     const { page, link } = await publishedPage();
     await boris.put(`/api/pages/${page}/public-link`, { password: "le-bon-mot" });
-    const codes: number[] = [];
-    for (let i = 0; i < 11; i++) codes.push((await anon.post(`/api/public/${link.token}/unlock`, { password: `essai-${i}` })).statusCode);
-    expect(codes.slice(0, 10).every((c) => c === 403)).toBe(true);
-    expect(codes[10]).toBe(429);
-    // Even the right password waits.
-    expect((await anon.post(`/api/public/${link.token}/unlock`, { password: "le-bon-mot" })).statusCode).toBe(429);
+    const url = `/api/public/${link.token}`;
+    const cookie = unlockCookie(await anon.post(`${url}/unlock`, { password: "le-bon-mot" }))!;
+    for (let i = 0; i < 9; i++) expect((await anon.post(`${url}/unlock`, { password: "mauvais-mot" })).statusCode).toBe(403);
+    const fresh = await app.inject({
+      method: "POST",
+      url: `${url}/unlock`,
+      payload: { password: "le-bon-mot" },
+      remoteAddress: "198.51.100.9",
+    });
+    expect(fresh.statusCode).toBe(429);
+    expect((await withCookie(url, cookie.header)).statusCode).toBe(200);
   });
 
   it("refuses passwords that are too short, and only people with full access change them", async () => {

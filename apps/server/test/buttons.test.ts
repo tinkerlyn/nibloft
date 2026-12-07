@@ -318,10 +318,13 @@ describe("buttons", () => {
     expect(locked.statusCode).toBe(401);
     expect(locked.body).not.toContain("Idée");
     expect((await anon.post(`/api/forms/${link.token}`, { now: NOW, form: { f1: "Sans mot de passe" } })).statusCode).toBe(401);
-    expect((await anon.post(`/api/forms/${link.token}/unlock`, { password: "faux-mot" })).statusCode).toBe(403);
-    const unlocked = await anon.post(`/api/forms/${link.token}/unlock`, { password: "club-1234" });
+    const url = `/api/forms/${link.token}/unlock`;
+    const unlocked = await anon.post(url, { password: "club-1234" });
     const cookie = unlocked.cookies.find((c) => c.name === "nibloft_unlock")!;
     expect(cookie.path).toBe(`/api/forms/${link.token}`);
+    for (let i = 0; i < 9; i++) expect((await anon.post(url, { password: "faux-mot" })).statusCode).toBe(403);
+    const fresh = await app.inject({ method: "POST", url, payload: { password: "club-1234" }, remoteAddress: "198.51.100.9" });
+    expect(fresh.statusCode).toBe(429);
     const headers = { cookie: `nibloft_unlock=${cookie.value}` };
     const shown = await anon.request("GET", `/api/forms/${link.token}`, undefined, headers);
     expect(shown.statusCode).toBe(200);

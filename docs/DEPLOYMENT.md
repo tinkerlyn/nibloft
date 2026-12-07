@@ -167,11 +167,21 @@ server {
 }
 ```
 
-**The visitor's address.** Sign-in attempts are limited per address (10 a minute) and per account (20 wrong
-passwords in 15 minutes). Behind a proxy, the address comes from the `X-Forwarded-For` header, which Nibloft only
+**The visitor's address.** Password sign-in allows 10 requests a minute from an address across all accounts,
+and 20 wrong passwords in 15 minutes for one address and account.
+Behind a proxy, the address comes from the `X-Forwarded-For` header, which Nibloft only
 believes from a proxy on the same machine or private network. If your proxy has a public address (another
 server, a CDN), give it in `TRUST_PROXY`; if Nibloft is reached directly, with no proxy, set `TRUST_PROXY=false`.
 Have the proxy *replace* `X-Forwarded-For` (as above) rather than add to what the visitor sent.
+
+**Remembered sign-in devices.** After a successful password sign-in, including a second factor when it is
+required, Nibloft remembers that browser for 90 days. An account accepts up to 20 wrong passwords from
+unfamiliar devices in a 15-minute window. A remembered browser has its own budget of 10 wrong passwords
+in 15 minutes and still needs the password and any required second factor. On a new browser, use a passkey
+or single sign-on if available, or wait for the account's password limit to clear.
+
+Password-protected public pages and forms limit unlock attempts to 10 a minute per link across all addresses.
+Visitors who already unlocked the link can keep using it while new unlock attempts are limited.
 
 **What is off by default**, and administrators can turn on:
 
