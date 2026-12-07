@@ -22,7 +22,9 @@
     "category": "Productivity",
     "shortDescription": "A calm study workspace",
     "longDescription": "Nibloft is a calm study workspace for pages, databases and notes. This app connects to a Nibloft server, or keeps a Nibloft space on the computer.",
-    "copyright": "AGPL-3.0-only",
+    "copyright": "© 2026 the Nibloft authors. Nootion © 2026 Boris Tronquoy.",
+    "license": "AGPL-3.0-only",
+    "licenseFile": "../../../LICENSE",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "linux": {
       "deb": {

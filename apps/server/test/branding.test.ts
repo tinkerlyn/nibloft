@@ -50,6 +50,8 @@ beforeEach(async () => {
     }),
   );
   fs.writeFileSync(path.join(webDir, "favicon.svg"), SVG);
+  fs.writeFileSync(path.join(webDir, "LICENSE.txt"), "Nibloft licence");
+  fs.writeFileSync(path.join(webDir, "THIRD-PARTY-NOTICES.txt"), "Licence notices for Nibloft’s dependencies");
   app = await makeApp(undefined, { WEB_DIR: webDir }, { mailSender: async (m) => void mails.push(m) });
   boris = await setupAdmin(app);
   alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
@@ -61,6 +63,19 @@ afterEach(() => {
 });
 
 describe("branding", () => {
+  it("serves licence notices as plain text to signed-out visitors", async () => {
+    const visitor = new Client(app);
+    for (const [file, text] of [
+      ["LICENSE.txt", "Nibloft licence"],
+      ["THIRD-PARTY-NOTICES.txt", "Licence notices for Nibloft’s dependencies"],
+    ]) {
+      const response = await visitor.get(`/${file}`);
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["content-type"]).toMatch(/^text\/plain/);
+      expect(response.body).toBe(text);
+    }
+  });
+
   it("is Nibloft until administrators change it", async () => {
     expect((await new Client(app).get("/api/branding")).json().branding).toEqual({
       name: "Nibloft",

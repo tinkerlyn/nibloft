@@ -88,7 +88,9 @@ token on both sides and keeps the space, as it is, on the computer.
 
 `scripts/prepare-local-server.mjs` gathers what is shipped, before each build: the server with its production
 dependencies and the web app in `local-server/`, and Node (checked against its published checksum) in
-`src-tauri/binaries/`. It runs by itself before `tauri build` and `tauri dev`. The built-in picker can call six
+`src-tauri/binaries/`. The script runs before `tauri build` and `tauri dev`. The installer includes Nibloft’s
+licence and attribution, generated notices for the bundled dependencies and the licence from the bundled Node
+distribution. The built-in picker can call six
 desktop commands through a local-only capability (`src-tauri/capabilities/default.json`). Pages loaded from a
 server have no IPC permissions, including for the app's saved server list and local server controls.
 

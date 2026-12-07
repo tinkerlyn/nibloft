@@ -827,6 +827,8 @@ export const en = {
   "coverAdmin.title": "Cover images",
   "credits.basedOn": "Based on Nootion by Boris Tronquoy",
   "credits.sourceCode": "Source code",
+  "credits.license": "AGPL licence",
+  "credits.thirdPartyNotices": "Third-party notices",
   "database.defaultTags": "Tags",
   "database.defaultTitle": "Name",
   "database.notFound": "Database not found or not shared.",

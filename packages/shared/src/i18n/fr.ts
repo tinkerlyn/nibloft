@@ -828,6 +828,8 @@ export const fr: Messages = {
   "coverAdmin.title": "Images de couverture",
   "credits.basedOn": "Basé sur Nootion de Boris Tronquoy",
   "credits.sourceCode": "Code source",
+  "credits.license": "Licence AGPL",
+  "credits.thirdPartyNotices": "Licences tierces",
   "database.defaultTags": "Étiquettes",
   "database.defaultTitle": "Nom",
   "database.notFound": "Base de données introuvable ou non partagée.",

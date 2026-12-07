@@ -6,3 +6,4 @@ data/
 .env
 *.bundle
 PLAN.md
+/THIRD-PARTY-NOTICES.txt

@@ -10,6 +10,8 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **Licence notices** for the dependencies in Docker images and desktop installers, also available alongside the
+  AGPL licence on the sign-in page, in My account and in Administration.
 - **Date order**, in My account › Language: day first (23/01/2027) or month first (01/23/2027), or automatic, as
   before (the month first in English only). It decides how a typed date is read, after `@` in a page and in buttons'
   steps, so `@23/01/2027` works in English. In English with the day first, dates are also written the British way

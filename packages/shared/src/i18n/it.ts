@@ -834,6 +834,8 @@ export const it: Catalogue = {
   "coverAdmin.title": "Immagini di copertina",
   "credits.basedOn": "Basato su Nootion di Boris Tronquoy",
   "credits.sourceCode": "Codice sorgente",
+  "credits.license": "Licenza AGPL",
+  "credits.thirdPartyNotices": "Licenze di terze parti",
   "database.defaultTags": "Etichette",
   "database.defaultTitle": "Nome",
   "database.notFound": "Database non trovato o non condiviso.",

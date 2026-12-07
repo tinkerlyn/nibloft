@@ -131,6 +131,10 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 To update: `git pull`, then the same command.
 
+The build generates `THIRD-PARTY-NOTICES.txt` from the packaged dependencies. The image carries it alongside
+`LICENSE` and `NOTICE.md` in `/app`. The app serves the notices at `/THIRD-PARTY-NOTICES.txt` and links to them
+alongside the AGPL licence and source code on the sign-in page, in My account and in Administration.
+
 ## Securing your instance
 
 Nibloft is made to be reached from the internet, but a few choices are yours.

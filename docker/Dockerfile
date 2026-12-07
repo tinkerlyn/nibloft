@@ -14,8 +14,10 @@ COPY . .
 RUN pnpm build \
  && pnpm --filter @nibloft/server deploy --prod --legacy /out \
  && rm -rf /out/src /out/test /out/build.mjs /out/drizzle.config.ts /out/tsconfig.json /out/dist \
- && cp -r apps/server/dist apps/server/migrations CHANGELOG.md /out/ \
+ && cp -r apps/server/dist apps/server/migrations CHANGELOG.md LICENSE NOTICE.md /out/ \
  && cp -r apps/web/dist /out/web \
+ && node scripts/third-party-notices.mjs /out/THIRD-PARTY-NOTICES.txt /out \
+ && cp /out/THIRD-PARTY-NOTICES.txt /out/web/ \
  && sed 's/\r$//' docker/entrypoint.sh > /out/entrypoint.sh
 
 FROM node:26-bookworm-slim

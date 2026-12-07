@@ -17,7 +17,7 @@ const out = path.join(desktop, "local-server");
 const binaries = path.join(desktop, "src-tauri", "binaries");
 const isWindows = process.platform === "win32";
 
-const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: "inherit", shell: isWindows });
+const run = (cmd, args, cwd = root) => execFileSync(cmd, args, { cwd, stdio: "inherit", shell: isWindows && cmd === "pnpm" });
 
 // --- The server and the web app -----------------------------------------------------------------------------------
 if (process.env.NIBLOFT_SKIP_SERVER_BUILD !== "1") {
@@ -32,20 +32,30 @@ run("pnpm", ["--filter", "@nibloft/server", "--config.node-linker=hoisted", "dep
 for (const extra of ["src", "test", "plugins/README.md", "build.mjs", "drizzle.config.ts", "tsconfig.json", "dist"]) {
   fs.rmSync(path.join(out, extra), { recursive: true, force: true });
 }
+const notices = path.join(out, "THIRD-PARTY-NOTICES.txt");
+run(process.execPath, ["scripts/third-party-notices.mjs", notices, out]);
 pruneNodeModules(path.join(out, "node_modules"));
 keepOwnPrebuilds(path.join(out, "node_modules"), process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple());
 fs.cpSync(path.join(root, "apps/server/dist"), path.join(out, "dist"), { recursive: true });
 fs.cpSync(path.join(root, "apps/server/migrations"), path.join(out, "migrations"), { recursive: true });
 fs.cpSync(path.join(root, "apps/web/dist"), path.join(out, "web"), { recursive: true });
-fs.copyFileSync(path.join(root, "CHANGELOG.md"), path.join(out, "CHANGELOG.md"));
+for (const name of ["CHANGELOG.md", "LICENSE", "NOTICE.md"]) fs.copyFileSync(path.join(root, name), path.join(out, name));
+fs.copyFileSync(notices, path.join(out, "web", "THIRD-PARTY-NOTICES.txt"));
 
 // --- Node ----------------------------------------------------------------------------------------------------------
 const triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple();
 const target = nodeTarget(triple);
 const exe = path.join(binaries, `nibloft-node-${triple}${triple.includes("windows") ? ".exe" : ""}`);
-if (fs.existsSync(exe)) {
+const licenceCache = `${exe}.license.json`;
+let nodeLicence;
+if (fs.existsSync(exe) && fs.existsSync(licenceCache)) {
+  const cached = JSON.parse(fs.readFileSync(licenceCache, "utf8"));
+  if (cached.version === NODE_VERSION && typeof cached.licence === "string" && cached.licence.trim()) nodeLicence = cached.licence;
+}
+if (nodeLicence) {
   console.log(`Node already there: ${path.relative(desktop, exe)}`);
 } else {
+  if (fs.existsSync(exe)) console.log("Refreshing the cached Node binary to obtain the matching licence.");
   fs.mkdirSync(binaries, { recursive: true });
   const base = `https://nodejs.org/dist/v${NODE_VERSION}`;
   const file = `node-v${NODE_VERSION}-${target.name}.${target.ext}`;
@@ -60,17 +70,27 @@ if (fs.existsSync(exe)) {
   const actual = createHash("sha256").update(archive).digest("hex");
   if (actual !== expected) throw new Error(`Checksum mismatch for ${file}`);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-node-"));
-  fs.writeFileSync(path.join(tmp, file), archive);
-  if (file.endsWith(".zip")) {
-    execFileSync("powershell", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${file}' -DestinationPath .`], { cwd: tmp, stdio: "inherit" });
-  } else {
-    execFileSync("tar", ["-xf", file], { cwd: tmp, stdio: "inherit" });
+  try {
+    fs.writeFileSync(path.join(tmp, file), archive);
+    if (file.endsWith(".zip")) {
+      execFileSync("powershell", ["-NoProfile", "-Command", `Expand-Archive -LiteralPath '${file}' -DestinationPath .`], { cwd: tmp, stdio: "inherit" });
+    } else {
+      execFileSync("tar", ["-xf", file], { cwd: tmp, stdio: "inherit" });
+    }
+    const dir = path.join(tmp, file.replace(/\.(zip|tar\.gz|tar\.xz)$/, ""));
+    const licenceFile = path.join(dir, "LICENSE");
+    if (!fs.existsSync(licenceFile)) throw new Error(`Node distribution ${file} is missing LICENSE`);
+    nodeLicence = fs.readFileSync(licenceFile, "utf8");
+    if (!nodeLicence.trim()) throw new Error(`Node distribution ${file} contains an empty LICENSE`);
+    fs.rmSync(licenceCache, { force: true });
+    fs.copyFileSync(path.join(dir, target.bin), exe);
+    fs.chmodSync(exe, 0o755);
+    fs.writeFileSync(licenceCache, JSON.stringify({ version: NODE_VERSION, licence: nodeLicence }));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
-  const dir = path.join(tmp, file.replace(/\.(zip|tar\.gz|tar\.xz)$/, ""));
-  fs.copyFileSync(path.join(dir, target.bin), exe);
-  fs.chmodSync(exe, 0o755);
-  fs.rmSync(tmp, { recursive: true, force: true });
 }
+fs.writeFileSync(path.join(out, "NODE-LICENSE.txt"), nodeLicence);
 checkFileNames(out);
 signNativeModules(out);
 console.log("Local server ready.");
@@ -94,7 +114,10 @@ function pruneNodeModules(dir) {
     } else if (stat.isDirectory()) {
       if (path.basename(dir) === "better-sqlite3" && (name === "deps" || name === "src")) fs.rmSync(full, { recursive: true, force: true });
       else pruneNodeModules(full);
-    } else if (/\.(d\.ts|d\.mts|d\.cts|map|md|markdown)$/i.test(name) && !/^license/i.test(name)) {
+    } else if (
+      /\.(d\.ts|d\.mts|d\.cts|map|md|markdown)$/i.test(name) &&
+      !/^(?:licen[cs]e|unlicense|copying|copyright|notice|ofl|patents|third[-_ ]party)/i.test(name)
+    ) {
       fs.rmSync(full, { force: true });
     }
   }

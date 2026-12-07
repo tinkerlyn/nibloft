@@ -50,3 +50,5 @@ Newest last. Keep this list up to date with each significant change.
   [CHANGELOG.md](CHANGELOG.md)): access checks in sync, imports, relations, public forms and automations; route-based
   guards; live editing sessions ended when access or a session ends; e-mail confirmation and stricter SSO linking;
   login limits; a narrower Content-Security-Policy; approved PeerTube instances; desktop IPC limited to the launcher.
+- 2026-12-07: Docker and desktop releases carry licence texts and generated third-party notices. The web app links
+  to the AGPL licence and the third-party notices.

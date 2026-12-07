@@ -1,11 +1,40 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 const require = createRequire(import.meta.url);
+
+function licenceAssets(): Plugin {
+  const script = fileURLToPath(new URL("../../scripts/third-party-notices.mjs", import.meta.url));
+  let notices: Buffer | undefined;
+  const files = [
+    { fileName: "LICENSE.txt", read: () => fs.readFileSync(new URL("../../LICENSE", import.meta.url)) },
+    { fileName: "NOTICE.txt", read: () => fs.readFileSync(new URL("../../NOTICE.md", import.meta.url)) },
+    {
+      fileName: "THIRD-PARTY-NOTICES.txt",
+      read: () => (notices ??= execFileSync(process.execPath, [script, "--stdout"], { maxBuffer: 16 * 1024 * 1024 })),
+    },
+  ];
+  return {
+    name: "nibloft-licence-assets",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const file = files.find(({ fileName }) => req.url?.split("?")[0] === `/${fileName}`);
+        if (!file || (req.method !== "GET" && req.method !== "HEAD")) return next();
+        res.setHeader("content-type", "text/plain; charset=utf-8");
+        res.end(file.read());
+      });
+    },
+    generateBundle() {
+      for (const { fileName, read } of files) this.emitFile({ type: "asset", fileName, source: read() });
+    },
+  };
+}
 
 /**
  * The files PDF.js loads as it needs them (character maps of Asian fonts, the standard fonts, image decoders), served
@@ -31,7 +60,6 @@ function pdfjsAssets(): Plugin {
     generateBundle() {
       for (const dir of dirs) {
         for (const name of fs.readdirSync(path.join(root, dir))) {
-          if (name.startsWith("LICENSE")) continue;
           this.emitFile({ type: "asset", fileName: `${base}/${dir}/${name}`, source: fs.readFileSync(path.join(root, dir, name)) });
         }
       }
@@ -40,7 +68,7 @@ function pdfjsAssets(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), pdfjsAssets()],
+  plugins: [react(), tailwindcss(), licenceAssets(), pdfjsAssets()],
   server: {
     port: 5173,
     proxy: { "/api": "http://localhost:3000", "/collab": { target: "ws://localhost:3000", ws: true } },
