@@ -257,7 +257,7 @@ export function blockAtSelection(editor: Editor): Block | null {
   return null;
 }
 
-/** Ctrl+D duplicates the block, Ctrl+Shift+↑/↓ moves it, as in Notion. */
+/** Ctrl+D duplicates the block. Ctrl+Shift+↑/↓ moves it. */
 export const BlockShortcuts = Extension.create({
   name: "blockShortcuts",
   addKeyboardShortcuts() {

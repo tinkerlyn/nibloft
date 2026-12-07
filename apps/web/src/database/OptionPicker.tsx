@@ -5,7 +5,7 @@ import { OPTION_CLASSES } from "./format";
 import { t } from "@nibloft/shared";
 import { randomId } from "../lib/browser";
 
-/** An option's pill; a status shows a dot before its name, like Notion, filled as the work advances. */
+/** A status pill has a dot before its name that fills as work advances. */
 export function OptionChip({ option, status }: { option: SelectOption; status?: boolean }) {
   if (!status) return <span className={`inline-block max-w-full truncate rounded px-1.5 py-0.5 text-xs ${OPTION_CLASSES[option.color]}`}>{option.name}</span>;
   const group = statusGroupOf(option);

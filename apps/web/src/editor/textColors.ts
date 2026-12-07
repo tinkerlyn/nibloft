@@ -20,7 +20,7 @@ const isColor = (c: unknown): c is OptionColor => typeof c === "string" && (OPTI
  */
 export const TextColor = Mark.create({
   name: "textColor",
-  // Not carried on when typing at the end of the colored text: as in Notion, the color stays where it was put.
+  // Typing at the end of colored text leaves the color on the original text.
   inclusive: false,
   addAttributes() {
     return {

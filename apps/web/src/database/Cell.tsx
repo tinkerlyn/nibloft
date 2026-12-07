@@ -352,7 +352,7 @@ const dayPart = (v: string) => v.slice(0, 10);
 const timePart = (v: string) => (v.length > 10 ? v.slice(11, 16) : "");
 const join = (day: string, time: string, withTime: boolean) => (withTime && time ? `${day}T${time}` : day);
 
-/** Start date, optional end date and optional times, like Notion's date picker. */
+/** Date picker with a start date, an optional end date and optional times. */
 function DateEditor({ prop, value, onChange }: CellProps) {
   const current = value as DateValue | null;
   const [start, setStart] = useState(current?.start ? dayPart(current.start) : "");
@@ -368,7 +368,7 @@ function DateEditor({ prop, value, onChange }: CellProps) {
     if (!next.start) return onChange(null);
     const from = join(next.start, next.startTime, next.withTime);
     let to = next.hasEnd && next.end ? join(next.end, next.endTime, next.withTime) : null;
-    // An end before the start is moved onto the start, as Notion does.
+    // If the end is before the start, set it to the start.
     if (to && to < from) {
       to = from;
       setEnd(next.start);

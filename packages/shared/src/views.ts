@@ -467,7 +467,7 @@ function sortKey(prop: DatabaseProperty, kind: FilterKind, row: DatabaseRow, ctx
     case "checkbox":
       return v ? 1 : 0;
     case "select": {
-      // Options sort in the order they were arranged, like Notion; statuses by category first.
+      // Options sort in their configured order. Status options are grouped by category first.
       const options = orderedOptions(prop);
       const i = options.findIndex((o) => o.id === v);
       return i < 0 ? null : i;

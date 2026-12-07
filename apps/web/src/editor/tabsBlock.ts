@@ -7,8 +7,8 @@ import { MAX_TAB_TITLE, t } from "@nibloft/shared";
 import { randomId } from "../lib/browser";
 
 /*
- * The tabs block: a row of titled tabs inside a page, each holding blocks of its own (Notion's "/tabs"). Not to be
- * confused with the tabs of open pages at the top of the window (lib/tabs.ts, TabBar.tsx).
+ * A tabs block holds a row of titled tabs inside a page, each with blocks of its own. The window's open-page tabs
+ * are managed by lib/tabs.ts and TabBar.tsx.
  *
  * In the page it is a `tabsBlock` holding one `tabsPanel` per tab. A tab keeps its `title` and an `id` that names it
  * while tabs move; its content is any blocks, another tabs block included. Which tab is open is kept by each reader

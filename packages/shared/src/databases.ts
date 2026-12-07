@@ -47,7 +47,7 @@ export const CREATABLE_TYPES = PROPERTY_TYPES.filter((t) => t !== "title");
 export const OPTION_COLORS = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
 export type OptionColor = (typeof OPTION_COLORS)[number];
 
-/** Categories of a status column's options, in workflow order (like Notion's To-do / In progress / Complete). */
+/** Categories of a status column's options, in workflow order (To do, In progress, Complete). */
 export const STATUS_GROUPS = ["todo", "in_progress", "done"] as const;
 export type StatusGroup = (typeof STATUS_GROUPS)[number];
 

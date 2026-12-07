@@ -7,7 +7,7 @@ import { OPTION_COLORS, type OptionColor, type SearchResult } from "@nibloft/sha
 import { randomId } from "../lib/browser";
 import { revealPosition } from "./tabsBlock";
 
-/** A block's color, as in Notion: its text ("red") or its background ("red-bg"). */
+/** A block's color applies to its text ("red") or its background ("red-bg"). */
 export type BlockColor = OptionColor | `${OptionColor}-bg`;
 export const BLOCK_COLORS: readonly BlockColor[] = [...OPTION_COLORS, ...OPTION_COLORS.map((c) => `${c}-bg` as const)];
 

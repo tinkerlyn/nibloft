@@ -54,8 +54,8 @@ function readCollapsed() {
 
 /**
  * Sidebar next to the content on wide screens, which can be put away (« or Ctrl+\) and then shows over the content
- * when the menu button or the left edge is hovered, as in Notion. On phones it slides in over the content from the
- * menu button, and closes when a link is followed.
+ * when the menu button or the left edge is hovered. On phones it slides over the content when opened with the menu
+ * button, and following a link closes it.
  */
 export function SidebarLayout({
   sidebar,
@@ -114,7 +114,7 @@ export function SidebarLayout({
       return !c;
     });
   }, []);
-  // Ctrl+\ (⌘\ on a Mac), as in Notion.
+  // Ctrl+\ (⌘\ on a Mac) toggles the sidebar.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "\\") {
@@ -140,7 +140,7 @@ export function SidebarLayout({
       // Private browsing: not remembered.
     }
   }, []);
-  // The edge: dragged, it resizes the sidebar; clicked, it puts it away (or docks it back), as in Notion.
+  // Drag the edge to resize the sidebar, or click it to collapse or dock the sidebar.
   const onHandleDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();

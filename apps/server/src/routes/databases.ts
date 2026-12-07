@@ -687,7 +687,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     return rowResponse(user.id, req.params.id, req.params.rowId);
   });
 
-  // Copies a row (cells, content, subpages, files) right after it, as Notion does.
+  // Copies a row (cells, content, subpages, files) right after the original.
   app.post<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId/duplicate", async (req) => {
     const user = requireUser(req);
     const { page: database } = requireDatabase(db, user.id, req.params.id, "editor");

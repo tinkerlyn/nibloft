@@ -59,8 +59,8 @@ const NESTED = {
 };
 
 /**
- * The handles shown left of the block under the mouse, as in Notion: "+" adds a block below it (the "/" menu opens),
- * and the dots move it by dragging, or open the block's menu with a click.
+ * Hovering a block shows handles to its left. "+" adds a block below it and opens the "/" menu.
+ * Drag the dots to move the block, or click them to open its menu.
  */
 export function BlockHandle({
   editor,

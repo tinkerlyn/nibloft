@@ -190,7 +190,7 @@ describe("automations", () => {
   });
 
   it("computes formulas in step values: a task that repeats once done", async () => {
-    // As in Notion: when the status becomes "Payé", the due date moves on a month and the status goes back.
+    // When the status becomes "Payé", the due date moves forward a month and the status resets.
     await automation({
       name: "Mensuelle",
       trigger: { type: "property_changed", propertyId: statut, to: "Payé" },

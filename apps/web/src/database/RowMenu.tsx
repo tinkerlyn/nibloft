@@ -29,7 +29,7 @@ interface Entry {
 }
 
 /**
- * The menu of a database row, as in Notion: on a right click on the row, or a click on its ⋮⋮ handle.
+ * Right-click a database row or click its ⋮⋮ handle to open its menu.
  * With several selected rows, it acts on all of them (duplicate, trash).
  */
 export function RowMenu({
@@ -115,7 +115,7 @@ export function RowMenu({
   const [active, setActive] = useState(0);
   useEffect(() => setActive(0), [query]);
 
-  // The shortcuts work while the menu is open, as in Notion.
+  // Keep the row shortcuts available while its menu is open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (picking) return;

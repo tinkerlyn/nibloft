@@ -787,7 +787,7 @@ First public version.
 
 ### Pages
 
-- Notion-like editor with "/" commands, real-time collaborative editing, attached files, links between pages.
+- Block editor with "/" commands, real-time collaborative editing, attached files, links between pages.
 - Page tree with drag and drop, icons, trash with restore.
 - Full-text search in titles and content (Ctrl+K or ⌘K), accent-insensitive.
 
@@ -796,7 +796,7 @@ First public version.
 - Typed columns (text, number, amount, percent, date, selects, checkbox, link, email, person,
   files, automatic dates and author).
 - Calculations under columns, one-way or two-way relations, rollups.
-- Notion-like formulas with live checking.
+- Database formulas with live checking.
 - Table and board views, each with its own filters, sorts, groups and columns.
 
 ### Plugins

@@ -306,7 +306,7 @@ body {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m17 2 4 4-4 4'/%3E%3Cpath d='M3 11v-1a4 4 0 0 1 4-4h14'/%3E%3Cpath d='m7 22-4-4 4-4'/%3E%3Cpath d='M21 13v1a4 4 0 0 1-4 4H3'/%3E%3C/svg%3E")
     center / contain no-repeat;
 }
-/* To-do boxes as in Notion: a bit bigger, blue when checked, with a check that pops in. */
+/* Use larger boxes for to-dos, with a blue fill and an animated checkmark when checked. */
 :is(.nibloft-content ul[data-type="taskList"], .nt-tasks) input[type="checkbox"] {
   @apply relative m-0 h-[18px] w-[18px] shrink-0 cursor-pointer appearance-none rounded-[4px] border-[1.5px] border-neutral-400 bg-transparent dark:border-neutral-500;
   transition:
@@ -580,7 +580,7 @@ body {
 }
 .nibloft-content > .ProseMirror-selectednode:not(img, [data-node-view-wrapper], .node-syncedBlock, .node-image),
 .nibloft-content li.ProseMirror-selectednode {
-  /* The block whose menu is open (or picked with its handle), as in Notion. */
+  /* Highlight the block when its menu is open or its handle selects it. */
   background-color: rgb(35 131 226 / 0.14);
   border-radius: 3px;
 }
@@ -588,7 +588,7 @@ body {
   @apply outline-2 outline-blue-500;
 }
 
-/* ---------- Several blocks selected (blockSelection.ts): drawn as in Notion, a soft blue behind each ---------- */
+/* ---------- A soft blue highlight behind each selected block (blockSelection.ts) ---------- */
 .nibloft-content .nt-block-selected {
   background-color: rgb(35 131 226 / 0.14);
   border-radius: 3px;
@@ -1170,7 +1170,7 @@ body.nt-resizing-columns * {
   opacity: 1;
 }
 
-/* Block colors (the block menu's "Color"), Notion's. Text, or background with "-bg". */
+/* Palette for the block menu's "Color" options. The "-bg" suffix marks background colors. */
 :root {
   --nt-gray: #787774;
   --nt-gray-bg: #f1f1ef;

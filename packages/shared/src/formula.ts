@@ -1,10 +1,11 @@
 import { collator, dateTimeFormat, numberFormat, t, type MessageKey } from "./i18n/index.js";
 /**
- * Formula language of database columns, close to Notion's:
+ * Formula language for database columns.
+ *
  *   prop("Price") * 1.2
  *   if(prop("Paid"), "Paid", "To pay")
  *   dateBetween(now(), prop("Due"), "days")
- * It also accepts Notion 2's syntax: lists [1, 2], method calls prop("Name").upper(),
+ * The language supports lists [1, 2], method calls prop("Name").upper(),
  * variables with let() / lets(), and map() / filter() / find()… with `current` and `index`.
  * Parsed and evaluated here so that the server (which computes values) and the editor
  * (which checks what is typed) share the same rules.
@@ -214,7 +215,7 @@ export function parseFormula(src: string): FormulaNode {
     return { type: "call", name: fn, args, p };
   };
 
-  // Notion 2's method calls: prop("Name").upper(), prop("Tags").map(current + "!"), current.prop("Price").
+  // Method calls such as prop("Name").upper(), prop("Tags").map(current + "!"), and current.prop("Price").
   const postfix = (): FormulaNode => {
     let node = primary();
     while (isOp(".")) {
@@ -652,7 +653,7 @@ const BUILTINS: Record<string, Omit<FunctionSpec, "help">> = {
     },
   },
 
-  // Notion 2: variables.
+  // Local variables defined by let() and lets().
   let: { min: 3, max: 3, lazy: true, run: (_, l) => l[2]!({ [toText(l[0]!())]: l[1]!() }) },
   lets: {
     min: 3,

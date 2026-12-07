@@ -386,7 +386,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       const moved = getPageMeta(tx, page.id)!;
       placeAmongSiblings(tx, moved, input.index);
     });
-    // Its link moves with it, as in Notion: out of the old parent, to the end of the new one.
+    // Its link moves from the old parent to the end of the new parent's content.
     if (input.parentId !== page.parentId) {
       if (page.parentId) await unlinkChildPage(app.collab, db, page.parentId, page.id);
       if (input.parentId && !hasLinkLine(app.collab, db, input.parentId, page.id)) await linkChildPage(app.collab, db, input.parentId, page);

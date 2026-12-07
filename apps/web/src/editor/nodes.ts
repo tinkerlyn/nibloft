@@ -41,7 +41,7 @@ declare module "@tiptap/core" {
   }
 }
 
-/** Highlighted block with an emoji (or none), like Notion's callout. It can hold any blocks, as Notion's boxes do. */
+/** A callout is a highlighted block with an optional emoji. It can hold any blocks. */
 export const Callout = Node.create({
   name: "callout",
   group: "block",
@@ -429,8 +429,7 @@ export const WidgetCommands = Node.create({
 });
 
 /**
- * Collapsible block (Notion's toggle), optionally with a heading as its summary. Whether it is open is
- * kept by each reader, not in the page: opening it doesn't change the page for others.
+ * A toggle is a collapsible block that can use a heading as its summary. Each reader keeps their own open state.
  */
 export const Toggle = Details.extend({
   addAttributes() {
@@ -628,7 +627,7 @@ export const Column = Node.create({
   defining: true,
   addAttributes() {
     return {
-      // Share of the row's width (0 to 1), as Notion's width_ratio; none: an equal share.
+      // Share of the row's width (0 to 1). Columns without a width take an equal share.
       width: {
         default: null,
         parseHTML: (el) => validWidth(el.getAttribute("data-width")),

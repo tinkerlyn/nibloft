@@ -201,7 +201,7 @@ export function fakeNotion() {
     }),
   ];
 
-  // A database inside the Tasks database (as in Notion's wikis): listed by its query too.
+  // The Tasks database query also lists the database nested inside it.
   const wiki = () =>
     database(IDS.wiki, { type: "database_id", database_id: IDS.tasks }, "Glossary", { Term: { id: "title", name: "Term", type: "title", title: {} } }, false);
 

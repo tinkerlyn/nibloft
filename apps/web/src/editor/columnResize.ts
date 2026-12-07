@@ -40,9 +40,8 @@ export function columnShares(widths: number[]): number[] {
 }
 
 /**
- * Two columns side by side are resized, as in Notion, with the bar that shows in the gap between them: dragging it
- * moves the width from one to the other, a double click gives every column of the row the same width again. The
- * widths are kept on the columns (`width`, a share of the row) and shared with everyone editing the page.
+ * Drag the bar between two columns to give one more width and the other less. Double-click it to give every column
+ * in the row the same width again. Each column's `width` stores its share of the row for everyone editing the page.
  */
 export const ColumnResize = Extension.create({
   name: "columnResize",

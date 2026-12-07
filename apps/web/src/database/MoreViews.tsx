@@ -164,7 +164,7 @@ const CARD_WIDTH = { small: 140, medium: 180, large: 260 } as const;
 const card =
   "overflow-hidden rounded-lg bg-white shadow-[0_0_0_1px_rgba(15,15,15,0.08),0_2px_4px_rgba(15,15,15,0.06)] transition-colors dark:bg-neutral-800/80 dark:shadow-[0_0_0_1px_rgba(255,255,255,0.07),0_2px_4px_rgba(0,0,0,0.3)]";
 
-/** Cards in a grid, topped by the row's cover or first image, as in Notion; a grid per group when the view is grouped. */
+/** Cards show the row's cover or first image at the top. A grouped view has one grid per group. */
 export function GalleryView(props: MoreViewProps) {
   const { rows, editable, rowHref, view, fileUrl, ctx } = props;
   const navigate = useNavigate();

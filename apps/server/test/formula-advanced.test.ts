@@ -32,7 +32,7 @@ const run = (src: string, props: Record<string, FValue> = {}) =>
     ),
   );
 
-describe("Notion 2 formulas", () => {
+describe("Database formulas", () => {
   it("lists and list functions", () => {
     expect(run("[1, 2, 3]")).toEqual({ kind: "list", value: ["1", "2", "3"] });
     expect(run("sum([1, 2, 3])")).toEqual({ kind: "number", value: 6 });

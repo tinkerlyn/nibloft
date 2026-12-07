@@ -125,7 +125,7 @@ describe("databases", () => {
     expect((await boris.patch(`/api/databases/${d.id}/properties/${d.properties[0].id}`, { type: "text" })).statusCode).toBe(400);
   });
 
-  it("status columns: options by category, like Notion", async () => {
+  it("groups status column options by category", async () => {
     const d = await createDb(boris);
     const st = await addProp(boris, d.id, "Avancement", "status");
     expect(st.config.options!.map((o) => [o.name, o.group])).toEqual([

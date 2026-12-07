@@ -7,9 +7,9 @@ import { dropPoint, insertPoint } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
 /**
- * Several blocks selected at once, as in Notion: a rectangle drawn from the margin, Shift+click, Escape, Shift+↑/↓
- * or Ctrl+A twice. They are copied, cut, pasted over, deleted, duplicated and moved (Ctrl+Shift+↑/↓, or dragged by the
- * handle of any of them) together.
+ * Select several blocks by dragging a rectangle from the margin or using Shift+click, Shift+↑/↓ or Ctrl+A twice.
+ * Escape selects the block around the caret or clears an existing block selection. Copy, cut, paste over, delete,
+ * duplicate or move the blocks together. Move them with Ctrl+Shift+↑/↓ or by dragging any selected block's handle.
  *
  * The selection is a NodeRangeSelection (tiptap): whole blocks side by side in the same parent (blocks of the page,
  * or items of one list). ProseMirror copies, cuts and deletes it as it does any selection; this extension draws it,
@@ -343,7 +343,7 @@ export const BlockSelection = Extension.create({
             return DecorationSet.create(state.doc, decos);
           },
           attributes: (state): Record<string, string> => (blockRange(state.selection) ? { class: "nt-blocks-selected" } : {}),
-          // Typing doesn't replace the selected blocks (as in Notion): only Delete, Backspace, cut or paste do.
+          // Keep the selected blocks in place when the user types text.
           handleKeyDown(view, event) {
             return !!blockRange(view.state.selection) && typesText(event);
           },
