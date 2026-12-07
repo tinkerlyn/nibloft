@@ -5,6 +5,7 @@
 //! The app signs its user in without a password: see apps/server/src/routes/desktop.ts.
 
 use std::fs;
+use std::io::Write;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
 /// Kept between launches, in `local/settings.json`.
@@ -117,11 +119,11 @@ fn user_name() -> String {
 impl Local {
     /// Starts the server if it isn't running, waits until it answers, and returns its port and token.
     pub async fn ensure_started(&self, app: &AppHandle) -> Result<(u16, String), String> {
-        if let Some((port, token)) = self.alive() {
-            return Ok((port, token));
-        }
-        let (port, token) = self.spawn(app)?;
-        wait_until_ready(port).await?;
+        let (port, token) = match self.alive() {
+            Some(running) => running,
+            None => self.spawn(app)?,
+        };
+        wait_until_ready(port, &token).await?;
         Ok((port, token))
     }
 
@@ -157,6 +159,7 @@ impl Local {
         let log = fs::OpenOptions::new().create(true).append(true).open(base.join("server.log")).map_err(|e| e.to_string())?;
         let mut cmd = Command::new(for_node(&node_binary()));
         cmd.arg(server.join("dist").join("index.js"))
+            .arg("--desktop")
             .current_dir(&server)
             .env("NODE_ENV", "production")
             .env("HOST", "127.0.0.1")
@@ -168,10 +171,10 @@ impl Local {
             .env("UPDATE_CHECK", "false")
             .env("NIBLOFT_VERSION", env!("NIBLOFT_DESKTOP_VERSION"))
             .env("TRUST_PROXY", "false")
-            .env("NIBLOFT_DESKTOP_TOKEN", &token)
+            .env_remove("NIBLOFT_DESKTOP_TOKEN")
             .env("NIBLOFT_DESKTOP_USER", user_name())
             .env("NIBLOFT_DESKTOP_PARENT_PID", std::process::id().to_string())
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log);
         #[cfg(windows)]
@@ -180,7 +183,13 @@ impl Local {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let child = cmd.spawn().map_err(|e| format!("spawn_failed: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("spawn_failed: {e}"))?;
+        // The server reads this private pipe to EOF before listening. Process arguments and the environment carry no token.
+        if let Err(e) = child.stdin.take().expect("piped stdin").write_all(token.as_bytes()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("spawn_failed: {e}"));
+        }
         *self.running.lock().unwrap() = Some(Running { child, port, token: token.clone() });
         Ok((port, token))
     }
@@ -189,11 +198,12 @@ impl Local {
     pub fn stop(&self) {
         let Some(mut running) = self.running.lock().unwrap().take() else { return };
         let url = format!("http://127.0.0.1:{}/api/desktop/quit", running.port);
-        let _ = reqwest::blocking::Client::new()
-            .post(url)
-            .header("x-nibloft-desktop-token", &running.token)
-            .timeout(Duration::from_secs(3))
-            .send();
+        if let Ok(client) = reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build() {
+            let ready = client.get(readiness_url(running.port)).timeout(Duration::from_secs(2)).send();
+            if ready.is_ok_and(|res| res.status().is_success() && proves_readiness(res.headers(), &running.token)) {
+                let _ = client.post(url).header("x-nibloft-desktop-token", &running.token).timeout(Duration::from_secs(3)).send();
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = running.child.try_wait() {
@@ -206,13 +216,28 @@ impl Local {
     }
 }
 
-async fn wait_until_ready(port: u16) -> Result<(), String> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(2)).build().map_err(|e| e.to_string())?;
-    let url = format!("http://127.0.0.1:{port}/api/health");
+fn readiness_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/api/desktop/ready")
+}
+
+fn proves_readiness(headers: &reqwest::header::HeaderMap, token: &str) -> bool {
+    let proof = format!("{:x}", Sha256::digest(token.as_bytes()));
+    headers.get("x-nibloft-desktop-instance").and_then(|value| value.to_str().ok()) == Some(proof.as_str())
+}
+
+async fn wait_until_ready(port: u16, token: &str) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = readiness_url(port);
     let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         if let Ok(res) = client.get(&url).send().await {
-            if res.status().is_success() {
+            // A response from some other listener on this port must not receive the desktop token.
+            if res.status().is_success() && proves_readiness(res.headers(), token) {
                 return Ok(());
             }
         }
@@ -227,7 +252,8 @@ pub async fn sign_in_url(port: u16, token: &str) -> Result<String, String> {
     struct Ticket {
         ticket: String,
     }
-    let res = reqwest::Client::new()
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
+    let res = client
         .post(format!("http://127.0.0.1:{port}/api/desktop/ticket"))
         .header("x-nibloft-desktop-token", token)
         .timeout(Duration::from_secs(10))

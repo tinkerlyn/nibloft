@@ -1,13 +1,13 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { asc, eq } from "drizzle-orm";
 import { users } from "../db/schema.js";
-import { HttpError } from "../http.js";
+import { HttpError, requireUser } from "../http.js";
+import { requireDesktopToken } from "../auth/desktop-token.js";
 import { requestLocale } from "../i18n.js";
 import { createUser } from "../users.js";
 import { startSession } from "./session-cookie.js";
 import { createDesktopSync, SyncError } from "../desktop-sync.js";
-import { requireUser } from "../http.js";
 import { requireWorkspaceRole } from "../permissions.js";
 
 /** How long a ticket can be used, once. */
@@ -15,28 +15,25 @@ const TICKET_TTL_MS = 60_000;
 
 /**
  * Signing in on the desktop app's local mode, where Nibloft runs on the computer for one person and has no password
- * to type. Only registered when the app started the server with NIBLOFT_DESKTOP_TOKEN (see config.ts).
+ * to type. Only registered when the server starts with a desktop token (see config.ts).
  *
  * 1. The app asks for a ticket with the token, from Rust: `POST /api/desktop/ticket`, header `x-nibloft-desktop-token`.
  * 2. Its window opens `GET /api/desktop/session?ticket=…`, which signs in (creating the account on the first launch)
  *    and goes to the home page.
  *
- * The token never goes through the web view or the logs; a ticket that shows up in a log has already been used.
+ * Only the one-time ticket reaches the web view. The server skips request logging for its exchange.
  */
 export const desktopRoutes: FastifyPluginAsync = async (app) => {
   const desktop = app.config.desktop;
   if (!desktop) return;
-  const expected = Buffer.from(desktop.token);
   const tickets = new Map<string, number>();
 
-  const sameToken = (value: unknown) => {
-    if (typeof value !== "string") return false;
-    const given = Buffer.from(value);
-    return given.length === expected.length && timingSafeEqual(given, expected);
-  };
+  // The launcher checks that its own child is listening before it sends the token over loopback.
+  const instance = createHash("sha256").update(desktop.token).digest("hex");
+  app.get("/ready", async (_req, reply) => reply.header("x-nibloft-desktop-instance", instance).code(204).send());
 
   app.post("/ticket", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req) => {
-    if (!sameToken(req.headers["x-nibloft-desktop-token"])) throw new HttpError(404, "not_found", "Not found");
+    requireDesktopToken(req.headers["x-nibloft-desktop-token"], desktop.token);
     const now = Date.now();
     for (const [t, exp] of tickets) if (exp < now) tickets.delete(t);
     const ticket = randomBytes(24).toString("base64url");
@@ -46,7 +43,7 @@ export const desktopRoutes: FastifyPluginAsync = async (app) => {
 
   // The app is quitting: close the database cleanly (on Windows, killing the process can't be caught).
   app.post("/quit", async (req, reply) => {
-    if (!sameToken(req.headers["x-nibloft-desktop-token"])) throw new HttpError(404, "not_found", "Not found");
+    requireDesktopToken(req.headers["x-nibloft-desktop-token"], desktop.token);
     reply.raw.once("finish", () => setImmediate(() => process.emit("SIGTERM")));
     return { ok: true };
   });

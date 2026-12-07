@@ -31,8 +31,8 @@ export interface Config {
   /** Sends a Content-Security-Policy with the interface. Off with CONTENT_SECURITY_POLICY=off. */
   contentSecurityPolicy?: boolean;
   /**
-   * Set by the desktop app when it runs Nibloft on the computer (NIBLOFT_DESKTOP_TOKEN, at least 32 characters): the
-   * app signs its user in without a password (`routes/desktop.ts`). Never set on a server.
+   * Set when the desktop app runs Nibloft on the computer: it signs its user in without a password
+   * (`routes/desktop.ts`). The token must be at least 32 characters long.
    */
   desktop?: { token: string; userName: string } | null;
   /** Attached files in an S3-compatible bucket (FILES_S3_*) rather than in the data folder. */
@@ -83,9 +83,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const port = Number(env.PORT ?? 3000);
   const appUrl = (env.APP_URL ?? `http://localhost:${port}`).replace(/\/+$/, "");
+  const desktop = desktopConfig(env);
   return {
     port,
-    host: env.HOST ?? "0.0.0.0",
+    host: desktop ? "127.0.0.1" : (env.HOST ?? "0.0.0.0"),
     dataDir: path.resolve(env.DATA_DIR ?? "./data"),
     appUrl,
     appSecret,
@@ -101,7 +102,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     trustProxy: trustProxy(env.TRUST_PROXY),
     contentSecurityPolicy: !/^(off|false|no|0)$/i.test(env.CONTENT_SECURITY_POLICY?.trim() ?? ""),
     notionApiUrl: (env.NOTION_API_URL ?? "https://api.notion.com").replace(/\/+$/, ""),
-    desktop: desktopConfig(env),
+    desktop,
     files: s3SettingsFromEnv(env),
     sourceCodeUrl: sourceCodeUrl(env.SOURCE_CODE_URL),
     sessionHintCookieDomain: sessionHintCookieDomain(env.SESSION_HINT_COOKIE_DOMAIN, appUrl),

@@ -6,6 +6,7 @@ import { HttpError, parseBody, requireAdmin, requireUser } from "../http.js";
 import { requestLocale } from "../i18n.js";
 import { createUser, toPublicUser } from "../users.js";
 import { startSession } from "./session-cookie.js";
+import { requireDesktopToken } from "../auth/desktop-token.js";
 import { passkeySite } from "./passkeys.js";
 import { audit } from "../audit.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
@@ -46,6 +47,8 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
 
   // Creates the first administrator. Closed for good once any account exists.
   app.post("/setup", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+    // The local app signs in as the first administrator, so only it can authorize creating that account.
+    if (app.config.desktop) requireDesktopToken(req.headers["x-nibloft-desktop-token"], app.config.desktop.token);
     const input = parseBody(setupInput, req.body);
     if (hasUsers()) throw new HttpError(409, "already_setup", t("error.alreadySetup"));
     const user = await createUser(db, { ...input, role: "admin", locale: input.locale ?? requestLocale(req) });

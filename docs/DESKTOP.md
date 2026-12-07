@@ -57,10 +57,11 @@ background (`src/local.rs`):
   `~/Library/Application Support/app.nibloft.desktop`, `~/.local/share/app.nibloft.desktop`), next to its log
   (`local/server.log`) and its settings (`local/settings.json`: the port, and the `APP_SECRET` drawn at the first
   launch).
-- Signing in needs no password: at each launch the app gives the server a random token (`NIBLOFT_DESKTOP_TOKEN`),
-  asks it for a one-time ticket with that token, then opens `/api/desktop/session?ticket=…`, which signs in to the
-  computer's account (created at the first launch). See `apps/server/src/routes/desktop.ts`. The token never reaches
-  the web view; a server started without it has none of these routes.
+- Signing in needs no password: at each launch the app passes a random token to its server over a private pipe
+  and verifies that the server is listening before requesting a one-time ticket over loopback.
+  The web view opens `/api/desktop/session?ticket=…` to sign in, creating the computer's account on the first
+  launch. In desktop mode, `/api/setup` also requires the
+  token. Regular servers keep their first-run setup page. See `apps/server/src/routes/desktop.ts`.
 - Quitting asks the server to close its database (`/api/desktop/quit`); if the app crashes, the server notices that
   its parent is gone and stops within 5 seconds.
 
@@ -87,10 +88,9 @@ token on both sides and keeps the space, as it is, on the computer.
 
 `scripts/prepare-local-server.mjs` gathers what is shipped, before each build: the server with its production
 dependencies and the web app in `local-server/`, and Node (checked against its published checksum) in
-`src-tauri/binaries/`. It runs by itself before `tauri build` and `tauri dev`. **Pages from a server get no access to the
-app**: Tauri only lets the built-in picker call the app's commands (`capabilities/default.json` lists local pages
-only), and a page from a server that tries is refused. A Nibloft server, or a page pretending to be one, can't read
-the list of servers or open anything on the computer.
+`src-tauri/binaries/`. It runs by itself before `tauri build` and `tauri dev`. The built-in picker can call six
+desktop commands through a local-only capability (`src-tauri/capabilities/default.json`). Pages loaded from a
+server have no IPC permissions, including for the app's saved server list and local server controls.
 
 Saved servers live in `profiles.json`, in `%APPDATA%\app.nibloft.desktop` (Windows),
 `~/Library/Application Support/app.nibloft.desktop` (macOS) or `~/.config/app.nibloft.desktop` (Linux). No password

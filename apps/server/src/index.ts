@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { buildApp } from "./app.js";
 import { purgeExpiredSessions } from "./auth/sessions.js";
@@ -9,7 +10,10 @@ import { purgeAnnotationTombstones } from "./annotations.js";
 import { loadConfig } from "./config.js";
 import { openDb } from "./db/index.js";
 
-const config = loadConfig();
+// The desktop app sends its token through a private pipe before the server starts listening.
+const desktopToken = process.argv.includes("--desktop") ? readFileSync(0, "utf8").trim() : undefined;
+if (desktopToken === "") throw new Error("Missing desktop token on stdin.");
+const config = loadConfig(desktopToken !== undefined ? { ...process.env, NIBLOFT_DESKTOP_TOKEN: desktopToken } : process.env);
 const db = openDb(path.join(config.dataDir, "nibloft.db"));
 const app = await buildApp({ db, config, logger: true });
 

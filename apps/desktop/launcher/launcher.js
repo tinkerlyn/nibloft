@@ -1,7 +1,7 @@
 // The server picker shown before a Nibloft server is opened. Plain JavaScript, no build step:
-// it talks to the Rust side through window.__TAURI__ (see src-tauri/src/lib.rs).
+// It uses the same invoke entry point as @tauri-apps/api without adding a launcher build step.
 
-const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+const invoke = (cmd, args = {}) => window.__TAURI_INTERNALS__.invoke(cmd, args);
 
 const TEXT = {
   fr: {

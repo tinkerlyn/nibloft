@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "launcher",
   "description": "What the built-in server picker may call. Pages loaded from a Nibloft server get no access to the app.",
-  "windows": ["main"],
+  "webviews": ["main"],
   "local": true,
-  "permissions": ["core:default"]
+  "permissions": ["allow-launcher-state", "allow-check-server", "allow-add-server", "allow-remove-server", "allow-open-server", "allow-open-local"]
 }
