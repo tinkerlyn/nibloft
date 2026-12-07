@@ -6,7 +6,7 @@ import { fileStore } from "../files.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
 import { requireWorkspaceRole } from "../permissions.js";
-import { applyChanges, changesSince, currentSeq, isAttachmentId, type SyncChange } from "../sync.js";
+import { applyChanges, changesSince, currentSeq, isAttachmentId, recordUpload, type SyncChange } from "../sync.js";
 
 const id = z.string().min(1).max(100);
 const ms = z.number().int().nonnegative();
@@ -130,6 +130,8 @@ export const syncRoutes: FastifyPluginAsync = async (app) => {
     // An attachment never changes: one that exists keeps its file.
     if (app.db.select({ id: attachments.id }).from(attachments).where(eq(attachments.id, id)).get()) return { ok: true };
     await fileStore(app.config.dataDir).putBuffer(id, req.body);
+    // Only this person's next push to this space can attach it.
+    recordUpload(app.db, id, req.params.workspaceId, user.id);
     return { ok: true };
   });
 };

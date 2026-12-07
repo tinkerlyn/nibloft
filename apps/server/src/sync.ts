@@ -16,6 +16,10 @@ import type { CoverCredit, PropertiesView } from "@nibloft/shared";
  * - comment threads and comments are kept whole from the side that changed them last. On a server, a push can only
  *   add, change or delete its own comments.
  *
+ * A push only reaches the space it is for: a page goes at the root of the space or under one of its pages (a row
+ * only under a database), a column or a view never changes database, and a relation only points to a database the
+ * pusher could link to through the API.
+ *
  * People are sent along with the changes that name them (`users`): the desktop app creates a disabled account for
  * each one it doesn't know, so that comments keep their author.
  *
@@ -29,7 +33,9 @@ import { cleanPdfPageCache } from "./pdf.js";
 import { hashPassword } from "./auth/password.js";
 import type { Collab } from "./collab.js";
 import { editContent, encodeContent } from "./collab.js";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
+import { getChain, getPageRole, isTrashed } from "./permissions.js";
+import { atLeast } from "@nibloft/shared";
 import { attachments, commentThreads, comments, databaseProperties, databaseViews, pages, syncChanges, syncLinks, syncState, users } from "./db/schema.js";
 
 /** The fields of a page kept from the side that changed them last, as named in `field_clock`. */
@@ -310,24 +316,28 @@ export function changesSince(
           .map((r) => [r.id, r])
       : [],
   );
+  // Columns and views belong to a database: they count only while it is in this space (one moved to another space is
+  // gone from this one, like its pages).
   const propRows = new Map(
     ids("property").length
       ? db
-          .select()
+          .select({ r: databaseProperties })
           .from(databaseProperties)
-          .where(inArray(databaseProperties.id, ids("property")))
+          .innerJoin(pages, eq(pages.id, databaseProperties.databaseId))
+          .where(and(inArray(databaseProperties.id, ids("property")), eq(pages.workspaceId, workspaceId)))
           .all()
-          .map((r) => [r.id, r])
+          .map(({ r }) => [r.id, r])
       : [],
   );
   const viewRows = new Map(
     ids("view").length
       ? db
-          .select()
+          .select({ r: databaseViews })
           .from(databaseViews)
-          .where(inArray(databaseViews.id, ids("view")))
+          .innerJoin(pages, eq(pages.id, databaseViews.databaseId))
+          .where(and(inArray(databaseViews.id, ids("view")), eq(pages.workspaceId, workspaceId)))
           .all()
-          .map((r) => [r.id, r])
+          .map(({ r }) => [r.id, r])
       : [],
   );
   // Attachments and threads belong to a page, comments to a thread: they count only while it is in this space.
@@ -413,6 +423,16 @@ function knownUser(db: Db, id: string | null): string | null {
   return db.select({ id: users.id }).from(users).where(eq(users.id, id)).get() ? id : null;
 }
 
+/**
+ * Who a pushed object is by. On a server it is always the one who pushed: what the peer says is left out, so that a
+ * push can't put a page, a file or a resolved thread under someone else's name. (The desktop app sends its changes
+ * under the account it has on the server, so what its person made shows as theirs.) The desktop app, applying the
+ * server's changes, keeps the names they carry.
+ */
+function authorOf(db: Db, opts: ApplyOptions, id: string | null): string | null {
+  return opts.pusher ?? knownUser(db, id);
+}
+
 /** Merges the incoming fields and cells into the page as it is here. Returns the fields to write, or null if nothing changes. */
 export function mergePage(
   local: SyncPage,
@@ -485,6 +505,93 @@ export interface ApplyOptions {
   pusher?: string;
   /** The desktop app, applying the server's changes: pages the server moved between two synced spaces follow. */
   followMoves?: boolean;
+  /** Filled with the pages the changes moved, trashed or deleted for good, for the caller to act on (open editors…). */
+  relocated?: Set<string>;
+}
+
+/** The sync_state key that records who uploaded an attached file through sync, and for which space. */
+const uploadKey = (id: string) => `upload:${id}`;
+
+/**
+ * Records a file uploaded before the push that adds its attachment: on a server, a push only attaches files its
+ * pusher uploaded for that space, so that a file left in storage (by an attachment deleted, say) can't be attached
+ * again by someone who knows its id.
+ */
+export function recordUpload(db: Db, id: string, workspaceId: string, userId: string): void {
+  const value = JSON.stringify({ workspaceId, userId });
+  db.insert(syncState)
+    .values({ key: uploadKey(id), value })
+    .onConflictDoUpdate({ target: syncState.key, set: { value } })
+    .run();
+}
+
+function uploadedBy(db: Db, id: string): { workspaceId: string; userId: string } | null {
+  const value = db
+    .select({ value: syncState.value })
+    .from(syncState)
+    .where(eq(syncState.key, uploadKey(id)))
+    .get()?.value;
+  try {
+    return value ? (JSON.parse(value) as { workspaceId: string; userId: string }) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keys of a column's config that only a relation has (its target, its other side, its sub-item role). */
+const RELATION_KEYS = ["databaseId", "twinPropertyId", "role"] as const;
+
+/**
+ * Whether a page of the space may be at this place: at the root or under a page of the same space, never under
+ * itself or one of its subpages, and a row only under a database. A page under a page of another space would show
+ * there (a row in its database, feeding its rollups and automations), so the peer can't put one there.
+ */
+function placeable(tx: DbLike, workspaceId: string, pageId: string, parentId: string | null, kind: SyncPage["kind"]): boolean {
+  if (parentId === null) return kind !== "row";
+  const parent = tx.select({ ws: pages.workspaceId, kind: pages.kind }).from(pages).where(eq(pages.id, parentId)).get();
+  if (!parent || parent.ws !== workspaceId) return false;
+  if (kind === "row" && parent.kind !== "database") return false;
+  let up: string | null = parentId;
+  for (let depth = 0; up && depth < 1000; depth++) {
+    if (up === pageId) return false;
+    up = tx.select({ parentId: pages.parentId }).from(pages).where(eq(pages.id, up)).get()?.parentId ?? null;
+  }
+  return true;
+}
+
+/** The pages of a batch, each after its parent when both are in it: a page made offline can be under one made with it. */
+function parentsFirst<T extends { id: string; data: { parentId: string | null } }>(list: T[]): T[] {
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const seen = new Set<string>();
+  const out: T[] = [];
+  const visit = (c: T) => {
+    if (seen.has(c.id)) return;
+    seen.add(c.id);
+    const parent = c.data.parentId ? byId.get(c.data.parentId) : undefined;
+    if (parent) visit(parent);
+    out.push(c);
+  };
+  for (const c of list) visit(c);
+  return out;
+}
+
+/**
+ * On a server, a relation column whose target changes must point where the pusher could link it through the API: a
+ * database they can see, one they can edit when the link is two-way, with its other side in that database.
+ */
+function relationAllowed(db: Db, pusher: string, col: SyncColumn, before: { type: string; config: Record<string, unknown> } | undefined): boolean {
+  if (col.type !== "relation") return true;
+  const target = typeof col.config.databaseId === "string" ? col.config.databaseId : null;
+  const twin = typeof col.config.twinPropertyId === "string" ? col.config.twinPropertyId : null;
+  // Unchanged only if it already was this relation: a column turned into one is checked like a new one.
+  if (before?.type === "relation" && before.config.databaseId === col.config.databaseId && (before.config.twinPropertyId ?? null) === twin) return true;
+  if (!target) return !twin;
+  const kind = db.select({ kind: pages.kind }).from(pages).where(eq(pages.id, target)).get()?.kind;
+  if (kind !== "database" || !atLeast(getPageRole(db, pusher, target), twin ? "editor" : "viewer")) return false;
+  if (!twin) return true;
+  // The other side may come later in the same push (both databases made offline); one that exists is in the target.
+  const other = db.select({ databaseId: databaseProperties.databaseId }).from(databaseProperties).where(eq(databaseProperties.id, twin)).get();
+  return !other || other.databaseId === target;
 }
 
 /** Ids of attachments are used as file names: only the server's own kind (UUIDs) are taken. */
@@ -516,7 +623,9 @@ export async function applyChanges(
 ): Promise<number> {
   let applied = 0;
   const order = { page: 0, property: 1, view: 2, attachment: 3, thread: 4, comment: 5 } as const;
-  const upserts = changes.filter((c) => !c.deleted).sort((a, b) => order[a.entity] - order[b.entity]);
+  const sorted = changes.filter((c) => !c.deleted).sort((a, b) => order[a.entity] - order[b.entity]);
+  const pageUpserts = sorted.filter((c): c is Extract<SyncChange, { entity: "page"; data: SyncPage }> => c.entity === "page" && !c.deleted);
+  const upserts: SyncChange[] = [...parentsFirst(pageUpserts), ...sorted.filter((c) => c.entity !== "page")];
   const deletions = changes.filter((c) => c.deleted).sort((a, b) => order[b.entity] - order[a.entity]);
   const contentToMerge: { id: string; update: Uint8Array }[] = [];
   const filesToRemove: string[] = [];
@@ -532,6 +641,10 @@ export async function applyChanges(
     for (const c of upserts) {
       if (c.entity !== "attachment" || c.deleted || !dataDir || !isAttachmentId(c.id) || c.data.id !== c.id) continue;
       if (db.select({ id: attachments.id }).from(attachments).where(eq(attachments.id, c.id)).get()) continue;
+      if (opts.pusher) {
+        const upload = uploadedBy(db, c.id);
+        if (upload?.workspaceId !== workspaceId || upload.userId !== opts.pusher) continue;
+      }
       const store = fileStore(dataDir);
       let here = (await store.size(c.id)) !== null;
       if (!here && opts.fetchFile) {
@@ -564,10 +677,13 @@ export async function applyChanges(
                 filename: a.filename,
                 mimeType: a.mimeType,
                 size: a.size,
-                createdBy: knownUser(db, a.createdBy),
+                createdBy: authorOf(db, opts, a.createdBy),
                 createdAt: new Date(a.createdAt),
               })
               .onConflictDoNothing()
+              .run();
+            tx.delete(syncState)
+              .where(eq(syncState.key, uploadKey(a.id)))
               .run();
             applied++;
             continue;
@@ -577,12 +693,15 @@ export async function applyChanges(
             if (th.id !== c.id || !pageIn(tx, th.pageId)) continue;
             const row = tx.select().from(commentThreads).where(eq(commentThreads.id, th.id)).get();
             if (row && row.pageId !== th.pageId) continue;
+            // Resolved by whoever resolved it here; on a server, a thread resolved by the push is the pusher's.
+            const sameResolution = !!row && (row.resolvedAt?.getTime() ?? null) === th.resolvedAt;
+            const resolvedBy = th.resolvedAt === null ? null : opts.pusher && sameResolution ? row!.resolvedBy : authorOf(db, opts, th.resolvedBy);
             const values = {
               anchorStart: th.anchorStart,
               anchorEnd: th.anchorEnd,
               quote: th.quote,
               resolvedAt: date(th.resolvedAt),
-              resolvedBy: knownUser(db, th.resolvedBy),
+              resolvedBy,
               syncClock: th.syncClock,
             };
             if (!row)
@@ -634,6 +753,7 @@ export async function applyChanges(
               row = { ...row, workspaceId };
             }
             if (!row) {
+              if (!placeable(tx, workspaceId, p.id, p.parentId, p.kind)) continue;
               tx.insert(pages)
                 .values({
                   id: p.id,
@@ -647,10 +767,11 @@ export async function applyChanges(
                   coverPosition: p.coverPosition,
                   coverCredit: p.coverCredit ?? null,
                   position: p.position,
-                  createdBy: knownUser(db, p.createdBy),
+                  createdBy: authorOf(db, opts, p.createdBy),
+                  ...(opts.pusher ? { updatedBy: opts.pusher } : {}),
                   createdAt: new Date(p.createdAt),
                   deletedAt: date(p.deletedAt),
-                  deletedBy: knownUser(db, p.deletedBy),
+                  deletedBy: p.deletedAt === null ? null : authorOf(db, opts, p.deletedBy),
                   props: p.props,
                   template: p.template,
                   defaultTemplateId: p.defaultTemplateId,
@@ -666,10 +787,24 @@ export async function applyChanges(
               continue;
             }
             const merged = mergePage(toSyncPage(row), p);
+            // A move (or a change of kind) to a place it can't be is left out, the rest of the change is kept. The
+            // field keeps its clock here, so that the move comes again with the page's next change.
+            if (merged && ("parentId" in merged.fields || "kind" in merged.fields)) {
+              const parentId = "parentId" in merged.fields ? (merged.fields.parentId as string | null) : row.parentId;
+              const kind = "kind" in merged.fields ? (merged.fields.kind as SyncPage["kind"]) : row.kind;
+              if (!placeable(tx, workspaceId, p.id, parentId, kind)) {
+                for (const f of ["parentId", "kind"] as const) {
+                  delete merged.fields[f];
+                  if (row.fieldClock?.[f] === undefined) delete merged.fieldClock[f];
+                  else merged.fieldClock[f] = row.fieldClock[f];
+                }
+              }
+            }
             if (merged) {
               const f = merged.fields;
               const set: Partial<typeof pages.$inferInsert> = { fieldClock: merged.fieldClock, props: merged.props };
               if ("parentId" in f) set.parentId = f.parentId as string | null;
+              if ("parentId" in f || ("deletedAt" in f && f.deletedAt !== null)) opts.relocated?.add(p.id);
               if ("kind" in f) set.kind = f.kind as SyncPage["kind"];
               if ("title" in f) set.title = f.title as string;
               if ("icon" in f) set.icon = f.icon as string | null;
@@ -679,26 +814,41 @@ export async function applyChanges(
               if ("coverPosition" in f) set.coverPosition = f.coverPosition as number;
               if ("position" in f) set.position = f.position as number;
               if ("deletedAt" in f) set.deletedAt = date(f.deletedAt as number | null);
-              if ("deletedBy" in f) set.deletedBy = knownUser(db, f.deletedBy as string | null);
+              // On a server, the page is trashed (or put back) by the pusher, whoever the peer names.
+              if (opts.pusher) {
+                if ("deletedAt" in f) set.deletedBy = f.deletedAt === null ? null : opts.pusher;
+              } else if ("deletedBy" in f) set.deletedBy = knownUser(db, f.deletedBy as string | null);
               if ("template" in f) set.template = f.template as boolean;
               if ("defaultTemplateId" in f) set.defaultTemplateId = f.defaultTemplateId as string | null;
               if ("locked" in f) set.locked = Boolean(f.locked);
               if ("description" in f) set.description = (f.description as string | undefined) ?? "";
               if ("propertiesView" in f) set.propertiesView = (f.propertiesView as PropertiesView | undefined) ?? "all";
+              if (opts.pusher) set.updatedBy = opts.pusher;
               tx.update(pages).set(set).where(eq(pages.id, p.id)).run();
               applied++;
             }
             if (p.content && mergeContent(row.contentState, p.content)) {
               contentToMerge.push({ id: p.id, update: new Uint8Array(Buffer.from(p.content, "base64")) });
-              if (!merged) applied++;
+              if (!merged) {
+                if (opts.pusher) tx.update(pages).set({ updatedBy: opts.pusher }).where(eq(pages.id, p.id)).run();
+                applied++;
+              }
             }
           } else {
             const col = c.data;
             const table = c.entity === "property" ? databaseProperties : databaseViews;
-            const db_ = tx.select({ ws: pages.workspaceId }).from(pages).where(eq(pages.id, col.databaseId)).get();
-            if (!db_ || db_.ws !== workspaceId || col.id !== c.id) continue;
+            const db_ = tx.select({ ws: pages.workspaceId, kind: pages.kind }).from(pages).where(eq(pages.id, col.databaseId)).get();
+            if (!db_ || db_.ws !== workspaceId || db_.kind !== "database" || col.id !== c.id) continue;
             const row = tx.select().from(table).where(eq(table.id, col.id)).get();
-            const values = { databaseId: col.databaseId, name: col.name, type: col.type, config: col.config, position: col.position, syncClock: col.syncClock };
+            // A column or a view never changes database: one of another database, maybe of another space, stays there.
+            if (row && row.databaseId !== col.databaseId) continue;
+            if (c.entity === "property" && opts.pusher && !relationAllowed(db, opts.pusher, col, row)) continue;
+            // On a server, a column that isn't a relation keeps no relation settings, which would count once it became one.
+            const config =
+              c.entity === "property" && opts.pusher && col.type !== "relation"
+                ? Object.fromEntries(Object.entries(col.config).filter(([k]) => !(RELATION_KEYS as readonly string[]).includes(k)))
+                : col.config;
+            const values = { name: col.name, type: col.type, config, position: col.position, syncClock: col.syncClock };
             // A linked view's views need its page, in this space (pages come first in a batch).
             const owner =
               c.entity === "view" && col.ownerPageId && col.ownerBlockId
@@ -709,7 +859,7 @@ export async function applyChanges(
             if (!owner) continue;
             if (!row) {
               tx.insert(table)
-                .values({ id: col.id, createdAt: new Date(col.createdAt), ...values, ...owner })
+                .values({ id: col.id, databaseId: col.databaseId, createdAt: new Date(col.createdAt), ...values, ...owner })
                 .run();
               applied++;
             } else if (col.syncClock > row.syncClock) {
@@ -718,6 +868,16 @@ export async function applyChanges(
             }
           }
         }
+        // On a server, a push deletes for good only pages in the trash (themselves or through a page above them), as
+        // the API does: the desktop app sends the deletion of a page emptied from its trash, and of its subpages. A
+        // page still in use here goes to the trash instead, so that a push can't make it vanish at once. Decided
+        // before any deletion, since a subpage's deletion may come after its trashed parent is gone.
+        const forGood = new Set(
+          deletions
+            .filter((c) => c.entity === "page")
+            .map((c) => c.id)
+            .filter((id) => !opts.pusher || isTrashed(getChain(db, id))),
+        );
         for (const c of deletions) {
           if (c.entity === "attachment") {
             const row = tx.select({ pageId: attachments.pageId }).from(attachments).where(eq(attachments.id, c.id)).get();
@@ -757,8 +917,20 @@ export async function applyChanges(
           if (c.entity === "page") {
             const row = tx.select({ ws: pages.workspaceId }).from(pages).where(eq(pages.id, c.id)).get();
             if (row?.ws !== workspaceId) continue;
+            if (!forGood.has(c.id)) {
+              // On a server, a page still in use goes to the trash rather than away for good (see forGood).
+              tx.update(pages).set({ deletedAt: new Date(), deletedBy: opts.pusher }).where(eq(pages.id, c.id)).run();
+              opts.relocated?.add(c.id);
+              applied++;
+              continue;
+            }
+            // Its files go with it (their rows go with the page): left in storage, they could be attached again.
+            if (dataDir)
+              for (const a of tx.select({ id: attachments.id }).from(attachments).where(eq(attachments.pageId, c.id)).all())
+                if (isAttachmentId(a.id)) filesToRemove.push(a.id);
             // Columns, views and rows of a database go with it; rows' pages are its children.
             tx.delete(pages).where(eq(pages.id, c.id)).run();
+            opts.relocated?.add(c.id);
             cleanThumbnails = true;
             applied++;
           } else {
