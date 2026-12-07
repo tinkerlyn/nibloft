@@ -25,6 +25,7 @@ import { randomBytes } from "node:crypto";
 import * as Y from "yjs";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { fileStore, keepFiles } from "./files.js";
+import { cleanPdfPageCache } from "./pdf.js";
 import { hashPassword } from "./auth/password.js";
 import type { Collab } from "./collab.js";
 import { editContent, encodeContent } from "./collab.js";
@@ -519,6 +520,7 @@ export async function applyChanges(
   const deletions = changes.filter((c) => c.deleted).sort((a, b) => order[b.entity] - order[a.entity]);
   const contentToMerge: { id: string; update: Uint8Array }[] = [];
   const filesToRemove: string[] = [];
+  let cleanThumbnails = false;
 
   if (opts.users && !opts.pusher) await addPeople(db, opts.users);
   // Files first, outside the transaction: an attachment is added only once its file is here.
@@ -722,6 +724,7 @@ export async function applyChanges(
             if (!row || !pageIn(tx, row.pageId)) continue;
             tx.delete(attachments).where(eq(attachments.id, c.id)).run();
             if (dataDir && isAttachmentId(c.id)) filesToRemove.push(c.id);
+            cleanThumbnails = true;
             applied++;
             continue;
           }
@@ -756,6 +759,7 @@ export async function applyChanges(
             if (row?.ws !== workspaceId) continue;
             // Columns, views and rows of a database go with it; rows' pages are its children.
             tx.delete(pages).where(eq(pages.id, c.id)).run();
+            cleanThumbnails = true;
             applied++;
           } else {
             const table = c.entity === "property" ? databaseProperties : databaseViews;
@@ -771,11 +775,13 @@ export async function applyChanges(
     release();
   }
 
-  if (dataDir)
+  if (dataDir) {
     for (const id of filesToRemove)
       await fileStore(dataDir)
         .remove(id)
         .catch(() => undefined);
+    if (cleanThumbnails) await cleanPdfPageCache(db, dataDir).catch(() => undefined);
+  }
 
   // Content goes through the live editing server when someone has the page open, so their editor gets it too.
   for (const { id, update } of contentToMerge) {

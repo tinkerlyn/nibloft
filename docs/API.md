@@ -190,7 +190,7 @@ Operators, by column type:
 | `POST /api/pages/:id/attachments` | Uploads a file (`multipart/form-data`, field `file`): `{ "attachment": { "id", "filename", "url" } }`. Put its `url` in the content (`![photo](/api/attachments/…)`) or in a file column. |
 | `GET /api/attachments/:id` | Downloads it (`?download` to save it under its name). An image with `?w=640` comes back at most that wide (320, 640, 1280 or 1920: the next one up), as a compressed WebP; the original when it can't be made smaller. |
 | `GET /api/attachments/:id/info` | What the reader needs: `{ "file": { "id", "filename", "mimeType", "size", "sha256", "pageCount", "url", "createdAt" }, "page": { "id", "title", "icon", "kind" }, "workspace": { "id", "name", "kind" }, "permissions": { "role", "canAnnotate", "canEditAll" } }`. `pageCount` is null when the server can't count the pages (not a PDF, no poppler). |
-| `GET /api/attachments/:id/thumbnail?page=0&width=320` | A page of a PDF as a PNG (widths 160, 320, 640, 1280, 1920: the next one up). 404 for a page that doesn't exist or a file that isn't a PDF, 501 when the server has no `pdftoppm`. |
+| `GET /api/attachments/:id/thumbnail?page=0&width=320` | A zero-based PDF page as a PNG. The longest edge is capped at a size from 160, 320, 640, 1280 or 1920 pixels. A positive integer width rounds up to the next size and clamps at 1920. Invalid parameters or a page outside the PDF return 400. A file that cannot be read as a PDF returns 404. Missing Poppler tools return 501. Each user can make 60 requests per minute (429 beyond that). A busy render queue returns 503. |
 
 ### Annotations
 

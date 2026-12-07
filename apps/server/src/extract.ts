@@ -1,19 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { asc, eq } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import { attachments } from "./db/schema.js";
 import { fileStore } from "./files.js";
-
-const run = promisify(execFile);
+import { DocumentQueueFull, inspectPdf, withDocumentTool } from "./document-tools.js";
 
 /** Text kept per file, enough for search. */
 const MAX_TEXT = 200_000;
 /** Pages of a scanned PDF that go through OCR. */
 const MAX_OCR_PAGES = 20;
+const OCR_DPI = 200;
+const MAX_OCR_EDGE = 2400;
 const STEP_TIMEOUT = 120_000;
 
 const TEXT_TYPES = /^(text\/|application\/(json|xml|csv))/;
@@ -27,20 +26,22 @@ export interface ExtractTools {
   ocr: string | null;
 }
 
-async function has(cmd: string, args: string[]) {
-  try {
-    return (await run(cmd, args, { timeout: 10_000 })).stdout + "";
-  } catch {
-    return null;
-  }
-}
-
 /** Which tools this server has. Without them, files keep waiting and are read once the tools are installed. */
 export async function detectTools(wanted = process.env.OCR_LANGS ?? "fra+eng"): Promise<ExtractTools> {
-  const [pdftotext, pdftoppm, langs] = await Promise.all([has("pdftotext", ["-v"]), has("pdftoppm", ["-v"]), has("tesseract", ["--list-langs"])]);
-  const installed = new Set((langs ?? "").split(/\s+/));
-  const usable = wanted.split("+").filter((l) => installed.has(l));
-  return { pdftotext: pdftotext !== null, pdftoppm: pdftoppm !== null, ocr: langs === null ? null : usable.join("+") || "eng" };
+  return withDocumentTool(async (exec) => {
+    const probe = (cmd: Parameters<typeof exec>[0], args: string[]) =>
+      exec(cmd, args, 10_000).then(
+        ({ stdout }) => stdout.toString(),
+        () => null,
+      );
+    const pdftotext = await probe("pdftotext", ["-v"]);
+    const pdfinfo = await probe("pdfinfo", ["-v"]);
+    const pdftoppm = await probe("pdftoppm", ["-v"]);
+    const langs = await probe("tesseract", ["--list-langs"]);
+    const installed = new Set((langs ?? "").split(/\s+/));
+    const usable = wanted.split("+").filter((l) => installed.has(l));
+    return { pdftotext: pdftotext !== null, pdftoppm: pdfinfo !== null && pdftoppm !== null, ocr: langs === null ? null : usable.join("+") || "eng" };
+  });
 }
 
 const clean = (text: string) =>
@@ -52,8 +53,8 @@ const clean = (text: string) =>
     .slice(0, MAX_TEXT);
 
 async function ocr(file: string, langs: string) {
-  const { stdout } = await run("tesseract", [file, "-", "-l", langs], { timeout: STEP_TIMEOUT, maxBuffer: 20 * 1024 * 1024 });
-  return stdout;
+  const { stdout } = await withDocumentTool((exec) => exec("tesseract", [file, "-", "-l", langs], STEP_TIMEOUT, 20 * 1024 * 1024));
+  return stdout.toString();
 }
 
 /**
@@ -75,16 +76,29 @@ export async function extractText(file: string, mimeType: string, filename: stri
   }
   if (mimeType === "application/pdf" || /\.pdf$/i.test(filename)) {
     if (!tools.pdftotext) return { text: null, missing: true };
-    const { stdout } = await run("pdftotext", ["-enc", "UTF-8", "-l", "500", file, "-"], { timeout: STEP_TIMEOUT, maxBuffer: 50 * 1024 * 1024 });
-    const text = clean(stdout);
+    const { stdout } = await withDocumentTool((exec) => exec("pdftotext", ["-enc", "UTF-8", "-l", "500", file, "-"], STEP_TIMEOUT, 50 * 1024 * 1024));
+    const text = clean(stdout.toString());
     // Little text for its pages: a scan. Its first pages go through OCR.
     if (text.length >= 40 || !tools.ocr || !tools.pdftoppm) return { text };
+    const { count, longestEdges } = await withDocumentTool((exec) => inspectPdf(exec, file, MAX_OCR_PAGES));
+    if (count === null) return { text };
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-ocr-"));
     try {
-      await run("pdftoppm", ["-r", "200", "-gray", "-png", "-l", String(MAX_OCR_PAGES), file, path.join(dir, "p")], { timeout: STEP_TIMEOUT * 2 });
-      const parts: string[] = [];
-      for (const img of fs.readdirSync(dir).sort()) parts.push(await ocr(path.join(dir, img), tools.ocr));
-      return { text: clean(`${text}\n${parts.join("\n")}`) };
+      const img = path.join(dir, "page.png");
+      let extracted = text;
+      // Capture one bounded image at a time instead of letting Poppler write a batch of files to disk.
+      for (let page = 1; page <= Math.min(count, MAX_OCR_PAGES); page++) {
+        const n = String(page);
+        const edgeAtOcrDpi = ((longestEdges.get(page) ?? Infinity) * OCR_DPI) / 72;
+        const resolution = edgeAtOcrDpi <= MAX_OCR_EDGE ? ["-r", String(OCR_DPI)] : ["-scale-to", String(MAX_OCR_EDGE)];
+        const { stdout } = await withDocumentTool((exec) =>
+          exec("pdftoppm", ["-f", n, "-l", n, "-singlefile", "-gray", "-png", ...resolution, file], STEP_TIMEOUT, 8 * 1024 * 1024),
+        );
+        await fs.promises.writeFile(img, stdout);
+        extracted = clean(`${extracted}\n${await ocr(img, tools.ocr)}`);
+        if (extracted.length >= MAX_TEXT) break;
+      }
+      return { text: extracted };
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -141,11 +155,16 @@ export function createExtractor(db: Db, dataDir: string, log: { warn: (o: unknow
             status = text === null ? "unsupported" : "done";
           }
         } catch (err) {
+          // A full queue is temporary. Keep the attachment pending for the next wake-up.
+          if (err instanceof DocumentQueueFull) return;
           log.warn({ err, attachment: next.id }, "Couldn't read the text of a file");
         }
         if (stopped) return;
         db.update(attachments).set({ text, textStatus: status }).where(eq(attachments.id, next.id)).run();
       }
+    } catch (err) {
+      if (!(err instanceof DocumentQueueFull)) throw err;
+      tools = null;
     } finally {
       running = false;
       if (again && !stopped) {

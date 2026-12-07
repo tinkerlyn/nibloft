@@ -99,9 +99,9 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
         .all()
         .map((r) => r.id),
     );
-    // Smaller copies of images go with their attachment (they aren't counted: they are only a cache).
+    // Image variants and PDF thumbnails go with their attachment.
     await cleanImageCache(dataDir, known);
-    await cleanPdfPageCache(dataDir, known);
+    await cleanPdfPageCache(db, dataDir);
     let removed = 0;
     for (const id of ids) {
       if (known.has(id) || isFileBusy(id)) continue;

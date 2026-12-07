@@ -6,8 +6,10 @@ import type { ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { fileAnnotations } from "../src/db/schema.js";
+import { attachments, fileAnnotations } from "../src/db/schema.js";
 import { purgeAnnotationTombstones } from "../src/annotations.js";
+import { withDocumentTool } from "../src/document-tools.js";
+import { pdfPageCacheDir } from "../src/pdf.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -27,6 +29,8 @@ const hasTool = (cmd: string) => {
     return false;
   }
 };
+const hasPdfInfo = hasTool("pdfinfo");
+const hasPdfRenderer = hasPdfInfo && hasTool("pdftoppm");
 
 async function upload(c: Client, pageId: string, name: string, type: string, data: Buffer) {
   const boundary = "----nibloft";
@@ -407,19 +411,22 @@ describe("what the reader knows about a file", () => {
       workspace: { id: space, name: "Cours", kind: "shared" },
       permissions: { role: "full", canAnnotate: true, canEditAll: true },
     });
-    expect(info.file.pageCount).toBe(hasTool("pdfinfo") ? 1 : null);
+    expect(info.file.pageCount).toBe(hasPdfInfo ? 1 : null);
   });
 
   it("draws pages of PDFs when the server can, and says so when it can't", async () => {
     const thumb = `/api/attachments/${file}/thumbnail`;
-    if (hasTool("pdftoppm")) {
+    if (hasPdfRenderer) {
+      // The range check runs even if no reader has asked for the file's metadata yet.
+      expect((await boris.get(`${thumb}?page=1`)).statusCode).toBe(400);
       const res = await boris.get(`${thumb}?page=0&width=300`);
       expect(res.statusCode).toBe(200);
       expect(res.headers["content-type"]).toBe("image/png");
       expect(res.rawPayload.subarray(1, 4).toString()).toBe("PNG");
+      expect(Math.max(res.rawPayload.readUInt32BE(16), res.rawPayload.readUInt32BE(20))).toBe(320);
       // Kept: the second time comes from the cache.
       expect((await boris.get(`${thumb}?page=0&width=320`)).rawPayload.equals(res.rawPayload)).toBe(true);
-      expect((await boris.get(`${thumb}?page=40`)).statusCode).toBe(404);
+      expect(fs.readdirSync(pdfPageCacheDir(app.config.dataDir))).toHaveLength(1);
     } else {
       expect((await boris.get(`${thumb}?page=0`)).statusCode).toBe(501);
     }
@@ -427,6 +434,56 @@ describe("what the reader knows about a file", () => {
     expect((await boris.get(`/api/attachments/${text}/thumbnail`)).statusCode).toBe(404);
     expect((await eve.get(`${thumb}?page=0`)).statusCode).toBe(404);
     expect((await boris.get(`${thumb}?page=-1`)).statusCode).toBe(400);
+  });
+
+  it("rejects invalid thumbnail parameters and pages outside a stored page count", async () => {
+    const thumb = `/api/attachments/${file}/thumbnail`;
+    app.db.update(attachments).set({ pageCount: 1 }).where(eq(attachments.id, file)).run();
+    for (const query of ["page=1", "page=0.5", "page=0&page=0", "width=0", "width=3.5", "width=160&width=320"]) {
+      expect((await boris.get(`${thumb}?${query}`)).statusCode, query).toBe(400);
+    }
+    expect(fs.existsSync(pdfPageCacheDir(app.config.dataDir))).toBe(false);
+  });
+
+  it("limits thumbnail requests per reader across files and HTTP methods", async () => {
+    await share(alice, "viewer");
+    const thumb = `/api/attachments/${file}/thumbnail?page=0.5`;
+    const other = await upload(boris, page, "another.pdf", "application/pdf", fixture("rent.pdf"));
+    for (let i = 0; i < 60; i++) {
+      expect((await boris.request(i % 2 === 0 ? "GET" : "HEAD", thumb)).statusCode).toBe(400);
+    }
+    const next = await boris.get(`/api/attachments/${other}/thumbnail?page=0.5`);
+    expect(next.statusCode).toBe(429);
+    expect(next.headers["retry-after"]).toBeDefined();
+    expect((await alice.get(thumb)).statusCode).toBe(400);
+  });
+
+  it.skipIf(!hasPdfRenderer)("reports when the shared document queue is full", async () => {
+    await app.extractor.drain();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const jobs = Array.from({ length: 10 }, () => withDocumentTool(() => gate));
+    try {
+      const busy = await boris.get(`/api/attachments/${file}/thumbnail`);
+      expect(busy.statusCode).toBe(503);
+      expect(busy.headers["retry-after"]).toBeDefined();
+      expect(fs.existsSync(pdfPageCacheDir(app.config.dataDir))).toBe(false);
+    } finally {
+      release();
+      await Promise.all(jobs);
+    }
+  });
+
+  it("cleans cached thumbnails when an attachment's page is permanently deleted", async () => {
+    const dir = pdfPageCacheDir(app.config.dataDir);
+    fs.mkdirSync(dir, { recursive: true });
+    app.db.update(attachments).set({ pageCount: 1 }).where(eq(attachments.id, file)).run();
+    fs.writeFileSync(path.join(dir, `v2-${file}-0-320.png`), "");
+    fs.writeFileSync(path.join(dir, `${file}-40-320.none`), "");
+    expect((await boris.delete(`/api/pages/${page}`)).statusCode).toBe(200);
+    expect(fs.readdirSync(dir)).toEqual([`v2-${file}-0-320.png`]);
+    expect((await boris.delete(`/api/pages/${page}/permanent`)).statusCode).toBe(200);
+    expect(fs.readdirSync(dir)).toEqual([]);
   });
 });
 

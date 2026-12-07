@@ -31,12 +31,17 @@ import {
   updateReaderSettings,
   type WriteContext,
 } from "../annotations.js";
-import { attachmentSha256, pageImageWidth, pdfPageCount, pdfPageImage } from "../pdf.js";
+import { attachmentSha256, pdfPageCount, pdfPageImage } from "../pdf.js";
+import { DocumentQueueFull } from "../document-tools.js";
 import { workspaces } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 
 type Params = { id: string };
 type AnnotationParams = { id: string; annotationId: string };
+
+function thumbnailParameter(value: unknown): number {
+  return typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;
+}
 
 /** The file reader: annotations of attached files, reading positions, reader settings (see annotations.ts, docs/READER.md). */
 export const annotationRoutes: FastifyPluginAsync = async (app) => {
@@ -72,25 +77,51 @@ export const annotationRoutes: FastifyPluginAsync = async (app) => {
     };
   });
 
-  // A page of a PDF as a PNG, `?page=0&width=640` (widths: pdf.ts). 501 when the server can't draw pages: the reader
-  // then draws them itself.
-  app.get<{ Params: Params; Querystring: { page?: string; width?: string } }>("/attachments/:id/thumbnail", async (req, reply) => {
-    const user = requireUser(req);
-    const { attachment } = fileAccess(db, user.id, req.params.id);
-    const page = /^\d{1,6}$/.test(req.query.page ?? "0") ? Number(req.query.page ?? 0) : -1;
-    if (page < 0) throw new HttpError(400, "invalid_input", t("error.invalidField", { field: "page", message: "a page number from 0" }));
-    const file = await pdfPageImage(dataDir, attachment, page, pageImageWidth(req.query.width));
-    if (file === "unavailable") throw new HttpError(501, "page_render_unavailable", t("error.pageRenderUnavailable"));
-    if (!file) throw notFound();
-    const stat = await fs.promises.stat(file);
-    return reply
-      .header("content-type", "image/png")
-      .header("content-length", stat.size)
-      .header("x-content-type-options", "nosniff")
-      .header("content-security-policy", "default-src 'none'; sandbox")
-      .header("cache-control", "private, max-age=3600")
-      .send(fs.createReadStream(file));
-  });
+  app.get<{ Params: Params; Querystring: { page?: string; width?: string } }>(
+    "/attachments/:id/thumbnail",
+    {
+      preHandler: app.rateLimit({
+        max: 60,
+        timeWindow: "1 minute",
+        keyGenerator: (req) => requireUser(req).id,
+        errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
+      }),
+    },
+    async (req, reply) => {
+      const user = requireUser(req);
+      const { attachment } = fileAccess(db, user.id, req.params.id);
+      const page = thumbnailParameter(req.query.page ?? "0");
+      const width = thumbnailParameter(req.query.width ?? "320");
+      if (!Number.isSafeInteger(page)) throw new HttpError(400, "invalid_input", t("error.invalidPdfPage"));
+      if (!Number.isSafeInteger(width) || width < 1) throw new HttpError(400, "invalid_input", t("error.invalidPdfThumbnailWidth"));
+      let image: Awaited<ReturnType<typeof pdfPageImage>>;
+      try {
+        image = await pdfPageImage(db, dataDir, attachment, page, width);
+      } catch (err) {
+        if (!(err instanceof DocumentQueueFull)) throw err;
+        reply.header("retry-after", "5");
+        throw new HttpError(503, "page_render_busy", t("error.pageRenderBusy"));
+      }
+      if (image === "out_of_range") throw new HttpError(400, "invalid_input", t("error.invalidPdfPage"));
+      if (image === "unavailable") throw new HttpError(501, "page_render_unavailable", t("error.pageRenderUnavailable"));
+      if (!image) throw notFound();
+      const handle = await fs.promises.open(image.file, "r").catch((err: NodeJS.ErrnoException) => {
+        if (err.code === "ENOENT") throw notFound();
+        throw err;
+      });
+      const stat = await handle.stat().catch(async (err: unknown) => {
+        await handle.close();
+        throw err;
+      });
+      return reply
+        .header("content-type", "image/png")
+        .header("content-length", stat.size)
+        .header("x-content-type-options", "nosniff")
+        .header("content-security-policy", "default-src 'none'; sandbox")
+        .header("cache-control", "private, max-age=3600")
+        .send(handle.createReadStream());
+    },
+  );
 
   // All the live annotations, or with `?since=<cursor>` what changed after it (deleted ones as ids).
   app.get<{ Params: Params; Querystring: { since?: string } }>("/attachments/:id/annotations", async (req) => {
