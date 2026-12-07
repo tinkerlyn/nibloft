@@ -135,6 +135,10 @@ A database is a page of kind `database`; its rows are pages of kind `row`, with 
 
 `values` is keyed by column id **or name** (any case). A select option may be given by its id or its name.
 
+Writing a one-way relation requires viewer access to the related database. A two-way relation requires editor access
+because it updates the backlink. When you duplicate a row or create one from a template, inherited relations you lack
+permission to write are omitted from the new row.
+
 | Column type | Value |
 | --- | --- |
 | `title`, `text`, `url`, `email`, `phone` | `"text"` |

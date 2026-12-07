@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { atLeast, maxRole, WORKSPACE_ROLE_TO_PAGE_ROLE, type PageKind, type PageRole, type WorkspaceRole } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { effectivePagePermissions, effectiveWorkspaceMembers, groupMembers } from "./db/schema.js";
 import { notFound } from "./http.js";
 import { getPageMeta } from "./pages.js";
@@ -27,7 +27,7 @@ export interface ChainEntry {
 }
 
 /** The page followed by its ancestors, up to the root. Empty if the page does not exist. */
-export function getChain(db: Db, pageId: string): ChainEntry[] {
+export function getChain(db: DbLike, pageId: string): ChainEntry[] {
   return db.all<ChainEntry>(sql`
     WITH RECURSIVE chain(id, parent_id, workspace_id, kind, title, icon, deleted_at, depth) AS (
       SELECT id, parent_id, workspace_id, kind, title, icon, deleted_at, 0 FROM pages WHERE id = ${pageId}

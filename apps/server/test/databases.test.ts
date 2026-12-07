@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
+import { syncTwin } from "../src/databases.js";
 import { pages } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -415,6 +416,63 @@ describe("relations and rollups", () => {
     await boris.delete(`/api/databases/${s.factures.id}/properties/${s.relation.id}`);
     const twin = (await getDb(boris, s.fournisseurs.id)).properties.find((p) => p.id === s.twin.id)!;
     expect(twin.config.twinPropertyId).toBeNull();
+  });
+
+  it("only updates live rows of the related database when syncing backlinks", async () => {
+    const s = await setup();
+    const { row } = await s.add("F1", 29.99, true, s.free.id);
+    const foreign = (await boris.post(`/api/databases/${s.factures.id}/rows`)).json().row;
+    const template = (await boris.post(`/api/databases/${s.fournisseurs.id}/templates`)).json().template;
+    const page = await boris.createPage(await boris.personalWorkspace(), "Notes");
+    app.db.update(pages).set({ parentId: s.fournisseurs.id }).where(eq(pages.id, page)).run();
+    await boris.post(`/api/databases/${s.fournisseurs.id}/rows/delete`, { ids: [s.edf.id] });
+
+    const untouched = [foreign.id, template.id, page, s.edf.id];
+    const stored = (id: string) => app.db.select({ props: pages.props, updatedAt: pages.updatedAt }).from(pages).where(eq(pages.id, id)).get();
+    const before = untouched.map(stored);
+    syncTwin(app.db, s.relation, row.id, [], untouched);
+    expect(untouched.map(stored)).toEqual(before);
+
+    // A row under a trashed database is in the trash too.
+    app.db.update(pages).set({ deletedAt: new Date() }).where(eq(pages.id, s.fournisseurs.id)).run();
+    const hidden = stored(s.free.id);
+    syncTwin(app.db, s.relation, row.id, [s.free.id], []);
+    expect(stored(s.free.id)).toEqual(hidden);
+  });
+
+  it.each(["viewer", null] as const)("omits unauthorized two-way links from row copies (target access: %s)", async (role) => {
+    const s = await setup();
+    const { row } = await s.add("F1", 29.99, true, s.free.id);
+    const dbUrl = `/api/databases/${s.factures.id}`;
+    const { template } = (await boris.post(`${dbUrl}/templates`)).json();
+    const values = { [s.relation.id]: [s.free.id] };
+    const edit = await boris.patch(`${dbUrl}/rows/${template.id}`, { values });
+    expect(edit.statusCode, edit.body).toBe(200);
+    expect((await boris.put(`${dbUrl}/default-template`, { templateId: template.id })).statusCode).toBe(200);
+
+    const userId = await alice.id();
+    const share = (id: string, access: "editor" | "viewer") => boris.put(`/api/pages/${id}/shares`, { userId, role: access });
+    expect((await share(s.factures.id, "editor")).statusCode).toBe(200);
+    if (role) expect((await share(s.fournisseurs.id, role)).statusCode).toBe(200);
+    const stored = (id: string) => app.db.select({ props: pages.props, updatedAt: pages.updatedAt }).from(pages).where(eq(pages.id, id)).get();
+    const before = stored(s.free.id);
+
+    const copies = [
+      await alice.post(`${dbUrl}/rows/${row.id}/duplicate`),
+      await alice.post(`${dbUrl}/rows`, { templateId: template.id }),
+      await alice.post(`${dbUrl}/rows`),
+    ];
+    for (const copy of copies) expect(copy.statusCode, copy.body).toBe(200);
+    expect(stored(s.free.id)).toEqual(before);
+    for (const copy of copies) expect(stored(copy.json().row.id)?.props).not.toHaveProperty(s.relation.id);
+    expect((await alice.patch(`${dbUrl}/rows/${row.id}`, { values })).statusCode).toBe(404);
+
+    expect((await share(s.fournisseurs.id, "editor")).statusCode).toBe(200);
+    const allowed = await alice.post(`${dbUrl}/rows`, { templateId: template.id });
+    expect(allowed.statusCode, allowed.body).toBe(200);
+    expect(allowed.json().row.values[s.relation.id]).toEqual([s.free.id]);
+    const supplier = (await getDb(boris, s.fournisseurs.id)).rows.find((r) => r.id === s.free.id)!;
+    expect(supplier.values[s.twin.id]).toEqual([row.id, allowed.json().row.id]);
   });
 
   it("links a new row added from a view filtered on a relation to the row that filter names", async () => {

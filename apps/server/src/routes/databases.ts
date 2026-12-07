@@ -31,7 +31,7 @@ import {
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, databaseViews, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { CAN_CREATE_ROOT_PAGES, getPageRole, requirePageRole, requireWorkspaceRole } from "../permissions.js";
+import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { nextPosition } from "../pages.js";
 import { copyTree } from "../templates.js";
 import { readContent, writeContent } from "../collab.js";
@@ -147,23 +147,46 @@ const queryInput = z.object({
 });
 
 /** After a row's links were written: a row given as a sub-item leaves its previous parent. */
-function afterRoleLinks(tx: DbLike, properties: DatabaseProperty[], rowId: string, values: Record<string, CellValue>, before: Record<string, CellValue> = {}) {
+function afterRoleLinks(
+  tx: DbLike,
+  databaseId: string,
+  properties: DatabaseProperty[],
+  rowId: string,
+  values: Record<string, CellValue>,
+  before: Record<string, CellValue> = {},
+) {
   const children = properties.find((p) => p.type === "relation" && p.config.role === "children");
   if (!children || !(children.id in values)) return;
   const list = (v: CellValue | undefined) => (Array.isArray(v) ? (v as string[]) : []);
-  keepOneParent(tx, properties, rowId, list(before[children.id]), list(values[children.id]));
+  keepOneParent(tx, databaseId, properties, rowId, list(before[children.id]), list(values[children.id]));
 }
 
 export const databaseRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
 
-  /** Relation cells being written need access to the related database (edit access when it is two-way). */
+  /** Writing a relation needs edit access for a backlink and read access for a one-way link. */
+  const canWriteRelation = (userId: string, prop: DatabaseProperty) => {
+    const { databaseId, twinPropertyId } = prop.config;
+    if (!databaseId) return false;
+    try {
+      requireDatabase(db, userId, databaseId, twinPropertyId ? "editor" : "viewer");
+      return true;
+    } catch (err) {
+      if (err instanceof HttpError && err.statusCode === 404) return false;
+      throw err;
+    }
+  };
+
   const checkRelationAccess = (userId: string, properties: DatabaseProperty[], values: Record<string, unknown>) => {
     for (const p of properties) {
       if (p.type !== "relation" || !(p.id in values) || !p.config.databaseId) continue;
-      requireDatabase(db, userId, p.config.databaseId, p.config.twinPropertyId ? "editor" : "viewer");
+      if (!canWriteRelation(userId, p)) throw notFound();
     }
   };
+
+  /** A copy can still be made when the caller can only write some of its links. */
+  const inaccessibleRelations = (userId: string, properties: DatabaseProperty[], values: Record<string, CellValue>) =>
+    properties.filter((p) => p.type === "relation" && p.id in values && !canWriteRelation(userId, p));
 
   /**
    * Relation cells of a new row added from a view filtered on them ("Course contains Biological psychology"): the rows
@@ -175,11 +198,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     for (const [key, texts] of Object.entries(links)) {
       const prop = findProperty(properties, key);
       if (prop?.type !== "relation" || !prop.config.databaseId || prop.id in values || !texts.length) continue;
-      try {
-        requireDatabase(db, userId, prop.config.databaseId, prop.config.twinPropertyId ? "editor" : "viewer");
-      } catch {
-        continue;
-      }
+      if (!canWriteRelation(userId, prop)) continue;
       const candidates = listRowPages(db, prop.config.databaseId);
       const ids = [...new Set(texts.map((text) => matchTitle(text, candidates)).filter((id): id is string => !!id))];
       if (ids.length) out[prop.id] = ids;
@@ -538,16 +557,21 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       if (template) {
         const copy = tx.select({ props: pages.props, title: pages.title }).from(pages).where(eq(pages.id, id)).get()!;
         const props = { ...(copy.props ?? {}) } as Record<string, CellValue>;
+        const currentProperties = listProperties(tx, database.id);
         for (const [k, v] of Object.entries(values)) {
           if (v === null) delete props[k];
           else props[k] = v;
         }
+        for (const p of inaccessibleRelations(user.id, currentProperties, props)) delete props[p.id];
         tx.update(pages)
           .set({ props, title: title ?? input.title ?? copy.title })
           .where(eq(pages.id, id))
           .run();
-        for (const p of properties) if (p.type === "relation" && props[p.id]) syncTwin(tx, p, id, [], props[p.id] as string[]);
-        afterRoleLinks(tx, properties, id, props);
+        for (const p of currentProperties) {
+          const targets = props[p.id];
+          if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, id, [], targets as string[]);
+        }
+        afterRoleLinks(tx, database.id, currentProperties, id, props);
         return;
       }
       tx.insert(pages)
@@ -563,7 +587,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         })
         .run();
       for (const p of properties) if (p.type === "relation" && values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);
-      afterRoleLinks(tx, properties, id, values);
+      afterRoleLinks(tx, database.id, properties, id, values);
     });
     if (input.after !== undefined) db.transaction((tx) => placeRow(tx, database.id, id, input.after ?? null));
     assignUniqueIds(db, database.id);
@@ -654,7 +678,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         if (p.type === "relation" && p.id in values)
           syncTwin(tx, p, req.params.rowId, (before[p.id] as string[] | null) ?? [], (props[p.id] as string[] | null) ?? []);
       }
-      afterRoleLinks(tx, properties, req.params.rowId, values, before);
+      afterRoleLinks(tx, req.params.id, properties, req.params.rowId, values, before);
       // Rows waiting on this one follow its dates, when the database asks for it.
       shiftDependents(tx, req.params.id, properties, req.params.rowId, before, props);
     });
@@ -670,7 +694,6 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     requireRow(db, user.id, database.id, req.params.rowId, "viewer");
     const source = db.select({ template: pages.template }).from(pages).where(eq(pages.id, req.params.rowId)).get();
     if (!source || source.template) throw notFound();
-    const properties = listProperties(db, database.id);
     const id = await copyTree(db, app.collab, app.config.dataDir, req.params.rowId, {
       workspaceId: database.workspaceId,
       parentId: database.id,
@@ -678,16 +701,21 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       userId: user.id,
     });
     db.transaction((tx) => {
+      const properties = listProperties(tx, database.id);
       const props = (tx.select({ props: pages.props }).from(pages).where(eq(pages.id, id)).get()?.props ?? {}) as Record<string, CellValue>;
       // The copy gets a number of its own.
       // Sub-items stay with their parent: the copy has none.
-      const ids = properties.filter((p) => (p.type === "unique_id" || p.config.role === "children") && p.id in props);
-      if (ids.length) {
-        for (const p of ids) delete props[p.id];
+      const omitted = properties.filter((p) => (p.type === "unique_id" || p.config.role === "children") && p.id in props);
+      omitted.push(...inaccessibleRelations(user.id, properties, props));
+      if (omitted.length) {
+        for (const p of omitted) delete props[p.id];
         tx.update(pages).set({ props }).where(eq(pages.id, id)).run();
       }
       // Two-way relations: the linked rows point to the copy too.
-      for (const p of properties) if (p.type === "relation" && Array.isArray(props[p.id]) && (props[p.id] as string[]).length) syncTwin(tx, p, id, [], props[p.id] as string[]);
+      for (const p of properties) {
+        const targets = props[p.id];
+        if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, id, [], targets as string[]);
+      }
       placeRow(tx, database.id, id, req.params.rowId);
     });
     assignUniqueIds(db, database.id);
@@ -813,7 +841,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const properties = listProperties(db, database.id);
     const plan = planImport(db, properties, csv, {
       createColumns: input.createColumns,
-      canLink: (p) => atLeast(getPageRole(db, user.id, p.config.databaseId!), p.config.twinPropertyId ? "editor" : "viewer"),
+      canLink: (p) => canWriteRelation(user.id, p),
     });
     db.transaction((tx) => {
       let position = (tx.select({ max: max(databaseProperties.position) }).from(databaseProperties).where(eq(databaseProperties.databaseId, database.id)).get()?.max ?? -1) + 1;

@@ -17,7 +17,7 @@ import {
 import { databaseProperties, pages } from "./db/schema.js";
 import type { DbLike } from "./db/index.js";
 import { HttpError } from "./http.js";
-import { listProperties, listRowPages } from "./databases.js";
+import { getRowPage, listProperties, listRowPages } from "./databases.js";
 
 /**
  * Sub-items ("parent" / "children") and dependencies ("blocks" / "blockedBy") are relations of a database to itself
@@ -127,18 +127,20 @@ export function checkRoleLinks(db: DbLike, databaseId: string, properties: Datab
  * After a row's sub-items were written (and their twin cells updated): each new sub-item leaves its previous parent,
  * so that a row always has one parent at most.
  */
-export function keepOneParent(db: DbLike, properties: DatabaseProperty[], rowId: string, before: string[], after: string[]) {
+export function keepOneParent(db: DbLike, databaseId: string, properties: DatabaseProperty[], rowId: string, before: string[], after: string[]) {
   const sub = subItemProps(properties);
   if (!sub) return;
   for (const child of after.filter((id) => !before.includes(id))) {
-    const row = db.select({ props: pages.props }).from(pages).where(eq(pages.id, child)).get();
+    const row = getRowPage(db, databaseId, child);
     if (!row) continue;
     const props = { ...(row.props ?? {}) } as Props;
     const others = idsOf(props, sub.parent.id).filter((id) => id !== rowId);
     if (!others.length) continue;
     props[sub.parent.id] = [rowId];
     db.update(pages).set({ props }).where(eq(pages.id, child)).run();
-    for (const old of db.select({ id: pages.id, props: pages.props }).from(pages).where(inArray(pages.id, others)).all()) {
+    for (const id of others) {
+      const old = getRowPage(db, databaseId, id);
+      if (!old) continue;
       const p = { ...(old.props ?? {}) } as Props;
       const kept = idsOf(p, sub.children.id).filter((id) => id !== child);
       if (kept.length) p[sub.children.id] = kept;

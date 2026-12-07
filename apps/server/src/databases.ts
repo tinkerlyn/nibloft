@@ -42,7 +42,7 @@ import {
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
-import { getPageRole } from "./permissions.js";
+import { getChain, getPageRole, isTrashed } from "./permissions.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
 
@@ -597,7 +597,7 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
         ? db
             .select({ id: pages.id })
             .from(pages)
-            .where(and(inArray(pages.id, ids), eq(pages.parentId, prop.config.databaseId), eq(pages.kind, "row"), eq(pages.template, false), isNull(pages.deletedAt)))
+            .where(and(inArray(pages.id, ids), liveRowOf(prop.config.databaseId)))
             .all()
         : [];
       if (found.length !== ids.length) throw new HttpError(400, "unknown_row", t("error.unknownRow", { name: prop.name }));
@@ -773,12 +773,15 @@ export function defaultConfig(type: PropertyType): PropertyConfig {
  * added to (or removed from) the matching cell on their side.
  */
 export function syncTwin(db: DbLike, prop: DatabaseProperty, rowId: string, before: string[], after: string[]) {
-  const twin = prop.config.twinPropertyId;
-  if (!twin) return;
+  const { databaseId, twinPropertyId: twin } = prop.config;
+  if (!twin || !databaseId) return;
   const added = after.filter((id) => !before.includes(id));
   const removed = before.filter((id) => !after.includes(id));
+  if (!added.length && !removed.length) return;
+  const chain = getChain(db, databaseId);
+  if (chain[0]?.kind !== "database" || isTrashed(chain)) return;
   for (const id of [...added, ...removed]) {
-    const r = db.select({ props: pages.props }).from(pages).where(eq(pages.id, id)).get();
+    const r = getRowPage(db, databaseId, id);
     if (!r) continue;
     const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
     const current = (props[twin] as string[] | null) ?? [];

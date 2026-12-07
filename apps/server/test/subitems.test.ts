@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { eq } from "drizzle-orm";
 import { applyView, nestRows, subItemProps, subItemsOf, dependencyProps, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
+import { pages } from "../src/db/schema.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -91,6 +93,23 @@ describe("sub-items", () => {
     expect(copy.values[parent.id]).toEqual([autre]);
     expect(copy.values[children.id] ?? null).toBeNull();
     expect((await valuesOf(d.id)).get("Autre")![children.id]).toEqual([tache, copy.id]);
+  });
+
+  it("leaves rows of other databases alone when reconciling an outdated sub-item link", async () => {
+    const d = await createDb();
+    const other = await createDb("Archives");
+    const { parent, children } = subItemProps(await structure(d.id, { subItems: true }))!;
+    const child = await addRow(d.id, "Child");
+    const newParent = await addRow(d.id, "Parent");
+    const foreign = await addRow(other.id, "Archived parent");
+    const foreignProps = { [children.id]: [child] };
+    app.db.update(pages).set({ props: { [parent.id]: [foreign] } }).where(eq(pages.id, child)).run();
+    app.db.update(pages).set({ props: foreignProps }).where(eq(pages.id, foreign)).run();
+
+    const res = await patch(d.id, newParent, { [children.id]: [child] });
+    expect(res.statusCode, res.body).toBe(200);
+    expect((await valuesOf(d.id)).get("Child")![parent.id]).toEqual([newParent]);
+    expect(app.db.select({ props: pages.props }).from(pages).where(eq(pages.id, foreign)).get()?.props).toEqual(foreignProps);
   });
 
   it("shows sub-items under their parent; a matching sub-item keeps its parents in view", async () => {
