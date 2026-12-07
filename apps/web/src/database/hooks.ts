@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CellValue, DatabaseData, DatabaseProperty, DatabaseRow, DatabaseSummary, PropertyConfig, PropertyType, RelatedRow, ViewConfig, ViewType, DatabaseViewInfo, ViewOwner } from "@nibloft/shared";
+import type { CellValue, DatabaseData, DatabaseProperty, DatabaseRow, DatabaseSummary, NewRowValues, PropertyConfig, PropertyType, RelatedRow, ViewConfig, ViewType, DatabaseViewInfo, ViewOwner } from "@nibloft/shared";
 import { api, apiIfChanged } from "../lib/api";
 import { sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 
@@ -88,7 +88,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   });
 
   const addRow = useMutation({
-    mutationFn: (values: Record<string, CellValue> = {}) => api<RowResponse>(`/databases/${id}/rows`, { method: "POST", body: { values } }),
+    mutationFn: ({ values = {}, links }: Partial<NewRowValues> = {}) => api<RowResponse>(`/databases/${id}/rows`, { method: "POST", body: { values, links } }),
     onSuccess: ({ row, related, people }) => patch((d) => ({ ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows: [...d.rows, row] })),
   });
 
@@ -100,8 +100,8 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
 
   /** A new row right after another one (null: first). */
   const insertRow = useMutation({
-    mutationFn: ({ values = {}, after }: { values?: Record<string, CellValue>; after: string | null }) =>
-      api<RowResponse>(`/databases/${id}/rows`, { method: "POST", body: { values, after } }),
+    mutationFn: ({ values = {}, links, after }: Partial<NewRowValues> & { after: string | null }) =>
+      api<RowResponse>(`/databases/${id}/rows`, { method: "POST", body: { values, links, after } }),
     onSuccess: ({ row, related, people }, { after }) =>
       patch((d) => {
         const rows = d.rows.filter((r) => r.id !== row.id);

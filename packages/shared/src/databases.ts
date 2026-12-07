@@ -396,6 +396,11 @@ export const updatePropertyInput = z.object({
 export const rowInput = z.object({
   title: z.string().max(500).optional(),
   values: z.record(z.string(), z.unknown()).default({}),
+  /**
+   * New rows: relation columns to link to the rows of the related database whose title matches these texts (a view's
+   * filters on them, see `matchTitle`). A text without a single match, or a column `values` already sets, is left alone.
+   */
+  links: z.record(z.string(), z.array(z.string().max(500)).max(20)).optional(),
   /** New rows: the template to start from. Absent: the database's default template; null: a blank row. */
   templateId: z.string().min(1).max(64).nullable().optional(),
   /** New rows: placed right after this row (null: first). Absent: last. */

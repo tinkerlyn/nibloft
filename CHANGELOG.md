@@ -86,6 +86,11 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
   page. My account gets the same menu; its parts are grouped into Profile, Sign-in and security, Language, Appearance,
   Reading, E-mails, Import, Demo page, Connected services, AI agents and API, and Delete data. Old links to a section
   (`/admin#sso`, `/account#mcp`) still open the right page.
+- **New rows take the values of the view's filters**, so they stay in the view they were added from (a linked view on
+  a course page, for example). Relation filters now count too: a row added under "Course contains Biological
+  psychology" is linked to that course, found in the related database by its title (the same title, or else the only
+  one containing the text; nothing is linked when several match). Text "contains", numbers "≥" and "≤" and date
+  filters ("is", "on or after", "between", "within"…) fill their cell as well, and so does Templates › a template.
 - The sidebar is roomier: more space inside each row, between rows and after the icons.
 - Databases no longer carry a mark of their own: no database icon on their icon in the sidebar, tabs, breadcrumb or
   search, and no "Database" badge under their title. A database without an icon shows the page icon.

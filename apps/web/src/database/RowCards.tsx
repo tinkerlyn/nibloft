@@ -1,6 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
-import { canMoveBetweenGroups, initialValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
+import { canMoveBetweenGroups, newRowValues, t, type RowGroup, type DatabaseData, type DatabaseProperty, type DatabaseRow, type DatabaseViewInfo, type ViewColumn, type ViewContext } from "@nibloft/shared";
 import { Cell } from "./Cell";
 import { OptionChip } from "./OptionPicker";
 import { isEmpty } from "./BoardView";
@@ -45,7 +45,7 @@ export function RowCards({
 
   async function addRow(group?: { prop: DatabaseProperty; key: string }) {
     try {
-      const { row } = await actions!.addRow.mutateAsync(initialValues(ctx, view?.config ?? {}, group));
+      const { row } = await actions!.addRow.mutateAsync(newRowValues(ctx, view?.config ?? {}, group));
       navigate(rowHref(row));
     } catch (e) {
       alert(e instanceof Error ? e.message : String(e));

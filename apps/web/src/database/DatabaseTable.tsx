@@ -11,7 +11,7 @@ import {
   canGroupBy,
   canMoveBetweenGroups,
   groupRows,
-  initialValues,
+  newRowValues,
   moveToGroup,
   type DatabaseViewInfo,
   type ViewContext,
@@ -97,7 +97,16 @@ export function DatabaseViews(props: ViewProps) {
   const rows = useMemo(() => applyView(ctx, view?.config ?? {}), [ctx, view?.config]);
   return (
     <div>
-      {view && <ViewBar data={data} view={view} onSelect={select} actions={actions} editable={viewsEditable} rowsEditable={editable} chrome={props.chrome} />}
+      {view && <ViewBar
+          data={data}
+          view={view}
+          onSelect={select}
+          actions={actions}
+          editable={viewsEditable}
+          rowsEditable={editable}
+          chrome={props.chrome}
+          newRow={() => newRowValues(ctx, view.config)}
+        />}
       {view?.type === "board" ? (
         <div className="pt-2">
           <BoardView {...props} view={view} ctx={ctx} rows={rows} editable={editable} viewEditable={viewsEditable} />
@@ -172,7 +181,7 @@ export function TableView({
     const next = collapsed.has(key) ? [...collapsed].filter((k) => k !== key) : [...collapsed, key];
     actions.updateView.mutate({ viewId: view.id, config: { ...view.config, collapsedGroups: next } });
   };
-  const addRow = (group?: { prop: DatabaseProperty; key: string }) => actions!.addRow.mutate(initialValues(ctx, view?.config ?? {}, group));
+  const addRow = (group?: { prop: DatabaseProperty; key: string }) => actions!.addRow.mutate(newRowValues(ctx, view?.config ?? {}, group));
   const columns = useMemo(() => orderedColumns(data.properties, view?.config.columns), [data.properties, view?.config.columns]);
   const visible = columns.filter((c) => !c.col.hidden);
   const hidden = columns.filter((c) => c.col.hidden);
@@ -216,8 +225,8 @@ export function TableView({
   /** Adds a row right below another one, in the same group. */
   function addRowBelow(row: DatabaseRow) {
     const key = groupOf.get(row.id);
-    const values = initialValues(ctx, view?.config ?? {}, groupProp && key !== undefined && canMoveBetweenGroups(groupProp.type) ? { prop: groupProp, key } : undefined);
-    actions!.insertRow.mutate({ values, after: row.id });
+    const prefill = newRowValues(ctx, view?.config ?? {}, groupProp && key !== undefined && canMoveBetweenGroups(groupProp.type) ? { prop: groupProp, key } : undefined);
+    actions!.insertRow.mutate({ ...prefill, after: row.id });
   }
 
   function dropRow(target: DatabaseRow, before: boolean) {

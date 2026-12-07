@@ -8,7 +8,9 @@ import {
   relativePeriodBounds,
   groupRows,
   initialValues,
+  matchTitle,
   moveGroup,
+  newRowValues,
   moveToGroup,
   orderGroups,
   rowDays,
@@ -232,6 +234,50 @@ describe("filters, sorts and groups", () => {
       ],
     };
     expect(initialValues(ctx, config, { prop: status, key: "s1" })).toEqual({ owner: ["u1"], paid: false, status: "s1" });
+  });
+
+  it("prefills relations, text, numbers and dates from the filters", () => {
+    const course = prop("course", "relation", { databaseId: "courses" });
+    const degree = prop("degree", "relation", { databaseId: "degrees" });
+    const notes = prop("notes", "text");
+    const c: ViewContext = { ...ctx, properties: [...ctx.properties, course, degree, notes] };
+    const now = new Date(2026, 11, 7);
+    const config = {
+      simpleFilters: [{ propertyId: "course", operator: "contains" as const, value: " Biological psychology " }],
+      filters: [
+        { propertyId: "degree", operator: "contains" as const, value: "Psychology" },
+        { propertyId: "notes", operator: "contains" as const, value: "lecture" },
+        { propertyId: "amount", operator: "gte" as const, value: 10 },
+        { propertyId: "due", operator: "on_or_after" as const, value: "today" },
+      ],
+    };
+    expect(newRowValues(c, config, undefined, now)).toEqual({
+      values: { notes: "lecture", amount: 10, due: { start: "2026-12-07", end: null } },
+      links: { course: ["Biological psychology"], degree: ["Psychology"] },
+    });
+    // Filters a value can't be picked for are left alone; with "or", the advanced ones too.
+    expect(newRowValues(c, { filters: [{ propertyId: "amount", operator: "gt", value: 10 }] }, undefined, now)).toEqual({ values: {}, links: {} });
+    expect(newRowValues(c, { ...config, filterMode: "or" }, undefined, now)).toEqual({ values: {}, links: { course: ["Biological psychology"] } });
+    // Dates: the first day of a range or a period.
+    expect(newRowValues(c, { filters: [{ propertyId: "due", operator: "between", value: "2026-12-20/2026-12-10" }] }).values).toEqual({ due: { start: "2026-12-10", end: null } });
+    expect(newRowValues(c, { filters: [{ propertyId: "due", operator: "within", value: "this:month" }] }, undefined, now).values).toEqual({ due: { start: "2026-12-01", end: null } });
+  });
+
+  it("finds the row a relation filter names", () => {
+    const rows = [
+      { id: "a", title: "Psychology" },
+      { id: "b", title: "Biological psychology" },
+      { id: "c", title: "Cognitive Psychology" },
+      { id: "d", title: "Économie" },
+    ];
+    // The same title first (any case, any accent), else the only one containing the text.
+    expect(matchTitle("psychology", rows)).toBe("a");
+    expect(matchTitle("Biological", rows)).toBe("b");
+    expect(matchTitle("economie", rows)).toBe("d");
+    // Several or none: no guess.
+    expect(matchTitle("psych", rows)).toBeNull();
+    expect(matchTitle("History", rows)).toBeNull();
+    expect(matchTitle("  ", rows)).toBeNull();
   });
 });
 

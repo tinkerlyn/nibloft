@@ -654,32 +654,76 @@ export function moveToGroup(prop: DatabaseProperty, value: CellValue, from: stri
   }
 }
 
-/** Values a new row gets so it shows up in the view: simple "is" filters, and the group it was added to. */
+/**
+ * What a new row added from a view starts with, so it shows up in that view: the values its filters ask for, and the group
+ * it was added to. `links`: relation columns filtered on a title ("Course contains Biological psychology"), with
+ * those texts; the server links the matching rows of the related database (see `matchTitle`).
+ */
+export interface NewRowValues {
+  values: Record<string, CellValue>;
+  links: Record<string, string[]>;
+}
+
+const pushUnique = <T>(list: T[] | undefined, item: T): T[] => (list?.includes(item) ? list : [...(list ?? []), item]);
+
+export function newRowValues(
+  ctx: Pick<ViewContext, "properties" | "rows" | "me">,
+  config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] },
+  group?: { prop: DatabaseProperty; key: string },
+  now = new Date(),
+): NewRowValues {
+  const values: Record<string, CellValue> = {};
+  const links: Record<string, string[]> = {};
+  const advanced = (config.filters ?? []).filter((f) => isActiveFilter(f, ctx));
+  const simple = (config.simpleFilters ?? []).filter((f) => isActiveFilter(f, ctx));
+  // With "or", a single matching filter is enough: don't guess which one. Simple filters always all apply.
+  const filters = config.filterMode !== "or" || advanced.length === 1 ? [...simple, ...advanced] : simple;
+  for (const f of filters) {
+    const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
+    const op = f.operator;
+    if (isSingleOption(prop.type) && op === "is") values[prop.id] = f.value as string;
+    else if (prop.type === "multi_select" && op === "contains") values[prop.id] = pushUnique(values[prop.id] as string[] | undefined, f.value as string);
+    else if (prop.type === "person" && op === "contains") {
+      const id = f.value === "me" ? ctx.me : (f.value as string);
+      if (id) values[prop.id] = pushUnique(values[prop.id] as string[] | undefined, id);
+    } else if (prop.type === "relation" && op === "contains") links[prop.id] = pushUnique(links[prop.id], String(f.value).trim());
+    else if (prop.type === "checkbox" && (op === "checked" || op === "unchecked")) values[prop.id] = op === "checked";
+    else if (NUMBER_TYPES.includes(prop.type) && (op === "eq" || op === "gte" || op === "lte")) values[prop.id] = Number(f.value);
+    else if (["text", "url", "email", "phone", "plugin"].includes(prop.type) && ["is", "contains", "starts_with", "ends_with"].includes(op))
+      values[prop.id] = String(f.value);
+    else if (prop.type === "date") {
+      // A day the filter keeps: the one it names, or the first of its range.
+      let day: string | null = null;
+      if (op === "is" || op === "on_or_before" || op === "on_or_after") day = resolveDate(String(f.value), now);
+      else if (op === "between") day = parseDateRange(f.value)!.map((d) => resolveDate(d, now)).sort()[0]!;
+      else if (op === "within") day = relativePeriodBounds(f.value, now)![0];
+      if (day) values[prop.id] = { start: day, end: null };
+    }
+  }
+  if (group && canMoveBetweenGroups(group.prop.type)) values[group.prop.id] = moveToGroup(group.prop, values[group.prop.id] ?? null, "", group.key);
+  return { values, links };
+}
+
+/** Values a new row gets so it shows up in the view (without the relations, see `newRowValues`). */
 export function initialValues(
   ctx: Pick<ViewContext, "properties" | "rows" | "me">,
   config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] },
   group?: { prop: DatabaseProperty; key: string },
 ): Record<string, CellValue> {
-  const values: Record<string, CellValue> = {};
-  const advanced = (config.filters ?? []).filter((f) => isActiveFilter(f, ctx));
-  const simple = (config.simpleFilters ?? []).filter((f) => isActiveFilter(f, ctx));
-  // With "or", a single matching filter is enough: don't guess which one. Simple filters always all apply.
-  const filters = config.filterMode !== "or" || advanced.length === 1 ? [...simple, ...advanced] : simple;
-  {
-    for (const f of filters) {
-      const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
-      if (isSingleOption(prop.type) && f.operator === "is") values[prop.id] = f.value as string;
-      else if (prop.type === "multi_select" && f.operator === "contains") values[prop.id] = [f.value as string];
-      else if (prop.type === "person" && f.operator === "contains") {
-        const id = f.value === "me" ? ctx.me : (f.value as string);
-        if (id) values[prop.id] = [id];
-      } else if (prop.type === "checkbox" && (f.operator === "checked" || f.operator === "unchecked")) values[prop.id] = f.operator === "checked";
-      else if (["number", "currency", "percent"].includes(prop.type) && f.operator === "eq") values[prop.id] = Number(f.value);
-      else if (["text", "url", "email", "phone", "plugin"].includes(prop.type) && f.operator === "is") values[prop.id] = String(f.value);
-    }
-  }
-  if (group && canMoveBetweenGroups(group.prop.type)) values[group.prop.id] = moveToGroup(group.prop, values[group.prop.id] ?? null, "", group.key);
-  return values;
+  return newRowValues(ctx, config, group).values;
+}
+
+/**
+ * The row a relation filter's text points to, among the rows of the related database: the one with that title (ignoring
+ * case and accents), or else the only one whose title contains it. Null when none or several do.
+ */
+export function matchTitle(text: string, rows: { id: string; title: string }[]): string | null {
+  const wanted = norm(text);
+  if (!wanted) return null;
+  const exact = rows.filter((r) => norm(r.title) === wanted);
+  if (exact.length) return exact.length === 1 ? exact[0]!.id : null;
+  const partial = rows.filter((r) => norm(r.title).includes(wanted));
+  return partial.length === 1 ? partial[0]!.id : null;
 }
 
 /** Column a calendar places its rows on: the chosen one, or else the first date column. */

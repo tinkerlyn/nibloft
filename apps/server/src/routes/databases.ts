@@ -18,6 +18,7 @@ import {
   type PropertyConfig,
   type PropertyType,
   applyView,
+  matchTitle,
   viewFilterSchema,
   viewSortSchema,
   hasOptions,
@@ -162,6 +163,28 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       if (p.type !== "relation" || !(p.id in values) || !p.config.databaseId) continue;
       requireDatabase(db, userId, p.config.databaseId, p.config.twinPropertyId ? "editor" : "viewer");
     }
+  };
+
+  /**
+   * Relation cells of a new row added from a view filtered on them ("Course contains Biological psychology"): the rows
+   * of the related database matching the filters' texts. Columns already given, texts that match no row or several, and
+   * databases the user can't link to are left out, so the row is still created.
+   */
+  const linkedByTitle = (userId: string, properties: DatabaseProperty[], values: Record<string, unknown>, links: Record<string, string[]>) => {
+    const out: Record<string, string[]> = {};
+    for (const [key, texts] of Object.entries(links)) {
+      const prop = findProperty(properties, key);
+      if (prop?.type !== "relation" || !prop.config.databaseId || prop.id in values || !texts.length) continue;
+      try {
+        requireDatabase(db, userId, prop.config.databaseId, prop.config.twinPropertyId ? "editor" : "viewer");
+      } catch {
+        continue;
+      }
+      const candidates = listRowPages(db, prop.config.databaseId);
+      const ids = [...new Set(texts.map((text) => matchTitle(text, candidates)).filter((id): id is string => !!id))];
+      if (ids.length) out[prop.id] = ids;
+    }
+    return out;
   };
 
   /** A row as the client shows it, with the relation titles it references. */
@@ -498,6 +521,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const { page: database } = requireDatabase(db, user.id, req.params.id, "editor");
     const properties = listProperties(db, database.id);
     input.values = valuesByIds(properties, input.values);
+    if (input.links) Object.assign(input.values, linkedByTitle(user.id, properties, input.values, input.links));
     checkRelationAccess(user.id, properties, input.values);
     const { values, title } = validateValues(db, properties, null, input.values);
     checkRoleLinks(db, database.id, properties, null, values);

@@ -417,6 +417,45 @@ describe("relations and rollups", () => {
     expect(twin.config.twinPropertyId).toBeNull();
   });
 
+  it("links a new row added from a view filtered on a relation to the row that filter names", async () => {
+    const degrees = await createDb(boris, "Degrees");
+    const courses = await createDb(boris, "Courses");
+    const notes = await createDb(boris, "Course notes");
+    const relation = async (name: string, databaseId: string) =>
+      (await boris.post(`/api/databases/${notes.id}/properties`, { name, type: "relation", config: { databaseId }, twoWay: true })).json().property as DatabaseProperty;
+    const course = await relation("Course", courses.id);
+    const degree = await relation("Degree", degrees.id);
+    const add = async (d: DatabaseData, name: string) => (await boris.post(`/api/databases/${d.id}/rows`, { values: { [d.properties[0].id]: name } })).json().row;
+    const psychology = await add(degrees, "Psychology");
+    await add(degrees, "Psychology (minor)");
+    const bio = await add(courses, "Biological psychology");
+    await add(courses, "Cognitive psychology");
+
+    // Nothing links to the course yet: the server finds it among the related database's rows.
+    const res = await boris.post(`/api/databases/${notes.id}/rows`, {
+      values: {},
+      links: { [course.id]: ["biological psychology"], [degree.id]: ["Psychology"] },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const { row, related } = res.json();
+    expect(row.values[course.id]).toEqual([bio.id]);
+    expect(row.values[degree.id]).toEqual([psychology.id]);
+    expect(related[bio.id].title).toBe("Biological psychology");
+    // Two-way: the course lists the note.
+    const twin = (await getDb(boris, courses.id)).properties.find((p) => p.type === "relation")!;
+    expect((await getDb(boris, courses.id)).rows.find((r) => r.id === bio.id)!.values[twin.id]).toEqual([row.id]);
+
+    // A text matching several rows, or none, leaves the cell empty; values given win; the row is still created.
+    const other = (
+      await boris.post(`/api/databases/${notes.id}/rows`, {
+        values: { [degree.id]: [psychology.id] },
+        links: { [course.id]: ["psychology"], [degree.id]: ["Nothing like it"], Unknown: ["x"] },
+      })
+    ).json().row;
+    expect(other.values[course.id]).toBeNull();
+    expect(other.values[degree.id]).toEqual([psychology.id]);
+  });
+
   it("rollups: sum, % checked, original values", async () => {
     const s = await setup();
     await s.add("F1", 29.99, true, s.free.id);

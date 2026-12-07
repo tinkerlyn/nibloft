@@ -5,7 +5,7 @@ import {
   canGroupBy,
   canMoveBetweenGroups,
   groupRows,
-  initialValues,
+  newRowValues,
   moveToGroup,
   type CellValue,
   type DatabaseData,
@@ -209,9 +209,10 @@ export function BoardView({
         {movable && actions && (
           <button
             data-print-hide
-            onClick={() =>
-              actions.addRow.mutate({ ...initialValues(ctx, view.config, { prop, key: g.key }), ...(lane && laneMovable ? groupValues(ctx, sub, lane.key) : {}) })
-            }
+            onClick={() => {
+              const prefill = newRowValues(ctx, view.config, { prop, key: g.key });
+              actions.addRow.mutate({ values: { ...prefill.values, ...(lane && laneMovable ? groupValues(ctx, sub, lane.key) : {}) }, links: prefill.links });
+            }}
             className="flex items-center gap-1 rounded px-1.5 py-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
           >
             <Plus size={14} /> {t("board.new")}

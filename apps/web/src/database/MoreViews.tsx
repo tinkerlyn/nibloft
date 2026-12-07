@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { FileText, Plus } from "lucide-react";
 import {
   canMoveBetweenGroups,
-  initialValues,
+  newRowValues,
   t,
   type CellValue,
   type DatabaseData,
@@ -86,9 +86,10 @@ export const RowTitle = ({ row }: { row: DatabaseRow }) => (
 /** Adds a row with the view's values (and any given ones), then opens it. */
 export function useAddRow({ actions, ctx, view, rowHref }: Pick<MoreViewProps, "actions" | "ctx" | "view" | "rowHref">) {
   const navigate = useNavigate();
-  return async (values: Record<string, unknown> = {}) => {
+  return async (values: Record<string, CellValue> = {}) => {
     if (!actions) return;
-    const { row } = await actions.addRow.mutateAsync({ ...initialValues(ctx, view.config), ...values } as Parameters<typeof actions.addRow.mutateAsync>[0]);
+    const prefill = newRowValues(ctx, view.config);
+    const { row } = await actions.addRow.mutateAsync({ values: { ...prefill.values, ...values }, links: prefill.links });
     navigate(rowHref(row));
   };
 }

@@ -1,7 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { FilePlus2, Pencil, Plus, Star, Trash2 } from "lucide-react";
-import { t, type DatabaseData, type DatabaseRow, type RowTemplate } from "@nibloft/shared";
+import { t, type DatabaseData, type DatabaseRow, type NewRowValues, type RowTemplate } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { dbKey } from "./hooks";
 import { Popover } from "./Popover";
@@ -12,15 +12,19 @@ const icon = "rounded p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutr
 
 const templateName = (tpl: RowTemplate) => tpl.title.trim() || t("template.untitled");
 
-/** Row templates of a database: start a row from one, choose the default, edit or delete them, make a new one. */
-export function TemplatesMenu({ data, anchor, onClose }: { data: DatabaseData; anchor: HTMLElement; onClose: () => void }) {
+/**
+ * Row templates of a database: start a row from one, choose the default, edit or delete them, make a new one.
+ * `newRow`: the values of the view it was opened from, so the new row shows up in it.
+ */
+export function TemplatesMenu({ data, anchor, onClose, newRow }: { data: DatabaseData; anchor: HTMLElement; onClose: () => void; newRow?: () => NewRowValues }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const refresh = () => qc.invalidateQueries({ queryKey: dbKey(data.id) });
 
   const addRow = async (templateId: string | null) => {
     onClose();
-    const { row } = await api<{ row: DatabaseRow }>(`/databases/${data.id}/rows`, { method: "POST", body: { values: {}, templateId } });
+    const { values, links } = newRow?.() ?? { values: {}, links: {} };
+    const { row } = await api<{ row: DatabaseRow }>(`/databases/${data.id}/rows`, { method: "POST", body: { values, links, templateId } });
     await refresh();
     navigate(`/page/${row.id}`);
   };

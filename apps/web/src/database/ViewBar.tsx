@@ -37,6 +37,7 @@ import {
   type DatabaseData,
   type DatabaseProperty,
   type DatabaseViewInfo,
+  type NewRowValues,
   type ViewConfig,
   type ViewSort,
   type ViewType,
@@ -83,6 +84,7 @@ export function ViewBar({
   editable,
   rowsEditable = editable,
   chrome,
+  newRow,
 }: {
   data: DatabaseData;
   view: DatabaseViewInfo;
@@ -94,6 +96,8 @@ export function ViewBar({
   rowsEditable?: boolean;
   /** Parts left out, for a database shown in a small space. */
   chrome?: Chrome;
+  /** What a row added from this view starts with (its filters' values). */
+  newRow?: () => NewRowValues;
 }) {
   const [menu, setMenu] = useState<{ kind: "view" | "add" | "filter" | "sort" | "group" | "date" | "props" | "more" | "templates"; anchor: HTMLElement } | null>(null);
   const close = () => setMenu(null);
@@ -198,7 +202,7 @@ export function ViewBar({
           </button>
         </div>
       )}
-      {menu?.kind === "templates" && <TemplatesMenu data={data} anchor={menu.anchor} onClose={close} />}
+      {menu?.kind === "templates" && <TemplatesMenu data={data} anchor={menu.anchor} onClose={close} newRow={newRow} />}
       {automations && <AutomationsDialog data={data} onClose={() => setAutomations(false)} />}
       {menu?.kind === "more" && actions && (
         <Popover anchor={menu.anchor} onClose={close} width={editable ? 300 : 260}>
