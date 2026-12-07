@@ -120,6 +120,48 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 - A database or page inside a database row no longer shows at the top of the sidebar (or of shared and public page
   trees, and the library): it is reached through its row, like the row itself.
 
+### Security
+
+A security review before publishing the source code found the problems below; most came with Nootion. Upgrading
+needs two things from administrators: public form links have to be **republished once** by whoever made them, and
+PeerTube videos only play from the instances listed in Administration › Security (Framatube by default).
+
+- **Who can change what.** A member could, through the desktop sync, move columns and views out of another space's
+  database, put rows or pages under another space's pages, turn a column into a relation to a database they could only
+  read, permanently delete live pages, or attach a deleted file again by its id; and pull the settings of a database
+  moved to another space. Pushed changes now stay inside the pushed space, follow the same rules as the app, are
+  credited to the pusher, and only empty the trash. A file import could be sent to another space by giving its target
+  after the file. Two-way relations, duplicated rows and rows made from a template only write backlinks into databases
+  the person may edit.
+- **Encoded addresses.** Guests, API tokens and the cross-site check looked at the address as sent, so
+  `/api/%77orkspaces` got past them (a guest could create a space or look members up). They now look at the route the
+  request reaches.
+- **Live editing after losing access.** Removing someone from a group, deleting a group, group shares, SCIM changes
+  and turning guests off now end their open editing sessions; moving or trashing a page ends those of that page only.
+  Signing out and changing or resetting a password close the sockets of the sessions that ended.
+- **Running as someone else.** A public form ran whatever steps its button had at the time, as the link's author, so
+  any editor could change them: a form now pauses when its steps or fields change until its author republishes it, and
+  checks the author can still edit what it writes to. Person fields in public forms no longer tell whether an e-mail
+  has an account. Resuming or editing an automation makes it run as you; one whose account is disabled or lost access
+  pauses itself and says why.
+- **Accounts.** Changing your e-mail address needs your password and, when e-mails are set up, a confirmation link.
+  Single sign-on only links an existing account by e-mail when both sides vouch for the address (a provider that
+  doesn't say must be trusted explicitly, see [docs/SSO.md](docs/SSO.md)). Existing addresses count as confirmed.
+  Wrong passwords from unknown browsers can no longer keep someone else locked out: a browser that signed in before has
+  its own allowance, while the account-wide limit for others stays at 20 in 15 minutes.
+- **Outgoing requests and heavy work.** Notion imports only download from Notion's own file hosts, through the same
+  checks as other outgoing requests (no local addresses, redirects checked). Word documents and archives are measured
+  before they are unpacked. PDF page images check the page number, and PDF rendering, text extraction and OCR share a
+  small queue with time and size limits.
+- **The browser.** The Content-Security-Policy only lets the interface connect to Nibloft, the weather service and
+  origins enabled plugins declare (`connectOrigins` in a plugin's manifest). PeerTube players only from approved
+  instances; `/embed` frames are rebuilt from known providers' links; links such as `/\evil.com` are no longer taken
+  for internal ones. When a session ends, the offline copy of pages and files is cleared; unsynced edits stay locked
+  until the same person signs back in.
+- **Desktop app.** Pages from a server can no longer call the app's own commands (list, add or open servers, start the
+  local server). The local server listens on 127.0.0.1 only, gets its token through a private pipe, and only the app can
+  create its first account.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added
