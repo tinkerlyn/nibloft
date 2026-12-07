@@ -4,7 +4,7 @@ import { and, count, eq, ne, sql } from "drizzle-orm";
 import { deleteUserSessions } from "../auth/sessions.js";
 import { groupMembers, groups, users } from "../db/schema.js";
 import { addGroupMembers, assertNameFree, createGroup, findGroup, removeGroupMembers, setGroupMembers, type GroupRow } from "../groups.js";
-import { createUser, type UserRow } from "../users.js";
+import { createUser, revokeAccountLinks, type UserRow } from "../users.js";
 import { audit, personTarget } from "../audit.js";
 
 /**
@@ -131,7 +131,7 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
     if (change.name) set.name = change.name.slice(0, 100);
     if (change.externalId !== undefined)
       set.scimExternalId = change.externalId || null;
-    if (change.email && change.email !== u.email.toLowerCase()) {
+    if (change.email && (change.email !== u.email.toLowerCase() || !u.emailVerified)) {
       if (
         db
           .select({ id: users.id })
@@ -151,6 +151,7 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
         );
       }
       set.email = change.email;
+      set.emailVerified = true;
     }
     if (change.active !== undefined && change.active === u.disabled) {
       if (!change.active && u.role === "admin") {
@@ -176,12 +177,10 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
       set.disabled = !change.active;
     }
     if (!Object.keys(set).length) return u;
-    const updated = db
-      .update(users)
-      .set(set)
-      .where(eq(users.id, u.id))
-      .returning()
-      .get();
+    const updated = db.transaction((tx) => {
+      if (set.email) revokeAccountLinks(tx, u.id);
+      return tx.update(users).set(set).where(eq(users.id, u.id)).returning().get();
+    });
     if (set.disabled) {
       deleteUserSessions(db, u.id);
       app.collab.revalidateAll();
@@ -234,10 +233,11 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
           ? eq(users.scimExternalId, value)
           : attr === "id"
             ? eq(users.id, value)
-            : sql`lower(${users.email}) = ${value.toLowerCase()}`;
+            : and(sql`lower(${users.email}) = ${value.toLowerCase()}`, eq(users.emailVerified, true));
       rows = db.select().from(users).where(where).all();
     } else {
-      rows = db.select().from(users).orderBy(users.createdAt).all();
+      // Some providers enumerate users before matching their provisioning records by address.
+      rows = db.select().from(users).where(eq(users.emailVerified, true)).orderBy(users.createdAt).all();
     }
     const page = rows.slice(start - 1, start - 1 + size);
     return send(reply, {
@@ -279,6 +279,7 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
     let u = await createUser(db, {
       name: (nameOf(body) ?? address.split("@")[0]!).slice(0, 100),
       email: address,
+      emailVerified: true,
       password: randomBytes(32).toString("hex"),
       role: "member",
       locale: "en",

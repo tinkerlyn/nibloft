@@ -7,7 +7,7 @@ import { hashToken, newToken } from "../auth/tokens.js";
 import { invitations, pagePermissions, pages, users } from "../db/schema.js";
 import { ensurePersonalWorkspace } from "../guests.js";
 import { HttpError, notFound, parseBody, requireAdmin } from "../http.js";
-import { toPublicUser } from "../users.js";
+import { assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
 import { clearTwoFactor } from "./two-factor.js";
 import { audit, personTarget } from "../audit.js";
 import { t } from "@nibloft/shared";
@@ -77,15 +77,23 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     if (target.id === admin.id && input.disabled) {
       throw new HttpError(409, "self_disable", t("error.selfDisable"));
     }
+    if (target.id === admin.id && input.email) {
+      throw new HttpError(400, "self_email_change", t("admin.emailOwn"));
+    }
 
     // A guest made a member (or an administrator) gets the space of their own they didn't have; the pages shared
     // with them stay shared.
     const updated = app.db.transaction((tx) => {
       if (target.role === "guest" && input.role) ensurePersonalWorkspace(tx, target.id);
-      return tx.update(users).set(input).where(eq(users.id, target.id)).returning().get();
+      if (input.email) {
+        assertEmailAvailable(tx, target.id, input.email);
+        revokeAccountLinks(tx, target.id);
+      }
+      return tx.update(users).set({ ...input, ...(input.email ? { emailVerified: true } : {}) }).where(eq(users.id, target.id)).returning().get();
     });
     if (input.disabled) deleteUserSessions(app.db, target.id);
     const who = personTarget(app.db, target.id);
+    if (input.email) audit(app.db, req, { action: "account.email_changed", target: who, details: { from: target.email, to: input.email } });
     if (input.role && input.role !== target.role) audit(app.db, req, { action: "user.role_changed", target: who, details: { from: target.role, to: input.role } });
     if (input.disabled !== undefined && input.disabled !== target.disabled) audit(app.db, req, { action: input.disabled ? "user.disabled" : "user.enabled", target: who });
     return { user: toPublicUser(updated) };
@@ -115,11 +123,13 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     const admin = requireAdmin(req);
     const input = parseBody(createInvitationInput, req.body);
     const token = newToken();
+    const emailToken = input.email && app.mailer.enabled() ? newToken() : undefined;
     const invitation = app.db
       .insert(invitations)
       .values({
         id: randomUUID(),
         tokenHash: hashToken(token),
+        emailTokenHash: emailToken && hashToken(emailToken),
         email: input.email ?? null,
         role: input.role,
         createdBy: admin.id,
@@ -130,14 +140,14 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     const url = `${app.config.appUrl}/invite/${token}`;
     // Sent by e-mail when there is an address and a way to send it.
     let emailed = false;
-    if (input.email && app.mailer.enabled()) {
+    if (input.email && emailToken) {
       const locale = admin.locale as Locale;
       try {
         await app.mailer.send({
           to: input.email,
           subject: tIn(locale, "mail.inviteSubject", { name: admin.name }),
           text: tIn(locale, "mail.inviteBody", { name: admin.name }),
-          action: { label: tIn(locale, "mail.inviteAction"), url },
+          action: { label: tIn(locale, "mail.inviteAction"), url: `${app.config.appUrl}/invite/${emailToken}` },
           footer: tIn(locale, "mail.inviteFooter"),
         });
         emailed = true;

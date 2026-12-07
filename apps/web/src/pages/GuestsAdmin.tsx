@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { Button, ErrorText } from "../components/ui";
+import { AdminUserEmail } from "../components/AdminUserEmail";
 
 const settingsKey = ["admin", "settings"];
 
@@ -81,6 +82,7 @@ export function GuestsAdmin() {
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
+                <AdminUserEmail user={g} />
                 <Button
                   variant="ghost"
                   onClick={() => {

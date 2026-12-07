@@ -49,19 +49,20 @@ describe("inviting a guest from a page", () => {
     expect(body.emailed).toBe(true);
     await app.mailer.idle();
     expect(mails[0]).toMatchObject({ to: "gina@dehors.fr", subject: "Boris partage « Projet client » avec vous" });
-    expect(mails[0]!.text).toContain(body.url);
+    const token = /\/invite\/([\w-]+)/.exec(mails[0]!.text)![1]!;
+    expect(body.url).not.toContain(token);
 
     const sharing = (await boris.get(`/api/pages/${page}/shares`)).json();
     expect(sharing.pendingGuests).toEqual([expect.objectContaining({ email: "gina@dehors.fr", role: "commenter" })]);
     expect(sharing.guestsAllowed).toBe(true);
 
-    const token = body.url.split("/invite/")[1];
     const info = (await new Client(app).get(`/api/invitations/${token}`)).json();
     expect(info).toMatchObject({ email: "gina@dehors.fr", guest: true, pageTitle: "Projet client" });
 
     const gina = new Client(app);
     const accepted = await gina.post(`/api/invitations/${token}/accept`, { name: "Gina", email: "gina@dehors.fr", password: "gina-password" });
     expect(accepted.statusCode, accepted.body).toBe(200);
+    expect(accepted.json().user.emailVerified).toBe(true);
 
     const after = (await boris.get(`/api/pages/${page}/shares`)).json();
     expect(after.pendingGuests).toEqual([]);
@@ -70,10 +71,19 @@ describe("inviting a guest from a page", () => {
 
   it("shares at once with someone who already has an account", async () => {
     const { page } = await team();
+    expect((await boris.post(`/api/pages/${page}/guests`, { email: "alice@example.com", role: "viewer" })).statusCode).toBe(404);
+    expect((await boris.patch(`/api/admin/users/${await alice.id()}`, { email: "alice@example.com" })).statusCode).toBe(200);
     const res = await boris.post(`/api/pages/${page}/guests`, { email: "alice@example.com", role: "viewer" });
     expect(res.json()).toEqual({ shared: true });
     const shares = (await boris.get(`/api/pages/${page}/shares`)).json().shares;
     expect(shares).toEqual([expect.objectContaining({ name: "Alice", role: "viewer", guest: false })]);
+  });
+
+  it("keeps the address unverified when a guest accepts the copyable link", async () => {
+    const { page } = await team();
+    const { token, gina } = await inviteGuest(page);
+    expect((await gina.get("/api/auth/me")).json().user.emailVerified).toBe(false);
+    expect((await gina.get(`/api/invitations/${token}`)).statusCode).toBe(404);
   });
 
   it("only lets those who manage the page invite, and never with full access", async () => {

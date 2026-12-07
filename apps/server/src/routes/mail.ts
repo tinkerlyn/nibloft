@@ -9,6 +9,7 @@ import { passwordResets, users } from "../db/schema.js";
 import { HttpError, parseBody, requireAdmin, requireUser } from "../http.js";
 import { passwordAllowed } from "./sso.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
+import { revokeAccountLinks } from "../users.js";
 
 const RESET_TTL_MS = 60 * 60 * 1000;
 
@@ -113,17 +114,18 @@ export const passwordResetRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/reset", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
     const input = parseBody(resetPasswordInput, req.body);
-    const r = valid(input.token);
-    if (!r) throw new HttpError(404, "invalid_link", t("mail.resetInvalid"));
-    db.update(passwordResets).set({ usedAt: new Date() }).where(eq(passwordResets.userId, r.userId)).run();
-    db.update(users)
-      .set({ passwordHash: await hashPassword(input.password) })
-      .where(eq(users.id, r.userId))
-      .run();
-    // Signed out everywhere: whoever knew the old password is out.
-    deleteUserSessions(db, r.userId);
-    const who = db.select().from(users).where(eq(users.id, r.userId)).get();
-    if (who) audit(db, req, { action: "account.password_reset", actor: who });
+    const invalid = () => new HttpError(404, "invalid_link", t("mail.resetInvalid"));
+    if (!valid(input.token)) throw invalid();
+    const passwordHash = await hashPassword(input.password);
+    // The address or password may have changed while hashing, invalidating the link.
+    const who = db.transaction((tx) => {
+      const r = valid(input.token);
+      if (!r) throw invalid();
+      revokeAccountLinks(tx, r.userId);
+      return tx.update(users).set({ passwordHash }).where(eq(users.id, r.userId)).returning().get();
+    });
+    deleteUserSessions(db, who.id);
+    audit(db, req, { action: "account.password_reset", actor: who });
     return { ok: true };
   });
 };

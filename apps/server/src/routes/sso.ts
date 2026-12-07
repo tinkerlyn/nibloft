@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { and, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { ssoSettingsInput, t } from "@nibloft/shared";
 import { hashToken } from "../auth/tokens.js";
 import { invitations, users } from "../db/schema.js";
@@ -137,40 +137,18 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
     req: FastifyRequest,
   ): Promise<UserRow | "no_account" | "disabled" | "no_email" | "unverified_email" | "not_linked"> {
     const c = sso.config()!;
-    let user = db
-      .select()
-      .from(users)
-      .where(eq(users.ssoSubject, who.subject))
-      .get();
-    // An address the provider never checked proves nothing: it neither finds an account nor makes one.
-    if (!user && who.email && !who.emailVerified) return "unverified_email";
-    if (!user && who.email && c.linkByEmail) {
-      user = db
-        .select()
-        .from(users)
-        .where(
-          and(
-            sql`lower(${users.email}) = ${who.email}`,
-            isNull(users.ssoSubject),
-          ),
-        )
-        .get();
-      if (user)
-        db.update(users)
-          .set({ ssoSubject: who.subject })
-          .where(eq(users.id, user.id))
-          .run();
-    }
-    if (user) return user.disabled || (isGuest(user) && !guestsAllowed(db)) ? "disabled" : user;
+    const disabled = (user: UserRow) => user.disabled || (isGuest(user) && !guestsAllowed(db));
+    const linked = db.select().from(users).where(eq(users.ssoSubject, who.subject)).get();
+    if (linked) return disabled(linked) ? "disabled" : linked;
     if (!who.email) return "no_email";
-    if (
-      db
-        .select({ id: users.id })
-        .from(users)
-        .where(sql`lower(${users.email}) = ${who.email}`)
-        .get()
-    )
-      return c.linkByEmail ? "no_account" : "not_linked";
+    if (who.emailVerified !== true && !(who.emailVerified === null && c.trustProviderEmail)) return "unverified_email";
+    const existing = db.select().from(users).where(sql`lower(${users.email}) = ${who.email}`).get();
+    if (existing) {
+      if (!c.linkByEmail || !existing.emailVerified) return "not_linked";
+      if (existing.ssoSubject) return "no_account";
+      if (disabled(existing)) return "disabled";
+      return db.update(users).set({ ssoSubject: who.subject }).where(eq(users.id, existing.id)).returning().get();
+    }
 
     // An invitation: the link followed, or one sent to this address.
     const now = new Date();
@@ -178,12 +156,13 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
       isNull(invitations.usedAt),
       gt(invitations.expiresAt, now),
     );
+    const inviteHash = inviteToken && hashToken(inviteToken);
     const inv =
-      (inviteToken &&
+      (inviteHash &&
         db
           .select()
           .from(invitations)
-          .where(and(eq(invitations.tokenHash, hashToken(inviteToken)), open))
+          .where(and(or(eq(invitations.tokenHash, inviteHash), eq(invitations.emailTokenHash, inviteHash)), open))
           .get()) ||
       db
         .select()
@@ -217,14 +196,12 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
     const created = await createUser(db, {
       name: who.name ?? who.email.split("@")[0]!,
       email: who.email,
+      emailVerified: true,
       password: randomBytes(32).toString("hex"),
       role,
       locale,
+      ssoSubject: who.subject,
     });
-    db.update(users)
-      .set({ ssoSubject: who.subject })
-      .where(eq(users.id, created.id))
-      .run();
     if (usable) {
       db.update(invitations)
         .set({ usedBy: created.id })
@@ -233,7 +210,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
       grantInvitedPage(db, usable, created.id);
     }
     audit(db, req, { action: "account.created", actor: created, details: { via: "sso", role, invited: !!usable } });
-    return { ...created, ssoSubject: who.subject };
+    return created;
   }
 };
 

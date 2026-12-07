@@ -23,10 +23,11 @@ export const ssoSettingsInput = z.object({
     .max(50)
     .default([]),
   /**
-   * On: someone signing in for the first time gets the existing account that has their e-mail address. Safe when
-   * the provider only gives addresses it checked or handed out itself; off, such accounts keep their password.
+   * On: someone signing in for the first time can link an existing account whose address has been verified.
    */
   linkByEmail: z.boolean().default(true),
+  /** Trust this provider to assign or verify addresses when its tokens omit a verification claim. */
+  trustProviderEmail: z.boolean().default(false),
   /** Off: only administrators can still sign in with a password. */
   passwordLogin: z.boolean().default(true),
   /** Sessions opened with SSO end after this, so that people removed at the provider lose access. */

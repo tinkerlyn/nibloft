@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { FastifyPluginAsync } from "fastify";
 import { t, type UserDirectoryEntry } from "@nibloft/shared";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { users } from "../db/schema.js";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { avatarsDir, avatarUrl, knownUserIds } from "../users.js";
@@ -32,7 +32,7 @@ export const userRoutes: FastifyPluginAsync = async (app) => {
       ? app.db
           .select({ id: users.id, name: users.name, email: users.email, avatar: users.avatar, disabled: users.disabled })
           .from(users)
-          .where(sql`lower(${users.email}) = ${email}`)
+          .where(and(sql`lower(${users.email}) = ${email}`, eq(users.emailVerified, true)))
           .get()
       : undefined;
     if (!found || found.disabled) throw new HttpError(404, "unknown_person", t("error.unknownEmail"));

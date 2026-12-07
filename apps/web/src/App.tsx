@@ -9,11 +9,13 @@ import { SetupAssistantPage } from "./pages/SetupAssistant";
 import { PublicPage } from "./pages/PublicPage";
 import { OauthAuthorizePage } from "./pages/OauthAuthorizePage";
 import { PublicFormPage } from "./pages/PublicFormPage";
+import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
 import { t } from "@nibloft/shared";
 import { placeRoutes } from "./routes";
 
 export function App() {
   const location = useLocation();
+  if (location.pathname === "/confirm-email") return <ConfirmEmailPage />;
   // Public links work for everyone, signed in or not.
   // So are forms opened from their public link.
   if (location.pathname.startsWith("/f/")) {

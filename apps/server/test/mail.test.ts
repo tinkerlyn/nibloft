@@ -63,7 +63,9 @@ describe("e-mail", () => {
     const sent = (await boris.post("/api/admin/invitations", { role: "member", email: "carol@example.com" })).json();
     expect(sent.emailed).toBe(true);
     expect(mails[0]).toMatchObject({ to: "carol@example.com", subject: "Boris vous invite sur Nibloft" });
-    expect(mails[0]!.text).toContain(sent.url);
+    const token = /\/invite\/([\w-]+)/.exec(mails[0]!.text)![1]!;
+    expect(sent.url).not.toContain(token);
+    expect((await new Client(app).get(`/api/invitations/${token}`)).json().email).toBe("carol@example.com");
   });
 
   it("resets a forgotten password with a link that works once", async () => {

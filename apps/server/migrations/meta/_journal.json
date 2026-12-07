@@ -386,6 +386,13 @@
       "when": 1796634867534,
       "tag": "0056_public_form_config_hash",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "6",
+      "when": 1796635983458,
+      "tag": "0057_email_verification",
+      "breakpoints": true
     }
   ]
 }

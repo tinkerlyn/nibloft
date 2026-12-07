@@ -102,13 +102,14 @@ export type AcceptInvitationInput = z.infer<typeof acceptInvitationInput>;
 export const updateUserInput = z.object({
   role: z.enum(MEMBER_ROLES).optional(),
   disabled: z.boolean().optional(),
+  email: emailSchema.optional(),
 });
 export type UpdateUserInput = z.infer<typeof updateUserInput>;
 
-/** Changes to one's own account. Changing the email or the password requires the current password. */
 /** Deleting one's own account asks for the password again. */
 export const deleteMeInput = z.object({ password: z.string().min(1).max(200) });
 
+/** Changes to one's own account. Changing the email or the password requires the current password. */
 export const updateMeInput = z
   .object({
     name: nameSchema.optional(),
@@ -121,6 +122,7 @@ export const updateMeInput = z
   })
   .strict();
 export type UpdateMeInput = z.infer<typeof updateMeInput>;
+export const confirmEmailInput = z.object({ token: z.string().min(10).max(200) });
 
 export const AVATAR_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
@@ -129,6 +131,7 @@ export interface PublicUser {
   id: string;
   name: string;
   email: string;
+  emailVerified: boolean;
   /** URL of the profile picture, or null. */
   avatarUrl: string | null;
   role: UserRole;

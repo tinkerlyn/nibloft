@@ -20,6 +20,7 @@ interface Form {
   domains: string;
   passwordLogin: boolean;
   linkByEmail: boolean;
+  trustProviderEmail: boolean;
   sessionHours: number;
 }
 
@@ -33,6 +34,7 @@ const toForm = (s: SsoSettings | null): Form => ({
   domains: s?.domains.join(", ") ?? "",
   passwordLogin: s?.passwordLogin ?? true,
   linkByEmail: s?.linkByEmail ?? true,
+  trustProviderEmail: s?.trustProviderEmail ?? false,
   sessionHours: s?.sessionHours ?? 12,
 });
 
@@ -186,7 +188,7 @@ export function SsoAdmin() {
               type="url"
               value={form.issuer}
               placeholder="https://login.microsoftonline.com/<tenant-id>/v2.0"
-              onChange={(e) => set({ issuer: e.target.value })}
+              onChange={(e) => set({ issuer: e.target.value, trustProviderEmail: false })}
             />,
             t("sso.issuerHelp"),
           )}
@@ -304,6 +306,18 @@ export function SsoAdmin() {
             <span className="block text-xs text-neutral-500">
               {t("sso.linkByEmailHelp")}
             </span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={form.trustProviderEmail}
+            onChange={(e) => set({ trustProviderEmail: e.target.checked })}
+          />
+          <span>
+            <span className="block font-medium">{t("sso.trustProviderEmail")}</span>
+            <span className="block text-xs text-neutral-500">{t("sso.trustProviderEmailHelp")}</span>
           </span>
         </label>
         {error && (

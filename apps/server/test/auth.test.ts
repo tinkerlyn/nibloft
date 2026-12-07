@@ -149,7 +149,8 @@ describe("my account", () => {
     expect((await boris.patch("/api/auth/me", { name: "Boris T." })).json().user.name).toBe("Boris T.");
     expect((await boris.patch("/api/auth/me", { email: "b@example.com" })).statusCode).toBe(400);
     expect((await boris.patch("/api/auth/me", { email: "b@example.com", currentPassword: "faux-mot-de-passe" })).statusCode).toBe(400);
-    expect((await boris.patch("/api/auth/me", { email: "b@example.com", currentPassword: ADMIN.password })).json().user.email).toBe("b@example.com");
+    const changed = await boris.patch("/api/auth/me", { email: "b@example.com", currentPassword: ADMIN.password });
+    expect(changed.json().user).toMatchObject({ email: "b@example.com", emailVerified: false });
 
     const other = new Client(app);
     await other.post("/api/auth/login", { email: "b@example.com", password: ADMIN.password });

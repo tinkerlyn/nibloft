@@ -2,21 +2,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
-import { AVATAR_MAX_BYTES, deleteMeInput, loginInput, t, updateMeInput } from "@nibloft/shared";
-import { and, count, countDistinct, eq, inArray, ne } from "drizzle-orm";
+import { AVATAR_MAX_BYTES, confirmEmailInput, deleteMeInput, loginInput, t, tIn, updateMeInput } from "@nibloft/shared";
+import { and, count, countDistinct, eq, gt, inArray, ne } from "drizzle-orm";
 import { loginDevice, rememberLoginDevice } from "../auth/login-device.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../auth/password.js";
 import { passwordAttemptLimiter } from "../auth/password-attempts.js";
 import { deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
-import { effectiveWorkspaceMembers, users, workspaceMembers, workspaces } from "../db/schema.js";
+import { hashToken, newToken } from "../auth/tokens.js";
+import { effectiveWorkspaceMembers, emailChanges, users, workspaceMembers, workspaces } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
-import { avatarsDir, toPublicUser } from "../users.js";
+import { assertEmailAvailable, avatarsDir, revokeAccountLinks, toPublicUser } from "../users.js";
 import { imageExtension } from "../images.js";
 import { clearSessionCookie, startSession } from "./session-cookie.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
 import { passwordAllowed, ssoOnlyMessage } from "./sso.js";
 import { startTwoFactorChallenge } from "./two-factor.js";
 import { audit } from "../audit.js";
+
+const EMAIL_CHANGE_TTL_MS = 60 * 60_000;
 
 export const authRoutes: FastifyPluginAsync = async (app) => {
   const startAttempt = passwordAttemptLimiter();
@@ -71,30 +74,79 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   app.patch("/me", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     const user = requireUser(req);
     const input = parseBody(updateMeInput, req.body);
-    const changesEmail = input.email !== undefined && input.email !== user.email;
-    if (changesEmail || input.newPassword) {
+    const mailEnabled = app.mailer.enabled();
+    const confirmingCurrentEmail = mailEnabled && !user.emailVerified;
+    const email = input.email === user.email && !confirmingCurrentEmail ? undefined : input.email;
+    if (email || input.newPassword) {
       if (!input.currentPassword || !(await verifyPassword(user.passwordHash, input.currentPassword))) {
         throw new HttpError(400, "bad_password", t("error.badCurrentPassword"));
       }
-    }
-    if (changesEmail && app.db.select({ id: users.id }).from(users).where(and(eq(users.email, input.email!), ne(users.id, user.id))).get()) {
-      throw new HttpError(409, "email_taken", t("error.emailUsed"));
     }
     const set: Partial<typeof users.$inferInsert> = {};
     if (input.name !== undefined) set.name = input.name;
     if (input.locale !== undefined) set.locale = input.locale;
     if (input.dateOrder !== undefined) set.dateOrder = input.dateOrder;
-    if (changesEmail) set.email = input.email;
     if (input.newPassword) set.passwordHash = await hashPassword(input.newPassword);
-    const updated = Object.keys(set).length ? app.db.update(users).set(set).where(eq(users.id, user.id)).returning().get() : user;
-    if (changesEmail) audit(app.db, req, { action: "account.email_changed", details: { from: user.email, to: input.email } });
+    const db = app.db;
+    if (email) assertEmailAvailable(db, user.id, email);
+    const token = email && mailEnabled ? newToken() : undefined;
+    if (email && token) {
+      const locale = input.locale ?? toPublicUser(user).locale;
+      await app.mailer.send({
+        to: email,
+        subject: tIn(locale, "mail.confirmEmailSubject"),
+        text: tIn(locale, "mail.confirmEmailBody"),
+        action: { label: tIn(locale, "account.confirmEmail"), url: `${app.config.appUrl}/confirm-email#${token}` },
+        footer: tIn(locale, "mail.confirmEmailFooter"),
+      });
+    } else if (email) {
+      set.email = email;
+      set.emailVerified = false;
+    }
+
+    const updated = db.transaction((tx) => {
+      const current = tx.select().from(users).where(eq(users.id, user.id)).get();
+      if (!current || current.disabled) throw new HttpError(403, "disabled", t("error.accountDisabled"));
+      if ((email || input.newPassword) && (current.email !== user.email || current.passwordHash !== user.passwordHash)) {
+        throw new HttpError(400, "bad_password", t("error.badCurrentPassword"));
+      }
+      if (set.email) assertEmailAvailable(tx, user.id, set.email);
+      if (set.email || set.passwordHash) revokeAccountLinks(tx, user.id);
+      if (email && token) {
+        const values = { email, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + EMAIL_CHANGE_TTL_MS) };
+        tx.insert(emailChanges).values({ userId: user.id, ...values }).onConflictDoUpdate({ target: emailChanges.userId, set: values }).run();
+      }
+      return Object.keys(set).length ? tx.update(users).set(set).where(eq(users.id, user.id)).returning().get() : current;
+    });
+    if (set.email) audit(db, req, { action: "account.email_changed", details: { from: user.email, to: set.email } });
     if (input.newPassword) audit(app.db, req, { action: "account.password_changed" });
     if (input.newPassword) {
       // Signs out every other device; this one gets a fresh session.
       deleteUserSessions(app.db, user.id);
       startSession(app, reply, user.id);
     }
-    return { user: toPublicUser(updated) };
+    return { user: toPublicUser(updated), ...(token ? { emailConfirmationPending: true } : {}) };
+  });
+
+  app.post("/confirm-email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
+    const user = requireUser(req);
+    const { token } = parseBody(confirmEmailInput, req.body);
+    const { db } = app;
+    const email = db.transaction((tx) => {
+      // The recipient must be signed in to the account that requested the change.
+      const pending = tx
+        .select()
+        .from(emailChanges)
+        .where(and(eq(emailChanges.userId, user.id), eq(emailChanges.tokenHash, hashToken(token)), gt(emailChanges.expiresAt, new Date())))
+        .get();
+      if (!pending) throw new HttpError(404, "invalid_link", t("account.emailLinkInvalid"));
+      assertEmailAvailable(tx, user.id, pending.email);
+      revokeAccountLinks(tx, user.id);
+      tx.update(users).set({ email: pending.email, emailVerified: true }).where(eq(users.id, user.id)).run();
+      return pending.email;
+    });
+    audit(db, req, { action: "account.email_changed", details: { from: user.email, to: email } });
+    return { ok: true };
   });
 
   app.post("/me/avatar", async (req) => {

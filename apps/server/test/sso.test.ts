@@ -53,6 +53,7 @@ beforeEach(async () => {
     password: "alice-password",
     locale: "en",
   });
+  expect((await boris.patch(`/api/admin/users/${await alice.id()}`, { email: "alice@example.com" })).statusCode).toBe(200);
 });
 afterEach(async () => {
   await app.close();
@@ -75,6 +76,7 @@ describe("single sign-on", () => {
       label: "Microsoft",
       issuer: idp.issuer,
       signup: "invited",
+      trustProviderEmail: false,
       passwordLogin: true,
       sessionHours: 12,
       hasSecret: true,
@@ -110,7 +112,8 @@ describe("single sign-on", () => {
     const first = await ssoLogin(
       {
         sub: "sub-alice",
-        preferred_username: "Alice@Example.com",
+        email: "Alice@Example.com",
+        email_verified: true,
         name: "Alice Martin",
       },
       "?next=/page/abc",
@@ -148,8 +151,9 @@ describe("single sign-on", () => {
     );
     boris = await setupAdmin(app);
     alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password", locale: "en" });
+    expect((await boris.patch(`/api/admin/users/${await alice.id()}`, { email: "alice@example.com" })).statusCode).toBe(200);
     await boris.put("/api/admin/sso", settings());
-    const { session, res } = await ssoLogin({ sub: "sub-alice", email: "alice@example.com" });
+    const { session, res } = await ssoLogin({ sub: "sub-alice", email: "alice@example.com", email_verified: true });
     expect(session).toBeTruthy();
     expect(res.cookies.find((c) => c.name === "nibloft_signed_in")).toMatchObject({
       value: "1",
@@ -174,16 +178,39 @@ describe("single sign-on", () => {
 
     // Linking off: existing accounts keep their password, new people still get an account.
     expect((await boris.put("/api/admin/sso", settings({ signup: "anyone", linkByEmail: false }))).json().settings.linkByEmail).toBe(false);
-    expect((await ssoLogin({ sub: "sub-boris", email: "boris@example.com" })).location).toBe("/login?sso_error=not_linked");
-    expect((await ssoLogin({ sub: "sub-carol", email: "carol@example.com" })).location).toBe("/");
+    expect((await ssoLogin({ sub: "sub-boris", email: "boris@example.com", email_verified: true })).location).toBe("/login?sso_error=not_linked");
+    expect((await ssoLogin({ sub: "sub-carol", email: "carol@example.com", email_verified: true })).location).toBe("/");
     // Accounts already linked still sign in.
     expect((await ssoLogin({ sub: "sub-alice" })).location).toBe("/");
+  });
+
+  it("requires a verification claim unless an administrator trusts the provider's addresses", async () => {
+    await boris.put("/api/admin/sso", settings());
+    const who = { sub: "sub-alice", preferred_username: "alice@example.com" };
+    expect((await ssoLogin(who)).location).toBe("/login?sso_error=unverified_email");
+    expect((await ssoLogin({ ...who, email_verified: true })).location).toBe("/login?sso_error=unverified_email");
+
+    await boris.put("/api/admin/sso", settings({ trustProviderEmail: true }));
+    expect((await ssoLogin({ ...who, email: "alice@example.com", email_verified: false })).location).toBe("/login?sso_error=unverified_email");
+    expect(await (await ssoLogin(who)).client.id()).toBe(await alice.id());
+  });
+
+  it("links only to a verified local address", async () => {
+    const email = "jen@example.com";
+    const jen = await inviteUser(app, boris, { name: "Jen", email, password: "jen-password" });
+    await boris.put("/api/admin/sso", settings({ signup: "anyone" }));
+    const who = { sub: "sub-jen", email, email_verified: true };
+    const refused = await ssoLogin(who);
+    expect(refused.location).toBe("/login?sso_error=not_linked");
+    expect(refused.session).toBeUndefined();
+    expect((await boris.patch(`/api/admin/users/${await jen.id()}`, { email })).statusCode).toBe(200);
+    expect(await (await ssoLogin(who)).client.id()).toBe(await jen.id());
   });
 
   it("makes accounts only for invited people, or the domains allowed", async () => {
     await boris.put("/api/admin/sso", settings());
     expect(
-      (await ssoLogin({ sub: "s-carol", email: "carol@example.com" })).location,
+      (await ssoLogin({ sub: "s-carol", email: "carol@example.com", email_verified: true })).location,
     ).toBe("/login?sso_error=no_account");
     expect((await ssoLogin({ sub: "s-x" })).location).toBe(
       "/login?sso_error=no_email",
@@ -197,6 +224,7 @@ describe("single sign-on", () => {
     const carol = await ssoLogin({
       sub: "s-carol",
       email: "carol@example.com",
+      email_verified: true,
       name: "Carol",
     });
     expect((await carol.client.get("/api/auth/me")).json().user).toMatchObject({
@@ -216,7 +244,7 @@ describe("single sign-on", () => {
       ).json().sso,
     ).toEqual({ label: "Microsoft", passwordLogin: true });
     const dan = await ssoLogin(
-      { sub: "s-dan", email: "dan@other.org" },
+      { sub: "s-dan", email: "dan@other.org", email_verified: true },
       `?invite=${link}`,
     );
     expect((await dan.client.get("/api/auth/me")).json().user.email).toBe(
@@ -226,7 +254,7 @@ describe("single sign-on", () => {
     expect(
       (
         await ssoLogin(
-          { sub: "s-eve", email: "eve@other.org" },
+          { sub: "s-eve", email: "eve@other.org", email_verified: true },
           `?invite=${link}`,
         )
       ).location,
@@ -240,12 +268,12 @@ describe("single sign-on", () => {
         domains: ["example.com"],
       }),
     );
-    const erin = await ssoLogin({ sub: "s-erin", email: "erin@example.com" });
+    const erin = await ssoLogin({ sub: "s-erin", email: "erin@example.com", email_verified: true });
     expect((await erin.client.get("/api/auth/me")).json().user.name).toBe(
       "erin",
     );
     expect(
-      (await ssoLogin({ sub: "s-eve", email: "eve@other.org" })).location,
+      (await ssoLogin({ sub: "s-eve", email: "eve@other.org", email_verified: true })).location,
     ).toBe("/login?sso_error=no_account");
   });
 
@@ -254,12 +282,12 @@ describe("single sign-on", () => {
     const ws = (await boris.get("/api/workspaces")).json().workspaces[0].id;
     const page = await boris.createPage(ws, "Dossier partagé");
     const link = (await boris.post(`/api/pages/${page}/guests`, { email: "gina@dehors.fr", role: "commenter" })).json().url.split("/invite/")[1];
-    const gina = await ssoLogin({ sub: "s-gina", email: "gina@dehors.fr", name: "Gina" }, `?invite=${link}`);
+    const gina = await ssoLogin({ sub: "s-gina", email: "gina@dehors.fr", email_verified: true, name: "Gina" }, `?invite=${link}`);
     expect((await gina.client.get("/api/auth/me")).json().user.role).toBe("guest");
     expect((await gina.client.get(`/api/pages/${page}`)).json().page.role).toBe("commenter");
     expect((await gina.client.get("/api/workspaces")).json().workspaces).toEqual([]);
 
-    const hugo = await ssoLogin({ sub: "s-hugo", email: "hugo@example.com" });
+    const hugo = await ssoLogin({ sub: "s-hugo", email: "hugo@example.com", email_verified: true });
     expect((await hugo.client.get("/api/auth/me")).json().user.role).toBe("guest");
     expect((await hugo.client.get("/api/pages/shared")).json().pages).toEqual([]);
 
@@ -267,7 +295,7 @@ describe("single sign-on", () => {
     const current = (await boris.get("/api/admin/settings")).json().settings;
     await boris.put("/api/admin/settings", { ...current, allowGuests: false });
     expect((await ssoLogin({ sub: "s-gina" })).location).toBe("/login?sso_error=disabled");
-    expect((await ssoLogin({ sub: "s-ines", email: "ines@example.com" })).location).toBe("/login?sso_error=no_account");
+    expect((await ssoLogin({ sub: "s-ines", email: "ines@example.com", email_verified: true })).location).toBe("/login?sso_error=no_account");
   });
 
   it("refuses disabled accounts, a wrong state and a cancelled sign-in", async () => {
@@ -276,7 +304,7 @@ describe("single sign-on", () => {
       disabled: true,
     });
     expect(
-      (await ssoLogin({ sub: "sub-alice", email: "alice@example.com" }))
+      (await ssoLogin({ sub: "sub-alice", email: "alice@example.com", email_verified: true }))
         .location,
     ).toBe("/login?sso_error=disabled");
 
@@ -461,8 +489,20 @@ describe("SCIM", () => {
     const frank = await ssoLogin({
       sub: "s-frank",
       email: "frank.ocean@example.com",
+      email_verified: true,
     });
     expect((await frank.client.get("/api/auth/me")).json().user.id).toBe(id);
+  });
+
+  it("excludes unverified addresses from provisioning matches", async () => {
+    const email = "jen@example.com";
+    const jen = await inviteUser(app, boris, { name: "Jen", email, password: "jen-password" });
+    const lookup = (attr: string) => scim("GET", `/Users?filter=${encodeURIComponent(`${attr} eq "${email}"`)}`);
+    expect((await lookup("userName")).json().totalResults).toBe(0);
+    expect((await lookup("emails.value")).json().totalResults).toBe(0);
+    expect((await scim("GET", "/Users")).json().Resources.map((user: { userName: string }) => user.userName)).not.toContain(email);
+    expect((await scim("POST", "/Users", { userName: email })).statusCode).toBe(409);
+    expect((await scim("GET", `/Users/${await jen.id()}`)).json().userName).toBe(email);
   });
 
   it("disables people who leave, and signs them out at once", async () => {

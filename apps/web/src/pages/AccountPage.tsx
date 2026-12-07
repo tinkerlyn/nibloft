@@ -100,7 +100,7 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
       return (
         <>
           <ProfileSection user={user} />
-          <EmailSection user={user} />
+          <EmailSection key={user.email} user={user} />
         </>
       );
     case "security":
@@ -263,20 +263,35 @@ function ProfileSection({ user }: { user: PublicUser }) {
 
 function EmailSection({ user }: { user: PublicUser }) {
   const setMe = useSetMe();
+  const mail = useQuery({ queryKey: ["email-prefs"], queryFn: () => api<{ enabled: boolean; prefs: EmailPrefs }>("/account/email") });
   const [email, setEmail] = useState(user.email);
   const [currentPassword, setCurrentPassword] = useState("");
   const [error, setError] = useState<unknown>(null);
-  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [sentTo, setSentTo] = useState<string>();
+  const isCurrent = email.trim().toLowerCase() === user.email;
+  const canSubmit = !isCurrent || (!user.emailVerified && mail.data?.enabled);
 
   async function save(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setSentTo(undefined);
+    setBusy(true);
     try {
-      setMe((await api<{ user: PublicUser }>("/auth/me", { method: "PATCH", body: { email, currentPassword } })).user);
+      const { user: updated, emailConfirmationPending } = await api<{ user: PublicUser; emailConfirmationPending?: boolean }>("/auth/me", {
+        method: "PATCH",
+        body: { email, currentPassword },
+      });
+      setMe(updated);
       setCurrentPassword("");
-      setSaved(true);
+      if (emailConfirmationPending) {
+        setSentTo(email.trim().toLowerCase());
+        setEmail(updated.email);
+      }
     } catch (err) {
       setError(err);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -287,11 +302,16 @@ function EmailSection({ user }: { user: PublicUser }) {
           label={t("account.emailAddress")}
           type="email"
           value={email}
-          onChange={(e) => (setEmail(e.target.value), setSaved(false))}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            setSentTo(undefined);
+          }}
           required
           autoComplete="email"
+          disabled={busy}
         />
-        {email.trim().toLowerCase() !== user.email && (
+        {!user.emailVerified && <p className="text-sm text-neutral-500">{t("account.emailUnverified")}</p>}
+        {canSubmit && (
           <Field
             label={t("account.currentPassword")}
             type="password"
@@ -299,15 +319,16 @@ function EmailSection({ user }: { user: PublicUser }) {
             onChange={(e) => setCurrentPassword(e.target.value)}
             required
             autoComplete="current-password"
+            disabled={busy}
           />
         )}
         <ErrorText error={error} />
         <div className="flex items-center gap-3">
-          <Button type="submit" disabled={email.trim().toLowerCase() === user.email}>
-            {t("account.changeEmail")}
+          <Button type="submit" disabled={!canSubmit || busy}>
+            {isCurrent && !user.emailVerified ? t("account.confirmEmail") : t("account.changeEmail")}
           </Button>
-          <Saved show={saved} />
         </div>
+        {sentTo && <p role="status" className="text-sm text-neutral-500">{t("account.emailConfirmationSent", { email: sentTo })}</p>}
       </form>
     </Section>
   );

@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { acceptInvitationInput, t } from "@nibloft/shared";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, isNull, or } from "drizzle-orm";
 import { hashToken } from "../auth/tokens.js";
 import { invitations, pages, users } from "../db/schema.js";
 import { grantInvitedPage, guestInvitationUsable } from "../guests.js";
@@ -12,12 +12,14 @@ import { audit } from "../audit.js";
 import { passwordAllowed, ssoOnlyMessage } from "./sso.js";
 
 export const invitationRoutes: FastifyPluginAsync = async (app) => {
-  const findValid = (token: string) =>
-    app.db
+  const findValid = (token: string) => {
+    const hash = hashToken(token);
+    return app.db
       .select()
       .from(invitations)
-      .where(and(eq(invitations.tokenHash, hashToken(token)), isNull(invitations.usedAt), gt(invitations.expiresAt, new Date())))
+      .where(and(or(eq(invitations.tokenHash, hash), eq(invitations.emailTokenHash, hash)), isNull(invitations.usedAt), gt(invitations.expiresAt, new Date())))
       .get();
+  };
 
   const invalid = () => new HttpError(404, "invalid_invitation", t("error.invalidInvitation"));
 
@@ -49,7 +51,8 @@ export const invitationRoutes: FastifyPluginAsync = async (app) => {
         .where(and(eq(invitations.id, inv.id), isNull(invitations.usedAt)))
         .run();
       if (claimed.changes === 0) throw invalid();
-      const user = await createUser(app.db, { ...input, role: inv.role, locale: input.locale ?? requestLocale(req) });
+      const emailVerified = inv.email === input.email && inv.emailTokenHash === hashToken(req.params.token);
+      const user = await createUser(app.db, { ...input, role: inv.role, emailVerified, locale: input.locale ?? requestLocale(req) });
       app.db.update(invitations).set({ usedBy: user.id }).where(eq(invitations.id, inv.id)).run();
       grantInvitedPage(app.db, inv, user.id);
       startSession(app, reply, user.id);

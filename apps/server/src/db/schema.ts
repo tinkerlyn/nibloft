@@ -12,6 +12,7 @@ export const users = sqliteTable(
   {
     id: text("id").primaryKey(),
     email: text("email").notNull(),
+    emailVerified: integer("email_verified", { mode: "boolean" }).notNull().default(false),
     name: text("name").notNull(),
     passwordHash: text("password_hash").notNull(),
     // "guest": someone from outside, who only sees the pages shared with them (see guests.ts).
@@ -124,6 +125,8 @@ export const sessions = sqliteTable(
 export const invitations = sqliteTable("invitations", {
   id: text("id").primaryKey(),
   tokenHash: text("token_hash").notNull().unique(),
+  // The inviter sees the copyable link. Only the separate token sent to the mailbox proves ownership.
+  emailTokenHash: text("email_token_hash").unique(),
   email: text("email"),
   role: text("role", { enum: ["admin", "member", "guest"] })
     .notNull()
@@ -888,6 +891,15 @@ export const passwordResets = sqliteTable(
   },
   (t) => [index("password_resets_user_idx").on(t.userId)],
 );
+
+export const emailChanges = sqliteTable("email_changes", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  email: text("email").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+});
 
 export const ssoSettings = sqliteTable("sso_settings", {
   id: text("id").primaryKey(),

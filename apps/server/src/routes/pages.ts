@@ -579,7 +579,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     if (!guestsAllowed(db)) throw guestsOff();
     const existing = db.select().from(users).where(sql`lower(${users.email}) = ${input.email}`).get();
     if (existing) {
-      if (existing.disabled) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
+      if (existing.disabled || !existing.emailVerified) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
       db.insert(pagePermissions)
         .values({ pageId: page.id, userId: existing.id, role: input.role, grantedBy: user.id })
         .onConflictDoUpdate({ target: [pagePermissions.pageId, pagePermissions.userId], set: { role: input.role, grantedBy: user.id } })
@@ -592,11 +592,13 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       .where(and(eq(invitations.pageId, page.id), eq(invitations.email, input.email), isNull(invitations.usedAt)))
       .run();
     const token = newToken();
+    const emailToken = app.mailer.enabled() ? newToken() : undefined;
     const invitation = db
       .insert(invitations)
       .values({
         id: randomUUID(),
         tokenHash: hashToken(token),
+        emailTokenHash: emailToken && hashToken(emailToken),
         email: input.email,
         role: "guest",
         pageId: page.id,
@@ -608,7 +610,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       .get();
     const url = `${app.config.appUrl}/invite/${token}`;
     let emailed = false;
-    if (app.mailer.enabled()) {
+    if (emailToken) {
       const locale = (isLocale(user.locale) ? user.locale : "en") as Locale;
       const title = page.title || tIn(locale, "common.untitled");
       try {
@@ -616,7 +618,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
           to: input.email,
           subject: tIn(locale, "mail.guestInviteSubject", { name: user.name, title }),
           text: tIn(locale, "mail.guestInviteBody", { name: user.name, title }),
-          action: { label: tIn(locale, "mail.guestInviteAction"), url },
+          action: { label: tIn(locale, "mail.guestInviteAction"), url: `${app.config.appUrl}/invite/${emailToken}` },
           footer: tIn(locale, "mail.inviteFooter"),
         });
         emailed = true;

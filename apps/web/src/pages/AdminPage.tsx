@@ -21,6 +21,7 @@ import {
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, ErrorText, Rich } from "../components/ui";
+import { AdminUserEmail } from "../components/AdminUserEmail";
 import { PluginsAdmin } from "./PluginsAdmin";
 import { BackupsAdmin } from "./BackupsAdmin";
 import { MailAdmin } from "./MailAdmin";
@@ -175,6 +176,7 @@ function UsersAdmin() {
                 </td>
                 <td className="px-3 py-2 text-neutral-500">
                   {u.email}
+                  {u.id !== me?.id && <AdminUserEmail user={u} />}
                 </td>
                 <td className="px-3 py-2">
                   <select

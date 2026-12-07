@@ -355,6 +355,12 @@ Nibloft sends nothing by e-mail until an administrator sets it up in **Administr
 reminders, mentions and replies are also e-mailed (each user can turn them off in My account), invitations with an
 address are sent to it, and the sign-in page offers "Forgot your password?".
 
+To change an address in **My account**, enter the current password and confirm the link sent to the new address
+while signed in to the account that requested the change.
+The old address stays active until confirmation. Without e-mail sending, the change takes effect immediately and
+the new address is unverified. For exact e-mail lookup or first-time SSO linking, users need a verified address.
+An administrator can check and assign an address to another user in **Administration**.
+
 ## Installing the app on a phone or computer
 
 Nibloft is a web app that can be installed (PWA): it then opens in its own window, with its icon on the home screen.

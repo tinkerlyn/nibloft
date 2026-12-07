@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isLocale, t, type Locale, type PublicUser, type UserRole } from "@nibloft/shared";
-import { sql } from "drizzle-orm";
-import type { Db } from "./db/index.js";
-import { users, workspaceMembers, workspaces } from "./db/schema.js";
+import { and, eq, ne, sql } from "drizzle-orm";
+import type { Db, DbLike } from "./db/index.js";
+import { emailChanges, passwordResets, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { hashPassword } from "./auth/password.js";
 import { guestKnownUserIds } from "./guests.js";
+import { HttpError } from "./http.js";
 
 export type UserRow = typeof users.$inferSelect;
 
@@ -19,6 +20,7 @@ export function toPublicUser(u: UserRow): PublicUser {
     id: u.id,
     name: u.name,
     email: u.email,
+    emailVerified: u.emailVerified,
     avatarUrl: avatarUrl(u),
     role: u.role,
     disabled: u.disabled,
@@ -32,13 +34,22 @@ export function toPublicUser(u: UserRow): PublicUser {
 /** Creates a user together with their private personal workspace (a guest has none: see guests.ts). */
 export async function createUser(
   db: Db,
-  input: { name: string; email: string; password: string; role: UserRole; locale: Locale },
+  input: { name: string; email: string; password: string; role: UserRole; locale: Locale; emailVerified?: boolean; ssoSubject?: string },
 ): Promise<UserRow> {
   const passwordHash = await hashPassword(input.password);
   return db.transaction((tx) => {
     const user = tx
       .insert(users)
-      .values({ id: randomUUID(), name: input.name, email: input.email, passwordHash, role: input.role, locale: input.locale })
+      .values({
+        id: randomUUID(),
+        name: input.name,
+        email: input.email,
+        emailVerified: input.emailVerified,
+        passwordHash,
+        role: input.role,
+        locale: input.locale,
+        ssoSubject: input.ssoSubject,
+      })
       .returning()
       .get();
     if (input.role === "guest") return user;
@@ -47,6 +58,18 @@ export async function createUser(
     tx.insert(workspaceMembers).values({ workspaceId, userId: user.id, role: "owner" }).run();
     return user;
   });
+}
+
+/** An address or password change supersedes links issued for the old account details. */
+export function revokeAccountLinks(db: DbLike, userId: string): void {
+  db.delete(emailChanges).where(eq(emailChanges.userId, userId)).run();
+  db.delete(passwordResets).where(eq(passwordResets.userId, userId)).run();
+}
+
+export function assertEmailAvailable(db: DbLike, userId: string, email: string): void {
+  if (db.select({ id: users.id }).from(users).where(and(sql`lower(${users.email}) = ${email}`, ne(users.id, userId))).get()) {
+    throw new HttpError(409, "email_taken", t("error.emailUsed"));
+  }
 }
 
 /**

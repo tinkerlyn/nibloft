@@ -30,8 +30,8 @@ interface Discovery {
 export interface SsoIdentity {
   subject: string;
   email: string | null;
-  /** False when the provider says the address was never checked (anyone could have typed it). */
-  emailVerified: boolean;
+  /** Null when the provider omits the verification claim. */
+  emailVerified: boolean | null;
   name: string | null;
 }
 
@@ -216,7 +216,7 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
       clockTolerance: 60,
     });
     if (payload.nonce !== nonce) throw new Error("nonce");
-    return identity(payload);
+    return identity(payload, c.issuer);
   }
 
   // SCIM: one token, shown once to administrators.
@@ -257,19 +257,22 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
 export type Sso = ReturnType<typeof createSso>;
 
 /** Microsoft puts the address in "email" only when the mailbox has one; "preferred_username" is the sign-in name. */
-function identity(p: JWTPayload): SsoIdentity {
+function identity(p: JWTPayload, issuer: string): SsoIdentity {
   const str = (v: unknown) =>
     typeof v === "string" && v.trim() ? v.trim() : null;
-  const email =
-    [p.email, p.preferred_username, p.upn]
-      .map(str)
-      .find((v) => v && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) ?? null;
-  // Only an explicit "not verified" counts: Entra ID and others don't send the claim at all.
-  const verified = p.email_verified ?? p.xms_edov;
+  const address = (v: unknown) => {
+    const value = str(v);
+    return value && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value) ? value.toLowerCase() : null;
+  };
+  const claimedEmail = address(p.email);
+  const email = claimedEmail ?? address(p.preferred_username) ?? address(p.upn);
+  const entra = new URL(issuer).hostname === "login.microsoftonline.com";
+  const verified = p.email_verified === undefined && entra ? p.xms_edov : p.email_verified;
   return {
     subject: String(p.sub),
-    email: email?.toLowerCase() ?? null,
-    emailVerified: !(verified === false || verified === "false"),
+    email,
+    // A verification claim about "email" cannot vouch for a fallback sign-in name.
+    emailVerified: verified === undefined ? null : !!claimedEmail && verified === true,
     name: str(p.name),
   };
 }

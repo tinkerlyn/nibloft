@@ -296,8 +296,10 @@ so nothing more runs on the server.
 To share a page with someone outside the team, without giving them access to the rest, open **Share** › **Invite a
 guest**, type their e-mail address and choose what they may do: **Can view**, **Can comment** or **Can edit**
 (never full access: a guest doesn't manage a page). They get an e-mail with a link valid 7 days; without e-mail set
-up on the server, or to send it another way, copy the link shown. If the address already has an account, the page is
-simply shared with it.
+up on the server, or to send it another way, copy the link shown. The e-mailed link verifies the address when
+accepted. The copyable link lets the guest join with an unverified address. If the address already belongs to a
+verified account, the page is shared with it immediately.
+For someone you already work with, you can select their account directly from the people picker.
 
 Until the person has made their account, the invitation shows in the share window as *Invitation pending*, with ✕ to
 cancel it; inviting the same address again sends a new link. Putting the page in the trash makes the link stop

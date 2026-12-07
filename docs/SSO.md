@@ -38,9 +38,8 @@ In Administration > Single sign-on (SSO):
 Then:
 
 - **New accounts**: who gets an account the first time they sign in.
-  - *Only existing accounts and invited people* (the default): accounts that already exist are linked by their
-    e-mail address, and invitations work as usual (by address, or with the link, followed by "Sign in with
-    Microsoft").
+  - *Only existing accounts and invited people* (the default). Existing accounts can link by verified e-mail
+    address. People can also use an invitation link and choose **Sign in with Microsoft**.
   - *Anyone with an address in these domains*, e.g. `contoso.com`.
   - *Anyone who can sign in at the provider*: with "Assignment required" in Entra, that is the people and groups
     assigned to the app.
@@ -59,19 +58,23 @@ Save, then click **Try signing in**.
 
 ### Linking existing accounts
 
-The first time someone signs in with SSO, Nibloft looks for an account with the same e-mail address and links it
-to them; from then on they are recognised by the provider's id. This is what lets the people who already had a
-password account, administrators included, move to SSO without doing anything.
+When **Link existing accounts by their e-mail address** is on, a first SSO sign-in can link an account after both
+Nibloft and the provider verify the same address. Later sign-ins recognise the account by the provider's ID.
 
-It is safe as long as **the provider decides which address a person has**: Entra ID with a single tenant (as set
-up above), Google Workspace, an Okta or Keycloak directory you run. It is not when people can pick their own
-address at the provider without proving it is theirs (a provider open to anyone, a Keycloak with free sign-up and
-no e-mail verification…): someone could type an administrator's address there and get their Nibloft account. In
-that case, turn **Link existing accounts by their e-mail address** off: existing accounts keep signing in with
-their password, and SSO only makes new accounts.
+- **In Nibloft**, accepting an invitation using the link sent to the mailbox verifies the address. Copyable
+  invitation links can create accounts with unverified addresses. In **My account**, users can confirm their
+  existing address or request a change with their current password. If e-mail sending is set up, a change takes
+  effect after they confirm the new address. Without e-mail sending, a self-service change saves an unverified
+  address. Administrators can check and assign a verified address to another account in **Administration**.
+- **At the provider**, Nibloft requires a verified address for first-time SSO sign-in, including sign-up and
+  invitation matching. If your provider omits the verification claim, as some Entra ID configurations do,
+  **Trust addresses from this provider without a verification claim** is available and defaults to off. Enable it
+  only if you have checked that the issuer verifies every address it supplies or assigns it from a directory you
+  control. Review the claims for guest and external accounts before enabling it. An explicit
+  `email_verified: false` still blocks first-time sign-in.
 
-Whatever the setting, an address the provider marks as not verified (`email_verified: false`) is refused: it
-neither links an account nor makes one. Nibloft itself doesn't need to send e-mail for any of this.
+On upgrade, Nibloft treats existing account addresses as verified so address matching continues to work.
+This includes addresses that were changed before confirmation was required.
 
 ### Other providers
 
@@ -119,7 +122,10 @@ deleted this way, only disabled, so what people wrote stays; an administrator ca
 4. Under **Settings**, scope: *Sync only assigned users and groups* (recommended).
 5. **Start provisioning.** Entra then syncs every 40 minutes or so; "Provision on demand" pushes one person at once.
 
-Accounts that already exist in Nibloft are matched by their e-mail address, so turning SCIM on later is fine.
+SCIM lists and matches accounts with verified e-mail addresses. An account with an unverified address can still be
+managed by its existing SCIM resource ID. Addresses assigned by the configured SCIM provider are treated as verified.
+If an unverified local address blocks provisioning, have an administrator review the account and check who owns
+the address before assigning it.
 Nibloft never lets SCIM disable its last administrator. A group removed in Entra is deleted in Nibloft: what it
 opened closes, the accounts of its members stay. Guests are never put in a group.
 

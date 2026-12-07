@@ -158,12 +158,13 @@ describe("sign-in", () => {
 });
 
 describe("user directory", () => {
-  it("lists the people one works with, not every account; others are found by their exact address", async () => {
+  it("lists the people one works with, and finds others by a verified address", async () => {
     app = await makeApp();
     const boris = await setupAdmin(app);
     const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
     const bob = await inviteUser(app, boris, { name: "Bob", email: "bob@example.com", password: "bob-password!" });
     const carol = await inviteUser(app, boris, { name: "Carol", email: "carol@example.com", password: "carol-password" });
+    expect((await boris.patch(`/api/admin/users/${await bob.id()}`, { email: "bob@example.com" })).statusCode).toBe(200);
     const names = async (c: Client) => (await c.get("/api/users")).json().users.map((u: { name: string }) => u.name);
 
     // Administrators see everyone; a member alone sees only themselves.

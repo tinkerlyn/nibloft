@@ -51,7 +51,7 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
     if (app.config.desktop) requireDesktopToken(req.headers["x-nibloft-desktop-token"], app.config.desktop.token);
     const input = parseBody(setupInput, req.body);
     if (hasUsers()) throw new HttpError(409, "already_setup", t("error.alreadySetup"));
-    const user = await createUser(db, { ...input, role: "admin", locale: input.locale ?? requestLocale(req) });
+    const user = await createUser(db, { ...input, role: "admin", emailVerified: true, locale: input.locale ?? requestLocale(req) });
     // The setup assistant comes next; Administration offers to resume it until it is finished or skipped.
     saveInstanceSettings(db, { ...getInstanceSettings(db), setupPending: true });
     startSession(app, reply, user.id);
