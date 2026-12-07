@@ -114,24 +114,20 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 // Called by apps from anywhere, without cookies: no cross-site check.
 const APP_ENDPOINTS = /^\/api\/oauth\/(token|register|revoke)$/;
 
-/**
- * What the interface may load. Scripts: this server only (the app and its plugins). Images, media, frames and
- * requests: anywhere over http(s), since pages embed videos, maps and pictures from other sites.
- */
-export const CONTENT_SECURITY_POLICY = [
+const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https: http:",
   "media-src 'self' data: blob: https: http:",
   "font-src 'self' data:",
-  "connect-src 'self' https: wss: ws:",
-  "frame-src https: http:",
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
 ];
+
+// The weather widget calls the forecast and city search APIs directly.
+const WEATHER_CONNECT_ORIGINS = ["https://api.open-meteo.com", "https://geocoding-api.open-meteo.com"];
 
 /** Requests a personal token can make per minute. */
 const TOKEN_REQUESTS_PER_MINUTE = Number(process.env.API_RATE_LIMIT ?? 300);
@@ -237,7 +233,20 @@ export async function buildApp(opts: {
   await app.register(multipart, { limits: { fileSize: opts.config.maxUploadMb * 1024 * 1024, files: 1 } });
   await app.register(websocket, { options: { maxPayload: 10 * 1024 * 1024 } });
 
-  const https = opts.config.appUrl.startsWith("https://");
+  const appUrl = URL.parse(opts.config.appUrl);
+  const https = appUrl?.protocol === "https:";
+  const http = appUrl?.protocol === "http:";
+  // Older browsers need an explicit WebSocket origin. Use the configured host, even behind a proxy.
+  const connectSources = ["'self'"];
+  if (appUrl && (https || http) && /^(?:[a-z\d.-]+|\[[a-f\d:]+\])$/i.test(appUrl.hostname)) {
+    connectSources.push(`${https ? "wss" : "ws"}://${appUrl.host}`);
+  }
+  connectSources.push(...WEATHER_CONNECT_ORIGINS);
+  // HTTP installations can still display HTTP images (including map tiles) and embeds.
+  const externalSources = http ? "https: http:" : "https:";
+  const interfacePolicy = [...CONTENT_SECURITY_POLICY, `img-src 'self' data: blob: ${externalSources}`, `frame-src 'self' ${externalSources}`];
+  const cspEnabled = opts.config.contentSecurityPolicy !== false;
+  if (!cspEnabled) app.log.warn("CONTENT_SECURITY_POLICY=off disables the interface's resource restrictions. Use it only for temporary debugging.");
   app.addHook("onRequest", async (req, reply) => {
     // Browsers: don't guess types, don't show Nibloft inside another site (clickjacking), don't tell other sites
     // which page a link was followed from (public links hold their secret in the address), stay on HTTPS.
@@ -249,8 +258,13 @@ export async function buildApp(opts: {
     if (frames) reply.header("x-frame-options", frames === "'none'" ? "DENY" : "SAMEORIGIN");
     // The interface only runs its own code and the plugins' (served by this server). Files and API answers set their own.
     if (!req.url.startsWith("/api/")) {
-      const policy = opts.config.contentSecurityPolicy === false ? [] : CONTENT_SECURITY_POLICY;
-      reply.header("content-security-policy", [...policy, ...(frames ? [`frame-ancestors ${frames}`] : [])].join("; "));
+      const policy: string[] = [];
+      if (cspEnabled) {
+        const sources = new Set([...connectSources, ...app.plugins.clientConnectOrigins()]);
+        policy.push(...interfacePolicy, `connect-src ${[...sources].join(" ")}`);
+      }
+      if (frames) policy.push(`frame-ancestors ${frames}`);
+      if (policy.length > 0) reply.header("content-security-policy", policy.join("; "));
     }
     // CSRF: browsers always send Origin on cross-site mutations; reject those not coming from the app itself.
     if (!SAFE_METHODS.has(req.method) && req.url.startsWith("/api/") && !APP_ENDPOINTS.test(req.url.split("?")[0]!)) {

@@ -47,7 +47,7 @@ They go to:
 | `SOURCE_CODE_URL` | no | The "Source code" link shown on the sign-in page, in My account and in Administration (default `https://github.com/tinkerlyn/nibloft`). Nibloft is under the AGPL: if you run a modified version, point this at its source code. |
 | `OCR_LANGS` | no | Languages read in images and scanned PDFs, joined by `+` (default `fra+eng`). The image ships French and English; other languages need their `tesseract-ocr-<lang>` package. |
 | `TRUST_PROXY` | no | Which reverse proxies are believed about the visitor's address (`X-Forwarded-For`, `X-Forwarded-Proto`). Default: proxies on the server itself or its private network (10.x, 172.16–31.x, 192.168.x, fc00::/7). `true` trusts any, `false` none, or give a list of addresses and ranges (`203.0.113.4, 198.51.100.0/24`). See [Securing your instance](#securing-your-instance). |
-| `CONTENT_SECURITY_POLICY` | no | `off` to stop sending the Content-Security-Policy with the interface (only needed for a hand-installed plugin that loads scripts from another site). |
+| `CONTENT_SECURITY_POLICY` | no | Unsafe. Set to `off` only for temporary debugging. The server logs a warning at startup. |
 | `API_RATE_LIMIT` | no | Requests a personal API token can make per minute (default `300`). See [API.md](API.md). |
 | `FILES_S3_BUCKET` … | no | Keeps attached files in an S3-compatible bucket instead of `/data/uploads`. See [Attached files in S3-compatible storage](#attached-files-in-s3-compatible-storage). |
 
@@ -197,9 +197,16 @@ settings (see [SSO.md](SSO.md#linking-existing-accounts)).
 - The step of a **button** runs with the rights of the person who clicks it, not of who wrote it: look at what a
   button does before clicking one in a page someone else edits.
 
-Browsers get a Content-Security-Policy with the interface: only scripts served by Nibloft run, and Nibloft can't be
-shown inside another site (public pages and forms can). Attached files that a browser could run (HTML, SVG) are
-always downloaded, never displayed.
+The interface's Content-Security-Policy allows scripts served by Nibloft. Browser fetches and WebSockets can
+reach Nibloft, the weather widget's two Open-Meteo hosts, and the origins declared by enabled browser plugins.
+HTTPS images and embeds can come from any site. External HTTP images and embeds are allowed when `APP_URL` uses
+HTTP, supporting existing image URLs, map tiles and embeds on local installations. On HTTPS installations, use
+HTTPS URLs for these resources. [Plugin connection settings](PLUGINS.md#manifestjson)
+
+The policy also prevents other sites from framing the interface, except for public pages and forms. Attachments
+that a browser could run (HTML, SVG) are served as downloads. Setting `CONTENT_SECURITY_POLICY=off` disables the
+interface's resource restrictions and leaves its framing restrictions in place. Use it only for temporary
+debugging and remove the setting afterward.
 
 To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 

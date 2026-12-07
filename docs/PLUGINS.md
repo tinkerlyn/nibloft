@@ -36,6 +36,7 @@ my_plugin/
   "homepage": "https://example.org",
   "server": "server.js",
   "client": "client.js",
+  "connectOrigins": ["https://api.example.org"],
   "blocks": [
     { "id": "map", "title": "My map", "description": "Text of the / menu", "icon": "🗺️", "keywords": "map plan", "defaultData": {} }
   ],
@@ -50,6 +51,10 @@ my_plugin/
 ```
 
 - `id`: lowercase letters, digits and `_` (2 to 40 characters). It appears in URLs and in page content.
+- `connectOrigins` is optional. List exact external HTTP(S) or WebSocket origins only when browser code needs
+  to connect to them. Include any non-default port. Use bare origins without paths or wildcards. The browser
+  policy for newly loaded pages includes these origins while the plugin's client code is enabled. Calls made
+  by the plugin's server code need no entry.
 - Setting types: `text`, `password`, `number`, `boolean`, `select`. Passwords are encrypted (with
   `APP_SECRET`) and never sent back to the browser.
 - Blocks declared here stay known to the editor even when the plugin is off: pages keep them and show a
@@ -132,8 +137,7 @@ What Nibloft does and doesn't do for you:
 - **Server code is not sandboxed.** `server.js` is ordinary Node.js code in Nibloft's process: it can read the
   whole database and every file of `/data`, and reach the network. Installing a plugin is giving it the keys.
 - **Browser code runs as the person looking at the page**, in Nibloft's own origin: it can do whatever they can do.
-  The Content-Security-Policy only lets scripts served by Nibloft run, so ship the libraries you need in `assets/`
-  rather than loading them from another site (or the administrator has to set `CONTENT_SECURITY_POLICY=off`).
+  The Content-Security-Policy lets scripts served by Nibloft run. Ship the libraries you need in `assets/`.
 - **Routes are for signed-in users** unless you pass `{ public: true }`. They are not open to API tokens. Nibloft
   doesn't check what a route returns: call `pages.role(user.id, pageId)` before showing anything of a page, and use
   `request(userId, …)` to read or write as the user, which applies their rights for you.

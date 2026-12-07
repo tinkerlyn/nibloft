@@ -513,6 +513,11 @@ export class PluginManager {
 
   // --- Browser side -----------------------------------------------------------------------------
 
+  /** Connections declared by plugins whose browser code is currently served. */
+  clientConnectOrigins(): string[] {
+    return [...this.installed.values()].flatMap((p) => (p.runtime && p.manifest.client ? p.manifest.connectOrigins : []));
+  }
+
   /** Every installed plugin's blocks (so pages keep them even when a plugin is off), and the enabled ones' code. */
   clientList(): ClientPluginInfo[] {
     return [...this.installed.values()].map((p) => {

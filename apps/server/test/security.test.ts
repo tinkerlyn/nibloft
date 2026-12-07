@@ -20,10 +20,20 @@ describe("security headers", () => {
     expect(api.headers["content-security-policy"]).toBeUndefined();
 
     const page = await app.inject({ method: "GET", url: "/page/abc" });
-    const csp = String(page.headers["content-security-policy"]);
-    expect(csp).toContain("script-src 'self'");
-    expect(csp).toContain("object-src 'none'");
-    expect(csp).toContain("frame-ancestors 'self'");
+    const csp = String(page.headers["content-security-policy"]).split("; ");
+    expect(csp).toEqual(
+      expect.arrayContaining([
+        "script-src 'self'",
+        "connect-src 'self' wss://notes.example.com https://api.open-meteo.com https://geocoding-api.open-meteo.com",
+        "img-src 'self' data: blob: https:",
+        "frame-src 'self' https:",
+        "worker-src 'self' blob:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'self'",
+      ]),
+    );
     // The page where apps are allowed is never framed; public pages and forms may be.
     expect(String((await app.inject({ method: "GET", url: "/oauth/authorize" })).headers["content-security-policy"])).toContain("frame-ancestors 'none'");
     const pub = await app.inject({ method: "GET", url: "/p/some-token" });
@@ -31,11 +41,26 @@ describe("security headers", () => {
     expect(String(pub.headers["content-security-policy"])).not.toContain("frame-ancestors");
   });
 
+  it("allows collaboration and HTTP images and embeds on a plain-HTTP installation", async () => {
+    app = await makeApp(undefined, { APP_URL: "http://notes.example.com:3000" });
+    const page = await app.inject({ method: "GET", url: "/page/abc", headers: { host: "other.example.com" } });
+    const csp = String(page.headers["content-security-policy"]).split("; ");
+    expect(csp).toEqual(
+      expect.arrayContaining([
+        "connect-src 'self' ws://notes.example.com:3000 https://api.open-meteo.com https://geocoding-api.open-meteo.com",
+        "img-src 'self' data: blob: https: http:",
+        "frame-src 'self' https: http:",
+      ]),
+    );
+  });
+
   it("leave HTTPS and the content policy out when asked", async () => {
     app = await makeApp(undefined, { CONTENT_SECURITY_POLICY: "off" });
     const page = await app.inject({ method: "GET", url: "/page/abc" });
     expect(page.headers["strict-transport-security"]).toBeUndefined();
     expect(page.headers["content-security-policy"]).toBe("frame-ancestors 'self'");
+    const pub = await app.inject({ method: "GET", url: "/p/some-token" });
+    expect(pub.headers["content-security-policy"]).toBeUndefined();
   });
 });
 

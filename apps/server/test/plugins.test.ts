@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { pluginManifestSchema } from "@nibloft/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 const DEMO_SERVER = `
@@ -28,6 +29,7 @@ function writeDemo(dataDir: string) {
       version: "0.1.0",
       server: "server.js",
       client: "client.js",
+      connectOrigins: ["https://service.example", "wss://service.example:8443", "https://service.example"],
       blocks: [{ id: "hello", title: "Hello" }],
       settings: [
         { key: "token", label: "Jeton", type: "password" },
@@ -67,6 +69,24 @@ beforeEach(async () => {
 afterEach(() => app.close());
 
 describe("plugins", () => {
+  it("allows only exact origins declared by enabled browser plugins", async () => {
+    const connect = async (url: string) =>
+      String((await app.inject({ method: "GET", url })).headers["content-security-policy"])
+        .split("; ")
+        .find((directive) => directive.startsWith("connect-src "));
+    const defaultPolicy = "connect-src 'self' ws://localhost:3000 https://api.open-meteo.com https://geocoding-api.open-meteo.com";
+    expect(await connect("/")).toBe(defaultPolicy);
+    expect((await boris.patch("/api/admin/plugins/demo", { enabled: true })).statusCode).toBe(200);
+    expect(await connect("/p/some-token")).toBe(`${defaultPolicy} https://service.example wss://service.example:8443`);
+    expect((await boris.patch("/api/admin/plugins/demo", { enabled: false })).statusCode).toBe(200);
+    expect(await connect("/")).toBe(defaultPolicy);
+
+    const manifest = { id: "demo", name: "Demo", version: "1.0.0" };
+    for (const origin of ["*", "https:", "https://*.example", "https://service.example:*", "https://service.example/path", "https://service.example;"]) {
+      expect(pluginManifestSchema.safeParse({ ...manifest, connectOrigins: [origin] }).success).toBe(false);
+    }
+  });
+
   it("lists plugins: the built-in embed is on, others (the AI assistant…) are off by default", async () => {
     const admin = (await boris.get("/api/admin/plugins")).json();
     expect(admin.plugins.map((p: { id: string; enabled: boolean; builtin: boolean }) => [p.id, p.enabled, p.builtin])).toEqual([

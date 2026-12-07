@@ -63,6 +63,13 @@ export interface PluginPropertyType extends Omit<PluginPropertyTypeManifest, "na
   description: string;
 }
 
+// Accept exact origins only. The URL parser alone also accepts some characters with special meaning in CSP.
+const connectOrigin = z
+  .string()
+  .regex(/^(?:https?|wss?):\/\/(?:[a-z\d.-]+|\[[a-f\d:]+\])(?::\d+)?$/i)
+  .pipe(z.url())
+  .transform((value) => new URL(value).origin);
+
 /** Content of a plugin's manifest.json. */
 export const pluginManifestSchema = z.object({
   id: pluginId,
@@ -75,6 +82,8 @@ export const pluginManifestSchema = z.object({
   server: z.string().optional(),
   /** Browser code (ES module), relative to the plugin folder. */
   client: z.string().optional(),
+  /** External origins the browser code connects to. */
+  connectOrigins: z.array(connectOrigin).default([]),
   blocks: z.array(pluginBlockSchema).max(50).default([]),
   /** Column types for databases: the cells keep a text, the plugin's browser code shows and edits it. */
   propertyTypes: z.array(pluginPropertyTypeSchema).max(20).default([]),
