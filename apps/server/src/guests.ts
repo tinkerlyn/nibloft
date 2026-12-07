@@ -27,7 +27,7 @@ export const guestsAllowed = (db: Db) => getInstanceSettings(db).allowGuests;
  */
 const GUEST_DENIED: { methods: string[] | "*"; path: RegExp }[] = [
   { methods: ["POST"], path: /^\/api\/workspaces\/?$/ },
-  { methods: "*", path: /^\/api\/(home|inbox|demo)\/?$/ },
+  { methods: "*", path: /^\/api\/(home|inbox(\/target)?|demo)\/?$/ },
   { methods: "*", path: /^\/api\/tokens(\/|$)/ },
   { methods: ["POST"], path: /^\/api\/oauth\/authorize\/?$/ },
   { methods: ["POST"], path: /^\/api\/desktop\/sync\/link\/?$/ },

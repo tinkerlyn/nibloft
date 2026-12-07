@@ -10,6 +10,14 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **Hide sidebar items**, in My account › Appearance › Sidebar: untick Search, Quick capture, Home, Notifications,
+  Tasks, All pages, Graph, Favorites, Shared with me, New space or Trash to take it out of your sidebar, on every
+  device you sign in on. Keyboard shortcuts and the command palette still reach them.
+- **Where quick notes go**, in My account › Quick capture: your inbox as before, or a page or a database of your
+  choice. Under a page, each note becomes a subpage; in a database, a new row titled by the note's first line, with the
+  rest in its page and the columns you preset filled in ("today" for a date, an option's name, `{{user}}`…). This also
+  applies to notes shared to the installed app and to the `capture_to_inbox` tool of connected AI assistants. Should the
+  page be deleted or out of reach, notes go to the inbox again.
 - **Licence notices** for the dependencies in Docker images and desktop installers, also available alongside the
   AGPL licence on the sign-in page, in My account and in Administration.
 - **Date order**, in My account › Language: day first (23/01/2027) or month first (01/23/2027), or automatic, as

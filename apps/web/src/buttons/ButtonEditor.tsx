@@ -549,7 +549,7 @@ const VALUE_HINTS: Partial<Record<DatabaseProperty["type"], MessageKey>> = {
 };
 
 /** A text per column: what the step writes there (empty leaves the cell as it is). */
-function ColumnValues({
+export function ColumnValues({
   properties,
   values,
   onChange,

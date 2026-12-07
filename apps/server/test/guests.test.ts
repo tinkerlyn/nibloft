@@ -158,6 +158,8 @@ describe("what a guest sees", () => {
       gina.get("/api/home"),
       gina.get("/api/inbox"),
       gina.post("/api/inbox", { text: "note" }),
+      gina.get("/api/inbox/target"),
+      gina.put("/api/inbox/target", { target: null }),
       gina.post("/api/demo"),
       gina.get("/api/tokens"),
       gina.post("/api/tokens", { name: "script" }),

@@ -75,7 +75,7 @@ Ids are UUIDs. Dates are ISO 8601.
 | `GET /api/pages/graph` | The same pages as `nodes`, and `links` between them: `child` (a subpage) or `link` (a link or mention in the content). |
 | `GET /api/pages/:id/history` | Its versions; `GET /api/pages/:id/history/:versionId` reads one. |
 | `GET /api/inbox` | Your inbox (`pageId`, made on first use in your personal space) and the notes still in it (`items`, newest first). |
-| `POST /api/inbox` | Needs a token that reaches your personal space, like the request above. Drops a note in it: `{ "text", "title"?, "url"? }`. Without a title, the first line of the text is the title. Notes are subpages of the inbox: file one by moving it. |
+| `POST /api/inbox` | Needs a token that reaches your personal space, like the request above. Drops a note in it: `{ "text", "title"?, "url"?, "now"? }`. Without a title, the first line of the text is the title. Notes are subpages of the inbox: file one by moving it. If you send your notes elsewhere (My account › Quick capture), the note goes there instead (a subpage of that page, or a new row of that database, with the columns preset there; `now`, the local time as `2027-01-23T09:30`, is what "today" means for them), as long as the token reaches it; otherwise to the inbox. |
 | `GET /api/pages/templates` | Page templates; `POST /api/pages/:id/apply-template` with `{ "templateId" }` fills an empty page from one. |
 
 An `icon` is an emoji, or `icon:<id>` for an image uploaded in the icon picker: `GET /api/icons` lists them, and the image is at `/api/icons/<id>/image`.

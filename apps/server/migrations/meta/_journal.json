@@ -393,6 +393,13 @@
       "when": 1796635983458,
       "tag": "0057_email_verification",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "6",
+      "when": 1796664821584,
+      "tag": "0058_capture_target_sidebar",
+      "breakpoints": true
     }
   ]
 }

@@ -129,7 +129,7 @@ export function cellText(prop: DatabaseProperty, value: unknown, names: Map<stri
   }
 }
 
-type Call = <T>(method: "GET" | "POST" | "PATCH", url: string, body?: unknown) => Promise<T>;
+export type Call = <T>(method: "GET" | "POST" | "PATCH", url: string, body?: unknown) => Promise<T>;
 
 /** Who the steps run as: the person clicking, or (public forms) the author of the form's link. */
 export interface Runner {
@@ -156,7 +156,7 @@ export function actingAs(user: UserRow, locale: string | undefined): Runner {
 export const PUBLIC_STEPS: readonly ButtonStep["type"][] = ["add_row", "webhook"];
 
 /** Calls the API as the runner, with the same checks as their own requests. */
-function caller(app: FastifyInstance, auth: Record<string, string>): Call {
+export function caller(app: FastifyInstance, auth: Record<string, string>): Call {
   return async (method, url, body) => {
     const res = await app.inject({
       method,
@@ -380,7 +380,7 @@ function hostOf(url: string): string | null {
 }
 
 /** A user named by email or name, for person columns. */
-function findUser(db: Db, nameOrEmail: string): string {
+export function findUser(db: Db, nameOrEmail: string): string {
   const key = nameOrEmail.trim().toLowerCase();
   const found = db
     .select({ id: users.id, name: users.name, email: users.email })

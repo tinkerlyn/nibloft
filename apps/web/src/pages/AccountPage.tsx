@@ -1,13 +1,15 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Bot, Import, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound } from "lucide-react";
+import { BookOpen, Bot, Import, Inbox, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
   EMAIL_KINDS,
   type ConnectedAccount,
+  SIDEBAR_ITEMS,
   t,
   type DateOrder,
+  type SidebarItem,
   type EmailKind,
   type EmailPrefs,
   type Locale,
@@ -35,6 +37,7 @@ import { workspaceName } from "../lib/labels";
 import { Credits } from "../components/Credits";
 import { SettingsLayout, useSettingsSection, type SettingsSection } from "../components/SettingsLayout";
 import { ReadingSettings } from "../components/ReadingSettings";
+import { CaptureSettings } from "../components/CaptureSettings";
 
 /** Ids the sections had when they were all on one page (links to /account#mcp), and where they are now. */
 const OLD_IDS: Record<string, string> = { "two-factor": "security", passkeys: "security", email: "emails", mcp: "api" };
@@ -53,6 +56,7 @@ export function AccountPage() {
     { id: "emails", icon: Mail, label: () => t("account.emails") },
     ...(member
       ? [
+          { id: "capture", icon: Inbox, label: () => t("inbox.capture") },
           { id: "import", icon: Import, label: () => t("account.import") },
           { id: "demo", icon: Sparkles, label: () => t("account.demo") },
           ...(services.data?.length ? [{ id: "services", icon: Plug, label: () => t("services.title") }] : []),
@@ -116,7 +120,18 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
     case "language":
       return <LanguageSection user={user} />;
     case "appearance":
-      return <ThemeSection />;
+      return (
+        <>
+          <ThemeSection />
+          <SidebarSection user={user} />
+        </>
+      );
+    case "capture":
+      return (
+        <Section title={t("inbox.capture")}>
+          <CaptureSettings />
+        </Section>
+      );
     case "reading":
       return (
         <Section title={t("reading.title")}>
@@ -652,6 +667,60 @@ function ThemeSection() {
           <span className="mt-0.5 block text-xs text-neutral-500">{t("tabs.help")}</span>
         </span>
       </label>
+    </Section>
+  );
+}
+
+// The sidebar's items, as named there. A guest has only some of them (no space of their own, inbox, tasks…).
+const SIDEBAR_LABELS: Record<SidebarItem, () => string> = {
+  search: () => t("search.button"),
+  capture: () => t("inbox.capture"),
+  home: () => t("home.title"),
+  reminders: () => t("reminders.title"),
+  tasks: () => t("tasks.title"),
+  library: () => t("library.title"),
+  graph: () => t("graph.title"),
+  favorites: () => t("favorites.title"),
+  shared: () => t("sidebar.shared"),
+  newSpace: () => t("workspace.new"),
+  trash: () => t("trash.title"),
+};
+const GUEST_SIDEBAR: readonly SidebarItem[] = ["search", "reminders", "favorites", "shared"];
+
+/** Items to hide from the sidebar, kept with the account so that every device shows the same. */
+function SidebarSection({ user }: { user: PublicUser }) {
+  const setMe = useSetMe();
+  const [error, setError] = useState<unknown>(null);
+  const items = user.role === "guest" ? GUEST_SIDEBAR : SIDEBAR_ITEMS;
+  async function toggle(item: SidebarItem, show: boolean) {
+    setError(null);
+    const hidden = show ? user.sidebarHidden.filter((i) => i !== item) : [...user.sidebarHidden, item];
+    setMe({ ...user, sidebarHidden: hidden });
+    try {
+      setMe((await api<{ user: PublicUser }>("/auth/me/sidebar", { method: "PUT", body: { hidden } })).user);
+    } catch (err) {
+      setMe(user);
+      setError(err);
+    }
+  }
+  return (
+    <Section title={t("account.sidebar")}>
+      <p className="mb-3 text-sm text-neutral-600 dark:text-neutral-400">{t("account.sidebarHelp")}</p>
+      <div className="grid gap-2 sm:grid-cols-2" data-sidebar-items>
+        {items.map((item) => (
+          <label key={item} className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-blue-600"
+              checked={!user.sidebarHidden.includes(item)}
+              onChange={(e) => void toggle(item, e.target.checked)}
+              data-sidebar-item={item}
+            />
+            {SIDEBAR_LABELS[item]()}
+          </label>
+        ))}
+      </div>
+      <ErrorText error={error} />
     </Section>
   );
 }

@@ -38,7 +38,7 @@ import {
   useReminders,
 } from "../lib/reminders";
 import { useCommentNotifications } from "../comments/queries";
-import { t, type PageSummary, type WorkspaceSummary } from "@nibloft/shared";
+import { t, type PageSummary, type SidebarItem, type WorkspaceSummary } from "@nibloft/shared";
 import { workspaceName } from "../lib/labels";
 import { api } from "../lib/api";
 import {
@@ -82,6 +82,9 @@ export function AppShell() {
   const { user } = useSession();
   // A guest only has the pages shared with them: no spaces, inbox, tasks, library or graph.
   const guest = user?.role === "guest";
+  // Items the person hid from their sidebar (My account › Appearance); their shortcuts and pages still work.
+  const hidden = new Set(user?.sidebarHidden ?? []);
+  const shown = (item: SidebarItem) => !hidden.has(item);
   const version = useVersion();
   const branding = useBranding();
   const update = useUpdateStatus(user?.role === "admin").data;
@@ -153,7 +156,7 @@ export function AppShell() {
         <span className="truncate text-sm font-semibold">{user?.name}</span>
       </Link>
       <SyncStatus className="mx-3 mb-2 w-fit" />
-      <button
+      {shown("search") && <button
         onClick={() => setSearching(true)}
         className="mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
       >
@@ -163,8 +166,8 @@ export function AppShell() {
             {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K"}
           </kbd>
         )}
-      </button>
-      {!guest && <button
+      </button>}
+      {!guest && shown("capture") && <button
         onClick={() => setCapturing(true)}
         className="mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
         data-quick-capture-button
@@ -176,7 +179,7 @@ export function AppShell() {
           </kbd>
         )}
       </button>}
-      <NavLink
+      {shown("home") && <NavLink
         to="/"
         end
         className={({ isActive }) =>
@@ -184,8 +187,8 @@ export function AppShell() {
         }
       >
         {guest ? <Share2 size={16} /> : <Home size={16} />} {guest ? t("sidebar.shared") : t("home.title")}
-      </NavLink>
-      <NavLink
+      </NavLink>}
+      {shown("reminders") && <NavLink
         to="/reminders"
         className={({ isActive }) =>
           `mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
@@ -200,14 +203,14 @@ export function AppShell() {
             {due}
           </span>
         )}
-      </NavLink>
+      </NavLink>}
       {!guest && (
         [
-          ["/tasks", <ListChecks size={16} key="i" />, t("tasks.title")],
-          ["/pages", <Library size={16} key="i" />, t("library.title")],
-          ["/graph", <Waypoints size={16} key="i" />, t("graph.title")],
+          ["tasks", "/tasks", <ListChecks size={16} key="i" />, t("tasks.title")],
+          ["library", "/pages", <Library size={16} key="i" />, t("library.title")],
+          ["graph", "/graph", <Waypoints size={16} key="i" />, t("graph.title")],
         ] as const
-      ).map(([to, icon, label]) => (
+      ).filter(([item]) => shown(item)).map(([, to, icon, label]) => (
         <NavLink
           key={to}
           to={to}
@@ -219,10 +222,10 @@ export function AppShell() {
         </NavLink>
       ))}
       <nav className="flex-1 space-y-6 px-2 py-3 md:overflow-y-auto">
-        <FavoritesSection />
+        {shown("favorites") && <FavoritesSection />}
         <SpaceList spaces={workspaces.data ?? []} />
-        <SharedSection />
-        {!guest && (
+        {shown("shared") && <SharedSection />}
+        {!guest && shown("newSpace") && (
           <button
             onClick={() => setCreatingWorkspace(true)}
             className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-500 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
@@ -232,7 +235,7 @@ export function AppShell() {
         )}
       </nav>
       <div className="space-y-1 border-t border-neutral-200 p-2 dark:border-neutral-800">
-        {!guest && (
+        {!guest && shown("trash") && (
           <NavLink to="/trash" className={linkClass}>
             <Trash2 size={16} /> {t("trash.title")}
           </NavLink>

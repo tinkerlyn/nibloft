@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
-import { AVATAR_MAX_BYTES, confirmEmailInput, deleteMeInput, loginInput, t, tIn, updateMeInput } from "@nibloft/shared";
+import { AVATAR_MAX_BYTES, confirmEmailInput, deleteMeInput, loginInput, sidebarInput, t, tIn, updateMeInput } from "@nibloft/shared";
 import { and, count, countDistinct, eq, gt, inArray, ne } from "drizzle-orm";
 import { loginDevice, rememberLoginDevice } from "../auth/login-device.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../auth/password.js";
@@ -70,6 +70,14 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.get("/me", async (req) => ({ user: toPublicUser(requireUser(req)) }));
+
+  /** Items to hide from one's sidebar (My account › Appearance). */
+  app.put("/me/sidebar", async (req) => {
+    const user = requireUser(req);
+    const { hidden } = parseBody(sidebarInput, req.body);
+    const updated = app.db.update(users).set({ sidebarHidden: [...new Set(hidden)] }).where(eq(users.id, user.id)).returning().get();
+    return { user: toPublicUser(updated) };
+  });
 
   app.patch("/me", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     const user = requireUser(req);

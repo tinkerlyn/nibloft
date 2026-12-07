@@ -57,7 +57,7 @@ Agents that only know OAuth connect as Claude does above.
 | `list_file_annotations` | The annotations made on an attached file (a PDF) in the reader, page by page: kind, color and what it means to you, the passage quoted, the comment, the author. |
 | `query_database` | Rows filtered and sorted, with their values by column name. |
 | `create_page` | A new page, with its content in Markdown. |
-| `capture_to_inbox` | Drops a quick note in your inbox, to file later. |
+| `capture_to_inbox` | Drops a quick note in your inbox, to file later (or in the page or database you chose in My account › Quick capture). |
 | `append_to_page`, `replace_page_content` | Adds to a page, or rewrites it (the previous content stays in its history). |
 | `update_page`, `move_page`, `trash_page` | Renames, moves, or moves to the trash (from which you can restore it). |
 | `create_database` | A new database with the columns asked for. |

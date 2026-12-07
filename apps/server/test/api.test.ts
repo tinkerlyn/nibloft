@@ -144,6 +144,13 @@ describe("personal API tokens", () => {
     const reader = (await makeToken([personal], true)).client;
     expect((await reader.get("/api/inbox")).statusCode).toBe(200);
     expect((await reader.post("/api/inbox", { text: "x" })).json().error).toBe("token_read_only");
+
+    // Notes sent to a database: a token reaching its space adds rows there; one that doesn't, to the inbox. A token
+    // never changes where notes go.
+    expect((await boris.put("/api/inbox/target", { target: { pageId: database, values: {} } })).statusCode).toBe(200);
+    expect((await client.put("/api/inbox/target", { target: null })).statusCode).toBe(403);
+    expect((await client.post("/api/inbox", { text: "Ligne" })).json().page).toMatchObject({ parentId: database, kind: "row" });
+    expect((await home.post("/api/inbox", { text: "Ailleurs" })).json().page.parentId).toBe((await home.get("/api/inbox")).json().pageId);
   });
 
   it("refuse unknown, expired tokens and disabled users", async () => {

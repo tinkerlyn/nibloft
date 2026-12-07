@@ -366,7 +366,7 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
     {
       title: "Add to the inbox",
       description:
-        "Drops a quick note in your inbox (a page of your personal space), to be filed later. The first line becomes its title unless one is given.",
+        "Drops a quick note where your quick notes go: your inbox (a page of your personal space) to be filed later, unless you chose another page or a database in My account › Quick capture. The first line becomes its title unless one is given.",
       inputSchema: {
         text: markdown.describe("The note, in Markdown."),
         title: z.string().max(500).optional(),

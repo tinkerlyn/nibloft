@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { DATE_ORDERS, type DateOrder } from "./dates.js";
 import { LOCALES, t, type Locale } from "./i18n/index.js";
+import type { SidebarItem } from "./sidebar.js";
 
 /** A guest only sees the pages shared with them: no space of their own, no shared spaces, no directory, no tokens. */
 export const USER_ROLES = ["admin", "member", "guest"] as const;
@@ -140,6 +141,8 @@ export interface PublicUser {
   locale: Locale;
   /** Order of day and month the person chose ("03/04" read as 3 April with "dmy"); null follows the language. */
   dateOrder: DateOrder | null;
+  /** Items the person hid from their sidebar. */
+  sidebarHidden: SidebarItem[];
   /** Signing in with the password also asks for a code from an authenticator app. */
   twoFactor: boolean;
   createdAt: string;

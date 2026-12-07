@@ -1,12 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNull } from "drizzle-orm";
-import { t, type CaptureInput, type InboxItem } from "@nibloft/shared";
+import {
+  atLeast,
+  cellFromText,
+  COMPUTED_TYPES,
+  dateOrderFor,
+  fillTemplate,
+  t,
+  type CaptureInput,
+  type CaptureTarget,
+  type DatabaseProperty,
+  type InboxItem,
+} from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { linkChildPage, writeContent, type Collab } from "./collab.js";
 import { parseMarkdown } from "./markdown-in.js";
 import { getPageRole } from "./permissions.js";
-import { nextPosition, toSummary } from "./pages.js";
+import { getPageMeta, nextPosition, toSummary, type PageMeta } from "./pages.js";
+import { listProperties } from "./databases.js";
+import { findUser, type Call } from "./buttons.js";
+import { HttpError } from "./http.js";
+import type { UserRow } from "./users.js";
 
 const TITLE_MAX = 200;
 
@@ -64,24 +79,95 @@ export function splitNote(input: CaptureInput): { title: string; markdown: strin
   return { title, markdown };
 }
 
-/** Drops a note in the user's inbox, as a subpage they file later by moving it. */
-export async function capture(db: Db, collab: Collab, userId: string, input: CaptureInput) {
-  const inboxId = ensureInbox(db, userId);
-  const inbox = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, inboxId)).get()!;
+/** A page or database notes may be sent to: anything but a block, which the person may add to. */
+export function captureTargetPage(db: Db, userId: string, pageId: string): PageMeta | null {
+  if (!atLeast(getPageRole(db, userId, pageId), "editor")) return null;
+  const page = getPageMeta(db, pageId);
+  return page && page.kind !== "block" ? page : null;
+}
+
+/** Where the user's notes go: the page or database they chose, while they may still add to it; null for their inbox. */
+export function captureDestination(db: Db, userId: string): { target: CaptureTarget; page: PageMeta } | null {
+  const target = db.select({ captureTarget: users.captureTarget }).from(users).where(eq(users.id, userId)).get()?.captureTarget;
+  const page = target ? captureTargetPage(db, userId, target.pageId) : null;
+  return target && page ? { target, page } : null;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const pad = (n: number) => String(n).padStart(2, "0");
+const localNow = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+/** Columns a destination may preset: not the title (the note's), nor computed ones or files. */
+export const presettable = (p: DatabaseProperty) => p.type !== "title" && p.type !== "file" && !COMPUTED_TYPES.includes(p.type);
+
+/**
+ * The cells a database destination presets, from its texts ("today", "{{user}}", an option's name…), read like a
+ * button's "Add a row" step. `strict` throws on a text that can't be read (when the destination is saved); otherwise
+ * that cell is left out, so that a note is never lost to a column changed since.
+ */
+export function presetCells(
+  db: Db,
+  user: Pick<UserRow, "id" | "name" | "locale" | "dateOrder">,
+  properties: DatabaseProperty[],
+  values: Record<string, string>,
+  now: string | undefined,
+  strict: boolean,
+): Record<string, unknown> {
+  const at = now ?? localNow(new Date());
+  const vars = { today: at.slice(0, 10), now: at, user: user.name };
+  const out: Record<string, unknown> = {};
+  for (const [id, text] of Object.entries(values)) {
+    const prop = properties.find((p) => p.id === id);
+    if (!prop || !presettable(prop)) continue;
+    try {
+      const order = dateOrderFor(user.locale, user.dateOrder);
+      let value = cellFromText(prop.type, fillTemplate(text, vars), { now: new Date(`${at}:00`), userId: user.id, order });
+      if (value === undefined) continue;
+      if (prop.type === "person") value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v)));
+      out[id] = value;
+    } catch (err) {
+      if (!strict) continue;
+      throw new HttpError(400, "bad_value", t("inbox.badValue", { column: prop.name, error: err instanceof Error ? err.message : String(err) }));
+    }
+  }
+  return out;
+}
+
+/**
+ * Drops a note where the user sends their notes: a new row of their database (made through the API as them, so the row
+ * starts from the database's default template and its automations run), a subpage of their page, or else their inbox,
+ * as a subpage they file later by moving it.
+ */
+export async function capture(db: Db, collab: Collab, user: UserRow, input: CaptureInput, call: Call) {
+  const destination = captureDestination(db, user.id);
   const { title, markdown } = splitNote(input);
+  if (destination?.page.kind === "database") {
+    const databaseId = destination.page.id;
+    const values = presetCells(db, user, listProperties(db, databaseId), destination.target.values, input.now, false);
+    const add = (cells: Record<string, unknown>) =>
+      call<{ row: { id: string } }>("POST", `/databases/${encodeURIComponent(databaseId)}/rows`, { title, values: cells, ...(markdown ? { markdown } : {}) });
+    // Values the database no longer takes (an option removed since…): the note still arrives, without them.
+    const { row } = await add(values).catch((err: unknown) => {
+      if (err instanceof HttpError && err.statusCode === 400 && Object.keys(values).length) return add({});
+      throw err;
+    });
+    return toSummary(db.select().from(pages).where(eq(pages.id, row.id)).get()!);
+  }
+  const parentId = destination?.page.id ?? ensureInbox(db, user.id);
+  const parent = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, parentId)).get()!;
   const page = db
     .insert(pages)
     .values({
       id: randomUUID(),
-      workspaceId: inbox.workspaceId,
-      parentId: inboxId,
+      workspaceId: parent.workspaceId,
+      parentId,
       title,
-      position: nextPosition(db, inbox.workspaceId, inboxId),
-      createdBy: userId,
+      position: nextPosition(db, parent.workspaceId, parentId),
+      createdBy: user.id,
     })
     .returning()
     .get();
   if (markdown) await writeContent(collab, db, page.id, parseMarkdown(markdown));
-  await linkChildPage(collab, db, inboxId, page);
+  await linkChildPage(collab, db, parentId, page);
   return toSummary(page);
 }

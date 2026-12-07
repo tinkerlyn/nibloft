@@ -30,6 +30,10 @@ export const users = sqliteTable(
     homePageId: text("home_page_id"),
     // The page quick notes land in (in their personal workspace), created on first capture.
     inboxPageId: text("inbox_page_id"),
+    // Where quick notes go instead (CaptureTarget: a page or a database, with the new rows' values); null: the inbox.
+    captureTarget: text("capture_target", { mode: "json" }).$type<{ pageId: string; values: Record<string, string> }>(),
+    // Items of the sidebar the user hid (SidebarItem).
+    sidebarHidden: text("sidebar_hidden", { mode: "json" }).$type<string[]>().notNull().default([]),
     // E-mails the user turned off, by kind (EmailPrefs); missing kinds are on.
     emailPrefs: text("email_prefs", { mode: "json" }).$type<Record<string, boolean>>().notNull().default({}),
     // The account at the SSO provider (the "sub" of its tokens), once linked.

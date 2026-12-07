@@ -5,7 +5,9 @@ import { Check } from "lucide-react";
 import { t, type CaptureInput, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
+import { localNow } from "../buttons/ButtonAction";
 import { Button, CancelButton, Modal } from "./ui";
+import { CaptureDestination } from "./CaptureSettings";
 
 export const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 export const captureShortcutLabel = () => (isMac() ? "⌘⌥N" : "Ctrl Alt N");
@@ -28,13 +30,18 @@ function useCapture() {
   const qc = useQueryClient();
   const refresh = useRefreshPages();
   return async (input: Partial<CaptureInput>) => {
-    const { page } = await api<{ page: PageSummary }>("/inbox", { method: "POST", body: input });
-    await Promise.all([refresh(), qc.invalidateQueries({ queryKey: ["page", page.parentId] })]);
+    // The local time: a database the notes go to may preset "today" in a column.
+    const { page } = await api<{ page: PageSummary }>("/inbox", { method: "POST", body: { ...input, now: localNow() } });
+    await Promise.all([
+      refresh(),
+      qc.invalidateQueries({ queryKey: ["page", page.parentId] }),
+      qc.invalidateQueries({ queryKey: ["database", page.parentId] }),
+    ]);
     return page;
   };
 }
 
-/** A box to drop a note in the inbox; it stays open for the next one. */
+/** A box to drop a note in the inbox (or where the person sends their notes); it stays open for the next one. */
 export function QuickCaptureDialog({ onClose }: { onClose: () => void }) {
   const capture = useCapture();
   const [text, setText] = useState("");
@@ -83,7 +90,10 @@ export function QuickCaptureDialog({ onClose }: { onClose: () => void }) {
             }
           }}
         />
-        <p className="mt-1 text-xs text-neutral-500">{t("inbox.hint")}</p>
+        <p className="mt-1 text-xs text-neutral-500">
+          <CaptureDestination />
+          {t("inbox.hint")}
+        </p>
         {error && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
         <div className="mt-4 flex items-center justify-between gap-2">
           <span className="min-w-0 text-sm text-neutral-500" aria-live="polite">
@@ -110,8 +120,8 @@ export function QuickCaptureDialog({ onClose }: { onClose: () => void }) {
 }
 
 /**
- * Where the installed app lands when something is shared to it from another app: the note goes in the inbox, and
- * the inbox opens.
+ * Where the installed app lands when something is shared to it from another app: the note goes in the inbox (or where
+ * the person sends their notes), which opens.
  */
 export function CapturePage() {
   const [params] = useSearchParams();
