@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { CellValue, DatabaseData, DatabaseRow, PageDetail } from "@nibloft/shared";
+import { t, type CellValue, type DatabaseData, type DatabaseRow, type PageDetail } from "@nibloft/shared";
 import { api, ApiError, isOfflineError, isOnline } from "./api";
 
 /**
@@ -16,6 +16,48 @@ export interface QueuedChange {
 
 const QUEUE_KEY = "nibloft-offline-queue";
 const USER_KEY = "nibloft-offline-user";
+const OFFLINE_PAUSED_KEY = "nibloft-offline-paused";
+const API_CACHE = "nibloft-api";
+const SESSION_CACHE = "nibloft-session";
+const PENDING_SIGN_OUT = "/.nibloft/sign-out-pending";
+
+let activeOwner: string | null = null;
+
+function storedOwner() {
+  try {
+    return localStorage.getItem(USER_KEY);
+  } catch {
+    return activeOwner;
+  }
+}
+
+export function isOfflineDataPaused() {
+  try {
+    return localStorage.getItem(OFFLINE_PAUSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function hasExpiredOfflineSession() {
+  return isOfflineDataPaused() && !!storedOwner();
+}
+
+export function subscribeToOfflinePause(listener: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === OFFLINE_PAUSED_KEY && event.newValue === "1") listener();
+  };
+  window.addEventListener(OFFLINE_PAUSED_KEY, listener);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(OFFLINE_PAUSED_KEY, listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+function canUseQueue(owner: string | null): owner is string {
+  return !!owner && owner === activeOwner && storedOwner() === owner && !isOfflineDataPaused();
+}
 
 function load(): QueuedChange[] {
   try {
@@ -72,8 +114,10 @@ function enqueue(change: QueuedChange) {
  * Returns the server's answer, or null when the change was queued.
  */
 export async function sendOrQueue<T>(path: string, body: Record<string, unknown>): Promise<T | null> {
+  const owner = activeOwner;
   // Earlier changes go first, so the order is kept.
   if (!isOnline() || queue.length) {
+    if (!canUseQueue(owner)) throw new ApiError(401, "unauthorized", t("error.unauthorized"));
     enqueue({ path, method: "PATCH", body });
     void flush();
     return null;
@@ -81,7 +125,7 @@ export async function sendOrQueue<T>(path: string, body: Record<string, unknown>
   try {
     return await api<T>(path, { method: "PATCH", body });
   } catch (e) {
-    if (!isOfflineError(e)) throw e;
+    if (!isOfflineError(e) || !canUseQueue(owner)) throw e;
     enqueue({ path, method: "PATCH", body });
     return null;
   }
@@ -98,17 +142,26 @@ export function setFlushedHandler(fn: () => void) {
 /** Sends the queued changes in order. Stops at the first one that can't reach the server. */
 export function flush(): Promise<void> {
   if (flushing) return flushing;
+  const owner = activeOwner;
+  if (!queue.length || !navigator.onLine || !canUseQueue(owner)) return Promise.resolve();
   flushing = (async () => {
+    // The cookie may have expired or changed in another tab while these edits were waiting.
+    const session = await api<{ user: { id: string } }>("/auth/me").catch(async (e: unknown) => {
+      if (e instanceof ApiError && e.status === 401 && canUseQueue(owner)) await clearOfflineData({ keepEdits: true });
+      return null;
+    });
+    if (session?.user.id !== owner || !isOnline()) return;
     let sent = 0;
-    while (queue.length) {
+    while (queue.length && canUseQueue(owner)) {
       const change = queue[0];
       try {
         await api(change.path, { method: change.method, body: change.body });
       } catch (e) {
-        if (isOfflineError(e)) break;
+        if (e instanceof ApiError && (e.status === 401 || isOfflineError(e))) break;
         // Refused (deleted row, access taken away…): dropped, and the user is told.
         failures = [...failures, e instanceof ApiError ? e.message : String(e)];
       }
+      if (!canUseQueue(owner) || queue[0] !== change) break;
       queue = queue.slice(1);
       sent++;
       changed();
@@ -182,11 +235,7 @@ export function withQueuedPage(page: PageDetail): PageDetail {
   return out;
 }
 
-/**
- * Removes everything kept on this device for offline use: queued changes, saved answers of the server
- * and page contents. Done at sign-out and when another account signs in on this browser.
- */
-export async function clearOfflineData() {
+function clearQueue() {
   queue = [];
   failures = [];
   changed();
@@ -195,10 +244,46 @@ export async function clearOfflineData() {
   } catch {
     // Nothing saved.
   }
-  await Promise.all([
-    "caches" in window ? caches.delete("nibloft-api") : null,
-    indexedDB.databases?.().then((dbs) => Promise.all(dbs.filter((d) => d.name?.startsWith(PAGE_DB_PREFIX)).map((d) => deleteDb(d.name!)))),
-  ]).catch(() => {});
+}
+
+/** Clears saved API answers and locks any retained editor documents and outbox to their owner. */
+export async function clearOfflineData({ keepEdits = false, pendingSignOut = false } = {}) {
+  const keepOwnedEdits = keepEdits && !!storedOwner();
+  activeOwner = null;
+  try {
+    localStorage.setItem(OFFLINE_PAUSED_KEY, "1");
+  } catch {
+    // The current tab still stops replaying the queue.
+  }
+  window.dispatchEvent(new Event(OFFLINE_PAUSED_KEY));
+  if (!keepOwnedEdits) clearQueue();
+
+  await Promise.allSettled([endWorkerSession(), clearApiData(pendingSignOut), keepOwnedEdits ? undefined : clearPageData()]);
+}
+
+async function endWorkerSession() {
+  const sw = navigator.serviceWorker;
+  const worker = sw?.controller ?? (await sw?.getRegistration())?.active;
+  worker?.postMessage({ type: "nibloft:session-ended" });
+}
+
+async function clearApiData(pendingSignOut: boolean) {
+  if (typeof caches === "undefined") return;
+  try {
+    if (pendingSignOut) await (await caches.open(SESSION_CACHE)).put(PENDING_SIGN_OUT, new Response());
+  } finally {
+    await caches.delete(API_CACHE);
+  }
+}
+
+export async function finishOfflineSignOut() {
+  if (typeof caches !== "undefined") await caches.delete(SESSION_CACHE);
+}
+
+async function clearPageData() {
+  if (typeof indexedDB === "undefined") return;
+  const dbs = (await indexedDB.databases?.()) ?? [];
+  await Promise.all(dbs.filter((d) => d.name?.startsWith(PAGE_DB_PREFIX)).map((d) => deleteDb(d.name!)));
 }
 
 export const PAGE_DB_PREFIX = "nibloft-page-";
@@ -206,21 +291,24 @@ export const PAGE_DB_PREFIX = "nibloft-page-";
 const deleteDb = (name: string) =>
   new Promise<void>((resolve) => {
     const req = indexedDB.deleteDatabase(name);
-    req.onsuccess = req.onerror = req.onblocked = () => resolve();
+    req.onsuccess = req.onerror = () => resolve();
   });
 
 /** Clears the data of another account before this one uses the offline copy. */
-export async function claimOfflineData(userId: string) {
-  let owner: string | null = null;
-  try {
-    owner = localStorage.getItem(USER_KEY);
-  } catch {
-    // Unknown owner: cleared below.
+export async function claimOfflineData(userId: string, isCurrentSession = () => true) {
+  if (storedOwner() !== userId) {
+    clearQueue();
+    await clearPageData().catch(() => {});
+  } else if (activeOwner !== userId) {
+    queue = load();
+    failures = [];
+    changed();
   }
-  if (owner === userId) return;
-  await clearOfflineData();
+  if (!isCurrentSession()) return;
+  activeOwner = userId;
   try {
     localStorage.setItem(USER_KEY, userId);
+    localStorage.removeItem(OFFLINE_PAUSED_KEY);
   } catch {
     // Checked again next time.
   }

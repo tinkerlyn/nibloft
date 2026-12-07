@@ -4,8 +4,10 @@
 // Live editing (/collab) always goes to the server: page contents are kept by the editor itself.
 
 const CACHE = "nibloft-shell-v1";
-// Cleared by the app at sign-out and when another account signs in.
 const API_CACHE = "nibloft-api";
+const SESSION_CACHE = "nibloft-session";
+const PENDING_SIGN_OUT = "/.nibloft/sign-out-pending";
+const ME = "/api/auth/me";
 // Downloads, answers that depend on what is typed, and the live event stream are never kept.
 const NOT_KEPT = /^\/api\/(health|events|search|covers\/search|auth\/(?!me$)|admin\/backup|import\/)|\/export(\/|$|\?)/;
 
@@ -15,10 +17,72 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((names) => Promise.all(names.filter((n) => n.startsWith("nibloft-") && n !== CACHE && n !== API_CACHE).map((n) => caches.delete(n))))
+      .then((names) =>
+        Promise.all(names.filter((n) => n.startsWith("nibloft-") && ![CACHE, API_CACHE, SESSION_CACHE].includes(n)).map((n) => caches.delete(n))),
+      )
       .then(() => self.clients.claim()),
   );
 });
+
+// Only a live, successful session check can create the API cache. A deleted cache stays closed
+// even if the worker is stopped and then restarted.
+let apiVersion = 0;
+let sessionUpdates = Promise.resolve();
+
+function updateSession(update) {
+  const task = sessionUpdates.then(update);
+  sessionUpdates = task.catch(() => {});
+  return task;
+}
+
+function endSession() {
+  apiVersion++;
+  return updateSession(() => caches.delete(API_CACHE));
+}
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "nibloft:session-ended") event.waitUntil(endSession());
+});
+
+const signOutPending = () => caches.match(PENDING_SIGN_OUT, { cacheName: SESSION_CACHE });
+
+async function rememberSession(copy, version) {
+  const { user } = await copy.clone().json();
+  return updateSession(async () => {
+    if ((await signOutPending()) || version !== apiVersion) return false;
+    const previous = await caches.match(ME, { cacheName: API_CACHE });
+    const lastUser = (await previous?.json().catch(() => null))?.user;
+    if (version !== apiVersion) return false;
+    if (lastUser?.id !== user.id) {
+      version = ++apiVersion;
+      await caches.delete(API_CACHE);
+    }
+    await (await caches.open(API_CACHE)).put(ME, copy);
+    return version === apiVersion;
+  });
+}
+
+async function rememberApiResponse(req, res, version) {
+  // Don't keep answers marked no-store or partial responses such as PDF ranges.
+  const keep = !(res.headers.get("cache-control") || "").includes("no-store");
+  const copy = res.ok && keep && res.status !== 206 ? res.clone() : null;
+  if (!copy && keep && ![401, 403, 404, 410].includes(res.status)) return;
+  const cache = await updateSession(async () => ((await caches.has(API_CACHE)) ? caches.open(API_CACHE) : null));
+  // If the session ends during put(), this handle points to the deleted cache.
+  if (!cache || (await signOutPending()) || version !== apiVersion) return;
+  if (copy) await cache.put(req, copy);
+  else await cache.delete(req);
+}
+
+async function cachedApiResponse(req, version) {
+  await sessionUpdates;
+  const hit = await caches.match(req, { cacheName: API_CACHE });
+  if (!hit || (await signOutPending()) || version !== apiVersion) return Response.error();
+  // Tells the app this answer comes from the offline copy.
+  const headers = new Headers(hit.headers);
+  headers.set("x-nibloft-offline", "1");
+  return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers });
+}
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
@@ -28,31 +92,23 @@ self.addEventListener("fetch", (event) => {
 
   if (url.pathname.startsWith("/api/")) {
     if (NOT_KEPT.test(url.pathname)) return;
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          // Answers the server asks not to keep (a public link with a password or an end date) stay out of the copy.
-          const keep = !(res.headers.get("cache-control") || "").includes("no-store");
-          // Parts of a file (the PDF reader asks for ranges) can't be kept: the cache only takes whole answers.
-          if (res.ok && keep && res.status !== 206) {
-            const copy = res.clone();
-            caches.open(API_CACHE).then((c) => c.put(req, copy));
-          } else if (!keep || res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {
-            // No longer visible to this user: don't show the old copy offline.
-            caches.open(API_CACHE).then((c) => c.delete(req));
-          }
+    const version = apiVersion;
+    // Keep API copies under the worker's control, including files opened in a new tab.
+    const network = fetch(req, { cache: "no-store" });
+    const offline = () => cachedApiResponse(req, version).catch(() => Response.error());
+    if (url.pathname === ME) {
+      event.respondWith(
+        network.then(async (res) => {
+          if (version !== apiVersion) return Response.error();
+          if (res.status === 401) await endSession().catch(() => {});
+          if (res.ok && !(await rememberSession(res.clone(), version).catch(() => true))) return Response.error();
           return res;
-        })
-        .catch(() =>
-          caches.match(req, { cacheName: API_CACHE }).then((hit) => {
-            if (!hit) return Response.error();
-            // Tells the app this answer comes from the offline copy.
-            const headers = new Headers(hit.headers);
-            headers.set("x-nibloft-offline", "1");
-            return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers });
-          }),
-        ),
-    );
+        }, offline),
+      );
+    } else {
+      event.waitUntil(network.then((res) => rememberApiResponse(req, res, version)).catch(() => {}));
+      event.respondWith(network.catch(offline));
+    }
     return;
   }
 

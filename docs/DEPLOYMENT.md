@@ -381,7 +381,12 @@ Pages and databases already opened on a device stay available without network, i
 - Creating or deleting pages and rows, and changing columns, views or sharing need the connection.
 - A badge shows when the app is offline, how many changes are waiting, and the changes the server refused
   (for example a row deleted meanwhile).
-- Signing out removes everything kept on the device for that account.
+- When the server reports that the session has ended, the app clears cached server responses, including files.
+  The editor's local page copies, which may contain unsynced edits, and queued database and page-settings changes
+  stay in this browser's storage. The app keeps them inaccessible while signed out. The same account can resume
+  syncing them after signing back in. Signing in to a different account clears the retained copies and changes.
+- Explicitly signing out clears the offline copy, including queued changes, after a warning about unsynced work. If the
+  server is unreachable, keep the app open or reopen it when connected so it can also end the server session.
 
 ### Notifications
 

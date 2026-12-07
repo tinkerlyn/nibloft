@@ -35,8 +35,14 @@ export function App() {
 }
 
 function PrivateApp() {
-  const { user, needsSetup, loading } = useSession();
+  const { user, needsSetup, loading, signingOut } = useSession();
   const location = useLocation();
+  if (signingOut)
+    return (
+      <div className="flex h-full items-center justify-center p-4 text-center text-sm text-neutral-500" role="status">
+        {t("offline.signOutPending")}
+      </div>
+    );
   if (loading) return <div className="flex h-full items-center justify-center text-sm text-neutral-500">{t("common.loading")}</div>;
 
   if (needsSetup) {

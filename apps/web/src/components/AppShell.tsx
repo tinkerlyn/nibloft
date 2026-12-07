@@ -34,14 +34,13 @@ import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
 import { Toasts } from "./Toasts";
 import {
-  disablePush,
   useReminderNotifications,
   useReminders,
 } from "../lib/reminders";
 import { useCommentNotifications } from "../comments/queries";
 import { t, type PageSummary, type WorkspaceSummary } from "@nibloft/shared";
 import { workspaceName } from "../lib/labels";
-import { api, isOfflineError } from "../lib/api";
+import { api } from "../lib/api";
 import {
   keys,
   useFavorites,
@@ -72,7 +71,7 @@ import {
 import { MobileBar, SidebarLayout } from "./SidebarLayout";
 import { SplitView } from "./SplitView";
 import { useIsTouch } from "../lib/mobile";
-import { clearOfflineData } from "../lib/offline";
+import { signOut } from "../lib/session-actions";
 import { SyncStatus } from "./SyncStatus";
 import { useLiveEvents } from "../lib/live";
 import { PageGlyph, pageIcon } from "../lib/icons";
@@ -80,7 +79,7 @@ import { IconPanel, remember } from "./IconPicker";
 import { syncErrorText, useDesktopSync } from "../pages/SyncPage";
 
 export function AppShell() {
-  const { user, refresh } = useSession();
+  const { user } = useSession();
   // A guest only has the pages shared with them: no spaces, inbox, tasks, library or graph.
   const guest = user?.role === "guest";
   const version = useVersion();
@@ -120,18 +119,7 @@ export function AppShell() {
     (useCommentNotifications().data?.filter((n) => !n.read).length ?? 0);
 
   async function logout() {
-    // This device stops receiving the account's reminders.
-    await disablePush().catch(() => {});
-    try {
-      await api("/auth/logout", { method: "POST" });
-    } catch (e) {
-      if (!isOfflineError(e)) throw e;
-      return alert(e.message);
-    }
-    // Nothing of this account stays on the device.
-    await clearOfflineData();
-    await refresh();
-    navigate("/login", { replace: true });
+    if (await signOut()) navigate("/login", { replace: true });
   }
 
   const syncLinks = useDesktopSync().data;

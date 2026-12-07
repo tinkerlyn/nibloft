@@ -1,0 +1,81 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../src/lib/api";
+import { claimOfflineData, clearOfflineData, isOfflineDataPaused } from "../src/lib/offline";
+import { hasPendingSignOut, readSession, signOut } from "../src/lib/session-actions";
+
+vi.mock("../src/lib/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/lib/api")>()),
+  api: vi.fn(),
+}));
+vi.mock("../src/lib/offline", () => ({
+  claimOfflineData: vi.fn().mockResolvedValue(undefined),
+  clearOfflineData: vi.fn().mockResolvedValue(undefined),
+  finishOfflineSignOut: vi.fn().mockResolvedValue(undefined),
+  isOfflineDataPaused: vi.fn().mockReturnValue(false),
+}));
+vi.mock("../src/lib/reminders", () => ({ disablePush: vi.fn().mockResolvedValue(undefined) }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(isOfflineDataPaused).mockReturnValue(false);
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+    removeItem: (key: string) => stored.delete(key),
+  });
+  vi.stubGlobal("navigator", { onLine: true });
+});
+
+describe("session and offline data", () => {
+  it("clears the API cache on a 401 and keeps the editor documents and outbox locked", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: "unauthorized" }, { status: 401 }));
+    await expect(readSession()).resolves.toBeNull();
+    expect(clearOfflineData).toHaveBeenCalledWith({ keepEdits: true });
+    expect(claimOfflineData).not.toHaveBeenCalled();
+  });
+
+  it("keeps the offline copy when the request cannot reach the server", async () => {
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError("Network unavailable"));
+    await expect(readSession()).rejects.toMatchObject({ status: 0, code: "offline" });
+    expect(clearOfflineData).not.toHaveBeenCalled();
+  });
+
+  it("requires a live session response before unlocking retained edits", async () => {
+    vi.mocked(isOfflineDataPaused).mockReturnValue(true);
+    const user = { id: "alice" };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ user }, { headers: { "x-nibloft-offline": "1" } }))
+      .mockResolvedValueOnce(Response.json({ user }));
+
+    await expect(readSession()).resolves.toBeNull();
+    expect(claimOfflineData).not.toHaveBeenCalled();
+    await expect(readSession()).resolves.toEqual(user);
+    expect(claimOfflineData).toHaveBeenCalledExactlyOnceWith("alice", expect.any(Function));
+  });
+
+  it("keeps all local data when the user declines sign-out", async () => {
+    await expect(signOut(() => false)).resolves.toBe(false);
+    expect(clearOfflineData).not.toHaveBeenCalled();
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("clears local data on offline sign-out and retries logout before reading the session", async () => {
+    vi.stubGlobal("navigator", { onLine: false });
+    await expect(signOut(() => true)).resolves.toBe(true);
+    expect(clearOfflineData).toHaveBeenCalledWith({ pendingSignOut: true });
+    expect(hasPendingSignOut()).toBe(true);
+    await expect(readSession()).resolves.toBeNull();
+    expect(claimOfflineData).not.toHaveBeenCalled();
+    expect(api).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+
+    vi.stubGlobal("navigator", { onLine: true });
+    vi.mocked(api).mockResolvedValueOnce({ ok: true });
+    await expect(readSession()).resolves.toBeNull();
+    expect(api).toHaveBeenCalledExactlyOnceWith("/auth/logout", { method: "POST" });
+    expect(hasPendingSignOut()).toBe(false);
+  });
+});

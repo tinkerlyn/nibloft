@@ -1586,11 +1586,15 @@ export const de: Catalogue = {
   "oauth.redirect": "Danach kehrst du zu {host} zurück. Du kannst die Verbindung jederzeit unter Mein Konto trennen.",
   "oauth.subtitle": "{name} möchte Nibloft in deinem Namen verwenden.",
   "oauth.title": "{name} verbinden",
+  "offline.confirmSignOut": "Beim Abmelden wird die Offline-Kopie auf diesem Gerät gelöscht. Noch nicht synchronisierte Änderungen gehen verloren. Abmelden?",
   "offline.failed": { one: "{count} Änderung konnte nicht gespeichert werden", other: "{count} Änderungen konnten nicht gespeichert werden" },
   "offline.help":
     "Bereits auf diesem Gerät geöffnete Seiten können gelesen und bearbeitet werden. Änderungen werden gesendet, sobald die Verbindung wieder da ist.",
   "offline.label": "Offline",
   "offline.pending": { one: "Offline, {count} Änderung wartet", other: "Offline, {count} Änderungen warten" },
+  "offline.sessionExpired": "Deine Sitzung ist beendet. Melde dich mit demselben Konto an, um deine Offline-Änderungen zu synchronisieren.",
+  "offline.signOutPending":
+    "Auf diesem Gerät abgemeldet. Stelle die Verbindung zum Server wieder her, um die Abmeldung abzuschließen, bevor du dich erneut anmeldest.",
   "offline.syncing": "Wird synchronisiert…",
   "offline.unavailable": "Du bist offline: Dafür ist eine Verbindung zum Server nötig.",
   "option.colorOf": "Farbe von {name}",

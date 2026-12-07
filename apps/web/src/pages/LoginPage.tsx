@@ -13,6 +13,7 @@ import { AuthCard, Button, ErrorText, Field } from "../components/ui";
 import { Fingerprint } from "lucide-react";
 import { startAuthentication } from "@simplewebauthn/browser";
 import { passkeyError, passkeysBlocked } from "../components/Passkeys";
+import { hasExpiredOfflineSession } from "../lib/offline";
 
 export function LoginPage() {
   const { refresh } = useSession();
@@ -136,6 +137,11 @@ export function LoginPage() {
 
   return (
     <AuthCard title={t("login.title")}>
+      {hasExpiredOfflineSession() && (
+        <p className="text-sm text-neutral-500" role="status">
+          {t("offline.sessionExpired")}
+        </p>
+      )}
       {sso && (
         <div className="mb-4 space-y-3" data-sso-login>
           <a
