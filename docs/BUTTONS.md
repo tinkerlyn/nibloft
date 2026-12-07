@@ -85,6 +85,15 @@ for instance to collect expenses or ideas from family members. Their answers run
 **Call a webhook** steps with the rights of the person who made the link (the other steps don't run, and `{{user}}` and
 `{{me}}` are empty). Answers are limited to 10 a minute from one address. Remove the link to close the form.
 
+A public form pauses while the saved button differs from the published settings. The person who created the link can
+review the saved button and choose **Republish form** to reopen the same link. Links created before this change also
+need to be republished once. The publisher must have an active account and edit access to the page and the databases
+the form writes to. Visitors who opened the form before it was republished must reload before submitting.
+
+A Person field on a public form accepts typed names and email addresses. The answers can go into text columns or
+webhooks. Public form steps skip assignments to Person columns. A database's row template can still supply its own
+default values.
+
 Under the address, **Ask for a password** and **Stops working** protect the form as they protect a page's public
 link (see [EDITOR.md](EDITOR.md#public-links-password-and-end-date)): visitors type the password before they see the
 fields, and after the end date the form says "This link has expired" and takes no more answers.

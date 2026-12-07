@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { appName, t, type ButtonColor, type FormField } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { AuthCard, Button } from "../components/ui";
 import { ButtonForm, localNow } from "../buttons/ButtonAction";
 import { lockOf, PublicLock } from "./PublicLock";
@@ -12,6 +12,7 @@ interface PublicForm {
   submitLabel: string;
   color: ButtonColor;
   fields: FormField[];
+  revision: string;
 }
 
 /** A button's form opened from its public link, by someone without an account. */
@@ -28,19 +29,21 @@ export function PublicFormPage() {
   const lock = lockOf(form.error);
   if (lock)
     return <PublicLock lock={lock} unlockPath={`/forms/${token}/unlock`} onUnlocked={() => void qc.invalidateQueries({ queryKey: ["public-form", token] })} />;
-  if (!form.data) {
+  if (form.isError || !form.data) {
+    const changed = form.error instanceof ApiError && form.error.code === "form_changed";
     return (
       <AuthCard title={appName()}>
-        <p className="text-sm text-neutral-600 dark:text-neutral-400">{t("publicForm.notFound")}</p>
+        <p className="text-sm text-neutral-600 dark:text-neutral-400">{t(changed ? "publicForm.changed" : "publicForm.notFound")}</p>
       </AuthCard>
     );
   }
+  const { revision } = form.data;
 
   async function submit(answers: Record<string, unknown>) {
     setBusy(true);
     setError(null);
     try {
-      await api(`/forms/${token}`, { method: "POST", body: { form: answers, now: localNow() } });
+      await api(`/forms/${token}`, { method: "POST", body: { form: answers, now: localNow(), revision } });
       setDone(true);
       setSent((n) => n + 1);
     } catch (err) {
@@ -60,7 +63,16 @@ export function PublicFormPage() {
           </Button>
         </div>
       ) : (
-        <ButtonForm key={sent} title={form.data.title} fields={form.data.fields} busy={busy} error={error} onSubmit={submit} submitLabel={t("button.submit")} />
+        <ButtonForm
+          key={`${revision}:${sent}`}
+          title={form.data.title}
+          fields={form.data.fields}
+          busy={busy}
+          error={error}
+          onSubmit={submit}
+          publicForm
+          submitLabel={t("button.submit")}
+        />
       )}
     </AuthCard>
   );

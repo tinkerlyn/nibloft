@@ -677,6 +677,8 @@ export const publicForms = sqliteTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // The configuration the author published. Existing links need the author to confirm it once.
+    configHash: text("config_hash"),
     // Same protection as public links: a password (argon2 hash) and an end date, both optional.
     passwordHash: text("password_hash"),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }),

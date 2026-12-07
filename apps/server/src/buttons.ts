@@ -248,9 +248,10 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
     for (const [key, text] of Object.entries(values)) {
       const prop = properties.find((p) => p.id === key);
       if (!prop) continue;
+      // Looking up a person would let a public form's response reveal whether an account exists.
+      if (anonymous && prop.type === "person") continue;
       let value = cellFromText(prop.type, fill(text), { now, userId: anonymous ? "" : user.id, order: dateOrderFor(user.locale, user.dateOrder) });
       if (value === undefined) continue;
-      // "me" is nobody for an answer without an account.
       if (prop.type === "person") value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v)));
       out[key] = value;
     }
@@ -261,7 +262,7 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
     switch (step.type) {
       case "add_row": {
         const content = step.content ? fill(step.content) : "";
-        const { row } = await call<{ row: { id: string; title: string } }>("POST", `/databases/${step.databaseId}/rows`, {
+        const { row } = await call<{ row: { id: string; title: string } }>("POST", `/databases/${encodeURIComponent(step.databaseId)}/rows`, {
           values: cells(step.databaseId, step.values),
           ...(content.trim() ? { markdown: content } : {}),
         });

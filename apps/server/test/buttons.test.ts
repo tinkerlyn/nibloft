@@ -3,7 +3,9 @@ import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { ButtonConfigInput } from "@nibloft/shared";
-import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { eq } from "drizzle-orm";
+import { publicForms } from "../src/db/schema.js";
+import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -46,10 +48,17 @@ afterEach(async () => {
 /** A page holding one button block. */
 async function pageWithButton(config: ButtonConfigInput, title = "Tableau de bord") {
   const page = await boris.createPage(team, title);
-  const content = { type: "doc", content: [{ type: "buttonBlock", attrs: { id: "btn-1", config: { label: "Ajouter", ...config } } }] };
-  expect((await boris.put(`/api/pages/${page}/content`, { content })).statusCode).toBe(200);
+  await saveButton(boris, page, config);
   return page;
 }
+
+async function saveButton(client: Client, page: string, config: ButtonConfigInput) {
+  const content = { type: "doc", content: [{ type: "buttonBlock", attrs: { id: "btn-1", config: { label: "Ajouter", ...config } } }] };
+  expect((await client.put(`/api/pages/${page}/content`, { content })).statusCode).toBe(200);
+}
+
+const publishForm = (client: Client, pageId: string, config: ButtonConfigInput) =>
+  client.put("/api/buttons/public-link", { pageId, blockId: "btn-1", publish: { label: "Ajouter", ...config } });
 
 const run = (c: Client, body: Record<string, unknown>) => c.post("/api/buttons/run", { now: NOW, ...body });
 
@@ -141,7 +150,10 @@ describe("buttons", () => {
       expect(refused.statusCode).toBe(400);
       expect(refused.json().message).toContain("réseau local");
       expect(received).toHaveLength(0);
-      expect((await boris.put("/api/admin/settings", { webhookPrivateNetworks: true })).json().settings).toMatchObject({ webhookPrivateNetworks: true, allowGuests: true });
+      expect((await boris.put("/api/admin/settings", { webhookPrivateNetworks: true })).json().settings).toMatchObject({
+        webhookPrivateNetworks: true,
+        allowGuests: true,
+      });
       expect((await boris.get("/api/buttons/webhook-policy")).json()).toEqual({ privateNetworks: true });
 
       const notes = await boris.createPage(team, "Notes");
@@ -235,30 +247,31 @@ describe("buttons", () => {
     const page = await pageWithButton({ steps: [{ type: "add_row", databaseId: db, values: { [col.Nom!]: "x" } }] });
     expect((await boris.put("/api/buttons/public-link", { pageId: page, blockId: "btn-1" })).json().message).toBe("Ajoutez d'abord un formulaire au bouton.");
 
-    const form = await pageWithButton(
-      {
-        label: "Proposer",
-        form: { title: "Une idée de sortie ?", fields: [{ id: "f1", label: "Idée", type: "text", required: true }] },
-        steps: [
-          { type: "add_row", databaseId: db, values: { [col.Nom!]: "{{form.Idée}}", [col.Date!]: "{{today}}", [col.Qui!]: "me" } },
-          { type: "create_page", parentId: notes, title: "Ne doit pas être créée" },
-        ],
-      },
-      "Idées",
-    );
-    const { link } = (await boris.put("/api/buttons/public-link", { pageId: form, blockId: "btn-1" })).json();
+    const config: ButtonConfigInput = {
+      label: "Proposer",
+      form: { title: "Une idée de sortie ?", fields: [{ id: "f1", label: "Idée", type: "text", required: true }] },
+      steps: [
+        { type: "add_row", databaseId: db, values: { [col.Nom!]: "{{form.Idée}}", [col.Date!]: "{{today}}", [col.Qui!]: "me" } },
+        { type: "create_page", parentId: notes, title: "Ne doit pas être créée" },
+      ],
+    };
+    const form = await pageWithButton(config, "Idées");
+    const { link } = (await publishForm(boris, form, config)).json();
     expect(link.url).toBe(`http://localhost:3000/f/${link.token}`);
     expect((await boris.put("/api/buttons/public-link", { pageId: form, blockId: "btn-1" })).json().link.token).toBe(link.token);
 
     const anon = new Client(app);
-    expect((await anon.get(`/api/forms/${link.token}`)).json()).toEqual({
+    const displayed = (await anon.get(`/api/forms/${link.token}`)).json();
+    const { revision } = displayed;
+    expect(displayed).toEqual({
       title: "Une idée de sortie ?",
       submitLabel: "Proposer",
       color: "default",
       fields: [{ id: "f1", label: "Idée", type: "text", required: true }],
+      revision: expect.any(String),
     });
-    expect((await anon.post(`/api/forms/${link.token}`, { now: NOW, form: {} })).statusCode).toBe(400);
-    const sent = await anon.post(`/api/forms/${link.token}`, { now: NOW, form: { f1: "Pique-nique" } });
+    expect((await anon.post(`/api/forms/${link.token}`, { now: NOW, revision, form: {} })).statusCode).toBe(400);
+    const sent = await anon.post(`/api/forms/${link.token}`, { now: NOW, revision, form: { f1: "Pique-nique" } });
     expect(sent.statusCode, sent.body).toBe(200);
     const rows = (await boris.post(`/api/databases/${db}/query`, {})).json().rows;
     expect(rows).toHaveLength(1);
@@ -273,15 +286,14 @@ describe("buttons", () => {
 
     // Someone without an account can't choose the server a webhook calls, even with the local network allowed.
     await boris.put("/api/admin/settings", { webhookPrivateNetworks: true });
-    const steer = await pageWithButton(
-      {
-        form: { title: "x", fields: [{ id: "f1", label: "Cible", type: "text", required: true }] },
-        steps: [{ type: "webhook", url: "http://{{form.Cible}}/hook" }],
-      },
-      "Cible",
-    );
-    const steerLink = (await boris.put("/api/buttons/public-link", { pageId: steer, blockId: "btn-1" })).json().link;
-    const steered = await anon.post(`/api/forms/${steerLink.token}`, { now: NOW, form: { f1: "127.0.0.1:1" } });
+    const steerConfig: ButtonConfigInput = {
+      form: { title: "x", fields: [{ id: "f1", label: "Cible", type: "text", required: true }] },
+      steps: [{ type: "webhook", url: "http://{{form.Cible}}/hook" }],
+    };
+    const steer = await pageWithButton(steerConfig, "Cible");
+    const steerLink = (await publishForm(boris, steer, steerConfig)).json().link;
+    const steerRevision = (await anon.get(`/api/forms/${steerLink.token}`)).json().revision;
+    const steered = await anon.post(`/api/forms/${steerLink.token}`, { now: NOW, revision: steerRevision, form: { f1: "127.0.0.1:1" } });
     expect(steered.statusCode).toBe(400);
     expect(steered.json().error).toBe("bad_url");
 
@@ -290,15 +302,13 @@ describe("buttons", () => {
   });
 
   it("a public form can ask for a password and stop on a date", async () => {
-    const form = await pageWithButton(
-      {
-        label: "Proposer",
-        form: { title: "Idée", fields: [{ id: "f1", label: "Idée", type: "text", required: true }] },
-        steps: [{ type: "add_row", databaseId: db, values: { [col.Nom!]: "{{form.Idée}}" } }],
-      },
-      "Idées",
-    );
-    const { link } = (await boris.put("/api/buttons/public-link", { pageId: form, blockId: "btn-1" })).json();
+    const config: ButtonConfigInput = {
+      label: "Proposer",
+      form: { title: "Idée", fields: [{ id: "f1", label: "Idée", type: "text", required: true }] },
+      steps: [{ type: "add_row", databaseId: db, values: { [col.Nom!]: "{{form.Idée}}" } }],
+    };
+    const form = await pageWithButton(config, "Idées");
+    const { link } = (await publishForm(boris, form, config)).json();
     expect(link).toMatchObject({ hasPassword: false, expiresAt: null, expired: false });
     const changed = (await boris.put("/api/buttons/public-link", { pageId: form, blockId: "btn-1", password: "club-1234" })).json().link;
     expect(changed).toMatchObject({ token: link.token, hasPassword: true });
@@ -313,8 +323,11 @@ describe("buttons", () => {
     const cookie = unlocked.cookies.find((c) => c.name === "nibloft_unlock")!;
     expect(cookie.path).toBe(`/api/forms/${link.token}`);
     const headers = { cookie: `nibloft_unlock=${cookie.value}` };
-    expect((await anon.request("GET", `/api/forms/${link.token}`, undefined, headers)).statusCode).toBe(200);
-    expect((await anon.request("POST", `/api/forms/${link.token}`, { now: NOW, form: { f1: "Pique-nique" } }, headers)).statusCode).toBe(200);
+    const shown = await anon.request("GET", `/api/forms/${link.token}`, undefined, headers);
+    expect(shown.statusCode).toBe(200);
+    expect((await anon.post(`/api/forms/${link.token}`, { now: NOW, revision: shown.json().revision, form: { f1: "Pique-nique" } }, headers)).statusCode).toBe(
+      200,
+    );
     expect((await boris.post(`/api/databases/${db}/query`, {})).json().rows.map((r: { title: string }) => r.title)).toEqual(["Pique-nique"]);
 
     const past = new Date(Date.now() - 1000).toISOString();
@@ -323,5 +336,111 @@ describe("buttons", () => {
     expect(gone.statusCode).toBe(410);
     expect(gone.json().error).toBe("link_expired");
     expect((await anon.request("POST", `/api/forms/${link.token}`, { now: NOW, form: { f1: "Trop tard" } }, headers)).statusCode).toBe(410);
+  });
+
+  it("pauses an edited form until its original publisher reviews it, then rejects answers to older versions", async () => {
+    const config: ButtonConfigInput = {
+      form: { fields: [{ id: "f1", label: "Lieu", type: "text", required: true }] },
+      steps: [{ type: "add_row", databaseId: db, values: { [col.Nom!]: "{{form.Lieu}}" } }],
+    };
+    const form = await pageWithButton(config);
+    const { link } = (await publishForm(boris, form, config)).json();
+    const url = `/api/forms/${link.token}`;
+    const anon = new Client(app);
+    const answer = { now: NOW, revision: (await anon.get(url)).json().revision, form: { f1: "Partage" } };
+    const editor = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    expect((await boris.put(`/api/pages/${form}/shares`, { userId: await editor.id(), role: "editor" })).statusCode).toBe(200);
+    expect((await editor.get(`/api/databases/${db}`)).statusCode).toBe(404);
+
+    const revised: ButtonConfigInput = { ...config, steps: [{ type: "add_row", databaseId: db, values: { [col.Nom!]: "Lieu : {{form.Lieu}}" } }] };
+    await saveButton(editor, form, revised);
+    expect((await anon.get(url)).json().error).toBe("form_changed");
+    const refused = await anon.post(url, answer);
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error).toBe("form_changed");
+    expect((await boris.post(`/api/databases/${db}/query`)).json().rows).toEqual([]);
+    expect((await boris.get(`/api/buttons/public-link?pageId=${form}&blockId=btn-1`)).json().link).toMatchObject({ stale: true, canRepublish: true });
+    expect((await editor.put("/api/buttons/public-link", { pageId: form, blockId: "btn-1", expiresAt: null })).json().link.stale).toBe(true);
+    expect((await publishForm(editor, form, revised)).statusCode).toBe(403);
+    expect((await publishForm(boris, form, config)).json().error).toBe("form_review_required");
+
+    expect((await publishForm(boris, form, revised)).json().link).toMatchObject({ token: link.token, stale: false });
+    const shown = (await anon.get(url)).json();
+    expect(shown.revision).not.toBe(answer.revision);
+    expect((await anon.post(url, answer)).json().error).toBe("form_changed");
+    expect((await anon.post(url, { ...answer, revision: shown.revision })).json()).toEqual({ ok: true });
+    expect((await boris.post(`/api/databases/${db}/query`)).json().rows.map((r: { title: string }) => r.title)).toEqual(["Lieu : Partage"]);
+
+    await saveButton(boris, form, { ...revised, form: { fields: [{ id: "f2", label: "Lieu", type: "text" }] } });
+    expect((await anon.get(url)).json().error).toBe("form_changed");
+  });
+
+  it("keeps links with no confirmed configuration closed until their author republishes", async () => {
+    const config: ButtonConfigInput = { form: { fields: [{ id: "f1", label: "Lieu", type: "text" }] } };
+    const form = await pageWithButton(config);
+    const { link } = (await publishForm(boris, form, config)).json();
+    app.db.update(publicForms).set({ configHash: null }).where(eq(publicForms.token, link.token)).run();
+    const anon = new Client(app);
+    expect((await anon.get(`/api/forms/${link.token}`)).statusCode).toBe(409);
+    expect((await anon.post(`/api/forms/${link.token}`, { now: NOW })).statusCode).toBe(409);
+    expect((await publishForm(boris, form, config)).json().link).toMatchObject({ token: link.token, stale: false });
+    expect((await anon.get(`/api/forms/${link.token}`)).statusCode).toBe(200);
+  });
+
+  it.each(["disabled", "page access downgraded", "second target access downgraded"])(
+    "blocks a form with its publisher %s before writing any rows",
+    async (loss) => {
+      const author = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+      const authorId = await author.id();
+      const other = (await boris.post("/api/databases", { workspaceId: team, parentId: null, title: "Suggestions" })).json().database.id;
+      const config: ButtonConfigInput = {
+        form: { fields: [{ id: "f1", label: "Lieu", type: "text" }] },
+        steps: [
+          { type: "add_row", databaseId: db },
+          { type: "add_row", databaseId: other },
+        ],
+      };
+      const form = await pageWithButton(config);
+      for (const id of [form, db, other]) {
+        expect((await boris.put(`/api/pages/${id}/shares`, { userId: authorId, role: "editor" })).statusCode).toBe(200);
+      }
+      const published = await publishForm(author, form, config);
+      expect(published.statusCode, published.body).toBe(200);
+      const url = `/api/forms/${published.json().link.token}`;
+      const anon = new Client(app);
+      const shown = await anon.get(url);
+      expect(shown.statusCode).toBe(200);
+
+      if (loss === "disabled") {
+        expect((await boris.patch(`/api/admin/users/${authorId}`, { disabled: true })).statusCode).toBe(200);
+      } else {
+        const pageId = loss === "page access downgraded" ? form : other;
+        expect((await boris.put(`/api/pages/${pageId}/shares`, { userId: authorId, role: "viewer" })).statusCode).toBe(200);
+      }
+      expect((await anon.get(url)).statusCode).toBe(404);
+      expect((await anon.post(url, { now: NOW, revision: shown.json().revision })).statusCode).toBe(404);
+      expect((await boris.post(`/api/databases/${db}/query`)).json().rows).toEqual([]);
+      expect((await boris.post(`/api/databases/${other}/query`)).json().rows).toEqual([]);
+    },
+  );
+
+  it("accepts public answers equally whether or not a person field names an account", async () => {
+    const config: ButtonConfigInput = {
+      form: { fields: [{ id: "f1", label: "Qui", type: "person", required: true }] },
+      steps: [{ type: "add_row", databaseId: db, values: { [col.Qui!]: "{{form.Qui}}" } }],
+    };
+    const form = await pageWithButton(config);
+    const { link } = (await publishForm(boris, form, config)).json();
+    const url = `/api/forms/${link.token}`;
+    const anon = new Client(app);
+    const { revision } = (await anon.get(url)).json();
+    for (const email of [ADMIN.email, "unknown@example.com"]) {
+      const answer = await anon.post(url, { now: NOW, revision, form: { f1: email } });
+      expect(answer.statusCode).toBe(200);
+      expect(answer.json()).toEqual({ ok: true });
+    }
+    const rows = (await boris.post(`/api/databases/${db}/query`)).json().rows;
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row.values[col.Qui!] ?? null).toBeNull();
   });
 });

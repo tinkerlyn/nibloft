@@ -127,6 +127,7 @@ export function ButtonForm({
   onSubmit,
   onClose,
   closeRef,
+  publicForm = false,
   submitLabel = t("button.submit"),
 }: {
   title: string;
@@ -136,6 +137,7 @@ export function ButtonForm({
   onSubmit: (answers: Record<string, unknown>) => void;
   onClose?: () => void;
   closeRef?: MutableRefObject<(() => void) | null>;
+  publicForm?: boolean;
   submitLabel?: string;
 }) {
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
@@ -147,7 +149,7 @@ export function ButtonForm({
   const body = (
     <form onSubmit={submit} className="space-y-3" data-button-form>
       {fields.map((f) => (
-        <FormFieldInput key={f.id} field={f} value={answers[f.id]} onChange={(v) => set(f.id, v)} />
+        <FormFieldInput key={f.id} field={f} value={answers[f.id]} onChange={(v) => set(f.id, v)} publicForm={publicForm} />
       ))}
       <ErrorText error={error} />
       <div className="flex justify-end gap-2 pt-1">
@@ -171,8 +173,8 @@ export function ButtonForm({
 const inputClass =
   "w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
 
-function FormFieldInput({ field, value, onChange }: { field: FormField; value: unknown; onChange: (v: unknown) => void }) {
-  const users = useUserDirectory();
+function FormFieldInput({ field, value, onChange, publicForm }: { field: FormField; value: unknown; onChange: (v: unknown) => void; publicForm: boolean }) {
+  const users = useUserDirectory(!publicForm && field.type === "person");
   const label = (
     <span className="mb-1 block text-sm font-medium text-neutral-700 dark:text-neutral-300">
       {field.label}
@@ -180,7 +182,8 @@ function FormFieldInput({ field, value, onChange }: { field: FormField; value: u
     </span>
   );
   const text = typeof value === "string" ? value : "";
-  switch (field.type) {
+  // Visitors can give a name or email as text without opening the people directory.
+  switch (publicForm && field.type === "person" ? "text" : field.type) {
     case "checkbox":
       return (
         <label className="flex items-center gap-2 text-sm">

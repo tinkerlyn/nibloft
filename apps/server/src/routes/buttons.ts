@@ -1,18 +1,67 @@
-import { randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { publicLinkProtectionInput, publicLinkUnlockInput, runButtonInput, t } from "@nibloft/shared";
-import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { buttonConfigSchema, publicLinkProtectionInput, publicLinkUnlockInput, runButtonInput, t, type ButtonConfig } from "@nibloft/shared";
+import { forbidden, HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { actingAs, findButtonBlock, requestRunner, resolveButton, runButton } from "../buttons.js";
-import { publicForms, users } from "../db/schema.js";
+import type { Db } from "../db/index.js";
+import { pages, publicForms, users } from "../db/schema.js";
+import { listProperties } from "../databases.js";
 import { getChain, isTrashed, requirePageRole } from "../permissions.js";
-import { getPageMeta } from "../pages.js";
+import { guestsAllowed, isGuest } from "../guests.js";
 import { audit } from "../audit.js";
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, protectionInfo, protectionUpdate, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
+import { secretKey } from "../secrets.js";
 
 const blockInput = z.object({ pageId: z.string().min(1), blockId: z.string().min(1) });
+const publishInput = blockInput.extend(publicLinkProtectionInput.shape).extend({ publish: buttonConfigSchema.optional() });
+const submitInput = runButtonInput.omit({ source: true }).extend({ revision: z.string().max(43).optional() });
+
+/** Hash the reviewed settings, preserving the order of steps and fields. */
+function configHash(config: ButtonConfig) {
+  const json = JSON.stringify(config, (_, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, value[key]]),
+        )
+      : value,
+  );
+  return createHash("sha256").update(json).digest("hex");
+}
+
+const formChanged = () => new HttpError(409, "form_changed", t("publicForm.changed"));
+
+/** Check all write destinations before the first step, including databases updated through two-way relations. */
+function requireFormTargets(db: Db, userId: string, config: ButtonConfig) {
+  for (const step of config.steps) {
+    if (step.type !== "add_row") continue;
+    const { page: database } = requirePageRole(db, userId, step.databaseId, "editor");
+    if (database.kind !== "database") throw notFound();
+    const defaults = database.defaultTemplateId
+      ? db
+          .select({ props: pages.props })
+          .from(pages)
+          .where(
+            and(
+              eq(pages.id, database.defaultTemplateId),
+              eq(pages.parentId, database.id),
+              eq(pages.kind, "row"),
+              eq(pages.template, true),
+              isNull(pages.deletedAt),
+            ),
+          )
+          .get()?.props
+      : null;
+    for (const prop of listProperties(db, database.id)) {
+      if (prop.type !== "relation" || !prop.config.twinPropertyId || !prop.config.databaseId) continue;
+      if (Object.hasOwn(step.values, prop.id) || defaults?.[prop.id]) requirePageRole(db, userId, prop.config.databaseId, "editor");
+    }
+  }
+}
 
 /** Buttons in pages and databases: their steps run on the server, as the person clicking. */
 export const buttonRoutes: FastifyPluginAsync = async (app) => {
@@ -30,43 +79,71 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
       .from(publicForms)
       .where(and(eq(publicForms.pageId, pageId), eq(publicForms.blockId, blockId)))
       .get();
-  const linkInfo = (link: typeof publicForms.$inferSelect | undefined) => ({
-    link: link ? { token: link.token, url: `${app.config.appUrl}/f/${link.token}`, ...protectionInfo(link) } : null,
-  });
+  const linkInfo = (link: typeof publicForms.$inferSelect | undefined, userId: string) => {
+    if (!link) return { link: null };
+    const config = findButtonBlock(app.collab, db, link.pageId, link.blockId);
+    return {
+      link: {
+        token: link.token,
+        url: `${app.config.appUrl}/f/${link.token}`,
+        ...protectionInfo(link),
+        stale: !config?.form || configHash(config) !== link.configHash,
+        canRepublish: link.userId === userId,
+      },
+    };
+  };
 
   // The public link of a button's form: people without an account fill it in, and its steps run as the link's author.
   app.get<{ Querystring: { pageId?: string; blockId?: string } }>("/public-link", async (req) => {
     const user = requireUser(req);
     const { pageId, blockId } = parseBody(blockInput, req.query);
     requirePageRole(db, user.id, pageId, "editor");
-    return linkInfo(findLink(pageId, blockId));
+    return linkInfo(findLink(pageId, blockId), user.id);
   });
 
-  // Makes the link, or changes its password and end date (fields left out keep their value).
+  // Publishes reviewed settings, or changes protection without publishing any changes to the button.
   app.put("/public-link", async (req) => {
     const user = requireUser(req);
-    const { pageId, blockId, ...input } = parseBody(blockInput.extend(publicLinkProtectionInput.shape), req.body);
-    const { page } = requirePageRole(db, user.id, pageId, "editor");
-    const config = findButtonBlock(app.collab, db, pageId, blockId);
-    if (!config) throw notFound();
-    if (!config.form) throw new HttpError(400, "no_form", t("button.publicNeedsForm"));
+    const { pageId, blockId, publish, ...input } = parseBody(publishInput, req.body);
+    requirePageRole(db, user.id, pageId, "editor");
     const protection = await protectionUpdate(input);
+    const { page } = requirePageRole(db, user.id, pageId, "editor");
     const existing = findLink(pageId, blockId);
+    let hash: string | undefined;
+    if (publish || !existing) {
+      if (existing && existing.userId !== user.id) throw forbidden();
+      const config = findButtonBlock(app.collab, db, pageId, blockId);
+      if (!config) throw notFound();
+      if (!config.form) throw new HttpError(400, "no_form", t("button.publicNeedsForm"));
+      hash = configHash(config);
+      if (!publish || configHash(publish) !== hash) throw new HttpError(409, "form_review_required", t("button.publicReview"));
+      requireFormTargets(db, user.id, config);
+    }
     const target = { type: "form" as const, id: pageId, label: page.title };
-    const facts = (l: typeof publicForms.$inferSelect) => ({ blockId, password: !!l.passwordHash, expiresAt: l.expiresAt?.toISOString() ?? null });
+    const facts = (l: typeof publicForms.$inferSelect) => ({
+      blockId,
+      password: !!l.passwordHash,
+      expiresAt: l.expiresAt?.toISOString() ?? null,
+      ...(hash ? { published: true } : {}),
+    });
     if (existing) {
-      if (!Object.keys(protection).length) return linkInfo(existing);
-      const changed = db.update(publicForms).set(protection).where(eq(publicForms.token, existing.token)).returning().get();
+      if (!Object.keys(protection).length && (!hash || hash === existing.configHash)) return linkInfo(existing, user.id);
+      const changed = db
+        .update(publicForms)
+        .set({ ...protection, configHash: hash })
+        .where(eq(publicForms.token, existing.token))
+        .returning()
+        .get();
       audit(db, req, { action: "form.public_link_changed", target, details: facts(changed) });
-      return linkInfo(changed);
+      return linkInfo(changed, user.id);
     }
     const link = db
       .insert(publicForms)
-      .values({ token: randomBytes(18).toString("base64url"), pageId, blockId, userId: user.id, ...protection })
+      .values({ token: randomBytes(18).toString("base64url"), pageId, blockId, userId: user.id, configHash: hash, ...protection })
       .returning()
       .get();
     audit(db, req, { action: "form.public_link_created", target, details: facts(link) });
-    return linkInfo(link);
+    return linkInfo(link, user.id);
   });
 
   app.delete("/public-link", async (req) => {
@@ -85,6 +162,7 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
 /** Public forms, reached by their link without an account. */
 export const publicFormRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
+  const revisionKey = secretKey(app.config.appSecret, "public-form-revision");
 
   const find = (token: string) => {
     const link = db.select().from(publicForms).where(eq(publicForms.token, token)).get();
@@ -109,25 +187,33 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
   const resolve = (req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply) => {
     const link = find(req.params.token);
     requireOpen(app, req, reply, "form", link);
-    const config = findButtonBlock(app.collab, db, link.pageId, link.blockId);
+    reply.header("cache-control", "no-store");
     const author = db.select().from(users).where(eq(users.id, link.userId)).get();
-    if (!config?.form || !author || author.disabled) throw notFound();
-    return { link, config, form: config.form, author };
+    if (!author || author.disabled || (isGuest(author) && !guestsAllowed(db))) throw notFound();
+    const { page } = requirePageRole(db, author.id, link.pageId, "editor");
+    const config = findButtonBlock(app.collab, db, link.pageId, link.blockId);
+    if (!link.configHash || !config?.form || configHash(config) !== link.configHash) throw formChanged();
+    requireFormTargets(db, author.id, config);
+    // The browser echoes this version so a form opened before a re-publication can't run the new steps.
+    const revision = createHmac("sha256", revisionKey).update(`${link.token}:${link.configHash}`).digest("base64url");
+    return { link, config, form: config.form, author, page, revision };
   };
 
   app.get<{ Params: { token: string } }>("/:token", async (req, reply) => {
-    const { link, config, form } = resolve(req, reply);
+    const { config, form, page, revision } = resolve(req, reply);
     return {
-      title: form.title || config.label || getPageMeta(db, link.pageId)?.title || "",
+      title: form.title || config.label || page.title,
       submitLabel: config.label,
       color: config.color,
       fields: form.fields,
+      revision,
     };
   });
 
   app.post<{ Params: { token: string } }>("/:token", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
-    const { link, config, author } = resolve(req, reply);
-    const input = parseBody(runButtonInput.omit({ source: true }), req.body);
+    const { link, config, author, revision } = resolve(req, reply);
+    const { revision: shown, ...input } = parseBody(submitInput, req.body);
+    if (shown !== revision) throw formChanged();
     const ctx = { config, pageId: link.pageId, row: null };
     await runButton(app, actingAs(author, req.headers["accept-language"]), ctx, {
       ...input,

@@ -231,7 +231,7 @@ export function ButtonEditor({
                   >
                     <Plus size={14} /> {t("button.addField")}
                   </Button>
-                  {publicSource && fields.length > 0 && <PublicLink source={publicSource} saved={!!initial.form} />}
+                  {publicSource && <PublicLink source={publicSource} config={config} saved={JSON.stringify(config) === JSON.stringify(initial)} />}
                 </section>
               </>
             )}
@@ -658,17 +658,18 @@ interface PublicFormLink {
   hasPassword: boolean;
   expiresAt: string | null;
   expired: boolean;
+  stale: boolean;
+  canRepublish: boolean;
 }
 
 /** The public link of a button's form: made, copied, protected and removed here. */
-function PublicLink({ source, saved }: { source: { pageId: string; blockId: string }; saved: boolean }) {
+function PublicLink({ source, config, saved }: { source: { pageId: string; blockId: string }; config: ButtonConfig; saved: boolean }) {
   const key = ["button-public-link", source.pageId, source.blockId];
   const qc = useQueryClient();
   const link = useQuery({
     queryKey: key,
     queryFn: async () =>
       (await api<{ link: PublicFormLink | null }>(`/buttons/public-link?pageId=${source.pageId}&blockId=${encodeURIComponent(source.blockId)}`)).link,
-    enabled: saved,
   });
   const protect = async (input: PublicLinkProtectionInput) => {
     const res = await api<{ link: PublicFormLink }>("/buttons/public-link", { method: "PUT", body: { ...source, ...input } });
@@ -678,20 +679,20 @@ function PublicLink({ source, saved }: { source: { pageId: string; blockId: stri
   const change = async (method: "PUT" | "DELETE") => {
     setError(null);
     try {
-      const res = await api<{ link?: PublicFormLink | null }>("/buttons/public-link", { method, body: source });
+      const body = method === "PUT" ? { ...source, publish: config } : source;
+      const res = await api<{ link?: PublicFormLink | null }>("/buttons/public-link", { method, body });
       qc.setQueryData(key, res.link ?? null);
     } catch (err) {
       setError(err);
     }
   };
+  if (!config.form && !link.data) return null;
   return (
     <TemplateFree>
       <div className="mt-2 space-y-1.5 rounded-lg bg-neutral-50 p-2 text-sm dark:bg-neutral-800/50" data-public-form>
         <div className="font-medium">{t("button.publicLink")}</div>
         <p className="text-xs text-neutral-500">{t("button.publicLinkHint")}</p>
-        {!saved ? (
-          <p className="text-xs text-amber-700 dark:text-amber-400">{t("button.publicSaveFirst")}</p>
-        ) : link.data ? (
+        {link.data ? (
           <>
             <div className={`flex flex-wrap items-center gap-2 ${link.data.expired ? "opacity-50" : ""}`}>
               <input
@@ -708,15 +709,27 @@ function PublicLink({ source, saved }: { source: { pageId: string; blockId: stri
                 {t("button.publicRemove")}
               </Button>
             </div>
+            {link.data.stale && (
+              <>
+                <p className="text-xs text-amber-700 dark:text-amber-400">{t(link.data.canRepublish ? "button.publicChanged" : "button.publicOwnerOnly")}</p>
+                {link.data.canRepublish && config.form && (
+                  <Button type="button" variant="ghost" disabled={!saved} onClick={() => void change("PUT")}>
+                    {t("button.publicRepublish")}
+                  </Button>
+                )}
+              </>
+            )}
             <LinkProtection value={link.data} onChange={protect} />
           </>
         ) : (
+          saved &&
           link.isSuccess && (
             <Button type="button" variant="ghost" className="border border-neutral-200 dark:border-neutral-700" onClick={() => void change("PUT")}>
               {t("button.publicCreate")}
             </Button>
           )
         )}
+        {!saved && config.form && <p className="text-xs text-amber-700 dark:text-amber-400">{t("button.publicSaveFirst")}</p>}
         <ErrorText error={error} />
       </div>
     </TemplateFree>
