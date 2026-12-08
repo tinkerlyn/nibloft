@@ -117,6 +117,11 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Fixed
 
+- **Saving no longer slows down as an instance grows**: every save while typing, rename, deleted page and database row
+  read the whole search index to find the page's old entry, which took about 20 ms per save with 100,000 pages and
+  rows (and seconds for a batch of rows), and more as the instance grew. It now takes a fraction of a millisecond,
+  whatever the size. The search index (pages, rows, files and annotations) is rebuilt once when the server starts after
+  the update.
 - **The PDF reader no longer flashes** when you select text, highlight, or open an annotation: every page on screen
   was wiped and drawn again at each of these, several times for one highlight. Thumbnails in the side panel were too.
 - **PDFs open again** in the reader, and in a page's PDF cards, with files kept in a bucket that sends browsers
