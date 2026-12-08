@@ -1,0 +1,15 @@
+{
+  "id": "timer",
+  "name": { "en": "Timer", "fr": "Minuteur", "de": "Timer", "es": "Temporizador", "it": "Timer" },
+  "description": {
+    "en": "Pomodoro, countdown and stopwatch, with optional time tracking in any database.",
+    "fr": "Pomodoro, compte à rebours et chronomètre, avec suivi du temps dans la base de votre choix.",
+    "de": "Pomodoro, Countdown und Stoppuhr mit optionaler Zeiterfassung in einer Datenbank.",
+    "es": "Pomodoro, cuenta atrás y cronómetro, con registro de tiempo opcional en una base de datos.",
+    "it": "Pomodoro, conto alla rovescia e cronometro, con registrazione facoltativa in un database."
+  },
+  "version": "1.0.0",
+  "enabledByDefault": true,
+  "client": "client.js",
+  "server": "server.js"
+}

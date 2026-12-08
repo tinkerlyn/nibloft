@@ -3,7 +3,8 @@ import { QueryClient } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
 import { activateClient, dispatchPluginLive, pluginActions, setEnabledPlugins, type ClientPluginApi } from "../src/plugins/registry";
 import { currentPage, setPluginPageCache } from "../src/plugins/currentPage";
-import { closeSidePane, openInSidePane, setFocusedPane, setMainPane, setSplitRoom } from "../src/lib/panes";
+import { closeSidePane, getSidePath, openInSidePane, setFocusedPane, setMainPane, setSplitRoom } from "../src/lib/panes";
+import { withPomodoroPrefix } from "../src/editor/widgets/pomodoroTitle";
 import { keys } from "../src/lib/queries";
 
 // The dialog pieces handed to plugins need a page; these tests have none.
@@ -100,6 +101,31 @@ describe("live messages of plugins", () => {
   });
 });
 
+describe("moving the focused pane from a plugin", () => {
+  it("uses the main router or the focused side pane", async () => {
+    const sdk = await plugin("test_navigation");
+    const main = vi.fn();
+    setMainPane("/page/one", main);
+    try {
+      sdk.navigate("/account/plugin-timer");
+      expect(main).toHaveBeenCalledExactlyOnceWith("/account/plugin-timer");
+      setSplitRoom(true);
+      openInSidePane("/page/two");
+      setFocusedPane("side");
+      sdk.navigate("/page/three");
+      expect(getSidePath()).toBe("/page/three");
+      expect(main).toHaveBeenCalledOnce();
+      setFocusedPane("main");
+      sdk.navigate("/page/four");
+      expect(main).toHaveBeenLastCalledWith("/page/four");
+    } finally {
+      closeSidePane();
+      setSplitRoom(false);
+      setMainPane("/", () => {});
+    }
+  });
+});
+
 describe("the page open, for plugins", () => {
   const page = (id: string, kind: PageDetail["kind"], parentId: string | null = null) =>
     ({ id, title: `Title ${id}`, icon: null, kind, parentId }) as unknown as PageDetail;
@@ -137,4 +163,13 @@ describe("the page open, for plugins", () => {
     setMainPane("/page/p1", navigate);
     expect(currentPage()).toBeNull();
   });
+});
+
+it("removes the block timer's prefix while preserving the plugin timer and current page title", () => {
+  const current = "01:25 ⏱ · Second page";
+  expect(withPomodoroPrefix(current, "19:49 · 🍅 · ")).toBe("01:25 ⏱ · 19:49 · 🍅 · Second page");
+  expect(withPomodoroPrefix("01:23 ⏱ · 19:49 · 🍅 · Third page", "")).toBe("01:23 ⏱ · Third page");
+  expect(withPomodoroPrefix("Fourth page", "")).toBe("Fourth page");
+  // A page whose own title starts with a time keeps it.
+  expect(withPomodoroPrefix("10:30 Standup · Notes", "")).toBe("10:30 Standup · Notes");
 });

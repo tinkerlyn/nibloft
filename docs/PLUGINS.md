@@ -396,6 +396,15 @@ const page = nibloft.currentPage();
 if (page?.kind === "row") openDraftsForRow(page.id, page.databaseId);
 ```
 
+### Open a page or settings
+
+`nibloft.navigate(path)` opens an app path in the focused pane, or the main pane when there is only one.
+The app stays open and the plugin's widget stays mounted.
+
+```js
+nibloft.navigate(`/page/${rowId}`);
+```
+
 ### The signed-in person and live updates
 
 `nibloft.user()` gives `{ id, name, role }` for the signed-in person, or null. `nibloft.onLive(handler)` calls

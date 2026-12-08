@@ -12,8 +12,12 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 - **More places for plugins**. Enabled plugins can add a widget that follows you through the app, a sidebar button
   you can hide in Appearance, commands in the palette and a section in My account. Plugin authors can read the
-  focused page and signed-in person, keep personal settings, send live updates to one person's tabs and read
-  database presets like Quick capture. See [docs/PLUGINS.md](docs/PLUGINS.md).
+  focused page and signed-in person, open an app path in the focused pane, keep personal settings, send live updates
+  to one person’s tabs and read database presets like Quick capture. See [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Timer and time tracking**: start a Pomodoro, countdown or stopwatch from the sidebar or command palette. The
+  floating controls follow you between pages. A personal tracker can save time to a database of your choice, and
+  the Study and Client work templates set up databases and pickers for you. Stop saves tracked time, and Discard
+  asks before dropping it. See [docs/TIMER.md](docs/TIMER.md).
 - **Hide sidebar items**, in My account › Appearance › Sidebar: untick Search, Quick capture, Home, Notifications,
   Tasks, All pages, Graph, Favorites, Shared with me, New space or Trash to take it out of your sidebar, on every
   device you sign in on. Keyboard shortcuts and the command palette still reach them.

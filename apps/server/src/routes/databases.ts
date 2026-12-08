@@ -315,6 +315,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   // --- Columns ---
 
+  app.get<{ Params: { id: string } }>("/:id/properties", async (req) => {
+    const user = requireUser(req);
+    const { page } = requireDatabase(db, user.id, req.params.id, "viewer");
+    return { title: page.title, properties: listProperties(db, page.id) };
+  });
+
   app.post<{ Params: { id: string } }>("/:id/properties", async (req) => {
     const user = requireUser(req);
     const input = parseBody(createPropertyInput, req.body);

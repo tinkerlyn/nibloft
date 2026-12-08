@@ -116,6 +116,12 @@ export function sidePaneNavigate(path: string, opts: { replace?: boolean; state?
   updateTabs((st) => withSide(st, path));
 }
 
+/** Moves the pane the person is working in. */
+export function navigateFocusedPane(path: string) {
+  if (getFocusedPane() === "side") sidePaneNavigate(path);
+  else mainNavigate?.(path);
+}
+
 /** Whether the side pane has somewhere to go back to. */
 export const canGoBack = () => stackOf(getTabs()).length > 0;
 

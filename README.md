@@ -16,6 +16,7 @@ Nibloft is a self-hosted web app with a single administrator (the owner), who in
   relations, rollups, sub-items and dependencies.
 - **Finding things**: search across pages and the text of attached PDFs and images (OCR), backlinks, a graph, and a
   command palette.
+- **Timer and time tracking**: [Pomodoro, countdown and stopwatch](docs/TIMER.md), with optional logging to a database.
 - **Planning**: tasks, reminders by notification and e-mail, recurring pages, and a home page with widgets.
 - **Accounts**: invitations, passwords with two-factor authentication, passkeys, optional single sign-on, guests on
   single pages, groups and an activity log.
@@ -100,6 +101,7 @@ landing/         Static landing page for nibloft.com (Cloudflare Worker), outsid
 | [Deployment](docs/DEPLOYMENT.md) | Docker, variables, updates, HTTPS and security, S3 storage, passkeys, e-mail, imports |
 | [Writing, finding and printing](docs/EDITOR.md) | Editor, equations, tabs, synced blocks, linked views, tasks, search, guests, public links |
 | [Databases](docs/DATABASES.md) | Sub-items and dependencies |
+| [Timer and time tracking](docs/TIMER.md) | Timer modes, personal trackers and templates |
 | [Buttons](docs/BUTTONS.md) | Buttons, automations and forms |
 | [AI assistant](docs/AI_ASSISTANT.md) | Services, settings and privacy |
 | [Desktop app](docs/DESKTOP.md) | Windows, macOS and Linux, offline spaces |

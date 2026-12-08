@@ -4,6 +4,7 @@ import { NodeViewWrapper } from "@tiptap/react";
 import { Clock3, Gauge, Hourglass, Minus, Pause, Play, Plus, RotateCcw, SkipForward, Timer } from "lucide-react";
 import { daysIntoWeek, intlLocale, t } from "@nibloft/shared";
 import { Widget, empty, isPublic } from "../HomeWidgets";
+import { withPomodoroPrefix } from "./pomodoroTitle";
 import { DatabaseFields, Field, field, useNow, useSettings, useViewRows } from "./shared";
 
 const box = "rounded-xl border border-neutral-200 p-4 dark:border-neutral-800";
@@ -363,11 +364,12 @@ export function PomodoroView({ node, updateAttributes, editor, extension }: Node
   const mmss = `${String(Math.floor(remaining / 60_000)).padStart(2, "0")}:${String(Math.floor(remaining / 1000) % 60).padStart(2, "0")}`;
   useEffect(() => {
     if (!endsAt) return;
-    const before = document.title;
-    document.title = `${mmss} · ${phase === "work" ? "🍅" : "☕"}`;
-    return () => {
-      document.title = before;
+    const apply = (prefix: string) => {
+      const title = withPomodoroPrefix(document.title, prefix);
+      if (title !== document.title) document.title = title;
     };
+    apply(`${mmss} · ${phase === "work" ? "🍅" : "☕"} · `);
+    return () => apply("");
   }, [endsAt, mmss, phase]);
 
   const start = () => {

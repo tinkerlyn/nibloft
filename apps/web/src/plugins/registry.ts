@@ -8,6 +8,7 @@ import type { JSONContent } from "@tiptap/core";
 import { Button, Modal } from "../components/ui";
 import type { UploadedFile } from "../editor/upload";
 import type { Action } from "../lib/actions";
+import { navigateFocusedPane } from "../lib/panes";
 import { getSessionUser } from "../lib/session";
 import { currentPage, useCurrentPage } from "./currentPage";
 
@@ -152,6 +153,8 @@ export interface ClientPluginApi {
   registerAccountSection: (section: PluginAccountSection) => void;
   /** Replaces the plugin's commands in the palette. */
   registerCommands: (commands: PluginCommand[]) => void;
+  /** Opens an app path in the focused pane. */
+  navigate: (path: string) => void;
   currentPage: () => PluginPageInfo | null;
   useCurrentPage: () => PluginPageInfo | null;
   user: () => { id: string; name: string; role: string } | null;
@@ -341,6 +344,7 @@ export async function activateClient(p: Pick<ClientPluginInfo, "id">, activate: 
     registerCommands: (commands) => {
       commandLists.set(p.id, commands);
     },
+    navigate: navigateFocusedPane,
     currentPage,
     useCurrentPage,
     user: () => {

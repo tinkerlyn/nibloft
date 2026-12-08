@@ -87,7 +87,7 @@ describe("plugins", () => {
     }
   });
 
-  it("lists plugins: the built-in embed is on, others (the AI assistant…) are off by default", async () => {
+  it("lists plugins and their enabled-by-default settings", async () => {
     const admin = (await boris.get("/api/admin/plugins")).json();
     expect(admin.plugins.map((p: { id: string; enabled: boolean; builtin: boolean }) => [p.id, p.enabled, p.builtin])).toEqual([
       ["assistant", false, true],
@@ -97,6 +97,7 @@ describe("plugins", () => {
       ["nextcloud", false, true],
       ["qa", false, true],
       ["rating", false, true],
+      ["timer", true, true],
       ["demo", false, false],
     ]);
     expect(admin.broken).toHaveLength(1);
