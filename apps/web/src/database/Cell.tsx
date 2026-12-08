@@ -27,6 +27,7 @@ import { ButtonAction } from "../buttons/ButtonAction";
 import { pluginCell } from "../plugins/PluginCell";
 import { linkHref, phoneHref, t, uniqueIdText } from "@nibloft/shared";
 import { pageIcon } from "../lib/icons";
+import { isPdfFile, readerPath } from "../lib/reader";
 
 export interface CellProps {
   prop: DatabaseProperty;
@@ -263,22 +264,30 @@ function Display(props: CellProps) {
       return (
         <div className={wrap}>
           {(value as FileValue[]).map((f) => (
-            <a
+            <FileLink
               key={f.id}
-              href={fileUrl(f.id)}
-              target="_blank"
-              rel="noopener"
+              file={f}
+              href={props.fileUrl ? fileUrl(f.id) : undefined}
               onClick={(e) => e.stopPropagation()}
               className="flex items-center gap-1 truncate rounded bg-neutral-100 px-1.5 py-0.5 text-xs hover:underline dark:bg-neutral-800"
             >
               <Paperclip size={11} /> {f.name}
-            </a>
+            </FileLink>
           ))}
         </div>
       );
     default:
       return <span className="block truncate">{String(value)}</span>;
   }
+}
+
+/**
+ * A file of a file cell: a PDF opens in the reader (in the app), anything else in a new tab. `href` is the file's
+ * address elsewhere (a public link), where it is always opened as it is.
+ */
+function FileLink({ file, href, ...rest }: { file: FileValue; href?: string } & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href">) {
+  if (!href && isPdfFile(file)) return <Link to={readerPath(file.id)} {...rest} />;
+  return <a href={href ?? `/api/attachments/${file.id}`} target="_blank" rel="noopener" {...rest} />;
 }
 
 function InlineEditor({ prop, value, onChange, onDone }: CellProps & { onDone: () => void }) {
@@ -551,9 +560,9 @@ function FileEditor({ value, rowId, onChange }: CellProps) {
     <div className="space-y-1">
       {files.map((f) => (
         <div key={f.id} className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
-          <a href={`/api/attachments/${f.id}`} target="_blank" rel="noopener" className="truncate hover:underline">
+          <FileLink file={f} className="truncate hover:underline">
             {f.name}
-          </a>
+          </FileLink>
           <button onClick={() => onChange(files.filter((x) => x.id !== f.id))} title={t("common.remove")} className="text-neutral-400 hover:text-red-600">
             <X size={14} />
           </button>

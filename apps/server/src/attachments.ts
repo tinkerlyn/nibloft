@@ -1,4 +1,4 @@
-import type { FastifyReply } from "fastify";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Db } from "./db/index.js";
 import { attachments } from "./db/schema.js";
 import { t } from "@nibloft/shared";
@@ -27,15 +27,36 @@ const INLINE_TYPES = new Set([
 ]);
 
 /**
+ * Whether the browser may be sent to the bucket for this request. Scripts reading a file (the PDF reader's fetch, with
+ * ranges and cookies) can't follow a redirect to another origin: the browser then sends `Origin: null` and the bucket
+ * would have to allow credentials and expose its range headers. Those get the file through the server; navigations,
+ * images and media (which don't need CORS) still go straight to the bucket. Browsers without Sec-Fetch-Mode are
+ * redirected as before.
+ */
+const mayRedirect = (fetchMode: string | undefined) => fetchMode !== "cors" && fetchMode !== "same-origin";
+
+/** The request's Sec-Fetch-Mode ("navigate", "no-cors", "cors"…), for `sendAttachment`. */
+export const fetchModeOf = (req: FastifyRequest) => {
+  const mode = req.headers["sec-fetch-mode"];
+  return typeof mode === "string" ? mode : undefined;
+};
+
+/**
  * Sends an attached file. A `range` header ("bytes=0-1023") gets that part only, so that videos can be played from
  * any point without being downloaded whole first. With a bucket that allows it (FILES_S3_REDIRECT), the browser is
  * sent to a link signed for a few minutes instead: access has been checked by then.
  */
-export async function sendAttachment(reply: FastifyReply, dataDir: string, a: AttachmentRow, forceDownload = false, range?: string) {
+export async function sendAttachment(
+  reply: FastifyReply,
+  dataDir: string,
+  a: AttachmentRow,
+  opts: { download?: boolean; range?: string; fetchMode?: string } = {},
+) {
+  const { range } = opts;
   const store = fileStore(dataDir);
-  const inline = !forceDownload && INLINE_TYPES.has(a.mimeType);
+  const inline = !opts.download && INLINE_TYPES.has(a.mimeType);
   const contentType = inline ? a.mimeType : "application/octet-stream";
-  const signed = store.signedUrl(a.id, { filename: a.filename, contentType, inline });
+  const signed = mayRedirect(opts.fetchMode) ? store.signedUrl(a.id, { filename: a.filename, contentType, inline }) : null;
   if (signed) return reply.header("cache-control", "private, no-store").redirect(signed, 302);
   let part: ReturnType<typeof byteRange> = null;
   let size: number | null = null;

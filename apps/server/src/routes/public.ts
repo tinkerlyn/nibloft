@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { eq, inArray } from "drizzle-orm";
 import { attachments, pages, publicLinks } from "../db/schema.js";
-import { sendAttachment } from "../attachments.js";
+import { fetchModeOf, sendAttachment } from "../attachments.js";
 import { imageWidth, sendImageVariant } from "../image-variants.js";
 import type { ProseMirrorNode } from "../collab.js";
 import { HttpError, notFound, parseBody } from "../http.js";
@@ -200,6 +200,6 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       const sent = await sendImageVariant(reply, app.config.dataDir, a, width);
       if (sent) return sent;
     }
-    return sendAttachment(reply, app.config.dataDir, a, false, req.headers.range);
+    return sendAttachment(reply, app.config.dataDir, a, { range: req.headers.range, fetchMode: fetchModeOf(req) });
   });
 };

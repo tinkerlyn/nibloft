@@ -109,6 +109,10 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Fixed
 
+- **PDFs open again** in the reader, and in a page's PDF cards, with files kept in a bucket that sends browsers
+  straight to it (`FILES_S3_REDIRECT`): the reader got "The file couldn't be opened." for every PDF, as it can't follow
+  the redirect to the bucket. The server now sends files itself to the app's scripts, and still sends tabs, images and
+  videos to the bucket. A PDF in a database's file column opens in the reader, not in a new tab.
 - **Turn into** (in a block's menu, from its dots) is offered for toggles and toggle headings too, and lists every
   block of text the "/" menu has: toggles and toggle headings 1–3 were missing. A toggle turned into another toggle
   keeps what it holds; turned into anything else, its title becomes that block and what it held follows it. A line,

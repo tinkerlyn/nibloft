@@ -194,6 +194,23 @@ describe("downloads straight from the bucket", () => {
     expect(await file.text()).toBe("<script>alert(1)</script>");
     expect(file.headers.get("content-disposition")).toMatch(/^attachment; filename\*=UTF-8''page%20%3C1%3E.html$/);
   });
+
+  it("sends the file itself to scripts reading it (the PDF reader), which can't follow a redirect to the bucket", async () => {
+    const app = await makeApp(undefined, fakeS3Env(s3, { FILES_S3_REDIRECT: "true" }));
+    const boris = await setupAdmin(app);
+    const page = await boris.createPage(await boris.personalWorkspace(), "Reading");
+    const id = await upload(boris, page, "notes.pdf", "application/pdf", Buffer.from("%PDF-1.4 0123456789"));
+
+    for (const mode of ["cors", "same-origin"]) {
+      const res = await boris.request("GET", `/api/attachments/${id}`, undefined, { "sec-fetch-mode": mode, range: "bytes=0-7" });
+      expect(res.statusCode).toBe(206);
+      expect(res.headers["content-range"]).toBe("bytes 0-7/19");
+      expect(res.body).toBe("%PDF-1.4");
+    }
+    // Opening it in a tab, or an <img>/<video>, still goes to the bucket.
+    for (const mode of ["navigate", "no-cors"])
+      expect((await boris.request("GET", `/api/attachments/${id}`, undefined, { "sec-fetch-mode": mode })).statusCode).toBe(302);
+  });
 });
 
 describe("moving files between the data folder and a bucket", () => {

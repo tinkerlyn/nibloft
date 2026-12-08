@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
-import { sendAttachment } from "../attachments.js";
+import { fetchModeOf, sendAttachment } from "../attachments.js";
 import { imageWidth, sendImageVariant } from "../image-variants.js";
 import { fileStore, streamToTemp } from "../files.js";
 import { sha256OfFile } from "../pdf.js";
@@ -53,6 +53,6 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
       const sent = await sendImageVariant(reply, dataDir, a, width);
       if (sent) return sent;
     }
-    return sendAttachment(reply, dataDir, a, download, req.headers.range);
+    return sendAttachment(reply, dataDir, a, { download, range: req.headers.range, fetchMode: fetchModeOf(req) });
   });
 };
