@@ -122,6 +122,12 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
   rows (and seconds for a batch of rows), and more as the instance grew. It now takes a fraction of a millisecond,
   whatever the size. The search index (pages, rows, files and annotations) is rebuilt once when the server starts after
   the update.
+- **Search finds your own pages on an instance shared by many people**: it kept the 300 best matches of the whole
+  instance before leaving out what you can't read, so for a common word other people's pages could take every place
+  and yours went missing. It now only looks at the spaces you're in and the pages shared with you (with their
+  subpages), within a token's spaces, before ranking; the same goes for files, annotations, the "without words" list and
+  the database filter. Searches are faster too: with 500 people, each with 30 pages and a 200-row database, a search
+  takes about 54 ms instead of 153 (median), and 4 ms instead of 100 with filters only.
 - **The PDF reader no longer flashes** when you select text, highlight, or open an annotation: every page on screen
   was wiped and drawn again at each of these, several times for one highlight. Thumbnails in the side panel were too.
 - **PDFs open again** in the reader, and in a page's PDF cards, with files kept in a bucket that sends browsers

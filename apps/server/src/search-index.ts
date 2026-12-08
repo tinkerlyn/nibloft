@@ -44,19 +44,24 @@ export function rowCellsText(properties: DatabaseProperty[], props: Record<strin
   return parts.join(CELL_SEPARATOR);
 }
 
+type Stale = { id: string; databaseId: string | null; props: string | null; kind: string | null };
+
 /**
- * Computes cells_text again for the rows the triggers marked as stale, at most `max` of them, oldest first.
+ * Computes cells_text again for the rows the triggers marked as stale, at most `max` of them, oldest first; with
+ * `workspaceIds`, only rows of those spaces (a search does the rows it could find, the background indexer the rest).
  * Returns how many were done.
  */
-export function refreshCellsText(db: Db, max = 500): number {
+export function refreshCellsText(db: Db, max = 500, workspaceIds?: string[]): number {
   const client = db.$client;
+  if (workspaceIds && !workspaceIds.length) return 0;
   const stale = client
     .prepare(
       `SELECT s.page_id AS id, p.parent_id AS databaseId, p.props, p.kind
          FROM search_stale s LEFT JOIN pages p ON p.id = s.page_id
+        ${workspaceIds ? "WHERE p.workspace_id IN (SELECT value FROM json_each(?))" : ""}
         LIMIT ?`,
     )
-    .all(max) as { id: string; databaseId: string | null; props: string | null; kind: string | null }[];
+    .all(...(workspaceIds ? [JSON.stringify(workspaceIds)] : []), max) as Stale[];
   if (!stale.length) return 0;
 
   const propertiesOf = new Map<string, DatabaseProperty[]>();

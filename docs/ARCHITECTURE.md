@@ -52,7 +52,9 @@ their role in the page's space and of any share on the page or one of its ancest
 given to them or to one of their groups. Pages
 in the trash are invisible. Every route that touches a page goes through it, and so do the websocket, public
 links, search results and exports. The tests in `apps/server/test/permissions.test.ts` and `security.test.ts`
-cover it.
+cover it. Lists that would otherwise read the whole instance first narrow their SQL to what the user may reach (the
+search: `reach` in `routes/search.ts`, the spaces they are in and the subtrees of pages shared with them, read from the
+views below), then check each page here.
 
 Three things sit beside it:
 
