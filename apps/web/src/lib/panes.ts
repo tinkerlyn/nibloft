@@ -1,5 +1,5 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import { getTabs, sideOf, updateTabs, useTabs, withSide, type TabsState } from "./tabs";
+import { getTabs, sideOf, subscribeToTabs, updateTabs, useTabs, withSide, type TabsState } from "./tabs";
 
 /**
  * Split view: two places of the app side by side. The main pane is the one the address bar drives; the side pane, on
@@ -92,6 +92,7 @@ export const hasSplitRoom = () => room;
 export const getSidePath = () => sideOf(getTabs());
 /** The pane being worked in: the one last clicked or typed in. */
 export const getFocusedPane = (): PaneId => (room && getSidePath() ? focused : "main");
+export const getFocusedPanePath = () => (getFocusedPane() === "side" ? getSidePath() : mainPath);
 
 export function setFocusedPane(pane: PaneId) {
   if (pane === focused) return;
@@ -166,6 +167,16 @@ export function swapPanes() {
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => void listeners.delete(listener);
+}
+
+/** A focused pane's place can also change when the tabs change. */
+export function subscribeToPanePath(listener: () => void) {
+  const stopPanes = subscribe(listener);
+  const stopTabs = subscribeToTabs(listener);
+  return () => {
+    stopPanes();
+    stopTabs();
+  };
 }
 
 /** Drawn again when the panes change (focus, room, the main pane's place). */

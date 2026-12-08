@@ -11,10 +11,14 @@ import { withoutTokenScope } from "./api-tokens.js";
  * - "access": the spaces or the pages shared with you changed;
  * - "page": a page was locked or unlocked, so that open tabs show it read-only (or editable) at once;
  * - "annotations": the annotations of an attached file changed: readers showing it ask what changed (GET …?since=).
- * Only the fact that something changed is sent, never what: the tab asks for it with its usual access checks.
+ * The tab asks for the changes with its usual access checks. Plugins can also send their own data to one user.
  */
 export type LiveEvent =
-  { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string } | { type: "annotations"; attachmentId: string };
+  | { type: "pages"; workspaceId: string }
+  | { type: "access" }
+  | { type: "page"; pageId: string }
+  | { type: "annotations"; attachmentId: string }
+  | { type: "plugin"; pluginId: string; data: unknown };
 
 /**
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
@@ -133,7 +137,10 @@ export function createLiveEvents(db: Db) {
   `);
 
   function send(userId: string, event: LiveEvent) {
-    for (const res of clients.get(userId) ?? []) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    const tabs = clients.get(userId);
+    if (!tabs) return;
+    const frame = `data: ${JSON.stringify(event)}\n\n`;
+    for (const res of tabs) res.write(frame);
   }
 
   function connect(userId: string, res: ServerResponse) {
@@ -152,7 +159,7 @@ export function createLiveEvents(db: Db) {
     clients.clear();
   }
 
-  return { connect, stop, flush };
+  return { connect, send, stop, flush };
 }
 
 export type LiveEvents = ReturnType<typeof createLiveEvents>;

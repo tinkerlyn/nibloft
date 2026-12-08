@@ -126,9 +126,58 @@ What `activate` receives:
 | `net.isPrivateAddress(ip)` | whether an IP address is local (loopback, private ranges, link-local, IPv4 inside IPv6…) |
 | `binary(data, contentType)` | return it from a route to send a file instead of JSON. PNG, JPEG, GIF, WebP and AVIF images are shown in the browser; anything else is downloaded. |
 | `stream(data, contentType)` | return it from a route to send text as it is written (a model's answer): `data` is a stream or an async generator of strings, `contentType` is `text/plain; charset=utf-8` by default. Each chunk reaches the browser at once; when the browser goes away, the stream is destroyed (a generator's `finally` runs). Read it in the browser with `nibloft.fetch`. |
+| `userData.get / set / delete / keys(userId, key)` | JSON kept for one person, not encrypted (see [Keep data for each person](#keep-data-for-each-person)) |
+| `live.send(userId, data)` | a message to that person's open tabs, read with `onLive` in the browser (see [Send a live message](#send-a-live-message)) |
+| `cells.fromText(userId, databaseId, values, opts)` | cell values from texts such as "today" or an option's name, as Quick capture reads them (see [Read texts for database cells](#read-texts-for-database-cells)) |
 | `markdown(text)` | page blocks, as the editor keeps them, from Markdown (headings, lists, to-dos, quotes, code, tables, links): to put text written elsewhere in a page. |
 
 A plugin must never send a user data they couldn't see themselves.
+
+### Keep data for each person
+
+`nibloft.userData` keeps JSON for one plugin and one user. A key has 1–100 characters and can use letters,
+digits, underscores, dots, colons and dashes. A value can take up to 256 KB as UTF-8 JSON. Invalid keys or
+values throw.
+
+```js
+nibloft.userData.set(user.id, "prefs", { showBadge: true });
+const prefs = nibloft.userData.get(user.id, "prefs"); // null when missing
+const keys = nibloft.userData.keys(user.id);
+nibloft.userData.delete(user.id, "prefs");
+```
+
+Turning the plugin off keeps its data. Deleting the user removes their data. Use `userSecrets` for anything
+that needs encryption.
+
+### Send a live message
+
+`nibloft.live.send(userId, data)` sends JSON to that person's open Nibloft tabs. It throws if the data can't
+be written as JSON or takes over 16 KB as UTF-8 JSON. The message carries the plugin's id so only its own
+browser code receives it.
+
+```js
+nibloft.live.send(user.id, { kind: "prefsChanged" });
+```
+
+### Read texts for database cells
+
+`nibloft.cells.fromText(userId, databaseId, values, opts)` reads preset texts as Quick capture does. Use
+column ids as keys. The person must be able to read the database, or the call throws a 404. Pass a local
+`now` in `YYYY-MM-DDTHH:mm` if words like “today” should use the browser's clock. Otherwise the server
+clock is used.
+
+```js
+const values = nibloft.cells.fromText(user.id, databaseId, {
+  [dateColumnId]: "today",
+  [personColumnId]: "{{user}}",
+  [statusColumnId]: "In progress",
+}, { now: "2027-01-23T09:30", strict: false });
+await nibloft.request(user.id, "POST", `/databases/${databaseId}/rows`, { title: "Today's work", values });
+```
+
+Missing and non-presettable columns are skipped. The default `strict: true` throws on texts the column
+can't take. Use `strict: false` to skip those cells and keep the others. A name or address in a person column only
+finds someone the person already works with (as in their people directory), so a preset can't tell who has an account.
 
 ### Trust
 
@@ -275,6 +324,92 @@ draws its content, with `ctx.pageId`, `ctx.title()` and `ctx.text()` (the page a
 To read a route that returns `nibloft.stream(…)` as it arrives, `nibloft.fetch(path, { method, body, signal })` gives
 the `Response` (it throws, like `nibloft.api`, when the route answers with an error); pass an `AbortController`'s
 signal to stop it. The **AI assistant** plugin uses both: [`apps/server/plugins/assistant`](../apps/server/plugins/assistant).
+
+### A widget for the whole app
+
+`nibloft.registerAppWidget(Component)` mounts a React component with no props in the signed-in app. It stays
+mounted as people move between pages and use split view. A plugin has one widget and registering again replaces it.
+Nibloft hides the widget's wrapper when printing. Give anything you portal outside it its own print styles.
+
+Register the widget, the sidebar button and the account section once, from `activate`: each registration draws the
+app's frame again. Commands may be registered again whenever they change (the palette reads them as it opens).
+
+```js
+function Status() {
+  const page = nibloft.useCurrentPage();
+  return page ? nibloft.React.createElement("output", { style: { position: "fixed", bottom: 12, left: 12 } }, page.title) : null;
+}
+nibloft.registerAppWidget(Status);
+```
+
+### A sidebar button
+
+`nibloft.registerSidebarItem({ label, icon, onClick, Badge, visible })` puts a button after Graph in the
+sidebar. Signed-in guests can see it too. Supply a label in the person's language and an emoji for the icon.
+Nibloft closes the drawer on phones before calling `onClick`. `Badge` is an optional React component with
+no props, drawn at the right. Return false from `visible` to hide the button for now. People can also hide it in
+**My account › Appearance › Sidebar**. Registering again replaces the plugin's button.
+
+```js
+nibloft.registerSidebarItem({ label: "Drafts", icon: "📝", onClick: openDrafts, Badge: DraftCount });
+```
+
+### Commands in the palette
+
+`nibloft.registerCommands(commands)` replaces the plugin's list in the Ctrl/⌘K palette. Each command needs an id
+that is unique within the plugin. Nibloft prefixes it with `plugin:<pluginId>:`. The title and optional keywords
+are read when the palette opens. `when` can hide the command, and `shortcut` shows the keys beside it. Bind
+those keys in your plugin if you want them to run the command.
+
+```js
+nibloft.registerCommands([{
+  id: "open-drafts",
+  title: () => "Open drafts",
+  keywords: () => "notes writing",
+  run: openDrafts,
+}]);
+```
+
+### A section in My account
+
+`nibloft.registerAccountSection({ label, icon, render })` adds a page of personal settings after Quick capture
+for members and administrators. Its address is `/account/plugin-<pluginId>`. The label is used for the menu
+and heading. The icon is an emoji. Registering again replaces the section.
+
+```js
+nibloft.registerAccountSection({
+  label: "Draft preferences",
+  icon: "📝",
+  render: () => nibloft.React.createElement(DraftPreferences),
+});
+```
+
+### The page being worked in
+
+`nibloft.currentPage()` reads the page in the focused pane. Use `nibloft.useCurrentPage()` in a React component
+to draw it again when the person navigates or changes panes. Both return `{ id, title, icon, kind, databaseId }`
+or null while the page is unknown or the person is somewhere else in the app. A row has its database's id in
+`databaseId`. For a page or a database, that field is null.
+
+```js
+const page = nibloft.currentPage();
+if (page?.kind === "row") openDraftsForRow(page.id, page.databaseId);
+```
+
+### The signed-in person and live updates
+
+`nibloft.user()` gives `{ id, name, role }` for the signed-in person, or null. `nibloft.onLive(handler)` calls
+the handler with the data sent by this plugin's server while the plugin is on. It returns a function that stops
+the subscription. If you need to catch up after a tab has been away, you can refetch when it becomes visible.
+
+```js
+function DraftPreferences() {
+  nibloft.React.useEffect(() => nibloft.onLive((data) => {
+    if (data?.kind === "prefsChanged") reloadPreferences();
+  }), []);
+  return nibloft.React.createElement(DraftForm, { userName: nibloft.user()?.name });
+}
+```
 
 ### The app's interface
 

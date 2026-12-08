@@ -5,7 +5,7 @@ import type { LucideIcon } from "lucide-react";
 /** One page of a settings area (Administration, My account), opened from its menu at `<base>/<id>`. */
 export interface SettingsSection {
   id: string;
-  icon: LucideIcon;
+  icon: LucideIcon | string;
   label: () => string;
 }
 
@@ -110,7 +110,13 @@ function SectionNav({ base, sections, current, label }: { base: string; sections
                     : "text-neutral-500 hover:bg-neutral-50 hover:text-neutral-800 dark:hover:bg-neutral-900 dark:hover:text-neutral-200"
                 }`}
               >
-                <Icon size={16} className="shrink-0" aria-hidden />
+                {typeof Icon === "string" ? (
+                  <span className="w-4 shrink-0 text-center" aria-hidden>
+                    {Icon}
+                  </span>
+                ) : (
+                  <Icon size={16} className="shrink-0" aria-hidden />
+                )}
                 {label()}
               </Link>
             </li>
@@ -135,7 +141,7 @@ function SectionNav({ base, sections, current, label }: { base: string; sections
                     : "border-neutral-200 text-neutral-600 dark:border-neutral-700 dark:text-neutral-300"
                 }`}
               >
-                <Icon size={14} aria-hidden />
+                {typeof Icon === "string" ? <span aria-hidden>{Icon}</span> : <Icon size={14} aria-hidden />}
                 {label()}
               </Link>
             </li>

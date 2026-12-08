@@ -10,6 +10,10 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **More places for plugins**. Enabled plugins can add a widget that follows you through the app, a sidebar button
+  you can hide in Appearance, commands in the palette and a section in My account. Plugin authors can read the
+  focused page and signed-in person, keep personal settings, send live updates to one person's tabs and read
+  database presets like Quick capture. See [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Hide sidebar items**, in My account › Appearance › Sidebar: untick Search, Quick capture, Home, Notifications,
   Tasks, All pages, Graph, Favorites, Shared with me, New space or Trash to take it out of your sidebar, on every
   device you sign in on. Keyboard shortcuts and the command palette still reach them.

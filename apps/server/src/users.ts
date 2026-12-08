@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { isLocale, SIDEBAR_ITEMS, t, type Locale, type PublicUser, type SidebarItem, type UserRole } from "@nibloft/shared";
+import { isLocale, isSidebarItem, t, type Locale, type PublicUser, type UserRole } from "@nibloft/shared";
 import { and, eq, ne, sql } from "drizzle-orm";
 import type { Db, DbLike } from "./db/index.js";
 import { emailChanges, passwordResets, users, workspaceMembers, workspaces } from "./db/schema.js";
@@ -26,7 +26,7 @@ export function toPublicUser(u: UserRow): PublicUser {
     disabled: u.disabled,
     locale: isLocale(u.locale) ? u.locale : "en",
     dateOrder: u.dateOrder ?? null,
-    sidebarHidden: u.sidebarHidden.filter((i): i is SidebarItem => (SIDEBAR_ITEMS as readonly string[]).includes(i)),
+    sidebarHidden: u.sidebarHidden.filter(isSidebarItem),
     twoFactor: !!u.totpSecret,
     createdAt: u.createdAt.toISOString(),
   };

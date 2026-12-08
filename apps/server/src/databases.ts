@@ -62,6 +62,15 @@ export function listProperties(db: DbLike, databaseId: string): DatabaseProperty
     .sort((a, b) => a.position - b.position);
 }
 
+/** An option name in a value from the API or a preset, turned into its id for validation. */
+export function optionValueById(prop: DatabaseProperty, value: unknown): unknown {
+  const option = (v: unknown) =>
+    typeof v === "string"
+      ? ((prop.config.options?.find((o) => o.id === v) ?? prop.config.options?.find((o) => o.name.toLowerCase() === v.toLowerCase()))?.id ?? v)
+      : v;
+  return isSingleOption(prop.type) ? option(value) : prop.type === "multi_select" && Array.isArray(value) ? value.map(option) : value;
+}
+
 const toViewInfo = (v: typeof databaseViews.$inferSelect): DatabaseViewInfo => ({
   id: v.id,
   name: v.name,

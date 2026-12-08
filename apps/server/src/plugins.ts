@@ -25,9 +25,13 @@ import {
   type Locale,
 } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
-import { attachments, pluginUserData, plugins } from "./db/schema.js";
+import { attachments, pluginUserData, pluginUserStore, plugins, users } from "./db/schema.js";
+import { listProperties, optionValueById, validateValues } from "./databases.js";
+import type { LiveEvents } from "./events.js";
 import { fileStore, streamToTemp } from "./files.js";
 import { HttpError, notFound, unauthorized } from "./http.js";
+import { presetCells } from "./inbox.js";
+import { knownUserIds } from "./users.js";
 import { getPageRole, requirePageRole } from "./permissions.js";
 import { parseMarkdown } from "./markdown-in.js";
 import type { ProseMirrorNode } from "./collab.js";
@@ -121,6 +125,19 @@ export interface ServerPluginApi {
     set: (userId: string, value: unknown) => void;
     delete: (userId: string) => void;
   };
+  /** Plain JSON this plugin keeps for a user, up to 256 KB per key. */
+  userData: {
+    get: (userId: string, key: string) => unknown | null;
+    set: (userId: string, key: string, value: unknown) => void;
+    delete: (userId: string, key: string) => void;
+    keys: (userId: string) => string[];
+  };
+  /** Sends JSON (up to 16 KB) to this user's open tabs. */
+  live: { send: (userId: string, data: unknown) => void };
+  /** Reads column presets as Quick capture does, for a database the user may read. */
+  cells: {
+    fromText: (userId: string, databaseId: string, values: Record<string, string>, opts?: { now?: string; strict?: boolean }) => Record<string, unknown>;
+  };
   /** Attaches a file to a page, as if the user had uploaded it (they must be able to edit the page). */
   attachments: {
     create: (input: {
@@ -164,6 +181,18 @@ export interface ServerPluginApi {
 /** Types a plugin route may send to be shown in the browser; anything else is downloaded. */
 const INLINE_PLUGIN_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
 
+function boundedJson(value: unknown, maxBytes: number): string {
+  const json = JSON.stringify(value);
+  if (json === undefined) throw new TypeError("Expected a JSON value.");
+  if (Buffer.byteLength(json) > maxBytes) throw new RangeError(`JSON exceeds ${maxBytes} bytes.`);
+  return json;
+}
+
+function userStoreKey(key: string): string {
+  if (typeof key !== "string" || !/^[A-Za-z0-9_.:-]{1,100}$/.test(key)) throw new TypeError("Invalid user data key.");
+  return key;
+}
+
 interface Route {
   method: Method;
   parts: string[];
@@ -205,6 +234,7 @@ export class PluginManager {
       appUrl: string;
       /** Calls the API in the process, as the given user. */
       inject: (userId: string, method: Method, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
+      sendEvent: LiveEvents["send"];
       /** Called after a plugin attached a file (to read its text for search). */
       onAttachment?: () => void;
     },
@@ -350,6 +380,14 @@ export class PluginManager {
             .run();
         },
       },
+      userData: this.userStore(id),
+      live: {
+        send: (userId, data) => {
+          const json = boundedJson(data, 16 * 1024);
+          if (p.runtime === runtime) this.opts.sendEvent(userId, { type: "plugin", pluginId: id, data: JSON.parse(json) });
+        },
+      },
+      cells: { fromText: (userId, databaseId, values, opts) => this.cellsFromText(userId, databaseId, values, opts) },
       attachments: { create: (input) => this.createAttachment(input) },
       binary: (data, contentType) => new PluginBinary(data, contentType),
       redirect: (url) => new PluginRedirect(url),
@@ -398,6 +436,71 @@ export class PluginManager {
   }
 
   // --- Per-user data and files ----------------------------------------------------------------
+
+  private userStore(pluginId: string): ServerPluginApi["userData"] {
+    const owner = (userId: string) => and(eq(pluginUserStore.pluginId, pluginId), eq(pluginUserStore.userId, userId));
+    return {
+      get: (userId, key) => {
+        const row = this.db
+          .select({ value: pluginUserStore.value })
+          .from(pluginUserStore)
+          .where(and(owner(userId), eq(pluginUserStore.key, userStoreKey(key))))
+          .get();
+        return row ? JSON.parse(row.value) : null;
+      },
+      set: (userId, key, value) => {
+        userStoreKey(key);
+        const json = boundedJson(value, 256 * 1024);
+        const updatedAt = new Date();
+        this.db
+          .insert(pluginUserStore)
+          .values({ pluginId, userId, key, value: json, updatedAt })
+          .onConflictDoUpdate({ target: [pluginUserStore.pluginId, pluginUserStore.userId, pluginUserStore.key], set: { value: json, updatedAt } })
+          .run();
+      },
+      delete: (userId, key) => {
+        this.db
+          .delete(pluginUserStore)
+          .where(and(owner(userId), eq(pluginUserStore.key, userStoreKey(key))))
+          .run();
+      },
+      keys: (userId) =>
+        this.db
+          .select({ key: pluginUserStore.key })
+          .from(pluginUserStore)
+          .where(owner(userId))
+          .orderBy(pluginUserStore.key)
+          .all()
+          .map(({ key }) => key),
+    };
+  }
+
+  private cellsFromText(
+    userId: string,
+    databaseId: string,
+    values: Record<string, string>,
+    { now, strict = true }: { now?: string; strict?: boolean } = {},
+  ): Record<string, unknown> {
+    const { page } = requirePageRole(this.db, userId, databaseId, "viewer");
+    if (page.kind !== "database") throw notFound();
+    const user = this.db.select().from(users).where(eq(users.id, userId)).get();
+    if (!user || user.disabled) throw notFound();
+    const properties = listProperties(this.db, databaseId);
+    // A plugin may run for guests too: names and emails only resolve to people the user already sees.
+    const cells = presetCells(this.db, user, properties, values, now, strict, knownUserIds(this.db, user));
+    // Presets keep option names for row writes. Check them against the current columns so a removed option
+    // can be dropped on its own, just like a text that can't be read.
+    for (const prop of properties) {
+      if (!Object.hasOwn(cells, prop.id)) continue;
+      try {
+        validateValues(this.db, [prop], null, { [prop.id]: optionValueById(prop, cells[prop.id]) });
+      } catch (error) {
+        if (strict || !(error instanceof HttpError)) throw error;
+        delete cells[prop.id];
+      }
+    }
+    return cells;
+  }
 
   private getUserSecret(pluginId: string, userId: string): unknown {
     const row = this.db

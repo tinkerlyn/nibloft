@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   createPath,
   Navigate,
@@ -104,7 +104,7 @@ export function SplitView({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const mainPath = location.pathname + location.search;
   const goMain = useCallback((path: string) => navigate(path), [navigate]);
-  useEffect(() => setMainPane(mainPath, goMain), [mainPath, goMain]);
+  useLayoutEffect(() => setMainPane(mainPath, goMain), [mainPath, goMain]);
 
   // Room for two panes: a wide enough window, and a content area that fits both at their smallest.
   const wideWindow = useMedia(`(min-width: ${SPLIT_MIN_WINDOW}px)`);

@@ -230,7 +230,7 @@ export function withTabs(state: TabsState, enabled: boolean): TabsState {
   return tab && !tab.side ? { ...next, tabs: next.tabs.map((t) => (t === tab ? { ...t, side: state.side } : t)) } : next;
 }
 
-function subscribe(listener: () => void) {
+export function subscribeToTabs(listener: () => void) {
   listeners.add(listener);
   // Another window of the app (same account) changed them.
   const onStorage = (e: StorageEvent) => {
@@ -248,5 +248,5 @@ function subscribe(listener: () => void) {
 }
 
 export function useTabs(): TabsState {
-  return useSyncExternalStore(subscribe, getTabs);
+  return useSyncExternalStore(subscribeToTabs, getTabs);
 }

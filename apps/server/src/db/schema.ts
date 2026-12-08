@@ -458,6 +458,23 @@ export const pluginUserData = sqliteTable(
   (t) => [primaryKey({ columns: [t.pluginId, t.userId] })],
 );
 
+/** JSON a plugin keeps for one user. */
+export const pluginUserStore = sqliteTable(
+  "plugin_user_store",
+  {
+    pluginId: text("plugin_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    value: text("value").notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.pluginId, t.userId, t.key] })],
+);
+
 /** Notion workspace imported into a Nibloft space: its integration token, for importing again. */
 export const notionConnections = sqliteTable("notion_connections", {
   workspaceId: text("workspace_id")

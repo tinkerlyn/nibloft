@@ -38,6 +38,8 @@ import { Credits } from "../components/Credits";
 import { SettingsLayout, useSettingsSection, type SettingsSection } from "../components/SettingsLayout";
 import { ReadingSettings } from "../components/ReadingSettings";
 import { CaptureSettings } from "../components/CaptureSettings";
+import { PluginBoundary } from "../plugins/PluginBoundary";
+import { pluginAccountSections, pluginSidebarItems, useAppPluginsVersion, usePlugins } from "../plugins/registry";
 
 /** Ids the sections had when they were all on one page (links to /account#mcp), and where they are now. */
 const OLD_IDS: Record<string, string> = { "two-factor": "security", passkeys: "security", email: "emails", mcp: "api" };
@@ -45,8 +47,11 @@ const OLD_IDS: Record<string, string> = { "two-factor": "security", passkeys: "s
 export function AccountPage() {
   const { user } = useSession();
   const services = useConnectedServices();
+  const plugins = usePlugins();
+  useAppPluginsVersion();
   // A guest has no space to import into, and no tokens nor connected apps.
   const member = user?.role !== "guest";
+  const pluginSections = member ? pluginAccountSections() : [];
   const sections: SettingsSection[] = [
     { id: "profile", icon: UserRound, label: () => t("account.profile") },
     { id: "security", icon: ShieldCheck, label: () => t("account.nav.security") },
@@ -57,6 +62,7 @@ export function AccountPage() {
     ...(member
       ? [
           { id: "capture", icon: Inbox, label: () => t("inbox.capture") },
+          ...pluginSections.map(([id, section]) => ({ id: `plugin-${id}`, icon: section.icon, label: () => section.label })),
           { id: "import", icon: Import, label: () => t("account.import") },
           { id: "demo", icon: Sparkles, label: () => t("account.demo") },
           ...(services.data?.length ? [{ id: "services", icon: Plug, label: () => t("services.title") }] : []),
@@ -65,10 +71,12 @@ export function AccountPage() {
       : []),
     { id: "delete", icon: Trash2, label: () => t("account.danger") },
   ];
-  // Connected services show only once known to be there: a link to them waits for that.
-  const { current, redirect } = useSettingsSection("/account", sections, OLD_IDS, !member || !services.isPending);
+  // Links to connected services and plugin sections wait for them to load.
+  const { current, redirect } = useSettingsSection("/account", sections, OLD_IDS, !member || (!services.isPending && !plugins.isPending));
   if (!user) return null;
   if (!current) return redirect;
+  const plugin = pluginSections.find(([id]) => `plugin-${id}` === current)?.[1];
+  const PluginSection = plugin?.render;
   return (
     <SettingsLayout
       title={t("account.title")}
@@ -93,7 +101,15 @@ export function AccountPage() {
         </footer>
       }
     >
-      <AccountSection id={current} user={user} services={services.data ?? []} />
+      {plugin && PluginSection ? (
+        <Section title={plugin.label}>
+          <PluginBoundary key={current} resetOn={PluginSection}>
+            <PluginSection />
+          </PluginBoundary>
+        </Section>
+      ) : (
+        <AccountSection id={current} user={user} services={services.data ?? []} />
+      )}
     </SettingsLayout>
   );
 }
@@ -672,7 +688,8 @@ function ThemeSection() {
 }
 
 // The sidebar's items, as named there. A guest has only some of them (no space of their own, inbox, tasks…).
-const SIDEBAR_LABELS: Record<SidebarItem, () => string> = {
+type BuiltinSidebarItem = (typeof SIDEBAR_ITEMS)[number];
+const SIDEBAR_LABELS: Record<BuiltinSidebarItem, () => string> = {
   search: () => t("search.button"),
   capture: () => t("inbox.capture"),
   home: () => t("home.title"),
@@ -685,16 +702,24 @@ const SIDEBAR_LABELS: Record<SidebarItem, () => string> = {
   newSpace: () => t("workspace.new"),
   trash: () => t("trash.title"),
 };
-const GUEST_SIDEBAR: readonly SidebarItem[] = ["search", "reminders", "favorites", "shared"];
+const GUEST_SIDEBAR: readonly BuiltinSidebarItem[] = ["search", "reminders", "favorites", "shared"];
 
 /** Items to hide from the sidebar, kept with the account so that every device shows the same. */
 function SidebarSection({ user }: { user: PublicUser }) {
   const setMe = useSetMe();
   const [error, setError] = useState<unknown>(null);
-  const items = user.role === "guest" ? GUEST_SIDEBAR : SIDEBAR_ITEMS;
+  const builtin = user.role === "guest" ? GUEST_SIDEBAR : SIDEBAR_ITEMS;
+  const items: { id: SidebarItem; label: string }[] = [
+    ...builtin.map((id) => ({ id, label: SIDEBAR_LABELS[id]() })),
+    ...pluginSidebarItems().map(([id, item]) => ({ id: `plugin:${id}` as const, label: item.label })),
+  ];
+  // Entries of plugins no longer installed are dropped on the next save, so the list can't fill up over time.
+  const installed = usePlugins().data;
+  const stillThere = (i: SidebarItem) => !installed || !i.startsWith("plugin:") || installed.some((p) => `plugin:${p.id}` === i);
   async function toggle(item: SidebarItem, show: boolean) {
     setError(null);
-    const hidden = show ? user.sidebarHidden.filter((i) => i !== item) : [...user.sidebarHidden, item];
+    const kept = user.sidebarHidden.filter(stillThere);
+    const hidden = show ? kept.filter((i) => i !== item) : [...kept, item];
     setMe({ ...user, sidebarHidden: hidden });
     try {
       setMe((await api<{ user: PublicUser }>("/auth/me/sidebar", { method: "PUT", body: { hidden } })).user);
@@ -707,7 +732,7 @@ function SidebarSection({ user }: { user: PublicUser }) {
     <Section title={t("account.sidebar")}>
       <p className="mb-3 text-sm text-neutral-600 dark:text-neutral-400">{t("account.sidebarHelp")}</p>
       <div className="grid gap-2 sm:grid-cols-2" data-sidebar-items>
-        {items.map((item) => (
+        {items.map(({ id: item, label }) => (
           <label key={item} className="flex items-center gap-2 text-sm">
             <input
               type="checkbox"
@@ -716,7 +741,7 @@ function SidebarSection({ user }: { user: PublicUser }) {
               onChange={(e) => void toggle(item, e.target.checked)}
               data-sidebar-item={item}
             />
-            {SIDEBAR_LABELS[item]()}
+            {label}
           </label>
         ))}
       </div>

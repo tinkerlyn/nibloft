@@ -112,6 +112,8 @@ export function presetCells(
   values: Record<string, string>,
   now: string | undefined,
   strict: boolean,
+  /** People a name or email may resolve to (null: anyone), so that a preset can't be used to look up accounts. */
+  known: ReadonlySet<string> | null = null,
 ): Record<string, unknown> {
   const at = now ?? localNow(new Date());
   const vars = { today: at.slice(0, 10), now: at, user: user.name };
@@ -123,7 +125,10 @@ export function presetCells(
       const order = dateOrderFor(user.locale, user.dateOrder);
       let value = cellFromText(prop.type, fillTemplate(text, vars), { now: new Date(`${at}:00`), userId: user.id, order });
       if (value === undefined) continue;
-      if (prop.type === "person") value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v)));
+      if (prop.type === "person") {
+        value = (value as string[]).filter(Boolean).map((v) => (UUID.test(v) ? v : findUser(db, v)));
+        if (known && (value as string[]).some((id) => !known.has(id))) throw new Error(t("button.unknownPerson", { name: text }));
+      }
       out[id] = value;
     } catch (err) {
       if (!strict) continue;

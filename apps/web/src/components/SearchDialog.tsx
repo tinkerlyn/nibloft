@@ -20,6 +20,7 @@ import { useSession } from "../lib/session";
 import { currentActions, matchActions, recentActions, runAction, type Action } from "../lib/actions";
 import { findHash } from "../editor/blockAttrs";
 import { ANNOTATION_HEX, isPdfFile, readerPath } from "../lib/reader";
+import { useAppPluginsVersion } from "../plugins/registry";
 
 /** Opens the command palette (search and actions) with Ctrl+K (Cmd+K on a Mac). */
 export function useSearchShortcut(open: () => void) {
@@ -149,8 +150,9 @@ export function SearchDialog({ onClose, initial }: { onClose: () => void; initia
   const [saveName, setSaveName] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  // Read once: what can be done when the palette opened.
-  const [actions] = useState(currentActions);
+  // Read again if a plugin's commands arrive or are turned off while the palette is open.
+  const pluginsVersion = useAppPluginsVersion();
+  const actions = useMemo(currentActions, [pluginsVersion]);
   const [recent] = useState(recentActions);
 
   const actionsOnly = input.trimStart().startsWith(">");

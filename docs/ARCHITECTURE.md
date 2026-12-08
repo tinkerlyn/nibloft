@@ -138,10 +138,12 @@ provider) aren't restricted.
 
 ## Plugins
 
-A plugin is a folder with a manifest, an optional `server.js` (routes, scheduled tasks, formula functions, storage)
-and an optional `web.js` (editor blocks, column types). `plugins.ts` loads them and hands them the `nibloft`
-object: the same permission checks and modules as the app, nothing more privileged in intent, but a plugin is code
-that runs in the server, so it is installed on trust. See [PLUGINS.md](PLUGINS.md).
+A plugin is a folder with a manifest, optional `server.js` (routes, scheduled tasks, formula functions, storage)
+and optional `client.js` (editor blocks, column types, app widgets, sidebar buttons, palette commands and account
+sections). The signed-in app shell draws widgets once across the split view. `plugins.ts` loads the server code
+and hands it the `nibloft` object with the same permission checks and modules as the app. A plugin is code
+that runs in the server, so it is installed on trust. `plugin_user_store` holds plain JSON by plugin, user and
+key, and the existing events stream can send plugin messages to one person's tabs. See [PLUGINS.md](PLUGINS.md).
 
 ## The web app
 

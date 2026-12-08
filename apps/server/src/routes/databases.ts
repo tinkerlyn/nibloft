@@ -46,6 +46,7 @@ import {
   checkFormula,
   enrichRows,
   listProperties,
+  optionValueById,
   listRowPages,
   findView,
   viewScope,
@@ -130,9 +131,7 @@ function valuesByIds(properties: DatabaseProperty[], values: Record<string, unkn
       out[key] = value;
       continue;
     }
-    const option = (v: unknown) =>
-      typeof v === "string" ? (prop.config.options?.find((o) => o.id === v) ?? prop.config.options?.find((o) => o.name.toLowerCase() === v.toLowerCase()))?.id ?? v : v;
-    out[prop.id] = isSingleOption(prop.type) ? option(value) : prop.type === "multi_select" && Array.isArray(value) ? value.map(option) : value;
+    out[prop.id] = optionValueById(prop, value);
   }
   return out;
 }

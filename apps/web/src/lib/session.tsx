@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { currentLocale, setDateOrder, type PublicUser } from "@nibloft/shared";
 import { api } from "./api";
 import { setLocale } from "./i18n";
@@ -18,6 +18,10 @@ interface SessionState {
 
 const SessionContext = createContext<SessionState | null>(null);
 
+let sessionCache: QueryClient | null = null;
+/** Reads the current session from outside React, for plugin callbacks. */
+export const getSessionUser = () => (hasPendingSignOut() || isOfflineDataPaused() ? null : (sessionCache?.getQueryData<PublicUser | null>(["me"]) ?? null));
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const setup = useQuery({ queryKey: ["setup"], queryFn: () => api<{ needsSetup: boolean }>("/setup") });
@@ -32,6 +36,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const user = signingOut || isOfflineDataPaused() ? null : (me.data ?? null);
   const userId = user?.id;
   const previousUserId = useRef(userId);
+
+  useLayoutEffect(() => {
+    sessionCache = qc;
+    return () => {
+      sessionCache = null;
+    };
+  }, [qc]);
 
   useEffect(() => {
     if (!userId || syncStarted) return;

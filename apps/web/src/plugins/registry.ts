@@ -7,6 +7,9 @@ import type { SelectionPanel } from "../editor/selectionPanel";
 import type { JSONContent } from "@tiptap/core";
 import { Button, Modal } from "../components/ui";
 import type { UploadedFile } from "../editor/upload";
+import type { Action } from "../lib/actions";
+import { getSessionUser } from "../lib/session";
+import { currentPage, useCurrentPage } from "./currentPage";
 
 /** What a plugin block's component receives. */
 export interface PluginBlockProps {
@@ -96,6 +99,37 @@ export interface PluginPagePanel {
   render: (ctx: PagePanelContext) => React.ReactNode;
 }
 
+export interface PluginSidebarItem {
+  label: string;
+  icon: string;
+  onClick: () => void;
+  Badge?: React.ComponentType<Record<string, never>>;
+  visible?: () => boolean;
+}
+
+export interface PluginCommand {
+  id: string;
+  title: () => string;
+  keywords?: () => string;
+  shortcut?: string;
+  when?: () => boolean;
+  run: () => unknown;
+}
+
+export interface PluginAccountSection {
+  label: string;
+  icon: string;
+  render: () => React.ReactNode;
+}
+
+export interface PluginPageInfo {
+  id: string;
+  title: string;
+  icon: string | null;
+  kind: "page" | "database" | "row";
+  databaseId: string | null;
+}
+
 /** The object given to a plugin's browser code: `export function activate(nibloft) { … }`. */
 export interface ClientPluginApi {
   id: string;
@@ -112,6 +146,16 @@ export interface ClientPluginApi {
   registerSelectionMenu: (menu: PluginSelectionMenu) => void;
   /** Adds a round button at the bottom right of pages, opening a panel beside the page (one per plugin). */
   registerPagePanel: (panel: PluginPagePanel) => void;
+  /** One widget, sidebar item and account section per plugin. Another registration replaces the first. */
+  registerAppWidget: (component: React.ComponentType<Record<string, never>>) => void;
+  registerSidebarItem: (item: PluginSidebarItem) => void;
+  registerAccountSection: (section: PluginAccountSection) => void;
+  /** Replaces the plugin's commands in the palette. */
+  registerCommands: (commands: PluginCommand[]) => void;
+  currentPage: () => PluginPageInfo | null;
+  useCurrentPage: () => PluginPageInfo | null;
+  user: () => { id: string; name: string; role: string } | null;
+  onLive: (handler: (data: unknown) => void) => () => void;
   /** Renders a block declared in the manifest. */
   registerBlock: (blockId: string, component: React.ComponentType<PluginBlockProps>) => void;
   /** Draws and edits the cells of a column type declared in the manifest. */
@@ -154,6 +198,68 @@ const sources = new Map<string, PluginFileSource>();
 const cells = new Map<string, React.ComponentType<PluginPropertyCellProps>>();
 const selectionMenuList = new Map<string, PluginSelectionMenu>();
 const pagePanelList = new Map<string, PluginPagePanel>();
+const widgets = new Map<string, React.ComponentType<Record<string, never>>>();
+const sidebarItems = new Map<string, PluginSidebarItem>();
+const commandLists = new Map<string, PluginCommand[]>();
+const accountSections = new Map<string, PluginAccountSection>();
+const liveHandlers = new Map<string, Set<(data: unknown) => void>>();
+
+let revision = 0;
+const appListeners = new Set<() => void>();
+function appPluginsChanged() {
+  revision++;
+  appListeners.forEach((listener) => listener());
+}
+
+function subscribeToAppPlugins(listener: () => void) {
+  appListeners.add(listener);
+  return () => appListeners.delete(listener);
+}
+
+/** Updates the app when contributions arrive, are replaced, or are turned off. */
+export const useAppPluginsVersion = () => React.useSyncExternalStore(subscribeToAppPlugins, () => revision);
+export const appWidgets = () => [...widgets].filter(([id]) => enabled.has(id));
+export const pluginSidebarItems = () => [...sidebarItems].filter(([id]) => enabled.has(id));
+export const pluginAccountSections = () => [...accountSections].filter(([id]) => enabled.has(id));
+
+export function pluginActions(): Action[] {
+  const actions: Action[] = [];
+  for (const [id, commands] of commandLists) {
+    if (!enabled.has(id)) continue;
+    for (const command of commands) {
+      try {
+        if (command.when && !command.when()) continue;
+        const title = command.title();
+        const keywords = command.keywords?.() ?? "";
+        actions.push({
+          id: `plugin:${id}:${command.id}`,
+          title: () => title,
+          keywords: () => keywords,
+          shortcut: command.shortcut,
+          section: "go",
+          run: async () => {
+            if (enabled.has(id)) await command.run();
+          },
+        });
+      } catch (error) {
+        console.warn(`Plugin ${id}: could not read command ${command.id}`, error);
+      }
+    }
+  }
+  return actions;
+}
+
+export function dispatchPluginLive(pluginId: string, data: unknown) {
+  if (!enabled.has(pluginId)) return;
+  const report = (error: unknown) => console.warn(`Plugin ${pluginId}: could not handle a live message`, error);
+  for (const handler of [...(liveHandlers.get(pluginId) ?? [])]) {
+    try {
+      void Promise.resolve(handler(data)).catch(report);
+    } catch (error) {
+      report(error);
+    }
+  }
+}
 
 /** Page panels of enabled plugins, those that want to be shown now. */
 export const pagePanels = () =>
@@ -194,6 +300,18 @@ export const propertyCell = (pluginId: string, typeId: string) => (enabled.has(p
 export const blockRenderer = (pluginId: string, blockId: string) => (enabled.has(pluginId) ? renderers.get(`${pluginId}.${blockId}`) : undefined);
 
 async function loadClient(p: ClientPluginInfo) {
+  try {
+    const mod = await import(/* @vite-ignore */ p.clientUrl!);
+    const activate = mod.activate ?? mod.default;
+    if (typeof activate === "function") await activateClient(p, activate);
+  } catch (e) {
+    // One broken plugin must not break the editor: its blocks show a placeholder.
+    console.warn(`Plugin ${p.id}: could not load its browser code`, e);
+  }
+}
+
+/** Runs a plugin's browser code with the object it receives (apart from loading, which tests skip). */
+export async function activateClient(p: Pick<ClientPluginInfo, "id">, activate: (sdk: ClientPluginApi) => unknown) {
   const sdk: ClientPluginApi = {
     id: p.id,
     React,
@@ -206,6 +324,38 @@ async function loadClient(p: ClientPluginInfo) {
     registerPagePanel: (panel) => {
       pagePanelList.set(p.id, panel);
     },
+    registerAppWidget: (component) => {
+      widgets.set(p.id, component);
+      appPluginsChanged();
+    },
+    registerSidebarItem: (item) => {
+      sidebarItems.set(p.id, item);
+      appPluginsChanged();
+    },
+    registerAccountSection: (section) => {
+      accountSections.set(p.id, section);
+      appPluginsChanged();
+    },
+    // The palette reads the commands each time it opens: changing them re-renders nothing, so a plugin may
+    // register them again as its state changes.
+    registerCommands: (commands) => {
+      commandLists.set(p.id, commands);
+    },
+    currentPage,
+    useCurrentPage,
+    user: () => {
+      const user = getSessionUser();
+      return user ? { id: user.id, name: user.name, role: user.role } : null;
+    },
+    onLive: (handler) => {
+      const handlers = liveHandlers.get(p.id) ?? new Set();
+      handlers.add(handler);
+      liveHandlers.set(p.id, handlers);
+      return () => {
+        handlers.delete(handler);
+        if (!handlers.size && liveHandlers.get(p.id) === handlers) liveHandlers.delete(p.id);
+      };
+    },
     registerBlock: (blockId, component) => {
       renderers.set(`${p.id}.${blockId}`, component);
     },
@@ -217,20 +367,20 @@ async function loadClient(p: ClientPluginInfo) {
     },
     ui: { Modal, Button, showDialog },
   };
-  try {
-    const mod = await import(/* @vite-ignore */ p.clientUrl!);
-    const activate = mod.activate ?? mod.default;
-    if (typeof activate === "function") await activate(sdk);
-  } catch (e) {
-    // One broken plugin must not break the editor: its blocks show a placeholder.
-    console.warn(`Plugin ${p.id}: could not load its browser code`, e);
-  }
+  await activate(sdk);
+}
+
+/** The plugins turned on; the app's frame is drawn again when they change. */
+export function setEnabledPlugins(ids: readonly string[]) {
+  if (ids.length === enabled.size && ids.every((id) => enabled.has(id))) return;
+  enabled.clear();
+  for (const id of ids) enabled.add(id);
+  appPluginsChanged();
 }
 
 async function loadPlugins(): Promise<ClientPluginInfo[]> {
   const { plugins } = await api<{ plugins: ClientPluginInfo[] }>("/plugins");
-  enabled.clear();
-  for (const p of plugins) if (p.enabled) enabled.add(p.id);
+  setEnabledPlugins(plugins.filter((p) => p.enabled).map((p) => p.id));
   await Promise.all(
     plugins
       .filter((p) => p.enabled && p.clientUrl)

@@ -2,8 +2,14 @@ import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { keys } from "./queries";
 import { readerKeys } from "./reader";
+import { dispatchPluginLive } from "../plugins/registry";
 
-type LiveEvent = { type: "pages"; workspaceId: string } | { type: "access" } | { type: "page"; pageId: string } | { type: "annotations"; attachmentId: string };
+type LiveEvent =
+  | { type: "pages"; workspaceId: string }
+  | { type: "access" }
+  | { type: "page"; pageId: string }
+  | { type: "annotations"; attachmentId: string }
+  | { type: "plugin"; pluginId: string; data: unknown };
 
 /**
  * Listens to the server for changes made by others (a page added to a shared space, a new share…) and refetches
@@ -31,7 +37,8 @@ export function useLiveEvents(signedIn: boolean) {
     };
     source.onmessage = (e) => {
       const event = JSON.parse(e.data) as LiveEvent;
-      if (event.type === "pages") void refreshTree(event.workspaceId);
+      if (event.type === "plugin") dispatchPluginLive(event.pluginId, event.data);
+      else if (event.type === "pages") void refreshTree(event.workspaceId);
       // Locked or unlocked elsewhere: the page (or database) shows read-only, or editable again, at once.
       else if (event.type === "page")
         void Promise.all([qc.invalidateQueries({ queryKey: keys.page(event.pageId) }), qc.invalidateQueries({ queryKey: ["database", event.pageId] })]);

@@ -17,6 +17,7 @@ import { usePane } from "../lib/panes";
 interface SidebarState {
   /** Opens the drawer on phones. */
   open: () => void;
+  close: () => void;
   /** Wide screens: the sidebar is put away, and shows over the content while hovered. */
   collapsed: boolean;
   toggle: () => void;
@@ -191,10 +192,7 @@ export function SidebarLayout({
     saveWidth(w);
   };
 
-  const state = useMemo(
-    () => ({ open: () => setOpen(true), collapsed, toggle, peek }),
-    [collapsed, toggle, peek],
-  );
+  const state = useMemo(() => ({ open: () => setOpen(true), close: () => setOpen(false), collapsed, toggle, peek }), [collapsed, toggle, peek]);
 
   // On phones it takes the visible height (above the browser's toolbars) and scrolls as a whole, so that its
   // footer (account, administration) can always be reached; on wide screens only its page list scrolls.
@@ -282,6 +280,11 @@ export function SidebarLayout({
       </div>
     </SidebarContext.Provider>
   );
+}
+
+/** Closes the drawer after choosing a sidebar item. */
+export function useCloseSidebar() {
+  return useContext(SidebarContext)!.close;
 }
 
 /** Opens the sidebar: the drawer on phones; on wide screens, shown only when the sidebar is put away. */

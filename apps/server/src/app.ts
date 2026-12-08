@@ -522,6 +522,7 @@ export async function buildApp(opts: {
     log: app.log,
     maxUploadMb: opts.config.maxUploadMb,
     appUrl: opts.config.appUrl,
+    sendEvent: liveEvents.send,
     onAttachment: () => extractor.wake(),
     inject: async (userId, method, apiPath, body) => {
       const res = await app.inject({

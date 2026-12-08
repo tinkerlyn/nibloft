@@ -61,6 +61,8 @@ import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from 
 import { Avatar } from "./Avatar";
 import { Button, CancelButton, ErrorText, Field, Modal } from "./ui";
 import { usePlugins } from "../plugins/registry";
+import { PluginAppWidgets, PluginSidebarItems } from "../plugins/AppContributions";
+import { usePluginPageCache } from "../plugins/currentPage";
 import { SearchDialog, useSearchShortcut } from "./SearchDialog";
 import { useAppActions } from "./appActions";
 import {
@@ -93,6 +95,7 @@ export function AppShell() {
   const workspaces = useWorkspaces();
   // Loaded ahead: page editors wait for the plugins' blocks before opening.
   usePlugins();
+  usePluginPageCache();
   useLiveEvents(!!user);
   useTabsSync(user?.id);
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
@@ -221,6 +224,7 @@ export function AppShell() {
           {icon} {label}
         </NavLink>
       ))}
+      {user && <PluginSidebarItems hidden={hidden} />}
       <nav className="flex-1 space-y-6 px-2 py-3 md:overflow-y-auto">
         {shown("favorites") && <FavoritesSection />}
         <SpaceList spaces={workspaces.data ?? []} />
@@ -294,29 +298,32 @@ export function AppShell() {
   );
 
   return (
-    <SidebarLayout sidebar={sidebar} top={<TabBar />}>
-      <SplitView>
-        {!onPage && (
-          <MobileBar>
-            <SyncStatus className="mr-1" />
-            <button
-              onClick={() => setSearching(true)}
-              aria-label={t("search.button")}
-              className="rounded-md p-2 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-            >
-              <Search size={20} />
-            </button>
-          </MobileBar>
-        )}
-        <Outlet />
-      </SplitView>
-      {creatingWorkspace && <CreateWorkspaceDialog onClose={() => setCreatingWorkspace(false)} />}
-      {searching && <SearchDialog onClose={() => setSearching(false)} />}
-      <WhatsNewDialog />
-      <Toasts />
-      <OnboardingTour />
-      {capturing && !guest && <QuickCaptureDialog onClose={() => setCapturing(false)} />}
-    </SidebarLayout>
+    <>
+      <SidebarLayout sidebar={sidebar} top={<TabBar />}>
+        <SplitView>
+          {!onPage && (
+            <MobileBar>
+              <SyncStatus className="mr-1" />
+              <button
+                onClick={() => setSearching(true)}
+                aria-label={t("search.button")}
+                className="rounded-md p-2 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              >
+                <Search size={20} />
+              </button>
+            </MobileBar>
+          )}
+          <Outlet />
+        </SplitView>
+        {creatingWorkspace && <CreateWorkspaceDialog onClose={() => setCreatingWorkspace(false)} />}
+        {searching && <SearchDialog onClose={() => setSearching(false)} />}
+        <WhatsNewDialog />
+        <Toasts />
+        <OnboardingTour />
+        {capturing && !guest && <QuickCaptureDialog onClose={() => setCapturing(false)} />}
+      </SidebarLayout>
+      {user && <PluginAppWidgets />}
+    </>
   );
 }
 
