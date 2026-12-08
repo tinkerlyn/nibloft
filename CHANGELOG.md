@@ -109,6 +109,8 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Fixed
 
+- **The PDF reader no longer flashes** when you select text, highlight, or open an annotation: every page on screen
+  was wiped and drawn again at each of these, several times for one highlight. Thumbnails in the side panel were too.
 - **PDFs open again** in the reader, and in a page's PDF cards, with files kept in a bucket that sends browsers
   straight to it (`FILES_S3_REDIRECT`): the reader got "The file couldn't be opened." for every PDF, as it can't follow
   the redirect to the bucket. The server now sends files itself to the app's scripts, and still sends tabs, images and

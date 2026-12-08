@@ -344,16 +344,17 @@ function Thumbnails({
 
 /** A page's picture drawn by PDF.js, small. */
 function ThumbCanvas({ index, width }: { index: number; width: number }) {
-  const r = useReader();
+  // Not the whole context: it changes at every click, and the thumbnail would be drawn again each time.
+  const { queue, getPage } = useReader();
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     let cancelled = false;
     let task: { cancel: () => void } | null = null;
-    const stop = r.queue.schedule({
+    const stop = queue.schedule({
       page: index,
       cancel: () => task?.cancel(),
       run: async () => {
-        const page = await r.getPage(index);
+        const page = await getPage(index);
         const canvas = ref.current;
         if (cancelled || !canvas) return;
         const vp1 = page.getViewport({ scale: 1 });
@@ -370,7 +371,7 @@ function ThumbCanvas({ index, width }: { index: number; width: number }) {
       cancelled = true;
       stop();
     };
-  }, [index, width, r]);
+  }, [index, width, queue, getPage]);
   return <canvas ref={ref} className="nt-reader-thumb h-full w-full" />;
 }
 

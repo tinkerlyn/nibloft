@@ -42,6 +42,9 @@ export const PdfPage = memo(function PdfPage({
   size: { width: number; height: number };
 }) {
   const r = useReader();
+  // The context changes with every selection, highlight or popover: what draws the page depends only on these, which
+  // stay the same while the file is open (else every page would be wiped and drawn again at each click).
+  const { getPage, textContent, textLayers, queue } = r;
   const rotation = r.rotations[index] ?? 0;
   const canvasHost = useRef<HTMLDivElement>(null);
   const textHost = useRef<HTMLDivElement>(null);
@@ -56,11 +59,11 @@ export const PdfPage = memo(function PdfPage({
   useEffect(() => {
     let task: RenderTask | null = null;
     let cancelled = false;
-    const stop = r.queue.schedule({
+    const stop = queue.schedule({
       page: index,
       cancel: () => task?.cancel(),
       run: async () => {
-        const page = await r.getPage(index);
+        const page = await getPage(index);
         if (cancelled) return;
         const viewport = page.getViewport({ scale: renderScale * CSS_UNITS });
         let ratio = Math.min(window.devicePixelRatio || 1, 3);
@@ -96,7 +99,7 @@ export const PdfPage = memo(function PdfPage({
       cancelled = true;
       stop();
     };
-  }, [index, renderScale, r]);
+  }, [index, renderScale, getPage, queue]);
 
   // The memory of a page that leaves the screen goes at once (canvases are large).
   useEffect(() => {
@@ -104,9 +107,9 @@ export const PdfPage = memo(function PdfPage({
     return () => {
       const c = host?.querySelector("canvas");
       if (c) c.width = c.height = 0;
-      void r.getPage(index).then((p) => p.cleanup());
+      void getPage(index).then((p) => p.cleanup());
     };
-  }, [index, r]);
+  }, [index, getPage]);
 
   // The text, once; a zoom only measures it again.
   const renderScaleRef = useRef(renderScale);
@@ -114,7 +117,7 @@ export const PdfPage = memo(function PdfPage({
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [page, content] = await Promise.all([r.getPage(index), r.textContent(index)]);
+      const [page, content] = await Promise.all([getPage(index), textContent(index)]);
       const host = textHost.current;
       if (cancelled || !host) return;
       host.replaceChildren();
@@ -127,7 +130,7 @@ export const PdfPage = memo(function PdfPage({
       const end = document.createElement("div");
       end.className = "endOfContent";
       host.append(end);
-      r.textLayers.set(index, text);
+      textLayers.set(index, text);
       setTextVersion((v) => v + 1);
     })().catch(() => {
       // A page without readable text: nothing to select.
@@ -136,21 +139,20 @@ export const PdfPage = memo(function PdfPage({
       cancelled = true;
       layer.current?.cancel();
       layer.current = null;
-      r.textLayers.delete(index);
+      textLayers.delete(index);
     };
-  }, [index, r]);
+  }, [index, getPage, textContent, textLayers]);
 
   useEffect(() => {
     const text = layer.current;
     if (!text || !textVersion) return;
-    void r.getPage(index).then((page) => text.update({ viewport: page.getViewport({ scale: renderScale * CSS_UNITS }) }));
-  }, [renderScale, index, r, textVersion]);
+    void getPage(index).then((page) => text.update({ viewport: page.getViewport({ scale: renderScale * CSS_UNITS }) }));
+  }, [renderScale, index, getPage, textVersion]);
 
   // Links of the PDF: to a web address, or to another place of the document.
   useEffect(() => {
     let cancelled = false;
-    void r
-      .getPage(index)
+    void getPage(index)
       .then(async (page) => {
         const annots = (await page.getAnnotations({ intent: "display" })) as {
           subtype: string;
@@ -177,7 +179,7 @@ export const PdfPage = memo(function PdfPage({
     return () => {
       cancelled = true;
     };
-  }, [index, r]);
+  }, [index, getPage]);
 
   // Matches of "Find" on this page, measured on its text once drawn.
   const matches = r.matches.get(index);
