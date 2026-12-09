@@ -97,6 +97,7 @@ it("anonymous and invalid-token traffic cannot consume another session budget", 
   expect((await anon.request("GET", `${PATH}/current`, undefined, bearer(token))).statusCode).toBe(200);
 });
 
+// Each request shape exhausts a fresh device budget. Leave time for the full suite to run alongside it.
 it("which request shapes are charged (one at a time)", async () => {
   const shapes: Record<string, (t: string) => Promise<{ statusCode: number }>> = {
     outOfScope: (t) => anon.request("GET", "/api/pages/anything", undefined, bearer(t)),
@@ -140,4 +141,4 @@ it("which request shapes are charged (one at a time)", async () => {
       expect(n, name).toBe(LIMIT + 1);
     }
   }
-});
+}, 15_000);

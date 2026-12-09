@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, placeholder, sql } from "drizzle-orm";
 import { matchTitle, t, type CellValue, type DatabaseProperty, type KnownPageType, type PageRole } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
@@ -6,6 +6,7 @@ import { assignUniqueIds, listProperties, listRowPages, optionValueById, syncTwi
 import { HttpError, notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
 import { nextPosition } from "./pages.js";
+import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { requirePageRole } from "./permissions.js";
 import { checkRoleLinks, keepOneParent } from "./subitems.js";
 
@@ -113,8 +114,11 @@ export function placeRow(tx: DbLike, databaseId: string, rowId: string, after: s
   const at = after === null ? 0 : others.findIndex((r) => r.id === after) + 1;
   if (after !== null && at === 0) throw new HttpError(400, "unknown_row", t("error.rowNotInDatabase"));
   others.splice(at, 0, moved);
-  others.forEach((r, i) => {
-    if (r.position !== i) tx.update(pages).set({ position: i }).where(eq(pages.id, r.id)).run();
+  catalogReorder(tx, (batch) => {
+    const setPosition = batch.update(pages).set({ position: sql`${placeholder("position")}` }).where(eq(pages.id, placeholder("id"))).prepare();
+    others.forEach((r, i) => {
+      if (r.position !== i) setPosition.run({ id: r.id, position: i });
+    });
   });
 }
 

@@ -25,6 +25,9 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "PUT /api/scim/v2/Groups/:id",
     "PUT /api/scim/v2/Users/:id",
   ],
+  "browser=401:unauthorized desktop=401:unauthorized apiRead=401:unauthorized apiWrite=401:unauthorized oauthRead=401:unauthorized oauthWrite=401:unauthorized mcp=401:unauthorized deviceQuery=401:unauthorized deviceCookieOnly=401:unauthorized": [
+    "GET /api/mobile/v1/catalog/snapshot",
+  ],
   "browser=404 desktop=404 apiRead=404 apiWrite=404 oauthRead=404 oauthWrite=404 mcp=404 deviceQuery=404 deviceCookieOnly=404": [
     "GET /collab",
     "HEAD /collab",
@@ -544,6 +547,19 @@ exports[`snapshots device admission and every registered declaration > declared 
       "GET",
       "HEAD",
     ],
+  },
+  "GET /api/mobile/v1/catalog/snapshot": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/shared",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
   },
   "GET /api/mobile/v1/sessions": {
     "credentials": "legacy",
@@ -1077,6 +1093,7 @@ exports[`snapshots device admission and every registered declaration > device ad
   ],
   "device=device deviceCookie=device": [
     "GET /api/capabilities",
+    "GET /api/mobile/v1/catalog/snapshot",
     "GET /api/mobile/v1/sessions",
     "GET /api/mobile/v1/sessions/current",
   ],

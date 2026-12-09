@@ -117,6 +117,7 @@ it("checks device admission alongside the legacy compatibility table", async () 
   const allowed = new Map([
     ["GET /api/capabilities", "device"],
     ["GET /api/mobile/v1/sessions", "device"],
+    ["GET /api/mobile/v1/catalog/snapshot", "device"],
     ["GET /api/mobile/v1/sessions/current", "device"],
     ["DELETE /api/mobile/v1/sessions/:id", "404:not_found"],
     ["GET /api/mobile/discovery", "anonymous"],

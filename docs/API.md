@@ -359,6 +359,12 @@ Saved searches, the user's own: `GET /api/search/saved`, `POST /api/search/saved
 `{ "name", "query", "filters": { …the parameters above } }` (the same name replaces it), `PATCH` and `DELETE
 /api/search/saved/:id`.
 
+## iPad catalog
+
+`GET /api/mobile/v1/catalog/snapshot` gives a device session the space and page
+structure it can access. See the [catalog contract](../apps/server/src/mobile/catalog/README.md)
+for pagination, sidebar ordering and the change watermark.
+
 ## Desktop sync
 
 The [legacy desktop sync routes](PAGE_TYPES.md#desktop-sync) refuse a space containing File, Notebook or

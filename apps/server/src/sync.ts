@@ -38,6 +38,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { getChain, getPageRole, isTrashed } from "./permissions.js";
 import { atLeast } from "@nibloft/shared";
 import { listDescendants } from "./pages.js";
+import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { attachments, commentThreads, comments, databaseProperties, databaseViews, pages, syncChanges, syncLinks, syncState, users } from "./db/schema.js";
 
 /** The fields of a page kept from the side that changed them last, as named in `field_clock`. */
@@ -682,7 +683,7 @@ export async function applyChanges(
     };
 
     asPeer(db, peer, () =>
-      db.transaction((tx) => {
+      catalogReorder(db, (tx) => {
         assertBatchSupported(tx);
         for (const person of newcomers) tx.insert(users).values(person).onConflictDoNothing().run();
         for (const c of upserts) {

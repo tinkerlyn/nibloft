@@ -60,6 +60,7 @@ export * from "./i18n/index.js";
 import "./i18n/zod.js";
 export * from "./page-types.js";
 export * from "./mobile.js";
+export * from "./mobile-catalog.js";
 
 export {
   DATABASE_EVALUATOR_REVISION,

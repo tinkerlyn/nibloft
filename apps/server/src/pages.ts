@@ -1,7 +1,8 @@
-import { and, asc, eq, isNull, max, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, max, placeholder, sql } from "drizzle-orm";
 import { resolvePageType, type PageDetail, type PageRole, type PageSummary } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
+import { catalogReorder } from "./mobile/catalog/reorder.js";
 import type { ChainEntry } from "./permissions.js";
 
 export type PageRow = typeof pages.$inferSelect;
@@ -179,8 +180,11 @@ export function placeAmongSiblings(db: DbLike, page: PageMeta, index: number | u
   ).filter((p) => p.id !== page.id);
   const at = index === undefined ? siblings.length : Math.min(index, siblings.length);
   siblings.splice(at, 0, page);
-  siblings.forEach((p, i) => {
-    if (p.position !== i || p.id === page.id) db.update(pages).set({ position: i }).where(eq(pages.id, p.id)).run();
+  catalogReorder(db, (tx) => {
+    const setPosition = tx.update(pages).set({ position: sql`${placeholder("position")}` }).where(eq(pages.id, placeholder("id"))).prepare();
+    siblings.forEach((p, i) => {
+      if (p.position !== i || p.id === page.id) setPosition.run({ id: p.id, position: i });
+    });
   });
 }
 

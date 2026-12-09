@@ -93,7 +93,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
       sourceCodeUrl,
       branding: { name: "Nibloft", logoUrl: null },
       oauthClient: { clientId: "nibloft-ipad", redirectUris: ["https://nibloft.com/ipad/callback", "nibloft://oauth/callback"] },
-      operations: { access: { scopedRequests: true }, sessions: { signIn: true, refresh: true, revoke: true } },
+      operations: { access: { scopedRequests: true }, sessions: { signIn: true, refresh: true, revoke: true }, catalog: { snapshot: true } },
       pageTypes: { supported: ["document", "file", "notebook", "whiteboard"], creatable: ["document"] },
     });
     expect(publicResponse.json()).toEqual(descriptor);
