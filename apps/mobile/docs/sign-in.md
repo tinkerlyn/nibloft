@@ -2,6 +2,8 @@
 
 Choose Nibloft's hosted service or enter a self-hosted server address. The connection layer probes that server and chooses a compatible mobile contract. The confirmation screen shows the resolved canonical issuer before the app opens `ASWebAuthenticationSession` with the server's own sign-in and consent screens. The selected server handles passwords, TOTP, passkeys and SSO. The app checks that the authorization URL stays within that issuer and its path prefix and carries exactly the selected redirect. C01 owns PKCE, state, issuer checks, code exchange and session storage.
 
+If a known address reports a different installation, the app shows that address and asks whether to use the replacement. **Cancel** returns to the form. **Use this server** probes for the same replacement identity again, then shows the usual sign-in confirmation. The old profile is retired. Its accounts, credentials and offline data stay on the iPad, and a sign-in to the new installation uses a separate account partition.
+
 First sign-in and ordinary reauthentication use the shared browser session. Adding another account on a server that already has an account requests a private session. The app compares both the canonical issuer and the server instance ID across the account list. Reauthentication pins the same identity and passes it to C01. If the browser returns a different account, C01 requests revocation of the newly issued session and keeps its credentials out of storage even if the server is unreachable. The user can retry in a private session or start a fresh, separate sign-in. Declining consent and closing the browser both return to the form silently.
 
 Only one window can start sign-in at a time. Other windows can show the initiating window or cancel its sign-in. Cancel is available during discovery, confirmation and the browser. The app holds the reservation during the connection layer's atomic exchange and store. The native session uses the initiating window as its presentation anchor. If that scene disconnects during browser sign-in, or its JavaScript context reloads, the module releases the session and lets a later sign-in start.
@@ -39,9 +41,17 @@ pnpm --filter @nibloft/mobile ios:embedded:release
 NIBLOFT_SIMULATOR_UDID=<assigned-simulator-udid> pnpm --filter @nibloft/mobile ios:auth-check
 ```
 
-The check starts a system session, reloads the JavaScript runtime and starts another session. It checks refusal of concurrent flows and browser starts, cancellation, and positive and negative matching for both redirects. An unsigned simulator verifies the HTTPS matcher locally. The associated-domain handshake is a separate signed-device check. In T3 Code, set `NIBLOFT_AGENT_DEVICE` to the simulator's bound command path to run the check through the Device panel.
+The check reloads JavaScript while a system browser session is active, then verifies that native cleanup frees the reservation and another session can start. It checks that concurrent flows and duplicate browser starts are refused. It posts a scene-disconnect notification for the initiating scene while the browser is active, verifies that the session is cancelled and the reservation released, then starts and explicitly cancels one more session. The scene itself stays open during the check. The runner also checks 33 cases for native redirect matching, initialization and URL serialization. In T3 Code, set `NIBLOFT_AGENT_DEVICE` to the simulator's bound command path to run the check through the Device panel.
+
+On 2026-12-09, the embedded Release check passed all 33 cases and both lifecycle checks on an iPad Air 13-inch (M4) running iPadOS 26.5. A signed-device run is still required for claimed HTTPS delivery, the associated-domain handshake and Stage Manager with two windows.
+
+On 2026-12-09 and 2026-12-10, the same simulator ran an ad hoc-signed Release build against two temporary Nibloft installations run in succession at the same HTTPS address. The interactive run signed in to the first installation, cancelled the replacement prompt, reopened it and chose **Use this server**, confirmed the address, approved browser consent and completed custom-scheme sign-in. After relaunch, the original account showed that its server had changed and the replacement account was signed in. The fixture supplied an authenticated consent page, so this run skipped password entry and the web login return.
+
+The native matcher accepts an empty query and duplicate query fields on an incoming callback. The sign-in flow still requires one valid state. With the registered HTTPS redirect, spelling the host in upper case, percent-encoding the host or path, adding a trailing slash, or spelling out port 443 fails the exact address match. Foundation represents the empty host in `nibloft:///callback` as an empty string, so the initializer accepts that configuration. The app supplies the registered callback URIs.
 
 For interactive sign-in, use an embedded Debug simulator build with ad hoc signing and a separate bundle identifier. This gives the simulator the application identifier needed by Keychain without using a real account or reusing the normal app's test data. Point the web UI at a real local Nibloft server with a temporary data directory. The default development web script proxies `/api` to port 3000.
+
+The server must run a version that includes the web login return fix in [PR #133](https://github.com/tinkerlyn/nibloft/pull/133).
 
 ```sh
 APP_URL=http://localhost:5173 HOST=127.0.0.1 DATA_DIR="$(mktemp -d)" pnpm --filter @nibloft/server dev
@@ -56,7 +66,7 @@ The same origin must serve `/.well-known/oauth-authorization-server`. If using V
 
 1. Create a test account on that instance. Open the app and tap **Sign in**, then **Another server**.
 2. Enter the local issuer and tap **Continue**. Check the resolved server on the confirmation screen and tap **Continue** to open the browser.
-3. Enter the test password and approve the device. If the development web app lands on Home after password sign-in, close the browser and start a fresh sign-in to reuse that browser session. Confirm that the app reports success for the local server and that the account survives relaunch.
+3. Enter the test password and approve the device. Confirm that the app reports success for the local server and that the account survives relaunch.
 4. For a cold-start link check, quit the app and open `nibloft://oauth/callback?code=example&state=unused`. The app should show **Sign-in was interrupted. Try again.** Deliver the same link while the app is open to check that the current screen is preserved.
 
 The iPad Air 13-inch (M4) check on iPadOS 26.5 exercised real discovery, browser consent, custom-scheme delivery, PKCE exchange and Keychain storage against the local server. The server recorded one active iPad session. The Debug **Connections** screen restored the account and credentials after relaunch. The unit tests run the same connection client with a fake browser, fake HTTP transport and in-memory vault.

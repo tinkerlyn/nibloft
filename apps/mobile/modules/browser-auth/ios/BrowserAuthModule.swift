@@ -240,6 +240,14 @@ private final class BrowserSessions {
   }
 
   func reloadCheckStatus() -> Bool? { reloadCheck?.invalidated }
+
+  func simulateSceneDisconnect(id: String) -> Bool {
+    guard let flow = active, flow.id.uuidString == id, flow.browser?.session != nil,
+      let scene = flow.window?.windowScene else { return false }
+    // Keep the simulator window open while exercising the production observer.
+    NotificationCenter.default.post(name: UIScene.didDisconnectNotification, object: scene)
+    return active == nil
+  }
   #endif
 
   private func invalidate(_ flow: Flow) {
@@ -388,28 +396,70 @@ public final class BrowserAuthModule: Module {
       MainActor.assumeIsolated { BrowserSessions.shared.reloadCheckStatus() }
     }.runOnQueue(.main)
 
-    Function("checkCallbackMatching") { () -> [Bool] in
+    AsyncFunction("simulateSceneDisconnect") { (id: String) in
+      MainActor.assumeIsolated {
+        guard ProcessInfo.processInfo.arguments.contains("--nibloft-auth-check") else { return false }
+        return BrowserSessions.shared.simulateSceneDisconnect(id: id)
+      }
+    }.runOnQueue(.main)
+
+    Function("checkCallbackMatching") { () -> [String: Bool] in
       let scheme = BrowserCallback("nibloft://oauth/callback")
       let https = BrowserCallback("https://nibloft.com/ipad/callback")
-      let cases: [(BrowserCallback?, String, Bool)] = [
-        (scheme, "nibloft://oauth/callback?state=test", true),
-        (https, "https://nibloft.com/ipad/callback?state=test", true),
-        (scheme, "nibloft://elsewhere/callback", false),
-        (scheme, "nibloft://oauth/callback.evil?state=test", false),
-        (scheme, "nibloft://oauth/callback/../x?state=test", false),
-        (scheme, "NIBLOFT://oauth/callback?state=test", false),
-        (scheme, "nibloft://user@oauth/callback?state=test", false),
-        (scheme, "nibloft://oauth/callbackx", false),
-        (scheme, "nibloft://oauth/callback?state=test#fragment", false),
-        (https, "https://other.example/ipad/callback", false),
-        (https, "https://nibloft.com.evil.example/ipad/callback?state=test", false),
-        (https, "https://nibloft.com/ipad/callback/x?state=test", false),
-        (https, "https://nibloft.com/elsewhere", false),
+      let cases: [(String, BrowserCallback?, String, Bool)] = [
+        ("custom scheme", scheme, "nibloft://oauth/callback?state=test", true),
+        ("claimed HTTPS", https, "https://nibloft.com/ipad/callback?state=test", true),
+        ("custom scheme wrong host", scheme, "nibloft://elsewhere/callback", false),
+        ("custom scheme wrong suffix", scheme, "nibloft://oauth/callback.evil?state=test", false),
+        ("path traversal", scheme, "nibloft://oauth/callback/../x?state=test", false),
+        ("uppercase scheme", scheme, "NIBLOFT://oauth/callback?state=test", false),
+        ("userinfo", scheme, "nibloft://user@oauth/callback?state=test", false),
+        ("path with same prefix", scheme, "nibloft://oauth/callbackx", false),
+        ("fragment", scheme, "nibloft://oauth/callback?state=test#fragment", false),
+        ("wrong HTTPS host", https, "https://other.example/ipad/callback", false),
+        ("HTTPS subdomain", https, "https://nibloft.com.evil.example/ipad/callback?state=test", false),
+        ("child path", https, "https://nibloft.com/ipad/callback/x?state=test", false),
+        ("wrong HTTPS path", https, "https://nibloft.com/elsewhere", false),
+        ("trailing slash", https, "https://nibloft.com/ipad/callback/?state=test", false),
+        ("encoded path", https, "https://nibloft.com/ipad/%63allback?state=test", false),
+        ("encoded host", https, "https://%6Eibloft.com/ipad/callback?state=test", false),
+        ("empty query", https, "https://nibloft.com/ipad/callback?", true),
+        ("uppercase HTTPS host", https, "https://NIBLOFT.COM/ipad/callback?state=test", false),
+        ("explicit default port", https, "https://nibloft.com:443/ipad/callback?state=test", false),
+        ("extra query field", https, "https://nibloft.com/ipad/callback?state=test&extra=value", true),
+        ("duplicate query field", scheme, "nibloft://oauth/callback?state=one&state=two", true),
       ]
-      return cases.map { matcher, raw, expected in
-        guard let url = URL(string: raw), let matcher else { return false }
-        return matcher.matches(url) == expected
+
+      var results: [String: Bool] = [:]
+      for (name, matcher, raw, expected) in cases {
+        results[name] = URL(string: raw).flatMap { url in matcher.map { $0.matches(url) == expected } } ?? false
       }
+      let rejectedRedirects = [
+        "invalid URL": "https://[",
+        "missing host": "https:/ipad/callback",
+        "username": "https://user@nibloft.com/ipad/callback",
+        // Foundation decodes this username to nil, so only the password guard rejects it.
+        "password": "https://%FF:password@nibloft.com/ipad/callback",
+        "port": "https://nibloft.com:443/ipad/callback",
+        "query": "https://nibloft.com/ipad/callback?state=test",
+        "empty query": "https://nibloft.com/ipad/callback?",
+        "fragment": "https://nibloft.com/ipad/callback#fragment",
+        "empty path": "https://nibloft.com",
+        "unsupported scheme": "http://nibloft.com/ipad/callback",
+      ]
+      for (name, redirect) in rejectedRedirects {
+        results["init rejects " + name] = BrowserCallback(redirect) == nil
+      }
+      // Foundation exposes an empty authority host as "", which passes the current initializer.
+      results["init accepts empty custom-scheme host"] = BrowserCallback("nibloft:///callback") != nil
+
+      let raw = "https://nibloft.com/ipad/callback?state=a%2fb&extra=%23&extra=a+b"
+      if let url = URL(string: raw), let roundTrip = URL(string: url.absoluteString), let https {
+        results["absoluteString round-trip"] = roundTrip.absoluteString == raw && https.matches(roundTrip)
+      } else {
+        results["absoluteString round-trip"] = false
+      }
+      return results
     }
 
     AsyncFunction("writeCheckResult") { (json: String) in

@@ -24,6 +24,7 @@ export type AuthResult =
   | { kind: "signedIn"; account: AccountIdentity }
   | { kind: "identityMismatch"; profile: ServerProfile; expected: AccountIdentity; received?: AccountDisplay }
   | { kind: "confirmRedirect"; origin: string }
+  | { kind: "confirmReplacement"; issuer: string; instanceId: string }
   | { kind: "error"; code: string }
   | { kind: "cancelled" };
 
@@ -69,6 +70,9 @@ function resultFor(error: unknown, reauth?: { profile: ServerProfile; expected?:
     }
     if (error.code === "redirect_confirmation" && error.details.target) {
       return { kind: "confirmRedirect", origin: error.details.target };
+    }
+    if (error.code === "server_identity_changed" && error.details.target && error.details.instanceId) {
+      return { kind: "confirmReplacement", issuer: error.details.target, instanceId: error.details.instanceId };
     }
   }
   return { kind: "error", code };
@@ -191,11 +195,28 @@ export class AuthorizationFlow {
     });
   }
 
-  start({ owner, source, accounts, anchorTag }: StartSignIn): Promise<AuthResult> {
+  chooseReplacement(owner: SignInWindow, anchorTag: number, accounts: readonly AccountIdentity[]): Promise<AuthResult> | undefined {
+    const decision = this.getState(owner);
+    if (decision.kind !== "confirmReplacement") return;
+    return this.signIn({ owner, anchorTag, accounts, source: { address: decision.issuer } }, decision.instanceId);
+  }
+
+  start(input: StartSignIn): Promise<AuthResult> {
+    return this.signIn(input);
+  }
+
+  private signIn({ owner, source, accounts, anchorTag }: StartSignIn, acceptReplacement?: string): Promise<AuthResult> {
     return this.run(owner, anchorTag, async (request, id) => {
       const expected = "profile" in source ? source.expectedAccount : undefined;
-      const profile = "profile" in source ? source.profile : await this.connection.connectServer(source.address, { signal: request.controller.signal });
+      const profile =
+        "profile" in source
+          ? source.profile
+          : await this.connection.connectServer(source.address, {
+              signal: request.controller.signal,
+              ...(acceptReplacement ? { acceptReplacement } : {}),
+            });
       if (request.controller.signal.aborted) return cancelled;
+      if (acceptReplacement && profile.instanceId !== acceptReplacement) return { kind: "error", code: "server_identity_changed" };
       if (expected && !sameServer(expected, profile)) return { kind: "error", code: "reauth_server_changed" };
 
       const redirects = profile.descriptor.oauthClient?.redirectUris ?? [];

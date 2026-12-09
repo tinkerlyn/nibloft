@@ -3182,6 +3182,9 @@ export const fr: Messages = {
   "mobileAuth.useOther": "Ajouter l’autre compte séparément",
   "mobileAuth.tryAgain": "Réessayer",
   "mobileAuth.confirmRedirect": "Le serveur vous a redirigé vers {server}. Continuez uniquement si vous reconnaissez cette adresse.",
+  "mobileAuth.confirmReplacement":
+    "Un autre serveur est désormais accessible à l’adresse {server}. Les comptes et les données hors ligne de l’ancien serveur restent sur cet iPad. Ces comptes ne peuvent pas se connecter au nouveau serveur. Continuez uniquement si vous faites confiance au nouveau serveur.",
+  "mobileAuth.useReplacement": "Utiliser ce serveur",
   "mobileAuth.invalidAddress": "Saisissez une adresse de serveur valide.",
   "mobileAuth.notNibloft": "Cette adresse ne correspond pas à un serveur Nibloft.",
   "mobileAuth.serverTooOld": "Ce serveur doit être mis à jour pour que vous puissiez vous connecter.",

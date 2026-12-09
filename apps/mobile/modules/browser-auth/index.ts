@@ -8,9 +8,10 @@ export const browserAuth = requireNativeModule<
     appVersion(): string | null;
     consumeColdStart(): Promise<boolean>;
     simulatorMode(): "check" | null;
-    checkCallbackMatching?(): boolean[];
+    checkCallbackMatching?(): Record<string, boolean>;
     prepareReloadCheck?(id: string): Promise<boolean>;
     reloadCheckStatus?(): Promise<boolean | null>;
+    simulateSceneDisconnect?(id: string): Promise<boolean>;
     writeCheckResult?(json: string): Promise<void>;
   }
 >("BrowserAuth");

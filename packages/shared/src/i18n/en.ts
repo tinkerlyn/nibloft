@@ -3149,6 +3149,9 @@ export const en = {
   "mobileAuth.useOther": "Add the other account separately",
   "mobileAuth.tryAgain": "Try again",
   "mobileAuth.confirmRedirect": "The server sent you to {server}. Continue only if you recognise this address.",
+  "mobileAuth.confirmReplacement":
+    "A different server is now at {server}. Your accounts and offline data for the previous server stay on this iPad. Those accounts can’t connect to the new server. Continue only if you trust the new server.",
+  "mobileAuth.useReplacement": "Use this server",
   "mobileAuth.invalidAddress": "Enter a valid server address.",
   "mobileAuth.notNibloft": "This address does not point to a Nibloft server.",
   "mobileAuth.serverTooOld": "This server needs an update before you can sign in.",

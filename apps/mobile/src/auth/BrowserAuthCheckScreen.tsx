@@ -13,8 +13,8 @@ export function BrowserAuthCheckScreen() {
 
   async function check() {
     const tag = findNodeHandle(anchor.current);
-    const { writeCheckResult, reloadCheckStatus, prepareReloadCheck } = browserAuth;
-    if (started.current || typeof tag !== "number" || !writeCheckResult || !reloadCheckStatus || !prepareReloadCheck) return;
+    const { writeCheckResult, reloadCheckStatus, prepareReloadCheck, simulateSceneDisconnect } = browserAuth;
+    if (started.current || typeof tag !== "number" || !writeCheckResult || !reloadCheckStatus || !prepareReloadCheck || !simulateSceneDisconnect) return;
     started.current = true;
     try {
       const reloaded = await reloadCheckStatus();
@@ -28,14 +28,20 @@ export function BrowserAuthCheckScreen() {
 
       const secondFlow = await browserAuth.acquire(tag).then(() => "acquired", codeFor);
       const second = await browserAuth.start(id, authorize, SCHEME_CALLBACK, true).then(() => "callback", codeFor);
-      await browserAuth.cancel(id);
-      const cancelled = await first;
-      await browserAuth.release(id);
+      if (!(await simulateSceneDisconnect(id))) throw new Error("Scene disconnect did not release the active browser flow.");
+      const disconnected = await first;
+
+      const next = await browserAuth.acquire(tag);
+      const browser = browserAuth.start(next, authorize, SCHEME_CALLBACK, true).then(() => "callback", codeFor);
+      await browserAuth.cancel(next);
+      const cancelled = await browser;
+      await browserAuth.release(next);
       await writeCheckResult(
         JSON.stringify({
           secondFlow,
           second,
           cancelled,
+          disconnected,
           reloaded,
           matching: browserAuth.checkCallbackMatching?.(),
           embeddedRelease: !__DEV__,

@@ -3175,6 +3175,9 @@ export const it: Catalogue = {
   "mobileAuth.useOther": "Aggiungi l’altro account separatamente",
   "mobileAuth.tryAgain": "Riprova",
   "mobileAuth.confirmRedirect": "Il server ti ha reindirizzato a {server}. Continua solo se riconosci questo indirizzo.",
+  "mobileAuth.confirmReplacement":
+    "Ora all’indirizzo {server} risponde un altro server. Gli account e i dati offline del server precedente restano su questo iPad. Quegli account non possono connettersi al nuovo server. Continua solo se ti fidi del nuovo server.",
+  "mobileAuth.useReplacement": "Usa questo server",
   "mobileAuth.invalidAddress": "Inserisci un indirizzo del server valido.",
   "mobileAuth.notNibloft": "Questo indirizzo non corrisponde a un server Nibloft.",
   "mobileAuth.serverTooOld": "Il server deve essere aggiornato prima che tu possa accedere.",

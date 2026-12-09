@@ -51,6 +51,7 @@ export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnec
   const account = state.kind === "signedIn" ? state.account : undefined;
   const error = localError ?? (state.kind === "error" ? authErrorMessage(state.code) : undefined);
   const serverLabel = state.kind === "ready" ? t("mobileAuth.serverReady", { server: state.issuer }) : undefined;
+  const replacementNotice = state.kind === "confirmReplacement" ? t("mobileAuth.confirmReplacement", { server: state.issuer }) : undefined;
   const notice =
     state.kind === "identityMismatch"
       ? t("mobileAuth.identityMismatch")
@@ -67,9 +68,9 @@ export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnec
   }, [flow, focused, incoming, owner]);
 
   useEffect(() => {
-    const announcement = startupError ?? error ?? notice ?? serverLabel;
+    const announcement = startupError ?? error ?? replacementNotice ?? notice ?? serverLabel;
     if (announcement) AccessibilityInfo.announceForAccessibility(announcement);
-  }, [error, notice, serverLabel, startupError]);
+  }, [error, notice, replacementNotice, serverLabel, startupError]);
 
   function withAnchor(action: (tag: number) => void) {
     const tag = findNodeHandle(anchor.current);
@@ -105,6 +106,12 @@ export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnec
     withAnchor((tag) => {
       if (choice === "add") setAdding(true);
       void flow.chooseMismatch(owner, choice, tag, accounts);
+    });
+  }
+
+  function useReplacement() {
+    withAnchor((tag) => {
+      if (flow.chooseReplacement(owner, tag, accounts) && target) setAdding(true);
     });
   }
 
@@ -194,6 +201,12 @@ export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnec
             <>
               <AuthButton title={t("mobileAuth.continue")} scheme={scheme} primary onPress={() => enter({ address: state.origin })} />
               <AuthButton title={t("common.cancel")} scheme={scheme} onPress={() => flow.clear(owner)} />
+            </>
+          ) : state.kind === "confirmReplacement" ? (
+            <>
+              {replacementNotice && <AuthMessage scheme={scheme}>{replacementNotice}</AuthMessage>}
+              <AuthButton title={t("common.cancel")} scheme={scheme} primary onPress={() => flow.clear(owner)} />
+              <AuthButton title={t("mobileAuth.useReplacement")} scheme={scheme} onPress={useReplacement} />
             </>
           ) : target ? (
             <>

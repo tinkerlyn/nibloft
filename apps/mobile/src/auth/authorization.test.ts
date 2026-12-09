@@ -339,6 +339,57 @@ describe("browser sign-in", () => {
     expect(connect).toHaveBeenLastCalledWith(alternate.issuer, { signal: expect.any(AbortSignal) });
   });
 
+  it("only accepts a replacement after an explicit choice and signs in to a separate account", async () => {
+    const servers = [selected];
+    const { flow, connection, credentials, connect, begin, browser, revoked } = setup(null, false, servers);
+    await startConfirmed(flow);
+    const previous = credentials.get(accountKey(person));
+    const replacement = profile(selected.issuer, "c".repeat(32));
+    const newPerson = { ...person, instanceId: replacement.instanceId };
+    servers[0] = replacement;
+    const expected = { kind: "confirmReplacement", issuer: selected.issuer, instanceId: replacement.instanceId };
+
+    expect(await flow.start(start)).toEqual(expected);
+    expect(flow.chooseReplacement(otherWindow, 21, [person])).toBeUndefined();
+    flow.clear(owner);
+    expect(flow.chooseReplacement(owner, 20, [person])).toBeUndefined();
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connection.getSnapshot().profiles.map(({ profile: saved }) => saved.instanceId)).toEqual([selected.instanceId]);
+    expect(browser.start).toHaveBeenCalledTimes(1);
+
+    expect(await flow.start(start)).toEqual(expected);
+    const attempt = flow.chooseReplacement(owner, 20, [person]);
+    await whenReady(flow);
+    expect(connect).toHaveBeenLastCalledWith(selected.issuer, { signal: expect.any(AbortSignal), acceptReplacement: replacement.instanceId });
+    expect(browser.start).toHaveBeenCalledTimes(1);
+    flow.confirm(owner);
+    expect(await attempt).toEqual({ kind: "signedIn", account: newPerson });
+    expect(begin).toHaveBeenLastCalledWith(replacement, { redirectUri: SCHEME_CALLBACK, appVersion: "0.1.0" });
+    expect(connection.getSnapshot().accounts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ identity: person, state: "server_identity_changed" }),
+        expect.objectContaining({ identity: newPerson, state: "online" }),
+      ]),
+    );
+    expect(credentials.get(accountKey(person))).toEqual(previous);
+    expect(credentials.get(accountKey(newPerson))).toMatchObject({ refreshToken: "refresh-2" });
+    expect(revoked).toEqual([]);
+  });
+
+  it("asks again if the replacement changes before acceptance", async () => {
+    const servers = [selected];
+    const { flow, browser } = setup(null, false, servers);
+    await startConfirmed(flow);
+    servers[0] = profile(selected.issuer, "c".repeat(32));
+    expect(await flow.start(start)).toMatchObject({ kind: "confirmReplacement", instanceId: servers[0].instanceId });
+    servers[0] = profile(selected.issuer, "d".repeat(32));
+    expect(await flow.chooseReplacement(owner, 20, [person])).toMatchObject({
+      kind: "confirmReplacement",
+      instanceId: servers[0].instanceId,
+    });
+    expect(browser.start).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["invalid_url", reply(200)],
     ["not_nibloft", reply(404)],
@@ -464,6 +515,28 @@ describe("callback links", () => {
     expect(browser.cancelBrowser).toHaveBeenCalledWith("reservation");
     expect(complete).toHaveBeenCalledExactlyOnceWith(await pendingHandle(), activeCallback);
     sheet.reject(new Error("Fixture browser closed"));
+  });
+
+  it("ignores the live state on the other installed redirect and leaves the browser open", async () => {
+    const { flow, complete, browser } = setup(httpsCallback);
+    const browserStarted = Promise.withResolvers<string>();
+    const sheet = Promise.withResolvers<string>();
+    browser.start.mockImplementationOnce((_id, authorize) => {
+      browserStarted.resolve(callbackFor(authorize).href);
+      return sheet.promise;
+    });
+    const attempt = startConfirmed(flow);
+    const activeCallback = await browserStarted.promise;
+    const wrongRedirect = SCHEME_CALLBACK + new URL(activeCallback).search;
+    try {
+      expect(await flow.receiveCallback(wrongRedirect)).toBe("handled");
+      expect(browser.cancelBrowser).not.toHaveBeenCalled();
+      expect(complete).not.toHaveBeenCalled();
+      expect(await flow.receiveCallback(activeCallback)).toBe("handled");
+      expect(await attempt).toEqual({ kind: "signedIn", account: person });
+    } finally {
+      sheet.resolve(activeCallback);
+    }
   });
 });
 
