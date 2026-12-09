@@ -1,5 +1,8 @@
 export {
+  ANNOTATION_COLORS,
+  annotationIdSchema,
   annotationInput,
+  inkAnchorSchema,
   displayHref,
   distanceToStroke,
   drawingHeight,
@@ -9,4 +12,7 @@ export {
   normalizeHref,
   safeHref,
   videoSource,
+  type AnnotationColor,
+  type InkAnchor,
+  type InkTool,
 } from "@nibloft/shared";

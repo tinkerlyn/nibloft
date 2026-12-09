@@ -47,6 +47,9 @@ jobs:
       - run: pnpm --filter @nibloft/mobile typecheck
       - run: pnpm --filter @nibloft/mobile ios:prebuild
       - run: pnpm --filter @nibloft/mobile ios:smoke
+      - run: pnpm --filter @nibloft/mobile ios:ink-check
+        env:
+          NIBLOFT_INK_REUSE_RELEASE: "1"
       - run: pnpm --filter @nibloft/mobile ios:runtime-tests
       - uses: actions/upload-artifact@v7
         if: always()
@@ -60,5 +63,12 @@ jobs:
         with:
           name: ipad-runtime-result
           path: apps/mobile/.ios-build/runtime-result.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ipad-ink-result
+          path: apps/mobile/.ios-build/ink-result.json
           include-hidden-files: true
           if-no-files-found: ignore

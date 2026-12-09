@@ -1,12 +1,20 @@
-import { StyleSheet, Text } from "react-native";
+import { Pressable, StyleSheet, Text } from "react-native";
+import { useNavigation } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 export function HomeScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<{ InkPrototype: undefined }>>();
   return (
     <SafeAreaView style={styles.content}>
       <Text style={styles.title} accessibilityRole="header">
         Nibloft
       </Text>
+      {__DEV__ && (
+        <Pressable accessibilityRole="button" onPress={() => navigation.navigate("InkPrototype")}>
+          <Text style={styles.link}>Ink prototype</Text>
+        </Pressable>
+      )}
     </SafeAreaView>
   );
 }
@@ -18,6 +26,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: "#f6f5f0",
   },
+  link: { color: "#175cd3", fontSize: 17, padding: 14 },
   title: {
     color: "#22211e",
     fontSize: 28,

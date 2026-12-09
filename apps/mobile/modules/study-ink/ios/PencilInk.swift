@@ -1,0 +1,294 @@
+import PencilKit
+import UIKit
+
+struct InkToolState: Codable, Equatable {
+  enum Mode: String, Codable { case pen, highlighter, eraser, pixelEraser }
+  var mode: Mode = .pen
+  var color = "#2563eb"
+  var annotationColor = "blue"
+  var width: Double = 5
+
+  var isErasing: Bool { mode == .eraser || mode == .pixelEraser }
+
+  var pencilTool: any PKTool {
+    if mode == .eraser { return PKEraserTool(.vector) }
+    if mode == .pixelEraser {
+      let type = PKEraserTool.EraserType.fixedWidthBitmap
+      return PKEraserTool(type, width: min(type.validWidthRange.upperBound, max(type.validWidthRange.lowerBound, width)))
+    }
+    let inkType: PKInkingTool.InkType = mode == .highlighter ? .marker : .pen
+    let limitedWidth = min(inkType.validWidthRange.upperBound, max(inkType.validWidthRange.lowerBound, width))
+    return PKInkingTool(inkType, color: PencilInk.color(color), width: limitedWidth)
+  }
+
+  var actualWidth: Double { (pencilTool as? PKInkingTool).map { Double($0.width) } ?? width }
+}
+
+enum PencilInk {
+  static let halfPi = Double.pi / 2
+  static let turn = 2 * Double.pi
+  private static let packedColors = ["default": "#202124ff", "red": "#b42318ff", "blue": "#175cd3ff",
+                                     "green": "#067647ff", "yellow": "#facc1566"]
+
+  static func color(_ raw: String) -> UIColor {
+    let hex = packedColors[raw] ?? raw
+    guard hex.first == "#", hex.count == 7 || hex.count == 9, let rgba = UInt32(hex.dropFirst(), radix: 16) else { return .black }
+    let value = hex.count == 7 ? rgba << 8 | 255 : rgba
+    return UIColor(red: Double(value >> 24) / 255, green: Double((value >> 16) & 255) / 255,
+                   blue: Double((value >> 8) & 255) / 255, alpha: Double(value & 255) / 255)
+  }
+
+  static func rgba(_ color: UIColor) -> String {
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+    let resolved = color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+    guard resolved.getRed(&r, green: &g, blue: &b, alpha: &a) else { return "#000000ff" }
+    return String(format: "#%02x%02x%02x%02x", channel(r), channel(g), channel(b), channel(a))
+  }
+
+  static func channel(_ value: Double) -> UInt8 { UInt8((clamp(value) * 255).rounded(.toNearestOrAwayFromZero)) }
+  static func clamp(_ value: Double) -> Double { min(1, max(0, value)) }
+
+  static func nativeInk(_ ink: String) -> PKInk.InkType {
+    switch ink {
+    case "monoline": .monoline
+    case "fountain": .fountainPen
+    case "pencil": .pencil
+    case "marker", "highlighter": .marker
+    default: .pen
+    }
+  }
+
+  private static func packedInk(_ ink: PKInk.InkType) -> String {
+    switch ink {
+    case .monoline: "monoline"
+    case .fountainPen: "fountain"
+    case .pencil: "pencil"
+    case .marker: "marker"
+    default: "pen"
+    }
+  }
+
+  /// Native masks are in path coordinates. The visible ranges include fractional
+  /// boundary parameters; sample each disjoint range as a separate stroke.
+  static func visiblePoints(_ stroke: PKStroke) -> [[PKStrokePoint]] {
+    let path = stroke.path
+    guard !path.isEmpty else { return [] }
+    guard stroke.mask != nil else { return [Array(path)] }
+    return stroke.maskedPathRanges.map { range in
+      let lower = range.lowerBound, upper = range.upperBound
+      var result = [path.interpolatedPoint(at: lower)]
+      let first = Int(lower.rounded(.up)), last = Int(upper.rounded(.down))
+      if first <= last {
+        for index in first...last where CGFloat(index) > lower && CGFloat(index) < upper {
+          result.append(path.interpolatedPoint(at: CGFloat(index)))
+        }
+      }
+      if upper > lower { result.append(path.interpolatedPoint(at: upper)) }
+      return result
+    }
+  }
+
+  static func capturePacked(_ stroke: PKStroke, scale: CGFloat, origin: CGPoint = .zero,
+                            tool: InkToolState? = nil) throws -> [InkStroke] {
+    let kind = tool?.mode == .highlighter ? "highlighter" : packedInk(stroke.ink.inkType)
+    let authored = tool.map { rgba(color($0.color)) } ?? rgba(stroke.ink.color)
+    let date = (stroke.path.creationDate.timeIntervalSince1970 * 1000).rounded(.toNearestOrAwayFromZero)
+    guard date.isFinite, (0...Double(InkCodec.maxTimestamp)).contains(date) else { throw InkFailure("PencilKit timestamp out of range") }
+    return try visiblePoints(stroke).map { samples in
+      let nominal = (tool?.actualWidth ?? diameter(samples[samples.count / 2])) / scale
+      var previousTime = 0.0
+      var points = try samples.map { sample -> InkPoint in
+        let offset = sample.timeOffset
+        let dt = (offset * 1000).rounded(.toNearestOrAwayFromZero)
+        guard offset.isFinite, offset >= previousTime, dt <= Double(InkCodec.maxElapsed) else {
+          throw InkFailure("PencilKit sample time out of range")
+        }
+        previousTime = offset
+        guard sample.force.isFinite, sample.altitude.isFinite, sample.azimuth.isFinite else {
+          throw InkFailure("PencilKit sample channel is nonfinite")
+        }
+        let azimuth = sample.azimuth.truncatingRemainder(dividingBy: turn)
+        let wrapped = azimuth < 0 ? azimuth + turn : azimuth
+        let direction = UInt8(Int((wrapped / turn * 256).rounded(.toNearestOrAwayFromZero)) % 256)
+        return InkPoint(x: (sample.location.x - origin.x) / scale, y: (sample.location.y - origin.y) / scale,
+                        w: diameter(sample) / scale, dt: Int(dt),
+                        force: channel(sample.force), altitude: channel(sample.altitude / halfPi), azimuth: direction)
+      }
+      // Keep all ordinary captures, including straight stretches with varying
+      // pressure. RDP is reserved for point-limit recovery on exceptional gestures.
+      if points.count > InkCodec.maxPoints { points = simplify(points, tolerance: 0.05) }
+      let start = stroke.mask != nil ? points[0].dt : 0
+      if start != 0 { for index in points.indices { points[index].dt -= start } }
+      return InkStroke(ink: kind, color: authored, width: nominal, blend: kind == "highlighter" ? .multiply : .normal,
+                       t0: Int(date) + start, seed: stroke.randomSeed, points: points)
+    }
+  }
+
+  static func rebuildPacked(_ stroke: InkStroke, scale: CGFloat, transform: CGAffineTransform, fallbackSeed: UInt32 = 0) -> PKStroke {
+    let points = stroke.points.map { point in
+      PKStrokePoint(location: CGPoint(x: point.x * scale, y: point.y * scale), timeOffset: Double(point.dt) / 1000,
+                    size: CGSize(width: point.w * scale, height: point.w * scale), opacity: 1,
+                    force: point.force.map { Double($0) / 255 } ?? 1,
+                    azimuth: point.azimuth.map { Double($0) / 256 * turn } ?? 0,
+                    altitude: point.altitude.map { Double($0) / 255 * halfPi } ?? halfPi)
+    }
+    let path = PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: Double(stroke.t0) / 1000))
+    let ink = PKInk(nativeInk(stroke.ink), color: color(stroke.color))
+    return PKStroke(ink: ink, path: path, transform: transform, randomSeed: stroke.seed ?? fallbackSeed)
+  }
+
+  static func captureFile(_ stroke: PKStroke, space: PDFInkSpace, tool: InkToolState? = nil) throws -> [FileInkStroke] {
+    let kind: FileInkStroke.Tool = tool?.mode == .highlighter ? .highlighter : .pen
+    let authored = (kind == .highlighter ? tool?.annotationColor : tool?.color) ?? rgba(stroke.ink.color)
+    let matrix = stroke.transform
+    let scale = sqrt(abs(matrix.a * matrix.d - matrix.b * matrix.c))
+    let toStored = matrix.concatenating(space.canvasToNormalized)
+    return try visiblePoints(stroke).flatMap { samples in
+      let nativeWidth = tool?.actualWidth ?? diameter(samples[samples.count / 2]) * scale
+      let width = min(0.2, max(0.0001, nativeWidth / space.pageWidth))
+      let start = samples[0].timeOffset
+      let points = samples.map { sample in
+        let location = sample.location.applying(toStored)
+        let pressure = kind == .pen ? clamp(diameter(sample) * scale / (width * space.pageWidth) - 0.5) : clamp(sample.force)
+        return FileSample(x: location.x, y: location.y, pressure: pressure, time: max(0, (sample.timeOffset - start) * 1000))
+      }
+      // PDFKit clips the visible overlay. Store no points beyond the page box;
+      // interpolate intersections instead of pinning outside runs to the edge.
+      return clipFile(points).map { run in
+        let tuples = run.map { sample in [clamp(sample.x), clamp(sample.y), sample.pressure, (sample.time - run[0].time).rounded()] }
+        return FileInkStroke(tool: kind, color: authored, width: width, points: tuples)
+      }
+    }.map { stroke in
+      try stroke.validate()
+      return stroke
+    }
+  }
+
+  static func rebuildFile(_ stroke: FileInkStroke, space: PDFInkSpace, seed: UInt32 = 0) -> PKStroke {
+    let width = stroke.width * space.pageWidth
+    let pressures = stroke.points.compactMap { $0.count > 2 ? $0[2] : nil }
+    let variableWidth = stroke.tool != .highlighter && (pressures.max() ?? 0) - (pressures.min() ?? 0) > 0.05
+    let points = stroke.points.map { sample in
+      let location = CGPoint(x: sample[0], y: sample[1]).applying(space.normalizedToCanvas)
+      let pressure = sample.count > 2 ? sample[2] : 0.5
+      let diameter = variableWidth ? width * (0.5 + pressure) : width
+      return PKStrokePoint(location: location, timeOffset: sample.count > 3 ? sample[3] / 1000 : 0,
+                           size: CGSize(width: diameter, height: diameter), opacity: 1,
+                           force: pressure, azimuth: 0, altitude: halfPi)
+    }
+    let path = PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: 0))
+    let base = color(FileInkStroke.palette[stroke.color] ?? stroke.color)
+    let inkColor = stroke.tool == .highlighter ? base.withAlphaComponent(base.cgColor.alpha * 0.4) : base
+    return PKStroke(ink: PKInk(nativeInk(stroke.tool.rawValue), color: inkColor), path: path, randomSeed: seed)
+  }
+
+  private static func diameter(_ point: PKStrokePoint) -> Double { sqrt(point.size.width * point.size.height) }
+
+  private struct FileSample: Equatable {
+    var x: Double
+    var y: Double
+    var pressure: Double
+    var time: Double
+
+    func interpolate(to end: Self, _ t: Double) -> Self {
+      if t == 0 { return self }
+      if t == 1 { return end }
+      return Self(x: x + (end.x - x) * t, y: y + (end.y - y) * t,
+                  pressure: pressure + (end.pressure - pressure) * t, time: time + (end.time - time) * t)
+    }
+  }
+
+  private static func clipFile(_ points: [FileSample]) -> [[FileSample]] {
+    if points.count == 1 {
+      let point = points[0]
+      return (0...1).contains(point.x) && (0...1).contains(point.y) ? [points] : []
+    }
+    var result = [[FileSample]]()
+    var run = [FileSample]()
+    func flush() {
+      if !run.isEmpty { result.append(run); run = [] }
+    }
+    for (a, b) in zip(points, points.dropFirst()) {
+      let dx = b.x - a.x, dy = b.y - a.y
+      var low = 0.0, high = 1.0
+      for (direction, distance) in [(-dx, a.x), (dx, 1 - a.x), (-dy, a.y), (dy, 1 - a.y)] {
+        if direction == 0, distance < 0 { low = .infinity; break }
+        if direction < 0 { low = max(low, distance / direction) }
+        if direction > 0 { high = min(high, distance / direction) }
+      }
+      guard low <= high else { flush(); continue }
+      let start = a.interpolate(to: b, low)
+      if run.last != start { flush(); run.append(start) }
+      let end = a.interpolate(to: b, high)
+      if run.last != end { run.append(end) }
+      if high < 1 { flush() }
+    }
+    flush()
+    return result
+  }
+
+  /// The same bounded-depth Ramer–Douglas–Peucker pass as surface/simplify.ts.
+  static func simplify(_ points: [InkPoint], tolerance: Double) -> [InkPoint] {
+    guard points.count > 2, tolerance > 0 else { return points }
+    let last = points.count - 1
+    let maxDepth = 2 * Int(ceil(log2(Double(points.count))))
+    var keep = [Bool](repeating: false, count: points.count)
+    keep[0] = true
+    keep[last] = true
+    var pending = [(0, last, 0)]
+    while let (first, last, depth) = pending.popLast() {
+      let a = points[first], b = points[last]
+      let dx = b.x - a.x, dy = b.y - a.y
+      let length = dx * dx + dy * dy
+      var furthest: Int?
+      var distance = tolerance * tolerance
+      for index in (first + 1)..<last {
+        let x = points[index].x - a.x, y = points[index].y - a.y
+        let t = length == 0 ? 0 : clamp((x * dx + y * dy) / length)
+        let sx = x - dx * t, sy = y - dy * t
+        let candidate = sx * sx + sy * sy
+        if candidate > distance { furthest = index; distance = candidate }
+      }
+      if let furthest {
+        let split = depth < maxDepth ? furthest : (first + last) / 2
+        keep[split] = true
+        pending.append((first, split, depth + 1))
+        pending.append((split, last, depth + 1))
+      }
+    }
+    return points.indices.compactMap { keep[$0] ? points[$0] : nil }
+  }
+}
+
+/// The swept-disk union used by the web renderer. Fill one nonzero path so a
+/// self-overlapping highlighter composites once. Tangent quads join the disks
+/// without requiring the web's polygonal approximation of round arcs.
+enum SurfaceOutline {
+  static func path(_ stroke: InkStroke) -> CGPath {
+    let path = CGMutablePath()
+    for sample in stroke.points {
+      let radius = sample.w / 2
+      let center = CGPoint(x: sample.x, y: sample.y)
+      path.move(to: CGPoint(x: sample.x + radius, y: sample.y))
+      path.addArc(center: center, radius: radius, startAngle: 0, endAngle: 2 * .pi, clockwise: false)
+      path.closeSubpath()
+    }
+    for (a, b) in zip(stroke.points, stroke.points.dropFirst()) {
+      let dx = b.x - a.x, dy = b.y - a.y
+      let distance = hypot(dx, dy), radiusDifference = (a.w - b.w) / 2
+      guard distance > abs(radiusDifference) else { continue }
+      let axis = atan2(dy, dx), separation = acos(radiusDifference / distance)
+      let lower = axis - separation, upper = axis + separation
+      path.move(to: tangent(a, lower))
+      path.addLine(to: tangent(b, lower))
+      path.addLine(to: tangent(b, upper))
+      path.addLine(to: tangent(a, upper))
+      path.closeSubpath()
+    }
+    return path
+  }
+
+  private static func tangent(_ point: InkPoint, _ angle: Double) -> CGPoint {
+    CGPoint(x: point.x + cos(angle) * point.w / 2, y: point.y + sin(angle) * point.w / 2)
+  }
+}

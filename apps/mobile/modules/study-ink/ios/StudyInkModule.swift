@@ -1,0 +1,65 @@
+import ExpoModulesCore
+import Foundation
+
+final class StudyInkResources {
+  static func url(_ name: String, extension ext: String) -> URL? {
+    let framework = Bundle(for: StudyInkResources.self)
+    let candidates = [framework, Bundle.main]
+    for container in candidates {
+      if let url = container.url(forResource: "StudyInkResources", withExtension: "bundle"),
+         let url = Bundle(url: url)?.url(forResource: name, withExtension: ext) { return url }
+    }
+    return nil
+  }
+}
+
+public final class StudyInkModule: Module {
+  public func definition() -> ModuleDefinition {
+    Name("StudyInk")
+
+    Function("clockMs") { InkCanvas.clockMs() }
+    Function("checkRequested") {
+      #if targetEnvironment(simulator)
+      return ProcessInfo.processInfo.arguments.contains("--nibloft-ink-check")
+      #else
+      return false
+      #endif
+    }
+
+    AsyncFunction("runNativeChecks") { () -> String in
+      try MainActor.assumeIsolated { try StudyInkChecks.run() }
+    }.runOnQueue(.main)
+
+    AsyncFunction("writeCheckResult") { (json: String) in
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("nibloft-ink-check.json")
+      try Data(json.utf8).write(to: url, options: .atomic)
+    }
+
+    AsyncFunction("persistProbe") { (json: String) in
+      // A temporary disk-backed stand-in. The production journal belongs to R01/R02.
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("ink-commit-probe.json")
+      try Data(json.utf8).write(to: url, options: .atomic)
+    }
+
+    View(StudyPDFView.self) {
+      ViewName("PDFInk")
+      Events("onCommit", "onInkError", "onReady")
+      Prop("tool") { (view: StudyPDFView, value: String?) in view.setTool(value) }
+      Prop("update") { (view: StudyPDFView, value: String?) in view.setUpdate(value) }
+      Prop("localFile") { (view: StudyPDFView, value: String?) in view.setPDF(value) }
+      Prop("page", 0) { (view: StudyPDFView, value: Int) in view.select(value) }
+      Prop("navigating", false) { (view: StudyPDFView, value: Bool) in view.navigating = value }
+      Prop("scriptIndex") { (view: StudyPDFView, value: Int?) in view.setScript(value) }
+    }
+
+    View(StudySurfaceView.self) {
+      ViewName("SurfaceInk")
+      Events("onCommit", "onInkError", "onReady")
+      Prop("tool") { (view: StudySurfaceView, value: String?) in view.setTool(value) }
+      Prop("update") { (view: StudySurfaceView, value: String?) in view.setUpdate(value) }
+      Prop("board", false) { (view: StudySurfaceView, value: Bool) in view.isBoard = value }
+      Prop("navigating", false) { (view: StudySurfaceView, value: Bool) in view.navigating = value }
+      Prop("scriptIndex") { (view: StudySurfaceView, value: Int?) in view.setScript(value) }
+    }
+  }
+}

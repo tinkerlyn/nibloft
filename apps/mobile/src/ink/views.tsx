@@ -1,0 +1,41 @@
+import { type NativeInkViewProps, NativePDFInk, NativeSurfaceInk } from "../../modules/study-ink";
+import { type StudyColor } from "../design/tokens";
+import { type InkCommit, type InkUpdate } from "./store";
+
+export type StudyTool = {
+  mode: "pen" | "highlighter" | "eraser" | "pixelEraser";
+  color: string;
+  annotationColor: StudyColor;
+  width: number;
+};
+
+type InkProps = Omit<NativeInkViewProps, "tool" | "update" | "onCommit" | "onInkError"> & {
+  tool: StudyTool;
+  update?: InkUpdate;
+  onGestureCommit: (commit: InkCommit) => void;
+  onError: (message: string) => void;
+};
+
+function nativeProps({ tool, update, onGestureCommit, onError, ...props }: InkProps): NativeInkViewProps {
+  return {
+    ...props,
+    tool: JSON.stringify(tool),
+    update: update ? JSON.stringify(update) : undefined,
+    onCommit: (event) => {
+      try {
+        onGestureCommit(JSON.parse(event.nativeEvent.json) as InkCommit);
+      } catch (error) {
+        onError(error instanceof Error ? error.message : String(error));
+      }
+    },
+    onInkError: (event) => onError(event.nativeEvent.message),
+  };
+}
+
+export function PDFInkView({ localFile, page, ...props }: InkProps & { localFile?: string; page: number }) {
+  return <NativePDFInk {...nativeProps(props)} localFile={localFile} page={page} />;
+}
+
+export function SurfaceInkView({ board, ...props }: InkProps & { board: boolean }) {
+  return <NativeSurfaceInk {...nativeProps(props)} board={board} />;
+}

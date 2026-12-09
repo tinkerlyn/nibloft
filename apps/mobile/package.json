@@ -12,7 +12,8 @@
     "ios:embedded:debug": "node scripts/ios.mjs Debug",
     "ios:embedded:release": "node scripts/ios.mjs Release",
     "ios:smoke": "node scripts/ios.mjs smoke",
-    "ios:runtime-tests": "node scripts/ios.mjs runtime-tests"
+    "ios:runtime-tests": "node scripts/ios.mjs runtime-tests",
+    "ios:ink-check": "node scripts/ios-ink-check.mjs"
   },
   "dependencies": {
     "@formatjs/intl-getcanonicallocales": "4.0.0",
