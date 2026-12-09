@@ -1,0 +1,22 @@
+import { requireNativeModule, requireNativeView } from "expo";
+import type { Ref } from "react";
+import type { NativeSyntheticEvent, ViewProps } from "react-native";
+
+export interface NativeDocumentInputHandle {
+  deliver(json: string): Promise<void>;
+  command(command: string): Promise<void>;
+  checkStep(json: string): Promise<string>;
+}
+
+interface NativeDocumentInputProps extends ViewProps {
+  ref?: Ref<NativeDocumentInputHandle>;
+  snapshot: string;
+  appearance: string;
+  onInputEvent(event: NativeSyntheticEvent<{ json: string }>): void;
+}
+
+export const NativeDocumentInput = requireNativeView<NativeDocumentInputProps>("NibloftDocumentInput");
+export const documentInputModule = requireNativeModule<{
+  checkRequested(): boolean;
+  writeCheckResult(json: string): Promise<void>;
+}>("NibloftDocumentInput");

@@ -1,0 +1,186 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from "react-native";
+import { useNavigation } from "@react-navigation/native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { documentInputModule } from "../../../modules/document-input";
+import { colors, layout, radius, space, typography } from "../../design/tokens";
+import { DocumentInput, type DocumentInputHandle } from "./DocumentInput";
+import { FixtureDocument, scriptedRemote } from "./fixtureModel";
+import { runPrototypeCheck } from "./prototypeCheck";
+import { sampleNote } from "./sampleNote";
+import type { Delivery, InputEvent, Patch, Point } from "./protocol";
+
+export function useDocumentInputPrototype() {
+  return __DEV__;
+}
+
+export const documentInputCheckRequested = () => __DEV__ && documentInputModule.checkRequested();
+
+export function DocumentInputPrototypeScreen() {
+  const [model] = useState(() => new FixtureDocument(sampleNote));
+  const [initial] = useState(() => model.project());
+  const [lines, setLines] = useState<string[]>([]);
+  const [timing, setTiming] = useState<number>();
+  const [showLog, setShowLog] = useState(false);
+  const [remoteRunning, setRemoteRunning] = useState(false);
+  const [status, setStatus] = useState<string>();
+  const allEvents = useRef<InputEvent[]>([]);
+  const nextRemote = useRef<(() => Patch | undefined) | null>(null);
+  const input = useRef<DocumentInputHandle>(null);
+  const currentPoint = useRef<Point | undefined>(undefined);
+  const navigation = useNavigation();
+  const theme = useColorScheme() === "dark" ? "dark" : "light";
+  const { width } = useWindowDimensions();
+  const margin = width < 600 ? layout.document.marginCompact : layout.document.margin;
+
+  const log = useCallback((line: string) => setLines((prior) => [line, ...prior].slice(0, 40)), []);
+  const deliver = useCallback(
+    async (message: Delivery) => {
+      const patch = message.type === "remote" ? message.patch : message.type === "ack" && message.ack.status === "applied" ? message.ack.patch : undefined;
+      if (patch) log(`${message.type} · r${patch.base} → r${patch.revision} · ${patch.operations.map((op) => op.type).join(", ")}`);
+      await input.current?.deliver(message);
+    },
+    [log],
+  );
+
+  const onEvent = useCallback(
+    (event: InputEvent) => {
+      if (documentInputCheckRequested()) allEvents.current.push(event);
+      switch (event.type) {
+        case "edit": {
+          const { type } = event.intent.edit;
+          const { sequence, revision } = event.intent;
+          log(`#${sequence} · r${revision} · ${type}`);
+          const patch = nextRemote.current?.();
+          nextRemote.current = null;
+          if (patch) void deliver({ type: "remote", patch });
+          const ack = model.apply(event.intent);
+          if (ack.status === "refused") log(`#${ack.sequence} · ${ack.reason}`);
+          void deliver({ type: "ack", ack });
+          break;
+        }
+        case "selection":
+          currentPoint.current = event.selectionIntent.selection.from;
+          break;
+        case "composition":
+          log(`IME · ${event.event.phase} · ${event.event.markedLength} UTF-16 units`);
+          break;
+        case "refused":
+          setStatus(event.reason === "protected" ? "This content is protected. Edit it on the web." : `Edit declined · ${event.reason}`);
+          log(`Native · ${event.reason}`);
+          break;
+        case "resync":
+          log("Projection refreshed");
+          void deliver({ type: "snapshot", snapshot: model.project() });
+          break;
+        case "timing":
+          setTiming(event.milliseconds);
+          setStatus(undefined);
+          break;
+      }
+    },
+    [deliver, log, model],
+  );
+
+  const inject = useCallback(
+    (where: "before" | "inside" | "after") => {
+      const patch = scriptedRemote(model, currentPoint.current, where);
+      if (patch) void deliver({ type: "remote", patch });
+    },
+    [deliver, model],
+  );
+
+  useEffect(() => {
+    if (!remoteRunning) return;
+    let tick = 0;
+    const timer = setInterval(() => inject((["before", "inside", "after"] as const)[tick++ % 3]), 2200);
+    return () => clearInterval(timer);
+  }, [inject, remoteRunning]);
+
+  useEffect(() => {
+    if (!documentInputCheckRequested()) return;
+    const frame = requestAnimationFrame(() => {
+      if (!input.current) return;
+      void runPrototypeCheck(
+        input.current,
+        model,
+        (patch) => deliver({ type: "remote", patch }),
+        allEvents.current,
+        (next) => {
+          nextRemote.current = next;
+        },
+      ).then(
+        (result) => documentInputModule.writeCheckResult(JSON.stringify(result)),
+        (error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          setStatus(message);
+          return documentInputModule.writeCheckResult(JSON.stringify({ error: message, events: allEvents.current.slice(-30) }));
+        },
+      );
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [deliver, model]);
+
+  const control = (label: string, press: () => void, accessibilityLabel?: string) => (
+    <Pressable
+      key={label}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={press}
+      style={({ pressed }) => [styles.control, { backgroundColor: (pressed ? colors.fillPressed : colors.fillSecondary)[theme] }]}
+    >
+      <Text style={{ color: colors.labelPrimary[theme], fontSize: typography.contentBody.size }}>{label}</Text>
+    </Pressable>
+  );
+
+  return (
+    <SafeAreaView style={[styles.page, { backgroundColor: colors.background[theme] }]}>
+      <View style={[styles.column, { paddingHorizontal: margin }]}>
+        <View style={styles.toolbar}>
+          {control("‹ Home", () => navigation.goBack(), "Back to Home")}
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.labelPrimary[theme] }]}>
+            Document input prototype
+          </Text>
+          {control(showLog ? "Hide log" : "Show log", () => setShowLog(!showLog))}
+        </View>
+        <View style={styles.toolbar}>
+          {control("Before block", () => inject("before"), "Inject remote edit before the caret’s block")}
+          {control("Inside block", () => inject("inside"), "Inject remote edit inside the caret’s block")}
+          {control("After block", () => inject("after"), "Inject remote edit after the caret’s block")}
+          {control(remoteRunning ? "Stop remote edits" : "Auto remote edits", () => setRemoteRunning(!remoteRunning))}
+          {control("B", () => void input.current?.command("bold"), "Toggle bold on selection")}
+          {control("I", () => void input.current?.command("italic"), "Toggle italic on selection")}
+          {control("U", () => void input.current?.command("underline"), "Toggle underline on selection")}
+        </View>
+        <Text style={[styles.status, { color: colors.labelSecondary[theme] }]}>
+          {status ?? (timing === undefined ? "Type to measure input to display." : `Last input to display · ${timing.toFixed(1)} ms`)}
+        </Text>
+        <DocumentInput ref={input} initial={initial} onEvent={onEvent} style={styles.editor} />
+        {showLog && (
+          <ScrollView style={[styles.log, { backgroundColor: colors.fillSecondary[theme] }]} keyboardShouldPersistTaps="always">
+            {lines.length ? (
+              lines.map((line, index) => (
+                <Text key={index} style={{ color: colors.labelPrimary[theme] }}>
+                  {line}
+                </Text>
+              ))
+            ) : (
+              <Text style={{ color: colors.labelSecondary[theme] }}>Edits and patches will appear here.</Text>
+            )}
+          </ScrollView>
+        )}
+      </View>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1 },
+  column: { width: "100%", maxWidth: layout.document.maxWidth + 2 * layout.document.margin, alignSelf: "center", flex: 1 },
+  toolbar: { alignItems: "center", flexDirection: "row", flexWrap: "wrap", gap: space[2], marginVertical: space[1] },
+  title: { flex: 1, fontSize: typography.toolbarTitle.size, fontWeight: typography.toolbarTitle.weight },
+  control: { alignItems: "center", justifyContent: "center", borderRadius: radius.control, minHeight: 44, paddingHorizontal: space[3] },
+  status: { fontSize: typography.contentCode.size, marginVertical: space[1] },
+  editor: { flex: 1 },
+  log: { flexGrow: 0, maxHeight: 160, padding: space[3], marginVertical: space[2], borderRadius: radius.card },
+});

@@ -1,19 +1,33 @@
+import { useEffect } from "react";
 import { Pressable, StyleSheet, Text } from "react-native";
-import { useNavigation } from "@react-navigation/native";
+import { useLinkTo, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { documentInputCheckRequested } from "../document/input/DocumentInputPrototypeScreen";
 
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<{ InkPrototype: undefined }>>();
+  const linkTo = useLinkTo();
+  useEffect(() => {
+    if (!documentInputCheckRequested()) return;
+    const frame = requestAnimationFrame(() => linkTo("/debug/document-input"));
+    return () => cancelAnimationFrame(frame);
+  }, [linkTo]);
+
   return (
     <SafeAreaView style={styles.content}>
       <Text style={styles.title} accessibilityRole="header">
         Nibloft
       </Text>
       {__DEV__ && (
-        <Pressable accessibilityRole="button" onPress={() => navigation.navigate("InkPrototype")}>
-          <Text style={styles.link}>Ink prototype</Text>
-        </Pressable>
+        <>
+          <Pressable accessibilityRole="button" onPress={() => navigation.navigate("InkPrototype")}>
+            <Text style={styles.link}>Ink prototype</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/document-input")}>
+            <Text style={styles.link}>Open Document input prototype</Text>
+          </Pressable>
+        </>
       )}
     </SafeAreaView>
   );

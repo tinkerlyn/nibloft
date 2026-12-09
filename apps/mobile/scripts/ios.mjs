@@ -21,14 +21,16 @@ function simctl(args, capture = false) {
 }
 
 const mode = process.argv[2];
-assert(["Debug", "Release", "smoke", "runtime-tests"].includes(mode), "Pass Debug, Release, smoke or runtime-tests.");
+assert(["Debug", "Release", "smoke", "runtime-tests", "document-input"].includes(mode), "Pass Debug, Release, smoke, runtime-tests or document-input.");
 const runtimeTests = mode === "runtime-tests";
-const launch = mode === "smoke" || runtimeTests;
-const configuration = mode === "Debug" ? "Debug" : "Release";
+const documentInput = mode === "document-input";
+const launch = mode === "smoke" || runtimeTests || documentInput;
+const configuration = mode === "Debug" || documentInput ? "Debug" : "Release";
 const buildDir = resolve(".ios-build");
 const derivedData = join(buildDir, runtimeTests ? "RuntimeTests" : configuration);
 const graphFile = join(derivedData, "metro-graph.json");
-const resultFile = join(buildDir, runtimeTests ? "runtime-result.json" : "smoke-result.json");
+const reportMode = documentInput ? "document-input" : runtimeTests ? "runtime" : "smoke";
+const resultFile = join(buildDir, `${reportMode}-result.json`);
 const nodeResultFile = join(derivedData, "node-results.json");
 
 assert(existsSync("ios/Nibloft.xcworkspace"), "Run pnpm ios:prebuild first.");
@@ -96,9 +98,10 @@ if (launch) {
   const bundleId = run("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(app, "Info.plist")], { capture: true });
   simctl(["install", device.udid, app]);
   const container = simctl(["get_app_container", device.udid, bundleId, "data"], true);
-  const appResult = join(container, "tmp", "nibloft-smoke.json");
+  const appResult = join(container, "tmp", documentInput ? "nibloft-document-input.json" : "nibloft-smoke.json");
+  const launchArgument = documentInput ? "--nibloft-document-input-check" : "--nibloft-smoke";
   rmSync(appResult, { force: true });
-  simctl(["launch", "--terminate-running-process", device.udid, bundleId, "--nibloft-smoke"]);
+  simctl(["launch", "--terminate-running-process", device.udid, bundleId, launchArgument]);
   for (let attempt = 0; attempt < 120 && !existsSync(appResult); attempt++) {
     await setTimeout(500);
   }
@@ -149,6 +152,12 @@ if (launch) {
 
   assert(!result.error, result.error);
   assert(report.versions.hermes, "Expected the Hermes pod version.");
+  if (documentInput) {
+    assert(result.cases.length >= 10, "Expected the TextKit checks to complete.");
+    assert(result.latency.paced.count > 0 && result.latency.burst.count > 0, "Expected paced and burst display timing samples.");
+    console.log(`Document input simulator checks passed. Report: ${resultFile}`);
+    process.exit(0);
+  }
   assert.equal(result.checks.hermes, true);
   assert.equal(result.checks.developmentBundle, false);
   if (runtimeTests) {
