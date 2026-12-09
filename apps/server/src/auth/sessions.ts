@@ -1,5 +1,5 @@
 import { and, eq, gt, lt } from "drizzle-orm";
-import type { Db } from "../db/index.js";
+import type { Db, DbLike } from "../db/index.js";
 import { sessions, users } from "../db/schema.js";
 import { hashToken, newToken } from "./tokens.js";
 
@@ -9,23 +9,31 @@ export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export function createSession(db: Db, userId: string, ttlMs = SESSION_TTL_MS): { token: string; expiresAt: Date } {
   const token = newToken();
   const expiresAt = new Date(Date.now() + ttlMs);
-  db.insert(sessions).values({ tokenHash: hashToken(token), userId, expiresAt }).run();
+  db.insert(sessions)
+    .values({ tokenHash: hashToken(token), userId, expiresAt })
+    .run();
   return { token, expiresAt };
 }
 
-export function findSessionUser(db: Db, token: string) {
+export function findSessionUser(db: DbLike, token: string) {
+  return findSessionCredential(db, hashToken(token));
+}
+
+export function findSessionCredential(db: DbLike, digest: string) {
   const row = db
     .select({ user: users })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
-    .where(and(eq(sessions.tokenHash, hashToken(token)), gt(sessions.expiresAt, new Date())))
+    .where(and(eq(sessions.tokenHash, digest), gt(sessions.expiresAt, new Date())))
     .get();
   if (!row || row.user.disabled) return null;
   return row.user;
 }
 
 export function deleteSession(db: Db, token: string): void {
-  db.delete(sessions).where(eq(sessions.tokenHash, hashToken(token))).run();
+  db.delete(sessions)
+    .where(eq(sessions.tokenHash, hashToken(token)))
+    .run();
 }
 
 export function deleteUserSessions(db: Db, userId: string): void {

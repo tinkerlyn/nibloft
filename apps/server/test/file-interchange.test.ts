@@ -301,6 +301,28 @@ describe("File page ZIP interchange", () => {
     expect(ok(await admin.get(databaseApi(target))).database.rows).toHaveLength(0);
   });
 
+  it("imports what it exported: a PDF that starts with a comment line, and a row whose title is longer than a page title", async () => {
+    const source = await makeDb("Sources");
+    const target = await makeDb("Copies");
+    // A PDF may carry a few bytes before its header; uploads accept that, so imports of an export must too.
+    const prefaced = Buffer.concat([Buffer.from("% written by a scanner\n"), pdf]);
+    const long = "Long title ".repeat(46).trim();
+    expect(long.length).toBeGreaterThan(500);
+    await makeFile("Scanned", { parentId: source, kind: "row", data: prefaced });
+    await makeFile(long, { parentId: source, kind: "row" });
+    const exported = await admin.get(`${pageApi(source)}/export`);
+    expect(exported.statusCode).toBe(200);
+
+    ok(await upload(exported.rawPayload, target));
+    const job = await finished();
+    expect(job).toMatchObject({ status: "done", report: { rows: 2, files: 2 } });
+    const rows = ok(await admin.get(databaseApi(target))).database.rows as DatabaseRow[];
+    expect(rows.map((row) => row.title).sort()).toEqual([long, "Scanned"].sort());
+    const scanned = rows.find((row) => row.title === "Scanned")!;
+    const body = ok(await admin.get(`${pageApi(scanned.id)}/body`));
+    expect((await admin.get(readerApi(body.attachmentId))).rawPayload).toEqual(prefaced);
+  });
+
   it("exports only readable Files and uses safe names even for path-like filenames", async () => {
     const guest = await inviteUser(app, admin, reader);
     const database = await makeDb("Archive");

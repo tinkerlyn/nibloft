@@ -1,9 +1,14 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import type { ServerResponse } from "node:http";
 import type { Db } from "./db/index.js";
-import { requireUser } from "./http.js";
-import { getPageRole } from "./permissions.js";
-import { withoutTokenScope } from "./api-tokens.js";
+import { requireUser, unauthorized } from "./http.js";
+import { getChain, getPageRole, isTrashed, roleFromChain, type ChainEntry } from "./permissions.js";
+import { requestCredential, resolveCredential } from "./request-credentials.js";
+import { guestsAllowed, isGuest } from "./guests.js";
+import { withTokenScope, withoutTokenScope, type TokenScope } from "./api-tokens.js";
+
+/** Open event streams one person may hold, across tabs, devices and tokens. */
+const MAX_STREAMS = 32;
 
 /**
  * What the open tabs are told, so that they refetch it:
@@ -17,6 +22,7 @@ export type LiveEvent =
   | { type: "pages"; workspaceId: string }
   | { type: "access" }
   | { type: "page"; pageId: string }
+  | { type: "surface"; pageId: string; seq: number }
   | { type: "annotations"; attachmentId: string }
   | { type: "plugin"; pluginId: string; data: unknown };
 
@@ -26,7 +32,12 @@ export type LiveEvent =
  */
 export function createLiveEvents(db: Db) {
   const sqlite = db.$client;
-  const clients = new Map<string, Set<ServerResponse>>();
+  type Connection = {
+    res: ServerResponse;
+    credential: ReturnType<typeof requestCredential>;
+    close(force?: boolean): void;
+  };
+  const clients = new Map<string, Set<Connection>>();
   const changedSpaces = new Set<string>();
   const changedUsers = new Set<string>();
   const renamedSpaces = new Set<string>();
@@ -34,15 +45,44 @@ export function createLiveEvents(db: Db) {
   const createdFiles = new Set<string>();
   const createdRows = new Set<string>();
   const changedFiles = new Set<string>();
+  const changedSurfaces = new Set<string>();
   let timer: NodeJS.Timeout | null = null;
 
+  // A credential is checked once per flush, however many hints and open tabs it has.
+  let admitted: Map<string, { scope: TokenScope | null } | null> | null = null;
+  // Who could read a page: the members of its space and the people it or an ancestor is shared with (directly or
+  // through a group). `send` then checks each of their connections exactly, so a hint about one page costs a few
+  // queries per reader rather than per open stream on the instance.
+  const readers = sqlite.prepare(
+    `SELECT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?
+     UNION SELECT user_id FROM effective_page_permissions WHERE page_id IN (SELECT value FROM json_each(?))`,
+  );
+  const reach = (pageId: string) => {
+    const chain = getChain(db, pageId);
+    if (!chain.length || isTrashed(chain)) return null;
+    const ids = (readers.all(chain[0].workspaceId, JSON.stringify(chain.map((entry) => entry.id))) as { userId: string }[]).map((r) => r.userId);
+    return { chain, users: ids.filter((userId) => clients.has(userId)) };
+  };
+
   const flush = () => {
+    admitted = new Map();
+    try {
+      deliver();
+    } finally {
+      admitted = null;
+    }
+  };
+
+  const deliver = () => {
+    if (timer) clearTimeout(timer);
     timer = null;
     const spaces = [...changedSpaces];
     const renamed = [...renamedSpaces];
     const lockedPages = [...changedPages];
     const files = [...changedFiles];
     const rows = [...createdRows];
+    const surfaces = [...changedSurfaces];
+    changedSurfaces.clear();
     createdRows.clear();
     const filePages = [...createdFiles];
     createdFiles.clear();
@@ -81,11 +121,15 @@ export function createLiveEvents(db: Db) {
       }
     }
     for (const userId of users) send(userId, { type: "access" });
-    const spaceOf = sqlite.prepare("SELECT workspace_id AS workspaceId FROM pages WHERE id = ?");
     for (const pageId of lockedPages) {
-      const row = spaceOf.get(pageId) as { workspaceId: string } | undefined;
-      if (!row) continue;
-      for (const { userId } of audience.all(row.workspaceId, row.workspaceId) as { userId: string }[]) send(userId, { type: "page", pageId });
+      const found = reach(pageId);
+      for (const userId of found?.users ?? []) send(userId, { type: "page", pageId }, true, found!.chain);
+    }
+    const surfaceOf = sqlite.prepare("SELECT seq FROM surface_heads WHERE page_id = ?");
+    for (const pageId of surfaces) {
+      const row = surfaceOf.get(pageId) as { seq: number } | undefined;
+      const found = row && reach(pageId);
+      for (const userId of found ? found.users : []) send(userId, { type: "surface", pageId, seq: row!.seq }, false, found!.chain);
     }
     // A typed row added by any path (upload, copy, import): the "page" hint invalidates the database query too.
     // The trigger fires before commit: check that the row survived, and the reader's access, at delivery.
@@ -96,10 +140,10 @@ export function createLiveEvents(db: Db) {
       const databaseId = (databaseOf.get(rowId) as { databaseId: string | null } | undefined)?.databaseId;
       if (databaseId) databases.add(databaseId);
     }
+    // `send` checks each connection's reach of the page it names.
     for (const databaseId of databases) {
-      for (const userId of clients.keys()) {
-        if (withoutTokenScope(() => getPageRole(db, userId, databaseId))) send(userId, { type: "page", pageId: databaseId });
-      }
+      const found = reach(databaseId);
+      for (const userId of found?.users ?? []) send(userId, { type: "page", pageId: databaseId }, false, found!.chain);
     }
     // Annotations: only to the people connected who can read the file's page.
     const pageOf = sqlite.prepare("SELECT page_id AS pageId FROM attachments WHERE id = ?");
@@ -114,20 +158,17 @@ export function createLiveEvents(db: Db) {
 
   const changed = (kind: string, id: string | null) => {
     if (!id) return null;
-    (kind === "space"
-      ? changedSpaces
-      : kind === "renamed"
-        ? renamedSpaces
-        : kind === "page"
-          ? changedPages
-          : kind === "row"
-            ? createdRows
-            : kind === "file-page"
-              ? createdFiles
-              : kind === "file"
-                ? changedFiles
-                : changedUsers
-    ).add(id);
+    const queues: Record<string, Set<string>> = {
+      space: changedSpaces,
+      renamed: renamedSpaces,
+      page: changedPages,
+      row: createdRows,
+      "file-page": createdFiles,
+      file: changedFiles,
+      surface: changedSurfaces,
+      user: changedUsers,
+    };
+    queues[kind]?.add(id);
     // A burst of changes (an import, a copied template) makes one message.
     timer ??= setTimeout(flush, 150);
     return null;
@@ -139,8 +180,8 @@ export function createLiveEvents(db: Db) {
   sqlite.exec(`
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_insert AFTER INSERT ON main.pages WHEN NEW.kind NOT IN ('row', 'block')
       BEGIN SELECT nibloft_changed(
-        CASE WHEN NEW.page_type = 'file' THEN 'file-page' ELSE 'space' END,
-        CASE WHEN NEW.page_type = 'file' THEN NEW.id ELSE NEW.workspace_id END); END;
+        CASE WHEN NEW.page_type IS NOT NULL AND NEW.page_type <> 'document' THEN 'file-page' ELSE 'space' END,
+        CASE WHEN NEW.page_type IS NOT NULL AND NEW.page_type <> 'document' THEN NEW.id ELSE NEW.workspace_id END); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_typed_row_insert AFTER INSERT ON main.pages
       WHEN NEW.kind = 'row' AND NEW.page_type IS NOT NULL AND NEW.page_type <> 'document'
       BEGIN SELECT nibloft_changed('row', NEW.id); END;
@@ -151,6 +192,8 @@ export function createLiveEvents(db: Db) {
       BEGIN SELECT nibloft_changed('space', OLD.workspace_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_lock AFTER UPDATE OF locked ON main.pages WHEN OLD.locked IS NOT NEW.locked
       BEGIN SELECT nibloft_changed('page', NEW.id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_surface_update AFTER UPDATE OF seq ON main.surface_heads WHEN OLD.seq <> NEW.seq
+      BEGIN SELECT nibloft_changed('surface', NEW.page_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_annotation_insert AFTER INSERT ON main.file_annotations
       BEGIN SELECT nibloft_changed('file', NEW.attachment_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_annotation_update AFTER UPDATE ON main.file_annotations
@@ -183,26 +226,74 @@ export function createLiveEvents(db: Db) {
       .join("\n    ")}
   `);
 
-  function send(userId: string, event: LiveEvent) {
+  function admit(connection: Connection) {
+    const credential = connection.credential;
+    if (!credential) return { scope: null };
+    const key = [credential.kind, credential.userId, credential.kind === "token" ? credential.tokenId : "", credential.digest].join(" ");
+    let found = admitted?.get(key);
+    if (found === undefined) {
+      const resolved = resolveCredential(db, credential);
+      found = !resolved || (isGuest(resolved.user) && (!guestsAllowed(db) || resolved.scope)) ? null : resolved;
+      admitted?.set(key, found);
+    }
+    if (!found) connection.close();
+    return found;
+  }
+
+  /** `chain`: the page's chain when the caller already read it (the page named by a "surface" or "page" event). */
+  function send(userId: string, event: LiveEvent, lock = false, chain?: ChainEntry[]) {
     const tabs = clients.get(userId);
     if (!tabs) return;
     const frame = `data: ${JSON.stringify(event)}\n\n`;
-    for (const res of tabs) res.write(frame);
+    // Tabs of one session, or of one token, share their role.
+    const roles = new Map<string, boolean>();
+    for (const connection of tabs) {
+      const found = admit(connection);
+      if (!found || (found.scope && event.type !== "surface" && !lock)) continue;
+      if (event.type === "surface" || event.type === "page") {
+        const key = found.scope?.tokenId ?? "";
+        if (!roles.has(key)) {
+          const role = withoutTokenScope(() =>
+            withTokenScope(found.scope, () => (chain ? roleFromChain(db, userId, chain) : getPageRole(db, userId, event.pageId))),
+          );
+          roles.set(key, !!role);
+        }
+        if (!roles.get(key)) continue;
+      }
+      if (connection.res.write(frame) === false) connection.close(true);
+    }
   }
 
-  function connect(userId: string, res: ServerResponse) {
-    const set = clients.get(userId) ?? new Set();
-    set.add(res);
+  function connect(userId: string, res: ServerResponse, credential: ReturnType<typeof requestCredential> = null) {
+    const set = clients.get(userId) ?? new Set<Connection>();
+    // Tabs a sleeping device left behind still count until a write to them fails: the oldest gives way to the newest.
+    if (set.size >= MAX_STREAMS) set.values().next().value?.close();
+    const disconnect = () => {
+      set.delete(connection);
+      if (!set.size && clients.get(userId) === set) clients.delete(userId);
+    };
+    const connection = {
+      res,
+      credential,
+      close(force = false) {
+        disconnect();
+        if (force) res.destroy();
+        else res.end();
+      },
+    };
+    set.add(connection);
     clients.set(userId, set);
-    return () => {
-      set.delete(res);
-      if (!set.size) clients.delete(userId);
+    return {
+      disconnect,
+      ping() {
+        if (admit(connection) && res.write(": ping\n\n") === false) connection.close(true);
+      },
     };
   }
 
   function stop() {
     if (timer) clearTimeout(timer);
-    for (const set of clients.values()) for (const res of set) res.end();
+    for (const set of clients.values()) for (const connection of set) connection.close();
     clients.clear();
   }
 
@@ -215,8 +306,11 @@ export type LiveEvents = ReturnType<typeof createLiveEvents>;
 export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) => {
   app.get("/events", (req, reply) => {
     const user = requireUser(req);
-    reply.hijack();
+    const credential = requestCredential(req);
+    if (!credential) throw unauthorized();
     const res = reply.raw;
+    const stream = app.liveEvents.connect(user.id, res, credential);
+    reply.hijack();
     res.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache, no-transform",
@@ -225,12 +319,11 @@ export const liveEventRoutes: FastifyPluginAsync = async (app: FastifyInstance) 
       "x-accel-buffering": "no",
     });
     res.write("retry: 5000\n\n");
-    const disconnect = app.liveEvents.connect(user.id, res);
-    // Keeps proxies from closing a quiet connection.
-    const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
-    req.raw.on("close", () => {
+    // Keeps proxies from closing a quiet connection and ends revoked sessions.
+    const ping = setInterval(stream.ping, 25_000);
+    res.on("close", () => {
       clearInterval(ping);
-      disconnect();
+      stream.disconnect();
     });
   });
 };

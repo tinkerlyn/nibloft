@@ -188,15 +188,19 @@ export async function cleanPdfPageCache(db: Db, dataDir: string): Promise<number
   return removed;
 }
 
+/** Bytes of a file's start that are looked at for the PDF header: readers accept it after a short preamble. */
+export const PDF_HEADER_WINDOW = 1024;
+export const hasPdfHeader = (start: Uint8Array) =>
+  /(?:^|[\r\n])%PDF-(?:1\.\d|2\.0)(?=[\r\n]|$)/.test(Buffer.from(start.subarray(0, PDF_HEADER_WINDOW)).toString("latin1"));
+
 const invalidPdf = () => new HttpError(422, "invalid_pdf", t("error.filePageUnparseable"));
 const passwordPdf = () => new HttpError(422, "invalid_pdf", t("error.filePageEncrypted"));
 
 export async function validateFilePagePdf(file: string, size: number) {
   const handle = await fs.promises.open(file, "r");
   try {
-    const head = await handle.read(Buffer.alloc(Math.min(size, 1024)), 0, Math.min(size, 1024), 0);
-    if (!/(?:^|[\r\n])%PDF-(?:1\.\d|2\.0)(?=[\r\n]|$)/.test(head.buffer.subarray(0, head.bytesRead).toString("latin1")))
-      throw new HttpError(415, "unsupported_file_type", t("error.filePageOnlyPdf"));
+    const head = await handle.read(Buffer.alloc(Math.min(size, PDF_HEADER_WINDOW)), 0, Math.min(size, PDF_HEADER_WINDOW), 0);
+    if (!hasPdfHeader(head.buffer.subarray(0, head.bytesRead))) throw new HttpError(415, "unsupported_file_type", t("error.filePageOnlyPdf"));
     const tailSize = Math.min(size, 4096);
     const tail = await handle.read(Buffer.alloc(tailSize), 0, tailSize, size - tailSize);
     const text = tail.buffer.subarray(0, tail.bytesRead).toString("latin1");

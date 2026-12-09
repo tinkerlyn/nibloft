@@ -1,5 +1,18 @@
 import { sql } from "drizzle-orm";
-import { blob, index, type AnySQLiteColumn, integer, primaryKey, real, sqliteTable, sqliteView, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import {
+  blob,
+  check,
+  foreignKey,
+  index,
+  type AnySQLiteColumn,
+  integer,
+  primaryKey,
+  real,
+  sqliteTable,
+  sqliteView,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
 import type { CoverCredit } from "@nibloft/shared";
 
 const createdAt = () =>
@@ -64,19 +77,16 @@ export const users = sqliteTable(
 );
 
 /** A password checked, waiting for the second factor: the cookie that finishes the sign-in. */
-export const loginChallenges = sqliteTable(
-  "login_challenges",
-  {
-    tokenHash: text("token_hash").primaryKey(),
-    userId: text("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    // Wrong codes typed for it: past a few, the password has to be typed again.
-    attempts: integer("attempts").notNull().default(0),
-    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
-    createdAt: createdAt(),
-  },
-);
+export const loginChallenges = sqliteTable("login_challenges", {
+  tokenHash: text("token_hash").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  // Wrong codes typed for it: past a few, the password has to be typed again.
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  createdAt: createdAt(),
+});
 
 /** A passkey: a key pair kept by the person's device (or password manager), which signs them in on its own. */
 export const passkeys = sqliteTable(
@@ -192,7 +202,9 @@ export const pages = sqliteTable(
     description: text("description").notNull().default(""),
     fullWidth: integer("full_width", { mode: "boolean" }).notNull().default(false),
     /** Rows only: which of the row's properties show under its title — all, only those with a value, or none. */
-    propertiesView: text("properties_view", { enum: ["all", "filled", "hidden"] }).notNull().default("all"),
+    propertiesView: text("properties_view", { enum: ["all", "filled", "hidden"] })
+      .notNull()
+      .default("all"),
     /** Banner at the top of the page: an attachment, an image link or a built-in gradient (see coverSchema). */
     cover: text("cover"),
     /** Vertical position of the cover image, from 0 (top) to 100 (bottom). */
@@ -1196,3 +1208,178 @@ export const annotationReferences = sqliteTable(
 export const annotationReferencesStale = sqliteTable("annotation_references_stale", {
   pageId: text("page_id").primaryKey(),
 });
+
+export const syncInstance = sqliteTable(
+  "sync_instance",
+  {
+    id: integer("id").primaryKey(),
+    incarnation: text("incarnation").notNull(),
+    rotateOnStart: integer("rotate_on_start", { mode: "boolean" }).notNull().default(false),
+    rotatedAt: integer("rotated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [check("sync_instance_singleton", sql`${t.id} = 1`)],
+);
+
+export const surfaceHeads = sqliteTable(
+  "surface_heads",
+  {
+    pk: integer("pk").primaryKey(),
+    pageId: text("page_id")
+      .notNull()
+      .unique()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    pageType: text("page_type", { enum: ["notebook", "whiteboard"] }).notNull(),
+    schemaVersion: integer("schema_version").notNull().default(1),
+    generation: integer("generation").notNull().default(1),
+    seq: integer("seq").notNull().default(0),
+    lowWater: integer("low_water").notNull().default(0),
+    liveScopes: integer("live_scopes").notNull().default(0),
+    liveItems: integer("live_items").notNull().default(0),
+    retainedBytes: integer("retained_bytes").notNull().default(0),
+    retainedScopes: integer("retained_scopes").notNull().default(0),
+    issuedItems: integer("issued_items").notNull().default(0),
+    issuedScopes: integer("issued_scopes").notNull().default(0),
+    receiptCount: integer("receipt_count").notNull().default(0),
+    textDirty: integer("text_dirty", { mode: "boolean" }).notNull().default(false),
+    textIndexedAt: integer("text_indexed_at", { mode: "timestamp_ms" }),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    index("surface_heads_dirty")
+      .on(t.pk)
+      .where(sql`text_dirty = 1`),
+    check("surface_heads_page_type", sql`${t.pageType} IN ('notebook', 'whiteboard')`),
+    check("surface_heads_generation", sql`${t.generation} BETWEEN 1 AND 9007199254740991`),
+    check("surface_heads_seq", sql`${t.seq} BETWEEN 0 AND 9007199254740991`),
+    check("surface_heads_low_water", sql`${t.lowWater} BETWEEN 0 AND ${t.seq}`),
+  ],
+);
+
+export const surfaceScopes = sqliteTable(
+  "surface_scopes",
+  {
+    pk: integer("pk").primaryKey(),
+    head: integer("head")
+      .notNull()
+      .references(() => surfaceHeads.pk, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    kind: text("kind", { enum: ["sheet", "board"] }).notNull(),
+    orderKey: text("order_key").notNull(),
+    height: real("height"),
+    paper: text("paper", { mode: "json" }).$type<Record<string, unknown>>(),
+    rev: integer("rev").notNull(),
+    seq: integer("seq").notNull(),
+    itemSeq: integer("item_seq").notNull().default(0),
+    restoredSeq: integer("restored_seq").notNull().default(0),
+    liveItems: integer("live_items").notNull().default(0),
+    liveBytes: integer("live_bytes").notNull().default(0),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("surface_scopes_id").on(t.head, t.id),
+    uniqueIndex("surface_scopes_head_pk").on(t.head, t.pk),
+    index("surface_scopes_tombstones")
+      .on(t.deletedAt)
+      .where(sql`deleted_at IS NOT NULL`),
+    index("surface_scopes_author").on(t.createdBy),
+    check("surface_scopes_kind", sql`${t.kind} IN ('sheet', 'board')`),
+  ],
+);
+
+export const surfaceItems = sqliteTable(
+  "surface_items",
+  {
+    head: integer("head").notNull(),
+    scope: integer("scope").notNull(),
+    id: blob("id", { mode: "buffer" }).notNull(),
+    type: text("type").notNull(),
+    orderKey: text("order_key").notNull(),
+    rev: integer("rev").notNull(),
+    seq: integer("seq").notNull(),
+    payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>(),
+    data: blob("data", { mode: "buffer" }),
+    minX: integer("min_x"),
+    minY: integer("min_y"),
+    maxX: integer("max_x"),
+    maxY: integer("max_y"),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    foreignKey({ columns: [t.head, t.scope], foreignColumns: [surfaceScopes.head, surfaceScopes.pk] }).onDelete("cascade"),
+    uniqueIndex("surface_items_id").on(t.head, t.id),
+    index("surface_items_scope_seq").on(t.head, t.scope, t.seq),
+    index("surface_items_tombstones")
+      .on(t.deletedAt)
+      .where(sql`deleted_at IS NOT NULL`),
+    index("surface_items_author").on(t.createdBy),
+    // Live typed text of a sheet: the search projection, and whether moving or hiding a sheet changes it.
+    index("surface_items_live_text")
+      .on(t.head, t.scope)
+      .where(sql`deleted_at IS NULL AND type IN ('text', 'sticky')`),
+  ],
+);
+
+export const surfaceReceipts = sqliteTable(
+  "surface_receipts",
+  {
+    head: integer("head")
+      .notNull()
+      .references(() => surfaceHeads.pk, { onDelete: "cascade" }),
+    opId: blob("op_id", { mode: "buffer" }).notNull(),
+    actor: text("actor").notNull(),
+    hash: blob("hash", { mode: "buffer" }).notNull(),
+    seq: integer("seq").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    duplicateCount: integer("duplicate_count"),
+  },
+  (t) => [
+    uniqueIndex("surface_receipts_op").on(t.head, t.opId),
+    index("surface_receipts_age").on(t.createdAt),
+    index("surface_receipts_head_age").on(t.head, t.createdAt),
+  ],
+);
+
+// SQLite's WITHOUT ROWID option and the triggers are declared by the SQL migration.
+export const surfaceRetiredItems = sqliteTable(
+  "surface_retired_items",
+  {
+    head: integer("head")
+      .notNull()
+      .references(() => surfaceHeads.pk, { onDelete: "cascade" }),
+    id: blob("id", { mode: "buffer" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.head, t.id] })],
+);
+
+export const surfaceRetiredScopes = sqliteTable(
+  "surface_retired_scopes",
+  {
+    head: integer("head")
+      .notNull()
+      .references(() => surfaceHeads.pk, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.head, t.id] })],
+);
+
+// A server-assigned surface ID must stay fenced after a permanent delete too.
+export const surfaceRetiredPages = sqliteTable("surface_retired_pages", {
+  id: text("id").primaryKey(),
+});
+
+export const surfaceCreateKeys = sqliteTable(
+  "surface_create_keys",
+  {
+    actor: text("actor").notNull(),
+    opId: blob("op_id", { mode: "buffer" }).notNull(),
+    hash: blob("hash", { mode: "buffer" }).notNull(),
+    pageId: text("page_id").notNull().unique(),
+  },
+  (t) => [primaryKey({ columns: [t.actor, t.opId] })],
+);

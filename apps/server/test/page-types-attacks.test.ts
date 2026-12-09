@@ -57,11 +57,11 @@ describe("page types: attacks", () => {
   it("duplicating a row fails before writing when its type is switched off or cannot be copied yet", async () => {
     const db = ok(await admin.post("/api/databases", { workspaceId: workspace, title: "Lessons" })).database;
     const { id } = await makeFile(db.id, "row");
-    const notebook = insertTyped("notebook", db.id, "row");
+    const unsupported = insertTyped("future-format", db.id, "row");
     ok(await admin.put("/api/admin/settings", { pageTypes: { file: false } }));
     const before = count();
     expect(status(await admin.post(`/api/databases/${db.id}/rows/${id}/duplicate`))).toBe("409 page_type_disabled");
-    expect(status(await admin.post(`/api/databases/${db.id}/rows/${notebook}/duplicate`))).toBe("409 unsupported_page_type");
+    expect(status(await admin.post(`/api/databases/${db.id}/rows/${unsupported}/duplicate`))).toBe("409 unsupported_page_type");
     expect(count()).toEqual(before);
   });
 
@@ -161,7 +161,11 @@ describe("page types: attacks", () => {
     const doc = fs.readFileSync(new URL("../../../docs/PAGE_TYPES.md", import.meta.url), "utf8");
     ok(await admin.patch("/api/auth/me", { locale: "en" }));
     const blocks = [...doc.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => JSON.parse(m[1]!));
-    expect(ok(await admin.get("/api/capabilities"))).toEqual(blocks.find((b) => b.pageTypes));
+    const capabilities = blocks.find((b) => b.pageTypes);
+    expect(ok(await admin.get("/api/capabilities"))).toEqual({
+      ...capabilities,
+      surfaceSync: { ...capabilities.surfaceSync, incarnation: expect.stringMatching(/^[a-f0-9]{32}$/) },
+    });
     const { id } = await makeFile();
     const unsupported = blocks.find((b) => b.error === "unsupported_page_type");
     const answer = (await admin.put(`/api/pages/${id}/content`, { markdown: "x" })).json();

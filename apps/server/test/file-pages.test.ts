@@ -378,8 +378,8 @@ describe("File page HTTP creation", () => {
     expect(ok(await admin.get(`${pagePath(doc.id)}/content`)).markdown).toContain(args.markdown);
     problem(await admin.post("/api/pages", { ...args, markdown: "Changed" }, pageKey), 409, "idempotency_key_reused");
     for (const pageType of ["notebook", "whiteboard"]) {
-      problem(await admin.post("/api/pages", { workspaceId: workspace, pageType }), 409, "unsupported_page_type");
-      problem(await admin.post(`/api/databases/${db}/rows`, { pageType }), 409, "unsupported_page_type");
+      problem(await admin.post("/api/pages", { workspaceId: workspace, pageType }), 409, "page_type_disabled");
+      problem(await admin.post(`/api/databases/${db}/rows`, { pageType }), 409, "page_type_disabled");
       problem(await admin.post(`/api/databases/${db}/rows`, { pageType, templateId: template }), 400, "validation");
     }
     expect(problem(await admin.post("/api/pages", { workspaceId: workspace, pageType: "file" }), 409, "unsupported_page_type")).toContain("/api/file-pages");
@@ -499,6 +499,20 @@ describe.skipIf(!hasPdfInfo)("storage, row creation and access to a valid File",
     const publicPage = ok(await new Client(app).get(`/api/public/${link.token}/pages/${id}`)).page;
     expect(publicPage.row.values[relation]).toBeNull();
     expect(JSON.stringify(publicPage)).not.toContain("Private course name");
+  });
+
+  it("does not offer a public visitor a PDF whose stored bytes are gone", async () => {
+    await setup();
+    const made = ok(await upload("lost"), 201);
+    const { link } = ok(await admin.put(`${pagePath(made.page.id)}/public-link`, { includeSubpages: false }));
+    const visitor = new Client(app);
+    const pageUrl = `/api/public/${link.token}/pages/${made.page.id}`;
+    expect(ok(await visitor.get(pageUrl)).page.body).toMatchObject({ pageType: "file", url: `${pageUrl}/file` });
+    await fileStore(app.config.dataDir).remove(made.body.attachmentId);
+    const page = ok(await visitor.get(pageUrl)).page;
+    expect(page).toMatchObject({ id: made.page.id, pageType: "file" });
+    expect(page.body).toBeUndefined();
+    expect((await visitor.get(`${pageUrl}/file`)).statusCode).toBe(404);
   });
 
   it("serves only the original PDF to an authorized public link, with ranges and no reader data", async () => {

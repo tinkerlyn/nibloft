@@ -95,7 +95,7 @@ export async function readSession(): Promise<PublicUser | null> {
 }
 
 export async function signOut(confirmSignOut: (message: string) => boolean = (message) => window.confirm(message)): Promise<boolean> {
-  if (hasPendingSignOut() || !confirmSignOut(t("offline.confirmSignOut"))) return false;
+  if (hasPendingSignOut() || !confirmSignOut(t("surfaceSync.confirmSignOut"))) return false;
   discardSessionRead();
   setPendingSignOut(true);
   await retrySignOut();

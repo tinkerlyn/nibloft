@@ -37,6 +37,10 @@ export function Popover({ anchor, onClose, children, width: wanted = 260 }: { an
       if (target instanceof Element && openedLater(target.closest(".nt-pop"))) return;
       if (ref.current && !ref.current.contains(target) && !anchor?.contains(target)) onClose();
     };
+    // A press that a canvas takes for itself (an ink surface cancels pointerdown) is followed by no mousedown.
+    const onTakenPress = (e: PointerEvent) => {
+      if (e.defaultPrevented) onDown(e);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       const pops = document.querySelectorAll(".nt-pop");
@@ -46,9 +50,11 @@ export function Popover({ anchor, onClose, children, width: wanted = 260 }: { an
       onClose();
     };
     document.addEventListener("mousedown", onDown);
+    document.addEventListener("pointerdown", onTakenPress);
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("pointerdown", onTakenPress);
       document.removeEventListener("keydown", onKey);
     };
   }, [anchor, onClose]);

@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
+import Database from "better-sqlite3";
 import yazl from "yazl";
 import { backupScheduleInput, nextOccurrence, t, type BackupSchedule, type BackupScheduleInput } from "@nibloft/shared";
 import { HttpError } from "./http.js";
@@ -34,6 +35,14 @@ export async function fullBackupZip(app: FastifyInstance) {
   };
   try {
     await app.db.$client.backup(snapshot);
+    const copy = new Database(snapshot);
+    try {
+      copy.pragma("synchronous = FULL");
+      copy.prepare("UPDATE sync_instance SET rotate_on_start = 1 WHERE id = 1").run();
+      copy.pragma("wal_checkpoint(TRUNCATE)");
+    } finally {
+      copy.close();
+    }
     const zip = new yazl.ZipFile();
     zip.addFile(snapshot, "nibloft.db");
     const addDir = (dir: string, prefix: string) => {

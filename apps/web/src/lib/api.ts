@@ -12,6 +12,8 @@ import {
   type RelatedRow,
 } from "@nibloft/shared";
 
+import { changingSession } from "./session-change";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -54,6 +56,7 @@ interface RequestOptions {
   method?: string;
   body?: unknown;
   idempotencyKey?: string;
+  syncIncarnation?: string;
   signal?: AbortSignal;
 }
 
@@ -77,20 +80,27 @@ export function apiIfChanged<T>(path: string, etag: string | null | undefined) {
 }
 
 async function request<T>(path: string, init: RequestOptions & { etag?: string | null }) {
+  const changesSession =
+    (init.method === "POST" &&
+      (["/auth/login", "/auth/login/2fa", "/auth/login/passkey", "/auth/logout", "/setup"].includes(path) || /^\/invitations\/[^/]+\/accept$/.test(path))) ||
+    (path === "/auth/me" && (init.method === "DELETE" || (init.method === "PATCH" && !!(init.body as { newPassword?: string } | undefined)?.newPassword)));
   let res: Response;
   const headers: Record<string, string> = {};
   if (init.body !== undefined) headers["content-type"] = "application/json";
+  if (init.syncIncarnation) headers["X-Nibloft-Sync-Incarnation"] = init.syncIncarnation;
   if (init.idempotencyKey) headers["Idempotency-Key"] = init.idempotencyKey;
   if (init.etag) headers["if-none-match"] = init.etag;
   try {
-    res = await fetch(`/api${path}`, {
-      method: init.method ?? "GET",
-      credentials: "same-origin",
-      cache: path === "/auth/me" ? "no-store" : undefined,
-      headers,
-      signal: init.signal,
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-    });
+    const send = () =>
+      fetch(`/api${path}`, {
+        method: init.method ?? "GET",
+        credentials: "same-origin",
+        cache: path === "/auth/me" ? "no-store" : undefined,
+        headers,
+        signal: init.signal,
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      });
+    res = await (changesSession ? changingSession(send) : send());
   } catch {
     if (init.signal?.aborted) throw init.signal.reason;
     setReachable(false);

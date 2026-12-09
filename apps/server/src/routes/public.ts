@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { eq, inArray } from "drizzle-orm";
 import { isTypedPage } from "../page-types.js";
 import { filePageOriginal } from "../file-pages.js";
+import { fileStore } from "../files.js";
 import { attachments, pages, publicLinks } from "../db/schema.js";
 import { fetchModeOf, sendAttachment } from "../attachments.js";
 import { imageWidth, sendImageVariant } from "../image-variants.js";
@@ -11,6 +12,9 @@ import { verifyPassword } from "../auth/password.js";
 import { isExpired, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { getChain, getPageRole, isTrashed } from "../permissions.js";
 import { inlineSyncedBlocks } from "../synced-blocks.js";
+import { secretKey } from "../secrets.js";
+import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimit } from "../surface-reads.js";
+import { surfaceHead } from "../surface-store.js";
 import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
 import { enrichRows, listProperties, listViews, loadDatabase, toRow } from "../databases.js";
 import {
@@ -93,6 +97,31 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return walk(p?.content as ProseMirrorNode | null);
   };
 
+  const surfaceRate = surfaceRateLimit(120);
+  const surfaceKey = secretKey(app.config.appSecret, "nibloft-surface-continuation-v1");
+  const surfaceAccess = (req: FastifyRequest<{ Params: { token: string; pageId: string } }>, reply: FastifyReply) => {
+    reply.header("cache-control", "no-store");
+    surfaceRate(req.ip, reply);
+    const link = resolve(req, reply);
+    if (!inScope(link, req.params.pageId)) throw notFound();
+    const page = getPageMeta(db, req.params.pageId);
+    if (!page) throw notFound();
+    return { link, head: surfaceHead(db, page, req.log) };
+  };
+
+  app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/surface", async (req, reply) => {
+    const manifest = db.transaction(() => surfaceManifest(db, surfaceAccess(req, reply).head));
+    return sendSurfaceManifest(req, reply, manifest);
+  });
+
+  app.get<{ Params: { token: string; pageId: string; scopeId: string } }>("/:token/pages/:pageId/surface/scopes/:scopeId/items", async (req, reply) => {
+    const answer = db.transaction(() => {
+      const { link, head } = surfaceAccess(req, reply);
+      return surfaceItemsPage(db, head, req.params.scopeId, req.url, surfaceKey, JSON.stringify(["public", link.token]), true);
+    });
+    return reply.send(answer);
+  });
+
   const fileAttachment = (id: string) => {
     const owner = db
       .select({ kind: pages.kind, pageType: pages.pageType })
@@ -172,7 +201,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   const publicProperties = <T extends { config: { button?: unknown } }>(properties: T[]): T[] =>
     properties.map((p) => (p.config.button ? { ...p, config: { ...p.config, button: undefined } } : p));
 
-  const publicPage = (link: typeof publicLinks.$inferSelect, p: typeof pages.$inferSelect) => {
+  const publicPage = async (link: typeof publicLinks.$inferSelect, p: typeof pages.$inferSelect) => {
     let row = null;
     if (p.kind === "row" && p.parentId) {
       const properties = listProperties(db, p.parentId);
@@ -181,7 +210,14 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       row = { properties: publicProperties(properties), values: data.values, related, rollupTargets };
     }
     const filePage = resolvePageType(p.kind, p.pageType) === "file";
-    const file = filePage ? filePageOriginal(db, p.id) : undefined;
+    const original = filePage ? filePageOriginal(db, p.id) : undefined;
+    // The frame only offers a PDF that the file route can serve: the stored bytes may be gone (a damaged or partial restore).
+    const stored = original
+      ? await fileStore(app.config.dataDir)
+          .size(original.id)
+          .catch(() => null)
+      : null;
+    const file = original && stored === original.size ? original : undefined;
     const body: PublicFileBody | undefined = file
       ? {
           pageType: "file",
@@ -226,7 +262,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const page = db.select().from(pages).where(eq(pages.id, req.params.pageId)).get();
     if (!page) throw notFound();
     if (resolvePageType(page.kind, page.pageType) === "file") reply.header("cache-control", "private, no-store");
-    return { page: publicPage(link, page) };
+    return { page: await publicPage(link, page) };
   });
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/file", async (req, reply) => {

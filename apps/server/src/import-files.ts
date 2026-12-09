@@ -13,7 +13,8 @@ import { appendContent, writeContent, type Collab, type ProseMirrorNode } from "
 import { assignUniqueIds } from "./databases.js";
 import { assertMayHaveChildren } from "./page-types.js";
 import { importFileInterchange } from "./import-file-pages.js";
-import { notFound } from "./http.js";
+import { isSurfaceArchiveName, unsupportedSurfaceImport } from "./surface-export.js";
+import { HttpError, notFound } from "./http.js";
 import { requirePageRole } from "./permissions.js";
 import { nextPosition } from "./pages.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "./import.js";
@@ -183,6 +184,10 @@ async function unzip(
         return;
       }
       const full = prefix ? `${prefix}/${name}` : name;
+      if (isSurfaceArchiveName(full)) {
+        reject(unsupportedSurfaceImport());
+        return;
+      }
       if (SKIPPED.test(full)) {
         zip.readEntry();
         return;
@@ -241,7 +246,7 @@ async function unzip(
     try {
       out.push(...(await unzip(n.disk, n.path, workDir, limits, state, note)));
     } catch (e) {
-      if (e instanceof ImportLimitError) throw e;
+      if (e instanceof ImportLimitError || e instanceof HttpError) throw e;
       note("unreadable", { where: n.path || path.basename(n.disk) });
     }
   }
@@ -439,7 +444,7 @@ async function readUploads(o: FileImportOptions, note: (what: string, detail?: N
       try {
         files = await unzip(up.disk, "", o.workDir, o.limits, state, note);
       } catch (e) {
-        if (e instanceof ImportLimitError) throw e;
+        if (e instanceof ImportLimitError || e instanceof HttpError) throw e;
         note("unreadable", { where: name });
         files = [];
       }
@@ -489,6 +494,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
 
   // --- 1. The files, archives unpacked ----------------------------------------------------------
   step("read", o.uploads.length);
+  if (o.uploads.some(({ name }) => isSurfaceArchiveName(name))) throw unsupportedSurfaceImport();
   if (await importFileInterchange(o, note)) return;
   if (o.parentId && requirePageRole(db, o.userId, o.parentId, "editor").page.kind !== "page") throw notFound();
   const { roots, word } = await readUploads(o, note);
@@ -808,8 +814,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
               return { src: file?.url ?? "" };
             }),
           });
-          for (const m of result.messages)
-            note(m.type === "warning" ? "wordFormatting" : "unreadable", { where: n.file.path, info: m.message.slice(0, 200) });
+          for (const m of result.messages) note(m.type === "warning" ? "wordFormatting" : "unreadable", { where: n.file.path, info: m.message.slice(0, 200) });
           doc = parseHtml(result.value, { ...htmlOptions, title: n.title ?? n.name }).doc;
         }
       }

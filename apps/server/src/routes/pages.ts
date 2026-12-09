@@ -60,6 +60,11 @@ import { assertUnlocked, lockedError } from "../locks.js";
 import { releaseCoverFile } from "../covers.js";
 import { canReadSynced, inlineSyncedBlocks } from "../synced-blocks.js";
 import { assertJsonPageType, creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
+import type { SurfaceBodyDescriptor } from "@nibloft/surface";
+import { newUnreservedPageId, offlineSurfaceCreate, checkOfflineCreate, recordOfflineCreate } from "../surface-creation.js";
+import { surfaceDescriptor } from "../surface-store.js";
+import { surfaceReadLimit } from "../surface-reads.js";
+import { recheckRequest } from "../request-credentials.js";
 import { audit, personTarget } from "../audit.js";
 
 const contentBody = z.object({ markdown: z.string().max(2_000_000).optional(), content: z.unknown().optional() }).passthrough();
@@ -76,10 +81,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const raw = req.body as { pageType?: unknown } | null;
     const type = declaredPageType(raw);
     // Keep File requests out of the JSON schema while returning the specific route error.
-    const input = parseBody(createPageInput, type === "file" ? { ...raw, pageType: undefined } : raw);
+    const offline = offlineSurfaceCreate(req, type, user.id);
+    const input = parseBody(createPageInput, offline ? { ...raw, linkInParent: false } : type === "file" ? { ...raw, pageType: undefined } : raw);
     const content = parseBody(contentBody, raw ?? {});
     const body = contentInput(content, user.id, true);
-    const key = readCreationKey(req);
+    const key = offline ? undefined : readCreationKey(req);
     const receipt = key
       ? creationReceipt(user.id, key, {
           route: "page",
@@ -99,7 +105,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         requireWorkspaceRole(tx, user.id, input.workspaceId, CAN_CREATE_ROOT_PAGES);
       }
       assertJsonPageType(tx, type, input.templateId, input.workspaceId);
-      if (type && type !== "document" && body) throw new HttpError(400, "validation", t("error.typedCreateContent"));
+      if (type && type !== "document" && (content.content !== undefined || content.markdown !== undefined))
+        throw new HttpError(400, "validation", t("error.typedCreateContent"));
     };
     const finish = async (page: { id: string; parentId: string | null; title: string }, stored: ProseMirrorNode | null) => {
       if (stored) app.collab.storeHooks.onStored?.(page.id, stored);
@@ -158,30 +165,32 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const { page, created, stored } = db.transaction(
-      (tx) => {
-        const previous = findCreation(tx, receipt);
-        if (previous) return { page: previous, created: false, stored: null };
-        checkDestination(tx);
-        const page = tx
-          .insert(pages)
-          .values({
-            id: randomUUID(),
-            workspaceId: input.workspaceId,
-            parentId: input.parentId,
-            title: input.title,
-            icon: input.icon ?? null,
-            position: nextPosition(tx, input.workspaceId, input.parentId),
-            pageType: type === "document" ? null : type,
-            createdBy: user.id,
-          })
-          .returning()
-          .get();
-        initJsonBody(tx, page);
-        const stored = body ? writeInitialContent(tx, page.id, body) : null;
-        if (stored) recordAgentVersion(tx, page.id, stored, user.id);
-        recordCreation(tx, receipt, page.id);
-        return { page, created: true, stored };
-      },
+      (tx) =>
+        recheckRequest(tx, req, () => {
+          const previous = offline ? checkOfflineCreate(tx, offline) : findCreation(tx, receipt);
+          if (previous) return { page: previous, created: false, stored: null };
+          checkDestination(tx);
+          const page = tx
+            .insert(pages)
+            .values({
+              id: offline?.id ?? newUnreservedPageId(tx),
+              workspaceId: input.workspaceId,
+              parentId: input.parentId,
+              title: input.title,
+              icon: input.icon ?? null,
+              position: nextPosition(tx, input.workspaceId, input.parentId),
+              pageType: type === "document" ? null : type,
+              createdBy: user.id,
+            })
+            .returning()
+            .get();
+          initJsonBody(tx, page, offline?.initialSheetId);
+          const stored = body ? writeInitialContent(tx, page.id, body) : null;
+          if (stored) recordAgentVersion(tx, page.id, stored, user.id);
+          if (offline) recordOfflineCreate(tx, offline);
+          else recordCreation(tx, receipt, page.id);
+          return { page, created: true, stored };
+        }),
       { behavior: "immediate" },
     );
     req.creationReplay = !created;
@@ -204,10 +213,22 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     throw new HttpError(400, "invalid_input", t("error.contentMissing"));
   };
 
-  app.get<{ Params: { id: string } }>("/:id/body", async (req): Promise<PageBody> => {
+  app.get<{ Params: { id: string } }>("/:id/body", async (req, reply): Promise<PageBody | SurfaceBodyDescriptor> => {
     const user = requireUser(req);
-    const { page, role } = requirePageRole(db, user.id, req.params.id, "viewer");
-    const pageType = resolvePageType(page.kind, page.pageType);
+    const access = db.transaction((tx) =>
+      recheckRequest(tx, req, (userId) => {
+        const { page, role } = requirePageRole(tx, userId, req.params.id, "viewer");
+        const pageType = resolvePageType(page.kind, page.pageType);
+        if (pageType === "notebook" || pageType === "whiteboard") {
+          surfaceReadLimit(db, user.id, reply);
+          reply.header("cache-control", "private, no-cache");
+          return { body: surfaceDescriptor(tx, page, role, req.log) };
+        }
+        return { page, role, pageType };
+      }),
+    );
+    if (access.body) return access.body;
+    const { page, role, pageType } = access;
     if (pageType === "document") return { pageType, schemaVersion: 1, content: `/api/pages/${page.id}/content` };
     if (pageType === "file") return readFileBody(db, app.config.dataDir, page, role);
     return { pageType, schemaVersion: 1, unsupported: true };

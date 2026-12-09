@@ -58,6 +58,8 @@ import { createUpdates, currentVersion, type Updates } from "./updates.js";
 import { updateRoutes } from "./routes/updates.js";
 import { whatsNewRoutes } from "./routes/whats-new.js";
 import { createLiveEvents, liveEventRoutes, type LiveEvents } from "./events.js";
+import { startSurfaceMaintenance } from "./surface-maintenance.js";
+import { surfaceRoutes } from "./routes/surfaces.js";
 import { iconRoutes } from "./routes/icons.js";
 import { libraryRoutes } from "./routes/library.js";
 import { userRoutes } from "./routes/users.js";
@@ -109,6 +111,7 @@ declare module "fastify" {
     user: UserRow | null;
     tokenScope: TokenScope | null;
     creationReplay: boolean;
+    surfaceCommitted: boolean;
   }
 }
 
@@ -221,9 +224,7 @@ export async function buildApp(opts: {
   const app = Fastify({
     logger: opts.logger ?? false,
     // The local session request carries a one-time sign-in ticket in its URL.
-    logController: opts.config.desktop
-      ? new LogController({ disableRequestLogging: (req) => req.url.split("?", 1)[0] === "/api/desktop/session" })
-      : undefined,
+    logController: opts.config.desktop ? new LogController({ disableRequestLogging: (req) => req.url.split("?", 1)[0] === "/api/desktop/session" }) : undefined,
     trustProxy: opts.config.trustProxy ?? DEFAULT_TRUST_PROXY,
     bodyLimit: 5 * 1024 * 1024,
   });
@@ -243,6 +244,7 @@ export async function buildApp(opts: {
   app.decorateRequest("user", null);
   app.decorateRequest("tokenScope", null);
   app.decorateRequest("creationReplay", false);
+  app.decorateRequest("surfaceCommitted", false);
   const tokenLimiter = rateLimiter(TOKEN_REQUESTS_PER_MINUTE);
   // Reads the text of attached files in the background, for search.
   const extractor = createExtractor(opts.db, opts.config.dataDir, app.log);
@@ -288,7 +290,9 @@ export async function buildApp(opts: {
   const backupRunner = createBackups(app);
   app.decorate("backups", backupRunner);
   app.addHook("onClose", async () => backupRunner.stop());
-  // Tells open tabs when the page tree changes.
+  const stopSurfaceMaintenance = startSurfaceMaintenance(opts.db, app.log);
+  app.addHook("onClose", async () => stopSurfaceMaintenance());
+  // Tells open tabs when the page tree or surface changes.
   const liveEvents = createLiveEvents(opts.db);
   app.decorate("liveEvents", liveEvents);
   app.addHook("preClose", async () => liveEvents.stop());
@@ -398,7 +402,7 @@ export async function buildApp(opts: {
     const scope = req.tokenScope;
     if (!scope || !req.user || req.creationReplay || reply.statusCode >= 400) return payload;
     let action = agentAction(req.method, req.routeOptions.url);
-    if (!action) return payload;
+    if (!action || (action === "surface.edit" && !req.surfaceCommitted)) return payload;
     const params = req.params as { id?: string; rowId?: string; pageId?: string };
     // The page changed, or the one made (named in the answer).
     let pageId = params.rowId ?? params.pageId ?? params.id ?? null;
@@ -429,6 +433,19 @@ export async function buildApp(opts: {
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof HttpError) {
       return reply.status(err.statusCode).send({ ...err.data, error: err.code, message: err.message });
+    }
+    if (/\/surface(?:\/|$)/.test(req.routeOptions.url ?? "")) {
+      const code = (err as { code?: string }).code;
+      const say = (key: "error.surfaceTooLarge" | "error.invalidInput" | "error.surfaceBusy") => withLocale(requestLocale(req), () => t(key));
+      if (code === "FST_ERR_CTP_BODY_TOO_LARGE") return reply.code(413).send({ error: "payload_too_large", message: say("error.surfaceTooLarge") });
+      if (code === "FST_ERR_CTP_INVALID_JSON_BODY" || code === "FST_ERR_CTP_EMPTY_JSON_BODY") {
+        return reply.code(400).send({ error: "invalid_input", message: say("error.invalidInput") });
+      }
+      if (code?.startsWith("SQLITE_BUSY"))
+        return reply
+          .code(503)
+          .header("retry-after", "1")
+          .send({ error: "busy", message: say("error.surfaceBusy") });
     }
     const { statusCode, message } = err as { statusCode?: number; message?: string };
     if (statusCode && statusCode < 500) {
@@ -476,6 +493,7 @@ export async function buildApp(opts: {
   await app.register(workspaceRoutes, { prefix: "/api/workspaces" });
   await app.register(pageRoutes, { prefix: "/api/pages" });
   await app.register(filePageRoutes, { prefix: "/api" });
+  await app.register(surfaceRoutes, { prefix: "/api" });
   await app.register(libraryRoutes, { prefix: "/api/pages" });
   await app.register(commentRoutes, { prefix: "/api" });
   await app.register(syncedBlockRoutes, { prefix: "/api" });

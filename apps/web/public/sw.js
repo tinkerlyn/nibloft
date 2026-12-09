@@ -91,7 +91,7 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/collab")) return;
 
   if (url.pathname.startsWith("/api/")) {
-    if (NOT_KEPT.test(url.pathname)) return;
+    if (NOT_KEPT.test(url.pathname) || /^\/api\/(?:public\/[^/]+\/)?pages\/[^/]+\/surface(?:\/|$)/.test(url.pathname)) return;
     const version = apiVersion;
     // Keep API copies under the worker's control, including files opened in a new tab.
     const network = fetch(req, { cache: "no-store" });

@@ -3,10 +3,11 @@
 A map of the code for whoever wants to read it, fork it or write a plugin. To run it, see
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
-- [The three packages](#the-three-packages)
+- [The four packages](#the-four-packages)
 - [A request, from the browser to the database](#a-request-from-the-browser-to-the-database)
 - [Who can see what](#who-can-see-what)
 - [Page content and collaborative editing](#page-content-and-collaborative-editing)
+- [Page types and the surface store](#page-types-and-the-surface-store)
 - [Annotations of files](#annotations-of-files)
 - [Databases](#databases)
 - [Work that runs by itself](#work-that-runs-by-itself)
@@ -16,11 +17,12 @@ A map of the code for whoever wants to read it, fork it or write a plugin. To ru
 - [Tests](#tests)
 - [Where to look](#where-to-look)
 
-## The three packages
+## The four packages
 
 ```
 packages/shared   What the server and the web app must agree on: request shapes (zod), types, the formula
                   engine, filters and sorts of views, dates in plain words, translations (en, fr).
+packages/surface  The ink codec and geometry, surface wire types, validators and ordering helpers.
 apps/server       The API (Fastify), the database (SQLite through Drizzle), collaborative editing (Hocuspocus),
                   background work, the plugins that ship with the app.
 apps/web          The interface (React, Vite, Tailwind, TipTap), built to static files that the server serves.
@@ -82,14 +84,56 @@ Three things sit beside it:
 
 ## Page content and collaborative editing
 
-A page's content is a Yjs document, stored as a blob in the `pages` table (`content_state`). `collab.ts` runs
+A Document's content is a Yjs document, stored as a blob in the `pages` table (`content_state`). `collab.ts` runs
 Hocuspocus on a websocket: each editor sends its changes, they are merged without conflict and saved. On every
 save the server also keeps the content as ProseMirror JSON (for exports, public pages, the API's Markdown) and as
 plain text (for search, SQLite FTS5). Those two are derived: only the Yjs document is the truth.
 
-Anything on the server that writes into a page (the API's Markdown, the MCP server, buttons, the import through an API)
-goes through `writeContent` in `collab.ts`, so that people with the page open see the change arrive like anyone
+Server-side writes to an existing Document (including the API's Markdown and MCP content tools) use
+`writeContent` or `appendContent` in `collab.ts`, so that people with the page open see the change arrive like anyone
 else's. `markdown.ts` and `markdown-in.ts` turn content into Markdown and back; `history.ts` keeps versions.
+
+## Page types and the surface store
+
+`pages.kind` is the structural role (`page`, `row`, `database` or `block`). The nullable `pages.page_type` column
+chooses the body of a page or row. SQL NULL is the original Document body for those two kinds. Databases and
+synced blocks keep their structural APIs. The frame, permissions and row properties stay in the existing model.
+See [Page types](PAGE_TYPES.md) for discovery and the body descriptor.
+
+The server's `page-types.ts` holds the supported types, creation switches and guards for typed leaves and Document
+operations. JSON body creators register there. `surface-store.ts` registers Notebook and Whiteboard creation, and the
+page and row routes call those creators inside the frame transaction. Files use their own multipart creation route
+and write a `file_page_bodies` mapping to the primary PDF attachment in the frame transaction. The original uses the
+same local or S3 storage as other attachments and the existing PDF reader.
+
+A new type needs a shared declaration, a supported-type and creation policy entry, a versioned descriptor, and a
+transactional body initializer or dedicated creation route. Add its copy and export handling and decide what its
+public projection and search index contain. Keep its writes out of Document storage and cover trash, restore,
+purge, backups and legacy sync. Register a web body once it can open the descriptor.
+
+`surface_heads` holds each drawing's epoch generation, sequence and counters. `surface_scopes` holds its ordered
+Notebook sheets or single Whiteboard board. `surface_items` holds payloads, packed ink and tombstones.
+`surface_receipts` answers retries. The retired-id tables and `surface_create_keys` protect ids across purges.
+`surface-ops.ts` applies each operation in a savepoint and commits its receipt with its changes.
+`surface-reads.ts` pages and authenticates continuations. `surface-maintenance.ts` purges old state and indexes text.
+`events.ts` sends hints about committed head changes. See [Surface sync](SURFACE_SYNC.md) for the wire contract
+and storage schema.
+
+The `@nibloft/surface` package has no runtime dependencies and imports nothing from the rest of the repository.
+It implements [the ink format](INK_FORMAT.md), geometry, payload and operation validators, and order and id helpers.
+Both client and server use it without pulling in each other's code.
+
+| Existing path | Typed pages and rows |
+| --- | --- |
+| Collaboration, Document content and history | `collab.ts` refuses typed rooms at authentication and guards loading and storing. The content and history routes return `409 unsupported_page_type`; surface item history is limited to sync state and sheet restoration. |
+| Templates and copies | Typed records cannot be templates or receive a Document template. `templates.ts` can copy typed content, including descendants of Document templates, after checking creation policy. File originals get independent attachment ids and objects. Surface copies get fresh live scopes and items, without receipts or tombstones. |
+| Export and import | `export.ts` writes typed Markdown stubs plus File originals and their manifest, or a Notebook or Whiteboard JSON sidecar. Database JSON exposes row types. File interchange imports File pages or rows, ordinary imports create Documents, and the file importer refuses surface archives. |
+| Search | The page and cell index includes typed frames. File extraction indexes the PDF as an attachment, with its owning page's type in search results. Surface text and sticky notes project into the page text index. Handwriting has no text projection. |
+| Public links | `routes/public.ts` returns the typed frame with `content: null`. A File gets a scoped URL for its original. Notebooks and Whiteboards have an author-free public manifest and item projection. |
+| REST tokens and MCP | The route allowlist and normal page checks apply to private body reads and writes. MCP reads typed metadata and row cells, creates enabled Notebook or Whiteboard frames, and uses the Document guards for Markdown writes. See [API](API.md) and [MCP](MCP.md). |
+| Buttons and automations | Row actions work through the existing cell routes, including on typed rows. Create steps use ordinary page and row creation. A create-page step below a typed leaf fails the page-route guard. New File and surface rows use the normal row-added automation path. |
+| Backups | `backups.ts` includes the SQLite bodies, maps and receipts in its snapshot. The copy carries an incarnation-rotation marker. Local storage backups also include files. S3 objects need their own matching restore point. See [Deployment](DEPLOYMENT.md#restoring-notebook-and-whiteboard-sync). |
+| Desktop sync | `sync.ts` and `desktop-sync.ts` refuse spaces containing typed pages, even in trash. Creation of typed pages is blocked in spaces linked by the legacy protocol. |
 
 ## Annotations of files
 
@@ -154,7 +198,15 @@ key, and the existing events stream can send plugin messages to one person's tab
 - Data comes through TanStack Query (`lib/queries.ts`, `lib/api.ts`); the server pushes "this changed" events
   (`lib/live.ts`) that refresh what is on screen.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content
-  merges when the connection returns (Yjs), database changes wait in a queue and are replayed in order.
+  merges when the connection returns (Yjs for Documents), and ordinary database changes wait in a queue and are replayed in order.
+- `page-types/registry.ts` maps type strings to lazy authenticated and public bodies. `TypedPage.tsx` picks the body and
+  keeps the shared `SurfaceFrame.tsx` visible during loading or fallback. The frame handles title and icon, row properties,
+  comments, navigation and actions. File and Notebook bodies are registered here.
+- `surface/ink/` handles pointer input, sample capture, outlines, rendering and erasing. `surface/notebook/` contains
+  sheet layout, controls, thumbnails and print. In `surface/sync/`, `engine.ts` coordinates pulls and writes over
+  `transport.ts`, `model.ts` projects the gesture journal over committed reads, `storage.ts` persists them in IndexedDB
+  and coordinates writers, and `recovery.ts` prepares explicit reapplication of conflicted work. `useSurfaceStore.ts`
+  connects the engine to React.
 - Split view (`components/SplitView.tsx`, `lib/panes.ts`): the places of the app are listed once (`routes.tsx`) and
   drawn by the main pane, which the address bar drives, and by an optional side pane. The side pane has a router of its
   own (the outer one's location and routes are hidden from it, since React Router refuses a router in another), whose
@@ -179,6 +231,7 @@ have unit tests in the same folder (`formula.test.ts`, `views.test.ts`…). `pnp
 | a request's shape | `packages/shared/src/*.ts` (the zod schema), then the route |
 | a button or automation step | `packages/shared/src/buttons.ts`, `apps/server/src/buttons.ts` |
 | an editor block | `apps/web/src/editor/` |
+| typed bodies and the drawing protocol | `apps/server/src/page-types.ts`, `apps/web/src/page-types/`, [Surface sync](SURFACE_SYNC.md) |
 | annotations of files, the reader's sync | `apps/server/src/annotations.ts`, `packages/shared/src/annotations.ts`, [READER.md](READER.md) |
 | a database view or cell | `apps/web/src/database/`, `packages/shared/src/views.ts` |
 | the instance's options | `packages/shared/src/settings.ts`, `apps/server/src/settings.ts` |

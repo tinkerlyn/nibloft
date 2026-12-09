@@ -12,6 +12,9 @@ Nibloft is a self-hosted web app with a single administrator (the owner), who in
 
 - **Pages made of blocks**: text, headings, to-dos, toggles, tabs, callouts, tables, code, equations, Mermaid diagrams,
   drawings, images, files and embeds. Live collaboration, comments, mentions, page history and templates.
+- **Pages of other kinds**: a page or a database row can also be a [PDF, a handwritten notebook or a
+  whiteboard](docs/PAGE_TYPES.md), opened directly and shared, commented and organised like any page. An administrator
+  switches each kind on.
 - **Databases**: table, board, list, gallery, calendar and timeline views, with filters, sorts, groups, formulas,
   relations, rollups, sub-items and dependencies.
 - **Finding things**: search across pages and the text of attached PDFs and images (OCR), backlinks, a graph, and a
@@ -101,6 +104,7 @@ landing/         Static landing page for nibloft.com (Cloudflare Worker), outsid
 | [Deployment](docs/DEPLOYMENT.md) | Docker, variables, updates, HTTPS and security, S3 storage, passkeys, e-mail, imports |
 | [Writing, finding and printing](docs/EDITOR.md) | Editor, equations, tabs, synced blocks, linked views, tasks, search, guests, public links |
 | [Databases](docs/DATABASES.md) | Sub-items and dependencies |
+| [Page types](docs/PAGE_TYPES.md) | File, Notebook and Whiteboard pages; the [sync contract](docs/SURFACE_SYNC.md) and [ink format](docs/INK_FORMAT.md) for other clients |
 | [Timer and time tracking](docs/TIMER.md) | Timer modes, personal trackers and templates |
 | [Buttons](docs/BUTTONS.md) | Buttons, automations and forms |
 | [AI assistant](docs/AI_ASSISTANT.md) | Services, settings and privacy |

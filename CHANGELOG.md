@@ -21,6 +21,25 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
   the API reports each page's type and what the server offers, and File creation can be retried safely. See
   [Page types](docs/PAGE_TYPES.md).
 
+- **Notebook pages**: a page or a database row can be a notebook of handwritten sheets. Choose Notebook beside New
+  page or New row and it opens on its first sheet, A4 portrait with ruled lines. Write with the pen, mark with the
+  highlighter, rub out with the eraser, undo and redo, and choose blank, ruled, grid or dotted paper for each sheet.
+  The sheets are listed at the side as small pictures, where you add, duplicate, reorder and delete them. What you
+  write is saved as you go and reaches other people who have the notebook open within seconds. Without a connection,
+  your strokes are kept on the device and sent when it is back. A locked page, a viewer and a public link show the
+  notebook without the tools. Duplicating copies the sheets, and exports carry the notebook as a data file beside the
+  page. Search finds a notebook by its title, not by its handwriting.
+- **Whiteboard pages**: a page or a database row can be a whiteboard, a canvas without edges. Move around it by
+  dragging and zoom with the wheel, a pinch or the zoom control. Draw with the pen and highlighter, and add sticky
+  notes, text, rectangles, ellipses, lines and arrows; select items to move, resize, restyle, reorder, duplicate or
+  delete them. Changes are saved as you go, reach other people within seconds and wait on the device while you are
+  offline. Search finds a whiteboard by its title and by the text of its notes.
+- **Notebook and Whiteboard are switched on per type**, like File pages, in Administration › Page types. Both hold no
+  subpages and keep their type for good. Page history, templates, Markdown export of the content and the block editor
+  tools of connected AI assistants do not apply to them: each of those answers with a clear refusal instead of an
+  empty document. For programs, the content is read and written through a documented sync interface with safe
+  retries, described in [Surface sync](docs/SURFACE_SYNC.md) and [Ink format](docs/INK_FORMAT.md).
+
 - **More places for plugins**. Enabled plugins can add a widget that follows you through the app, a sidebar button
   you can hide in Appearance, commands in the palette and a section in My account. Plugin authors can read the
   focused page and signed-in person, open an app path in the focused pane, keep personal settings, send live updates

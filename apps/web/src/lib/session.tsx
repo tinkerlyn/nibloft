@@ -3,8 +3,9 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { currentLocale, setDateOrder, type PublicUser } from "@nibloft/shared";
 import { api } from "./api";
 import { setLocale } from "./i18n";
-import { isOfflineDataPaused, setFlushedHandler, startOfflineSync, subscribeToOfflinePause } from "./offline";
+import { canUseOfflineOwner, isOfflineDataPaused, setFlushedHandler, startOfflineSync, subscribeToOfflinePause } from "./offline";
 import { discardSessionRead, hasPendingSignOut, readSession, subscribeToSignOut } from "./session-actions";
+import { startSurfaceOutbox } from "../surface/sync/outbox";
 
 let syncStarted = false;
 
@@ -49,6 +50,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     syncStarted = true;
     setFlushedHandler(() => void qc.invalidateQueries());
     startOfflineSync();
+  }, [userId, qc]);
+
+  useEffect(() => {
+    if (!userId) return;
+    return startSurfaceOutbox(
+      userId,
+      () => getSessionUser()?.id === userId && canUseOfflineOwner(userId),
+      () => void qc.invalidateQueries({ queryKey: ["me"] }),
+    );
   }, [userId, qc]);
 
   useEffect(() => {

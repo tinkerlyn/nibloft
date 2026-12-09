@@ -30,6 +30,27 @@ They go to:
 
 "Back up now" tries the destination at once; the page shows the next run and how the last one went.
 
+### Enabling page types
+
+In **Administration › Page types**, turn on **File**, **Notebook** or **Whiteboard** independently. All three are
+off by default. These switches control creation, including copies and imports that would create a disabled type.
+Existing pages still follow their usual access, lock, sharing and trash rules. Documents remain available.
+Administrators using the HTTP API can update the `pageTypes` settings described in [Page types](PAGE_TYPES.md#discovery-and-instance-switches).
+
+### Restoring Notebook and Whiteboard sync
+
+Stop Nibloft before restoring. Replace the database and its sidecars as a unit. For a backup ZIP, remove the
+previous database's `nibloft.db-wal` and `nibloft.db-shm` before starting on the extracted database. Nibloft
+rotates the surface sync incarnation on the first startup from a ZIP it created with surface sync support.
+
+For a raw SQLite restore, a backup without the rotation marker or any filesystem snapshot rollback (including ZFS),
+keep client traffic paused. Restore the selected snapshot
+with Nibloft stopped, then start the server once with `NIBLOFT_ROTATE_SYNC_INCARNATION=1` in the container
+environment. Add the variable to the service's environment in Compose or use the equivalent in your supervisor.
+Verify that the authenticated `GET /api/capabilities` response has a new `surfaceSync.incarnation`. Remove the
+variable from the service configuration and resume client access after startup succeeds. Leaving the variable set
+rotates the incarnation on every boot. Clients use the new incarnation to reconcile offline work against the restored data.
+
 ## Environment variables
 
 | Variable | Required | Description |
@@ -48,6 +69,7 @@ They go to:
 | `OCR_LANGS` | no | Languages read in images and scanned PDFs, joined by `+` (default `fra+eng`). The image ships French and English; other languages need their `tesseract-ocr-<lang>` package. |
 | `TRUST_PROXY` | no | Which reverse proxies are believed about the visitor's address (`X-Forwarded-For`, `X-Forwarded-Proto`). Default: proxies on the server itself or its private network (10.x, 172.16–31.x, 192.168.x, fc00::/7). `true` trusts any, `false` none, or give a list of addresses and ranges (`203.0.113.4, 198.51.100.0/24`). See [Securing your instance](#securing-your-instance). |
 | `CONTENT_SECURITY_POLICY` | no | Unsafe. Set to `off` only for temporary debugging. The server logs a warning at startup. |
+| `NIBLOFT_ROTATE_SYNC_INCARNATION` | no | Set to `1` for the first startup after restoring a raw database or filesystem snapshot. |
 | `API_RATE_LIMIT` | no | Requests a personal API token can make per minute (default `300`). See [API.md](API.md). |
 | `FILES_S3_BUCKET` … | no | Keeps attached files in an S3-compatible bucket instead of `/data/uploads`. See [Attached files in S3-compatible storage](#attached-files-in-s3-compatible-storage). |
 

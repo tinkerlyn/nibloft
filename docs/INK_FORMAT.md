@@ -171,10 +171,24 @@ alphabet with required padding and zero padding bits. `base64ToBytes` returns `n
 
 ### PencilKit or other page-point sample sources
 
-Flatten the stroke transform and mask into the sampled geometry before converting. If a single source stroke has disjoint visible ranges, capture one canonical
-stroke per range. Pass samples shaped as `{ x, y, width, force?, altitude?, azimuth?, timeOffset? }` to `samplesToPoints`, with the reference page width P in
-the same point units. Use the observed brush size for `width`. Apply the source transform to positions and use the effective stroke width after the transform. A
-scalar width approximates a nonuniformly scaled nib.
+Use unzoomed UIKit points, with the origin at the top left of the sheet, x to the right and y down. Remove the
+view's scroll, zoom and sheet offset first. Let P be the positive, finite width of the sheet in these points, or a
+fixed reference width for a board. One reference width is 1,000 ink units. Use points on both axes with the same
+scale, independent of screen pixel density or sheet height.
+
+Sample the visible parts of the PencilKit path. The mask is in path coordinates before the stroke transform. A
+masked stroke may need one canonical stroke per disjoint visible range, preserving the original sample times. For
+an unmasked stroke, the surface item's optional affine transform can carry `PKStroke.transform` directly: keep the
+linear coefficients and multiply its translations by 1,000 / P. Keep the point data in path-local coordinates in
+that case. On rebuild multiply those translations by P / 1,000 and pass the matrix to `PKStroke`. If flattening
+instead, apply the transform to locations, directions and widths before encoding and leave the item transform
+absent. A scalar diameter approximates a nonuniform nib or a nonuniformly scaled nib.
+
+Pass samples shaped as `{ x, y, width, force?, altitude?, azimuth?, timeOffset? }` to `samplesToPoints`. Use the
+observed diameter from the point's size for `width`, for example the geometric mean of the width and height of a
+noncircular nib. Use a single bridge convention for this conversion. Keep the selected tool's nominal width
+separately, using the same conversion. When importing a stroke without its tool width, choose a representative
+observed width for the nominal field and keep each sample's own diameter.
 
 | Channel                    | Capture                                                                                  | Rebuild               |
 | -------------------------- | ---------------------------------------------------------------------------------------- | --------------------- |
@@ -184,15 +198,43 @@ scalar width approximates a nonuniformly scaled nib.
 | Altitude in radians        | Clamp to [0, π/2], divide by π/2, then multiply by 255 and round                         | (byte / 255) × π/2    |
 | Azimuth in radians         | Wrap to [0, 2π), divide by 2π, then multiply by 256, round and take modulo 256           | (byte / 256) × 2π     |
 
-Use the same half-away rounding above for timing and channels. Azimuth zero points along the positive x-axis and grows toward positive y. The platform bridge
-supplies the direction in this convention and normalizes force if its input is device-specific. Supply force, altitude and azimuth consistently across a stroke.
-Timing must be nondecreasing. Use the creation timestamp as `t0`. Convert the nominal tool width separately with the same scale. In the TypeScript API,
-`pointsToSamples` implements the rebuild mapping. It returns time even if capture supplied none, since v1 always stores dt. Position and width quantization
-occur during encoding, so capture can simplify the original geometry first.
+Use the same half-away rounding above for timing and channels. Azimuth zero points along the positive x-axis and
+grows toward positive y. Altitude is the angle above the drawing plane. If a source reports tilt from the normal,
+use π/2 minus that tilt as altitude. Convert angles to radians first. If touch force has a device-specific scale,
+divide by its known maximum before clipping, and recover native units with the same scale on rebuild. Supply each
+optional channel for every point or omit it throughout. Force and direction are capture metadata. The observed
+diameter determines canonical rendering.
 
-On iPad, use the authored light color when converting native ink to RGBA. `fountain` corresponds to a fountain pen. Map a highlighter to the bridge's closest
-translucent marker and use multiply when rendering canonical ink. Native particle textures, nib aspect ratio, per-sample opacity and the exact PencilKit spline
-or mask are outside this model. A native cache may preserve them if its source strokes still match.
+Take `t0` from the stroke path's creation date, rounded to integer milliseconds since the Unix epoch. Use the
+point's `timeOffset` in seconds from that date. Provided offsets must be finite and nondecreasing from zero,
+including before rounding. On rebuild set the path creation date from `t0 / 1000` seconds since the Unix epoch and
+use `dt / 1000` as each point's offset. In the TypeScript API, `pointsToSamples` implements the rebuild mapping. It
+always returns offsets. Position and width quantisation happen during encoding.
+
+Map PencilKit's `.pen`, `.monoline`, `.fountainPen`, `.pencil` and `.marker` to `pen`, `monoline`, `fountain`,
+`pencil` and `marker` respectively. Use `highlighter` with `multiply` for the bridge's explicit highlight tool.
+On rebuild use the corresponding native ink where supported, falling back to pen for unsupported or unknown inks
+and to a translucent marker for highlighter. Preserve unknown ink names and the canonical blend mode with the source
+data. Use the canonical outline and multiply compositing when the highlighter needs to match other clients.
+
+Convert the authored light colour to unpremultiplied sRGB plus alpha, scaling and rounding each component to a
+byte. Use a palette token only when the tool selected that token. Keep a custom colour as literal RGBA even when
+it matches a palette swatch. On rebuild resolve tokens using the light or dark column above for display, while
+preserving the token for a later write. Resolve dynamic native colours in the light appearance when capturing.
+
+To build a `PKStrokePoint`, use the reconstructed location, offset and a square size whose sides are the
+reconstructed observed diameter. Supply the recovered force, azimuth and altitude. If these channels are absent,
+use bridge display defaults such as force 1, azimuth 0 and altitude π/2. Keep the original channel presence when
+exporting again. Use full point opacity and carry authored alpha in the ink colour. Build a `PKStrokePath` from
+the points and the reconstructed creation date, then a `PKStroke` with the mapped ink and transform. Carry a
+known seed if the PencilKit initializer supports it, including zero. The surface item owns the transform and the
+codec owns the optional group and seed.
+
+The canonical data round-trips the quantised centres, diameters, times and channels. Native particle textures,
+nib aspect ratio, per-point opacity, masks, the exact PencilKit spline and wet-ink compositing can be lossy.
+Keep canonical bytes and item metadata with an unchanged native projection so reopening and saving does not
+resample it or turn native defaults into new stored fields. See Apple's [stroke points](https://developer.apple.com/documentation/pencilkit/pkstrokepoint-swift.struct)
+and [ink types](https://developer.apple.com/documentation/pencilkit/pkinkingtool-swift.struct/inktype-swift.enum).
 
 ### Existing formats
 

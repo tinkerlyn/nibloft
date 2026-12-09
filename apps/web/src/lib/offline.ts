@@ -55,6 +55,19 @@ export function subscribeToOfflinePause(listener: () => void) {
   };
 }
 
+/** Applies the existing session fence to separate, account-keyed surface journals. */
+export function canUseOfflineOwner(userId: string) {
+  return canUseQueue(userId);
+}
+
+export function subscribeToOfflineOwner(listener: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === USER_KEY || event.key === null) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
 function canUseQueue(owner: string | null): owner is string {
   return !!owner && owner === activeOwner && storedOwner() === owner && !isOfflineDataPaused();
 }
@@ -258,7 +271,12 @@ export async function clearOfflineData({ keepEdits = false, pendingSignOut = fal
   window.dispatchEvent(new Event(OFFLINE_PAUSED_KEY));
   if (!keepOwnedEdits) clearQueue();
 
-  await Promise.allSettled([endWorkerSession(), clearApiData(pendingSignOut), keepOwnedEdits ? undefined : clearPageData()]);
+  await Promise.allSettled([
+    endWorkerSession(),
+    clearApiData(pendingSignOut),
+    keepOwnedEdits ? undefined : clearPageData(),
+    keepOwnedEdits ? undefined : clearSurfaceCaches(),
+  ]);
 }
 
 async function endWorkerSession() {
@@ -288,6 +306,59 @@ async function clearPageData() {
 
 export const PAGE_DB_PREFIX = "nibloft-page-";
 
+/**
+ * Removes what Notebook and Whiteboard pages cached from the server (their manifests and items: other people's
+ * content included) for every account but `keep`. The journal of each account's own gestures stays, keyed by that
+ * account, so that its unsent work syncs when the same account signs in again; nothing of it is shown to anyone else.
+ * The layout is the one of surface/sync/storage.ts, read here without loading the sync engine into the main bundle.
+ */
+async function clearSurfaceCaches(keep?: string) {
+  if (typeof indexedDB === "undefined") return;
+  const dbs = (await indexedDB.databases?.()) ?? [{ name: SURFACE_DB }];
+  if (!dbs.some((d) => d.name === SURFACE_DB)) return;
+  const db = await new Promise<IDBDatabase | null>((resolve) => {
+    const req = indexedDB.open(SURFACE_DB);
+    // Never create the database here: an unexpected version is left alone.
+    req.onupgradeneeded = () => req.transaction?.abort();
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = req.onblocked = () => resolve(null);
+  });
+  if (!db) return;
+  try {
+    if (!db.objectStoreNames.contains("surface")) return;
+    const tx = db.transaction("surface", "readwrite");
+    const store = tx.objectStore("surface");
+    const cursor = store.openCursor();
+    cursor.onsuccess = () => {
+      const at = cursor.result;
+      if (!at) return;
+      const [scope, kind] = at.key as [string, string];
+      let account: unknown;
+      try {
+        account = (JSON.parse(scope) as unknown[])[1];
+      } catch {
+        account = undefined;
+      }
+      if (account !== keep) {
+        if (kind === "read") at.delete();
+        else if (kind === "meta") {
+          const { manifest: _manifest, etag: _etag, ...meta } = at.value as Record<string, unknown>;
+          // A new version makes an open store read the page again.
+          at.update({ ...meta, version: crypto.randomUUID() });
+        }
+      }
+      at.continue();
+    };
+    await new Promise<void>((resolve) => {
+      tx.oncomplete = tx.onabort = tx.onerror = () => resolve();
+    });
+  } finally {
+    db.close();
+  }
+}
+
+const SURFACE_DB = "nibloft-surface-sync";
+
 const deleteDb = (name: string) =>
   new Promise<void>((resolve) => {
     const req = indexedDB.deleteDatabase(name);
@@ -298,7 +369,7 @@ const deleteDb = (name: string) =>
 export async function claimOfflineData(userId: string, isCurrentSession = () => true) {
   if (storedOwner() !== userId) {
     clearQueue();
-    await clearPageData().catch(() => {});
+    await Promise.allSettled([clearPageData(), clearSurfaceCaches(userId)]);
   } else if (activeOwner !== userId) {
     queue = load();
     failures = [];

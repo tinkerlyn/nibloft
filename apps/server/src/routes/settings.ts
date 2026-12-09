@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { instanceSettingsInput } from "@nibloft/shared";
 import { parseBody, requireAdmin, requireUser } from "../http.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
+import { surfaceIncarnation } from "../surface-store.js";
 import { pageTypeCapabilities } from "../page-types.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
 
@@ -11,7 +12,7 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/capabilities", async (req) => {
     requireUser(req);
-    return pageTypeCapabilities(db);
+    return { ...pageTypeCapabilities(db), surfaceSync: { schemaVersion: 1, incarnation: surfaceIncarnation(db) } };
   });
 
   app.get("/admin/settings", async (req) => {

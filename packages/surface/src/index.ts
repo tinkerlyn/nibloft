@@ -9,3 +9,7 @@ export { pointsToSamples, samplesToPoints } from "./samples.ts";
 export type { PencilSample } from "./samples.ts";
 export { simplifyPoints } from "./simplify.ts";
 export { base64ToBytes, bytesToBase64 } from "./transport.ts";
+export * from "./protocol.ts";
+export * from "./protocol-validation.ts";
+export { compareByOrder, keyBetween } from "./order.ts";
+export { derivedItemId } from "./derived-id.ts";

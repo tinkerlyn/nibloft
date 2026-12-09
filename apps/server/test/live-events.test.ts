@@ -57,6 +57,26 @@ describe("live events", () => {
     expect(eveTab).toEqual([]);
   });
 
+  it("lets a new tab in when a person already has many streams open, and closes the oldest", async () => {
+    const userId = await alice.id();
+    const ended: number[] = [];
+    const tabs = Array.from({ length: 33 }, (_, i) => {
+      const got: unknown[] = [];
+      const res = {
+        write: (chunk: string) => void got.push(JSON.parse(chunk.replace(/^data: /, ""))),
+        end: () => void ended.push(i),
+      } as unknown as ServerResponse;
+      app.liveEvents.connect(userId, res);
+      return got;
+    });
+    expect(ended).toEqual([0]);
+    await boris.createPage(space, "Courses");
+    app.liveEvents.flush();
+    expect(tabs[0]).toEqual([]);
+    expect(tabs[1]).toEqual([{ type: "pages", workspaceId: space }]);
+    expect(tabs[32]).toEqual([{ type: "pages", workspaceId: space }]);
+  });
+
   it("streams the events to the signed-in person", async () => {
     await app.listen({ port: 0, host: "127.0.0.1" });
     const { port } = app.server.address() as { port: number };

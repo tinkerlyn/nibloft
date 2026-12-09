@@ -62,6 +62,7 @@ export const AGENT_ACTIONS = [
   "recurrence.set",
   "recurrence.remove",
   "annotation.set",
+  "surface.edit",
   "annotation.remove",
 ] as const;
 export type AgentAction = (typeof AGENT_ACTIONS)[number];

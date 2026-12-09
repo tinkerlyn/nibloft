@@ -35,6 +35,8 @@ import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { nextPosition } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified, initJsonBody } from "../page-types.js";
+import { newUnreservedPageId, offlineSurfaceCreate, checkOfflineCreate, recordOfflineCreate } from "../surface-creation.js";
+import { recheckRequest } from "../request-credentials.js";
 import { copyTree } from "../templates.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { recordAgentVersion } from "../history.js";
@@ -469,26 +471,56 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { id: string } }>("/:id/rows", async (req, reply) => {
     const user = requireUser(req);
-    const raw = req.body as { pageType?: unknown; markdown?: unknown } | null;
+    const raw = req.body as { pageType?: unknown; markdown?: unknown; content?: unknown } | null;
     const type = declaredPageType(raw);
     const input = parseBody(createRowInput, type === "file" ? { ...raw, pageType: undefined } : raw);
     const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown.slice(0, 2_000_000) : undefined;
-    const key = readCreationKey(req);
     const databaseId = req.params.id;
+    const offline = offlineSurfaceCreate(req, type, user.id, databaseId);
+    const key = offline ? undefined : readCreationKey(req);
     const receipt = key ? creationReceipt(user.id, key, { route: "row", databaseId, ...input, pageType: type, markdown }) : undefined;
     const replay = (page: { id: string; parentId: string | null }) => {
       req.creationReplay = true;
       return rowResponse(user.id, page.parentId ?? databaseId, page.id);
     };
 
+    if (offline) {
+      const response = db.transaction(
+        (tx) =>
+          recheckRequest(tx, req, () => {
+            const previous = checkOfflineCreate(tx, offline);
+            if (previous) {
+              requireDatabase(tx, user.id, databaseId, "viewer");
+              if (previous.kind !== "row" || previous.parentId !== databaseId || previous.template) throw notFound();
+              return { id: previous.id, replayed: true };
+            }
+            const { page: database } = requireDatabase(tx, user.id, databaseId, "editor");
+            assertJsonPageType(tx, type, input.templateId, database.workspaceId);
+            const row = insertRow(tx, { ...input, pageType: type, databaseId, userId: user.id, id: offline.id });
+            initJsonBody(tx, row, offline.initialSheetId);
+            recordOfflineCreate(tx, offline);
+            if (!fromAutomation(req)) queueRowCreation(tx, databaseId, row.id);
+            return { id: row.id, replayed: false };
+          }),
+        { behavior: "immediate" },
+      );
+      req.creationReplay = response.replayed;
+      if (!response.replayed && !fromAutomation(req)) {
+        const dispatch = app.automations.drainRowCreations().catch((err) => req.log.warn({ err }, "Couldn't dispatch a row creation"));
+        await Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
+      }
+      return rowResponse(user.id, databaseId, response.id);
+    }
+
     const previous = findCreation(db, receipt);
     if (previous) return replay(previous);
-    let id: string = randomUUID();
+    let id: string = newUnreservedPageId(db);
     let stored: ProseMirrorNode | null = null;
     const newRow: NewRow = { ...input, pageType: type, databaseId, userId: user.id, id };
     const { page: database } = requireDatabase(db, user.id, databaseId, "editor");
     assertJsonPageType(db, type, input.templateId, database.workspaceId);
-    if (type && type !== "document" && markdown) throw new HttpError(400, "validation", t("error.typedCreateContent"));
+    if (type && type !== "document" && (raw?.markdown !== undefined || raw?.content !== undefined))
+      throw new HttpError(400, "validation", t("error.typedCreateContent"));
     const templateId = input.templateId === undefined && !type ? database.defaultTemplateId : input.templateId;
     const template = templateId ? listRowTemplates(db, databaseId).find((tpl) => tpl.id === templateId) : undefined;
     if (input.templateId && !template) throw notFound();
@@ -545,15 +577,18 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       }
     } else {
       const previous = db.transaction(
-        (tx) => {
-          const previous = findCreation(tx, receipt);
-          if (previous) return previous;
-          assertJsonPageType(tx, type, input.templateId, database.workspaceId);
-          const page = insertRow(tx, newRow);
-          initJsonBody(tx, page);
-          finish(tx, id);
-          return undefined;
-        },
+        (tx) =>
+          recheckRequest(tx, req, () => {
+            const previous = findCreation(tx, receipt);
+            if (previous) return previous;
+            const { page: liveDatabase } = requireDatabase(tx, user.id, databaseId, "editor");
+            assertJsonPageType(tx, type, input.templateId, liveDatabase.workspaceId);
+            id = newUnreservedPageId(tx);
+            const page = insertRow(tx, { ...newRow, id });
+            initJsonBody(tx, page);
+            finish(tx, id);
+            return undefined;
+          }),
         { behavior: "immediate" },
       );
       if (previous) return replay(previous);

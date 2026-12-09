@@ -43,3 +43,14 @@ export function base64ToBytes(value: string): Uint8Array | null {
   }
   return bytes;
 }
+
+export function strictBase64Size(value: string): number | null {
+  if (value.length % 4 !== 0) return null;
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const end = value.length - padding;
+  for (let i = 0; i < end; i++) {
+    if (!DIGITS.has(value[i])) return null;
+  }
+  if (padding && (DIGITS.get(value[end - 1])! & (padding === 2 ? 15 : 3)) !== 0) return null;
+  return (value.length / 4) * 3 - padding;
+}

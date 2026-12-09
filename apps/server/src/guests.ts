@@ -17,7 +17,7 @@ import type { UserRow } from "./users.js";
 export const isGuest = (user: Pick<UserRow, "role"> | null | undefined) => user?.role === "guest";
 
 /** Administrators can turn guests off: no new ones, and those who exist can't sign in until it is on again. */
-export const guestsAllowed = (db: Db) => getInstanceSettings(db).allowGuests;
+export const guestsAllowed = (db: DbLike) => getInstanceSettings(db).allowGuests;
 
 /**
  * What a guest may not do, by method and route: create a space, have a home page or an inbox (they live in a space of
@@ -85,7 +85,9 @@ export function ensurePersonalWorkspace(db: DbLike, userId: string) {
     .get();
   if (has) return;
   const workspaceId = randomUUID();
-  db.insert(workspaces).values({ id: workspaceId, name: t("workspace.personal"), kind: "personal", createdBy: userId }).run();
+  db.insert(workspaces)
+    .values({ id: workspaceId, name: t("workspace.personal"), kind: "personal", createdBy: userId })
+    .run();
   db.insert(workspaceMembers).values({ workspaceId, userId, role: "owner" }).run();
 }
 

@@ -17,18 +17,23 @@ unknown type or a higher body schema version and show the frame with a fallback.
 Typed pages are leaves. A Document can contain a typed subpage, and a database can contain typed rows. Comments on typed pages attach to the whole page.
 A Document selection anchor requires a Document. Restore a trashed row after its original database and all ancestors are live.
 
+For authenticated calls use the `nibloft_session` cookie or, where supported, `Authorization: Bearer <token>` with a personal or OAuth token.
+Send JSON with `Content-Type: application/json`. A token is limited to its permitted spaces and a read-only token cannot write.
+An API write with an `Origin` header must match the configured app URL or the request origin (`403 bad_origin` otherwise).
+
 ## Discovery and instance switches
 
 `GET /api/capabilities` accepts a session, API token or OAuth token, including read-only tokens. It does not create an audit entry.
 
 ```json
-{"pageTypes":{"supported":["document","file"],"creatable":["document"]}}
+{"pageTypes":{"supported":["document","file","notebook","whiteboard"],"creatable":["document"]},"surfaceSync":{"schemaVersion":1,"incarnation":"5f0c9e2ab1d84c3e9a7b6d5e4f3a2b1c"}}
 ```
 
 `supported` lists the body types this server implements. `creatable` is the subset enabled for creation as long as the caller also has the necessary
 rights in the destination. Consult the creation routes for the operations exposed by this release.
 
-An administrator can read `GET /api/admin/settings` and update `PUT /api/admin/settings` with a session. An example request body follows.
+An administrator can read `GET /api/admin/settings` and update `PUT /api/admin/settings` with a session. Both return
+`{settings}`. In the web app, use **Administration › Page types**. An example request body follows.
 
 ```json
 {"pageTypes":{"file":true}}
@@ -44,6 +49,12 @@ automation and import flows continue to create Documents.
 `GET /api/pages/:id` returns the frame, including the caller's role and the breadcrumb they may see. The additional field is also present in tree,
 shared-page, favorites, recents, trash, search, public-page and database row results. A search result for an attachment has the body type of its owning
 page. A row shared on its own can read its cells using `GET /api/databases/:databaseId/rows/:rowId`.
+
+Page summaries have `id`, `workspaceId`, `parentId` (null at the root), `kind`, `pageType`, `title`, `icon` (string or null) and numeric
+`position`. The detail adds `role` (`viewer`, `commenter`, `editor` or `full`), `breadcrumb` (visible ancestors from root to parent, each with
+`id`, `kind`, `title` and `icon`), `description`, `fullWidth`, `propertiesView` (`all`, `filled` or `hidden`), `cover`, `coverPosition`, `coverCredit`,
+`createdAt` and `updatedAt` (UTC ISO 8601), `home`, `template` and `locked`. The row endpoint returns `{row, role, properties, people, related, rollupTargets}`.
+Use the returned property ids to address the row's `values`.
 
 The following response is an excerpt for a File row.
 
@@ -70,11 +81,55 @@ The following response is an excerpt for a File row.
 ```
 
 Structural records have `{"pageType":null,"schemaVersion":1,"unsupported":true}` at this endpoint. Their structural APIs remain available.
+An unfamiliar explicit type returns the same fallback with its type string. A missing, trashed or inaccessible record returns
+`404 not_found` from either read. The body route returns the descriptor object directly. Surface descriptors also use the read budget in
+[Surface sync](SURFACE_SYNC.md#security).
+
+A frame's `cover` is null, an attachment URL, an image URL or a `gradient:` string. `coverPosition` is a number.
+`coverCredit` is null or an object with `source` (`openverse`, `unsplash` or `pexels`), `author`, `authorUrl` (which can
+be null), `url` for the photo's page, and optional nullable `license` and `licenseUrl`.
+
+### Row cells
+
+Read `GET /api/databases/:id/properties` to get `{title, properties}` for a database you can open. A property has
+`id`, `name`, `type`, `config` and `position`. For choice columns, `config.options` lists `id`, `name`, `color` and
+optional status `group`. For relations, `config.databaseId` identifies the related database and
+`config.twinPropertyId` identifies the backlink column for a two-way relation.
+
+The single-row response includes a `row` with `id`, `pageType`, `title`, `icon`, `values`, `cover`, `coverPosition`,
+`createdAt`, `updatedAt` and nullable `createdBy`. Read values by property id. Choice values use option ids. The
+`people` and `related` maps provide display data keyed by user id and related row id respectively.
+`rollupTargets` maps rollup property ids to the resolved target property or null.
+
+Use these cells in JSON row creation (`values`) and File row creation (`props`). Use property ids for File uploads.
+Pass `null` for an empty cell. A title cell takes precedence over the separate create title.
+
+| Property type | Value |
+| --- | --- |
+| `title`, `text`, `plugin` | String, up to 20,000 Unicode code points. A plugin cell's interpretation belongs to the plugin. |
+| `number`, `currency`, `percent` | Finite number. |
+| `checkbox` | Boolean. |
+| `date` | Object with `start` and optional nullable `end`. Each date is `YYYY-MM-DD` or an ISO-style date and time with at least hours and minutes, with or without a timezone. |
+| `select`, `status`, `multi_select` | One option or, for multi-select, up to 100. Option ids are 1–64 characters. Input also accepts an option name, matched case-insensitively. |
+| `person`, `relation` | User ids (up to 100) or live row ids from the related database (up to 500). Ids are 1–64 characters. |
+| `url`, `email`, `phone` | Trimmed string of up to 2,000, 254 or 50 Unicode code points respectively. URL cells refuse unsafe URL schemes. |
+| `file` | Up to 50 entries of `{id, name}`, each with an attachment UUID owned by the row and display name of up to 255 code points. Set after creation, once the row can own the attachment. |
+| `created_time`, `last_edited_time`, `created_by`, `last_edited_by`, `unique_id`, `rollup`, `formula`, `button` | Read-only or an action. Omit from writes. |
+
+One-way relations need viewer access to the related database. Two-way relations need editor access for the backlink.
+Ordinary JSON writes use `404 not_found` for an inaccessible related database. The `400` cell errors include
+`unknown_property`, `computed_property`, `invalid_value`, `unknown_option`, `unknown_user`, `unknown_row`, `unknown_file`,
+`self_link` (a special relation points to the row itself), `one_parent` and `link_loop` (a subitem or dependency cycle).
+File upload wraps these `400` errors as `validation` and keeps their translated message.
 
 ## File pages
 
 A File page owns one immutable PDF original. The descriptor identifies revision 1 by the attachment ID and its SHA-256 digest. `pageCount` is omitted
-until known. The attachment bytes use the existing authenticated `GET /api/attachments/:attachmentId`, including byte ranges.
+until known. `size` is the original byte count and `sha256` is 64 lowercase hexadecimal characters. The attachment bytes use the existing
+authenticated `GET /api/attachments/:attachmentId`. Omit `download` for an inline PDF. Its presence requests an attachment with
+`Content-Type: application/octet-stream`. The `w` image width query has no effect on a PDF. See [Public File links](#public-file-links)
+for ranges. On S3 with redirects enabled, this route can return `302` with a signed object URL in `Location`. Send
+`Sec-Fetch-Mode: same-origin` or `cors` to read through Nibloft when you need its range response.
 
 ```json
 {
@@ -93,8 +148,12 @@ until known. The attachment bytes use the existing authenticated `GET /api/attac
 
 Treat `actions` as a set. Viewers and read-only tokens may download if the object is available. Commenters can make and change their own annotations
 on an unlocked File page. Editors and users with full access can change every annotation. Everyone who can read the original can read its annotations,
-including a guest with only a direct share on a File row. Annotation writes on locked File pages yield `423 locked`. A missing object or a size mismatch
-yields an empty action set. An invalid or missing body mapping yields `file_body_unavailable`.
+including a guest with only a direct share on a File row. Use the same attachment id for the reader's info, annotation and reading state routes.
+Annotation writes on locked File pages yield `423 locked` after role checks. A missing object or a size mismatch
+yields an empty action set. An invalid or missing body mapping yields `409 file_body_unavailable`.
+
+Replacing a File page's PDF is unavailable. Revision stays at 1 for the life of the page. A regular upload to
+`POST /api/pages/:id/attachments` adds a separate attachment and leaves the File descriptor unchanged.
 
 No route removes the original on its own: cover replacement and orphan collection keep it, and the database refuses to delete it or give it another page while the page exists.
 Permanent page deletion removes the attachment record and body mapping together. Trash and restore retain the attachment ID, row cells and reader annotations.
@@ -107,14 +166,20 @@ that every File original it would bring back is stored with its recorded size.
 The server uses the configured upload limit (`MAX_UPLOAD_MB`, 50 MiB by default) and Poppler's `pdfinfo` to validate the PDF. The Docker image includes
 Poppler. Send `Idempotency-Key` with 1–128 ASCII letters, digits, underscores or hyphens. Use a fresh key for every new page or row.
 
-Send the text parts first, followed by exactly one part named `file`. The server identifies PDF bytes independently of the part's declared MIME type.
+Send the text parts first, followed by exactly one part named `file`. No repeated or unknown fields are accepted.
+Text field names are capped at 64 bytes and field values at 64 KiB. IDs in text parts are 1–128 characters. Title and
+icon are at most 500 and 64 Unicode code points respectively. The display filename falls back to `file.pdf` if missing,
+has control characters and path separators replaced with underscores, and is truncated to 255 Unicode scalars.
+
+The server checks the PDF independently of the declared MIME type. It looks for a `%PDF-1.<digit>` or `%PDF-2.0` header line
+in the first 1,024 bytes, then checks the final `startxref` offset and `%%EOF` in the last 4,096 bytes before running `pdfinfo`.
 
 | Text part | Meaning |
 | --- | --- |
 | `workspaceId` | Required for a standalone page. Optional for a row, where it must match the database's space if supplied. |
 | `parentId` | Optional accessible Document to nest under. Omit for a root page. Mutually exclusive with `databaseId`. |
 | `databaseId` | Optional database to add the File to as a row. A locked database still accepts rows. |
-| `title` | Optional. Defaults to the filename without its extension. The title cell can also supply the title for a row, as in the JSON row API. |
+| `title` | Optional. Defaults to the display filename without its extension, or the whole name if that leaves it empty. The title cell takes precedence for a row. |
 | `icon` | Optional page icon. |
 | `linkInParent` | Optional, `true` (default) or `false`. A File created under a Document gets a link at the end of that Document, as any new subpage does, unless this is `false` or the parent is locked. Not part of the retry fingerprint. |
 | `props` | Optional for rows. A JSON object keyed by property ID with the same cell validation as the JSON row API. |
@@ -124,8 +189,8 @@ cells, including normal relation and unique ID behavior. It bypasses the databas
 upload endpoint.
 
 `201 Created` returns `{"page": <GET /api/pages/:id's page>, "body": <GET /api/pages/:id/body's descriptor>}`. An identical retry yields `200 OK` with
-the same page ID and its current authorized frame and descriptor. The fingerprint includes the destination, effective input title, props, original bytes'
-SHA-256 and size. JSON object order is immaterial. The first request's filename and icon are kept. Keys are per user across all three creation routes and
+the same page ID and its current authorised frame and descriptor. The fingerprint includes the database id alone for a row, or workspace and parent
+(null at the root) for a page. It also includes the effective input title before applying row cells, `props` (default `{}`), the SHA-256 and size of the bytes. JSON object order is immaterial. The first request's filename and icon are kept. Keys are per user across all three creation routes and
 retained for 30 days, with hourly cleanup. A key stays recorded if the page is trashed or permanently deleted. An identical retry then yields `404`,
 as it does after access is revoked. Restoring a trashed page makes its receipt usable again. A replay already recorded before the instance switch was
 turned off can still read its File. Upload limits apply to retries.
@@ -150,6 +215,8 @@ curl -i -H "Authorization: Bearer $TOKEN" -H 'Idempotency-Key: lecture_row_01' \
 | `400 validation` | Missing or malformed key, wrong parts or field order, conflicting destination fields, or invalid row properties. |
 | `401 unauthorized`, `401 bad_token` | Missing or invalid authentication. |
 | `403 token_read_only` | The token cannot create. |
+| `403 bad_origin` | The origin check refused the write. |
+| `429 too_many_requests` | The bearer exceeded its token request budget (300 per minute by default). |
 | `404 not_found` | The caller lacks the required access, the destination does not exist or is trashed, or the replay's page is unavailable to the caller. |
 | `409 page_type_disabled` | File creation is switched off. |
 | `409 page_type_space_synced` | In the desktop app, the space is linked to a server whose sync cannot carry typed pages yet. |
@@ -202,6 +269,37 @@ is marked interrupted and is never executed again automatically. Its actions may
 Live events are transient hints. A disconnect can lose a hint and clients should refresh on reconnect. The administration audit entry commits with the File.
 The separate token activity feed records the first response and can miss the creation if the server stops before sending it.
 
+### Public links
+
+Use a session with full access to manage a link. `GET /api/pages/:id/public-link` returns `{link}` (null when absent).
+`PUT` to the same URL accepts optional `includeSubpages` (defaults to true on creation), `password` (4–200 Unicode code
+points or null) and `expiresAt` (ISO 8601 with a timezone offset, or null). On an update, omitted fields keep their values
+and null clears the password or expiry. The result gives `token`, `url`, `includeSubpages`, `hasPassword`, `expiresAt` and
+`expired` in `link`. `DELETE` at that URL returns `{ok:true}` and revokes the link.
+
+A public reader can open the link root with `GET /api/public/:token` (returns `{root, pages}`)
+and fetch the frame with `GET /api/public/:token/pages/:pageId` (returns `{page}`). These reads require the public token
+from the URL. The root is in scope. With subpages enabled, live descendants are in scope. Otherwise the link can still
+reach rows of a published database and databases embedded in reachable content, with their rows. Trash and templates
+are excluded. Published typed frames return `pageType` and `content: null`.
+
+For a password-protected link, send `POST /api/public/:token/unlock` with `{"password":"the password"}` and keep
+the `nibloft_unlock` cookie from the `200 {"ok":true}` response. The cookie applies only to this link's
+`/api/public/:token` path and lasts up to 12 hours or until the link expires, whichever is earlier. A password
+change invalidates it. A link without a password also returns success from unlock, without setting a cookie.
+The submitted password must be a string of 1–200 Unicode code points.
+
+| Status and error | Condition |
+| --- | --- |
+| `400 invalid_input` | Malformed unlock body. |
+| `401 password_required` | A read needs a valid unlock cookie. |
+| `403 bad_password` | The password did not match. |
+| `404 not_found` | The link or target is missing, trashed, a template or outside the link's reach. |
+| `410 link_expired` | The link has reached its expiry. |
+| `429 too_many_attempts` | Ten unlock attempts per link in the preceding minute. Unlock also has a route limit of 30 per minute per IP. |
+
+Notebook and Whiteboard public links give access to the [public surface reads](SURFACE_SYNC.md#public-links).
+
 ### Public File links
 
 `GET /api/public/:token/pages/:pageId` adds this `body` inside the public `page` for a File with its original available.
@@ -217,9 +315,13 @@ The separate token activity feed records the first response and can miss the cre
 }
 ```
 
-`pageCount` is optional. Fetch the supplied URL to read the PDF, including single byte ranges with `206 Partial Content` and `Content-Range`. The server
-checks the same token reach as the page payload, including published database rows, the password cookie and expiry. Responses use private, no-store
-caching. Public File attachment IDs, other attachments, reader info, annotations, reading positions and private relation targets are unavailable.
+`pageCount` is optional. Fetch the supplied URL to read the PDF, including single byte ranges. Send `Range: bytes=0-99`, `bytes=500-` or `bytes=-500`. A satisfiable range returns
+`206 Partial Content` with `Content-Range: bytes <first>-<last>/<size>`. An unsatisfiable range returns `416`
+with `Content-Range: bytes */<size>` and no body. A malformed or multiple range falls back to the full `200` response.
+Successful byte responses include `Accept-Ranges: bytes`, the response length and a UTF-8 filename in `Content-Disposition`.
+The original is sent inline with `Content-Type: application/pdf`. The public PDF route checks the same reach and
+unlock rules as the frame. It returns `404 not_found` for a non-File target, missing body mapping or missing object.
+Successful File frame and byte responses use `Cache-Control: private, no-store`. Public File attachment IDs, other attachments, reader info, annotations, reading positions and private relation targets are unavailable.
 
 ## Duplicating, exporting and importing File pages
 
@@ -230,10 +332,11 @@ With File creation disabled, any copy that would create a File is refused before
 fails the whole operation with `file_body_unavailable`. These rules also apply when creating from or applying a Document template.
 A File page or row cannot itself serve as a template.
 
-Page and space ZIP exports include the readable Markdown and database projections. Every File page or row in the export contributes its
+Use a session with `GET /api/pages/:id/export` or `GET /api/workspaces/:id/export`. The response is an
+`application/zip` attachment. Page and space ZIP exports include the readable Markdown and database projections. Every File page or row in the export contributes its
 Markdown stub, its original PDF and an entry in the UTF-8 JSON file `nibloft-export.json` at the archive root. The response carries
 `Nibloft-File-Interchange: 1` when it contains that manifest. A missing or mismatched File original returns `409 file_body_unavailable`
-before the download starts. Database JSON includes `pageType` per row. Database CSV uses the existing property columns for CSV import.
+before the download starts. An export manifest above 5 MiB returns `413 file_manifest_too_large`. Database JSON includes `pageType` per row. Database CSV uses the existing property columns for CSV import.
 
 ```json
 {
@@ -258,14 +361,17 @@ before the download starts. Database JSON includes `pageType` per row. Database 
 - `version` is the required format version. Version 1 accepts extra fields for optional additions. Changes that require different interpretation
   must increment the version. An unsupported integer version fails with `unsupported_file_manifest`.
 - `files` is a nonempty array. Each `page` refers to a distinct Markdown stub and each `path` to a distinct PDF member. Both are exact,
-  case-sensitive, relative ZIP paths using `/`. Member names must be safe and unique when compared case-insensitively after Unicode NFC normalization.
-  Empty, `.` and `..` segments, backslashes, absolute paths and non-regular file members are rejected. Directory entries may have a trailing slash.
+  case-sensitive, relative ZIP paths using `/`, at most 65,534 Unicode code points each. The stub ends in `.md` and the PDF
+  path ends in `.pdf` (case-insensitive for the PDF). Member names must be safe and unique when compared case-insensitively after Unicode NFC normalisation.
+  Empty segments, dot or space at the end of a segment, Windows device names, backslashes, absolute paths,
+  `:`, `*`, `?`, `"`, `<`, `>`, `|`, ASCII controls and non-regular file members are rejected. Directory entries may have a trailing slash.
   Export adds the primary attachment UUID to each asset name, so two PDFs may have the same visible filename.
 - `title` is the page or row title, including an empty title. `filename` is the original display filename. It may contain Unicode and is treated
-  as display metadata. Import replaces control characters and path separators in the display filename.
+  as display metadata. The manifest accepts 1–255 Unicode code points for the filename and at most 10,000 for the title: a row takes its title from its title cell, which may be longer than the 500 a page title allows.
+  Import replaces control characters and path separators in the display filename.
 - `size` is the positive byte count of the uncompressed original and `sha256` is its 64-character lowercase hex SHA-256 digest.
 - `props` is optional and present for exported rows with nonempty editable cells. Each cell has its source property `name`, property `type`
-  and a portable `value` when available. Text, numeric, checkbox and date values use their normal JSON types. Select and status values use
+  and a portable `value` when available. Property names are 1–500 Unicode code points. Text, numeric, checkbox and date values use their normal JSON types. Select and status values use
   option labels. Multi-select values use arrays of option labels. Person, relation, file and plug-in cells are identified without a value so the
   importer can report them. Computed cells are generated by the destination database. The Markdown stub includes readable row properties for reference.
 
@@ -280,7 +386,25 @@ validated as an ordinary row value. The job reports unmatched and incompatible c
 The importer validates up to 20,000 members, a 5 MiB manifest, the configured attachment upload limit per PDF and the aggregate expanded size limit
 (four times the compressed-upload limit). It checks every declared PDF's size, signature and SHA-256 before publishing the batch in one transaction.
 Progress and undo live in the server process. If the server restarts after committing the batch but before reporting success, check the destination
-before submitting again. Import jobs have no durable retry key on this branch, so resubmission can create a second batch.
+before submitting again. Import jobs have no durable retry key, so resubmission can create a second batch.
+
+Use `POST /api/import/files` with a session or write bearer. Send multipart fields `workspaceId` and optional
+`parentId` before the archive file. Leave out `pageType`; the manifest chooses the File import path. A request accepted
+for processing returns `200 {job}`. Poll `GET /api/import/files?workspaceId=<id>` for your latest job (`job: null`
+if absent; `job.status` is `running`, `done` or `failed`). A failed job gives a translated `error` and may include
+`errorCode`. A session can undo a finished job with `POST /api/import/files/:id/undo`, using the job id.
+
+| Error code | Condition |
+| --- | --- |
+| `invalid_file_manifest` | Malformed manifest or ZIP structure, unsafe names, missing referenced entries or invalid metadata. |
+| `unsupported_file_manifest` | An integer manifest version other than 1. |
+| `file_manifest_batch` | A manifest ZIP was submitted with other files. |
+| `file_manifest_too_large` | The manifest exceeds 5 MiB. |
+| `too_many_files` | The archive exceeds the member limit. |
+| `too_large` | The upload, expanded archive or a declared PDF exceeds its size limit. |
+| `invalid_file_pdf` | An original fails the archive's PDF signature, length or digest checks, or storing it gives the wrong length. |
+| `file_import_storage` | An object could not be stored. |
+| `page_type_disabled`, `page_type_space_synced` | The destination cannot create File pages. |
 
 The portable transfer carries the PDF original, title and mapped cells. Use a full backup to transfer annotations, comments, permissions,
 shares, reading positions, trash state and history with their existing IDs. A local full backup includes the SQLite snapshot and the original
@@ -291,11 +415,14 @@ restored descriptors before reopening client access.
 
 ## Notebook and Whiteboard content
 
-No renderer or content store for these types is available in this release. Their descriptors use the same unsupported shape as an unknown type.
+Notebooks hold ordered sheets and start with one ruled A4 sheet. Whiteboards have one board whose scope ID is the page ID.
+Enable either type independently in the instance settings. Send `pageType: "notebook"` or `pageType: "whiteboard"`
+to `POST /api/pages` or `POST /api/databases/:id/rows`. The frame and its initial drawing are created together.
+Typed rows start with a blank drawing even when their database has a default Document template.
 
-```json
-{"pageType":"notebook","schemaVersion":1,"unsupported":true}
-```
+`GET /api/pages/:id/body` gives the surface URLs, live counts, edit actions and current epoch.
+Clients can also create with their own canonical UUID, a Notebook's initial sheet ID, and the two offline creation headers.
+The [surface sync contract](SURFACE_SYNC.md) specifies creation, descriptors, revisioned edits, reads and recovery.
 
 ## Document compatibility
 
@@ -315,22 +442,36 @@ The WebSocket remains `/collab` and a Document room is still named after its pag
 authentication and stores no update. A caller without access receives the usual refusal. Typed content never enters Document history or synced blocks.
 
 The JSON creation routes, `POST /api/pages` and `POST /api/databases/:id/rows`, accept an optional `pageType` of `"document"`, `"notebook"`, or
-`"whiteboard"`. Notebook and Whiteboard creation currently return `409 unsupported_page_type`. If a supported type's switch is off, the response is
-`409 page_type_disabled`. Sending `"file"` returns a conflict with instructions to use `POST /api/file-pages`. An explicit type bypasses the database's
-default Document template. Requests with an explicit Document template or initial Document content and a non-Document type fail before creation.
+`"whiteboard"`. The ordinary server-assigned-id path also accepts `page_type` when `pageType` is absent. If the switch is off, the response is
+`409 page_type_disabled`. Sending `"file"` with File creation enabled returns `409 unsupported_page_type` with instructions to use
+`POST /api/file-pages`. An explicit type bypasses the database's default Document template. A non-Document type refuses initial `markdown`
+or `content` and a non-null `templateId`.
+
+For a page send `workspaceId`; `parentId` defaults to null, `title` to an empty string, and `linkInParent` to true. A page may
+include `icon`. A root requires space owner or editor access, and a subpage requires editor access to the parent in the same space.
+For a row send `values` (defaults to an empty object), optional `title`, `links` and `after` as in the
+[explicit-id row request](SURFACE_SYNC.md#creating-a-page-offline). Keys in `values` can be property ids or case-insensitive
+property names. Use `GET /api/databases/:id/properties` to discover columns. A row requires editor access to its database.
+A database can accept new rows while locked.
 
 These JSON routes also accept the optional `Idempotency-Key` header. The fingerprint covers the validated JSON creation inputs and route destination,
-including any initial content. A keyed new request returns `201` with the usual page summary or row response. A matching replay returns `200` with the
+including any initial Markdown or (for a page) editor JSON. An ordinary keyed new request returns `201` with `{page}`
+(a summary) or `{row, related, people}`. The [explicit-id surface create](SURFACE_SYNC.md#creating-a-page-offline) has its own
+key scope, lifetime and response status. A matching replay returns `200` with the
 same result ID. Calls without a key keep the existing `200` status. The new page and its initial content are durable at commit. A crash before any
 post-commit parent link or mention delivery can leave that notification or backlink absent. A create error can include the requested `pageType` without
 a `body` link because the page does not exist. Sending `pageType` in a generic
-page or row update yields `page_type_immutable`, even when the value repeats the current type. Typed pages cannot be templates or receive a Document
+page or row update yields `409 page_type_immutable`, even when the value repeats the current type. The same applies to the
+`page_type` spelling. There is no conversion route. Typed pages cannot be templates or receive a Document
 template. A copy containing any typed descendant fails before writing when its copy handler is unavailable.
 
 | Status and code | When it occurs |
 | --- | --- |
-| `400 invalid_input` | Malformed request or invalid type declaration. |
-| `400 validation` | A malformed `Idempotency-Key`, or a non-Document type requested with a template or initial Document content. |
+| `400 invalid_input` | Invalid type declaration, JSON schema field or explicit-id create envelope. |
+| `400 not_trashed` | A restore or permanent delete was requested for a record with no trash mark of its own. |
+| `400 validation` | A malformed ordinary `Idempotency-Key`, or a non-Document type requested with a template or initial Document content. |
+| `400 database_parent` | A JSON page or database create or a page move used a database as its parent. Use the row create route for a database. |
+| `400 unknown_row` | `after` does not identify another live row in this database. |
 | `401 unauthorized`, `401 bad_token` | Authentication is missing or invalid. |
 | `403 token_read_only`, `403 token_not_allowed` | The token cannot perform the operation. |
 | `404 not_found` | The page, row or related resource is missing or the caller lacks access. |
@@ -340,20 +481,20 @@ template. A copy containing any typed descendant fails before writing when its c
 | `409 page_type_immutable` | The request tries to set the type of an existing page or row. |
 | `409 page_type_leaf` | A new or moved page or database would live under a typed page. |
 | `409 row_database_unavailable` | A trashed row's original database or one of its ancestors is unavailable. |
-| `409 file_body_unavailable` | The File's primary attachment descriptor is unavailable. |
+| `409 file_body_unavailable` | The File's primary attachment descriptor is unavailable, or a copy, export or restore could not verify the required original. |
 | `409 sync_page_types_unsupported` | Legacy sync cannot safely exchange this space or batch. |
 
 Errors have a translated `message`. Branch on `error` in clients. Existing endpoints retain their ordinary input, visibility and lock errors.
 
-Published typed pages return `pageType` and `content: null`. File pages also supply the scoped public PDF descriptor above. A public token cannot
-retrieve a File page's attachment ID, reader data or annotations. Page and space ZIP exports emit Markdown stubs for typed pages and rows, with the
-title, `pageType` and the usual row properties when available. File originals accompany their stubs in the interchange format above. Database JSON
-export includes a `pageType` field per row. CSV retains the columns of the database or requested view.
+Page and space ZIP exports emit Markdown stubs for typed pages and rows, with the title, `pageType` and the usual row
+properties when available. File originals accompany their stubs in the interchange format above. Notebook and Whiteboard
+assets use the [surface archive format](SURFACE_SYNC.md#derived-data). Database JSON export includes a `pageType` field per row.
+CSV retains the columns of the database or requested view.
 
 ## Desktop sync
 
 The legacy protocol sends Document Yjs state and a fixed set of entities. A space containing any typed page, including in the trash, refuses
-`GET /api/sync/:space/changes` and `POST /api/sync/:space/push` with the following error. The file staging route for pushes is also refused.
+`GET /api/sync/:space/changes` and `POST /api/sync/:space/push` with the following `409` error. The file staging route, `PUT /api/sync/:space/attachments/:id`, is also refused.
 
 ```json
 {
@@ -366,5 +507,5 @@ The response does not return a cursor or acknowledge a push. The desktop app ret
 keep the same payload and cursor behavior. An explicit typed page in an incoming batch also yields this error.
 
 For a future protocol, `GET /api/sync/:space/changes?since=17&caps=page-types-v1` reserves a comma-separated capability list, and push reserves the
-optional JSON array `caps`. An example push body is `{"peer":"desktop-peer-id","caps":["page-types-v1"],"changes":[]}`. This server and desktop build
+optional JSON array `caps`. The pull string is at most 1,300 characters. The push array holds at most 20 strings of 1–64 characters. An example push body is `{"peer":"desktop-peer-id","caps":["page-types-v1"],"changes":[]}`. This server and desktop build
 do not negotiate typed sync. Advertising any capability leaves the refusal in effect.

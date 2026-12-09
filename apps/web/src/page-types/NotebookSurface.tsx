@@ -1,0 +1,187 @@
+import { useState } from "react";
+import { atLeast, t } from "@nibloft/shared";
+import { useSession } from "../lib/session";
+import Notebook from "../surface/notebook/NotebookSurface";
+import { useSurfaceStatus } from "../surface/store";
+import { useSurfaceStore } from "../surface/sync/useSurfaceStore";
+import type { SyncedSurfaceStore } from "../surface/sync/engine";
+import { SurfaceFrame } from "./SurfaceFrame";
+import { SurfaceStatus, UnsupportedSurface } from "./SurfaceStatus";
+import type { SurfaceProps } from "./registry";
+
+export default function NotebookSurface({ page }: SurfaceProps) {
+  const { user } = useSession();
+  const store = useSurfaceStore(page.id, { type: "notebook", accountId: user?.id });
+  return store ? (
+    <NotebookPage key={`${user?.id}:${page.id}`} page={page} store={store} />
+  ) : (
+    <SurfaceFrame page={page}>
+      <SurfaceStatus loading>{t("notebook.loading")}</SurfaceStatus>
+    </SurfaceFrame>
+  );
+}
+
+function NotebookPage({ page, store }: SurfaceProps & { store: SyncedSurfaceStore }) {
+  const status = useSurfaceStatus(store);
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const recovery = <NotebookRecovery store={store} />;
+  if (status.error === "access" || status.error === "session") return <NotebookUnavailable store={store}>{recovery}</NotebookUnavailable>;
+
+  const canEdit = !!status.canEdit && atLeast(page.role, "editor") && !page.locked;
+  const message =
+    status.error === "rollback"
+      ? t("surfaceSync.rollback")
+      : status.error === "rate_limit" && store.isReady()
+        ? t("surfaceSync.rateLimited")
+        : status.error === "server" && store.isReady()
+          ? t("surfaceSync.error")
+          : status.readOnlyReason === "locked" && status.pending && status.durable
+            ? t("surfaceSync.lockedPending")
+            : status.readOnlyReason === "read_only_token"
+              ? t("surfaceSync.readOnlyToken")
+              : status.state === "offline" && status.pending && status.durable
+                ? t("surfaceSync.onDevice")
+                : null;
+
+  return (
+    <SurfaceFrame
+      page={page}
+      toolbar={
+        <>
+          <div ref={setToolbar} />
+          {(message || status.durable === false || !!status.recovery) && (
+            <div className="shrink-0 border-b border-neutral-200 px-3 py-1 text-xs text-neutral-500 dark:border-neutral-800">
+              {message && <p role="status">{message}</p>}
+              {status.durable === false && <p role="alert">{t("surfaceSync.volatile")}</p>}
+              {recovery}
+            </div>
+          )}
+        </>
+      }
+    >
+      {status.error === "version" ? (
+        <UnsupportedSurface />
+      ) : store.isReady() ? (
+        <Notebook pageId={page.id} store={store} canEdit={canEdit} toolbarSlot={toolbar} />
+      ) : (
+        <NotebookUnavailable store={store} />
+      )}
+    </SurfaceFrame>
+  );
+}
+
+export function NotebookUnavailable({ store, children }: { store: SyncedSurfaceStore; children?: React.ReactNode }) {
+  const status = useSurfaceStatus(store);
+  const unavailable = !!status.error || status.state === "offline";
+  const message =
+    status.error === "session"
+      ? t("error.unauthorized")
+      : status.error === "access"
+        ? t("page.notFound")
+        : status.error === "rate_limit"
+          ? t("surfaceSync.rateLimited")
+          : status.error === "server"
+            ? t("surfaceSync.error")
+            : status.state === "offline"
+              ? t("offline.unavailable")
+              : t("notebook.loading");
+  return (
+    <SurfaceStatus loading={!unavailable}>
+      <p>{message}</p>
+      {unavailable && status.error !== "session" && (
+        <button type="button" className="mt-2 underline" onClick={() => void store.refresh()}>
+          {t("surfaceSync.retry")}
+        </button>
+      )}
+      {children}
+    </SurfaceStatus>
+  );
+}
+
+export function NotebookRecovery({ store }: { store: SyncedSurfaceStore }) {
+  const status = useSurfaceStatus(store);
+  const entries = store.getRecovery();
+  const exportPending = status.durable === false && status.pending > 0;
+  if (!status.recovery && !exportPending) return null;
+  function download() {
+    const blob = new Blob([JSON.stringify(store.recoveryExport(exportPending), null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `nibloft-recovery-${store.pageId}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  return (
+    <details className="my-1">
+      <summary className="cursor-pointer">{entries.length ? t("surfaceSync.review", { count: entries.length }) : t("surfaceSync.download")}</summary>
+      <p className="my-1">{t("surfaceSync.reviewHelp")}</p>
+      <ul className="my-1 max-h-32 overflow-auto">
+        {entries.map((entry) => {
+          const id = entry.operation.opId;
+          const difference = store.compareRecovery(entry);
+          return (
+            <li key={id} className="flex items-center gap-2">
+              <span>
+                {t(
+                  difference === "same"
+                    ? "surfaceSync.same"
+                    : difference === "changed"
+                      ? "surfaceSync.missing"
+                      : entry.uncertain
+                        ? "surfaceSync.uncertain"
+                        : entry.failure?.outcome === "conflict"
+                          ? "surfaceSync.changed"
+                          : "surfaceSync.recovered",
+                )}
+              </span>
+              {status.canEdit && store.canRetryErase(id) && (
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => {
+                    if (window.confirm(t("surfaceSync.confirmErase"))) void store.retryErase(id);
+                  }}
+                >
+                  {t("surfaceSync.retryErase")}
+                </button>
+              )}
+              {status.canEdit && store.canReapply(id) && (
+                <button
+                  type="button"
+                  className="underline"
+                  onClick={() => {
+                    if (window.confirm(t("surfaceSync.confirmReapply"))) void store.reapply(id);
+                  }}
+                >
+                  {t("surfaceSync.reapply")}
+                </button>
+              )}
+              {status.canEdit && store.canCopyRecovery(id) && (
+                <button type="button" className="underline" onClick={() => void store.copyRecovery(id)}>
+                  {t("surfaceSync.copy")}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="flex flex-wrap gap-3">
+        <button type="button" className="underline" onClick={download}>
+          {t("surfaceSync.download")}
+        </button>
+        {!!entries.length && (
+          <button
+            type="button"
+            className="underline"
+            onClick={() => {
+              if (window.confirm(t("surfaceSync.confirmDiscard"))) void store.discardRecovery();
+            }}
+          >
+            {t("surfaceSync.discard")}
+          </button>
+        )}
+      </div>
+    </details>
+  );
+}

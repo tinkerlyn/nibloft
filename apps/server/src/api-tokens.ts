@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { API_TOKEN_PREFIX, atLeast, type AgentAction, type AgentActivity, type ApiToken, type CreateApiTokenInput } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { agentActivity, apiTokens, pages, users } from "./db/schema.js";
 import { getPageRole } from "./permissions.js";
 import { hashToken, newToken } from "./auth/tokens.js";
@@ -83,19 +83,24 @@ export function deleteApiToken(db: Db, userId: string, id: string): boolean {
 /** The user and scope of a token, or null when it is unknown, expired, or its user disabled. */
 export function findTokenUser(db: Db, token: string, now = new Date()) {
   if (!token.startsWith(API_TOKEN_PREFIX)) return null;
+  const found = findTokenCredential(db, hashToken(token), undefined, now);
+  if (!found) return null;
+  if (!found.lastUsedAt || now.getTime() - found.lastUsedAt.getTime() > 60_000) {
+    db.update(apiTokens).set({ lastUsedAt: now }).where(eq(apiTokens.id, found.scope.tokenId)).run();
+  }
+  return found;
+}
+
+export function findTokenCredential(db: DbLike, digest: string, tokenId?: string, now = new Date()) {
   const row = db
     .select({ t: apiTokens, user: users })
     .from(apiTokens)
     .innerJoin(users, eq(users.id, apiTokens.userId))
-    .where(eq(apiTokens.tokenHash, hashToken(token)))
+    .where(and(eq(apiTokens.tokenHash, digest), tokenId ? eq(apiTokens.id, tokenId) : undefined))
     .get();
   if (!row || row.user.disabled || (row.t.expiresAt && row.t.expiresAt <= now)) return null;
-  // Written at most once a minute.
-  if (!row.t.lastUsedAt || now.getTime() - row.t.lastUsedAt.getTime() > 60_000) {
-    db.update(apiTokens).set({ lastUsedAt: now }).where(eq(apiTokens.id, row.t.id)).run();
-  }
   const scope: TokenScope = { tokenId: row.t.id, name: row.t.name, workspaceIds: row.t.workspaceIds, readOnly: row.t.readOnly };
-  return { user: row.user, scope };
+  return { user: row.user, scope, lastUsedAt: row.t.lastUsedAt };
 }
 
 // What a token can do: work with pages, databases, files, comments, recurring templates and search. Not: the account, sharing, public links,
@@ -103,6 +108,9 @@ export function findTokenUser(db: Db, token: string, now = new Date()) {
 const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/auth\/me$/],
   ["GET", /^\/api\/capabilities$/],
+  ["GET", /^\/api\/events$/],
+  ["GET", /^\/api\/pages\/[^/]+\/surface(\/scopes\/[^/]+\/items)?$/],
+  ["POST", /^\/api\/pages\/[^/]+\/surface\/ops$/],
   ["GET POST", /^\/api\/import\/files\/?$/],
   // Sync with the desktop app (routes/sync.ts).
   ["GET", /^\/api\/sync\/[^/]+\/changes$/],
@@ -159,6 +167,7 @@ export function tokenRefusal(scope: TokenScope, method: string, route: string | 
 const ACTIONS: Record<string, AgentAction> = {
   "POST /api/pages": "page.create",
   "POST /api/file-pages": "page.create",
+  "POST /api/pages/:id/surface/ops": "surface.edit",
   "PATCH /api/pages/:id": "page.update",
   "DELETE /api/pages/:id": "page.trash",
   "POST /api/pages/:id/move": "page.move",
@@ -191,7 +200,9 @@ export function agentAction(method: string, route: string | undefined): AgentAct
 
 /** Keeps the last 1000 changes made with a user's tokens. */
 export function recordActivity(db: Db, entry: { userId: string; agent: string; action: AgentAction; pageId: string | null }) {
-  db.insert(agentActivity).values({ id: randomUUID(), ...entry }).run();
+  db.insert(agentActivity)
+    .values({ id: randomUUID(), ...entry })
+    .run();
   const old = db
     .select({ id: agentActivity.id })
     .from(agentActivity)
@@ -202,7 +213,12 @@ export function recordActivity(db: Db, entry: { userId: string; agent: string; a
     .all();
   if (old.length)
     db.delete(agentActivity)
-      .where(inArray(agentActivity.id, old.map((r) => r.id)))
+      .where(
+        inArray(
+          agentActivity.id,
+          old.map((r) => r.id),
+        ),
+      )
       .run();
 }
 

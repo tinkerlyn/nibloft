@@ -3,7 +3,10 @@ import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, FileUp } from "lucide-react";
 import { atLeast, matchTitle, OPTIONAL_PAGE_TYPES, t, type DatabaseData, type KnownPageType, type NewRowValues } from "@nibloft/shared";
-import { api, ApiError, createFilePage, createPage, createRow, isOfflineError, useOnline } from "../lib/api";
+import { api, ApiError, createFilePage, createPage, isOfflineError, useOnline } from "../lib/api";
+import { createSurface } from "../lib/create-surface";
+import { canUseOfflineOwner } from "../lib/offline";
+import { useSession } from "../lib/session";
 import { useCapabilities } from "../lib/capabilities";
 import { keys, useRefreshPages } from "../lib/queries";
 import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
@@ -16,6 +19,7 @@ type OptionalType = (typeof OPTIONAL_PAGE_TYPES)[number];
 export const creationTypeLabel = (type: KnownPageType) => (type === "file" ? t("typedCreate.file") : pageTypeLabel(type));
 
 export function useTypedCreation(enabled = true) {
+  const { user } = useSession();
   const { creatable } = useCapabilities(enabled);
   const types = OPTIONAL_PAGE_TYPES.filter((type) => creatable.includes(type));
   const refresh = useRefreshPages();
@@ -34,14 +38,26 @@ export function useTypedCreation(enabled = true) {
       setUpload({ destination, onCreated });
       return;
     }
-    if (working.current) return;
+    if (working.current || !user) return;
     working.current = true;
     try {
-      const key = crypto.randomUUID();
+      const active = () => canUseOfflineOwner(user.id);
       const id =
         "databaseId" in destination
-          ? (await createRow(destination.databaseId, { ...destination.prefill, pageType: type }, key)).row.id
-          : (await createPage({ workspaceId: destination.workspaceId, parentId: destination.parentId ?? null, title: "", pageType: type }, key)).page.id;
+          ? await createSurface(user.id, type, `/databases/${destination.databaseId}/rows`, destination.databaseId, { ...destination.prefill }, active)
+          : await createSurface(
+              user.id,
+              type,
+              "/pages",
+              JSON.stringify([destination.workspaceId, destination.parentId]),
+              {
+                workspaceId: destination.workspaceId,
+                parentId: destination.parentId ?? null,
+                title: "",
+                linkInParent: false,
+              },
+              active,
+            );
       created(id, destination, onCreated);
     } catch (error) {
       alert(error instanceof Error ? error.message : String(error));

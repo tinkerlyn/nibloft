@@ -113,10 +113,13 @@ describe("page types", () => {
   });
 
   it("discovers supported formats and creation switches through sessions and read-only tokens", async () => {
-    const supported = ["document", "file"];
+    const supported = ["document", "file", "notebook", "whiteboard"];
     const endpoint = "/api/capabilities";
     problem(await new Client(app).get(endpoint), "unauthorized", 401);
-    expect(ok(await admin.get(endpoint))).toEqual({ pageTypes: { supported, creatable: ["document"] } });
+    expect(ok(await admin.get(endpoint))).toMatchObject({
+      pageTypes: { supported, creatable: ["document"] },
+      surfaceSync: { schemaVersion: 1, incarnation: expect.stringMatching(/^[0-9a-f]{32}$/) },
+    });
     const attachment = await stagePdf();
     const id = randomUUID();
     await expect(
@@ -130,7 +133,7 @@ describe("page types", () => {
     ok(await admin.put("/api/admin/settings", { pageTypes: { notebook: true, whiteboard: true } }));
     const settings = await enableFile();
     expect(settings.settings.pageTypes).toEqual({ notebook: true, whiteboard: true, file: true });
-    expect(ok(await new Client(app).request("GET", endpoint, undefined, await bearer(true)))).toEqual({ pageTypes: { supported, creatable: supported } });
+    expect(ok(await new Client(app).request("GET", endpoint, undefined, await bearer(true)))).toMatchObject({ pageTypes: { supported, creatable: supported } });
     problem(await admin.post("/api/pages", { workspaceId: workspace, pageType: "file" }), "unsupported_page_type");
   });
 
@@ -191,7 +194,7 @@ describe("page types", () => {
       { method: "POST", path: `${route}/apply-template`, data: { templateId: template } },
       { method: "PATCH", path: route, data: { template: true } },
       { method: "PATCH", path: route, data: { pageType: "document" }, error: "page_type_immutable" },
-      ...(pageType === "file" ? [] : [{ method: "POST", path: `${route}/duplicate` }]),
+      ...(pageType === "future-format" ? [{ method: "POST", path: `${route}/duplicate` }] : []),
       { method: "POST", path: "/api/pages", data: { workspaceId: workspace, parentId: id }, error: "page_type_leaf" },
       { method: "POST", path: "/api/databases", data: { workspaceId: workspace, parentId: id }, error: "page_type_leaf" },
       { method: "POST", path: `${pageRoute(moving)}/move`, data: { parentId: id }, error: "page_type_leaf" },
@@ -221,7 +224,8 @@ describe("page types", () => {
     ).toThrow("unsupported_page_type");
     untouched(id);
     expect(ok(await admin.get(route)).page.pageType).toBe(pageType);
-    if (pageType !== "file") expect(ok(await getBody(id))).toEqual({ pageType, schemaVersion: 1, unsupported: true });
+    if (pageType === "future-format") expect(ok(await getBody(id))).toEqual({ pageType, schemaVersion: 1, unsupported: true });
+    else if (pageType !== "file") problem(await getBody(id), "surface_body_unavailable");
     ok(await admin.post(`${route}/comments`, { body: "Whole-page comment" }));
     problem(await admin.get(`/api/synced-blocks/${id}`), "not_found", 404);
     problem(await new Client(app).get(`${route}/content`), "unauthorized", 401);
@@ -230,7 +234,7 @@ describe("page types", () => {
   it("refuses a duplicate containing an unsupported typed descendant before creating anything", async () => {
     const root = await admin.createPage(workspace, "Parent");
     await makeFile(root);
-    insertTyped("notebook", root);
+    insertTyped("future-format", root);
     const count = () => app.db.$client.prepare("SELECT count(*) AS n FROM pages").get();
     const before = count();
     problem(await admin.post(`${pageRoute(root)}/duplicate`), "unsupported_page_type");

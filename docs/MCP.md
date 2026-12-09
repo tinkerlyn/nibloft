@@ -50,31 +50,35 @@ Agents that only know OAuth connect as Claude does above.
 
 | Tool | What it does |
 | --- | --- |
-| `search` | Searches titles, content, values of database rows and attached files (PDFs, scans); filters: space, kind, database, author, edited since. |
+| `search` | Searches titles, content, values of database rows and attached files (PDFs, scans). Results include the owning page's `pageType`. Notebook and Whiteboard search includes typed text and sticky notes. Filters: space, kind, database, author, edited since. |
 | `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages and databases of one, including `pageType`. |
-| `read_page` | A Document as Markdown. For other types, the title, type, canonical URL and explanation. Rows include the cells the caller can read. |
-| `list_databases`, `get_database` | Databases, and a database's columns, select options and views. |
-| `list_file_annotations` | The annotations made on an attached file (a PDF) in the reader, page by page: kind, color and what it means to you, the passage quoted, the comment, the author. |
+| `read_page` | A Document as Markdown. For File, Notebook and Whiteboard, metadata with the canonical URL and an explanation. Rows include the cells the caller can read. |
+| `list_databases`, `get_database` | Databases, and a database's columns, select options, views and row count, including typed rows. |
+| `list_file_annotations` | The annotations made on an attached file (including a File page's PDF) in the reader, page by page: kind, color and what it means to you, the passage quoted, the comment, the author. |
 | `query_database` | Rows filtered and sorted, with their type and values by column name. |
-| `create_page` | A new page, with optional `pageType` and Markdown for Documents. |
-| `capture_to_inbox` | Drops a quick note in your inbox, to file later (or in the page or database you chose in My account › Quick capture). |
-| `append_to_page`, `replace_page_content` | Appends to or replaces a Document body. Other page types return an error that names the type. |
-| `update_page`, `move_page`, `trash_page` | Renames, moves, or moves to the trash (from which you can restore it). |
-| `create_database` | A new database with the columns asked for. |
-| `add_database_row`, `update_database_row` | Adds a row (with optional `pageType` and Document content), or changes cells. |
+| `create_page` | A new Document, Notebook or Whiteboard, subject to the creation switch. Omit Markdown for Notebook and Whiteboard. |
+| `capture_to_inbox` | Drops a quick note in your inbox, to file later (or in the Document or database you chose in My account › Quick capture). |
+| `append_to_page`, `replace_page_content` | Appends to or replaces a Document body. File, Notebook and Whiteboard return an error that names the type. |
+| `update_page`, `move_page`, `trash_page` | Renames, moves or trashes the frame, including for typed pages. A typed page is a leaf and cannot be a move destination. Use the database to reorder rows. |
+| `create_database` | A new database with the columns asked for. File, Notebook and Whiteboard pages cannot be its parent. |
+| `add_database_row`, `update_database_row` | Adds a Document, Notebook or Whiteboard row with the supplied cells, subject to the creation switch. Markdown is for Documents. Cell updates work on all row types, including File. |
+
+Notebook and Whiteboard items use the HTTP [surface sync API](SURFACE_SYNC.md). Their frames and database cells are available through the usual MCP tools.
 
 With read-only access, an agent only gets the reading tools. It acts as you: it can't reach what you can't, and its
 changes show at once to people who have the page open. It can't delete anything for good, change sharing, public
 links, your account or the administration.
 
 Typed page results use the same `pageType` as the HTTP API. The agent can read cells when the row was shared directly.
-The create tools accept `document`, `notebook` or `whiteboard` for `pageType`. The current server creates Documents and returns an unsupported type
-error for Notebook and Whiteboard. Use the multipart REST endpoint `POST /api/file-pages` to create a PDF File page or row.
+The create tools accept `document`, `notebook` or `whiteboard` for `pageType`. A Notebook starts with one sheet and a Whiteboard
+with one board. An explicit row type bypasses the database's default template. Use the multipart REST endpoint
+`POST /api/file-pages` to create a PDF File page or row. Get the PDF's attachment id from the REST body descriptor or a file search result
+before calling `list_file_annotations`. MCP write refusals return tool errors with the API's message.
 See [Page types](PAGE_TYPES.md) for body discovery and the HTTP contract.
 
 ## Keeping an eye on agents
 
-- Every version of a page written by an agent is kept in the page's **history**, marked *via Claude* (the token's
+- Versions of Document content written by an agent are kept in the page's **history**, marked *via Claude* (the token's
   name).
 - **My account › API tokens** lists what apps and agents changed, latest first (the last 1000 changes): which page
   they created, completed, rewrote, which rows they added or changed.

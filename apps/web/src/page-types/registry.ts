@@ -20,8 +20,14 @@ export interface PublicFileBody {
   url: string;
 }
 
-export const surfaces: ReadonlyMap<string, LazyExoticComponent<ComponentType<SurfaceProps>>> = new Map([["file", lazy(() => import("./FileSurface"))]]);
+export const surfaces: ReadonlyMap<string, LazyExoticComponent<ComponentType<SurfaceProps>>> = new Map([
+  ["file", lazy(() => import("./FileSurface"))],
+  ["notebook", lazy(() => import("./NotebookSurface"))],
+  ["whiteboard", lazy(() => import("./WhiteboardSurface"))],
+]);
 
 export const publicSurfaces: ReadonlyMap<string, LazyExoticComponent<ComponentType<PublicSurfaceProps>>> = new Map([
   ["file", lazy(() => import("./PublicFileSurface"))],
+  ["notebook", lazy(() => import("./PublicNotebookSurface"))],
+  ["whiteboard", lazy(() => import("./PublicWhiteboardSurface"))],
 ]);

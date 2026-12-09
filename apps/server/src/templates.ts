@@ -7,6 +7,8 @@ import { fileStore, holdFiles, type FileStore } from "./files.js";
 import { encodeContent, setProsemirrorJSON, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
 import { assertDocumentBody, assertMayHaveChildren, assertPageTypeCreatable, isTypedPage, unsupportedPageType } from "./page-types.js";
 import { getOriginalPdf, unavailableFileBody, verifyOriginalPdf } from "./file-page-assets.js";
+import { copySurface } from "./surface-store.js";
+import { newUnreservedPageId } from "./surface-creation.js";
 import { insertFilePageBody } from "./file-pages.js";
 import { notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
@@ -67,7 +69,13 @@ const bodyCopyHandlers = new Map<string, CopyBodyHandler>([
       };
     },
   ],
+  ["notebook", prepareSurfaceCopy],
+  ["whiteboard", prepareSurfaceCopy],
 ]);
+
+function prepareSurfaceCopy(_db: DbLike, { source, destinationId, userId }: CopyBodyContext): PreparedBodyCopy {
+  return { commit: (tx) => copySurface(tx, source, destinationId, userId) };
+}
 
 function assertCopyableBodies(db: DbLike, sources: Pick<PageMeta, "id" | "kind" | "pageType">[]) {
   for (const p of sources) {
@@ -136,7 +144,7 @@ export async function copyTree(
   assertCopyableBodies(db, typedSources);
   const pageIds = sources.map((p) => p.id);
 
-  const ids = new Map<string, string>(pageIds.map((id) => [id, randomUUID()]));
+  const ids = new Map<string, string>(pageIds.map((id) => [id, newUnreservedPageId(db)]));
   if (into) ids.set(sourceId, into.pageId);
   const databases = sources.filter((p) => p.kind === "database").map((p) => p.id);
   const props = databases.length ? db.select().from(databaseProperties).where(inArray(databaseProperties.databaseId, databases)).all() : [];
@@ -289,7 +297,7 @@ export async function copyTree(
       }
       target.onCreate?.(tx, ids.get(sourceId)!);
     };
-    db.transaction(write, target.onCreate ? { behavior: "immediate" } : undefined);
+    db.transaction(write, target.onCreate || typedSources.length ? { behavior: "immediate" } : undefined);
   };
 
   await holdFiles(newFileIds, async () => {

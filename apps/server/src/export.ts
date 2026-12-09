@@ -28,6 +28,7 @@ import { fileStore } from "./files.js";
 import { getOriginalPdf, verifyOriginalPdf } from "./file-page-assets.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { canReadAs, collectPeople, enrichRows, getRowPage, listProperties, loadDatabase, toRow } from "./databases.js";
+import { stageSurfaceArchive, SURFACE_ARCHIVE_SUFFIX } from "./surface-export.js";
 import { isTypedPage } from "./page-types.js";
 import type { Db } from "./db/index.js";
 import { attachments, pages } from "./db/schema.js";
@@ -215,11 +216,13 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
   const primaryFolder = "nibloft-files";
   const attachmentFolder = t("export.filesFolder");
   const containsFilePages = [...readable.values()].some((p) => p.pageType === "file");
+  const isSurface = (p: PageMeta) => p.pageType === "notebook" || p.pageType === "whiteboard";
   const place = (parentDir: string, list: PageMeta[]) => {
     const used = new Set<string>(!parentDir && containsFilePages ? [FILE_INTERCHANGE_MANIFEST, primaryFolder, pathKey(attachmentFolder)] : []);
     for (const p of list) {
       const base = safeName(p.title);
-      const names = (name: string) => (p.kind === "database" ? [name, `${name}.csv`, `${name}.json`] : [name, `${name}.md`]);
+      const names = (name: string) =>
+        p.kind === "database" ? [name, `${name}.csv`, `${name}.json`] : [name, `${name}.md`, ...(isSurface(p) ? [name + SURFACE_ARCHIVE_SUFFIX] : [])];
       let name = base;
       for (let i = 2; names(name).some((entry) => used.has(pathKey(entry))); i++) name = `${base} (${i})`;
       for (const entry of names(name)) used.add(pathKey(entry));
@@ -357,7 +360,8 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
   const cleanup = () => {
     if (staging) void fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
   };
-  if (originals.length) {
+  const surfaces = ids.filter((id) => isSurface(readable.get(id)!));
+  if (originals.length || surfaces.length) {
     const manifest = Buffer.from(JSON.stringify({ version: FILE_INTERCHANGE_VERSION, files: originals.map(({ entry }) => entry) }));
     if (manifest.length > FILE_INTERCHANGE_MAX_MANIFEST_BYTES) {
       throw new HttpError(413, "file_manifest_too_large", t("fileImport.error.manifestTooLarge"));
@@ -367,10 +371,15 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
       await fs.mkdir(tmp, { recursive: true });
       staging = await fs.mkdtemp(path.join(tmp, "export-"));
       for (const { original } of originals) await verifyOriginalPdf(store, original, path.join(staging, original.id));
+      for (const [index, id] of surfaces.entries()) {
+        const staged = path.join(staging, "surface-" + index + ".json");
+        stageSurfaceArchive(db, userId, id, staged);
+        zip.addFile(staged, paths.get(id)! + SURFACE_ARCHIVE_SUFFIX);
+      }
       // Permissions are checked again after the asynchronous staging, immediately before sending the archive.
       for (const id of ids) requirePageRole(db, userId, id, "viewer");
       for (const { entry, original } of originals) zip.addFile(path.join(staging, original.id), entry.path, { compress: false });
-      zip.addBuffer(manifest, FILE_INTERCHANGE_MANIFEST);
+      if (originals.length) zip.addBuffer(manifest, FILE_INTERCHANGE_MANIFEST);
     } catch (error) {
       cleanup();
       throw error;

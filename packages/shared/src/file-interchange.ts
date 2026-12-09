@@ -22,7 +22,8 @@ export const fileInterchangeEntry = z.object({
     .max(65534)
     .refine(isInterchangePath)
     .refine((value) => value.endsWith(".md")),
-  title: z.string().max(500),
+  // A row takes its title from its title cell, which may be longer than a page title.
+  title: z.string().max(10_000),
   filename: z.string().min(1).max(255),
   path: z
     .string()

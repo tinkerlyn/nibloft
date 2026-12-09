@@ -428,6 +428,20 @@
       "when": 1796822999393,
       "tag": "0062_page_creation",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "6",
+      "when": 1796825216463,
+      "tag": "0063_surface_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "6",
+      "when": 1796828347637,
+      "tag": "0064_surface_live_text",
+      "breakpoints": true
     }
   ]
 }

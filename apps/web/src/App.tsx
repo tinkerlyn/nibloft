@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useSession } from "./lib/session";
 import { SetupPage } from "./pages/SetupPage";
@@ -13,8 +14,27 @@ import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
 import { t } from "@nibloft/shared";
 import { placeRoutes } from "./routes";
 
+// The Notebook surface alone on a memory store, for development (src/surface/dev). The constant condition lets the
+// production build drop it entirely.
+const NotebookHarness = import.meta.env.DEV ? lazy(() => import("./surface/dev/NotebookHarness")) : null;
+const WhiteboardHarness = import.meta.env.DEV ? lazy(() => import("./surface/dev/WhiteboardHarness")) : null;
+
 export function App() {
   const location = useLocation();
+  if (NotebookHarness && location.pathname === "/__dev/notebook") {
+    return (
+      <Suspense fallback={null}>
+        <NotebookHarness />
+      </Suspense>
+    );
+  }
+  if (WhiteboardHarness && location.pathname === "/__dev/whiteboard") {
+    return (
+      <Suspense fallback={null}>
+        <WhiteboardHarness />
+      </Suspense>
+    );
+  }
   if (location.pathname === "/confirm-email") return <ConfirmEmailPage />;
   // Public links work for everyone, signed in or not.
   // So are forms opened from their public link.

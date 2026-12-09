@@ -22,7 +22,9 @@ import { assertFilePageDestination, insertFilePageRecord } from "./file-pages.js
 import { fileStore, holdFiles } from "./files.js";
 import { HttpError, notFound } from "./http.js";
 import type { FileImportOptions } from "./import-files.js";
+import { hasPdfHeader, PDF_HEADER_WINDOW } from "./pdf.js";
 import { requirePageRole } from "./permissions.js";
+import { isSurfaceArchiveName, unsupportedSurfaceImport } from "./surface-export.js";
 
 const invalidManifest = () => new HttpError(400, "invalid_file_manifest", t("fileImport.error.invalidManifest"));
 const invalidPdf = (where: string) => new HttpError(400, "invalid_file_pdf", t("fileImport.error.invalidPdf", { where }));
@@ -152,7 +154,7 @@ async function parseArchive(zip: yauzl.ZipFile, members: ZipMember[], o: FileImp
             if (asset) {
               read += chunk.length;
               if (read > asset.entry.size) throw invalidPdf(name);
-              if (prefix.length < 5) prefix = Buffer.concat([prefix, chunk.subarray(0, 5 - prefix.length)]);
+              if (prefix.length < PDF_HEADER_WINDOW) prefix = Buffer.concat([prefix, chunk.subarray(0, PDF_HEADER_WINDOW - prefix.length)]);
               hash.update(chunk);
             }
             yield chunk;
@@ -164,7 +166,7 @@ async function parseArchive(zip: yauzl.ZipFile, members: ZipMember[], o: FileImp
       if (error instanceof HttpError) throw error;
       throw asset ? invalidPdf(name) : invalidManifest();
     }
-    if (asset && (read !== asset.entry.size || prefix.toString("ascii") !== "%PDF-" || hash.digest("hex") !== asset.entry.sha256)) {
+    if (asset && (read !== asset.entry.size || !hasPdfHeader(prefix) || hash.digest("hex") !== asset.entry.sha256)) {
       throw invalidPdf(name);
     }
   }
@@ -228,6 +230,7 @@ export async function importFileInterchange(o: FileImportOptions, note: (what: s
     const { zip, members } = archive;
     let staged: StagedPdf[];
     try {
+      if (members.some(({ name }) => isSurfaceArchiveName(name))) throw unsupportedSurfaceImport();
       const hasManifest = members.some(({ name }) => key(name.replace(/^(\.\/)+/, "")) === FILE_INTERCHANGE_MANIFEST);
       if (!hasManifest) continue;
       if (o.uploads.length !== 1) throw new HttpError(400, "file_manifest_batch", t("fileImport.error.manifestBatch"));

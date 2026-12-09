@@ -6,7 +6,16 @@ import { keys } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
 
+export const surfaceLiveEvent = "nibloft:surface-live";
+export type SurfaceLiveEvent =
+  { type: "surface"; pageId: string; seq: number } | { type: "page"; pageId: string } | { type: "pages" | "access" | "connected" | "disconnected" };
+
+let streamConnected = false;
+export const surfaceStreamConnected = () => streamConnected;
+const emitSurfaceEvent = (detail: SurfaceLiveEvent) => window.dispatchEvent(new CustomEvent(surfaceLiveEvent, { detail }));
+
 type LiveEvent =
+  | { type: "surface"; pageId: string; seq: number }
   | { type: "pages"; workspaceId: string }
   | { type: "access" }
   | { type: "page"; pageId: string }
@@ -23,7 +32,6 @@ export function useLiveEvents(signedIn: boolean) {
     if (!signedIn || typeof EventSource === "undefined") return;
     const refreshCapabilities = () => void qc.invalidateQueries({ queryKey: capabilitiesKey });
     window.addEventListener(instanceSettingsSaved, refreshCapabilities);
-    const source = new EventSource("/api/events");
     const refreshTree = (workspaceId?: string) =>
       Promise.all([
         qc.invalidateQueries({ queryKey: workspaceId ? keys.pages(workspaceId) : ["pages"] }),
@@ -34,7 +42,31 @@ export function useLiveEvents(signedIn: boolean) {
         qc.invalidateQueries({ queryKey: ["graph"] }),
       ]);
     let opened = false;
-    source.onopen = () => {
+    let source: EventSource;
+    let failures = 0;
+    let openedAt = 0;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    // The server can end a stream (a person's oldest one when they open too many, or a lagging one): reconnect,
+    // waiting longer after each failure, from the stream's own 5 seconds up to 5 minutes. A stream that stayed up a
+    // minute counts as healthy again; coming back online reconnects at once.
+    const reconnect = (delay: number) => {
+      clearTimeout(retry);
+      retry = setTimeout(connect, delay);
+    };
+    const onOnline = () => {
+      if (source.readyState !== EventSource.CLOSED) return;
+      failures = 0;
+      reconnect(0);
+    };
+    window.addEventListener("online", onOnline);
+    const connect = () => {
+      source = new EventSource("/api/events");
+      source.onopen = onOpen;
+      source.onerror = onError;
+      source.onmessage = onMessage;
+    };
+    const onOpen = () => {
+      openedAt = Date.now();
       // After a lost connection, catch up on what was missed meanwhile.
       if (opened)
         void Promise.all([
@@ -43,10 +75,21 @@ export function useLiveEvents(signedIn: boolean) {
           qc.invalidateQueries({ queryKey: keys.workspaces }),
           qc.invalidateQueries({ queryKey: ["annotations"] }),
         ]);
-      opened = true;
+      opened = streamConnected = true;
+      emitSurfaceEvent({ type: "connected" });
     };
-    source.onmessage = (e) => {
+    const onError = () => {
+      streamConnected = false;
+      emitSurfaceEvent({ type: "disconnected" });
+      source.close();
+      if (openedAt && Date.now() - openedAt > 60_000) failures = 0;
+      openedAt = 0;
+      reconnect(Math.min(300_000, 5_000 * 2 ** failures++));
+    };
+    const onMessage = (e: MessageEvent<string>) => {
       const event = JSON.parse(e.data) as LiveEvent;
+      if (event.type === "surface" || event.type === "page" || event.type === "pages" || event.type === "access") emitSurfaceEvent(event);
+      if (event.type === "surface") return;
       if (event.type === "plugin") dispatchPluginLive(event.pluginId, event.data);
       else if (event.type === "pages") void refreshTree(event.workspaceId);
       // Locked or unlocked elsewhere: the page (or database) shows read-only, or editable again, at once.
@@ -58,7 +101,8 @@ export function useLiveEvents(signedIn: boolean) {
           qc.invalidateQueries({ queryKey: readerKeys.annotations(event.attachmentId) }),
           qc.invalidateQueries({ queryKey: readerKeys.references(event.attachmentId) }),
         ]);
-      else
+      // A type this version does not know is ignored (docs/SURFACE_SYNC.md, "Change notification").
+      else if (event.type === "access")
         void Promise.all([
           qc.invalidateQueries({ queryKey: keys.workspaces }),
           qc.invalidateQueries({ queryKey: ["page"] }),
@@ -66,8 +110,13 @@ export function useLiveEvents(signedIn: boolean) {
           refreshTree(),
         ]);
     };
+    connect();
     return () => {
+      clearTimeout(retry);
+      window.removeEventListener("online", onOnline);
       source.close();
+      streamConnected = false;
+      emitSurfaceEvent({ type: "disconnected" });
       window.removeEventListener(instanceSettingsSaved, refreshCapabilities);
     };
   }, [signedIn, qc]);

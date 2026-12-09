@@ -5,22 +5,22 @@ import { filePageBodies, pages, syncLinks } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getInstanceSettings } from "./settings.js";
 
-const IMPLEMENTED: Record<KnownPageType, boolean> = { document: true, file: true, notebook: false, whiteboard: false };
+const IMPLEMENTED: Record<KnownPageType, boolean> = { document: true, file: true, notebook: true, whiteboard: true };
 
 type PageIdentity = Pick<typeof pages.$inferSelect, "id" | "kind" | "pageType">;
 type JsonBodyType = "notebook" | "whiteboard";
-type OnCreate = (tx: DbLike, page: typeof pages.$inferSelect) => void;
+type OnCreate = (tx: DbLike, page: typeof pages.$inferSelect, initialSheetId?: string) => void;
 const bodyCreators = new Map<JsonBodyType, OnCreate>();
 
 export function registerJsonBodyCreator(type: JsonBodyType, onCreate: OnCreate) {
   bodyCreators.set(type, onCreate);
 }
 
-export function initJsonBody(tx: DbLike, page: typeof pages.$inferSelect) {
+export function initJsonBody(tx: DbLike, page: typeof pages.$inferSelect, initialSheetId?: string) {
   if (page.pageType !== "notebook" && page.pageType !== "whiteboard") return;
   const create = bodyCreators.get(page.pageType);
   if (!create) throw unsupportedPageType(page);
-  create(tx, page);
+  create(tx, page, initialSheetId);
 }
 
 export function pageTypeCapabilities(db: DbLike): PageTypeCapabilities {

@@ -42,7 +42,7 @@ Send the token in the `Authorization` header, and JSON bodies with `Content-Type
 curl https://nibloft.example.com/api/auth/me -H "Authorization: Bearer nt_…"
 ```
 
-Answers are JSON. Errors have an HTTP status and a body like `{ "error": "token_read_only", "message": "This API
+API answers are generally JSON. Downloads and the events stream use their own content types. Errors have an HTTP status and a body like `{ "error": "token_read_only", "message": "This API
 token is read-only." }` (the message is in your interface language):
 
 | Status | `error` | Meaning |
@@ -61,43 +61,56 @@ Ids are UUIDs. Dates are ISO 8601.
 | Request | What it does |
 | --- | --- |
 | `GET /api/auth/me` | The token's user. |
-| `GET /api/capabilities` | Body types the server supports and allows creating. |
+| `GET /api/capabilities` | Body types the server supports and allows creating, plus the surface schema version and sync incarnation. |
 | `GET /api/users` | The people you work with (`id`, `name`, `email`), for person columns and mentions: those who share a space or a page with you. Administrators get everyone. |
 | `GET /api/workspaces` | The token's spaces, with your role in each (`viewer` with a read-only token). |
-| `GET /api/workspaces/:id/pages` | Every page and database of a space (`id`, `parentId`, `kind`, `title`, `icon`, `position`…). Database rows are not listed: query their database. |
+| `GET /api/workspaces/:id/pages` | Every page and database of a space (`id`, `parentId`, `kind`, `pageType`, `title`, `icon`, `position`…). Database rows are not listed: query their database. |
 | `GET /api/pages/:id` | A page's frame, including structural `kind`, `pageType`, your role and the breadcrumb you can see. |
-| `GET /api/pages/:id/body` | An authorized, versioned descriptor of the page or row body. |
+| `GET /api/pages/:id/body` | Versioned descriptor for the Document content, File original, Notebook or Whiteboard. Structural or unfamiliar types return `unsupported: true`. See [Page types](PAGE_TYPES.md#read-the-frame-and-body). |
+| `GET /api/pages/:id/surface` | Notebook or Whiteboard manifest with scopes, edit actions, and a weak ETag. |
+| `GET /api/pages/:id/surface/scopes/:scopeId/items` | Full or delta read of one sheet or board, with paging and a cursor on the last page. |
+| `POST /api/pages/:id/surface/ops` | Writes Notebook or Whiteboard items and sheets in revision-checked atomic operations. Matching retries use receipts. |
+| `GET /api/events` | Live hints. Personal and OAuth tokens receive surface and page-lock hints for pages they can read in their scope. |
 | `POST /api/file-pages` | Creates a File page or database row from a PDF. Multipart fields precede the `file` part. Requires `Idempotency-Key`. Returns `201 { page, body }` or `200` for a matching replay. See [the File creation contract](PAGE_TYPES.md#create-a-file-page-or-row). |
-| `POST /api/pages` | Creates a page: `{ "workspaceId", "parentId": null, "title", "icon"?, "pageType"?, "markdown"?, "templateId"? }` (or `content`, see below). Use `templateId` to copy a readable Document template and its children together. A subpage gets a link at the end of its parent, unless `"linkInParent": false`. |
-| `PATCH /api/pages/:id` | Changes `title`, `icon`, `cover` (`https://…` image) and its `coverCredit`, `fullWidth`, `propertiesView` (rows: `all`, `filled` or `hidden`), `locked`. While a page is locked, changes to its content, title, icon or cover (and, for a database, to its columns, views and templates) answer `423 Locked`. |
-| `POST /api/pages/:id/move` | Moves it: `{ "parentId": "…" or null, "index"?, "workspaceId"? }`. A line holding only a link to it moves with it, from the old parent to the end of the new one. With `workspaceId`, it goes to another space with all its subpages (owners and editors of both spaces only; `parentId` must then be a page of that space, or null). |
-| `DELETE /api/pages/:id` | Moves it to the trash, with its subpages. |
-| `POST /api/pages/:id/restore` | Takes it out of the trash. |
+| `POST /api/pages` | Creates a page: `{ "workspaceId", "parentId": null, "title", "icon"?, "pageType"?, "markdown"?, "templateId"? }` (or `content`, see below). Use `templateId` to copy a readable Document template and its children together. A subpage gets a link at the end of its unlocked parent unless `"linkInParent": false`. Creates an enabled Notebook or Whiteboard with `pageType`; use the PDF upload for a File. Typed parents refuse children. |
+| `PATCH /api/pages/:id` | Changes `title`, `icon`, `cover` (`https://…` image) and its `coverCredit`, `fullWidth`, `propertiesView` (rows: `all`, `filled` or `hidden`), `locked`. While a page is locked, changes to its content, title, icon or cover (and, for a database, to its columns, views and templates) answer `423 Locked`. Setting `pageType` or `page_type` returns `409 page_type_immutable`. Typed pages cannot be made templates. |
+| `POST /api/pages/:id/move` | Moves it: `{ "parentId": "…" or null, "index"?, "workspaceId"? }`. A line holding only a link to it moves with it, from the old parent to the end of the new one. With `workspaceId`, it goes to another space with all its subpages (owners and editors of both spaces only; `parentId` must then be a page of that space, or null). A typed page can move as a leaf. It cannot be the destination. |
+| `DELETE /api/pages/:id` | Moves it to the trash, with its subpages. The trash action advances the generation of any affected surface. |
+| `POST /api/pages/:id/restore` | Takes it out of the trash. File originals must still be stored; surface clients refresh against the new generation. |
+| `POST /api/pages/:id/duplicate` | With a session, copies a page tree and its typed bodies, subject to destination creation switches. For a row use its database duplicate route. |
+| `DELETE /api/pages/:id/permanent` | With a session, purges a trashed page and its descendants. File mappings and surface bodies are removed with their pages. |
 | `GET /api/pages/:id/backlinks` | Pages that link to it. |
 | `GET /api/pages/all` | Every page and database you can read, with its space, `path`, author and dates. |
 | `GET /api/pages/graph` | The same pages as `nodes`, and `links` between them: `child` (a subpage) or `link` (a link or mention in the content). |
-| `GET /api/pages/:id/history` | Its versions; `GET /api/pages/:id/history/:versionId` reads one. |
+| `GET /api/pages/:id/history` | Document versions. `GET /api/pages/:id/history/:versionId` reads one and `POST /api/pages/:id/history/:versionId/restore` restores it. All three refuse File, Notebook and Whiteboard. |
 | `GET /api/inbox` | Your inbox (`pageId`, made on first use in your personal space) and the notes still in it (`items`, newest first). |
-| `POST /api/inbox` | Needs a token that reaches your personal space, like the request above. Drops a note in it: `{ "text", "title"?, "url"?, "now"? }`. Without a title, the first line of the text is the title. Notes are subpages of the inbox: file one by moving it. If you send your notes elsewhere (My account › Quick capture), the note goes there instead (a subpage of that page, or a new row of that database, with the columns preset there; `now`, the local time as `2027-01-23T09:30`, is what "today" means for them), as long as the token reaches it; otherwise to the inbox. |
-| `GET /api/pages/templates` | Page templates; `POST /api/pages/:id/apply-template` with `{ "templateId" }` fills an empty page from one. |
+| `POST /api/inbox` | Needs a token that reaches your personal space, like the request above. Drops a note in it: `{ "text", "title"?, "url"?, "now"? }`. Without a title, the first line of the text is the title. Notes are subpages of the inbox: file one by moving it. If you send your notes elsewhere (My account › Quick capture), the note goes there instead (a subpage of that page, or a new row of that database, with the columns preset there; `now`, the local time as `2027-01-23T09:30`, is what "today" means for them), as long as the token reaches it and the target is still a valid Document or database; otherwise to the inbox. |
+| `GET /api/pages/templates` | Document templates. `POST /api/pages/:id/apply-template` with `{ "templateId" }` fills an empty Document. Typed templates and typed targets are refused. Copies of typed descendants follow the creation switches. |
+
+The JSON page and row creation routes accept an optional `Idempotency-Key`. A keyed ordinary create returns
+`201` and a matching retry returns `200` with the same id. Notebook and Whiteboard also support
+[client-assigned ids](SURFACE_SYNC.md#creating-a-page-offline), with a separate retry contract and a `200` response
+on both the first create and a replay. See [Page types](PAGE_TYPES.md#document-compatibility) for the creation
+switches and typed errors.
+
+A public read of a File, Notebook or Whiteboard frame has `content: null`. A [public File link](PAGE_TYPES.md#public-file-links)
+gives the scoped original PDF URL. A [public surface link](SURFACE_SYNC.md#public-links) gives read-only access to
+the surface manifest and scope items. Create or remove links with the [public link routes](PAGE_TYPES.md#public-links). The three optional type switches
+are available through the [instance settings routes](PAGE_TYPES.md#discovery-and-instance-switches).
 
 An `icon` is an emoji, or `icon:<id>` for an image uploaded in the icon picker: `GET /api/icons` lists them, and the image is at `/api/icons/<id>/image`.
 
 ## Page content
 
 Document pages and rows use **Markdown** and ProseMirror JSON. Check `pageType` before using the content or history APIs.
-Pages with other bodies return `409 unsupported_page_type` with their type and a `body` URL after access is checked. Sending
-The JSON page and row creation routes accept an optional `Idempotency-Key`. A keyed creation returns `201`, and an identical retry returns `200` with the same ID.
-Published File pages provide a URL at `GET /api/public/:token/pages/:pageId/file` for the original PDF with range requests and the same public-link checks.
-
-`pageType` in a page or row update returns `409 page_type_immutable`. See [Page types](PAGE_TYPES.md) for wire examples,
-creation switches and compatibility with older clients.
+File, Notebook and Whiteboard pages and rows return `409 unsupported_page_type` with their type and a `body` URL
+after access is checked. See [Page types](PAGE_TYPES.md#document-compatibility).
 
 | Request | What it does |
 | --- | --- |
 | `GET /api/pages/:id/content` | `{ "id", "title", "markdown", "content" }`. Includes what people are typing right now. |
 | `PUT /api/pages/:id/content` | Replaces the content: `{ "markdown": "…" }` or `{ "content": { "type": "doc", … } }`. The previous content stays in the page's history. |
-| `POST /api/pages/:id/content` | Adds at the end of the page, same body. |
+| `POST /api/pages/:id/content` | Adds at the end of the Document, same body. |
 
 Changes show at once to people who have the page open.
 
@@ -117,13 +130,14 @@ written out as their content, or as "No access to this content" when you can't r
 
 | Request | What it does |
 | --- | --- |
-| `POST /api/pages/:id/synced-blocks` | Makes a synced block in the page: `{ "content"?: [ …blocks ] }` (an empty line when missing). Answers `{ "id" }`; add `{ "type": "syncedBlock", "attrs": { "sourceId": id } }` to the content of the pages that show it. |
+| `POST /api/pages/:id/synced-blocks` | Makes a synced block in a Document. File, Notebook and Whiteboard refuse it. Body: `{ "content"?: [ …blocks ] }` (an empty line when missing). Answers `{ "id" }`; add `{ "type": "syncedBlock", "attrs": { "sourceId": id } }` to the content of the pages that show it. |
 | `GET /api/synced-blocks/:id` | `{ "block": { "id", "host", "role", "locked", "content", "pages" } }`: where it lives, its content and the pages (you can read) that show it. 404 without access. |
 | `GET /api/synced-blocks?q=` | Synced blocks you can read whose text or page title matches, latest first: `{ "blocks": [{ "id", "host", "preview", "updatedAt" }] }`. |
 
 ## Databases
 
-A database is a page of kind `database`; its rows are pages of kind `row`, with cell values and content.
+A database is a page of kind `database`. Its rows are pages of kind `row` and carry `pageType` regardless
+of body. A row directly shared with the caller can be read through the single-row route even when the database is private.
 
 | Request | What it does |
 | --- | --- |
@@ -131,13 +145,18 @@ A database is a page of kind `database`; its rows are pages of kind `row`, with 
 | `GET /api/databases/:id` | Its columns (`properties`: `id`, `name`, `type`, `config` with select options), views, and all rows. |
 | `GET /api/databases/:id/properties` | The database title and columns (`{ title, properties }`). Requires read access and skips loading rows. |
 | `GET /api/databases/:id?page=…&block=…` | The same database as shown in a linked view: `views` are those of the block `block` (its `linkId`) in the page `page`, made from the database's first view the first time. |
-| `POST /api/databases/:id/query` | Rows filtered and sorted, a page at a time (below). |
-| `POST /api/databases` | Creates one: `{ "workspaceId", "parentId": null, "title" }`. |
-| `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "pageType"?, "markdown"?, "after"? }`. With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. |
-| `PATCH /api/databases/:id/rows/:rowId` | Changes cells: `{ "values": { … } }` (cells not named stay as they are; `null` empties one). |
-| `POST /api/databases/:id/rows/:rowId/duplicate` | Copies a row (cells, content, subpages, files) right after it. |
+| `POST /api/databases/:id/query` | Rows filtered and sorted, including typed rows, a page at a time (below). |
+| `POST /api/databases` | Creates one: `{ "workspaceId", "parentId": null, "title" }`. A typed parent returns `409 page_type_leaf`. Sending a type returns `409 page_type_immutable`. |
+| `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "pageType"?, "markdown"?, "after"? }`. With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. Enabled Notebook and Whiteboard rows start with an empty body and supplied cells. Use PDF upload to create a File row. |
+| `GET /api/databases/:id/rows/:rowId` | A row and its property definitions and cell dependencies, including for typed rows. |
+| `PATCH /api/databases/:id/rows/:rowId` | Changes cells: `{ "values": { … } }` (cells not named stay as they are; `null` empties one). Works on typed rows, subject to the row lock. Changing the type returns `409 page_type_immutable`. |
+| `POST /api/databases/:id/rows/:rowId/duplicate` | Copies a row right after it. Typed bodies follow the [copy rules](PAGE_TYPES.md#duplicating-exporting-and-importing-file-pages) and [surface contract](SURFACE_SYNC.md#derived-data). |
 | `POST /api/databases/:id/rows/:rowId/move` | Changes the manual order of the rows: `{ "after": rowId \| null }` (`null`: first). Views without a sort show this order. |
 | `POST /api/databases/:id/rows/delete` | Moves rows to the trash: `{ "ids": [ … ] }`. |
+| `POST /api/databases/:id/templates` | Creates a Document row template. A non-Document type declaration is refused. |
+| `PUT /api/databases/:id/default-template` | Chooses a Document row template. Explicit typed row creation bypasses it. |
+| `GET /api/databases/:id/export` | Exports database values. JSON includes each row's `pageType`; CSV uses the ordinary property columns. Export the page or workspace ZIP to get a typed body. |
+| `POST /api/databases/:id/import` | Imports CSV into ordinary rows. Use the File interchange ZIP to import File rows. |
 | `POST /api/databases/:id/properties` | Adds a column: `{ "name", "type", "config" }`. `PATCH`/`DELETE …/properties/:propId` change or remove one. |
 
 ### Cell values
@@ -166,8 +185,9 @@ Rows read back have `values` keyed by column **id**, with option ids: `GET /api/
 
 ### Query
 
+Send this body to `POST /api/databases/:id/query`.
+
 ```json
-POST /api/databases/:id/query
 {
   "filters": [{ "propertyId": "Status", "operator": "is", "value": "To do" }],
   "filterMode": "and",
@@ -225,29 +245,33 @@ else's the "editor" role. The full protocol (anchors, sync, conflicts, limits) i
 | `GET`, `PUT /api/me/reader-settings` | Your reader settings: `colorLabels` (what each color means to you), `defaultColor`, `defaultZoom`, `dimPagesInDarkMode`, `showOthersAnnotations`, `quoteTarget`. `PUT` changes the ones given. |
 
 A read-only token can read all of it; writing needs a read-and-write token. Changes made with a token show in its
-activity as `annotation.set` and `annotation.remove`.
+activity as `annotation.set` and `annotation.remove`. These routes also serve a File page's primary attachment. A File page's lock
+makes its annotations read-only. Read the [File descriptor](PAGE_TYPES.md#file-pages) for the primary attachment id and available actions.
 
-### File-page ZIP interchange
+### Typed bodies in ZIP exports
 
 With a session, `GET /api/pages/:id/export` and `GET /api/workspaces/:id/export` download the readable page or space as a ZIP. The response
 header `Nibloft-File-Interchange: 1` signals the original PDFs and versioned manifest described in [Page types](PAGE_TYPES.md). Missing or
-damaged required PDFs return `409 file_body_unavailable`.
+damaged required PDFs return `409 file_body_unavailable`. Notebook and Whiteboard ZIP entries use the
+[surface archive format](SURFACE_SYNC.md#derived-data).
 
 Send a multipart `POST /api/import/files` with `workspaceId` and optional `parentId` before the file part. A ZIP with the root
 `nibloft-export.json` manifest imports File pages under the parent or File rows into the destination database. Submit a manifest archive
-on its own. Authentication accepts a session or a write token scoped to the destination space. A viewer or a token outside its scope
+on its own. Surface archives are refused. Authentication accepts a session or a write token scoped to the destination space. A viewer or a token outside its scope
 receives `404 not_found`.
 
 The POST returns `{ "job": { … } }`. Poll `GET /api/import/files?workspaceId=…` for the caller's latest job and reports of unmapped
 cells. A failed manifest job has a localized `error` and a machine-readable `errorCode`. Use a session to trash the created pages and rows with
-`POST /api/import/files/:id/undo` while the job remains available.
+`POST /api/import/files/:id/undo` while the job remains available. The file and Notion import routes refuse a typed
+destination with `409 page_type_leaf`. Ordinary imports create Documents.
 
 
 ## Automations
 
 "When something happens to a row, run steps on it." Steps are the same as buttons' (see the `ButtonStep` type in
 `packages/shared/src/buttons.ts`), without "open". Saving or resuming an automation makes it run as you. Pausing
-preserves the current run account. Changes made by automations never set off other automations. Managing an automation
+preserves the current run account. Changes made by automations never set off other automations. Automations can trigger on typed rows and change their cells. Create steps use the ordinary page and row routes,
+so a typed leaf used as a parent is refused. Button steps use the same routes. Managing an automation
 needs the "editor" role on the database. If the run account is disabled or loses edit access to the database, the next
 trigger pauses the automation and records the reason in its run history.
 
@@ -268,7 +292,7 @@ option's name, `"true"`/`"false"` for a checkbox, or a text; null for any change
 
 ## Recurring templates
 
-A page template or a row template can make a new page (or row) by itself on a schedule. Setting it needs the
+A Document page template or row template can make a new page (or row) by itself on a schedule. Setting it needs the
 "editor" role on the template; the pages are made as the person who last saved the schedule, titled with the
 template's title and the day ("Weekly review — 2 Nov 2026").
 
@@ -282,7 +306,14 @@ The body: `{ "frequency": "daily" | "weekly" | "monthly", "interval": 1, "weekda
 "time": "08:00", "timeZone": "Europe/Paris", "startDate": "2026-11-02", "parentId", "dateProperty", "enabled" }`.
 `weekdays` (0 = Sunday) is for weekly schedules, `monthDay` for monthly ones (the last day of shorter months).
 A page template needs `parentId`, the page the new pages go in; a row template can give `dateProperty`, a date
-column that gets the day of each run.
+column that gets the day of each run. A typed page cannot be scheduled as a template. A scheduled creation below
+a typed parent fails the page creation check and records a run error.
+
+## Buttons and quick capture
+
+Button runs use the normal page and row routes. Creating a page below a typed leaf fails. Changing typed row cells
+uses the same rules as a direct cell update. Quick capture's target can be a database or Document. A File, Notebook
+or Whiteboard cannot be saved as its destination.
 
 ## Comments
 
@@ -293,7 +324,7 @@ at least the "commenter" role.
 | Request | What it does |
 | --- | --- |
 | `GET /api/pages/:id/comments` | The page's threads, open ones first, each with its `comments`. |
-| `POST /api/pages/:id/comments` | Starts a thread: `{ "body" }` on the whole page. (The editor also sends an `anchor`, positions in the live document.) |
+| `POST /api/pages/:id/comments` | Starts a thread: `{ "body" }` on the whole page. (Document editor selections also send an `anchor`. File, Notebook and Whiteboard allow whole-page threads.) |
 | `POST /api/comments/threads/:id/replies` | Answers a thread: `{ "body" }`. Answering a resolved thread opens it again. |
 | `POST /api/comments/threads/:id/resolve` | `{ "resolved": true }` or `false`. |
 | `PATCH /api/comments/:id` | Changes your comment: `{ "body" }`. |
@@ -306,8 +337,9 @@ app's Notifications, and on their devices when they turned notifications on). No
 ## Search
 
 `GET /api/search?q=words&limit=20` searches titles, content, the values of database rows, attached files (PDFs,
-scans) and their annotations of the token's spaces: `{ "results": [{ "id", "title", "kind", "path", "snippet", "match"?, "updatedAt", "file"?, "annotation"? }] }`.
-A match in an annotation (its quoted passage or its comment) has `file` and `annotation: { "id", "page", "kind", "color" }`.
+scans) and their annotations of the token's spaces: `{ "results": [{ "id", "title", "kind", "pageType", "path", "snippet", "match"?, "updatedAt", "file"?, "annotation"? }] }`.
+Attachment hits have the owning page's type, including a File page's PDF. Notebook and Whiteboard search includes
+text boxes and sticky notes once indexed. A match in an annotation (its quoted passage or its comment) has `file` and `annotation: { "id", "page", "kind", "color" }`.
 A row is found by its cells as well as its title: searching `dupont` finds the invoice whose "Customer" is Dupont, with
 the snippet `Customer: Dupont · Status: Paid` and `"match": "cells"`. Text, number, select, status, person, link,
 e-mail, phone, file and ID columns are searched; computed ones (formulas, rollups) are not.
@@ -325,6 +357,12 @@ Filters, as more parameters (each optional; with filters and no `q`, the most re
 Saved searches, the user's own: `GET /api/search/saved`, `POST /api/search/saved` with
 `{ "name", "query", "filters": { …the parameters above } }` (the same name replaces it), `PATCH` and `DELETE
 /api/search/saved/:id`.
+
+## Desktop sync
+
+The [legacy desktop sync routes](PAGE_TYPES.md#desktop-sync) refuse a space containing File, Notebook or
+Whiteboard pages, including in its trash. Notebook and Whiteboard clients use the
+[surface sync routes](SURFACE_SYNC.md) for body data.
 
 ## Examples
 

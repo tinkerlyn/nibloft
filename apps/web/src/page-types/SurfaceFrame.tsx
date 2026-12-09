@@ -172,7 +172,18 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   function changeTitle(value: string) {
     setTitle(value);
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => void save({ title: value }), 400);
+    saveTimer.current = window.setTimeout(() => {
+      saveTimer.current = undefined;
+      void save({ title: value });
+    }, 400);
+  }
+
+  /** Leaving the field saves at once what the pause after typing would have saved. */
+  function flushTitle() {
+    if (saveTimer.current === undefined) return;
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    void save({ title });
   }
 
   function run(action: () => void | Promise<unknown>) {
@@ -252,6 +263,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
               placeholder={t("common.untitled")}
               title={pageTitle(title)}
               onChange={(e) => changeTitle(e.target.value)}
+              onBlur={flushTitle}
               onKeyDown={(e) => {
                 if (e.key === "Enter") e.currentTarget.blur();
               }}
