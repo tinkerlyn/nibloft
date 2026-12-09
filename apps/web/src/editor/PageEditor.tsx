@@ -11,7 +11,7 @@ import { useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Bold, Code, Italic, Link as LinkIcon, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
+import { Bold, Code, Italic, Link as LinkIcon, List, ListOrdered, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
 import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry } from "@nibloft/shared";
 import { markSaved } from "../lib/saved";
 import { useSession } from "../lib/session";
@@ -29,6 +29,7 @@ import { SelectionPanels } from "./selectionPanel";
 import { PluginSelectionButtons } from "../plugins/SelectionMenus";
 import { PagePanels } from "../plugins/PagePanels";
 import { TextColorButton } from "./TextColorMenu";
+import { AlignButton, TextKindButton } from "./FormatControls";
 import { BlockHandle } from "./BlockHandle";
 import { BlockShortcuts } from "./blockActions";
 import { BlockSelection, BlockSelectionKeys, blockRange } from "./blockSelection";
@@ -434,6 +435,11 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
       strike: e.isActive("strike"),
       code: e.isActive("code"),
       link: e.isActive("link"),
+      bulletList: e.isActive("bulletList"),
+      orderedList: e.isActive("orderedList"),
+      canBulletList: e.can().toggleBulletList(),
+      canOrderedList: e.can().toggleOrderedList(),
+      canAlign: e.can().setTextAlign("left"),
     }),
   });
   const btn = (active: boolean) => `rounded p-1.5 ${active ? "bg-neutral-200 dark:bg-neutral-700" : "hover:bg-neutral-100 dark:hover:bg-neutral-800"}`;
@@ -443,6 +449,7 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
       shouldShow={bubbleShown}
       className="nt-pop-up flex items-center gap-0.5 rounded-lg border border-neutral-200 bg-white p-1 shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
     >
+      <TextKindButton editor={editor} />
       <button className={btn(state.bold)} onClick={() => editor.chain().focus().toggleBold().run()} title={t("editor.bold")}>
         <Bold size={15} />
       </button>
@@ -462,6 +469,28 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
       <button className={btn(state.link)} title={t("editor.link")} onClick={() => openLinkEditor(editor)}>
         <LinkIcon size={15} />
       </button>
+      {(state.canBulletList || state.canOrderedList || state.canAlign) && <span className="mx-0.5 h-5 w-px bg-neutral-200 dark:bg-neutral-700" />}
+      {state.canBulletList && (
+        <button
+          className={btn(state.bulletList)}
+          onClick={() => editor.chain().focus().toggleBulletList().run()}
+          title={t("format.bulletList")}
+          data-testid="bullet-list-button"
+        >
+          <List size={15} />
+        </button>
+      )}
+      {state.canOrderedList && (
+        <button
+          className={btn(state.orderedList)}
+          onClick={() => editor.chain().focus().toggleOrderedList().run()}
+          title={t("format.orderedList")}
+          data-testid="ordered-list-button"
+        >
+          <ListOrdered size={15} />
+        </button>
+      )}
+      <AlignButton editor={editor} />
       {onComment && (
         <>
           <span className="mx-0.5 h-5 w-px bg-neutral-200 dark:bg-neutral-700" />

@@ -16,12 +16,14 @@ import {
   Link as LinkIcon,
   List,
   ListChecks,
+  ListOrdered,
   Plus,
   Redo2,
   Undo2,
 } from "lucide-react";
 import { t } from "@nibloft/shared";
 import { TextColorPanel } from "./TextColorMenu";
+import { AlignIcon, AlignPanel } from "./FormatControls";
 import { selectionColors } from "./textColors";
 import { selectionMenus } from "../plugins/registry";
 import { runSelectionAction, SelectionMenuEntries } from "../plugins/SelectionMenus";
@@ -99,6 +101,8 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
       link: e.isActive("link"),
       heading: e.isActive("heading", { level: 2 }),
       bullet: e.isActive("bulletList"),
+      ordered: e.isActive("orderedList"),
+      canAlign: e.can().setTextAlign("left"),
       task: e.isActive("taskList"),
       inList: e.isActive("listItem") || e.isActive("taskItem"),
       canUndo: e.can().undo?.() ?? false,
@@ -110,6 +114,7 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
   // Tapping a button blurs the editor for a moment: wait before hiding the bar.
   const [focused, setFocused] = useState(editor.isFocused);
   const [colors, setColors] = useState(false);
+  const [aligning, setAligning] = useState(false);
   // The open plugin menu (the AI assistant…), shown above the bar like the colours.
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   useEffect(() => {
@@ -131,7 +136,10 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
   }, [editor]);
   // The colors close with the bar.
   useEffect(() => {
-    if (!focused) setColors(false);
+    if (!focused) {
+      setColors(false);
+      setAligning(false);
+    }
     if (!focused || !state.selected) setMenuOpen(null);
   }, [focused, state.selected]);
   if (!focused) return null;
@@ -156,6 +164,14 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
           className="nt-pop-up fixed left-2 z-40 rounded-lg border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
         >
           <TextColorPanel editor={editor} onPicked={() => setColors(false)} />
+        </div>
+      )}
+      {aligning && state.canAlign && (
+        <div
+          style={{ bottom: inset + 52 }}
+          className="nt-pop-up fixed left-2 z-40 rounded-lg border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-900"
+        >
+          <AlignPanel editor={editor} size={18} onPicked={() => setAligning(false)} />
         </div>
       )}
       {openMenu && pageId && (
@@ -185,7 +201,14 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
       <ToolButton label={t("editor.link")} active={state.link} onClick={run(() => openLinkEditor(editor))}>
         <LinkIcon size={18} />
       </ToolButton>
-      <ToolButton label={t("editor.textColor")} active={colors || state.colored} onClick={() => setColors((o) => !o)}>
+      <ToolButton
+        label={t("editor.textColor")}
+        active={colors || state.colored}
+        onClick={() => {
+          setAligning(false);
+          setColors((o) => !o);
+        }}
+      >
         <Baseline size={18} />
       </ToolButton>
       {/* Plugins' selection menus, once some text is selected. */}
@@ -209,8 +232,22 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
       <ToolButton label={t("toolbar.bulletList")} active={state.bullet} onClick={run(() => editor.chain().focus().toggleBulletList().run())}>
         <List size={18} />
       </ToolButton>
+      <ToolButton label={t("format.orderedList")} active={state.ordered} onClick={run(() => editor.chain().focus().toggleOrderedList().run())}>
+        <ListOrdered size={18} />
+      </ToolButton>
       <ToolButton label={t("toolbar.taskList")} active={state.task} onClick={run(() => editor.chain().focus().toggleTaskList().run())}>
         <ListChecks size={18} />
+      </ToolButton>
+      <ToolButton
+        label={t("format.align")}
+        active={aligning}
+        disabled={!state.canAlign}
+        onClick={() => {
+          setColors(false);
+          setAligning((o) => !o);
+        }}
+      >
+        <AlignIcon editor={editor} size={18} />
       </ToolButton>
       <Divider />
       <ToolButton label={t("toolbar.outdent")} disabled={!state.inList} onClick={run(() => editor.chain().focus().liftListItem(listItem).run())}>

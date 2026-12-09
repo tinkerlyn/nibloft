@@ -32,6 +32,7 @@ import { LinkCards, LinkChip, LinkEditing, LinkPaste, NibloftLink } from "./link
 import { ImageViewer } from "./imageViewer";
 import { NibloftImage } from "./imageBlock";
 import { Highlight, TextColor } from "./textColors";
+import { TextAlign } from "./textAlign";
 import { NibloftCodeBlock } from "./codeBlock";
 import { MathBlock, MathInline } from "./mathNodes";
 import { RepeatingTaskItem, TaskRepeatExtension } from "./taskRepeat";
@@ -77,6 +78,7 @@ export function baseExtensions(opts: {
     ...(opts.collaborative ? [LinkPaste] : []),
     TextColor,
     Highlight,
+    TextAlign,
     NibloftCodeBlock,
     MathInline,
     MathBlock,

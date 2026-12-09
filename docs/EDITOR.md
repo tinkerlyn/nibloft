@@ -1,7 +1,7 @@
 # Writing, finding and printing
 
 This page explains, for everyday users, the editor and search features that are not obvious at first sight:
-selecting several blocks, text colours, code blocks, equations, tabs, the list of all your to-dos, locking a page or a database, the command palette,
+selecting several blocks, text colours, headings, lists and alignment from the selection toolbar, code blocks, equations, tabs, the list of all your to-dos, locking a page or a database, the command palette,
 search filters and saved searches, and printing a page or saving it as PDF. Importing Markdown, HTML, Word or CSV
 files is described in
 [DEPLOYMENT.md](DEPLOYMENT.md#importing-from-files).
@@ -52,6 +52,26 @@ twice: once for the **text** itself, once for a **highlight** behind it. *Defaul
 - On a phone, the editing bar above the keyboard has the same **A** button.
 - Colours show on public pages, in the page history and through the API.
 - In Markdown (export, import, API), a highlight is written between `==`: `==important==`.
+
+## Headings, lists and alignment from the selection toolbar
+
+The selection toolbar starts with a menu naming what the selected lines are (**Text**, **Heading 1**, **Heading 2**,
+**Heading 3**); pick another to change every selected line at once. Lines keep their colour, their alignment and the
+links to them. It works in table cells too. A list item becomes a heading by leaving its list.
+
+After the link button come **Bulleted list** and **Numbered list**, which put the selected lines in a list or take them
+out of it, and the **alignment** menu: left, centre, right or justified. Alignment applies to paragraphs and headings,
+also inside table cells: select a whole column of cells to align it in one go.
+
+| Alignment | Keys |
+| --- | --- |
+| Left | Ctrl+Shift+L |
+| Centre | Ctrl+Shift+E |
+| Right | Ctrl+Shift+R |
+| Justified | Ctrl+Shift+J |
+
+On a phone, the editing bar above the keyboard has a numbered list button and the same alignment menu. Alignment shows
+on public pages and in the page history; Markdown has no way to write it, so a Markdown export leaves it out.
 
 ## Code blocks
 

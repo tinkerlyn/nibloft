@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { Ban, ChevronDown } from "lucide-react";
 import { OPTION_COLORS, t, type MessageKey, type OptionColor } from "@nibloft/shared";
 import { selectionColors } from "./textColors";
+import { useToolbarPopup } from "./FormatControls";
 
 /** The colors of the selected text: the nine colors of the blocks, for the text and for its highlight. */
 export function TextColorPanel({ editor, onPicked }: { editor: Editor; onPicked?: () => void }) {
@@ -54,27 +54,8 @@ export function TextColorPanel({ editor, onPicked }: { editor: Editor; onPicked?
 
 /** The button of the selection toolbar that opens the text colors, showing the selection's own. */
 export function TextColorButton({ editor }: { editor: Editor }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
+  const { open, setOpen, ref } = useToolbarPopup(editor);
   const current = useEditorState({ editor, selector: ({ editor: e }) => selectionColors(e) });
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    const onSelection = () => setOpen(false);
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", onKey);
-    editor.on("blur", onSelection);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", onKey);
-      editor.off("blur", onSelection);
-    };
-  }, [open, editor]);
   const colored = current.text !== null || current.highlight !== null;
   return (
     <div ref={ref} className="relative">
