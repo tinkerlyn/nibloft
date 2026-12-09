@@ -1,33 +1,12 @@
 name: iPad
 
+# macOS runner minutes cost ten times Linux minutes, so this workflow does not run on
+# every push. It runs when started by hand, and on a pull request that carries the
+# `ipad-ci` label. The same checks run locally with the scripts in apps/mobile/package.json.
 on:
+  workflow_dispatch:
   pull_request:
-    paths:
-      - "apps/mobile/**"
-      - "packages/shared/**"
-      - "packages/surface/**"
-      - "pnpm-lock.yaml"
-      - "scripts/mobile-lockfiles.mjs"
-      - "scripts/mobile-notices.mjs"
-      - "scripts/mobile-licence-policy.mjs"
-      - "scripts/package-notices.mjs"
-      - "LICENSE"
-      - "NOTICE.md"
-      - ".github/workflows/mobile.yml"
-  push:
-    branches: [main]
-    paths:
-      - "apps/mobile/**"
-      - "packages/shared/**"
-      - "packages/surface/**"
-      - "pnpm-lock.yaml"
-      - "scripts/mobile-lockfiles.mjs"
-      - "scripts/mobile-notices.mjs"
-      - "scripts/mobile-licence-policy.mjs"
-      - "scripts/package-notices.mjs"
-      - "LICENSE"
-      - "NOTICE.md"
-      - ".github/workflows/mobile.yml"
+    types: [labeled, synchronize, reopened]
 
 permissions:
   contents: read
@@ -39,6 +18,7 @@ concurrency:
 jobs:
   simulator:
     name: Embedded iPad simulator smoke
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ipad-ci')
     runs-on: macos-26
     timeout-minutes: 60
     env:
