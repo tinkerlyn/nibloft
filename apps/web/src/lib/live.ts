@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { instanceSettingsSaved } from "./api";
+import { capabilitiesKey } from "./capabilities";
 import { keys } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
@@ -19,6 +21,8 @@ export function useLiveEvents(signedIn: boolean) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!signedIn || typeof EventSource === "undefined") return;
+    const refreshCapabilities = () => void qc.invalidateQueries({ queryKey: capabilitiesKey });
+    window.addEventListener(instanceSettingsSaved, refreshCapabilities);
     const source = new EventSource("/api/events");
     const refreshTree = (workspaceId?: string) =>
       Promise.all([
@@ -32,7 +36,13 @@ export function useLiveEvents(signedIn: boolean) {
     let opened = false;
     source.onopen = () => {
       // After a lost connection, catch up on what was missed meanwhile.
-      if (opened) void Promise.all([refreshTree(), qc.invalidateQueries({ queryKey: keys.workspaces }), qc.invalidateQueries({ queryKey: ["annotations"] })]);
+      if (opened)
+        void Promise.all([
+          qc.invalidateQueries({ queryKey: capabilitiesKey }),
+          refreshTree(),
+          qc.invalidateQueries({ queryKey: keys.workspaces }),
+          qc.invalidateQueries({ queryKey: ["annotations"] }),
+        ]);
       opened = true;
     };
     source.onmessage = (e) => {
@@ -48,8 +58,17 @@ export function useLiveEvents(signedIn: boolean) {
           qc.invalidateQueries({ queryKey: readerKeys.annotations(event.attachmentId) }),
           qc.invalidateQueries({ queryKey: readerKeys.references(event.attachmentId) }),
         ]);
-      else void Promise.all([qc.invalidateQueries({ queryKey: keys.workspaces }), refreshTree()]);
+      else
+        void Promise.all([
+          qc.invalidateQueries({ queryKey: keys.workspaces }),
+          qc.invalidateQueries({ queryKey: ["page"] }),
+          qc.invalidateQueries({ queryKey: ["file-info"] }),
+          refreshTree(),
+        ]);
     };
-    return () => source.close();
+    return () => {
+      source.close();
+      window.removeEventListener(instanceSettingsSaved, refreshCapabilities);
+    };
   }, [signedIn, qc]);
 }

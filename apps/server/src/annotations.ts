@@ -72,7 +72,7 @@ function nextSeq(db: DbLike): number {
 export const annotationCursor = (db: DbLike) => String(counter(db, SEQ));
 
 /** The attachment and the caller's access to its page: 404 without it, as for the file itself. */
-export function fileAccess(db: Db, userId: string, attachmentId: string) {
+export function fileAccess(db: DbLike, userId: string, attachmentId: string) {
   const attachment = db.select().from(attachments).where(eq(attachments.id, attachmentId)).get();
   if (!attachment) throw notFound();
   const { page, role } = requirePageRole(db, userId, attachment.pageId, "viewer");
@@ -303,7 +303,7 @@ export function deleteAnnotation(db: DbLike, ctx: WriteContext, id: string, base
  * Applies a device's outbox: operations in order, in one transaction. Each is checked like the same request alone; one
  * that fails is reported with its status and skipped.
  */
-export function applyAnnotationBatch(db: Db, ctx: WriteContext, operations: AnnotationBatchInput["operations"]): AnnotationBatchResult[] {
+export function applyAnnotationBatch(db: DbLike, ctx: WriteContext, operations: AnnotationBatchInput["operations"]): AnnotationBatchResult[] {
   return db.transaction((tx) =>
     operations.map((op): AnnotationBatchResult => {
       try {
@@ -496,4 +496,8 @@ export function listReferences(db: Db, userId: string, attachmentId: string): An
 }
 
 /** What the reader's info route says about the permissions of the caller. */
-export const filePermissions = (role: PageRole) => ({ role, canAnnotate: canAnnotate(role), canEditAll: canEditAll(role) });
+export const filePermissions = (role: PageRole, locked = false) => ({
+  role,
+  canAnnotate: !locked && canAnnotate(role),
+  canEditAll: !locked && canEditAll(role),
+});

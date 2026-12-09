@@ -1,9 +1,15 @@
+import { promises as fs } from "node:fs";
 import { Readable } from "node:stream";
 import path from "node:path";
 import { inArray } from "drizzle-orm";
 import yazl from "yazl";
 import {
   applyView,
+  COMPUTED_TYPES,
+  FILE_INTERCHANGE_MANIFEST,
+  FILE_INTERCHANGE_MAX_MANIFEST_BYTES,
+  isPortableArchiveSegment,
+  FILE_INTERCHANGE_VERSION,
   t,
   cellText,
   uniqueIdText,
@@ -12,24 +18,28 @@ import {
   type DatabaseProperty,
   type DatabaseRow,
   type DateValue,
+  type FileInterchangeEntry,
   type FileValue,
   type FormulaResult,
   type RollupValue,
 } from "@nibloft/shared";
+import { HttpError } from "./http.js";
 import { fileStore } from "./files.js";
+import { getOriginalPdf, verifyOriginalPdf } from "./file-page-assets.js";
 import type { ProseMirrorNode } from "./collab.js";
-import { canReadAs, loadDatabase } from "./databases.js";
+import { canReadAs, collectPeople, enrichRows, getRowPage, listProperties, loadDatabase, toRow } from "./databases.js";
+import { isTypedPage } from "./page-types.js";
 import type { Db } from "./db/index.js";
 import { attachments, pages } from "./db/schema.js";
 import { frontMatter, toMarkdown } from "./markdown.js";
 import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
 import { listDescendants, type PageMeta } from "./pages.js";
-import { getPageRole } from "./permissions.js";
+import { getPageRole, requirePageRole } from "./permissions.js";
 
 // --- Cell values ------------------------------------------------------------------------------
 
 /** A cell as text, the way a spreadsheet shows it (CSV, front matter). */
-export function exportText(prop: DatabaseProperty, value: CellValue, data: DatabaseData): string {
+export function exportText(prop: DatabaseProperty, value: CellValue, data: Parameters<typeof cellText>[2]): string {
   if (value === null || value === undefined) return prop.type === "checkbox" ? t("common.no") : "";
   switch (prop.type) {
     case "checkbox":
@@ -129,6 +139,7 @@ export function databaseJson(data: DatabaseData, viewId?: string) {
     properties: columns.map((p) => ({ id: p.id, name: p.name, type: p.type })),
     rows: exportRows(data, viewId).map((row) => ({
       id: row.id,
+      pageType: row.pageType,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       values: Object.fromEntries(columns.map((p) => [p.name, exportJson(p, cellOf(p, row), data)])),
@@ -140,13 +151,40 @@ export function databaseJson(data: DatabaseData, viewId?: string) {
 
 /** A file or folder name that works on Windows, macOS and Linux. */
 export function safeName(title: string, fallback = t("common.untitled")): string {
-  const name = title
-    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .replace(/[. ]+$/, "")
-    .slice(0, 80);
-  return name || fallback;
+  const clean = (value: string) =>
+    Array.from(
+      value
+        .normalize("NFC")
+        .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+      .slice(0, 80)
+      .join("")
+      .replace(/[. ]+$/, "");
+  const name = clean(title) || clean(fallback) || "page";
+  return isPortableArchiveSegment(name) ? name : `_${name}`;
+}
+
+/** Option labels travel across databases. Cells tied to non-portable identities are reported by the importer. */
+function portableCell(prop: DatabaseProperty, value: CellValue): unknown {
+  const label = (id: string) => prop.config.options?.find((option) => option.id === id)?.name;
+  switch (prop.type) {
+    case "select":
+    case "status":
+      return label(value as string);
+    case "multi_select": {
+      const labels = (value as string[]).map(label);
+      return labels.includes(undefined) ? undefined : labels;
+    }
+    case "person":
+    case "relation":
+    case "file":
+    case "plugin":
+      return undefined;
+    default:
+      return value;
+  }
 }
 
 /**
@@ -154,7 +192,7 @@ export function safeName(title: string, fallback = t("common.untitled")): string
  * databases are "Titre.csv" (+ .json) with their rows as pages, attached files go in "fichiers/".
  * Only pages the user can read are included.
  */
-export function exportPagesZip(db: Db, dataDir: string, userId: string, roots: PageMeta[]): yazl.ZipFile {
+export async function exportPagesZip(db: Db, dataDir: string, userId: string, roots: PageMeta[]) {
   const all = new Map<string, PageMeta>();
   for (const root of roots) {
     all.set(root.id, root);
@@ -173,13 +211,18 @@ export function exportPagesZip(db: Db, dataDir: string, userId: string, roots: P
 
   // Paths, without clashes between siblings with the same title.
   const paths = new Map<string, string>();
+  const pathKey = (name: string) => name.normalize("NFC").toLowerCase();
+  const primaryFolder = "nibloft-files";
+  const attachmentFolder = t("export.filesFolder");
+  const containsFilePages = [...readable.values()].some((p) => p.pageType === "file");
   const place = (parentDir: string, list: PageMeta[]) => {
-    const used = new Set<string>();
+    const used = new Set<string>(!parentDir && containsFilePages ? [FILE_INTERCHANGE_MANIFEST, primaryFolder, pathKey(attachmentFolder)] : []);
     for (const p of list) {
       const base = safeName(p.title);
+      const names = (name: string) => (p.kind === "database" ? [name, `${name}.csv`, `${name}.json`] : [name, `${name}.md`]);
       let name = base;
-      for (let i = 2; used.has(name.toLowerCase()); i++) name = `${base} (${i})`;
-      used.add(name.toLowerCase());
+      for (let i = 2; names(name).some((entry) => used.has(pathKey(entry))); i++) name = `${base} (${i})`;
+      for (const entry of names(name)) used.add(pathKey(entry));
       const dir = parentDir ? `${parentDir}/${name}` : name;
       paths.set(p.id, dir);
       place(dir, children.get(p.id) ?? []);
@@ -188,8 +231,17 @@ export function exportPagesZip(db: Db, dataDir: string, userId: string, roots: P
   place("", children.get(null) ?? []);
 
   const ids = [...paths.keys()];
-  const files = ids.length ? db.select().from(attachments).where(inArray(attachments.pageId, ids)).all() : [];
-  const filePaths = new Map(files.map((f) => [f.id, `${t("export.filesFolder")}/${f.id.slice(0, 8)}-${safeName(f.filename, t("export.file"))}`]));
+  const files = ids.length
+    ? db
+        .select()
+        .from(attachments)
+        .where(inArray(attachments.pageId, ids))
+        .all()
+        .filter((file) => !isTypedPage(readable.get(file.pageId)!))
+    : [];
+  const filePaths = new Map(
+    files.map((f) => [f.id, `${attachmentFolder}/${containsFilePages ? f.id : f.id.slice(0, 8)}-${safeName(f.filename, t("export.file"))}`]),
+  );
   const content = new Map(
     (ids.length ? db.select({ id: pages.id, json: pages.contentJson, props: pages.props }).from(pages).where(inArray(pages.id, ids)).all() : []).map((r) => [
       r.id,
@@ -198,6 +250,8 @@ export function exportPagesZip(db: Db, dataDir: string, userId: string, roots: P
   );
 
   const zip = new yazl.ZipFile();
+  const stream = zip.outputStream as Readable;
+  const originals: { entry: FileInterchangeEntry; original: ReturnType<typeof getOriginalPdf> }[] = [];
   const fileOf = (p: PageMeta) => `${paths.get(p.id)}.${p.kind === "database" ? "csv" : "md"}`;
   const relative = (from: string, to: string) => path.posix.relative(path.posix.dirname(from), to);
   const databases = new Map<string, DatabaseData>();
@@ -223,20 +277,67 @@ export function exportPagesZip(db: Db, dataDir: string, userId: string, roots: P
       file: (id: string) => (filePaths.has(id) ? relative(file, filePaths.get(id)!) : null),
       page: (id: string) => (paths.has(id) ? relative(file, fileOf(readable.get(id)!)) : null),
     };
-    const meta: Record<string, unknown> = {
+    const meta: Record<string, unknown> = Object.assign(Object.create(null), {
       title: p.title || t("common.untitled"),
       icon: p.icon,
       created: p.createdAt.toISOString(),
       updated: p.updatedAt.toISOString(),
       nibloft_id: p.id,
+    });
+    const typed = isTypedPage(p);
+    if (typed) meta.pageType = p.pageType;
+    const overlapping: Record<string, string> = Object.create(null);
+    const props: FileInterchangeEntry["props"] = [];
+    const rowMeta = (row: DatabaseRow, data: Pick<DatabaseData, "properties" | "related" | "rollupTargets" | "people">) => {
+      for (const prop of data.properties) {
+        if (prop.type === "title") continue;
+        const value = cellOf(prop, row);
+        const text = exportText(prop, value, data);
+        if (typed && (Object.hasOwn(meta, prop.name) || prop.name === "rowProperties")) overlapping[prop.name] = text;
+        else meta[prop.name] = text;
+        if (p.pageType !== "file" || value == null || COMPUTED_TYPES.includes(prop.type)) continue;
+        props.push({ name: prop.name, type: prop.type, value: portableCell(prop, value) });
+      }
     };
     if (p.kind === "row" && p.parentId && readable.has(p.parentId)) {
       const data = databaseOf(p.parentId);
       const row = data.rows.find((r) => r.id === p.id);
-      if (row) for (const prop of data.properties) if (prop.type !== "title") meta[prop.name] = exportText(prop, cellOf(prop, row), data);
+      if (row) rowMeta(row, data);
+    } else if (typed && p.kind === "row" && p.parentId) {
+      // A row exported on its own can show the same cells as its directly shared page.
+      const source = getRowPage(db, p.parentId, p.id);
+      if (source) {
+        const properties = listProperties(db, p.parentId);
+        const row = toRow(source, properties);
+        const { related, rollupTargets } = enrichRows(db, properties, [row], canReadAs(db, userId));
+        const people = collectPeople(db, properties, [row], rollupTargets);
+        rowMeta(row, { properties, related, rollupTargets, people });
+      }
+    }
+    let originalPath: string | undefined;
+    if (p.pageType === "file") {
+      const original = getOriginalPdf(db, p.id);
+      originalPath = `${primaryFolder}/${original.id}-${safeName(path.win32.basename(original.filename).replace(/\.pdf$/i, ""), "original")}.pdf`;
+      originals.push({
+        original,
+        entry: {
+          page: file,
+          title: p.title,
+          filename: original.filename,
+          path: originalPath,
+          sha256: original.sha256,
+          size: original.size,
+          ...(props.length ? { props } : {}),
+        },
+      });
     }
     const json = content.get(p.id)?.json as ProseMirrorNode | null;
-    const body = toMarkdown(json ? inlineSyncedBlocks(db, json, canReadSynced(db, userId)) : null, links);
+    if (Object.keys(overlapping).length) meta.rowProperties = overlapping;
+    let body = typed ? t("export.typedPageStub") : toMarkdown(json ? inlineSyncedBlocks(db, json, canReadSynced(db, userId)) : null, links);
+    if (originalPath) {
+      const url = relative(file, originalPath).split("/").map(encodeURIComponent).join("/");
+      body = `[${t("export.fileOriginal")}](<${url}>)`;
+    }
     zip.addBuffer(Buffer.from(`${frontMatter(meta)}\n# ${p.title || t("common.untitled")}\n\n${body}\n`), file);
   }
   // Read one after the other while the zip is written, from the data folder or the bucket. A file gone missing is
@@ -250,6 +351,33 @@ export function exportPagesZip(db: Db, dataDir: string, userId: string, roots: P
       );
     });
   }
+  // Snapshot required originals before sending headers. A missing or corrupt object fails the whole request even
+  // if it occurs deep in a database. Staging also keeps a concurrent purge from cutting off the response.
+  let staging: string | undefined;
+  const cleanup = () => {
+    if (staging) void fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
+  };
+  if (originals.length) {
+    const manifest = Buffer.from(JSON.stringify({ version: FILE_INTERCHANGE_VERSION, files: originals.map(({ entry }) => entry) }));
+    if (manifest.length > FILE_INTERCHANGE_MAX_MANIFEST_BYTES) {
+      throw new HttpError(413, "file_manifest_too_large", t("fileImport.error.manifestTooLarge"));
+    }
+    try {
+      const tmp = path.join(dataDir, "tmp");
+      await fs.mkdir(tmp, { recursive: true });
+      staging = await fs.mkdtemp(path.join(tmp, "export-"));
+      for (const { original } of originals) await verifyOriginalPdf(store, original, path.join(staging, original.id));
+      // Permissions are checked again after the asynchronous staging, immediately before sending the archive.
+      for (const id of ids) requirePageRole(db, userId, id, "viewer");
+      for (const { entry, original } of originals) zip.addFile(path.join(staging, original.id), entry.path, { compress: false });
+      zip.addBuffer(manifest, FILE_INTERCHANGE_MANIFEST);
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+  }
+  zip.on("error", (error) => stream.destroy(error));
+  stream.once("close", cleanup).once("end", cleanup);
   zip.end();
-  return zip;
+  return { stream, hasFileManifest: originals.length > 0 };
 }

@@ -2,11 +2,12 @@ import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { coverCreditSchema, DESCRIPTION_MAX, PROPERTIES_VIEWS, t } from "@nibloft/shared";
-import { fileStore } from "../files.js";
+import { fileStore, isAttachmentId, keepFiles } from "../files.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
+import { assertLegacySyncSpace } from "../page-types.js";
 import { requireWorkspaceRole } from "../permissions.js";
-import { applyChanges, changesSince, currentSeq, isAttachmentId, recordUpload, type SyncChange } from "../sync.js";
+import { applyChanges, changesSince, currentSeq, recordUpload, type SyncChange } from "../sync.js";
 
 const id = z.string().min(1).max(100);
 const ms = z.number().int().nonnegative();
@@ -35,6 +36,7 @@ const page = z.object({
   description: z.string().max(DESCRIPTION_MAX).optional(),
   propertiesView: z.enum(PROPERTIES_VIEWS).optional(),
   fieldClock: z.record(z.string(), ms),
+  pageType: z.string().max(100).nullable().optional(),
   content: z.string().nullable(),
 });
 const column = z.object({
@@ -85,8 +87,14 @@ const change = z.union([
   z.object({ entity: z.literal("comment"), id, deleted: notDeleted, data: comment }),
   z.object({ entity: z.enum(["page", "property", "view", "attachment", "thread", "comment"]), id, deleted: z.literal(true) }),
 ]);
-const pushInput = z.object({ peer: z.string().min(8).max(100), changes: z.array(change).max(500) });
-const pullQuery = z.object({ since: z.coerce.number().int().nonnegative().default(0), peer: z.string().max(100).optional() });
+// Reserved for negotiation. This server cannot exchange typed bodies with any peer yet.
+const cap = z.string().min(1).max(64);
+const pushInput = z.object({ peer: z.string().min(8).max(100), changes: z.array(change).max(500), caps: z.array(cap).max(20).optional() });
+const pullQuery = z.object({
+  since: z.coerce.number().int().nonnegative().default(0),
+  peer: z.string().max(100).optional(),
+  caps: z.string().max(1300).optional(),
+});
 
 const EDITORS = ["owner", "editor"] as const;
 const MEMBERS = ["owner", "editor", "commenter", "viewer"] as const;
@@ -110,6 +118,7 @@ export const syncRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { workspaceId: string } }>("/:workspaceId/push", { bodyLimit: 64 * 1024 * 1024 }, async (req) => {
     const user = requireUser(req);
     requireWorkspaceRole(app.db, user.id, req.params.workspaceId, EDITORS);
+    assertLegacySyncSpace(app.db, req.params.workspaceId);
     const input = parseBody(pushInput, req.body);
     const changes = input.changes as SyncChange[];
     const applied = await applyChanges(app.db, app.collab, req.params.workspaceId, input.peer, changes, {
@@ -124,11 +133,14 @@ export const syncRoutes: FastifyPluginAsync = async (app) => {
   app.put<{ Params: { workspaceId: string; id: string }; Body: Buffer }>("/:workspaceId/attachments/:id", async (req) => {
     const user = requireUser(req);
     requireWorkspaceRole(app.db, user.id, req.params.workspaceId, EDITORS);
+    assertLegacySyncSpace(app.db, req.params.workspaceId);
     const { id } = req.params;
     if (!isAttachmentId(id)) throw new HttpError(400, "invalid_id", "Invalid id");
     if (!Buffer.isBuffer(req.body)) throw new HttpError(400, "no_file", t("error.noFile"));
     // An attachment never changes: one that exists keeps its file.
     if (app.db.select({ id: attachments.id }).from(attachments).where(eq(attachments.id, id)).get()) return { ok: true };
+    // The push that attaches it comes next: until then the file has no row, and the orphan cleaner must leave it.
+    setTimeout(keepFiles([id]), 60 * 60 * 1000).unref();
     await fileStore(app.config.dataDir).putBuffer(id, req.body);
     // Only this person's next push to this space can attach it.
     recordUpload(app.db, id, req.params.workspaceId, user.id);

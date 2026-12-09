@@ -19,9 +19,9 @@ import { Cell } from "./Cell";
 import { OptionChip } from "./OptionPicker";
 import { orderedColumns } from "./DatabaseTable";
 import type { useDatabaseActions } from "./hooks";
-import { pageTitle } from "../lib/tree";
 import { t } from "@nibloft/shared";
-import { pageIcon } from "../lib/icons";
+import { RowTitle } from "../lib/icons";
+import { NewRowControl } from "./NewRowControl";
 import { ShowMoreRows } from "./progressive";
 import { usePrinting } from "../lib/print";
 import { GroupDropLine, GroupGrip, GroupHeader, groupValues, saveGroupOrder, useGroupDrag, useRowGroups } from "./grouping";
@@ -131,6 +131,11 @@ export function BoardView({
   );
 
   /** A column's cards, in a row of columns (`lane`) or on its own. */
+  const forColumn = (group: RowGroup, lane: RowGroup | null) => {
+    const prefill = newRowValues(ctx, view.config, { prop, key: group.key });
+    return { ...prefill, values: { ...prefill.values, ...(lane && laneMovable ? groupValues(ctx, sub, lane.key) : {}) } };
+  };
+
   const column = (g: RowGroup, cards: DatabaseRow[], lane: RowGroup | null) => {
     const spot = lane ? `${lane.key}|${g.key}` : g.key;
     const limit = limitOf(spot);
@@ -175,8 +180,7 @@ export function BoardView({
             className={`cursor-pointer rounded-md border border-neutral-200 bg-white p-2 shadow-sm hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:hover:bg-neutral-700/70 ${dragging?.rowId === row.id ? "opacity-50" : ""}`}
           >
             <div className="font-medium">
-              {row.icon && <span className="mr-1">{pageIcon(row.icon)}</span>}
-              {row.title ? row.title : <span className="text-neutral-400">{pageTitle("")}</span>}
+              <RowTitle row={row} />
             </div>
             {cardProps
               .filter((c) => !isEmpty(row.values[c.prop.id]))
@@ -207,16 +211,19 @@ export function BoardView({
         ))}
         <ShowMoreRows shown={Math.min(limit, cards.length)} total={cards.length} onMore={() => showMore(spot)} />
         {movable && actions && (
-          <button
-            data-print-hide
-            onClick={() => {
-              const prefill = newRowValues(ctx, view.config, { prop, key: g.key });
-              actions.addRow.mutate({ values: { ...prefill.values, ...(lane && laneMovable ? groupValues(ctx, sub, lane.key) : {}) }, links: prefill.links });
-            }}
-            className="flex items-center gap-1 rounded px-1.5 py-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-          >
-            <Plus size={14} /> {t("board.new")}
-          </button>
+          <NewRowControl
+            databaseId={data.id}
+            prefill={() => forColumn(g, lane)}
+            primary={
+              <button
+                data-print-hide
+                onClick={() => actions.addRow.mutate(forColumn(g, lane))}
+                className="flex items-center gap-1 rounded px-1.5 py-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
+              >
+                <Plus size={14} /> {t("board.new")}
+              </button>
+            }
+          />
         )}
       </section>
     );

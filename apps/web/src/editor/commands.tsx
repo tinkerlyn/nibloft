@@ -48,7 +48,15 @@ import {
   RefreshCw,
   Users,
 } from "lucide-react";
-import { currentDateOrder, parseNaturalDate, pluginNodeName, type ClientPluginInfo, type GroupSummary, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
+import {
+  currentDateOrder,
+  parseNaturalDate,
+  pluginNodeName,
+  type ClientPluginInfo,
+  type GroupSummary,
+  type PageSummary,
+  type UserDirectoryEntry,
+} from "@nibloft/shared";
 import { formatMentionDate } from "../lib/reminders";
 import { api } from "../lib/api";
 import { pageTitle } from "../lib/tree";
@@ -57,7 +65,7 @@ import { Avatar } from "../components/Avatar";
 import { insertFiles, insertUploaded, pickFiles } from "./upload";
 import { fileSources } from "../plugins/registry";
 import { t } from "@nibloft/shared";
-import { pageIcon } from "../lib/icons";
+import { PageGlyph } from "../lib/icons";
 import { openLinkEditor } from "./LinkEditor";
 
 export interface CommandContext {
@@ -111,10 +119,20 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       "Mermaid",
       t("command.mermaid"),
       <Workflow size={16} />,
-      (e, r) => del(e, r).setCodeBlock({ language: "mermaid" }).insertContent({ type: "text", text: t("mermaid.sample") }).run(),
+      (e, r) =>
+        del(e, r)
+          .setCodeBlock({ language: "mermaid" })
+          .insertContent({ type: "text", text: t("mermaid.sample") })
+          .run(),
       "diagram flowchart chart sequence graph gantt schema",
     ),
-    item("Equation", t("command.equation"), <Sigma size={16} />, (e, r) => del(e, r).insertMathBlock().run(), "math maths latex formula formule katex équation tex"),
+    item(
+      "Equation",
+      t("command.equation"),
+      <Sigma size={16} />,
+      (e, r) => del(e, r).insertMathBlock().run(),
+      "math maths latex formula formule katex équation tex",
+    ),
     item(
       "Inline equation",
       t("command.inlineEquation"),
@@ -232,7 +250,13 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
     item("Calendar", t("command.calendar"), <CalendarDays size={16} />, (e, r) => del(e, r).insertCalendar().run(), "agenda events dates ical"),
     item("Recent pages", t("command.recentPages"), <Clock size={16} />, (e, r) => del(e, r).insertWidget("recentPages").run(), "widget visited history home"),
     item("Favorites", t("command.favoritesList"), <Star size={16} />, (e, r) => del(e, r).insertWidget("favoritesList").run(), "widget starred home"),
-    item("Tasks", t("command.tasksList"), <ListChecks size={16} />, (e, r) => del(e, r).insertWidget("tasksList").run(), "widget to-do todo checklist tâches home"),
+    item(
+      "Tasks",
+      t("command.tasksList"),
+      <ListChecks size={16} />,
+      (e, r) => del(e, r).insertWidget("tasksList").run(),
+      "widget to-do todo checklist tâches home",
+    ),
     item(
       "Upcoming events",
       t("command.upcomingEvents"),
@@ -278,7 +302,13 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
     ),
     item("Clock", t("command.clock"), <Clock3 size={16} />, (e, r) => del(e, r).insertWidget("clock").run(), "widget horloge heure time zone"),
     item("Weather", t("command.weather"), <CloudSun size={16} />, (e, r) => del(e, r).insertWidget("weather").run(), "widget météo meteo forecast"),
-    item("Quote of the day", t("command.quoteOfDay"), <MessageSquareQuote size={16} />, (e, r) => del(e, r).insertWidget("quoteOfDay").run(), "widget citation jour daily"),
+    item(
+      "Quote of the day",
+      t("command.quoteOfDay"),
+      <MessageSquareQuote size={16} />,
+      (e, r) => del(e, r).insertWidget("quoteOfDay").run(),
+      "widget citation jour daily",
+    ),
     item(
       "Carousel",
       t("command.carousel"),
@@ -342,7 +372,7 @@ export function mentionItems(ctx: CommandContext) {
       .filter((p) => p.id !== ctx.pageId && norm(pageTitle(p.title)).includes(q))
       .slice(0, 12)
       .map((p) =>
-        item(pageTitle(p.title), "", pageIcon(p.icon) ?? <FileText size={16} />, (e, r) =>
+        item(pageTitle(p.title), "", <PageGlyph icon={p.icon} kind={p.kind} pageType={p.pageType} size={16} />, (e, r) =>
           e.chain().focus().deleteRange(r).insertPageLink({ pageId: p.id, title: p.title }).run(),
         ),
       );

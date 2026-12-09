@@ -102,6 +102,8 @@ export function findTokenUser(db: Db, token: string, now = new Date()) {
 // deleting for good, administration, other tokens.
 const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/auth\/me$/],
+  ["GET", /^\/api\/capabilities$/],
+  ["GET POST", /^\/api\/import\/files\/?$/],
   // Sync with the desktop app (routes/sync.ts).
   ["GET", /^\/api\/sync\/[^/]+\/changes$/],
   ["POST", /^\/api\/sync\/[^/]+\/push$/],
@@ -118,11 +120,12 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET PUT", /^\/api\/attachments\/[^/]+\/reading-state$/],
   ["GET PUT", /^\/api\/me\/reader-settings$/],
   ["POST", /^\/api\/pages\/[^/]+\/attachments$/],
+  ["POST", /^\/api\/file-pages$/],
   ["GET POST", /^\/api\/pages$/],
   ["GET PATCH DELETE", /^\/api\/pages\/(?!shared$)[^/]+$/],
   ["GET PUT POST", /^\/api\/pages\/[^/]+\/content$/],
   ["POST", /^\/api\/pages\/[^/]+\/(move|restore|apply-template)$/],
-  ["GET", /^\/api\/pages\/[^/]+\/(backlinks|history(\/[^/]+)?)$/],
+  ["GET", /^\/api\/pages\/[^/]+\/(body|backlinks|history(\/[^/]+)?)$/],
   ["GET POST", /^\/api\/pages\/[^/]+\/comments$/],
   ["POST", /^\/api\/comments\/threads\/[^/]+\/(replies|resolve)$/],
   // A comment by its id; "notifications" (the user's own, from every space) stays out of a token's reach.
@@ -155,6 +158,7 @@ export function tokenRefusal(scope: TokenScope, method: string, route: string | 
 // What a change made with a token is, by method and route.
 const ACTIONS: Record<string, AgentAction> = {
   "POST /api/pages": "page.create",
+  "POST /api/file-pages": "page.create",
   "PATCH /api/pages/:id": "page.update",
   "DELETE /api/pages/:id": "page.trash",
   "POST /api/pages/:id/move": "page.move",

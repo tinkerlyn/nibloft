@@ -8,7 +8,7 @@ import { pageTitle } from "../lib/tree";
 import { PageGlyph } from "../lib/icons";
 
 /** "Linked from": the pages that link to or mention this one. Hidden when there are none. */
-export function Backlinks({ pageId }: { pageId: string }) {
+export function Backlinks({ pageId, compact = false }: { pageId: string; compact?: boolean }) {
   const [open, setOpen] = useState(true);
   const links = useQuery({
     queryKey: ["backlinks", pageId],
@@ -17,7 +17,7 @@ export function Backlinks({ pageId }: { pageId: string }) {
   });
   if (!links.data?.length) return null;
   return (
-    <section className="mt-12 border-t border-neutral-200 pt-4 dark:border-neutral-800" data-backlinks>
+    <section className={`${compact ? "mt-2" : "mt-12 border-t border-neutral-200 pt-4 dark:border-neutral-800"}`} data-backlinks>
       <button
         onClick={() => setOpen(!open)}
         aria-expanded={open}
@@ -33,7 +33,7 @@ export function Backlinks({ pageId }: { pageId: string }) {
               <Link to={`/page/${p.id}`} className="block rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
                 <span className="flex items-center gap-2 text-sm font-medium">
                   <span className="w-5 shrink-0 text-center">
-                    <PageGlyph icon={p.icon} kind={p.kind} size={16} fallback="📄" />
+                    <PageGlyph icon={p.icon} kind={p.kind} pageType={p.pageType} size={16} fallback="📄" />
                   </span>
                   <span className="truncate">{pageTitle(p.title)}</span>
                 </span>

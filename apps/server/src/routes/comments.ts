@@ -17,6 +17,7 @@ import {
   type Locale,
 } from "@nibloft/shared";
 import { commentNotifications, comments, commentThreads, pageMentions, pages, users } from "../db/schema.js";
+import { assertDocumentBody } from "../page-types.js";
 import { listPageMentions } from "../mentions.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getPageRole, requirePageRole } from "../permissions.js";
@@ -53,6 +54,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const { page } = pageAccess(user.id, req.params.pageId, true);
     const input = parseBody(createThreadInput, req.body);
+    if (input.anchor) assertDocumentBody(page);
     const id = randomUUID();
     db.insert(commentThreads)
       .values({ id, pageId: page.id, anchorStart: input.anchor?.start ?? null, anchorEnd: input.anchor?.end ?? null, quote: input.anchor ? input.quote : "" })

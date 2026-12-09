@@ -5,9 +5,10 @@ import type { PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { pageTitle, type TreeNode } from "../lib/tree";
-import { t } from "@nibloft/shared";
+import { hasDocumentBody, t } from "@nibloft/shared";
 import { PageMenu, type MenuAnchor } from "./PageMenu";
-import { PageGlyph } from "../lib/icons";
+import { NewPageControl } from "./TypedCreation";
+import { isTypedBody, PageGlyph } from "../lib/icons";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 
 export const DRAG_TYPE = "application/x-nibloft-page";
@@ -55,13 +56,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
   const navigate = useNavigate();
   const refresh = useRefreshPages();
   const { page, children } = node;
-
-  async function addChild() {
-    const res = await api<{ page: PageSummary }>("/pages", { method: "POST", body: { workspaceId, parentId: page.id, title: "" } });
-    setOpen(true);
-    await refresh();
-    navigate(`/page/${res.page.id}`);
-  }
+  const canHaveSubpages = hasDocumentBody(page);
 
   async function rename(title: string) {
     setRenaming(false);
@@ -73,6 +68,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
   function zoneFor(e: DragEvent<HTMLElement>): DropZone {
     const rect = e.currentTarget.getBoundingClientRect();
     const y = (e.clientY - rect.top) / rect.height;
+    if (!canHaveSubpages) return y < 0.5 ? "before" : "after";
     return y < 0.25 ? "before" : y > 0.75 ? "after" : "inside";
   }
 
@@ -90,9 +86,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
       body = { parentId: page.id };
       setOpen(true);
     } else {
-      const siblings = all
-        .filter((p) => p.parentId === page.parentId && p.id !== draggedId)
-        .sort((a, b) => a.position - b.position);
+      const siblings = all.filter((p) => p.parentId === page.parentId && p.id !== draggedId).sort((a, b) => a.position - b.position);
       const idx = siblings.findIndex((p) => p.id === page.id);
       body = { parentId: page.parentId, index: zone === "before" ? idx : idx + 1 };
     }
@@ -105,7 +99,13 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
   }
 
   const dropStyle =
-    drop === "inside" ? "bg-blue-100 dark:bg-blue-950" : drop === "before" ? "shadow-[inset_0_2px_0_#3b82f6]" : drop === "after" ? "shadow-[inset_0_-2px_0_#3b82f6]" : "";
+    drop === "inside"
+      ? "bg-blue-100 dark:bg-blue-950"
+      : drop === "before"
+        ? "shadow-[inset_0_2px_0_#3b82f6]"
+        : drop === "after"
+          ? "shadow-[inset_0_-2px_0_#3b82f6]"
+          : "";
 
   return (
     <li>
@@ -135,7 +135,10 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
           onClick={() => setOpen(!open)}
           aria-label={open ? t("tree.collapse") : t("tree.expand")}
         >
-          <ChevronRight size={14} className={`transition-transform duration-(--nt-dur-base) ease-(--nt-ease-out) ${open ? "rotate-90" : ""} ${children.length ? "" : "opacity-30"}`} />
+          <ChevronRight
+            size={14}
+            className={`transition-transform duration-(--nt-dur-base) ease-(--nt-ease-out) ${open ? "rotate-90" : ""} ${children.length ? "" : "opacity-30"}`}
+          />
         </button>
         {renaming ? (
           <input
@@ -151,19 +154,19 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
             }}
           />
         ) : (
-        <NavLink
-          to={`/page/${page.id}`}
-          className={({ isActive }) =>
-            `flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
-          }
-        >
-          <span className="w-4 shrink-0 text-center">
-            <PageGlyph icon={page.icon} kind={page.kind} />
-          </span>
-          <span className="truncate">{pageTitle(page.title)}</span>
-        </NavLink>
+          <NavLink
+            to={`/page/${page.id}`}
+            className={({ isActive }) =>
+              `flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
+            }
+          >
+            <span className={`shrink-0 text-center ${page.icon && isTypedBody(page.pageType) ? "min-w-4" : "w-4"}`}>
+              <PageGlyph icon={page.icon} kind={page.kind} pageType={page.pageType} />
+            </span>
+            <span className="truncate">{pageTitle(page.title)}</span>
+          </NavLink>
         )}
-        <span className={`shrink-0 items-center group-hover:flex touch:flex ${menu ? "flex" : "hidden"}`}>
+        <span className={`shrink-0 items-center group-hover:flex focus-within:flex has-[[aria-expanded=true]]:flex touch:flex ${menu ? "flex" : "hidden"}`}>
           <button
             className="rounded p-1 text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800"
             onClick={(e) => setMenu(e.currentTarget)}
@@ -173,10 +176,19 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
           >
             <MoreHorizontal size={14} />
           </button>
-          {editable && (
-            <button className="rounded p-1 text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800" onClick={addChild} title={t("tree.addSubpage")}>
+          {editable && canHaveSubpages && (
+            <NewPageControl
+              primaryClass="rounded p-1 text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800"
+              label={t("tree.addSubpage")}
+              workspaceId={workspaceId}
+              parentId={page.id}
+              onCreated={(id) => {
+                setOpen(true);
+                navigate(`/page/${id}`);
+              }}
+            >
               <Plus size={14} />
-            </button>
+            </NewPageControl>
           )}
         </span>
       </div>

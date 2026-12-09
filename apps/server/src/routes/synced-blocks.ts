@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { createSyncedBlockInput, t } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
+import { assertDocumentBody } from "../page-types.js";
 import { assertUnlocked } from "../locks.js";
 import { checkContent } from "../markdown-in.js";
 import type { ProseMirrorNode } from "../collab.js";
@@ -16,6 +17,7 @@ export const syncedBlockRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.pageId, "editor");
     if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+    assertDocumentBody(page);
     assertUnlocked(page);
     const input = parseBody(createSyncedBlockInput, req.body ?? {});
     let content: ProseMirrorNode[] | undefined;

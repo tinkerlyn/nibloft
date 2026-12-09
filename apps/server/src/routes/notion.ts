@@ -3,6 +3,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { notionImportInput, t, type NotionImportStatus } from "@nibloft/shared";
 import { notionConnections } from "../db/schema.js";
+import { assertDocumentCreation, assertMayHaveChildren } from "../page-types.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { decryptSecret, encryptSecret, secretKey } from "../secrets.js";
@@ -41,8 +42,11 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
     requireWorkspaceRole(db, user.id, input.workspaceId, CAN_CREATE_ROOT_PAGES);
     if (input.parentId) {
       const { page } = requirePageRole(db, user.id, input.parentId, "editor");
-      if (page.workspaceId !== input.workspaceId || page.kind !== "page") throw notFound();
+      if (page.workspaceId !== input.workspaceId) throw notFound();
+      assertMayHaveChildren(page);
+      if (page.kind !== "page") throw notFound();
     }
+    assertDocumentCreation(db, req.body);
     if (jobs.get(input.workspaceId)?.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
 
     const saved = db.select().from(notionConnections).where(eq(notionConnections.workspaceId, input.workspaceId)).get();

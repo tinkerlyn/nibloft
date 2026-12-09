@@ -18,6 +18,8 @@ export * from "./buttons.js";
 export * from "./plugins.js";
 export * from "./notion.js";
 export * from "./import-files.js";
+export * from "./file-interchange.js";
+
 export * from "./comments.js";
 export * from "./annotations.js";
 export * from "./automations.js";
@@ -38,3 +40,4 @@ export * from "./updates.js";
 export * from "./onboarding.js";
 export * from "./i18n/index.js";
 import "./i18n/zod.js";
+export * from "./page-types.js";

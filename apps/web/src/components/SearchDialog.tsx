@@ -14,6 +14,7 @@ import {
 } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useClosing } from "./ui";
+import { hasTypedBody } from "../page-types/type";
 import { PageGlyph } from "../lib/icons";
 import { useUserDirectory, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
@@ -118,11 +119,12 @@ function ResultIcon({ r }: { r: SearchResult }) {
       </span>
     );
   }
-  return <PageGlyph icon={r.icon} kind={r.kind} size={16} />;
+  return <PageGlyph icon={r.icon} kind={r.kind} pageType={r.pageType} size={16} />;
 }
 
 /** Where a result opens: an annotation in the file reader, a page otherwise (at the words found). */
-const resultPath = (r: SearchResult) => (r.file && r.annotation ? readerPath(r.file.id, { annotationId: r.annotation.id }) : `/page/${r.id}${findHash(r)}`);
+const resultPath = (r: SearchResult) =>
+  r.file && r.annotation ? readerPath(r.file.id, { annotationId: r.annotation.id }) : `/page/${r.id}${hasTypedBody(r) ? "" : findHash(r)}`;
 
 /** The reader's path for a result's file, when the reader opens it (a PDF). */
 const inReader = (r: SearchResult) =>

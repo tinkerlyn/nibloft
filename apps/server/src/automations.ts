@@ -14,8 +14,8 @@ import {
   type ButtonStep,
 } from "@nibloft/shared";
 import { z } from "zod";
-import type { Db } from "./db/index.js";
-import { automationRuns, automations, pages, users } from "./db/schema.js";
+import type { Db, DbLike } from "./db/index.js";
+import { automationRuns, automations, pages, rowCreationEvents, users } from "./db/schema.js";
 import { listProperties, getRowPage, listRowPages, toRow } from "./databases.js";
 import { getPageRole } from "./permissions.js";
 import { actingAs, cellText, runButton } from "./buttons.js";
@@ -88,6 +88,18 @@ export interface RowChange {
   after: Record<string, unknown>;
 }
 
+/** Captures the enabled row-added subscriptions on the same commit as the row. */
+export function queueRowCreation(tx: DbLike, databaseId: string, rowId: string) {
+  const automationIds = tx
+    .select()
+    .from(automations)
+    .where(and(eq(automations.databaseId, databaseId), eq(automations.enabled, true)))
+    .all()
+    .filter((a) => automationTriggerSchema.safeParse(a.trigger).data?.type === "row_added")
+    .map((a) => a.id);
+  if (automationIds.length) tx.insert(rowCreationEvents).values({ rowId, databaseId, automationIds }).run();
+}
+
 /**
  * Runs database automations: on row changes the API reports, and every minute for dates reached. Steps run one
  * automation after the other, in the background, and each run is logged with its error if a step failed.
@@ -111,7 +123,18 @@ export function createAutomations(app: FastifyInstance) {
     const runId = randomUUID();
     if (key) {
       // Claimed first: a date sets an automation off only once, even if two checks overlap.
-      const claimed = db.insert(automationRuns).values({ id: runId, automationId: a.id, rowId, key }).onConflictDoNothing().returning().get();
+      const claimed = db
+        .insert(automationRuns)
+        .values({
+          id: runId,
+          automationId: a.id,
+          rowId,
+          key,
+          error: key.startsWith("row-added:") ? t("automation.creationInterrupted") : null,
+        })
+        .onConflictDoNothing()
+        .returning()
+        .get();
       if (!claimed) return;
     }
     let error: string | null = null;
@@ -155,6 +178,8 @@ export function createAutomations(app: FastifyInstance) {
       else tx.insert(automationRuns).values({ id: runId, automationId: a.id, rowId, error }).run();
     });
     // Only the latest runs are kept (dates reached stay, so they don't go off again; a schedule only needs its last one).
+    // A row-added run's key only keeps a restart from running it again while its row's creation event is pending.
+    const pending = (rowId: string) => !!db.select({ id: rowCreationEvents.rowId }).from(rowCreationEvents).where(eq(rowCreationEvents.rowId, rowId)).get();
     const old = db
       .select({ id: automationRuns.id, key: automationRuns.key })
       .from(automationRuns)
@@ -162,7 +187,7 @@ export function createAutomations(app: FastifyInstance) {
       .orderBy(desc(automationRuns.createdAt))
       .all()
       .slice(KEPT_RUNS)
-      .filter((r) => !r.key || r.key.startsWith("schedule:"));
+      .filter((r) => !r.key || r.key.startsWith("schedule:") || (r.key.startsWith("row-added:") && !pending(r.key.slice("row-added:".length))));
     if (old.length)
       db.delete(automationRuns)
         .where(
@@ -214,6 +239,31 @@ export function createAutomations(app: FastifyInstance) {
     await Promise.race([done, new Promise((resolve) => setTimeout(resolve, wait).unref())]);
   }
 
+  let draining: Promise<void> | null = null;
+  function drainRowCreations() {
+    draining ??= (queue = queue
+      .catch((err) => app.log.warn({ err }, "An automation dispatch failed"))
+      .then(async () => {
+        for (;;) {
+          const events = db.select().from(rowCreationEvents).limit(100).all();
+          if (!events.length) return;
+          for (const event of events) {
+            if (getRowPage(db, event.databaseId, event.rowId)) {
+              for (const id of event.automationIds) {
+                const a = db.select().from(automations).where(eq(automations.id, id)).get();
+                if (a?.databaseId === event.databaseId && automationTriggerSchema.safeParse(a.trigger).data?.type === "row_added")
+                  await run(a, event.rowId, `row-added:${event.rowId}`);
+              }
+            }
+            db.delete(rowCreationEvents).where(eq(rowCreationEvents.rowId, event.rowId)).run();
+          }
+        }
+      })).finally(() => {
+      draining = null;
+    });
+    return draining;
+  }
+
   /** Sets off "date reached" automations whose date arrived, and scheduled ones whose time came. */
   async function tick(now = new Date()) {
     const list = db.select().from(automations).where(eq(automations.enabled, true)).all();
@@ -245,7 +295,8 @@ export function createAutomations(app: FastifyInstance) {
   const timer = setInterval(() => {
     if (running) return;
     running = true;
-    void tick()
+    void drainRowCreations()
+      .then(() => tick())
       .catch((err) => app.log.warn({ err }, "Couldn't check the automations"))
       .finally(() => (running = false));
   }, 60_000);
@@ -253,6 +304,7 @@ export function createAutomations(app: FastifyInstance) {
 
   return {
     rowChanged,
+    drainRowCreations,
     tick,
     /** Resolves once the runs set off so far are done (for tests). */
     idle: () => queue,

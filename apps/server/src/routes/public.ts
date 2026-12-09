@@ -1,5 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { eq, inArray } from "drizzle-orm";
+import { isTypedPage } from "../page-types.js";
+import { filePageOriginal } from "../file-pages.js";
 import { attachments, pages, publicLinks } from "../db/schema.js";
 import { fetchModeOf, sendAttachment } from "../attachments.js";
 import { imageWidth, sendImageVariant } from "../image-variants.js";
@@ -11,7 +13,17 @@ import { getChain, getPageRole, isTrashed } from "../permissions.js";
 import { inlineSyncedBlocks } from "../synced-blocks.js";
 import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
 import { enrichRows, listProperties, listViews, loadDatabase, toRow } from "../databases.js";
-import { atLeast, calendarSources, linkCards, publicLinkUnlockInput, t } from "@nibloft/shared";
+import {
+  atLeast,
+  calendarSources,
+  linkCards,
+  publicLinkUnlockInput,
+  resolvePageType,
+  t,
+  type DatabaseProperty,
+  type DatabaseRow,
+  type PublicFileBody,
+} from "@nibloft/shared";
 
 /** Read-only access through a public link. No account needed. */
 export const publicRoutes: FastifyPluginAsync = async (app) => {
@@ -19,7 +31,9 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   const find = (token: string) => {
     const link = db.select().from(publicLinks).where(eq(publicLinks.token, token)).get();
-    if (!link || isTrashed(getChain(db, link.pageId))) throw notFound();
+    if (!link) throw notFound();
+    const chain = getChain(db, link.pageId);
+    if (!chain.length || isTrashed(chain) || chain.some((entry) => entry.template)) throw notFound();
     return link;
   };
 
@@ -49,10 +63,11 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
    * database embedded in a reachable page (and its rows), since it is part of that page's content.
    */
   const inScope = (link: typeof publicLinks.$inferSelect, pageId: string) => {
-    if (pageId === link.pageId) return true;
     const chain = getChain(db, pageId);
     const rootIndex = chain.findIndex((c) => c.id === link.pageId);
     if (rootIndex < 0 || isTrashed(chain)) return false;
+    if (chain.some((entry) => entry.template)) return false;
+    if (rootIndex === 0) return true;
     if (link.includeSubpages) return true;
     const below = chain.slice(0, rootIndex);
     const rows = db
@@ -78,11 +93,34 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return walk(p?.content as ProseMirrorNode | null);
   };
 
+  const fileAttachment = (id: string) => {
+    const owner = db
+      .select({ kind: pages.kind, pageType: pages.pageType })
+      .from(attachments)
+      .innerJoin(pages, eq(attachments.pageId, pages.id))
+      .where(eq(attachments.id, id))
+      .get();
+    return !!owner && resolvePageType(owner.kind, owner.pageType) === "file";
+  };
+  const publicCover = (link: typeof publicLinks.$inferSelect, cover: string | null, filePage: boolean) => {
+    const id = cover?.match(/^\/api\/attachments\/(.+)$/)?.[1];
+    if (!id) return cover;
+    if (filePage || fileAttachment(id)) return null;
+    return `/api/public/${link.token}/attachments/${id}`;
+  };
+
+  function publicRow(row: DatabaseRow, properties: DatabaseProperty[]) {
+    if (row.pageType !== "file") return;
+    if (row.cover?.startsWith("/api/attachments/")) row.cover = null;
+    for (const prop of properties) if (prop.type === "file") row.values[prop.id] = null;
+  }
+
   /**
    * Makes stored content safe to publish: links to pages outside the link's scope lose their title,
    * and files are served through the public link instead of the private API.
    */
   const sanitize = (link: typeof publicLinks.$inferSelect, node: ProseMirrorNode): ProseMirrorNode => {
+    if (node.type === "fileQuote" && typeof node.attrs?.attachmentId === "string" && fileAttachment(node.attrs.attachmentId)) return { type: "paragraph" };
     const out: ProseMirrorNode = { ...node };
     const attrs = node.attrs ? { ...node.attrs } : undefined;
     if (attrs && node.type === "databaseBlock" && (typeof attrs.pageId !== "string" || !inScope(link, attrs.pageId))) attrs.pageId = null;
@@ -115,7 +153,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       for (const key of ["src", "url"]) {
         const value = attrs[key];
         const m = typeof value === "string" ? /^\/api\/attachments\/([0-9a-f-]{36})/.exec(value) : null;
-        if (m) attrs[key] = `/api/public/${link.token}/attachments/${m[1]}`;
+        if (m) attrs[key] = fileAttachment(m[1]!) ? null : `/api/public/${link.token}/attachments/${m[1]}`;
       }
       out.attrs = attrs;
     }
@@ -139,25 +177,39 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     if (p.kind === "row" && p.parentId) {
       const properties = listProperties(db, p.parentId);
       const data = toRow(p, properties);
-      const { related, rollupTargets } = enrichRows(db, properties, [data], (id) => inScope(link, id));
+      const { related, rollupTargets } = enrichRows(db, properties, [data], (id) => inScope(link, id), publicRow);
       row = { properties: publicProperties(properties), values: data.values, related, rollupTargets };
     }
+    const filePage = resolvePageType(p.kind, p.pageType) === "file";
+    const file = filePage ? filePageOriginal(db, p.id) : undefined;
+    const body: PublicFileBody | undefined = file
+      ? {
+          pageType: "file",
+          filename: file.filename,
+          mimeType: file.mimeType,
+          size: file.size,
+          ...(file.pageCount !== null ? { pageCount: file.pageCount } : {}),
+          url: `/api/public/${link.token}/pages/${p.id}/file`,
+        }
+      : undefined;
     return {
       ...toSummary(p),
       updatedAt: p.updatedAt.toISOString(),
       description: p.description,
       fullWidth: p.fullWidth,
       propertiesView: p.propertiesView,
-      cover: p.cover?.replace(/^\/api\/attachments\//, `/api/public/${link.token}/attachments/`) ?? null,
+      cover: publicCover(link, p.cover, filePage),
       coverPosition: p.coverPosition,
       coverCredit: p.coverCredit ?? null,
-      content: p.contentJson
-        ? sanitize(
-            link,
-            inlineSyncedBlocks(db, p.contentJson as ProseMirrorNode, (id) => syncedPublished(link, id)),
-          )
-        : null,
+      content:
+        !isTypedPage(p) && p.contentJson
+          ? sanitize(
+              link,
+              inlineSyncedBlocks(db, p.contentJson as ProseMirrorNode, (id) => syncedPublished(link, id)),
+            )
+          : null,
       row,
+      ...(body && { body }),
     };
   };
 
@@ -173,7 +225,19 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     if (!inScope(link, req.params.pageId)) throw notFound();
     const page = db.select().from(pages).where(eq(pages.id, req.params.pageId)).get();
     if (!page) throw notFound();
+    if (resolvePageType(page.kind, page.pageType) === "file") reply.header("cache-control", "private, no-store");
     return { page: publicPage(link, page) };
+  });
+
+  app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/file", async (req, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const link = resolve(req, reply);
+    if (!inScope(link, req.params.pageId)) throw notFound();
+    const page = getPageMeta(db, req.params.pageId);
+    if (!page || resolvePageType(page.kind, page.pageType) !== "file") throw notFound();
+    const file = filePageOriginal(db, page.id);
+    if (!file) throw notFound();
+    return sendAttachment(reply, app.config.dataDir, file, { range: req.headers.range, noStore: true });
   });
 
   // Read-only database. Names of people are not published.
@@ -183,7 +247,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     if (!inScope(link, req.params.id)) throw notFound();
     const meta = getPageMeta(db, req.params.id);
     if (!meta || meta.kind !== "database") throw notFound();
-    const data = loadDatabase(db, meta, "viewer", (id) => inScope(link, id));
+    const data = loadDatabase(db, meta, "viewer", (id) => inScope(link, id), undefined, publicRow);
     if (req.query.page && req.query.block && inScope(link, req.query.page)) {
       const own = listViews(db, meta.id, { pageId: req.query.page, blockId: req.query.block });
       if (own.length) data.views = own;
@@ -194,7 +258,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { token: string; id: string }; Querystring: { w?: string } }>("/:token/attachments/:id", async (req, reply) => {
     const link = resolve(req, reply);
     const a = db.select().from(attachments).where(eq(attachments.id, req.params.id)).get();
-    if (!a || !inScope(link, a.pageId)) throw notFound();
+    if (!a || !inScope(link, a.pageId) || fileAttachment(a.id)) throw notFound();
     const width = imageWidth(req.query.w);
     if (width) {
       const sent = await sendImageVariant(reply, app.config.dataDir, a, width);

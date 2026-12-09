@@ -3,7 +3,7 @@ import type { FastifyRequest } from "fastify";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { and, desc, eq, gte, inArray, like, lt, or, sql, type SQL } from "drizzle-orm";
 import { AUDIT_CATEGORIES, type AuditAction, type AuditEvent, type AuditQuery } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { auditEvents, users } from "./db/schema.js";
 import { getInstanceSettings } from "./settings.js";
 
@@ -46,10 +46,10 @@ export function timeOrderedId(): string {
 }
 
 /**
- * Adds a line to the activity log. Called by the routes concerned after the change is made; it never makes a
- * request fail (the log is a record, not a gate).
+ * Adds a line to the activity log. Atomic callers include it in their write transaction and roll back if it fails.
+ * Other callers log a warning if the write fails.
  */
-export function audit(db: Db, req: FastifyRequest | null, entry: AuditEntry): void {
+export function audit(db: DbLike, req: FastifyRequest | null, entry: AuditEntry, opts: { atomic?: boolean } = {}): void {
   const actor = entry.actor === undefined ? (req?.user ?? null) : entry.actor;
   const details = { ...entry.details };
   // Done by an app with a personal token: the token's name says which one.
@@ -70,6 +70,7 @@ export function audit(db: Db, req: FastifyRequest | null, entry: AuditEntry): vo
       })
       .run();
   } catch (err) {
+    if (opts.atomic) throw err;
     req?.log.warn({ err, action: entry.action }, "Couldn't write to the activity log");
   }
 }

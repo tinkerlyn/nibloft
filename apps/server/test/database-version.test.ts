@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseData } from "@nibloft/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -99,5 +99,22 @@ describe("database version", () => {
     } finally {
       Date.now = realNow;
     }
+  });
+  it("checks access to a related database once, not once per related row", async () => {
+    const courses = await createDb(boris, "Cours");
+    const lectures = await createDb(boris, "Séances");
+    const relation = (
+      await boris.post(`/api/databases/${lectures.id}/properties`, { name: "Cours", type: "relation", config: { databaseId: courses.id }, twoWay: false })
+    ).json().property.id;
+    for (let i = 0; i < 30; i++) {
+      const course = (await boris.post(`/api/databases/${courses.id}/rows`, { values: {}, title: `Cours ${i}` })).json().row.id;
+      await boris.post(`/api/databases/${lectures.id}/rows`, { values: { [relation]: [course] }, title: `Séance ${i}` });
+    }
+    const prepare = vi.spyOn(app.db.$client, "prepare");
+    const loaded = (await boris.get(`/api/databases/${lectures.id}`)).json().database;
+    const chains = prepare.mock.calls.filter(([source]) => String(source).includes("WITH RECURSIVE chain")).length;
+    prepare.mockRestore();
+    expect(Object.keys(loaded.related)).toHaveLength(30);
+    expect(chains).toBeLessThan(10);
   });
 });

@@ -281,8 +281,12 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
         const parent = getPageMeta(db, parentId);
         if (!parent) throw notFound();
         const title = fill(step.title).trim().slice(0, 500);
-        const { page: made } = await call<{ page: { id: string; title: string } }>("POST", "/pages", { workspaceId: parent.workspaceId, parentId, title });
-        if (step.templateId) await call("POST", `/pages/${made.id}/apply-template`, { templateId: step.templateId });
+        const { page: made } = await call<{ page: { id: string } }>("POST", "/pages", {
+          workspaceId: parent.workspaceId,
+          parentId,
+          title,
+          templateId: step.templateId ?? undefined,
+        });
         const content = step.content ? fill(step.content) : "";
         if (content.trim()) await call("POST", `/pages/${made.id}/content`, { markdown: content });
         const final = db.select({ title: pages.title }).from(pages).where(eq(pages.id, made.id)).get();

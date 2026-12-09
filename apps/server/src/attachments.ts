@@ -1,8 +1,9 @@
+import { eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Db } from "./db/index.js";
-import { attachments } from "./db/schema.js";
+import { attachments, filePageBodies } from "./db/schema.js";
 import { t } from "@nibloft/shared";
-import { fileStore, isFileBusy } from "./files.js";
+import { cleanFilePageStages, fileStore, isFileBusy } from "./files.js";
 import { cleanImageCache } from "./image-variants.js";
 import { cleanPdfPageCache } from "./pdf.js";
 
@@ -50,13 +51,14 @@ export async function sendAttachment(
   reply: FastifyReply,
   dataDir: string,
   a: AttachmentRow,
-  opts: { download?: boolean; range?: string; fetchMode?: string } = {},
+  opts: { download?: boolean; range?: string; fetchMode?: string; noStore?: boolean } = {},
 ) {
   const { range } = opts;
   const store = fileStore(dataDir);
   const inline = !opts.download && INLINE_TYPES.has(a.mimeType);
   const contentType = inline ? a.mimeType : "application/octet-stream";
-  const signed = mayRedirect(opts.fetchMode) ? store.signedUrl(a.id, { filename: a.filename, contentType, inline }) : null;
+  if (opts.noStore) reply.header("cache-control", "private, no-store");
+  const signed = !opts.noStore && mayRedirect(opts.fetchMode) ? store.signedUrl(a.id, { filename: a.filename, contentType, inline }) : null;
   if (signed) return reply.header("cache-control", "private, no-store").redirect(signed, 302);
   let part: ReturnType<typeof byteRange> = null;
   let size: number | null = null;
@@ -77,7 +79,7 @@ export async function sendAttachment(
     .header("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(a.filename)}`)
     .header("x-content-type-options", "nosniff")
     .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-    .header("cache-control", "private, max-age=3600");
+    .header("cache-control", opts.noStore ? "private, no-store" : "private, max-age=3600");
   return reply.send(opened.stream);
 }
 
@@ -100,14 +102,39 @@ export function byteRange(header: string, size: number): { start: number; end: n
   return { start, end };
 }
 
-let cleaning: Promise<number> | null = null;
+/** The latest pass per data folder, and whether it has started (a pass not started yet also covers later deletions). */
+const cleaning = new Map<string, { pass: Promise<number>; started: boolean }>();
+const backups = new Map<string, { count: number; deferred: boolean }>();
+
+/** Keeps the originals referenced by a local backup alive from the SQLite snapshot until ZIP completion. */
+export function holdBackupFiles(db: Db, dataDir: string, onError: (error: unknown) => void) {
+  const state = backups.get(dataDir) ?? { count: 0, deferred: false };
+  backups.set(dataDir, state);
+  state.count++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--state.count > 0) return;
+    backups.delete(dataDir);
+    if (state.deferred) void cleanOrphanFiles(db, dataDir).catch(onError);
+  };
+}
 
 /**
  * Removes files whose attachment row is gone (deleted pages or workspaces). Runs in the background: one pass at a time,
- * and a call during a pass waits for it. Files being written are left alone (`isFileBusy`): their row comes next.
+ * per data folder. Calls during a pass share the next pass. Files being written are left alone (`isFileBusy`).
  */
 export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
-  cleaning ??= (async () => {
+  const previous = cleaning.get(dataDir);
+  // A deletion requested during a running pass may include objects that pass already checked: it waits for the next
+  // one. A pass that hasn't started yet lists the store after the caller's deletion, so callers can share it.
+  if (previous && !previous.started) return previous.pass;
+  const entry = { started: false } as { pass: Promise<number>; started: boolean };
+  entry.pass = (async () => {
+    if (previous) await previous.pass.catch(() => undefined);
+    entry.started = true;
+    await cleanFilePageStages(dataDir);
     const store = fileStore(dataDir);
     const ids: string[] = [];
     for await (const f of store.list()) ids.push(f.id);
@@ -120,18 +147,27 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
         .all()
         .map((r) => r.id),
     );
+    for (const body of db.select({ id: filePageBodies.attachmentId }).from(filePageBodies).all()) known.add(body.id);
     // Image variants and PDF thumbnails go with their attachment.
     await cleanImageCache(dataDir, known);
     await cleanPdfPageCache(db, dataDir);
     let removed = 0;
     for (const id of ids) {
       if (known.has(id) || isFileBusy(id)) continue;
+      // A stage may have committed after the snapshot while we awaited cache cleanup or a store delete.
+      if (db.select({ id: attachments.id }).from(attachments).where(eq(attachments.id, id)).get()) continue;
+      const backup = backups.get(dataDir);
+      if (backup) {
+        backup.deferred = true;
+        continue;
+      }
       await store.remove(id);
       removed++;
     }
     return removed;
   })().finally(() => {
-    cleaning = null;
+    if (cleaning.get(dataDir) === entry) cleaning.delete(dataDir);
   });
-  return cleaning;
+  cleaning.set(dataDir, entry);
+  return entry.pass;
 }

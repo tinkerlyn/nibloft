@@ -12,6 +12,7 @@ import {
   type SearchDatabase,
   type SearchFilters,
   type SearchResult,
+  resolvePageType,
   updateSavedSearchInput,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -83,6 +84,7 @@ type Row = {
   title: string;
   icon: string | null;
   kind: "page" | "database" | "row" | "block";
+  pageType: string | null;
   parentId?: string | null;
   /** Which full-text table the row was found in, and its row there: the extract is read from it once the row is kept. */
   fts?: "pages" | "files" | "notes";
@@ -174,7 +176,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
       rows = client
         .prepare(
           `${scope.cte}
-           SELECT 'pages' AS fts, f.rowid AS ftsRowid, f.page_id AS id, p.title, p.icon, p.kind, p.parent_id AS parentId,
+           SELECT 'pages' AS fts, f.rowid AS ftsRowid, f.page_id AS id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId,
                   p.updated_at AS updatedAt, bm25(pages_fts, 0, 8, 1, 2) AS score
              FROM pages_fts f CROSS JOIN pages p ON p.id = f.page_id
             WHERE pages_fts MATCH ? ${scope.early("f.page_id")} AND ${c.where} AND ${scope.where}
@@ -189,7 +191,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
       files = client
         .prepare(
           `${scope.cte}
-           SELECT 'files' AS fts, f.rowid AS ftsRowid, p.id, p.title, p.icon, p.kind, p.parent_id AS parentId, p.updated_at AS updatedAt,
+           SELECT 'files' AS fts, f.rowid AS ftsRowid, p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId, p.updated_at AS updatedAt,
                   f.attachment_id AS fileId, a.filename AS fileName, bm25(attachments_fts, 0, 0, 4, 1) AS score
              FROM attachments_fts f CROSS JOIN attachments a ON a.id = f.attachment_id JOIN pages p ON p.id = a.page_id
             WHERE attachments_fts MATCH ? ${scope.early("f.page_id")} AND ${c.where} AND ${scope.where}
@@ -203,7 +205,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
       notes = client
         .prepare(
           `${scope.cte}
-           SELECT 'notes' AS fts, f.rowid AS ftsRowid, p.id, p.title, p.icon, p.kind, p.parent_id AS parentId, p.updated_at AS updatedAt,
+           SELECT 'notes' AS fts, f.rowid AS ftsRowid, p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId, p.updated_at AS updatedAt,
                   a.id AS fileId, a.filename AS fileName, n.id AS annotationId, n.page AS annotationPage, n.kind AS annotationKind,
                   n.color AS annotationColor, bm25(annotations_fts) AS score
              FROM annotations_fts f CROSS JOIN file_annotations n ON n.id = f.annotation_id JOIN attachments a ON a.id = n.attachment_id
@@ -223,7 +225,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
     rows = client
       .prepare(
         `${scope.cte}
-         SELECT p.id, p.title, p.icon, p.kind, p.updated_at AS updatedAt, -p.updated_at AS score,
+         SELECT p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.updated_at AS updatedAt, -p.updated_at AS score,
                 substr(coalesce(p.content_text, ''), 1, 160) AS body, substr(coalesce(p.cells_text, ''), 1, 160) AS cells
            FROM pages p
           WHERE ${c.where} AND p.template = 0 AND p.kind <> 'block' AND ${scope.where}
@@ -237,7 +239,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
     files = client
       .prepare(
         `${scope.cte}
-         SELECT p.id, p.title, p.icon, p.kind, p.parent_id AS parentId, p.updated_at AS updatedAt, a.id AS fileId, a.filename AS fileName,
+         SELECT p.id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId, p.updated_at AS updatedAt, a.id AS fileId, a.filename AS fileName,
                 -a.created_at AS score, '' AS snippet
            FROM attachments a JOIN pages p ON p.id = a.page_id
           WHERE ${c.where} AND ${scope.where}
@@ -309,10 +311,14 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       // Words found in a synced block lead to the page where it lives.
       const host =
         found.kind === "block" && found.parentId
-          ? db.select({ id: pages.id, title: pages.title, icon: pages.icon, kind: pages.kind }).from(pages).where(eq(pages.id, found.parentId)).get()
+          ? db
+              .select({ id: pages.id, title: pages.title, icon: pages.icon, kind: pages.kind, pageType: pages.pageType })
+              .from(pages)
+              .where(eq(pages.id, found.parentId))
+              .get()
           : null;
       if (found.kind === "block" && (!host || host.kind === "block")) continue;
-      const r: Row = host ? { ...found, id: host.id, title: host.title, icon: host.icon, kind: host.kind, inBlock: true } : found;
+      const r: Row = host ? { ...found, id: host.id, title: host.title, icon: host.icon, kind: host.kind, pageType: host.pageType, inBlock: true } : found;
       const key = r.annotationId ? `a:${r.annotationId}` : (r.fileId ?? r.id);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -329,6 +335,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       title: r.title,
       icon: r.icon,
       kind: r.kind as SearchResult["kind"],
+      pageType: resolvePageType(r.kind as SearchResult["kind"], r.pageType),
       path: paths[i]!,
       // A synced block's title isn't its page's.
       ...describe(r.inBlock ? { ...r, titleSnippet: undefined } : r),

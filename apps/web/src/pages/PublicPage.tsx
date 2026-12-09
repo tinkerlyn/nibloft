@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CellValue, CoverCredit, DatabaseProperty, PageSummary, PropertiesView, RelatedRow } from "@nibloft/shared";
@@ -8,10 +9,12 @@ import { PublicContent } from "../editor/PublicContent";
 import { Cell } from "../database/Cell";
 import { PropertyLabel } from "../database/RowProperties";
 import { PublicDatabase } from "../database/DatabaseBlockView";
-import { cellHasValue, t } from "@nibloft/shared";
+import { cellHasValue, hasDocumentBody, t } from "@nibloft/shared";
 import { MobileBar, SidebarLayout } from "../components/SidebarLayout";
 import { CoverBanner } from "../components/PageCover";
-import { PageGlyph, pageIcon } from "../lib/icons";
+import { PageGlyph } from "../lib/icons";
+import { publicSurfaces } from "../page-types/registry";
+import { hasTypedBody } from "../page-types/type";
 import { lockOf, PublicLock } from "./PublicLock";
 
 /** Read-only view of a page published with a public link. Works without an account. */
@@ -22,7 +25,23 @@ export function PublicPage() {
   const currentId = pageId ?? site.data?.root.id;
   const page = useQuery({
     queryKey: ["public", token, currentId],
-    queryFn: async () => (await api<{ page: PageSummary & { updatedAt: string; content: JSONContent | null; row: PublicRow | null; fullWidth: boolean; propertiesView?: PropertiesView; cover: string | null; coverPosition: number; coverCredit?: CoverCredit | null; description?: string } }>(`/public/${token}/pages/${currentId}`)).page,
+    queryFn: async () =>
+      (
+        await api<{
+          page: PageSummary & {
+            updatedAt: string;
+            content: JSONContent | null;
+            row: PublicRow | null;
+            fullWidth: boolean;
+            propertiesView?: PropertiesView;
+            cover: string | null;
+            coverPosition: number;
+            coverCredit?: CoverCredit | null;
+            description?: string;
+            body?: unknown;
+          };
+        }>(`/public/${token}/pages/${currentId}`)
+      ).page,
     enabled: !!currentId,
   });
 
@@ -43,33 +62,58 @@ export function PublicPage() {
   const { root, pages } = site.data!;
   const tree = buildTree([root, ...pages]);
 
+  const Surface = publicSurfaces.get(page.data?.pageType ?? "");
+
   const content = (
     <>
-        {page.data?.cover && <CoverBanner cover={page.data.cover} position={page.data.coverPosition} credit={page.data.coverCredit} />}
-        <div className={`mx-auto px-5 pb-24 ${page.data?.cover ? "pt-6" : "pt-8 sm:pt-16"} sm:px-12 ${page.data?.fullWidth ? "max-w-none sm:px-24" : page.data?.kind === "database" ? "max-w-6xl" : "max-w-3xl"}`}>
-          {page.data && (
-            <>
-              {page.data.icon && <div className="mb-2 text-5xl">{pageIcon(page.data.icon)}</div>}
-              <h1 className="text-3xl font-bold sm:text-4xl">{pageTitle(page.data.title)}</h1>
-              {page.data.row && <PublicRowProperties row={page.data.row} token={token} rowId={page.data.id} view={page.data.propertiesView ?? "all"} />}
-              {page.data.kind === "database" && page.data.description && (
-                <p className="mt-2 whitespace-pre-wrap text-sm text-neutral-600 dark:text-neutral-300">{page.data.description}</p>
-              )}
-              {page.data.kind === "database" && (
-                <div className="mt-6">
-                  <PublicDatabase id={page.data.id} token={token} />
-                </div>
-              )}
-              {page.data.content && (
-                <div className="mt-6">
-                  <PublicContent content={page.data.content} token={token} />
-                </div>
-              )}
-            </>
-          )}
-          {page.isError && <p className="text-neutral-500">{t("page.notFound")}</p>}
-        </div>
-        <footer className="pb-8 text-center text-xs text-neutral-400">{t("public.footer")}</footer>
+      {page.data?.cover && <CoverBanner cover={page.data.cover} position={page.data.coverPosition} credit={page.data.coverCredit} />}
+      <div
+        className={`mx-auto px-5 pb-24 ${page.data?.cover ? "pt-6" : "pt-8 sm:pt-16"} sm:px-12 ${page.data?.fullWidth ? "max-w-none sm:px-24" : page.data?.kind === "database" || Surface ? "max-w-6xl" : "max-w-3xl"}`}
+      >
+        {page.data && (
+          <>
+            {(page.data.icon || hasTypedBody(page.data)) && (
+              <div className="mb-2 text-5xl">
+                <PageGlyph icon={page.data.icon} kind={page.data.kind} pageType={page.data.pageType} size={40} generic={false} />
+              </div>
+            )}
+            <h1 className="text-3xl font-bold sm:text-4xl">{pageTitle(page.data.title)}</h1>
+            {page.data.row && <PublicRowProperties row={page.data.row} token={token} rowId={page.data.id} view={page.data.propertiesView ?? "all"} />}
+            {page.data.kind === "database" && page.data.description && (
+              <p className="mt-2 whitespace-pre-wrap text-sm text-neutral-600 dark:text-neutral-300">{page.data.description}</p>
+            )}
+            {page.data.kind === "database" && (
+              <div className="mt-6">
+                <PublicDatabase id={page.data.id} token={token} />
+              </div>
+            )}
+            {hasTypedBody(page.data) && (
+              <div className="mt-6">
+                {Surface ? (
+                  <Suspense
+                    fallback={
+                      <p role="status" className="text-sm text-neutral-500">
+                        {t("common.loading")}
+                      </p>
+                    }
+                  >
+                    <Surface key={page.data.id} page={page.data} token={token} body={page.data.body} />
+                  </Suspense>
+                ) : (
+                  <p className="text-sm text-neutral-500">{t("page.typeUnavailablePublic")}</p>
+                )}
+              </div>
+            )}
+            {hasDocumentBody(page.data) && page.data.content && (
+              <div className="mt-6">
+                <PublicContent content={page.data.content} token={token} />
+              </div>
+            )}
+          </>
+        )}
+        {page.isError && <p className="text-neutral-500">{t("page.notFound")}</p>}
+      </div>
+      <footer className="pb-8 text-center text-xs text-neutral-400">{t("public.footer")}</footer>
     </>
   );
 
@@ -103,26 +147,26 @@ function PublicRowProperties({ row, token, rowId, view }: { row: PublicRow; toke
   return (
     <div className="mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800">
       {shown.map((p) => (
-          <div key={p.id} className="flex items-start gap-2">
-            <PropertyLabel prop={p} />
-            <div className="min-w-0 flex-1">
-              <Cell
-                prop={p}
-                value={row.values[p.id] ?? null}
-                rowId={rowId}
-                people={{}}
-                related={row.related}
-                rollupTarget={row.rollupTargets[p.id]}
-                rowHref={(id) => `/p/${token}/${id}`}
-                editable={false}
-                variant="panel"
-                onChange={() => {}}
-                onCreateOption={() => Promise.reject(new Error("read-only"))}
-                fileUrl={(id) => `/api/public/${token}/attachments/${id}`}
-              />
-            </div>
+        <div key={p.id} className="flex items-start gap-2">
+          <PropertyLabel prop={p} />
+          <div className="min-w-0 flex-1">
+            <Cell
+              prop={p}
+              value={row.values[p.id] ?? null}
+              rowId={rowId}
+              people={{}}
+              related={row.related}
+              rollupTarget={row.rollupTargets[p.id]}
+              rowHref={(id) => `/p/${token}/${id}`}
+              editable={false}
+              variant="panel"
+              onChange={() => {}}
+              onCreateOption={() => Promise.reject(new Error("read-only"))}
+              fileUrl={(id) => `/api/public/${token}/attachments/${id}`}
+            />
           </div>
-        ))}
+        </div>
+      ))}
     </div>
   );
 }
@@ -138,7 +182,7 @@ function PublicTree({ nodes, token, currentId, rootId, depth = 0 }: { nodes: Tre
             style={{ paddingLeft: 8 + depth * 12 }}
           >
             <span className="w-4 shrink-0 text-center">
-              <PageGlyph icon={page.icon} kind={page.kind} />
+              <PageGlyph icon={page.icon} kind={page.kind} pageType={page.pageType} />
             </span>
             <span className="truncate">{pageTitle(page.title)}</span>
           </Link>

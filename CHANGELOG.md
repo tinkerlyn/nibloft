@@ -10,6 +10,17 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **File pages**: a page or a database row can be a PDF. Choose File beside New page or New row and pick the PDF: the
+  page opens straight in the reader, with its title, icon, properties, comments, sharing and trash like any other
+  page. Highlights and pen notes are kept with the page and reach other people as they are made. A database can mix
+  Documents and Files, marks each row's type and filters by it; New row in a view filtered to Files asks for a PDF. A
+  public link shows the PDF without its annotations. Duplicating copies the PDF and starts with no annotations, and
+  page, space and database exports carry the original PDF, which imports bring back. An administrator switches File
+  pages on in Administration › Page types; switched off, they are no longer offered, and the ones that exist keep
+  working. A File page holds no subpages and cannot become a Document, and its PDF cannot be replaced. For programs,
+  the API reports each page's type and what the server offers, and File creation can be retried safely. See
+  [Page types](docs/PAGE_TYPES.md).
+
 - **More places for plugins**. Enabled plugins can add a widget that follows you through the app, a sidebar button
   you can hide in Appearance, commands in the palette and a section in My account. Plugin authors can read the
   focused page and signed-in person, open an app path in the focused pane, keep personal settings, send live updates
@@ -99,6 +110,8 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Changed
 
+- **A row in the trash** comes back only while its database is live: restore the database first. It used to land at
+  the top of the space, outside any database.
 - **Administration and My account, one section per page**: the menu on the left (a row of tabs on phones) now opens
   each section on its own page, at its own address (`/admin/sso`, `/account/security`…), instead of scrolling one long
   page. My account gets the same menu; its parts are grouped into Profile, Sign-in and security, Language, Appearance,

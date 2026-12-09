@@ -28,7 +28,7 @@ import { SourcesPanel, useSourceDatabases } from "../database/CalendarBlockView"
 import { OPTION_CLASSES } from "../database/format";
 import { useDatabase, useDatabaseActions, useDatabaseList } from "../database/hooks";
 import { Popover } from "../database/Popover";
-import { PageGlyph, pageIcon } from "../lib/icons";
+import { isTypedBody, PageGlyph, pageIcon, RowGlyph } from "../lib/icons";
 
 /** Frame of a widget: a small title with an icon, optional tools on the right. */
 export function Widget({ icon, title, tools, children, name }: { icon: ReactNode; title: ReactNode; tools?: ReactNode; children: ReactNode; name: string }) {
@@ -76,7 +76,15 @@ export function RecentPagesView({ extension }: NodeViewProps) {
           >
             <div className="h-12 bg-neutral-100 dark:bg-neutral-800">{p.cover && <CoverFill cover={p.cover} position={p.coverPosition} sizes="144px" />}</div>
             <div className="-mt-4 flex flex-1 flex-col gap-1 px-3 pb-3">
-              <span className="text-2xl leading-none">{pageIcon(p.icon) ?? (p.kind === "database" ? "🗃" : <FileText size={22} className="text-neutral-400" />)}</span>
+              <span className="text-2xl leading-none">
+                <PageGlyph
+                  icon={p.icon}
+                  kind={p.kind}
+                  pageType={p.pageType}
+                  size={22}
+                  fallback={p.kind === "database" ? "🗃" : <FileText size={22} className="text-neutral-400" />}
+                />
+              </span>
               <span className="line-clamp-2 text-sm font-medium">{pageTitle(p.title)}</span>
               <span className="mt-auto text-xs text-neutral-400">{shortDate(p.visitedAt)}</span>
             </div>
@@ -102,7 +110,7 @@ export function FavoritesListView({ extension }: NodeViewProps) {
             className="flex min-w-0 items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
           >
             <span className="w-5 shrink-0 text-center">
-              <PageGlyph icon={p.icon} kind={p.kind} size={16} fallback="📄" />
+              <PageGlyph icon={p.icon} kind={p.kind} pageType={p.pageType} size={16} fallback="📄" />
             </span>
             <span className="truncate">{pageTitle(p.title)}</span>
           </Link>
@@ -210,7 +218,11 @@ export function UpcomingEventsView({ node, updateAttributes, editor, extension }
                     >
                       <span className={`h-3 w-1 shrink-0 rounded-full ${OPTION_CLASSES[e.color]}`} />
                       <span className="truncate">
-                        {e.row.icon && <>{pageIcon(e.row.icon)} </>}
+                        {(e.row.icon || isTypedBody(e.row.pageType)) && (
+                          <>
+                            <RowGlyph row={e.row} />{" "}
+                          </>
+                        )}
                         {pageTitle(e.row.title)}
                       </span>
                       <span className="ml-auto shrink-0 text-xs text-neutral-400">{[e.time, e.database].filter(Boolean).join(" · ")}</span>
@@ -357,7 +369,11 @@ function DatabaseRows({
                 to={`/page/${row.id}`}
                 className={`min-w-0 truncate hover:underline ${check && row.values[check.id] === true ? "text-neutral-400 line-through" : ""}`}
               >
-                {row.icon && <>{pageIcon(row.icon)} </>}
+                {(row.icon || isTypedBody(row.pageType)) && (
+                  <>
+                    <RowGlyph row={row} />{" "}
+                  </>
+                )}
                 {pageTitle(row.title)}
               </Link>
             </div>

@@ -30,7 +30,8 @@ import { fileStore } from "../files.js";
 import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
 import { assignUniqueIds, checkFormula, listProperties } from "../databases.js";
 import { nextPosition } from "../pages.js";
-import { getPageRole } from "../permissions.js";
+import { assertDocumentBody, assertMayHaveChildren } from "../page-types.js";
+import { getPageRole, requirePageRole } from "../permissions.js";
 import { getInstanceSettings } from "../settings.js";
 import {
   NotionClient,
@@ -255,6 +256,8 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       .select({
         notionId: notionLinks.notionId,
         pageId: notionLinks.pageId,
+        kind: pages.kind,
+        pageType: pages.pageType,
         editedAt: notionLinks.notionEditedAt,
         deletedAt: pages.deletedAt,
         workspaceId: pages.workspaceId,
@@ -306,6 +309,11 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
     return d;
   };
   const ordered = [...items.keys()].sort((a, b) => depth(a) - depth(b));
+  if (o.parentId) assertMayHaveChildren(requirePageRole(db, o.userId, o.parentId, "editor").page);
+  for (const id of ordered) {
+    const link = links.get(id);
+    if (link) assertDocumentBody({ id: link.pageId, kind: link.kind, pageType: link.pageType });
+  }
   step("pages", ordered.length);
   const rowIndex = new Map<string, number>();
   for (const rows of rowsByDb.values()) rows.forEach((r, i) => rowIndex.set(normId(r.id), i));
@@ -686,7 +694,12 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
   // from one import to the next. A copy whose original isn't imported (in a page left out) becomes the original.
   const synced = new Map<string, { id: string; made: boolean; fallback?: { hostId: string; content: ProseMirrorNode[] } }>();
   const placeSynced = async (key: string, entry: { id: string }, hostId: string, content: ProseMirrorNode[]) => {
-    const host = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, hostId)).get()!;
+    const host = db
+      .select({ id: pages.id, workspaceId: pages.workspaceId, kind: pages.kind, pageType: pages.pageType })
+      .from(pages)
+      .where(eq(pages.id, hostId))
+      .get()!;
+    assertMayHaveChildren(host);
     const exists = db
       .select({ id: pages.id })
       .from(pages)

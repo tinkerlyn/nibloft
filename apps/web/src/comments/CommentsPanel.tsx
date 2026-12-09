@@ -30,6 +30,7 @@ export function CommentsPanel({
   onDraftDone,
   onClose,
   closeRef,
+  inline = false,
 }: {
   pageId: string;
   canComment: boolean;
@@ -40,6 +41,7 @@ export function CommentsPanel({
   onClose: () => void;
   /** Filled with the animated close, to close from outside (the page's comments button). */
   closeRef?: MutableRefObject<(() => void) | null>;
+  inline?: boolean;
 }) {
   // It slides in from the right, and back out before it goes.
   const { closing, close } = useClosing(onClose, 200);
@@ -67,7 +69,11 @@ export function CommentsPanel({
     <aside
       ref={panel}
       aria-label={t("comments.title")}
-      className={`nt-panel-right inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${overlay ? "absolute max-w-96" : "fixed sm:w-96"}`}
+      className={
+        inline
+          ? "flex max-h-80 min-h-0 flex-col"
+          : `nt-panel-right inset-y-0 right-0 z-40 flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900 ${overlay ? "absolute max-w-96" : "fixed sm:w-96"}`
+      }
       data-closing={closing || undefined}
       data-comments-panel
     >
@@ -80,7 +86,11 @@ export function CommentsPanel({
             {t("comments.showResolved", { count: resolvedCount })}
           </label>
         )}
-        <button onClick={close} className="rounded p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800" aria-label={t("common.close")}>
+        <button
+          onClick={inline ? onClose : close}
+          className="rounded p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          aria-label={t("common.close")}
+        >
           <X size={16} />
         </button>
       </header>
@@ -118,7 +128,7 @@ export function CommentsPanel({
       )}
     </aside>
   );
-  return overlay ? createPortal(aside, overlay) : aside;
+  return overlay && !inline ? createPortal(aside, overlay) : aside;
 }
 
 function Quote({ text }: { text: string }) {

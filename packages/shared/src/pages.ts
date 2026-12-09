@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { jsonPageTypeSchema } from "./page-types.js";
 import type { WorkspaceRole } from "./workspaces.js";
 import { coverCreditSchema, type CoverCredit } from "./covers.js";
 
@@ -38,6 +39,7 @@ export type PageKind = (typeof PAGE_KINDS)[number];
 
 export interface PageSummary {
   id: string;
+  pageType: string | null;
   kind: PageKind;
   workspaceId: string;
   parentId: string | null;
@@ -123,6 +125,7 @@ export type PublicLinkLock = "password_required" | "link_expired";
 
 export interface TrashedPage {
   id: string;
+  pageType: string | null;
   title: string;
   icon: string | null;
   deletedAt: string;
@@ -132,6 +135,21 @@ export const titleSchema = z.string().max(500);
 /** Longest title a tab of a tabs block keeps: in the editor, through the API and in imports. */
 export const MAX_TAB_TITLE = 200;
 export const iconSchema = z.string().max(64).nullable();
+
+export const filePageInput = z
+  .object({
+    workspaceId: z.string().min(1).max(128).optional(),
+    parentId: z.string().min(1).max(128).optional(),
+    databaseId: z.string().min(1).max(128).optional(),
+    title: titleSchema.optional(),
+    icon: iconSchema.optional(),
+    props: z.record(z.string(), z.unknown()).optional(),
+    /** A form field, so text: "false" leaves the parent Document without a link to the new subpage. */
+    linkInParent: z.enum(["true", "false"]).optional(),
+  })
+  .strict()
+  .refine((input) => (input.databaseId ? !input.parentId : !!input.workspaceId && input.props === undefined));
+export type FilePageInput = z.infer<typeof filePageInput>;
 
 /** Built-in cover gradients, stored as "gradient:<name>". */
 export const COVER_GRADIENTS = ["sunset", "ocean", "forest", "dusk", "peach", "slate"] as const;
@@ -149,10 +167,12 @@ export const coverSchema = z
   .nullable();
 
 export const createPageInput = z.object({
+  pageType: jsonPageTypeSchema.optional(),
   workspaceId: z.string().min(1),
   parentId: z.string().min(1).nullable().default(null),
   title: titleSchema.default(""),
   icon: iconSchema.optional(),
+  templateId: z.string().min(1).optional(),
   /** Adds a link to the new page at the end of its parent (the default). False when the caller places the link itself. */
   linkInParent: z.boolean().default(true),
 });
@@ -242,6 +262,7 @@ export const createSyncedBlockInput = z.object({
 /** A page found by the search. */
 export interface SearchResult {
   id: string;
+  pageType: string | null;
   title: string;
   icon: string | null;
   kind: "page" | "database" | "row";

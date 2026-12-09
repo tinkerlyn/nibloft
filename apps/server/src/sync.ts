@@ -28,11 +28,12 @@ import type { CoverCredit, PropertiesView } from "@nibloft/shared";
 import { randomBytes } from "node:crypto";
 import * as Y from "yjs";
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
-import { fileStore, keepFiles } from "./files.js";
+import { fileStore, keepFiles, isAttachmentId } from "./files.js";
 import { cleanPdfPageCache } from "./pdf.js";
 import { hashPassword } from "./auth/password.js";
 import type { Collab } from "./collab.js";
 import { editContent, encodeContent } from "./collab.js";
+import { assertDocumentBody, assertLegacySyncSpace, syncPageTypesUnsupported } from "./page-types.js";
 import type { Db, DbLike } from "./db/index.js";
 import { getChain, getPageRole, isTrashed } from "./permissions.js";
 import { atLeast } from "@nibloft/shared";
@@ -86,6 +87,8 @@ export interface SyncPage {
   /** Travels with `cover` (same clock). Absent from peers older than cover search. */
   coverCredit?: CoverCredit | null;
   fieldClock: Record<string, number>;
+  /** Reserved for type-aware peers. Legacy sync refuses explicit non-document types. */
+  pageType?: string | null;
   /** The Yjs document, base64. */
   content: string | null;
 }
@@ -285,6 +288,7 @@ export function changesSince(
   peer: string | null,
   limit = 200,
 ): { seq: number; more: boolean; changes: SyncChange[]; users: SyncUser[] } {
+  assertLegacySyncSpace(db, workspaceId);
   const rows = db
     .select()
     .from(syncChanges)
@@ -595,19 +599,15 @@ function relationAllowed(db: Db, pusher: string, col: SyncColumn, before: { type
   return !other || other.databaseId === target;
 }
 
-/** Ids of attachments are used as file names: only the server's own kind (UUIDs) are taken. */
-export const isAttachmentId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
-
-/** Creates, disabled and unable to sign in, the accounts of the people named by changes from a server. */
-async function addPeople(db: Db, people: SyncUser[]): Promise<void> {
+/** Prepares disabled accounts for the authors in a server's batch. Write them only if the batch can be applied. */
+async function preparePeople(db: Db, people: SyncUser[]): Promise<(typeof users.$inferInsert)[]> {
+  const newcomers: (typeof users.$inferInsert)[] = [];
   for (const u of people) {
     if (db.select({ id: users.id }).from(users).where(eq(users.id, u.id)).get()) continue;
     const passwordHash = await hashPassword(randomBytes(32).toString("base64url"));
-    db.insert(users)
-      .values({ id: u.id, name: u.name.slice(0, 200) || "?", email: `${u.id}@sync.invalid`, passwordHash, disabled: true })
-      .onConflictDoNothing()
-      .run();
+    newcomers.push({ id: u.id, name: u.name.slice(0, 200) || "?", email: `${u.id}@sync.invalid`, passwordHash, disabled: true });
   }
+  return newcomers;
 }
 
 /**
@@ -622,6 +622,19 @@ export async function applyChanges(
   changes: SyncChange[],
   opts: ApplyOptions = {},
 ): Promise<number> {
+  const assertBatchSupported = (tx: DbLike) => {
+    assertLegacySyncSpace(tx, workspaceId);
+    for (const change of changes) {
+      if (change.entity !== "page" || change.deleted || change.data.workspaceId !== workspaceId || change.id !== change.data.id) continue;
+      const type = change.data.pageType;
+      if (type !== undefined && type !== null && type !== "document") throw syncPageTypesUnsupported();
+      if (opts.followMoves) {
+        const existing = tx.select({ pageType: pages.pageType }).from(pages).where(eq(pages.id, change.id)).get();
+        if (existing?.pageType != null && existing.pageType !== "document") throw syncPageTypesUnsupported();
+      }
+    }
+  };
+  assertBatchSupported(db);
   let applied = 0;
   const order = { page: 0, property: 1, view: 2, attachment: 3, thread: 4, comment: 5 } as const;
   const sorted = changes.filter((c) => !c.deleted).sort((a, b) => order[a.entity] - order[b.entity]);
@@ -636,7 +649,7 @@ export async function applyChanges(
   // What the changes moved, trashed or deleted, also reported to the caller when it asks.
   const relocated = opts.relocated ?? new Set<string>();
 
-  if (opts.users && !opts.pusher) await addPeople(db, opts.users);
+  const newcomers = opts.users?.length && !opts.pusher ? await preparePeople(db, opts.users) : [];
   // Files first, outside the transaction: an attachment is added only once its file is here.
   const { dataDir } = opts;
   const filed = new Set<string>();
@@ -670,6 +683,8 @@ export async function applyChanges(
 
     asPeer(db, peer, () =>
       db.transaction((tx) => {
+        assertBatchSupported(tx);
+        for (const person of newcomers) tx.insert(users).values(person).onConflictDoNothing().run();
         for (const c of upserts) {
           if (c.deleted) continue;
           if (c.entity === "attachment") {
@@ -971,7 +986,8 @@ export async function applyChanges(
       continue;
     }
     const y = new Y.Doc();
-    const row = db.select({ state: pages.contentState }).from(pages).where(eq(pages.id, id)).get();
+    const row = db.select({ id: pages.id, kind: pages.kind, pageType: pages.pageType, state: pages.contentState }).from(pages).where(eq(pages.id, id)).get();
+    if (row) assertDocumentBody(row);
     if (row?.state) Y.applyUpdate(y, new Uint8Array(row.state));
     Y.applyUpdate(y, update);
     const { state, json, text } = encodeContent(y);

@@ -31,6 +31,8 @@ export function createLiveEvents(db: Db) {
   const changedUsers = new Set<string>();
   const renamedSpaces = new Set<string>();
   const changedPages = new Set<string>();
+  const createdFiles = new Set<string>();
+  const createdRows = new Set<string>();
   const changedFiles = new Set<string>();
   let timer: NodeJS.Timeout | null = null;
 
@@ -40,6 +42,10 @@ export function createLiveEvents(db: Db) {
     const renamed = [...renamedSpaces];
     const lockedPages = [...changedPages];
     const files = [...changedFiles];
+    const rows = [...createdRows];
+    createdRows.clear();
+    const filePages = [...createdFiles];
+    createdFiles.clear();
     changedSpaces.clear();
     renamedSpaces.clear();
     changedPages.clear();
@@ -56,12 +62,44 @@ export function createLiveEvents(db: Db) {
     for (const workspaceId of spaces) {
       for (const { userId } of audience.all(workspaceId, workspaceId) as { userId: string }[]) send(userId, { type: "pages", workspaceId });
     }
+    // The trigger fires before commit. Send a hint only if the new page survived the transaction.
+    // A new page has no share of its own yet: whoever can read one of the pages added under a parent can read them all,
+    // so a batch (an import, a copy) is checked once per parent and open tab, not once per page.
+    const placeOf = sqlite.prepare("SELECT workspace_id AS workspaceId, parent_id AS parentId FROM pages WHERE id = ?");
+    const fileParents = new Map<string, { workspaceId: string; pageId: string }>();
+    for (const pageId of filePages) {
+      const row = placeOf.get(pageId) as { workspaceId: string; parentId: string | null } | undefined;
+      const key = row && `${row.workspaceId}/${row.parentId ?? ""}`;
+      if (row && key && !fileParents.has(key)) fileParents.set(key, { workspaceId: row.workspaceId, pageId });
+    }
+    for (const userId of clients.keys()) {
+      const told = new Set<string>();
+      for (const { workspaceId, pageId } of fileParents.values()) {
+        if (told.has(workspaceId) || !withoutTokenScope(() => getPageRole(db, userId, pageId))) continue;
+        told.add(workspaceId);
+        send(userId, { type: "pages", workspaceId });
+      }
+    }
     for (const userId of users) send(userId, { type: "access" });
     const spaceOf = sqlite.prepare("SELECT workspace_id AS workspaceId FROM pages WHERE id = ?");
     for (const pageId of lockedPages) {
       const row = spaceOf.get(pageId) as { workspaceId: string } | undefined;
       if (!row) continue;
       for (const { userId } of audience.all(row.workspaceId, row.workspaceId) as { userId: string }[]) send(userId, { type: "page", pageId });
+    }
+    // A typed row added by any path (upload, copy, import): the "page" hint invalidates the database query too.
+    // The trigger fires before commit: check that the row survived, and the reader's access, at delivery.
+    // Reading the database is reading its rows (a role is the best one along the chain): one check per database.
+    const databaseOf = sqlite.prepare("SELECT parent_id AS databaseId FROM pages WHERE id = ? AND kind = 'row'");
+    const databases = new Set<string>();
+    for (const rowId of rows) {
+      const databaseId = (databaseOf.get(rowId) as { databaseId: string | null } | undefined)?.databaseId;
+      if (databaseId) databases.add(databaseId);
+    }
+    for (const databaseId of databases) {
+      for (const userId of clients.keys()) {
+        if (withoutTokenScope(() => getPageRole(db, userId, databaseId))) send(userId, { type: "page", pageId: databaseId });
+      }
     }
     // Annotations: only to the people connected who can read the file's page.
     const pageOf = sqlite.prepare("SELECT page_id AS pageId FROM attachments WHERE id = ?");
@@ -82,9 +120,13 @@ export function createLiveEvents(db: Db) {
         ? renamedSpaces
         : kind === "page"
           ? changedPages
-          : kind === "file"
-            ? changedFiles
-            : changedUsers
+          : kind === "row"
+            ? createdRows
+            : kind === "file-page"
+              ? createdFiles
+              : kind === "file"
+                ? changedFiles
+                : changedUsers
     ).add(id);
     // A burst of changes (an import, a copied template) makes one message.
     timer ??= setTimeout(flush, 150);
@@ -96,7 +138,12 @@ export function createLiveEvents(db: Db) {
   const tree = "title, icon, parent_id, position, deleted_at, workspace_id, kind";
   sqlite.exec(`
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_insert AFTER INSERT ON main.pages WHEN NEW.kind NOT IN ('row', 'block')
-      BEGIN SELECT nibloft_changed('space', NEW.workspace_id); END;
+      BEGIN SELECT nibloft_changed(
+        CASE WHEN NEW.page_type = 'file' THEN 'file-page' ELSE 'space' END,
+        CASE WHEN NEW.page_type = 'file' THEN NEW.id ELSE NEW.workspace_id END); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS live_typed_row_insert AFTER INSERT ON main.pages
+      WHEN NEW.kind = 'row' AND NEW.page_type IS NOT NULL AND NEW.page_type <> 'document'
+      BEGIN SELECT nibloft_changed('row', NEW.id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_update AFTER UPDATE OF ${tree} ON main.pages
       WHEN NEW.kind NOT IN ('row', 'block') OR OLD.kind NOT IN ('row', 'block')
       BEGIN SELECT nibloft_changed('space', OLD.workspace_id), nibloft_changed('space', NEW.workspace_id); END;

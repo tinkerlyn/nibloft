@@ -5,8 +5,8 @@ import { Cell } from "./Cell";
 import { OptionChip } from "./OptionPicker";
 import { isEmpty } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
-import { pageTitle } from "../lib/tree";
-import { pageIcon } from "../lib/icons";
+import { RowTitle } from "../lib/icons";
+import { NewRowControl } from "./NewRowControl";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 
 /**
@@ -63,8 +63,7 @@ export function RowCards({
         className="cursor-pointer rounded-lg border border-neutral-200 bg-white px-3 py-2 active:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900 dark:active:bg-neutral-800"
       >
         <div className="font-medium">
-          {row.icon && <span className="mr-1">{pageIcon(row.icon)}</span>}
-          {row.title ? row.title : <span className="text-neutral-400">{pageTitle("")}</span>}
+          <RowTitle row={row} />
         </div>
         {shown
           .filter((c) => !isEmpty(row.values[c.prop.id]))
@@ -97,14 +96,22 @@ export function RowCards({
   );
 
   const newButton = (group?: { prop: DatabaseProperty; key: string }) => (
-    <button
-      data-print-hide
-      onClick={() => void addRow(group)}
-      disabled={actions?.addRow.isPending}
-      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-2 text-neutral-500 active:bg-neutral-100 dark:active:bg-neutral-800"
-    >
-      <Plus size={16} /> {t("table.newRow")}
-    </button>
+    <NewRowControl
+      databaseId={data.id}
+      prefill={() => newRowValues(ctx, view?.config ?? {}, group)}
+      onCreated={(id) => navigate(`/page/${id}`)}
+      className="inline-flex items-center [&>button:first-child]:w-auto"
+      primary={
+        <button
+          data-print-hide
+          onClick={() => void addRow(group)}
+          disabled={actions?.addRow.isPending}
+          className="flex w-full items-center gap-1.5 rounded-lg px-2 py-2 text-neutral-500 active:bg-neutral-100 dark:active:bg-neutral-800"
+        >
+          <Plus size={16} /> {t("table.newRow")}
+        </button>
+      }
+    />
   );
 
   const movable = !!groupProp && canMoveBetweenGroups(groupProp.type);

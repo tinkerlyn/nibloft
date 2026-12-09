@@ -11,6 +11,7 @@ import { HttpError } from "./http.js";
 import { backupSchedules } from "./db/schema.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { fileStore } from "./files.js";
+import { holdBackupFiles } from "./attachments.js";
 
 const ROW = "default";
 /** The copies this feature makes, and deletes when there are too many: nothing else in the folder is touched. */
@@ -24,36 +25,42 @@ export async function fullBackupZip(app: FastifyInstance) {
   await app.collab.flushPendingStores();
   const dataDir = app.config.dataDir;
   const snapshot = path.join(dataDir, `.backup-${randomBytes(6).toString("hex")}.db`);
-  await app.db.$client.backup(snapshot);
-  const zip = new yazl.ZipFile();
-  zip.addFile(snapshot, "nibloft.db");
-  const addDir = (dir: string, prefix: string) => {
-    if (!fs.existsSync(dir)) return;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) addDir(full, `${prefix}/${entry.name}`);
-      else if (entry.isFile() && !entry.name.endsWith(".part")) zip.addFile(full, `${prefix}/${entry.name}`);
-    }
-  };
-  // Attached files kept in a bucket aren't copied: the bucket has its own copies (versioning, replication). A note says
-  // where they are, so that a restore points the server at the same bucket.
   const files = fileStore(dataDir);
-  const dirs = files.kind === "s3" ? ["avatars", "icons", "branding", "plugins", "plugin-data"] : ["uploads", "avatars", "icons", "branding", "plugins", "plugin-data"];
-  for (const dir of dirs) addDir(path.join(dataDir, dir), dir);
-  if (files.kind === "s3")
-    zip.addBuffer(
-      Buffer.from(
-        `The attached files of this Nibloft are not in this backup: they are kept in ${files.describe()}.\n` +
-          "To restore, unzip this backup into the data folder and start Nibloft with the same FILES_S3_* settings.\n",
-      ),
-      "ATTACHED-FILES.txt",
-    );
-  // The keys devices receive reminders with: without them, each device would have to turn notifications on again.
-  if (fs.existsSync(path.join(dataDir, "vapid.json"))) zip.addFile(path.join(dataDir, "vapid.json"), "vapid.json");
-  zip.end();
-  const cleanup = () => fs.rm(snapshot, { force: true }, () => {});
-  zip.outputStream.on("end", cleanup).on("error", cleanup);
-  return { stream: zip.outputStream as Readable, cleanup };
+  const release =
+    files.kind === "folder" ? holdBackupFiles(app.db, dataDir, (err) => app.log.warn({ err }, "Couldn't remove orphan files after backup")) : null;
+  const cleanup = () => {
+    release?.();
+    fs.rm(snapshot, { force: true }, () => {});
+  };
+  try {
+    await app.db.$client.backup(snapshot);
+    const zip = new yazl.ZipFile();
+    zip.addFile(snapshot, "nibloft.db");
+    const addDir = (dir: string, prefix: string) => {
+      if (!fs.existsSync(dir)) return;
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) addDir(full, `${prefix}/${entry.name}`);
+        else if (entry.isFile() && !entry.name.endsWith(".part")) zip.addFile(full, `${prefix}/${entry.name}`);
+      }
+    };
+    // Attached files kept in a bucket aren't copied: the bucket has its own copies (versioning, replication). A note says
+    // where they are, so that a restore points the server at the same bucket.
+    const dirs =
+      files.kind === "s3" ? ["avatars", "icons", "branding", "plugins", "plugin-data"] : ["uploads", "avatars", "icons", "branding", "plugins", "plugin-data"];
+    for (const dir of dirs) addDir(path.join(dataDir, dir), dir);
+    if (files.kind === "s3") zip.addBuffer(Buffer.from(`${t("backup.s3MatchedRestore", { bucket: files.describe() })}\n`), "ATTACHED-FILES.txt");
+    // The keys devices receive reminders with: without them, each device would have to turn notifications on again.
+    if (fs.existsSync(path.join(dataDir, "vapid.json"))) zip.addFile(path.join(dataDir, "vapid.json"), "vapid.json");
+    const stream = zip.outputStream as Readable;
+    zip.on("error", (error) => stream.destroy(error));
+    stream.once("end", cleanup).once("close", cleanup);
+    zip.end();
+    return { stream, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");

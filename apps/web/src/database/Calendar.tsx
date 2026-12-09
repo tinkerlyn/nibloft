@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import {
@@ -15,11 +15,16 @@ import {
   type DateValue,
   type OptionColor,
 } from "@nibloft/shared";
-import { RowTitle, useAddRow, type MoreViewProps } from "./MoreViews";
+import { useAddRow, type MoreViewProps } from "./MoreViews";
+import { RowTitle } from "../lib/icons";
+import { NewRowControl, type RowButton } from "./NewRowControl";
 import { OPTION_CLASSES } from "./format";
 import { useBranding } from "../lib/branding";
 
 const dateOf = (day: string) => new Date(`${day}T00:00:00`);
+
+export const calendarTypeButton =
+  "rounded p-0.5 text-neutral-400 opacity-0 focus-visible:opacity-100 hover:bg-neutral-200 group-hover:opacity-100 touch:opacity-100 dark:hover:bg-neutral-700";
 
 export type CalendarMode = "month" | "week";
 
@@ -88,6 +93,7 @@ export function CalendarGrid({
   entries,
   onMove,
   onAdd,
+  wrapAdd,
   tools,
 }: {
   mode: CalendarMode;
@@ -96,6 +102,7 @@ export function CalendarGrid({
   entries: Map<string, CalendarEntry[]>;
   onMove?: (entry: CalendarEntry, from: string, to: string) => void;
   onAdd?: (day: string, button: HTMLElement) => void;
+  wrapAdd?: (day: string, button: RowButton) => ReactElement;
   /** Extra buttons, at the start of the toolbar. */
   tools?: ReactNode;
 }) {
@@ -167,6 +174,15 @@ export function CalendarGrid({
         ))}
         {days.map((day) => {
           const outside = mode === "month" && dateOf(day).getMonth() !== a.getMonth();
+          const addButton = onAdd && (
+            <button
+              onClick={(e) => onAdd(day, e.currentTarget)}
+              aria-label={t("calendar.addOn", { day: dateOf(day).toLocaleDateString(intlLocale(), { day: "numeric", month: "long" }) })}
+              className="rounded p-0.5 text-neutral-400 opacity-0 hover:bg-neutral-200 hover:text-neutral-700 group-hover:opacity-100 touch:opacity-100 dark:hover:bg-neutral-700"
+            >
+              <Plus size={12} />
+            </button>
+          );
           return (
             <div
               key={day}
@@ -188,15 +204,7 @@ export function CalendarGrid({
                 >
                   {dateOf(day).getDate()}
                 </span>
-                {onAdd && (
-                  <button
-                    onClick={(e) => onAdd(day, e.currentTarget)}
-                    aria-label={t("calendar.addOn", { day: dateOf(day).toLocaleDateString(intlLocale(), { day: "numeric", month: "long" }) })}
-                    className="rounded p-0.5 text-neutral-400 opacity-0 hover:bg-neutral-200 hover:text-neutral-700 group-hover:opacity-100 touch:opacity-100 dark:hover:bg-neutral-700"
-                  >
-                    <Plus size={12} />
-                  </button>
-                )}
+                {addButton && (wrapAdd ? wrapAdd(day, addButton) : addButton)}
               </div>
               {(entries.get(day) ?? []).map((entry) => {
                 // Over several days it shows as one bar across them: square where it goes on.
@@ -240,7 +248,7 @@ export function CalendarGrid({
 /** Rows of a date column placed on the days of a month or a week. */
 export function CalendarView(props: MoreViewProps) {
   const { data, actions, view, rows, editable, rowHref } = props;
-  const add = useAddRow(props);
+  const { add, prefill, open } = useAddRow(props);
   const prop = calendarDateProp(data.properties, view.config.dateProperty);
   const [localMode, setLocalMode] = useState<CalendarMode>("month");
   const mode = actions ? (view.config.calendarMode ?? "month") : localMode;
@@ -275,6 +283,15 @@ export function CalendarView(props: MoreViewProps) {
           : undefined
       }
       onAdd={movable ? (day) => add({ [prop.id]: { start: day, end: null } }) : undefined}
+      wrapAdd={(day, primary) => (
+        <NewRowControl
+          databaseId={props.data.id}
+          primary={primary}
+          prefill={() => prefill({ [prop.id]: { start: day, end: null } })}
+          onCreated={open}
+          toggleClassName={calendarTypeButton}
+        />
+      )}
     />
   );
 }

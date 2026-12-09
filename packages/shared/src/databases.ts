@@ -1,3 +1,4 @@
+import { jsonPageTypeSchema } from "./page-types.js";
 import { z } from "zod";
 import type { PageRole } from "./pages.js";
 import { CALC_FUNCTIONS, type CalcFunction, type CalcResult } from "./calculations.js";
@@ -313,6 +314,7 @@ export interface DatabaseViewInfo {
 
 export interface DatabaseRow {
   id: string;
+  pageType: string;
   title: string;
   icon: string | null;
   /** Values by property id, computed properties included. */
@@ -359,6 +361,7 @@ export interface RowTemplate {
 }
 
 export interface RelatedRow {
+  pageType?: string | null;
   title: string;
   icon: string | null;
   databaseId: string;
@@ -406,6 +409,8 @@ export const rowInput = z.object({
   /** New rows: placed right after this row (null: first). Absent: last. */
   after: z.string().min(1).max(64).nullable().optional(),
 });
+
+export const createRowInput = rowInput.extend({ pageType: jsonPageTypeSchema.optional() });
 
 /** Puts a row right after another one (null: first), in the database's manual order. */
 export const moveRowInput = z.object({

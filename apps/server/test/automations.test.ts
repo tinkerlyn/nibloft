@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { zonedInstant } from "@nibloft/shared";
-import { automations, users } from "../src/db/schema.js";
+import { automationRuns, automations, rowCreationEvents, users } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -328,5 +328,17 @@ describe("automations", () => {
     // Rows Alice can't edit stay out of her reach through an automation she can't set up.
     expect((await boris.delete(`/api/automations/${failing.id}`)).statusCode).toBe(200);
     expect((await boris.get(`/api/databases/${db}/automations`)).json().automations).toEqual([]);
+  });
+  it("keeps only the latest runs of a row-added automation once their rows' events are handled", async () => {
+    const made = (await automation({ trigger: { type: "row_added" }, steps: [{ type: "update_row", values: { [note]: "Seen" } }] })).json().automation;
+    const rows: string[] = [];
+    for (let i = 0; i < 23; i++) rows.push(await addRow(`Row ${i}`));
+    await app.automations.drainRowCreations();
+    await settle();
+    expect(app.db.select().from(rowCreationEvents).all()).toEqual([]);
+    expect((await values(rows.at(-1)!))[note]).toBe("Seen");
+    const runs = app.db.select().from(automationRuns).where(eq(automationRuns.automationId, made.id)).all();
+    expect(runs).toHaveLength(20);
+    expect(runs.map((r) => r.rowId)).toContain(rows.at(-1));
   });
 });

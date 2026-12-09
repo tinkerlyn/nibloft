@@ -1,12 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { getMarkRange } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
 import { autoUpdate, computePosition, flip, offset, shift } from "@floating-ui/dom";
 import { Check, Copy, Globe, ImagePlus, LayoutGrid, Link2, Loader2, Pencil, RectangleHorizontal, SmilePlus, Unlink, Upload, Wand2, X } from "lucide-react";
-import { displayHref, normalizeHref, safeHref, t, type LinkPreview, type LinkStyle } from "@nibloft/shared";
+import { displayHref, normalizeHref, safeHref, t, type LinkPreview, type LinkStyle, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { PageGlyph } from "../lib/icons";
+import { pageIdOf } from "../lib/panes";
+import { keys } from "../lib/queries";
+import { pageTitle } from "../lib/tree";
+import { hasTypedBody } from "../page-types/type";
 import { copyText } from "../lib/browser";
 import { Button, CancelButton, Modal } from "../components/ui";
 import { IconPanel, remember } from "../components/IconPicker";
@@ -222,11 +228,33 @@ function caretTarget(editor: Editor): LinkTarget | null {
   return range ? { kind: "mark", ...range } : null;
 }
 
+/** Metadata already in the tree or an open page makes a local link's hover useful without recording a visit. */
+function cachedTypedPage(qc: QueryClient, href: string | undefined) {
+  if (!href) return;
+  let url: URL;
+  try {
+    url = new URL(href, window.location.origin);
+  } catch {
+    return;
+  }
+  const id = url.origin === window.location.origin ? pageIdOf(url.pathname) : null;
+  if (!id) return;
+  const page =
+    qc.getQueryData<PageSummary>(keys.page(id)) ??
+    qc.getQueryData<PageSummary[]>(keys.shared)?.find((item) => item.id === id) ??
+    qc
+      .getQueriesData<PageSummary[]>({ queryKey: ["pages"] })
+      .flatMap(([, list]) => list ?? [])
+      .find((item) => item.id === id);
+  return page && hasTypedBody(page) ? page : undefined;
+}
+
 /**
  * Over a link (or with the cursor in it): its address, to open it, and buttons to edit it, copy it, take it out or show
  * it as a chip or a card.
  */
 function LinkToolbar({ editor, hidden }: { editor: Editor; hidden: boolean }) {
+  const qc = useQueryClient();
   const [hovered, setHovered] = useState<HTMLElement | null>(null);
   const [copied, setCopied] = useState(false);
   const hideTimer = useRef<number | undefined>(undefined);
@@ -276,6 +304,7 @@ function LinkToolbar({ editor, hidden }: { editor: Editor; hidden: boolean }) {
   if (hidden || pasting || !target || !editor.isEditable) return null;
   const draft = readTarget(editor.state, target.target);
   const href = safeHref(draft.href);
+  const linkedPage = cachedTypedPage(qc, href);
   const done = () => setHovered(null);
   return (
     <Floating
@@ -297,8 +326,14 @@ function LinkToolbar({ editor, hidden }: { editor: Editor; hidden: boolean }) {
         }}
         className="flex min-w-0 max-w-64 items-center gap-1.5 rounded px-1.5 py-1 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
       >
-        <Globe size={14} className="shrink-0" />
-        <span className="truncate">{draft.href ? displayHref(draft.href) : t("link.noAddress")}</span>
+        {linkedPage ? (
+          <span className="shrink-0">
+            <PageGlyph icon={linkedPage.icon} kind={linkedPage.kind} pageType={linkedPage.pageType} />
+          </span>
+        ) : (
+          <Globe size={14} className="shrink-0" />
+        )}
+        <span className="truncate">{linkedPage ? pageTitle(linkedPage.title) : draft.href ? displayHref(draft.href) : t("link.noAddress")}</span>
       </a>
       <Divider />
       <StyleButtons

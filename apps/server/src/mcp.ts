@@ -6,11 +6,16 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import {
   anchorQuote,
+  jsonPageTypeSchema,
+  t,
   OPTION_COLORS,
   SEARCH_KINDS,
   uniqueIdText,
   type AnnotationsResponse,
   type CellValue,
+  type PageDetail,
+  type PageSummary,
+  type DatabaseRow,
   type DatabaseProperty,
   type FileInfo,
   type ReaderSettings,
@@ -22,8 +27,8 @@ import { findTokenUser, type TokenScope } from "./api-tokens.js";
 const VERSION = "1.3.0";
 
 const INSTRUCTIONS = `Nibloft is a self-hosted app for notes and databases. Each space holds a tree of pages.
-A page can be a plain page, a database (a table whose rows are pages with cell values) or a database row.
-Find things with search or list_pages, read pages as Markdown with read_page, and query databases with query_database.
+Pages and database rows have a pageType describing their body. Databases describe the columns and views of their rows.
+Find things with search or list_pages. Read Documents as Markdown with read_page, and query databases with query_database.
 Columns and select options are named by their names. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
 Prefer append_to_page to add to a page; replace_page_content rewrites all of it.`;
 
@@ -98,7 +103,7 @@ interface DatabaseAnswer {
 }
 interface QueryAnswer {
   properties: DatabaseProperty[];
-  rows: { id: string; title: string; values: Record<string, CellValue>; createdAt: string; updatedAt: string }[];
+  rows: DatabaseRow[];
   total: number;
   nextCursor: string | null;
   people: Record<string, string>;
@@ -113,7 +118,7 @@ const cellValues = z
     'Cell values by column name: text, number, true/false, a date as {"start": "2026-11-15"} or {"start": "2026-11-15T09:00"}, an option name for a select or a status, a list of names for a multi-select, user ids for a person, row ids for a relation; null empties a cell.',
   );
 const filterSchema = z.object({
-  column: z.string().describe("Column name."),
+  column: z.string().describe("Column name, or $pageType with is / is_not and a page type such as document or file."),
   operator: z
     .string()
     .describe(
@@ -128,7 +133,7 @@ const filterSchema = z.object({
 });
 
 /** The tools a token gets: reading always, writing unless it is read-only. */
-function buildServer(call: Call, scope: TokenScope): McpServer {
+function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer {
   const server = new McpServer({ name: "nibloft", version: VERSION }, { instructions: INSTRUCTIONS });
   const read: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
   const write: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -194,11 +199,10 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
       annotations: read,
     },
     async ({ spaceId }) => {
-      const { pages } = await call<{ pages: { id: string; parentId: string | null; kind: string; title: string; icon: string | null }[] }>(
-        "GET",
-        `/workspaces/${encodeURIComponent(spaceId)}/pages`,
+      const { pages } = await call<{ pages: PageSummary[] }>("GET", `/workspaces/${encodeURIComponent(spaceId)}/pages`);
+      return json(
+        pages.map((p) => ({ id: p.id, parentId: p.parentId, kind: p.kind, pageType: p.pageType, title: p.title, ...(p.icon ? { icon: p.icon } : {}) })),
       );
-      return json(pages.map((p) => ({ id: p.id, parentId: p.parentId, kind: p.kind, title: p.title, ...(p.icon ? { icon: p.icon } : {}) })));
     },
   );
 
@@ -207,30 +211,37 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
     {
       title: "Read a page",
       description:
-        "A page's title, place and content as Markdown. For a database row, also its cell values. For a database, use get_database and query_database.",
+        "A page's title, place and type. Documents include Markdown, and rows include permitted cell values. For a database, use get_database and query_database.",
       inputSchema: { pageId: id("page") },
       annotations: read,
     },
     async ({ pageId }) => {
       const pid = encodeURIComponent(pageId);
       const { page } = await call<{
-        page: { id: string; kind: string; title: string; parentId: string | null; breadcrumb: { title: string }[]; updatedAt: string };
+        page: PageDetail;
       }>("GET", `/pages/${pid}`);
       if (page.kind === "database") return text(`"${page.title}" is a database: use get_database and query_database with id ${page.id}.`);
-      const content = await call<{ markdown: string }>("GET", `/pages/${pid}/content`);
+
       const head: Record<string, unknown> = {
         id: page.id,
         title: page.title,
         kind: page.kind,
+        pageType: page.pageType,
         path: page.breadcrumb.map((b) => b.title).join(" / "),
         updatedAt: page.updatedAt,
       };
       if (page.kind === "row" && page.parentId) {
-        const db = await call<QueryAnswer>("POST", `/databases/${encodeURIComponent(page.parentId)}/query`, { limit: 1000 });
-        const row = db.rows.find((r) => r.id === page.id);
+        const { properties, row, people, related } = await call<Pick<QueryAnswer, "properties" | "people" | "related"> & { row: DatabaseRow }>(
+          "GET",
+          `/databases/${encodeURIComponent(page.parentId)}/rows/${pid}`,
+        );
         head.databaseId = page.parentId;
-        if (row) head.values = readable(db.properties, row.values, db.people, db.related);
+        head.values = readable(properties, row.values, people, related);
       }
+      if (page.pageType !== null && page.pageType !== "document") {
+        return json({ ...head, url: `${baseUrl}/page/${pid}`, explanation: t("mcp.typedPage", { type: page.pageType }) });
+      }
+      const content = await call<{ markdown: string }>("GET", `/pages/${pid}/content`);
       return text(`${JSON.stringify(head, null, 1)}\n\n${content.markdown}`);
     },
   );
@@ -290,7 +301,13 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
       return json({
         total: res.total,
         nextCursor: res.nextCursor,
-        rows: res.rows.map((r) => ({ id: r.id, title: r.title, values: readable(res.properties, r.values, res.people, res.related), updatedAt: r.updatedAt })),
+        rows: res.rows.map((r) => ({
+          id: r.id,
+          title: r.title,
+          pageType: r.pageType,
+          values: readable(res.properties, r.values, res.people, res.related),
+          updatedAt: r.updatedAt,
+        })),
       });
     },
   );
@@ -339,22 +356,25 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
     "create_page",
     {
       title: "Create a page",
-      description: "Creates a page at the root of a space or inside another page, with its content in Markdown.",
+      description:
+        "Creates a page at the root of a space or inside another page, with its Document content in Markdown. Use REST POST /api/file-pages for PDF File pages.",
       inputSchema: {
         spaceId: id("space"),
         parentId: z.string().nullable().optional().describe("The parent page's id; none for the root of the space."),
         title: z.string().max(500),
         icon: z.string().max(16).optional().describe("An emoji."),
+        pageType: jsonPageTypeSchema.optional(),
         markdown: markdown.optional(),
       },
       annotations: write,
     },
-    async ({ spaceId, parentId, title, icon, markdown: md }) => {
+    async ({ spaceId, parentId, title, icon, pageType, markdown: md }) => {
       const { page } = await call<{ page: { id: string } }>("POST", "/pages", {
         workspaceId: spaceId,
         parentId: parentId ?? null,
         title,
         ...(icon ? { icon } : {}),
+        pageType,
         ...(md ? { markdown: md } : {}),
       });
       return json({ id: page.id, created: true });
@@ -493,13 +513,15 @@ function buildServer(call: Call, scope: TokenScope): McpServer {
     "add_database_row",
     {
       title: "Add a row",
-      description: "Adds a row to a database, with its cell values by column name and, optionally, page content in Markdown.",
-      inputSchema: { databaseId: id("database"), values: cellValues, markdown: markdown.optional() },
+      description:
+        "Adds a row to a database, with its cell values by column name and, optionally, Document content in Markdown. Use REST POST /api/file-pages for PDF File rows.",
+      inputSchema: { databaseId: id("database"), values: cellValues, pageType: jsonPageTypeSchema.optional(), markdown: markdown.optional() },
       annotations: write,
     },
-    async ({ databaseId, values, markdown: md }) => {
+    async ({ databaseId, values, pageType, markdown: md }) => {
       const { row } = await call<{ row: { id: string } }>("POST", `/databases/${encodeURIComponent(databaseId)}/rows`, {
         values,
+        pageType,
         ...(md ? { markdown: md } : {}),
       });
       return json({ id: row.id, created: true });
@@ -554,7 +576,7 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
         .header("www-authenticate", `Bearer resource_metadata="${metadata}"${bearer ? ', error="invalid_token"' : ""}`)
         .send(rpcError(-32001, "Unauthorized"));
     }
-    const server = buildServer(apiCaller(app, req), found.scope);
+    const server = buildServer(apiCaller(app, req), found.scope, app.config.appUrl);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     reply.raw.on("close", () => {
       void transport.close();

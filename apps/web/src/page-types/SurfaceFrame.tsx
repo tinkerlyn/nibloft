@@ -1,0 +1,471 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  ChevronRight,
+  Columns2,
+  Copy,
+  CornerUpRight,
+  Download,
+  Link2,
+  Lock,
+  Maximize,
+  MessageSquare,
+  Minimize,
+  MoreHorizontal,
+  Pencil,
+  Printer,
+  Share2,
+  Star,
+  Trash2,
+} from "lucide-react";
+import { atLeast, t, type PageDetail } from "@nibloft/shared";
+import { CommentsPanel } from "../comments/CommentsPanel";
+import { useComments } from "../comments/queries";
+import { Backlinks } from "../components/Backlinks";
+import { FavoriteButton } from "../components/FavoriteButton";
+import { IconPicker } from "../components/IconPicker";
+import { MoveDialog, PageMenuItem } from "../components/PageMenu";
+import { ShareDialog } from "../components/ShareDialog";
+import { MenuButton } from "../components/SidebarLayout";
+import { SyncStatus } from "../components/SyncStatus";
+import { Button, ErrorText } from "../components/ui";
+import { dbKey } from "../database/hooks";
+import { Popover } from "../database/Popover";
+import { RowProperties } from "../database/RowProperties";
+import { api } from "../lib/api";
+import { useRegisterActions } from "../lib/actions";
+import { useCapabilities } from "../lib/capabilities";
+import { PageGlyph } from "../lib/icons";
+import { pageRoleLabel } from "../lib/labels";
+import { sendOrQueue } from "../lib/offline";
+import { usePageActions } from "../lib/pageActions";
+import { hasSplitRoom, openInSidePane, usePane } from "../lib/panes";
+import { openOriginalForPrint } from "../lib/print";
+import { keys, usePage, useRefreshPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
+import { pageTitle } from "../lib/tree";
+import { leavesFocus, useSurfaceFocus } from "./focus";
+import { PageTypeIcon, pageTypeLabel } from "./PageTypeIcon";
+
+export interface SurfaceFrameProps {
+  page: PageDetail;
+  children: ReactNode;
+  toolbar?: ReactNode;
+  original?: { url: string; filename: string };
+  defaultExpanded?: boolean;
+}
+
+const focusKey = (id: string) => `nibloft-surface-focus:${id}`;
+
+function rememberFocus(id: string, value?: boolean) {
+  try {
+    if (value !== undefined) sessionStorage.setItem(focusKey(id), value ? "1" : "0");
+    return sessionStorage.getItem(focusKey(id)) === "1";
+  } catch {
+    return value ?? false;
+  }
+}
+
+/** The page around a reader or canvas. The body stays in one place as the frame changes. */
+export function SurfaceFrame({ page, children, toolbar, original, defaultExpanded = false }: SurfaceFrameProps) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const refresh = useRefreshPages();
+  const pane = usePane();
+  const { setFocused } = useSurfaceFocus();
+  const actions = usePageActions(page);
+  const capabilities = useCapabilities();
+  const canWrite = atLeast(page.role, "editor");
+  const canEdit = canWrite && !page.locked;
+  const canManage = page.role === "full";
+  const canCopyType = canWrite && !!original && page.pageType === "file" && capabilities.creatable.includes("file");
+  const space = useWorkspaces().data?.find((w) => w.id === page.workspaceId);
+  const canOrganiseSpace = space?.role === "owner" || space?.role === "editor";
+  const [title, setTitle] = useState(page.title);
+  const [sharing, setSharing] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const parent = usePage(page.parentId ?? "", !!menu && canCopyType && !canOrganiseSpace).data;
+  const canDuplicate = canCopyType && (canOrganiseSpace || (!!page.parentId && atLeast(parent?.role, "editor")));
+  const [error, setError] = useState<unknown>(null);
+  const [params, setParams] = useSearchParams();
+  const commentTarget = params.get("comment");
+  const [expanded, setExpanded] = useState(defaultExpanded || !!commentTarget);
+  const [activeThread, setActiveThread] = useState(commentTarget);
+  const detailsId = useId();
+  const [focus, setFocus] = useState(() => pane === "main" && !commentTarget && rememberFocus(page.id));
+  const titleInput = useRef<HTMLInputElement>(null);
+  const focusButton = useRef<HTMLButtonElement>(null);
+  const focusMoved = useRef(false);
+  const saveTimer = useRef<number | undefined>(undefined);
+  const threads = useComments(page.id);
+  const openThreads = (threads.data ?? []).filter((th) => !th.resolvedAt).length;
+  const typeLabel = pageTypeLabel(page.pageType);
+
+  useEffect(() => setTitle(page.title), [page.title]);
+  useEffect(() => {
+    if (defaultExpanded) setExpanded(true);
+  }, [defaultExpanded]);
+  useEffect(() => {
+    if (!commentTarget) return;
+    setFocus(false);
+    setExpanded(true);
+    setActiveThread(commentTarget);
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        next.delete("comment");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [commentTarget, setParams]);
+
+  useLayoutEffect(() => {
+    if (pane !== "main" || !focus) return;
+    setFocused(true);
+    return () => setFocused(false);
+  }, [focus, pane, setFocused]);
+
+  const changeFocus = useCallback(
+    (on: boolean) => {
+      focusMoved.current = true;
+      setFocus(on);
+      rememberFocus(page.id, on);
+    },
+    [page.id],
+  );
+
+  useLayoutEffect(() => {
+    if (!focusMoved.current) return;
+    focusMoved.current = false;
+    focusButton.current?.focus({ preventScroll: true });
+  }, [focus]);
+
+  useEffect(() => {
+    if (!focus) return;
+    // After the body had its turn: Escape first closes the reader's popover, find bar or selection.
+    const escape = (event: KeyboardEvent) => {
+      if (!leavesFocus(event, !!document.querySelector('[role="dialog"], [role="menu"]'))) return;
+      event.preventDefault();
+      changeFocus(false);
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, [focus, changeFocus]);
+
+  async function save(patch: { title?: string; icon?: string | null; locked?: boolean }) {
+    try {
+      setError(null);
+      await sendOrQueue(`/pages/${page.id}`, patch);
+      qc.setQueryData<PageDetail>(keys.page(page.id), (current) => current && { ...current, ...patch });
+      await refresh();
+      if (page.kind === "row" && page.parentId) {
+        await Promise.all([qc.invalidateQueries({ queryKey: dbKey(page.parentId) }), qc.invalidateQueries({ queryKey: ["database-row", page.id] })]);
+      }
+    } catch (e) {
+      setError(e);
+    }
+  }
+
+  function changeTitle(value: string) {
+    setTitle(value);
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => void save({ title: value }), 400);
+  }
+
+  function run(action: () => void | Promise<unknown>) {
+    setMenu(null);
+    void Promise.resolve().then(action).catch(setError);
+  }
+
+  const toggleLock = () => save({ locked: !page.locked });
+  const print = () => original && openOriginalForPrint(original.url);
+
+  async function duplicate() {
+    if (page.kind === "row" && page.parentId) {
+      const { row } = await api<{ row: { id: string } }>(`/databases/${page.parentId}/rows/${page.id}/duplicate`, { method: "POST" });
+      await qc.invalidateQueries({ queryKey: dbKey(page.parentId) });
+      await refresh();
+      navigate(`/page/${row.id}`);
+    } else await actions.duplicate();
+  }
+
+  async function trash() {
+    await api(`/pages/${page.id}`, { method: "DELETE" });
+    if (page.kind === "row" && page.parentId) await qc.invalidateQueries({ queryKey: dbKey(page.parentId) });
+    await refresh();
+    navigate("/");
+  }
+
+  useRegisterActions(() => [
+    { id: "page:favorite", title: () => t(actions.starred ? "favorites.remove" : "favorites.add"), section: "page", run: actions.toggleFavorite },
+    { id: "page:share", title: () => t("share.button"), section: "page", when: () => canManage && !focus, run: () => setSharing(true) },
+    { id: "page:comments", title: () => t("comments.title"), section: "page", when: () => !focus, run: () => setExpanded(true) },
+    { id: "page:copy-link", title: () => t("page.copyLink"), section: "page", run: actions.copyLink },
+    { id: "page:print", title: () => t("pageType.printOriginal"), section: "page", when: () => !!original, run: print },
+  ]);
+
+  const actionClass = "size-8 !p-0";
+  const focusLabel = t(focus ? "pageType.exitFocus" : "pageType.enterFocus");
+  const focusControl = pane === "main" && (
+    <Button
+      ref={focusButton}
+      type="button"
+      variant="ghost"
+      className={actionClass}
+      onClick={() => changeFocus(!focus)}
+      title={focusLabel}
+      aria-label={focusLabel}
+    >
+      {focus ? <Minimize size={16} /> : <Maximize size={16} />}
+    </Button>
+  );
+
+  return (
+    <div className="@container relative flex h-full min-h-0 flex-col overflow-hidden" data-surface-frame data-surface-focused={focus || undefined}>
+      {focus ? (
+        <div className="absolute right-2 bottom-3 z-30 rounded-md border border-neutral-200 bg-white/95 shadow-sm dark:border-neutral-700 dark:bg-neutral-900/95">
+          {focusControl}
+        </div>
+      ) : (
+        <>
+          <header
+            className="flex min-h-11 shrink-0 items-center gap-0.5 border-b border-neutral-200 bg-white px-1.5 text-sm sm:gap-1 sm:px-2 dark:border-neutral-800 dark:bg-neutral-900"
+            data-surface-bar
+          >
+            <MenuButton />
+            <IconPicker
+              icon={page.icon}
+              compact={<PageTypeIcon type={page.pageType} className="size-4 text-neutral-500" />}
+              editable={canEdit}
+              onChange={(icon) => void save({ icon })}
+            />
+            <input
+              ref={titleInput}
+              aria-label={t("page.titleLabel")}
+              value={canEdit ? title : pageTitle(title)}
+              readOnly={!canEdit}
+              tabIndex={canEdit ? 0 : -1}
+              maxLength={500}
+              placeholder={t("common.untitled")}
+              title={pageTitle(title)}
+              onChange={(e) => changeTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+              className="min-w-0 flex-1 truncate rounded bg-transparent px-1 py-1 font-medium outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            />
+            <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600 @min-[390px]:inline dark:bg-neutral-800 dark:text-neutral-300">
+              {typeLabel}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              className={actionClass}
+              onClick={() => setExpanded(!expanded)}
+              aria-expanded={expanded}
+              aria-controls={detailsId}
+              title={t("pageType.details")}
+              aria-label={t("pageType.details")}
+            >
+              <ChevronRight className={expanded ? "rotate-90" : ""} size={15} />
+            </Button>
+            <SyncStatus className="hidden @min-[620px]:flex" />
+            {page.locked && (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={!canWrite}
+                onClick={toggleLock}
+                title={t(canWrite ? "lock.unlockHint" : "lock.pageHint")}
+                aria-label={t(canWrite ? "lock.unlockPage" : "lock.badge")}
+                data-page-locked
+                className={`${actionClass} bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300`}
+              >
+                <Lock size={14} />
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              className={actionClass}
+              onClick={() => setExpanded(!expanded)}
+              title={t("comments.title")}
+              aria-label={t("comments.title")}
+              aria-expanded={expanded}
+              aria-controls={detailsId}
+              data-comments-toggle
+            >
+              <MessageSquare size={16} />
+              {openThreads > 0 && <span className="hidden text-xs text-neutral-500 @min-[520px]:inline">{openThreads}</span>}
+            </Button>
+            <div className="[&>button]:size-8 [&>button]:p-0">
+              <FavoriteButton page={page} />
+            </div>
+            {canManage && (
+              <Button
+                type="button"
+                variant="ghost"
+                className={actionClass}
+                onClick={() => setSharing(true)}
+                title={t("share.button")}
+                aria-label={t("share.button")}
+              >
+                <Share2 size={16} />
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              className={actionClass}
+              title={t("page.options")}
+              aria-label={t("page.options")}
+              aria-haspopup="menu"
+              onClick={(e) => setMenu(e.currentTarget)}
+            >
+              <MoreHorizontal size={16} />
+            </Button>
+            {focusControl}
+            {!canManage && (
+              <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-500 @min-[570px]:inline dark:bg-neutral-800">
+                {pageRoleLabel(page.role)}
+              </span>
+            )}
+          </header>
+          {expanded && (
+            <section
+              id={detailsId}
+              aria-label={t("pageType.details")}
+              className="max-h-[42%] shrink-0 overflow-y-auto border-b border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900"
+              data-surface-details
+            >
+              <div className="mx-auto max-w-3xl px-3 py-2 sm:px-5">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500">
+                  <span>{typeLabel}</span>
+                  {!canManage && <span className="rounded bg-neutral-100 px-1.5 py-0.5 dark:bg-neutral-800">{pageRoleLabel(page.role)}</span>}
+                  {page.breadcrumb.map((b) => (
+                    <Link
+                      key={b.id}
+                      to={`/page/${b.id}`}
+                      className="flex min-w-0 items-center gap-1 rounded px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                    >
+                      <ChevronRight size={12} /> <PageGlyph icon={b.icon} kind={b.kind} generic={false} />{" "}
+                      <span className="truncate">{pageTitle(b.title)}</span>
+                    </Link>
+                  ))}
+                </div>
+                {page.kind === "row" && page.parentId && (
+                  <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} view={page.propertiesView} />
+                )}
+                <Backlinks pageId={page.id} compact />
+              </div>
+              <CommentsPanel
+                inline
+                pageId={page.id}
+                canComment={atLeast(page.role, "commenter")}
+                active={activeThread}
+                onActive={setActiveThread}
+                draft={null}
+                onDraftDone={() => {}}
+                onClose={() => setExpanded(false)}
+              />
+            </section>
+          )}
+        </>
+      )}
+      {toolbar}
+      {error != null && (
+        <div role="alert" className="shrink-0 px-3 py-1">
+          <ErrorText error={error} />
+        </div>
+      )}
+      <div className="min-h-0 min-w-0 flex-1">{children}</div>
+
+      {menu && (
+        <Popover anchor={menu} onClose={() => setMenu(null)} width={278}>
+          <div role="menu" aria-label={t("page.options")} data-page-menu>
+            <PageMenuItem icon={<Link2 size={15} />} onClick={() => run(actions.copyLink)}>
+              {t("page.copyLink")}
+            </PageMenuItem>
+            <PageMenuItem icon={<Star size={15} />} onClick={() => run(actions.toggleFavorite)}>
+              {t(actions.starred ? "favorites.remove" : "favorites.add")}
+            </PageMenuItem>
+            {canManage && (
+              <PageMenuItem icon={<Share2 size={15} />} onClick={() => run(() => setSharing(true))}>
+                {t("share.button")}
+              </PageMenuItem>
+            )}
+            {canEdit && (
+              <PageMenuItem
+                icon={<Pencil size={15} />}
+                onClick={() => {
+                  setMenu(null);
+                  titleInput.current?.select();
+                  titleInput.current?.focus();
+                }}
+              >
+                {t("common.rename")}
+              </PageMenuItem>
+            )}
+            {canManage && canOrganiseSpace && page.kind !== "row" && (
+              <PageMenuItem icon={<CornerUpRight size={15} />} onClick={() => run(() => setMoving(true))}>
+                {t("page.moveTo")}
+              </PageMenuItem>
+            )}
+            {canDuplicate && (
+              <PageMenuItem icon={<Copy size={15} />} onClick={() => run(duplicate)}>
+                {t("page.duplicate")}
+              </PageMenuItem>
+            )}
+            {canWrite && (
+              <PageMenuItem icon={<Lock size={15} />} onClick={() => run(toggleLock)}>
+                {t(page.locked ? "lock.unlockPage" : "lock.lockPage")}
+              </PageMenuItem>
+            )}
+            {pane === "main" && hasSplitRoom() && (
+              <PageMenuItem icon={<Columns2 size={15} />} onClick={() => run(() => openInSidePane(location.pathname + location.search + location.hash))}>
+                {t("split.openToSide")}
+              </PageMenuItem>
+            )}
+            {original && (
+              <>
+                <a
+                  role="menuitem"
+                  className="flex items-center gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  href={`${original.url}?download`}
+                  download={original.filename}
+                  onClick={() => setMenu(null)}
+                >
+                  <Download size={15} className="text-neutral-500" /> {t("pageType.downloadOriginal")}
+                </a>
+                <PageMenuItem
+                  icon={<Printer size={15} />}
+                  onClick={() => {
+                    print();
+                    setMenu(null);
+                  }}
+                >
+                  {t("pageType.printOriginal")}
+                </PageMenuItem>
+              </>
+            )}
+            {canManage && (
+              <PageMenuItem icon={<Trash2 size={15} />} onClick={() => run(trash)} danger>
+                {t("page.trash")}
+              </PageMenuItem>
+            )}
+          </div>
+        </Popover>
+      )}
+      {moving && <SurfaceMove page={page} onClose={() => setMoving(false)} />}
+      {sharing && <ShareDialog page={page} onClose={() => setSharing(false)} />}
+    </div>
+  );
+}
+
+function SurfaceMove({ page, onClose }: { page: PageDetail; onClose: () => void }) {
+  const all = useWorkspacePages(page.workspaceId).data;
+  return all ? <MoveDialog page={page} all={all} onClose={onClose} /> : null;
+}

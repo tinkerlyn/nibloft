@@ -1,3 +1,4 @@
+import { isFilePageAttachment } from "./page-types.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, like, ne, or, sql } from "drizzle-orm";
 import {
@@ -373,7 +374,7 @@ export async function pickPhoto(
  */
 export async function releaseCoverFile(db: Db, dataDir: string, pageId: string, oldCover: string | null, newCover: string | null) {
   const id = oldCover?.match(/^\/api\/attachments\/([0-9a-f-]{36})$/)?.[1];
-  if (!id || oldCover === newCover) return;
+  if (!id || oldCover === newCover || isFilePageAttachment(db, id)) return;
   const file = db.select({ pageId: attachments.pageId }).from(attachments).where(eq(attachments.id, id)).get();
   if (!file || file.pageId !== pageId) return;
   const pattern = `%${id}%`;

@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { t, WORKSPACE_ROLES } from "@nibloft/shared";
+import { FILE_INTERCHANGE_VERSION, t, WORKSPACE_ROLES } from "@nibloft/shared";
 import { workspaces } from "../db/schema.js";
 import { eq } from "drizzle-orm";
 import { exportPagesZip, safeName } from "../export.js";
@@ -21,12 +21,15 @@ export const exportRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
     await app.collab.flushPendingStores();
-    const zip = exportPagesZip(db, app.config.dataDir, user.id, [page]);
+    const zip = await exportPagesZip(db, app.config.dataDir, user.id, [page]);
     audit(db, req, { action: "export.page", target: { type: "page", id: page.id, label: page.title } });
+    reply.raw.once("close", () => zip.stream.destroy());
+    if (reply.raw.destroyed) zip.stream.destroy();
+    if (zip.hasFileManifest) reply.header("nibloft-file-interchange", String(FILE_INTERCHANGE_VERSION));
     return reply
       .header("content-type", "application/zip")
       .header("content-disposition", attachmentHeader(`${safeName(page.title)}.zip`))
-      .send(zip.outputStream);
+      .send(zip.stream);
   });
 
   // Every page of a workspace the user can see.
@@ -37,21 +40,25 @@ export const exportRoutes: FastifyPluginAsync = async (app) => {
     if (!ws) throw notFound();
     await app.collab.flushPendingStores();
     const roots = listWorkspacePages(db, ws.id).filter((p) => !p.parentId);
-    const zip = exportPagesZip(db, app.config.dataDir, user.id, roots);
+    const zip = await exportPagesZip(db, app.config.dataDir, user.id, roots);
     audit(db, req, { action: "export.workspace", target: { type: "workspace", id: ws.id, label: ws.name } });
     const name = ws.kind === "personal" ? t("workspace.personal") : safeName(ws.name);
+    reply.raw.once("close", () => zip.stream.destroy());
+    if (reply.raw.destroyed) zip.stream.destroy();
+    if (zip.hasFileManifest) reply.header("nibloft-file-interchange", String(FILE_INTERCHANGE_VERSION));
     return reply
       .header("content-type", "application/zip")
       .header("content-disposition", attachmentHeader(`${name} ${today()}.zip`))
-      .send(zip.outputStream);
+      .send(zip.stream);
   });
 
   // Full backup: a consistent copy of the database and every file of /data. Restoring = unzipping into /data.
   app.get("/admin/backup", async (req, reply) => {
     requireAdmin(req);
-    const { stream, cleanup } = await fullBackupZip(app);
+    const { stream } = await fullBackupZip(app);
     audit(db, req, { action: "export.backup" });
-    reply.raw.on("close", cleanup);
+    reply.raw.once("close", () => stream.destroy());
+    if (reply.raw.destroyed) stream.destroy();
     return reply
       .header("content-type", "application/zip")
       .header("content-disposition", attachmentHeader(`nibloft-backup-${today()}.zip`))

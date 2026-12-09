@@ -31,6 +31,7 @@ export interface FileImportJob {
   total: number;
   report: FileImportReport;
   error: string | null;
+  errorCode?: string | null;
   startedAt: number;
   /** What the import made went to the trash ("Undo the import"). */
   undone: boolean;

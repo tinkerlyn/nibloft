@@ -47,6 +47,7 @@ export const percent = (scale: number) => `${Math.round(scale * 100)}%`;
 export function TopBar({
   info,
   narrow = false,
+  embedded = false,
   page,
   pageCount,
   onPage,
@@ -62,6 +63,7 @@ export function TopBar({
 }: {
   info: FileInfo;
   narrow?: boolean;
+  embedded?: boolean;
   page?: number;
   pageCount?: number;
   onPage?: (page: number) => void;
@@ -95,8 +97,8 @@ export function TopBar({
       data-reader-bar
     >
       <nav className="flex min-w-0 flex-1 items-center gap-1 text-neutral-500" aria-label={t("reader.where")}>
-        <MenuButton />
-        {!narrow && (
+        {!embedded && <MenuButton />}
+        {!embedded && !narrow && (
           <span className="flex min-w-0 shrink items-center gap-1">
             <Link
               to={`/page/${info.page.id}`}
@@ -104,14 +106,16 @@ export function TopBar({
               title={pageTitle(info.page.title)}
               data-reader-page-link
             >
-              <PageGlyph icon={info.page.icon} kind={info.page.kind as "page"} generic={false} /> {pageTitle(info.page.title)}
+              <PageGlyph icon={info.page.icon} kind={info.page.kind as "page"} pageType={info.page.pageType} generic={false} /> {pageTitle(info.page.title)}
             </Link>
             <ChevronRight size={14} className="shrink-0" />
           </span>
         )}
-        <span className="min-w-0 truncate px-1 text-neutral-800 dark:text-neutral-200" title={info.file.filename} data-reader-title>
-          {info.file.filename}
-        </span>
+        {!embedded && (
+          <span className="min-w-0 truncate px-1 text-neutral-800 dark:text-neutral-200" title={info.file.filename} data-reader-title>
+            {info.file.filename}
+          </span>
+        )}
       </nav>
 
       {ready && <PageIndicator page={page} count={pageCount} onPage={onPage!} />}
@@ -263,7 +267,7 @@ export function TopBar({
             <a role="menuitem" className={menuRow} href={info.file.url} target="_blank" rel="noopener">
               <ExternalLink size={15} className="text-neutral-500" /> {t("reader.openOriginal")}
             </a>
-            {hasSplitRoom() && (
+            {!embedded && hasSplitRoom() && (
               <button type="button" role="menuitem" className={menuRow} onClick={() => openInSidePane(`/page/${info.page.id}`)}>
                 <Columns2 size={15} className="text-neutral-500" />{" "}
                 <span className="truncate">{t("reader.openPageToSide", { page: pageTitle(info.page.title) })}</span>

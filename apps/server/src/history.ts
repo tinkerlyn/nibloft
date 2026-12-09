@@ -1,7 +1,8 @@
+import { isTypedPage } from "./page-types.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import type { PageVersion } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { pages, pageSnapshots, users } from "./db/schema.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { currentTokenScope } from "./api-tokens.js";
@@ -16,13 +17,13 @@ const DAY = 24 * HOUR;
  * still editing (`force` false), the last one is too recent. Returns whether a version was made.
  */
 export function recordSnapshot(
-  db: Db,
+  db: DbLike,
   pageId: string,
   opts: { content: ProseMirrorNode; authors?: Iterable<string>; force?: boolean; restoredFrom?: Date; agent?: string; now?: Date },
 ): boolean {
   const now = opts.now ?? new Date();
-  const page = db.select({ title: pages.title }).from(pages).where(eq(pages.id, pageId)).get();
-  if (!page) return false;
+  const page = db.select({ title: pages.title, kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, pageId)).get();
+  if (!page || isTypedPage(page)) return false;
   const last = db.select().from(pageSnapshots).where(eq(pageSnapshots.pageId, pageId)).orderBy(desc(pageSnapshots.createdAt)).limit(1).get();
   if (last && !opts.restoredFrom && last.title === page.title && JSON.stringify(last.content) === JSON.stringify(opts.content)) return false;
   if (last && !opts.force && now.getTime() - last.createdAt.getTime() < SNAPSHOT_INTERVAL) return false;
@@ -46,7 +47,7 @@ export function recordSnapshot(
  * Thins out old versions: all of the last day are kept, then the last one of each day for a month,
  * then the last one of each week.
  */
-export function pruneSnapshots(db: Db, pageId: string, now = new Date()) {
+export function pruneSnapshots(db: DbLike, pageId: string, now = new Date()) {
   const rows = db
     .select({ id: pageSnapshots.id, createdAt: pageSnapshots.createdAt })
     .from(pageSnapshots)
@@ -104,7 +105,7 @@ export function listVersions(db: Db, pageId: string): PageVersion[] {
 }
 
 /** After an app or agent wrote a page's content with a token, keeps that content as a version marked with the token's name. */
-export function recordAgentVersion(db: Db, pageId: string, content: ProseMirrorNode, userId: string) {
+export function recordAgentVersion(db: DbLike, pageId: string, content: ProseMirrorNode, userId: string) {
   const scope = currentTokenScope();
   if (scope) recordSnapshot(db, pageId, { content, authors: [userId], agent: scope.name, force: true });
 }

@@ -1,3 +1,4 @@
+import { useSurfaceFocus } from "../page-types/focus";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   createPath,
@@ -97,12 +98,13 @@ const draggedPage = (e: React.DragEvent) => e.dataTransfer.types.includes(DRAG_T
  */
 export function SplitView({ children }: { children: ReactNode }) {
   const { user } = useSession();
+  const { focused: immersive } = useSurfaceFocus();
   const tabs = useTabs();
   const side = sideOf(tabs);
   usePanesVersion();
   const location = useLocation();
   const navigate = useNavigate();
-  const mainPath = location.pathname + location.search;
+  const mainPath = location.pathname + location.search + location.hash;
   const goMain = useCallback((path: string) => navigate(path), [navigate]);
   useLayoutEffect(() => setMainPane(mainPath, goMain), [mainPath, goMain]);
 
@@ -119,8 +121,9 @@ export function SplitView({ children }: { children: ReactNode }) {
     return () => observer.disconnect();
   }, []);
   const room = wideWindow && rowWidth >= 2 * MIN_PANE_WIDTH;
-  useEffect(() => setSplitRoom(room), [room]);
-  const shown = room && !!side && !!user;
+  useEffect(() => setSplitRoom(room && !immersive), [room, immersive]);
+  const keepSideMounted = room && !!side && !!user;
+  const shown = keepSideMounted && !immersive;
   const focused = getFocusedPane();
 
   const [ratio, setRatio] = useState(readRatio);
@@ -148,8 +151,8 @@ export function SplitView({ children }: { children: ReactNode }) {
   };
 
   useAltClickToSide();
-  useSplitShortcuts(mainPath, shown, room);
-  useSplitActions(mainPath, shown, room);
+  useSplitShortcuts(mainPath, shown, room && !immersive);
+  useSplitActions(mainPath, shown, room && !immersive);
 
   // Clicks and typing say which pane is worked in.
   const track = (pane: PaneId) => ({
@@ -170,7 +173,7 @@ export function SplitView({ children }: { children: ReactNode }) {
       className={`relative flex h-full print:block print:h-auto ${resizing ? "cursor-col-resize select-none" : ""}`}
       data-split={shown || undefined}
       onDragOverCapture={(e) => {
-        if (!room || !draggedPage(e)) return;
+        if (immersive || !room || !draggedPage(e)) return;
         const over = inDropZone(e);
         setDropping(over);
         if (!over) return;
@@ -182,7 +185,7 @@ export function SplitView({ children }: { children: ReactNode }) {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
       }}
       onDropCapture={(e) => {
-        if (!room || !draggedPage(e) || !inDropZone(e)) return;
+        if (immersive || !room || !draggedPage(e) || !inDropZone(e)) return;
         e.preventDefault();
         e.stopPropagation();
         setDropping(false);
@@ -206,9 +209,10 @@ export function SplitView({ children }: { children: ReactNode }) {
         {shown && <div ref={setMainOverlay} className="pointer-events-none absolute inset-0 z-40 overflow-hidden *:pointer-events-auto" />}
         {shown && focused === "main" && hairline}
       </div>
-      {shown && (
+      {keepSideMounted && (
         <section
           data-pane="side"
+          style={immersive ? { display: "none" } : undefined}
           aria-label={t("split.sidePane")}
           className="relative flex h-full min-w-0 flex-1 flex-col border-l border-neutral-200 print:h-auto dark:border-neutral-800"
           {...track("side")}

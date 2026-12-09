@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, Navigate, useLocation, useParams } from "react-router-dom";
 import { Download, ExternalLink, FileText } from "lucide-react";
 import { intlLocale, t, type FileInfo } from "@nibloft/shared";
 import { isPdfFile, useFileInfo } from "../lib/reader";
@@ -16,6 +16,7 @@ const Reader = lazy(() => import("../reader/Reader"));
 export function FilePage() {
   const { attachmentId = "" } = useParams();
   const info = useFileInfo(attachmentId);
+  const location = useLocation();
   if (info.isError) {
     const missing = info.error instanceof ApiError && (info.error.status === 404 || info.error.status === 403);
     return (
@@ -29,8 +30,10 @@ export function FilePage() {
       </div>
     );
   }
-  if (!info.data) return null;
+  if (!info.data) return <ReaderFallback />;
   if (!isPdfFile(info.data.file)) return <FileCard info={info.data} />;
+  // A File page is its PDF: links to the PDF (search results, quotes) open the page, at the same place.
+  if (info.data.page.pageType === "file") return <Navigate replace to={`/page/${info.data.page.id}${location.search}${location.hash}`} />;
   return (
     <Suspense fallback={<ReaderFallback />}>
       <Reader info={info.data} />
@@ -39,7 +42,7 @@ export function FilePage() {
 }
 
 function ReaderFallback() {
-  return <div className="h-full bg-neutral-100 dark:bg-neutral-950" />;
+  return <div role="status" aria-label={t("common.loading")} className="h-full bg-neutral-100 dark:bg-neutral-950" />;
 }
 
 /** A file the reader can't show: what it is, where it belongs, and how to get it. */
@@ -52,7 +55,7 @@ function FileCard({ info }: { info: FileInfo }) {
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-200 px-2 text-sm text-neutral-500 md:px-3 dark:border-neutral-800">
         <MenuButton />
         <Link to={`/page/${info.page.id}`} className="truncate rounded px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
-          <PageGlyph icon={info.page.icon} kind={info.page.kind as "page"} generic={false} /> {pageTitle(info.page.title)}
+          <PageGlyph icon={info.page.icon} kind={info.page.kind as "page"} pageType={info.page.pageType} generic={false} /> {pageTitle(info.page.title)}
         </Link>
       </header>
       <div className="flex flex-1 items-start justify-center overflow-y-auto p-6 sm:pt-16">

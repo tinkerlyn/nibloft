@@ -5,6 +5,8 @@ import { Copy, CornerDownRight, ExternalLink, Link2, Maximize2, SmilePlus, Star,
 import { intlLocale, subItemProps, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
 import { addSubItem } from "./subItems";
 import { api } from "../lib/api";
+import { useCapabilities } from "../lib/capabilities";
+import { canDuplicateTypes } from "../page-types/type";
 import { copyText } from "../lib/browser";
 import { keys, useFavorites } from "../lib/queries";
 import { Popover } from "./Popover";
@@ -55,6 +57,7 @@ export function RowMenu({
   const navigate = useNavigate();
   const qc = useQueryClient();
   const favorites = useFavorites();
+  const { creatable } = useCapabilities(editable);
   const [query, setQuery] = useState("");
   const [picking, setPicking] = useState(false);
   const element = useMemo(() => toElement(anchor), [anchor]);
@@ -101,16 +104,36 @@ export function RowMenu({
     );
   }
   if (editable && row && subItemProps(data.properties)) {
-    entries.push({ key: "subItem", section: "", icon: <CornerDownRight size={15} />, label: t("subItems.add"), run: close(() => addSubItem(data, actions, row)) });
+    entries.push({
+      key: "subItem",
+      section: "",
+      icon: <CornerDownRight size={15} />,
+      label: t("subItems.add"),
+      run: close(() => addSubItem(data, actions, row)),
+    });
   }
   if (editable) {
-    entries.push(
-      { key: "duplicate", section: row ? undefined : t("rowMenu.rows", { count: rows.length }), icon: <Copy size={15} />, label: t("page.duplicate"), shortcut: `${MOD}D`, run: close(duplicate) },
-      { key: "trash", icon: <Trash2 size={15} />, label: t("page.trash"), shortcut: t("rowMenu.del"), danger: true, run: close(trash) },
-    );
+    const section = row ? undefined : t("rowMenu.rows", { count: rows.length });
+    // A File row can be copied only while File creation is on.
+    const duplicable = canDuplicateTypes(rows, creatable);
+    if (duplicable)
+      entries.push({ key: "duplicate", section, icon: <Copy size={15} />, label: t("page.duplicate"), shortcut: `${MOD}D`, run: close(duplicate) });
+    entries.push({
+      key: "trash",
+      section: duplicable ? undefined : section,
+      icon: <Trash2 size={15} />,
+      label: t("page.trash"),
+      shortcut: t("rowMenu.del"),
+      danger: true,
+      run: close(trash),
+    });
   }
 
-  const fold = (s: string) => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase();
+  const fold = (s: string) =>
+    s
+      .normalize("NFD")
+      .replace(/\p{Diacritic}/gu, "")
+      .toLocaleLowerCase();
   const shown = query ? entries.filter((e) => fold(e.label).includes(fold(query))) : entries;
   const [active, setActive] = useState(0);
   useEffect(() => setActive(0), [query]);

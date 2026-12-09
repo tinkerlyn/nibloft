@@ -1,3 +1,5 @@
+import { assertMayHaveChildren } from "./page-types.js";
+import { getPageMeta } from "./pages.js";
 import { createHash, randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
@@ -140,6 +142,8 @@ export function purgeOrphanViews(db: Db, now = Date.now()): number {
 
 /** Creates the page holding the database, its title column and a first table view. */
 export function createDatabase(db: Db, input: { workspaceId: string; parentId: string | null; title: string; position: number; userId: string }) {
+  const parent = input.parentId ? getPageMeta(db, input.parentId) : undefined;
+  if (parent) assertMayHaveChildren(parent);
   return db.transaction((tx) => {
     const id = randomUUID();
     tx.insert(pages)
@@ -152,9 +156,25 @@ export function createDatabase(db: Db, input: { workspaceId: string; parentId: s
   });
 }
 
-type RowPage = Pick<typeof pages.$inferSelect, "id" | "title" | "icon" | "props" | "cover" | "coverPosition" | "createdAt" | "updatedAt" | "createdBy" | "updatedBy" | "position">;
+type RowPage = Pick<
+  typeof pages.$inferSelect,
+  "id" | "pageType" | "title" | "icon" | "props" | "cover" | "coverPosition" | "createdAt" | "updatedAt" | "createdBy" | "updatedBy" | "position"
+>;
 
-const rowPageColumns = { id: pages.id, title: pages.title, icon: pages.icon, props: pages.props, cover: pages.cover, coverPosition: pages.coverPosition, createdAt: pages.createdAt, updatedAt: pages.updatedAt, createdBy: pages.createdBy, updatedBy: pages.updatedBy, position: pages.position };
+const rowPageColumns = {
+  id: pages.id,
+  pageType: pages.pageType,
+  title: pages.title,
+  icon: pages.icon,
+  props: pages.props,
+  cover: pages.cover,
+  coverPosition: pages.coverPosition,
+  createdAt: pages.createdAt,
+  updatedAt: pages.updatedAt,
+  createdBy: pages.createdBy,
+  updatedBy: pages.updatedBy,
+  position: pages.position,
+};
 const liveRowOf = (databaseId: string) => and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, false), isNull(pages.deletedAt));
 
 /** One row of a database (not a template, not in the trash), without reading the others. */
@@ -198,7 +218,18 @@ export function toRow(r: RowPage, properties: DatabaseProperty[]): DatabaseRow {
         values[p.id] = stored[p.id] ?? null;
     }
   }
-  return { id: r.id, title: r.title, icon: r.icon, values, cover: r.cover, coverPosition: r.coverPosition, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(), createdBy: r.createdBy };
+  return {
+    id: r.id,
+    pageType: r.pageType ?? "document",
+    title: r.title,
+    icon: r.icon,
+    values,
+    cover: r.cover,
+    coverPosition: r.coverPosition,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+    createdBy: r.createdBy,
+  };
 }
 
 /** Names of the users referenced in person and "created by" cells. */
@@ -228,14 +259,15 @@ export function collectPeople(
 }
 
 /** Whether the reader may see the rows of a database (used for relations and rollups). */
-export type CanRead = (databaseId: string) => boolean;
+export type CanRead = (pageId: string) => boolean;
+type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[]) => void;
 
-export function loadDatabase(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"]): DatabaseData {
+export function loadDatabase(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow): DatabaseData {
   const properties = listProperties(db, page.id);
   const rows = listRowPages(db, page.id).map((r) => toRow(r, properties));
   const views = linked ? ensureLinkedViews(db, page.id, linked) : listViews(db, page.id);
   if (views.some((v) => v.type === "gallery")) addImagePreviews(db, rows);
-  const { related, rollupTargets } = enrichRows(db, properties, rows, canRead);
+  const { related, rollupTargets } = enrichRows(db, properties, rows, canRead, project);
   const people = collectPeople(db, properties, rows, rollupTargets);
   const templates = listRowTemplates(db, page.id);
   const defaultTemplateId = templates.some((t) => t.id === page.defaultTemplateId) ? page.defaultTemplateId : null;
@@ -296,7 +328,7 @@ export function listRowTemplates(db: DbLike, databaseId: string): RowTemplate[] 
 
 /** Rows without a cover show the first image of their content on gallery cards. */
 function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
-  const missing = rows.filter((r) => !r.cover);
+  const missing = rows.filter((r) => !r.cover && (r.pageType ?? "document") === "document");
   if (!missing.length) return;
   const found = db
     .select({
@@ -314,7 +346,8 @@ function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
  * Fills relation and rollup cells. Relations keep only live rows of databases the reader can see;
  * rollups follow a relation and compute a property of the related rows.
  */
-export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead) {
+export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead, project?: ProjectRow) {
+  if (project) for (const row of rows) project(row, properties);
   const related: Record<string, RelatedRow> = {};
   // Related rows with their columns, so that formulas can read them: current.prop("Price").
   const relatedRows = new Map<string, RelatedRowData>();
@@ -328,6 +361,7 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
         const props = listProperties(db, databaseId);
         const targetRows = listRowPages(db, databaseId).map((r) => toRow(r, props));
         // Formulas of the related rows, so rollups can use them (without their own relations).
+        if (project) for (const row of targetRows) project(row, props);
         computeFormulas(db, props, targetRows, {}, {});
         targetCache.set(databaseId, { properties: props, rows: new Map(targetRows.map((r) => [r.id, r])) });
       }
@@ -340,11 +374,13 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
     const t = prop.config.databaseId ? target(prop.config.databaseId) : null;
     for (const row of rows) {
       const ids = (row.values[prop.id] as string[] | null) ?? [];
+      // Whoever reads a database reads its live rows (a role is the best one along the chain; a public link reaching a
+      // database reaches its rows): the check on the database above covers them.
       const live = t ? ids.filter((id) => t.rows.has(id)) : [];
       row.values[prop.id] = live.length ? live : null;
       for (const id of live) {
         const r = t!.rows.get(id)!;
-        related[id] = { title: r.title, icon: r.icon, databaseId: prop.config.databaseId! };
+        related[id] = { title: r.title, icon: r.icon, pageType: r.pageType, databaseId: prop.config.databaseId! };
         relatedRows.set(id, { row: r, properties: t!.properties });
       }
     }

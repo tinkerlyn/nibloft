@@ -6,6 +6,9 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { S3Client, type S3Settings } from "./s3.js";
 
+/** Attachment IDs are used as filenames and must be UUIDs. */
+export const isAttachmentId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
+
 /**
  * Where attached files are kept: the data folder (`/data/uploads`, the default) or an S3-compatible bucket. Files are
  * named by the attachment's id and never change once written. This is the only place that knows where they are.
@@ -13,7 +16,7 @@ import { S3Client, type S3Settings } from "./s3.js";
 export interface FileStore {
   readonly kind: "folder" | "s3";
   /** A path in the data folder to write a file to before `putFile` (removed by it). */
-  tempPath(): string;
+  tempPath(stageId?: string): string;
   /** Moves a file written at `tempPath()` into the store under `id`; returns its size. */
   putFile(id: string, file: string, contentType?: string): Promise<number>;
   putBuffer(id: string, data: Buffer, contentType?: string): Promise<void>;
@@ -100,9 +103,9 @@ export class FolderStore implements FileStore {
   path(id: string) {
     return path.join(this.dir, safeId(id));
   }
-  tempPath() {
+  tempPath(stageId?: string) {
     fs.mkdirSync(this.dir, { recursive: true });
-    return path.join(this.dir, `${randomUUID()}.part`);
+    return path.join(this.dir, stageId ? `${safeId(stageId)}.file-page.part` : `${randomUUID()}.part`);
   }
   async putFile(id: string, file: string) {
     const dest = this.path(id);
@@ -201,9 +204,9 @@ export class S3Store implements FileStore {
     this.client = new S3Client(settings);
   }
 
-  tempPath() {
+  tempPath(stageId?: string) {
     fs.mkdirSync(this.tempDir, { recursive: true });
-    return path.join(this.tempDir, `${randomUUID()}.part`);
+    return path.join(this.tempDir, stageId ? `${safeId(stageId)}.file-page.part` : `${randomUUID()}.part`);
   }
   async putFile(id: string, file: string, contentType?: string) {
     try {
@@ -290,8 +293,14 @@ export function fileStore(dataDir: string): FileStore {
 }
 
 /** Writes a stream to a temporary file, refusing more than `maxBytes`; returns the path and the size. */
-export async function streamToTemp(store: FileStore, source: Readable, maxBytes: number, tooLarge: () => Error): Promise<{ file: string; size: number }> {
-  const file = store.tempPath();
+export async function streamToTemp(
+  store: FileStore,
+  source: Readable,
+  maxBytes: number,
+  tooLarge: () => Error,
+  opts: { stageId?: string; onChunk?: (chunk: Buffer) => void; signal?: AbortSignal } = {},
+): Promise<{ file: string; size: number }> {
+  const file = store.tempPath(opts.stageId);
   let size = 0;
   try {
     await pipeline(
@@ -300,16 +309,35 @@ export async function streamToTemp(store: FileStore, source: Readable, maxBytes:
         for await (const chunk of chunks) {
           size += chunk.length;
           if (size > maxBytes) throw tooLarge();
+          opts.onChunk?.(chunk);
           yield chunk;
         }
       },
-      fs.createWriteStream(file),
+      fs.createWriteStream(file, { mode: 0o600 }),
+      { signal: opts.signal },
     );
   } catch (err) {
     await fs.promises.rm(file, { force: true });
     throw err;
   }
   return { file, size };
+}
+
+/** Reclaims File upload spools left on disk after process death; S3 spools live under .incoming. */
+export async function cleanFilePageStages(dataDir: string) {
+  const uploads = uploadsDir(dataDir);
+  for (const dir of [uploads, path.join(uploads, ".incoming")]) {
+    const names = await fs.promises.readdir(dir).catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return [];
+      throw err;
+    });
+    for (const name of names) {
+      const suffix = ".file-page.part";
+      if (!name.endsWith(suffix)) continue;
+      const id = name.slice(0, -suffix.length);
+      if (isAttachmentId(id) && !isFileBusy(id)) await fs.promises.rm(path.join(dir, name), { force: true });
+    }
+  }
 }
 
 export interface MoveReport {

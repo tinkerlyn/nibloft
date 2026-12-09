@@ -1,8 +1,9 @@
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
+import { t } from "@nibloft/shared";
 import { Link } from "react-router-dom";
 import { usePage } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
-import { pageIcon } from "../lib/icons";
+import { RowGlyph } from "../lib/icons";
 
 export function PageLinkView({ node }: NodeViewProps) {
   const pageId = node.attrs.pageId as string | null;
@@ -10,7 +11,7 @@ export function PageLinkView({ node }: NodeViewProps) {
   if (!pageId || page.isError) {
     return (
       <NodeViewWrapper as="span" className="page-link page-link-private" contentEditable={false}>
-        🔒 Page inaccessible
+        🔒 {t("page.notFound")}
       </NodeViewWrapper>
     );
   }
@@ -18,7 +19,7 @@ export function PageLinkView({ node }: NodeViewProps) {
   return (
     <NodeViewWrapper as="span" contentEditable={false}>
       <Link to={`/page/${pageId}`} className="page-link" data-page-link={pageId}>
-        {pageIcon(page.data?.icon) ?? "📄"} {title}
+        <RowGlyph row={page.data} fallback="📄" /> {title}
       </Link>
     </NodeViewWrapper>
   );

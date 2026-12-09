@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lte } from "drizzle-orm";
 import { generateVAPIDKeys, sendNotification } from "web-push";
 import { appName, atLeast, type EmailKind, type Reminder } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { pages, pushSubscriptions, reminders } from "./db/schema.js";
 import { prosemirrorToText, type ProseMirrorNode } from "./collab.js";
 import { getPageRole } from "./permissions.js";
@@ -57,7 +57,7 @@ export function findReminders(content: ProseMirrorNode | null | undefined): Foun
  * Brings the reminders of a page in line with its content: new dates get one, changed dates start again,
  * removed ones go. Pages used as templates have none.
  */
-export function syncReminders(db: Db, pageId: string, content: ProseMirrorNode | null | undefined) {
+export function syncReminders(db: DbLike, pageId: string, content: ProseMirrorNode | null | undefined) {
   const page = db.select({ template: pages.template }).from(pages).where(eq(pages.id, pageId)).get();
   const found = page && !page.template ? findReminders(content) : [];
   const existing = new Map(

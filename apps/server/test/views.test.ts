@@ -1,6 +1,12 @@
+import { createHash, randomUUID } from "node:crypto";
+import { createFilePage } from "../src/file-pages.js";
+import { fileStore } from "../src/files.js";
+import { makeApp, setupAdmin } from "./helpers.js";
 import { describe, expect, it } from "vitest";
 import {
   applyView,
+  PAGE_TYPE_FILTER_ID,
+  viewConfigSchema,
   calendarDateProp,
   daysBetween,
   formatRelativePeriod,
@@ -18,6 +24,7 @@ import {
   type DatabaseProperty,
   type DatabaseRow,
   type ViewContext,
+  type ViewFilter,
 } from "@nibloft/shared";
 import { setLocaleResolver } from "@nibloft/shared";
 
@@ -47,6 +54,7 @@ const total = prop("total", "formula", { expression: "" });
 let n = 0;
 const row = (t: string, values: DatabaseRow["values"]): DatabaseRow => ({
   id: `r${++n}`,
+  pageType: "document",
   title: t,
   icon: null,
   cover: null,
@@ -258,6 +266,11 @@ describe("filters, sorts and groups", () => {
     // Filters a value can't be picked for are left alone; with "or", the advanced ones too.
     expect(newRowValues(c, { filters: [{ propertyId: "amount", operator: "gt", value: 10 }] }, undefined, now)).toEqual({ values: {}, links: {} });
     expect(newRowValues(c, { ...config, filterMode: "or" }, undefined, now)).toEqual({ values: {}, links: { course: ["Biological psychology"] } });
+    // A view filtered on one page type asks for that type, so the new row stays in view. Documents need nothing.
+    const byType = (operator: "is" | "is_not", value: string) => newRowValues(c, { simpleFilters: [{ propertyId: "$pageType", operator, value }] });
+    expect(byType("is", "notebook")).toEqual({ values: {}, links: {}, pageType: "notebook" });
+    expect(byType("is", "document")).toEqual({ values: {}, links: {} });
+    expect(byType("is_not", "file")).toEqual({ values: {}, links: {} });
     // Dates: the first day of a range or a period.
     expect(newRowValues(c, { filters: [{ propertyId: "due", operator: "between", value: "2026-12-20/2026-12-10" }] }).values).toEqual({ due: { start: "2026-12-10", end: null } });
     expect(newRowValues(c, { filters: [{ propertyId: "due", operator: "within", value: "this:month" }] }, undefined, now).values).toEqual({ due: { start: "2026-12-01", end: null } });
@@ -298,5 +311,80 @@ describe("calendar", () => {
     expect(shiftDate("2026-03-28T09:30", 2)).toBe("2026-03-30T09:30");
     expect(daysBetween("2026-10-30", "2026-11-02")).toBe(3);
     expect(daysBetween("2026-03-30", "2026-03-28")).toBe(-2);
+  });
+});
+
+describe("Page type filters", () => {
+  const isType = (value: string, operator: "is" | "is_not" = "is"): ViewFilter => ({ propertyId: PAGE_TYPE_FILTER_ID, operator, value });
+
+  it("uses exact type IDs, defaults legacy rows to Documents and composes with existing rules", () => {
+    const document = { ...row("Notes", { status: "s2" }), pageType: null } as unknown as DatabaseRow;
+    const absent = { ...row("Old notes", { status: "s1" }), pageType: undefined } as unknown as DatabaseRow;
+    const file = { ...row("Slides", { status: "s1" }), pageType: "file" };
+    const custom = { ...row("Model", { status: "s1" }), pageType: "model" };
+    const context = { ...ctx, rows: [document, absent, file, custom] };
+    const statusFilter: ViewFilter = { propertyId: status.id, operator: "is", value: "s1" };
+    expect(applyView(context, { filters: [isType("document")] })).toEqual([document, absent]);
+    expect(applyView(context, { filters: [isType("model")] })).toEqual([custom]);
+    expect(applyView(context, { filters: [isType("Model")] })).toEqual([]);
+    expect(applyView(context, { simpleFilters: [isType("document", "is_not")], filters: [statusFilter] })).toEqual([file, custom]);
+    expect(applyView(context, { filterMode: "or", filters: [isType("document"), statusFilter] })).toEqual([document, absent, file, custom]);
+    // The type filter is no cell value: it names the type the new row needs to stay in view.
+    expect(newRowValues(context, { simpleFilters: [isType("file"), statusFilter] })).toEqual({ values: { status: "s1" }, links: {}, pageType: "file" });
+    const saved = { simpleFilters: [isType("file")], filterMode: "or" };
+    expect(viewConfigSchema.parse(saved)).toEqual(saved);
+  });
+
+  it("round-trips saved filters and honours them in REST queries and CSV / JSON exports", async () => {
+    const app = await makeApp();
+    try {
+      const admin = await setupAdmin(app);
+      const workspaceId = await admin.personalWorkspace();
+      const { database } = (await admin.post("/api/databases", { workspaceId, title: "Lectures" })).json();
+      const endpoint = `/api/databases/${database.id}`;
+      const { row: doc } = (await admin.post(`${endpoint}/rows`, { title: "Notes" })).json();
+      const { database: data } = (await admin.get(endpoint)).json();
+      const viewId = data.views[0].id;
+
+      await admin.put("/api/admin/settings", { pageTypes: { file: true } });
+      const bytes = Buffer.from("%PDF-1.4\n%%EOF\n");
+      const attachment = {
+        id: randomUUID(),
+        filename: "Slides.pdf",
+        mimeType: "application/pdf" as const,
+        size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+      await fileStore(app.config.dataDir).putBuffer(attachment.id, bytes, attachment.mimeType);
+      const file = await createFilePage(app.db, app.config.dataDir, {
+        id: randomUUID(),
+        workspaceId,
+        parentId: database.id,
+        userId: await admin.id(),
+        kind: "row",
+        title: "Slides",
+        attachment,
+      });
+
+      const fileOnly = [isType("file")];
+      const saved = await admin.patch(`${endpoint}/views/${viewId}`, { config: { ...data.views[0].config, simpleFilters: fileOnly } });
+      expect(saved.statusCode, saved.body).toBe(200);
+      expect((await admin.get(endpoint)).json().database.views[0].config.simpleFilters).toEqual(fileOnly);
+      const query = await admin.post(`${endpoint}/query`, { viewId });
+      expect(query.statusCode, query.body).toBe(200);
+      expect(query.json().rows.map((r: DatabaseRow) => r.id)).toEqual([file.id]);
+      const direct = await admin.post(`${endpoint}/query`, { viewId, filters: [isType("file", "is_not")] });
+      expect(direct.statusCode, direct.body).toBe(200);
+      expect(direct.json().rows.map((r: DatabaseRow) => r.id)).toEqual([doc.id]);
+      const csv = await admin.get(`${endpoint}/export?viewId=${viewId}`);
+      expect(csv.statusCode).toBe(200);
+      expect(csv.body).toContain("Slides");
+      expect(csv.body).not.toContain("Notes");
+      const json = await admin.get(`${endpoint}/export?format=json&viewId=${viewId}`);
+      expect(json.statusCode).toBe(200);
+      expect(json.json().rows.map((r: DatabaseRow) => [r.id, r.pageType])).toEqual([[file.id, "file"]]);
+    } finally {
+      await app.close();
+    }
   });
 });

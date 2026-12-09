@@ -130,8 +130,8 @@ Everything follows the role on the page the file is attached to (`permissions.ts
 An annotation whose author's account is gone can only be changed by editors. `GET …/info` gives the caller's
 `permissions` (`role`, `canAnnotate`, `canEditAll`) so the reader can show what is possible. Guests follow the same
 rule on the pages shared with them. A personal API token or an app connected with OAuth reaches the files of its spaces
-only; read-only ones can read all of the above (and their own settings), not write. Locked pages can still be
-annotated, as they can be commented. Public links don't show annotations (they don't show comments either).
+only. Read-only tokens can read annotations and reader settings. Locking a File page blocks annotation writes.
+Attachments in locked Documents retain their annotation permissions. Public links expose only the original PDF of a File page.
 
 ## Limits
 

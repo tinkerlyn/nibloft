@@ -138,3 +138,8 @@ function imagesLoaded(root: Element, ms: number) {
   );
   return Promise.race([all, new Promise<void>((resolve) => setTimeout(resolve, ms))]);
 }
+
+/** Opens the browser's PDF viewer, whose print command uses the original PDF bytes. */
+export function openOriginalForPrint(url: string) {
+  window.open(url, "_blank", "noopener");
+}

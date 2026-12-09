@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { FileText } from "lucide-react";
 import { t } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
@@ -6,9 +7,8 @@ import { Rich } from "../components/ui";
 import { PagePage } from "./PagePage";
 import { MenuButton } from "../components/SidebarLayout";
 import { Link } from "react-router-dom";
-import { FileText } from "lucide-react";
 import { useSharedPages } from "../lib/queries";
-import { pageIcon } from "../lib/icons";
+import { RowGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { PageSkeleton } from "../components/Skeleton";
 
@@ -59,7 +59,7 @@ export function GuestHomePage() {
                 className="flex items-center gap-3 rounded-lg border border-neutral-200 px-4 py-3 hover:bg-neutral-50 dark:border-neutral-800 dark:hover:bg-neutral-900"
               >
                 <span className="w-6 shrink-0 text-center text-lg">
-                  {pageIcon(p.icon) ?? <FileText size={18} className="inline text-neutral-400" />}
+                  <RowGlyph row={p} fallback={<FileText size={18} className="inline text-neutral-400" />} />
                 </span>
                 <span className="truncate font-medium">{pageTitle(p.title)}</span>
               </Link>

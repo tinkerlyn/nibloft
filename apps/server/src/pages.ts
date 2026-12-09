@@ -1,13 +1,22 @@
 import { and, asc, eq, isNull, max, sql } from "drizzle-orm";
-import type { PageDetail, PageRole, PageSummary } from "@nibloft/shared";
+import { resolvePageType, type PageDetail, type PageRole, type PageSummary } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import type { ChainEntry } from "./permissions.js";
 
 export type PageRow = typeof pages.$inferSelect;
 
-export function toSummary(p: Pick<PageRow, "id" | "kind" | "workspaceId" | "parentId" | "title" | "icon" | "position">): PageSummary {
-  return { id: p.id, kind: p.kind, workspaceId: p.workspaceId, parentId: p.parentId, title: p.title, icon: p.icon, position: p.position };
+export function toSummary(p: Pick<PageRow, "id" | "kind" | "pageType" | "workspaceId" | "parentId" | "title" | "icon" | "position">): PageSummary {
+  return {
+    id: p.id,
+    kind: p.kind,
+    pageType: resolvePageType(p.kind, p.pageType),
+    workspaceId: p.workspaceId,
+    parentId: p.parentId,
+    title: p.title,
+    icon: p.icon,
+    position: p.position,
+  };
 }
 
 export function toDetail(p: PageMeta, role: PageRole, breadcrumb: PageDetail["breadcrumb"], home = false): PageDetail {
@@ -64,6 +73,7 @@ export const pageMeta = {
   workspaceId: pages.workspaceId,
   parentId: pages.parentId,
   kind: pages.kind,
+  pageType: pages.pageType,
   title: pages.title,
   icon: pages.icon,
   description: pages.description,
@@ -143,7 +153,7 @@ export function listDescendants(db: Db, pageId: string, opts: { includeTrashed?:
   return sortPages(rows.filter((r) => liveIds.has(r.id)));
 }
 
-export function nextPosition(db: Db, workspaceId: string, parentId: string | null): number {
+export function nextPosition(db: DbLike, workspaceId: string, parentId: string | null): number {
   const row = db
     .select({ max: max(pages.position) })
     .from(pages)

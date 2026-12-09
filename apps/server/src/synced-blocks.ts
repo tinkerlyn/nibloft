@@ -4,6 +4,7 @@ import { atLeast, t, type SyncedBlockInfo, type SyncedBlockSummary } from "@nibl
 import type { Db } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { getChain, getPageRole, isTrashed, roleFromChain } from "./permissions.js";
+import { assertDocumentBody } from "./page-types.js";
 import { nextPosition } from "./pages.js";
 import { readContent, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
 
@@ -21,10 +22,11 @@ export const SYNCED_NODE = "syncedBlock";
 export async function createSyncedBlock(
   collab: Collab,
   db: Db,
-  host: { id: string; workspaceId: string },
+  host: Pick<typeof pages.$inferSelect, "id" | "workspaceId" | "kind" | "pageType">,
   userId: string,
   content: ProseMirrorNode[] | undefined,
 ): Promise<string> {
+  assertDocumentBody(host);
   const id = randomUUID();
   db.insert(pages)
     .values({

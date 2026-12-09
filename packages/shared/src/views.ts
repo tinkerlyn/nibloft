@@ -104,6 +104,9 @@ export function formatDateRange(start: string, end: string): string {
   return start <= end ? `${start}/${end}` : `${end}/${start}`;
 }
 
+/** A reserved filter field. It uses the same wire format as a property filter so older clients preserve it. */
+export const PAGE_TYPE_FILTER_ID = "$pageType";
+
 export interface ViewFilter {
   propertyId: string;
   operator: FilterOperator;
@@ -127,9 +130,10 @@ export const viewFilterSchema = z.object({
 export const viewSortSchema = z.object({ propertyId: z.string().min(1).max(64), direction: z.enum(["asc", "desc"]) });
 
 /** How a column behaves in filters and sorts. */
-export type FilterKind = "text" | "number" | "date" | "checkbox" | "select" | "multi_select" | "people" | "list";
+export type FilterKind = "text" | "number" | "date" | "checkbox" | "select" | "multi_select" | "people" | "list" | "page_type";
 
 export const FILTER_OPERATORS_BY_KIND: Record<FilterKind, FilterOperator[]> = {
+  page_type: ["is", "is_not"],
   text: ["contains", "not_contains", "is", "is_not", "starts_with", "ends_with", "is_empty", "is_not_empty"],
   number: ["eq", "neq", "gt", "lt", "gte", "lte", "is_empty", "is_not_empty"],
   date: ["is", "before", "after", "on_or_before", "on_or_after", "between", "within", "is_empty", "is_not_empty"],
@@ -349,6 +353,9 @@ function comparable(prop: DatabaseProperty, kind: FilterKind, row: DatabaseRow, 
 
 /** Whether a filter can be applied (the column exists, the operator fits it, a value is set when needed). */
 export function isActiveFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties" | "rows">): boolean {
+  if (f.propertyId === PAGE_TYPE_FILTER_ID) {
+    return FILTER_OPERATORS_BY_KIND.page_type.includes(f.operator) && typeof f.value === "string" && f.value.length > 0;
+  }
   const prop = ctx.properties.find((p) => p.id === f.propertyId);
   if (!prop || !FILTER_OPERATORS_BY_KIND[filterKind(prop, ctx)].includes(f.operator)) return false;
   if (f.operator === "between") return !!parseDateRange(f.value);
@@ -357,6 +364,10 @@ export function isActiveFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties
 }
 
 export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext, now = new Date()): boolean {
+  if (f.propertyId === PAGE_TYPE_FILTER_ID) {
+    const matches = (row.pageType ?? "document") === f.value;
+    return f.operator === "is_not" ? !matches : matches;
+  }
   const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
   const kind = filterKind(prop, ctx);
   const v = comparable(prop, kind, row, ctx);
@@ -657,14 +668,27 @@ export function moveToGroup(prop: DatabaseProperty, value: CellValue, from: stri
 /**
  * What a new row added from a view starts with, so it shows up in that view: the values its filters ask for, and the group
  * it was added to. `links`: relation columns filtered on a title ("Course contains Biological psychology"), with
- * those texts; the server links the matching rows of the related database (see `matchTitle`).
+ * those texts; the server links the matching rows of the related database (see `matchTitle`). `pageType`: the type a
+ * view filtered on one type asks for ("Page type is Notebook"); absent for Documents.
  */
 export interface NewRowValues {
   values: Record<string, CellValue>;
   links: Record<string, string[]>;
+  pageType?: string;
 }
 
 const pushUnique = <T>(list: T[] | undefined, item: T): T[] => (list?.includes(item) ? list : [...(list ?? []), item]);
+
+type FilterConfig = { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] };
+
+/** The filters every row of the view passes. */
+function requiredFilters(ctx: Pick<ViewContext, "properties" | "rows">, config: FilterConfig): ViewFilter[] {
+  const advanced = (config.filters ?? []).filter((f) => isActiveFilter(f, ctx));
+  const simple = (config.simpleFilters ?? []).filter((f) => isActiveFilter(f, ctx));
+  // With "or", a single matching filter is enough: don't guess which one. Simple filters always all apply.
+  return config.filterMode !== "or" || advanced.length === 1 ? [...simple, ...advanced] : simple;
+}
+
 
 export function newRowValues(
   ctx: Pick<ViewContext, "properties" | "rows" | "me">,
@@ -674,11 +698,12 @@ export function newRowValues(
 ): NewRowValues {
   const values: Record<string, CellValue> = {};
   const links: Record<string, string[]> = {};
-  const advanced = (config.filters ?? []).filter((f) => isActiveFilter(f, ctx));
-  const simple = (config.simpleFilters ?? []).filter((f) => isActiveFilter(f, ctx));
-  // With "or", a single matching filter is enough: don't guess which one. Simple filters always all apply.
-  const filters = config.filterMode !== "or" || advanced.length === 1 ? [...simple, ...advanced] : simple;
-  for (const f of filters) {
+  let pageType: string | undefined;
+  for (const f of requiredFilters(ctx, config)) {
+    if (f.propertyId === PAGE_TYPE_FILTER_ID) {
+      if (f.operator === "is" && f.value !== "document") pageType = f.value as string;
+      continue;
+    }
     const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
     const op = f.operator;
     if (isSingleOption(prop.type) && op === "is") values[prop.id] = f.value as string;
@@ -701,7 +726,7 @@ export function newRowValues(
     }
   }
   if (group && canMoveBetweenGroups(group.prop.type)) values[group.prop.id] = moveToGroup(group.prop, values[group.prop.id] ?? null, "", group.key);
-  return { values, links };
+  return pageType ? { values, links, pageType } : { values, links };
 }
 
 /** Values a new row gets so it shows up in the view (without the relations, see `newRowValues`). */

@@ -1,11 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { eq, inArray, or } from "drizzle-orm";
 import * as Y from "yjs";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
-import { fileStore, holdFiles } from "./files.js";
+import { fileStore, holdFiles, type FileStore } from "./files.js";
 import { encodeContent, setProsemirrorJSON, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
-import { listDescendants } from "./pages.js";
+import { assertDocumentBody, assertMayHaveChildren, assertPageTypeCreatable, isTypedPage, unsupportedPageType } from "./page-types.js";
+import { getOriginalPdf, unavailableFileBody, verifyOriginalPdf } from "./file-page-assets.js";
+import { insertFilePageBody } from "./file-pages.js";
+import { notFound } from "./http.js";
+import { assertUnlocked } from "./locks.js";
+import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "./permissions.js";
+import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 
 export interface CopyTarget {
   workspaceId: string;
@@ -14,6 +20,61 @@ export interface CopyTarget {
   userId: string;
   /** Whether the copy's root is itself a template (making a template from a page). */
   template?: boolean;
+  title?: string;
+  icon?: string | null;
+  onFilesCopied?: () => void;
+  /** Finalize creation at the same commit as the copied pages and attachments. */
+  onCreate?: (tx: DbLike, id: string) => void;
+}
+
+interface CopyBodyContext {
+  source: typeof pages.$inferSelect;
+  destinationId: string;
+  ids: ReadonlyMap<string, string>;
+  userId: string;
+}
+
+interface PreparedBodyCopy {
+  /** Attachments handled by this body, excluded from the optional legacy attachment copy. */
+  attachments?: readonly string[];
+  stage?(store: FileStore): Promise<void>;
+  commit(tx: DbLike): void;
+}
+
+type CopyBodyHandler = (db: DbLike, context: CopyBodyContext) => PreparedBodyCopy;
+
+// Document content is handled below. Each other body prepares its own state and commits it with the copied frame.
+const bodyCopyHandlers = new Map<string, CopyBodyHandler>([
+  [
+    "file",
+    (db, { source, destinationId, ids, userId }) => {
+      const original = getOriginalPdf(db, source.id);
+      const copy = { ...original, id: ids.get(original.id)! };
+      return {
+        attachments: [original.id],
+        async stage(store) {
+          try {
+            if (!(await store.copy(original.id, copy.id))) throw unavailableFileBody();
+            await verifyOriginalPdf(store, copy);
+          } catch {
+            throw unavailableFileBody();
+          }
+        },
+        commit(tx) {
+          if (getOriginalPdf(tx, source.id).id !== original.id) throw unavailableFileBody();
+          insertFilePageBody(tx, destinationId, userId, copy);
+        },
+      };
+    },
+  ],
+]);
+
+function assertCopyableBodies(db: DbLike, sources: Pick<PageMeta, "id" | "kind" | "pageType">[]) {
+  for (const p of sources) {
+    if (!isTypedPage(p)) continue;
+    if (!bodyCopyHandlers.has(p.pageType!)) throw unsupportedPageType(p);
+    assertPageTypeCreatable(db, p.pageType!);
+  }
 }
 
 /**
@@ -47,7 +108,15 @@ export async function copyTree(
   into?: { pageId: string; title: string; icon: string | null; cover: string | null },
 ): Promise<string> {
   const root = db.select().from(pages).where(eq(pages.id, sourceId)).get();
-  if (!root) throw new Error("Unknown page");
+  if (!root) throw notFound();
+  if (into) {
+    const destination = getPageMeta(db, into.pageId);
+    if (!destination) throw notFound();
+    assertDocumentBody(destination);
+    assertDocumentBody(root);
+  }
+  const parent = target.parentId ? getPageMeta(db, target.parentId) : undefined;
+  if (parent) assertMayHaveChildren(parent);
   const below = listDescendants(db, sourceId);
   const sources = [
     root,
@@ -62,6 +131,9 @@ export async function copyTree(
       )
       .all(),
   ];
+  for (const p of sources) requirePageRole(db, target.userId, p.id, "viewer");
+  const typedSources = sources.filter(isTypedPage);
+  assertCopyableBodies(db, typedSources);
   const pageIds = sources.map((p) => p.id);
 
   const ids = new Map<string, string>(pageIds.map((id) => [id, randomUUID()]));
@@ -81,6 +153,11 @@ export async function copyTree(
     .all();
   const files = db.select().from(attachments).where(inArray(attachments.pageId, pageIds)).all();
   for (const x of [...props, ...views, ...files]) ids.set(x.id, randomUUID());
+  const bodies = typedSources.map((source) =>
+    bodyCopyHandlers.get(source.pageType!)!(db, { source, destinationId: ids.get(source.id)!, ids, userId: target.userId }),
+  );
+  const owned = new Set(bodies.flatMap((body) => body.attachments ?? []));
+  const ordinaryFiles = files.filter((f) => !owned.has(f.id));
 
   const pattern = new RegExp([...ids.keys()].map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
   const remap = <T>(value: T): T =>
@@ -93,10 +170,23 @@ export async function copyTree(
   const copied = new Set<string>();
   const newFileIds = files.map((f) => ids.get(f.id)!);
   const writeRows = () => {
-    db.transaction((tx) => {
+    const write = (tx: DbLike) => {
+      if (target.parentId) {
+        const { page: liveParent } = requirePageRole(tx, target.userId, target.parentId, "editor");
+        if (liveParent.workspaceId !== target.workspaceId || (root.kind === "row" && liveParent.kind !== "database")) throw notFound();
+        assertMayHaveChildren(liveParent);
+        if (into) assertUnlocked(liveParent);
+      } else {
+        requireWorkspaceRole(tx, target.userId, target.workspaceId, CAN_CREATE_ROOT_PAGES);
+      }
+      for (const p of sources) {
+        const { page: liveSource } = requirePageRole(tx, target.userId, p.id, "viewer");
+        if (liveSource.parentId !== p.parentId || liveSource.workspaceId !== p.workspaceId || liveSource.template !== p.template) throw notFound();
+      }
+      for (const p of typedSources) assertPageTypeCreatable(tx, p.pageType!, target.workspaceId);
       for (const p of sources) {
         const id = ids.get(p.id)!;
-        const content = p.contentJson ? renewBlockIds(remap(p.contentJson as ProseMirrorNode)) : null;
+        const content = !isTypedPage(p) && p.contentJson ? renewBlockIds(remap(p.contentJson as ProseMirrorNode)) : null;
         if (p.id === sourceId && into) {
           if (content) contents.set(id, content);
           continue;
@@ -114,8 +204,9 @@ export async function copyTree(
             workspaceId: target.workspaceId,
             parentId: isRoot ? target.parentId : ids.get(p.parentId!)!,
             kind: p.kind,
-            title: p.title,
-            icon: p.icon,
+            pageType: p.pageType,
+            title: isRoot ? target.title || p.title : p.title,
+            icon: isRoot ? (target.icon ?? p.icon) : p.icon,
             description: p.description,
             fullWidth: p.fullWidth,
             propertiesView: p.propertiesView,
@@ -164,7 +255,7 @@ export async function copyTree(
           })
           .run();
       }
-      for (const f of files) {
+      for (const f of ordinaryFiles) {
         const id = ids.get(f.id)!;
         if (!copied.has(f.id)) continue;
         tx.insert(attachments)
@@ -180,6 +271,7 @@ export async function copyTree(
           })
           .run();
       }
+      for (const body of bodies) body.commit(tx);
       if (into) {
         tx.update(pages)
           .set({
@@ -195,13 +287,31 @@ export async function copyTree(
           .where(eq(pages.id, into.pageId))
           .run();
       }
-    });
+      target.onCreate?.(tx, ids.get(sourceId)!);
+    };
+    db.transaction(write, target.onCreate ? { behavior: "immediate" } : undefined);
   };
 
   await holdFiles(newFileIds, async () => {
-    for (const f of files) if (await store.copy(f.id, ids.get(f.id)!)) copied.add(f.id);
-    writeRows();
+    const attempted = new Set<string>();
+    try {
+      for (const body of bodies) {
+        for (const id of body.attachments ?? []) attempted.add(ids.get(id)!);
+        await body.stage?.(store);
+      }
+      for (const f of ordinaryFiles) {
+        const id = ids.get(f.id)!;
+        attempted.add(id);
+        if (await store.copy(f.id, id)) copied.add(f.id);
+      }
+      writeRows();
+    } catch (error) {
+      await Promise.allSettled([...attempted].map((id) => store.remove(id)));
+      throw error;
+    }
   });
+
+  if (owned.size || copied.size) target.onFilesCopied?.();
 
   // The page being filled may be open in an editor: its content goes through the live document.
   for (const [pageId, content] of contents) await writeContent(collab, db, pageId, content);

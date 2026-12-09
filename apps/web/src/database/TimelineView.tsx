@@ -14,7 +14,8 @@ import {
   type DatabaseRow,
   type DateValue,
 } from "@nibloft/shared";
-import { RowTitle, type MoreViewProps } from "./MoreViews";
+import type { MoreViewProps } from "./MoreViews";
+import { isTypedBody, RowGlyph, RowTitle } from "../lib/icons";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { GroupDropLine, GroupHeader, useGroupDrag, useRowGroups } from "./grouping";
 
@@ -194,6 +195,11 @@ export function TimelineView(props: MoreViewProps) {
               className="pointer-events-none absolute top-1/2 -translate-y-1/2 truncate pl-1.5 text-xs text-neutral-600 dark:text-neutral-300"
               style={{ left: x(start) + barWidth, maxWidth: 220 }}
             >
+              {isTypedBody(row.pageType) && (
+                <>
+                  <RowGlyph row={row} />{" "}
+                </>
+              )}
               {row.title || t("common.untitled")}
             </span>
           )}
@@ -218,7 +224,16 @@ export function TimelineView(props: MoreViewProps) {
                   className="absolute inset-y-0 left-0 w-2 cursor-ew-resize hover:bg-blue-300/60"
                 />
               )}
-              {wide && <span className="truncate">{row.title || t("common.untitled")}</span>}
+              {wide && (
+                <span className="truncate">
+                  {isTypedBody(row.pageType) && (
+                    <>
+                      <RowGlyph row={row} />{" "}
+                    </>
+                  )}
+                  {row.title || t("common.untitled")}
+                </span>
+              )}
               {resizable && (
                 <span
                   data-edge="end"

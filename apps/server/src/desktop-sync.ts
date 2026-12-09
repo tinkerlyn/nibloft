@@ -16,6 +16,8 @@ import { syncChanges, syncLinks, users, workspaceMembers, workspaces } from "./d
 import { withLocale } from "./i18n.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { fileStore } from "./files.js";
+import { HttpError } from "./http.js";
+import { assertLegacySyncSpace } from "./page-types.js";
 import { applyChanges, changesSince, currentSeq, renameUser, type SyncChange, type SyncUser } from "./sync.js";
 
 /** How often linked spaces are synced, and how often changes made here are looked for. */
@@ -52,7 +54,7 @@ interface Tokens {
 
 export class SyncError extends Error {
   constructor(
-    readonly code: "invalid_url" | "unreachable" | "not_nibloft" | "link_expired" | "server_refused" | "no_space",
+    readonly code: "invalid_url" | "unreachable" | "not_nibloft" | "link_expired" | "server_refused" | "no_space" | "sync_page_types_unsupported",
     message: string,
   ) {
     super(message);
@@ -132,7 +134,14 @@ export function createDesktopSync(opts: { db: Db; collab: Collab; config: Config
     init: RequestInit = {},
   ): Promise<{ link: typeof syncLinks.$inferSelect; body: unknown }> {
     const r = await request(link, path, init);
-    if (!r.res.ok) throw new SyncError("server_refused", `The server answered ${r.res.status}: ${(await r.res.text()).slice(0, 200)}`);
+    if (!r.res.ok) {
+      const raw = await r.res.text();
+      if (r.res.status === 409) {
+        const problem = await new Response(raw).json().catch(() => null);
+        if (problem?.error === "sync_page_types_unsupported") throw new SyncError(problem.error, problem.message);
+      }
+      throw new SyncError("server_refused", `The server answered ${r.res.status}: ${raw.slice(0, 200)}`);
+    }
     return { link: r.link, body: await r.res.json() };
   }
 
@@ -141,6 +150,7 @@ export function createDesktopSync(opts: { db: Db; collab: Collab; config: Config
     let link = db.select().from(syncLinks).where(eq(syncLinks.workspaceId, workspaceId)).get();
     if (!link) return;
     try {
+      assertLegacySyncSpace(db, workspaceId);
       for (;;) {
         const r = await api(link, `/api/sync/${workspaceId}/changes?since=${link.pulledSeq}&peer=${encodeURIComponent(link.peerId)}`);
         link = r.link;
@@ -188,7 +198,12 @@ export function createDesktopSync(opts: { db: Db; collab: Collab; config: Config
       db.update(syncLinks).set({ lastSyncAt: new Date(), lastError: null }).where(eq(syncLinks.workspaceId, workspaceId)).run();
     } catch (err) {
       db.update(syncLinks)
-        .set({ lastError: err instanceof SyncError ? err.code : (err as Error).message.slice(0, 500) })
+        .set({
+          lastError:
+            err instanceof SyncError || (err instanceof HttpError && err.code === "sync_page_types_unsupported")
+              ? err.code
+              : (err as Error).message.slice(0, 500),
+        })
         .where(eq(syncLinks.workspaceId, workspaceId))
         .run();
     }

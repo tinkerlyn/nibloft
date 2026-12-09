@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import {
-
   createPageInput,
+  resolvePageType,
+  type PageBody,
   inviteGuestInput,
   isLocale,
   movePageInput,
@@ -37,21 +38,28 @@ import {
   requirePageRole,
   requireWorkspaceRole,
 } from "../permissions.js";
-import { breadcrumbFor, getPageMeta, pageMeta, listDescendants, treePages, nextPosition, placeAmongSiblings, sortPages, toDetail, toSummary } from "../pages.js";
+import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, placeAmongSiblings, sortPages, toSummary } from "../pages.js";
 import { t } from "@nibloft/shared";
+import type { DbLike } from "../db/index.js";
+import { assertDocumentBody, assertMayHaveChildren, assertPageTypeUnspecified, initJsonBody } from "../page-types.js";
+import { assertOriginalPdfStored, getOriginalPdf } from "../file-page-assets.js";
+import { fileStore } from "../files.js";
+import { readablePageDetail } from "../page-detail.js";
+import { readFileBody } from "../file-pages.js";
 import { homePageOf, recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
 import { isSyncedSpace, moveSubtreeToSpace, subtreeIds } from "../spaces-move.js";
 import { syncReminders } from "../reminders.js";
 import { listBacklinks } from "../backlinks.js";
 import { getSnapshot, listVersions, recordAgentVersion, recordSnapshot } from "../history.js";
-import { appendContent, hasLinkLine, linkChildPage, unlinkChildPage, readContent, writeContent, type ProseMirrorNode } from "../collab.js";
+import { appendContent, hasLinkLine, linkChildPage, unlinkChildPage, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { toMarkdown } from "../markdown.js";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { checkContent, parseMarkdown } from "../markdown-in.js";
 import { assertUnlocked, lockedError } from "../locks.js";
 import { releaseCoverFile } from "../covers.js";
 import { canReadSynced, inlineSyncedBlocks } from "../synced-blocks.js";
+import { assertJsonPageType, creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { audit, personTarget } from "../audit.js";
 
 const contentBody = z.object({ markdown: z.string().max(2_000_000).optional(), content: z.unknown().optional() }).passthrough();
@@ -63,36 +71,121 @@ const personLabel = (u: { name: string; email: string }) => `${u.name} <${u.emai
 export const pageRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
 
-  app.post("/", async (req) => {
+  app.post("/", async (req, reply) => {
     const user = requireUser(req);
-    const input = parseBody(createPageInput, req.body);
-    if (input.parentId) {
-      const { page: parent } = requirePageRole(db, user.id, input.parentId, "editor");
-      if (parent.workspaceId !== input.workspaceId) throw notFound();
-      if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.addRowInstead"));
-    } else {
-      requireWorkspaceRole(db, user.id, input.workspaceId, CAN_CREATE_ROOT_PAGES);
+    const raw = req.body as { pageType?: unknown } | null;
+    const type = declaredPageType(raw);
+    // Keep File requests out of the JSON schema while returning the specific route error.
+    const input = parseBody(createPageInput, type === "file" ? { ...raw, pageType: undefined } : raw);
+    const content = parseBody(contentBody, raw ?? {});
+    const body = contentInput(content, user.id, true);
+    const key = readCreationKey(req);
+    const receipt = key
+      ? creationReceipt(user.id, key, {
+          route: "page",
+          ...input,
+          pageType: type,
+          markdown: content.markdown,
+          content: content.content,
+        })
+      : undefined;
+    const checkDestination = (tx: DbLike) => {
+      if (input.parentId) {
+        const { page: parent } = requirePageRole(tx, user.id, input.parentId, "editor");
+        if (parent.workspaceId !== input.workspaceId) throw notFound();
+        assertMayHaveChildren(parent);
+        if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.addRowInstead"));
+      } else {
+        requireWorkspaceRole(tx, user.id, input.workspaceId, CAN_CREATE_ROOT_PAGES);
+      }
+      assertJsonPageType(tx, type, input.templateId, input.workspaceId);
+      if (type && type !== "document" && body) throw new HttpError(400, "validation", t("error.typedCreateContent"));
+    };
+    const finish = async (page: { id: string; parentId: string | null; title: string }, stored: ProseMirrorNode | null) => {
+      if (stored) app.collab.storeHooks.onStored?.(page.id, stored);
+      if (page.parentId && input.linkInParent) await linkChildPage(app.collab, db, page.parentId, page);
+      if (key) reply.code(201);
+    };
+
+    if (input.templateId) {
+      // A template can include files: they are copied first, and the receipt is rechecked in the copy's commit.
+      const previous = findCreation(db, receipt);
+      if (previous) {
+        req.creationReplay = true;
+        return { page: toSummary(previous) };
+      }
+      checkDestination(db);
+      const { page: template } = requirePageRole(db, user.id, input.templateId, "viewer");
+      assertDocumentBody(template);
+      if (!template.template || template.kind !== "page") throw new HttpError(400, "bad_template", t("error.badTemplate"));
+      if (input.parentId && getChain(db, input.parentId).some((ancestor) => ancestor.id === template.id)) {
+        throw new HttpError(400, "bad_template", t("error.badTemplate"));
+      }
+      class TemplateReplay extends Error {
+        constructor(readonly page: NonNullable<ReturnType<typeof findCreation>>) {
+          super();
+        }
+      }
+      let stored: ProseMirrorNode | null = null;
+      let id: string;
+      try {
+        id = await copyTree(db, app.collab, app.config.dataDir, template.id, {
+          workspaceId: input.workspaceId,
+          parentId: input.parentId,
+          userId: user.id,
+          position: nextPosition(db, input.workspaceId, input.parentId),
+          title: input.title,
+          icon: input.icon,
+          onFilesCopied: app.extractor.wake,
+          onCreate(tx, copiedId) {
+            const previous = findCreation(tx, receipt);
+            if (previous) throw new TemplateReplay(previous);
+            if (body) {
+              stored = writeInitialContent(tx, copiedId, body);
+              recordAgentVersion(tx, copiedId, stored, user.id);
+            }
+            recordCreation(tx, receipt, copiedId);
+          },
+        });
+      } catch (err) {
+        if (!(err instanceof TemplateReplay)) throw err;
+        req.creationReplay = true;
+        return { page: toSummary(err.page) };
+      }
+      const page = getPageMeta(db, id)!;
+      await finish(page, stored);
+      return { page: toSummary(page) };
     }
-    const page = db
-      .insert(pages)
-      .values({
-        id: randomUUID(),
-        workspaceId: input.workspaceId,
-        parentId: input.parentId,
-        title: input.title,
-        icon: input.icon ?? null,
-        position: nextPosition(db, input.workspaceId, input.parentId),
-        createdBy: user.id,
-      })
-      .returning()
-      .get();
-    // Content given at once (API): Markdown or editor JSON.
-    const body = contentInput(req.body, user.id, true);
-    if (body) {
-      await writeContent(app.collab, db, page.id, body);
-      recordAgentVersion(db, page.id, readContent(app.collab, db, page.id), user.id);
-    }
-    if (page.parentId && input.linkInParent) await linkChildPage(app.collab, db, page.parentId, page);
+
+    const { page, created, stored } = db.transaction(
+      (tx) => {
+        const previous = findCreation(tx, receipt);
+        if (previous) return { page: previous, created: false, stored: null };
+        checkDestination(tx);
+        const page = tx
+          .insert(pages)
+          .values({
+            id: randomUUID(),
+            workspaceId: input.workspaceId,
+            parentId: input.parentId,
+            title: input.title,
+            icon: input.icon ?? null,
+            position: nextPosition(tx, input.workspaceId, input.parentId),
+            pageType: type === "document" ? null : type,
+            createdBy: user.id,
+          })
+          .returning()
+          .get();
+        initJsonBody(tx, page);
+        const stored = body ? writeInitialContent(tx, page.id, body) : null;
+        if (stored) recordAgentVersion(tx, page.id, stored, user.id);
+        recordCreation(tx, receipt, page.id);
+        return { page, created: true, stored };
+      },
+      { behavior: "immediate" },
+    );
+    req.creationReplay = !created;
+    if (created) await finish(page, stored);
     return { page: toSummary(page) };
   });
 
@@ -111,10 +204,20 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     throw new HttpError(400, "invalid_input", t("error.contentMissing"));
   };
 
+  app.get<{ Params: { id: string } }>("/:id/body", async (req): Promise<PageBody> => {
+    const user = requireUser(req);
+    const { page, role } = requirePageRole(db, user.id, req.params.id, "viewer");
+    const pageType = resolvePageType(page.kind, page.pageType);
+    if (pageType === "document") return { pageType, schemaVersion: 1, content: `/api/pages/${page.id}/content` };
+    if (pageType === "file") return readFileBody(db, app.config.dataDir, page, role);
+    return { pageType, schemaVersion: 1, unsupported: true };
+  });
+
   // A page's content, as Markdown and as the editor's JSON (what people are typing included).
   app.get<{ Params: { id: string } }>("/:id/content", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
+    assertDocumentBody(page);
     if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
     const content = readContent(app.collab, db, page.id);
     const base = app.config.appUrl;
@@ -130,7 +233,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.put<{ Params: { id: string } }>("/:id/content", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "editor");
+    assertDocumentBody(page);
     if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+    assertPageTypeUnspecified(req.body);
     assertUnlocked(page);
     const doc = contentInput(req.body, user.id)!;
     recordSnapshot(db, page.id, { content: readContent(app.collab, db, page.id), force: true });
@@ -143,7 +248,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string } }>("/:id/content", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "editor");
+    assertDocumentBody(page);
     if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+    assertPageTypeUnspecified(req.body);
     assertUnlocked(page);
     const doc = contentInput(req.body, user.id)!;
     await appendContent(app.collab, db, page.id, doc.content ?? []);
@@ -202,6 +309,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const { templateId } = parseBody(z.object({ templateId: z.string().min(1) }), req.body);
     const { page, chain } = requirePageRole(db, user.id, req.params.id, "editor");
     const { page: template } = requirePageRole(db, user.id, templateId, "viewer");
+    assertDocumentBody(page);
+    assertDocumentBody(template);
+    assertPageTypeUnspecified(req.body);
     if (page.kind !== "page" || !template.template || template.kind !== "page" || chain.some((c) => c.id === template.id)) {
       throw new HttpError(400, "bad_template", t("error.badTemplate"));
     }
@@ -211,7 +321,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       app.collab,
       app.config.dataDir,
       template.id,
-      { workspaceId: page.workspaceId, parentId: page.id, position: 0, userId: user.id },
+      { workspaceId: page.workspaceId, parentId: page.id, position: 0, userId: user.id, onFilesCopied: app.extractor.wake },
       { pageId: page.id, title: page.title, icon: page.icon, cover: page.cover },
     );
     return { ok: true };
@@ -221,6 +331,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string } }>("/:id/duplicate", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
+    assertPageTypeUnspecified(req.body);
     if (page.kind === "row" || page.id === homePageOf(db, user.id)) throw new HttpError(400, "not_a_page", t("error.notAPage"));
     if (page.parentId) requirePageRole(db, user.id, page.parentId, "editor");
     else requireWorkspaceRole(db, user.id, page.workspaceId, CAN_CREATE_ROOT_PAGES);
@@ -230,6 +341,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       position: page.position + 1,
       userId: user.id,
       template: page.template,
+      onFilesCopied: app.extractor.wake,
     });
     db.transaction((tx) => {
       tx.update(pages)
@@ -240,7 +352,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         tx
           .select(pageMeta)
           .from(pages)
-          .where(and(eq(pages.workspaceId, page.workspaceId), page.parentId ? eq(pages.parentId, page.parentId) : isNull(pages.parentId), isNull(pages.deletedAt)))
+          .where(
+            and(eq(pages.workspaceId, page.workspaceId), page.parentId ? eq(pages.parentId, page.parentId) : isNull(pages.parentId), isNull(pages.deletedAt)),
+          )
           .all(),
       ).filter((p) => p.id !== id);
       placeAmongSiblings(tx, getPageMeta(tx, id)!, siblings.findIndex((p) => p.id === page.id) + 1);
@@ -260,13 +374,15 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { id: string } }>("/:id/history", async (req) => {
     const user = requireUser(req);
-    requirePageRole(db, user.id, req.params.id, "viewer");
+    const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
+    assertDocumentBody(page);
     return { versions: listVersions(db, req.params.id) };
   });
 
   app.get<{ Params: { id: string; versionId: string } }>("/:id/history/:versionId", async (req) => {
     const user = requireUser(req);
-    requirePageRole(db, user.id, req.params.id, "viewer");
+    const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
+    assertDocumentBody(page);
     const snapshot = getSnapshot(db, req.params.id, req.params.versionId);
     if (!snapshot) throw notFound();
     return { content: snapshot.content, title: snapshot.title };
@@ -276,6 +392,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string; versionId: string } }>("/:id/history/:versionId/restore", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "editor");
+    assertDocumentBody(page);
+    assertPageTypeUnspecified(req.body);
     if (page.kind === "database") throw notFound();
     assertUnlocked(page);
     const snapshot = getSnapshot(db, req.params.id, req.params.versionId);
@@ -290,34 +408,27 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { id: string } }>("/:id", async (req) => {
     const user = requireUser(req);
-    const { page, chain, role } = requirePageRole(db, user.id, req.params.id, "viewer");
-    const isMember = getWorkspaceRole(db, user.id, page.workspaceId) !== null;
-    let visibleFrom = chain.length; // ancestors at index < visibleFrom are visible
-    if (!isMember) {
-      const shared = new Set(
-        db
-          .select({ id: effectivePagePermissions.pageId })
-          .from(effectivePagePermissions)
-          .where(and(eq(effectivePagePermissions.userId, user.id), inArray(effectivePagePermissions.pageId, chain.map((c) => c.id))))
-          .all()
-          .map((r) => r.id),
-      );
-      visibleFrom = Math.max(...chain.map((c, i) => (shared.has(c.id) ? i + 1 : 0)));
-    }
-    const breadcrumb = breadcrumbFor(chain, (c) => chain.indexOf(c) < visibleFrom);
+    const page = readablePageDetail(db, user.id, req.params.id);
     // Scripts reading pages with a token don't fill "Recently visited".
     if (!req.tokenScope) recordVisit(db, user.id, page.id);
-    return { page: toDetail(page, role, breadcrumb, homePageOf(db, user.id) === page.id) };
+    return { page };
   });
 
   app.patch<{ Params: { id: string } }>("/:id", async (req) => {
     const user = requireUser(req);
-    const input = parseBody(updatePageInput, req.body);
     const { page: current } = requirePageRole(db, user.id, req.params.id, "editor");
+    assertPageTypeUnspecified(req.body);
+    const input = parseBody(updatePageInput, req.body);
+    if (input.template === true) assertDocumentBody(current);
     if (input.template !== undefined && current.kind !== "page") throw new HttpError(400, "not_a_page", t("error.templateKind"));
     if (input.description !== undefined && current.kind !== "database") throw new HttpError(400, "not_a_database", t("error.descriptionKind"));
     // A locked page keeps its title, icon and cover; the same request may unlock it first.
-    const touchesContent = input.title !== undefined || input.icon !== undefined || input.description !== undefined || input.cover !== undefined || input.coverPosition !== undefined;
+    const touchesContent =
+      input.title !== undefined ||
+      input.icon !== undefined ||
+      input.description !== undefined ||
+      input.cover !== undefined ||
+      input.coverPosition !== undefined;
     if (current.locked && input.locked !== false && touchesContent) throw lockedError(current.kind);
     // An uploaded cover must be a file of this page: its access follows the page's.
     const coverFile = input.cover?.match(/^\/api\/attachments\/(.+)$/)?.[1];
@@ -353,6 +464,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const input = parseBody(movePageInput, req.body);
     const { page } = requirePageRole(db, user.id, req.params.id, "full");
+    assertPageTypeUnspecified(req.body);
     if (page.kind === "row") throw new HttpError(400, "row_move", t("error.rowMove"));
     const from = page.workspaceId;
     const to = input.workspaceId ?? from;
@@ -372,6 +484,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     if (input.parentId) {
       const { page: parent, chain } = requirePageRole(db, user.id, input.parentId, "editor");
       if (parent.workspaceId !== to) throw notFound();
+      assertMayHaveChildren(parent);
       if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.moveIntoDatabase"));
       if (chain.some((c) => c.id === page.id)) {
         throw new HttpError(400, "cycle", t("error.moveCycle"));
@@ -411,10 +524,21 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { id: string } }>("/:id/restore", async (req) => {
     const user = requireUser(req);
-    const { page, chain } = requirePageRole(db, user.id, req.params.id, "full", { includeTrashed: true });
-    if (!page.deletedAt) throw new HttpError(400, "not_trashed", t("error.notInTrash"));
-    // If an ancestor is itself in the trash, the page comes back at the root of its workspace.
-    const parentTrashed = isTrashed(chain.slice(1));
+    const restorable = () => {
+      const { page, chain } = requirePageRole(db, user.id, req.params.id, "full", { includeTrashed: true });
+      if (!page.deletedAt) throw new HttpError(400, "not_trashed", t("error.notInTrash"));
+      const parentTrashed = isTrashed(chain.slice(1));
+      if (page.kind === "row" && (parentTrashed || chain[1]?.kind !== "database")) {
+        throw new HttpError(409, "row_database_unavailable", t("error.rowDatabaseUnavailable"));
+      }
+      return { page, parentTrashed };
+    };
+    const original = restorable().page;
+    assertPageTypeUnspecified(req.body);
+    const originals = [original, ...listDescendants(db, original.id)].filter((page) => page.pageType === "file").map((page) => getOriginalPdf(db, page.id));
+    const store = fileStore(app.config.dataDir);
+    for (const pdf of originals) await assertOriginalPdfStored(store, pdf);
+    const { page, parentTrashed } = restorable();
     db.transaction((tx) => {
       tx.update(pages)
         .set({ deletedAt: null, deletedBy: null, ...(parentTrashed ? { parentId: null } : {}) })
@@ -429,6 +553,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.delete<{ Params: { id: string } }>("/:id/permanent", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "full", { includeTrashed: true });
+    assertPageTypeUnspecified(req.body);
     if (!page.deletedAt) throw new HttpError(400, "not_trashed", t("error.trashFirst"));
     const ids = [page.id, ...listDescendants(db, page.id, { includeTrashed: true }).map((p) => p.id)];
     db.delete(pages).where(inArray(pages.id, ids)).run();
@@ -446,7 +571,12 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       .select({ pageId: pagePermissions.pageId, userId: users.id, name: users.name, email: users.email, role: pagePermissions.role, userRole: users.role })
       .from(pagePermissions)
       .innerJoin(users, eq(users.id, pagePermissions.userId))
-      .where(inArray(pagePermissions.pageId, chain.map((c) => c.id)))
+      .where(
+        inArray(
+          pagePermissions.pageId,
+          chain.map((c) => c.id),
+        ),
+      )
       .all();
     // Closest grant wins for display (the effective role is still the best of all of them).
     const depth = new Map(chain.map((c, i) => [c.id, i]));
@@ -482,7 +612,12 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       .select({ pageId: pageGroupPermissions.pageId, groupId: groups.id, name: groups.name, role: pageGroupPermissions.role })
       .from(pageGroupPermissions)
       .innerJoin(groups, eq(groups.id, pageGroupPermissions.groupId))
-      .where(inArray(pageGroupPermissions.pageId, chain.map((c) => c.id)))
+      .where(
+        inArray(
+          pageGroupPermissions.pageId,
+          chain.map((c) => c.id),
+        ),
+      )
       .all()
       .sort((a, b) => depth.get(a.pageId)! - depth.get(b.pageId)!);
     const counts = memberCounts(
@@ -518,7 +653,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       .from(pageGroupPermissions)
       .where(and(eq(pageGroupPermissions.pageId, req.params.id), eq(pageGroupPermissions.groupId, input.groupId)))
       .get()?.role;
-    if (was !== input.role) audit(db, req, { action: "page.shared", target: pageTarget(page), details: { group: group.name, role: input.role, ...(was && { from: was }) } });
+    if (was !== input.role)
+      audit(db, req, { action: "page.shared", target: pageTarget(page), details: { group: group.name, role: input.role, ...(was && { from: was }) } });
     db.insert(pageGroupPermissions)
       .values({ pageId: req.params.id, groupId: input.groupId, role: input.role, grantedBy: user.id })
       .onConflictDoUpdate({ target: [pageGroupPermissions.pageId, pageGroupPermissions.groupId], set: { role: input.role, grantedBy: user.id } })
@@ -533,7 +669,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       .delete(pageGroupPermissions)
       .where(and(eq(pageGroupPermissions.pageId, req.params.id), eq(pageGroupPermissions.groupId, req.params.groupId)))
       .run().changes;
-    if (removed) audit(db, req, { action: "page.unshared", target: pageTarget(page), details: { group: findGroup(db, req.params.groupId)?.name ?? req.params.groupId } });
+    if (removed)
+      audit(db, req, { action: "page.unshared", target: pageTarget(page), details: { group: findGroup(db, req.params.groupId)?.name ?? req.params.groupId } });
     return { ok: true };
   });
 
@@ -559,7 +696,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       .delete(pagePermissions)
       .where(and(eq(pagePermissions.pageId, req.params.id), eq(pagePermissions.userId, req.params.userId)))
       .run().changes;
-    if (removed) audit(db, req, { action: "page.unshared", target: pageTarget(page), details: { with: personTarget(db, req.params.userId).label ?? req.params.userId } });
+    if (removed)
+      audit(db, req, { action: "page.unshared", target: pageTarget(page), details: { with: personTarget(db, req.params.userId).label ?? req.params.userId } });
     return { ok: true };
   });
 
@@ -581,7 +719,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(inviteGuestInput, req.body);
     const { page } = requirePageRole(db, user.id, req.params.id, "full");
     if (!guestsAllowed(db)) throw guestsOff();
-    const existing = db.select().from(users).where(sql`lower(${users.email}) = ${input.email}`).get();
+    const existing = db
+      .select()
+      .from(users)
+      .where(sql`lower(${users.email}) = ${input.email}`)
+      .get();
     if (existing) {
       if (existing.disabled || !existing.emailVerified) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
       db.insert(pagePermissions)
@@ -643,7 +785,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       .where(and(eq(invitations.id, req.params.invitationId), eq(invitations.pageId, req.params.id), isNull(invitations.usedAt)))
       .returning()
       .get();
-    if (gone) audit(db, req, { action: "user.invitation_revoked", target: { type: "invitation", id: gone.id, label: gone.email }, details: { pageId: req.params.id } });
+    if (gone)
+      audit(db, req, { action: "user.invitation_revoked", target: { type: "invitation", id: gone.id, label: gone.email }, details: { pageId: req.params.id } });
     return { ok: true };
   });
 
@@ -692,4 +835,3 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true };
   });
 };
-

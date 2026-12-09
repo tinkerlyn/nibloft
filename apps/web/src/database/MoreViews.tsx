@@ -16,8 +16,9 @@ import { orderedColumns } from "./DatabaseTable";
 import { isEmpty } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
 import { CoverFill } from "../components/PageCover";
-import { pageTitle } from "../lib/tree";
-import { pageIcon } from "../lib/icons";
+import { isTypedBody, pageIcon, RowTitle } from "../lib/icons";
+import { PageTypeIcon } from "../page-types/PageTypeIcon";
+import { NewRowControl } from "./NewRowControl";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { GroupDropLine, GroupHeader, groupValues, useGroupDrag, useRowGroups } from "./grouping";
 
@@ -76,22 +77,20 @@ function RowValues({
   );
 }
 
-export const RowTitle = ({ row }: { row: DatabaseRow }) => (
-  <>
-    {row.icon && <span className="mr-1">{pageIcon(row.icon)}</span>}
-    {row.title ? row.title : <span className="text-neutral-400">{pageTitle("")}</span>}
-  </>
-);
-
 /** Adds a row with the view's values (and any given ones), then opens it. */
 export function useAddRow({ actions, ctx, view, rowHref }: Pick<MoreViewProps, "actions" | "ctx" | "view" | "rowHref">) {
   const navigate = useNavigate();
-  return async (values: Record<string, CellValue> = {}) => {
+  const prefill = (values: Record<string, CellValue> = {}) => {
+    const defaults = newRowValues(ctx, view.config);
+    return { ...defaults, values: { ...defaults.values, ...values } };
+  };
+  const open = (id: string) => navigate(rowHref({ id } as DatabaseRow));
+  const add = async (values?: Record<string, CellValue>) => {
     if (!actions) return;
-    const prefill = newRowValues(ctx, view.config);
-    const { row } = await actions.addRow.mutateAsync({ values: { ...prefill.values, ...values }, links: prefill.links });
+    const { row } = await actions.addRow.mutateAsync(prefill(values));
     navigate(rowHref(row));
   };
+  return { add, prefill, open };
 }
 
 const newButton =
@@ -104,7 +103,7 @@ const canEditView = (p: MoreViewProps) => p.viewEditable ?? (!!p.actions && p.ed
 export function ListView(props: MoreViewProps) {
   const { rows, editable, rowHref, ctx } = props;
   const navigate = useNavigate();
-  const add = useAddRow(props);
+  const { add, prefill, open } = useAddRow(props);
   const { prop, groups, isOpen, toggle, move } = useRowGroups({ ...props, viewEditable: canEditView(props) });
   const drag = useGroupDrag(move);
   const { limit, more } = useShownRows(`${props.data.id}|${props.view.id}|${prop?.id}`);
@@ -140,9 +139,16 @@ export function ListView(props: MoreViewProps) {
               </header>
               {isOpen(g) && list(shown)}
               {isOpen(g) && movable && shown.length === g.rows.length && (
-                <button data-print-hide onClick={() => add(groupValues(ctx, prop, g.key))} className={newButton}>
-                  <Plus size={14} /> {t("board.new")}
-                </button>
+                <NewRowControl
+                  databaseId={props.data.id}
+                  prefill={() => prefill(groupValues(ctx, prop, g.key))}
+                  onCreated={open}
+                  primary={
+                    <button data-print-hide onClick={() => add(groupValues(ctx, prop, g.key))} className={newButton}>
+                      <Plus size={14} /> {t("board.new")}
+                    </button>
+                  }
+                />
               )}
             </section>
           ))
@@ -150,9 +156,16 @@ export function ListView(props: MoreViewProps) {
       <ShowMoreRows shown={Math.min(limit, total)} total={total} onMore={more} />
       {!rows.length && <p className="px-2 py-3 text-neutral-400">{t("view.noRows")}</p>}
       {editable && !movable && (
-        <button onClick={() => add()} className={`${newButton} mt-1`}>
-          <Plus size={14} /> {t("board.new")}
-        </button>
+        <NewRowControl
+          databaseId={props.data.id}
+          prefill={prefill}
+          onCreated={open}
+          primary={
+            <button onClick={() => add()} className={`${newButton} mt-1`}>
+              <Plus size={14} /> {t("board.new")}
+            </button>
+          }
+        />
       )}
     </div>
   );
@@ -168,7 +181,7 @@ const card =
 export function GalleryView(props: MoreViewProps) {
   const { rows, editable, rowHref, view, fileUrl, ctx } = props;
   const navigate = useNavigate();
-  const add = useAddRow(props);
+  const { add, prefill, open } = useAddRow(props);
   const preview = view.config.showPreview !== false;
   const size = view.config.cardSize ?? "medium";
   const { prop, groups, isOpen, toggle, move } = useRowGroups({ ...props, viewEditable: canEditView(props) });
@@ -197,7 +210,11 @@ export function GalleryView(props: MoreViewProps) {
             <CoverFill cover={coverUrl(row.cover)} position={row.coverPosition} sizes={`${CARD_WIDTH[size] * 2}px`} />
           ) : (
             <div className="flex h-full items-center justify-center text-4xl text-neutral-300 dark:text-neutral-600">
-              {pageIcon(row.icon) ?? <FileText size={32} strokeWidth={1.5} />}
+              {isTypedBody(row.pageType) ? (
+                <PageTypeIcon type={row.pageType} className="size-8 stroke-[1.5]" />
+              ) : (
+                (pageIcon(row.icon) ?? <FileText size={32} strokeWidth={1.5} />)
+              )}
             </div>
           )}
         </div>
@@ -214,18 +231,27 @@ export function GalleryView(props: MoreViewProps) {
   );
 
   const newCard = (values?: Record<string, CellValue>) => (
-    <button
-      data-print-hide
-      onClick={() => add(values)}
-      className={`${card} group relative flex min-h-20 flex-col text-neutral-400 opacity-70 hover:bg-neutral-50 hover:text-neutral-700 hover:opacity-100 dark:hover:bg-neutral-700/60 dark:hover:text-neutral-200`}
-    >
-      {/* As tall as a card, even alone on its row. */}
-      {preview && <div className={`${coverBox} w-full`} aria-hidden />}
-      <div className={preview ? "h-14" : "h-full"} aria-hidden />
-      <span className="absolute inset-0 flex items-center justify-center gap-1">
-        <Plus size={14} /> {t("view.newPage")}
-      </span>
-    </button>
+    <NewRowControl
+      databaseId={props.data.id}
+      prefill={() => prefill(values)}
+      onCreated={open}
+      className="relative grid"
+      toggleClassName="absolute right-2 top-2 rounded p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+      primary={
+        <button
+          data-print-hide
+          onClick={() => add(values)}
+          className={`${card} group relative flex min-h-20 flex-col text-neutral-400 opacity-70 hover:bg-neutral-50 hover:text-neutral-700 hover:opacity-100 dark:hover:bg-neutral-700/60 dark:hover:text-neutral-200`}
+        >
+          {/* As tall as a card, even alone on its row. */}
+          {preview && <div className={`${coverBox} w-full`} aria-hidden />}
+          <div className={preview ? "h-14" : "h-full"} aria-hidden />
+          <span className="absolute inset-0 flex items-center justify-center gap-1">
+            <Plus size={14} /> {t("view.newPage")}
+          </span>
+        </button>
+      }
+    />
   );
 
   const grid = (children: ReactNode) => (

@@ -22,7 +22,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { atLeast, PROPERTIES_VIEWS, t, type CoverCredit, type PageDetail, type PageSummary, type PropertiesView } from "@nibloft/shared";
+import { atLeast, hasDocumentBody, PROPERTIES_VIEWS, t, type CoverCredit, type PageDetail, type PageSummary, type PropertiesView } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
 import { keys, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
@@ -31,6 +31,9 @@ import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
 import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
+import { FavoriteButton } from "../components/FavoriteButton";
+import { TypedPage } from "../page-types/TypedPage";
+import { hasTypedBody } from "../page-types/type";
 import { Button } from "../components/ui";
 import { ShareDialog } from "../components/ShareDialog";
 import { EditedAt } from "../components/EditedAt";
@@ -51,6 +54,8 @@ import { useSession } from "../lib/session";
 import { CommentsPanel, type DraftAnchor } from "../comments/CommentsPanel";
 import { useComments } from "../comments/queries";
 import { nextRunText, recurrenceText, RecurrenceDialog, useRecurrence } from "../components/RecurrenceDialog";
+import { useTypedCreation } from "../components/TypedCreation";
+import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { PageGlyph, pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
@@ -72,6 +77,7 @@ export function PagePage({ id: given }: { id?: string }) {
   }
   // The content of a synced block (a link to it, a reminder in it): shown in the page where it lives.
   if (page.data.kind === "block" && page.data.parentId) return <Navigate to={`/page/${page.data.parentId}`} replace />;
+  if (hasTypedBody(page.data)) return <TypedPage key={page.data.id} page={page.data} />;
   return <PageView key={page.data.id} page={page.data} />;
 }
 
@@ -104,6 +110,7 @@ function PageView({ page }: { page: PageDetail }) {
   const narrow = usePaneNarrow();
   const pane = usePane();
   // Comments: the panel, the open thread, and the passage picked for a new one. "?comment=<thread>" opens a thread.
+  const documentBody = hasDocumentBody(page);
   const hasComments = page.kind !== "database";
   const canComment = atLeast(page.role, "commenter");
   const [search, setSearch] = useSearchParams();
@@ -129,7 +136,7 @@ function PageView({ page }: { page: PageDetail }) {
     setSearch(search, { replace: true });
   }, [search, setSearch]);
   // An empty page can start from a template.
-  const offerTemplates = canEdit && page.kind === "page" && !page.template && !page.home;
+  const offerTemplates = documentBody && canEdit && page.kind === "page" && !page.template && !page.home;
 
   // The title can change elsewhere too (a template applied to the page).
   useEffect(() => setTitle(page.title), [page.title]);
@@ -184,7 +191,7 @@ function PageView({ page }: { page: PageDetail }) {
   // A narrow pane keeps a phone's margins, but a database keeps room on its left for the rows' handles.
   const margins = narrow ? (page.kind === "database" ? "px-12" : "px-5") : `px-5 sm:px-12 ${page.fullWidth ? "sm:px-24" : ""}`;
 
-  usePalette(page, {
+  const creationDialog = usePalette(page, {
     canEdit: canWrite,
     canManage,
     lock: toggleLock,
@@ -199,6 +206,7 @@ function PageView({ page }: { page: PageDetail }) {
 
   return (
     <div ref={root}>
+      {creationDialog}
       <header className="print:hidden flex items-center justify-between gap-2 px-3 py-1.5 text-sm max-md:sticky max-md:top-0 max-md:z-30 max-md:border-b max-md:border-neutral-200 max-md:bg-white/95 max-md:backdrop-blur sm:gap-4 md:px-4 md:py-2 dark:max-md:border-neutral-800 dark:max-md:bg-neutral-900/95">
         <nav className="flex min-w-0 items-center gap-1 text-neutral-500">
           <MenuButton />
@@ -231,7 +239,7 @@ function PageView({ page }: { page: PageDetail }) {
               {openThreads > 0 && <span className="text-xs tabular-nums text-neutral-500">{openThreads}</span>}
             </Button>
           )}
-          {page.kind !== "database" && (
+          {documentBody && (
             <Button variant="ghost" onClick={() => setHistory(true)} title={t("history.title")} aria-label={t("history.title")}>
               <History size={16} />
             </Button>
@@ -315,7 +323,7 @@ function PageView({ page }: { page: PageDetail }) {
         <div className="mt-4">
           {page.kind === "database" ? (
             <DatabaseTable id={page.id} />
-          ) : (
+          ) : documentBody ? (
             <PageEditor
               page={page}
               canEdit={canEdit}
@@ -343,6 +351,8 @@ function PageView({ page }: { page: PageDetail }) {
                 },
               }}
             />
+          ) : (
+            <p className="text-sm text-neutral-500">{t("page.typeUnavailable")}</p>
           )}
         </div>
         {!page.home && <Backlinks pageId={page.id} />}
@@ -397,7 +407,7 @@ function PageView({ page }: { page: PageDetail }) {
               </div>
             </div>
           )}
-          {canWrite && page.kind === "page" && !page.home && (
+          {documentBody && canWrite && page.kind === "page" && !page.home && (
             <label className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
               {t("template.pageToggle")}
               <input
@@ -465,7 +475,7 @@ function PageView({ page }: { page: PageDetail }) {
         />
       )}
       {sharing && <ShareDialog page={page} onClose={() => setSharing(false)} />}
-      {history && <HistoryDialog page={page} onClose={() => setHistory(false)} />}
+      {documentBody && history && <HistoryDialog page={page} onClose={() => setHistory(false)} />}
       {moving && <PageMove page={page} onClose={() => setMoving(false)} />}
       {printing && <PrintDialog onClose={() => setPrinting(false)} />}
     </div>
@@ -497,6 +507,8 @@ function usePalette(
   const actions = usePageActions(page);
   const refresh = useRefreshPages();
   const navigate = useNavigate();
+  const typed = useTypedCreation();
+  const canAddSubpage = ui.canEdit && page.kind === "page" && (page.pageType ?? "document") === "document";
   const organisable = ui.canEdit && page.kind !== "row" && !page.home;
   useRegisterActions(() => [
     {
@@ -505,13 +517,22 @@ function usePalette(
       keywords: () => `${t("palette.kwCreate")} ${t("page.new")}`,
       section: "page",
       icon: <FilePlus size={16} />,
-      when: () => ui.canEdit && page.kind === "page",
+      when: () => canAddSubpage,
       run: async () => {
         const res = await api<{ page: PageSummary }>("/pages", { method: "POST", body: { workspaceId: page.workspaceId, parentId: page.id, title: "" } });
         await refresh();
         navigate(`/page/${res.page.id}`);
       },
     },
+    ...typed.types.map((type) => ({
+      id: `page:subpage:${type}`,
+      title: () => t("typedCreate.paletteChild", { type: pageTypeLabel(type) }),
+      keywords: () => `${t("palette.kwCreate")} ${t("tree.addSubpage")}`,
+      section: "page" as const,
+      icon: <PageTypeIcon type={type} className="size-4" />,
+      when: () => canAddSubpage,
+      run: () => typed.choose(type, { workspaceId: page.workspaceId, parentId: page.id }, (id) => navigate(`/page/${id}`)),
+    })),
     {
       id: "page:share",
       title: () => t("share.button"),
@@ -545,7 +566,7 @@ function usePalette(
       keywords: () => t("palette.kwHistory"),
       section: "page",
       icon: <History size={16} />,
-      when: () => page.kind !== "database",
+      when: () => hasDocumentBody(page),
       run: ui.history,
     },
     {
@@ -588,16 +609,7 @@ function usePalette(
     },
     { id: "page:print", title: () => t("page.print"), keywords: () => "pdf print imprimer", section: "page", icon: <Printer size={16} />, run: ui.print },
   ]);
-}
-
-function FavoriteButton({ page }: { page: PageDetail }) {
-  const { starred, toggleFavorite } = usePageActions(page);
-  const label = starred ? t("favorites.remove") : t("favorites.add");
-  return (
-    <Button variant="ghost" onClick={toggleFavorite} title={label} aria-label={label} aria-pressed={starred}>
-      <Star size={16} className={starred ? "fill-amber-400 text-amber-400" : ""} />
-    </Button>
-  );
+  return typed.dialog;
 }
 
 /** Says that the page is a template, what it is for, and when it repeats. */

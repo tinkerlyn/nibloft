@@ -6,7 +6,7 @@ import { useTabs } from "../lib/tabs";
 import { openInTab } from "./TabBar";
 import { hasSplitRoom, openInSidePane } from "../lib/panes";
 import { FileImportDialog } from "./FileImport";
-import { t, type PageSummary } from "@nibloft/shared";
+import { hasDocumentBody, t, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { usePageActions } from "../lib/pageActions";
 import { useRefreshPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
@@ -15,6 +15,8 @@ import { pageTitle } from "../lib/tree";
 import { Popover } from "../database/Popover";
 import { Modal, Select } from "./ui";
 import { canOrganise, moveToSpace, SpaceMoveConfirm } from "./SpaceMove";
+import { hasTypedBody } from "../page-types/type";
+import { useCapabilities } from "../lib/capabilities";
 import { pageIcon } from "../lib/icons";
 
 /** Where a menu opens: under a button, or where the mouse was right-clicked. */
@@ -23,7 +25,7 @@ export type MenuAnchor = HTMLElement | { x: number; y: number };
 export const toElement = (a: MenuAnchor): HTMLElement =>
   a instanceof HTMLElement ? a : ({ getBoundingClientRect: () => new DOMRect(a.x, a.y, 0, 0), contains: () => false } as unknown as HTMLElement);
 
-function Item({ icon, children, onClick, danger }: { icon: ReactNode; children: ReactNode; onClick: () => void; danger?: boolean }) {
+export function PageMenuItem({ icon, children, onClick, danger }: { icon: ReactNode; children: ReactNode; onClick: () => void; danger?: boolean }) {
   return (
     <button
       type="button"
@@ -67,6 +69,9 @@ export function PageMenu({
   const [importing, setImporting] = useState(false);
   const element = useMemo(() => toElement(anchor), [anchor]);
   const tabs = useTabs().enabled;
+  const typed = hasTypedBody(page);
+  const capabilities = useCapabilities(typed && editable);
+  const canDuplicate = !typed || capabilities.creatable.includes(page.pageType ?? "");
 
   const run = (action: () => Promise<unknown> | void) => () => {
     onClose();
@@ -86,49 +91,51 @@ export function PageMenu({
   return (
     <Popover anchor={element} onClose={onClose} width={260}>
       <div role="menu" aria-label={t("page.options")} data-page-menu>
-        <Item icon={<Star size={15} className={starred ? "fill-amber-400 text-amber-400" : ""} />} onClick={run(actions.toggleFavorite)}>
+        <PageMenuItem icon={<Star size={15} className={starred ? "fill-amber-400 text-amber-400" : ""} />} onClick={run(actions.toggleFavorite)}>
           {starred ? t("favorites.remove") : t("favorites.add")}
-        </Item>
+        </PageMenuItem>
         <Separator />
-        <Item icon={<Link2 size={15} />} onClick={run(actions.copyLink)}>
+        <PageMenuItem icon={<Link2 size={15} />} onClick={run(actions.copyLink)}>
           {t("page.copyLink")}
-        </Item>
+        </PageMenuItem>
         {editable && (
           <>
-            <Item icon={<Copy size={15} />} onClick={run(actions.duplicate)}>
-              {t("page.duplicate")}
-            </Item>
-            <Item icon={<Pencil size={15} />} onClick={run(onRename)}>
-              {t("common.rename")}
-            </Item>
-            <Item icon={<CornerUpRight size={15} />} onClick={() => setMoving(true)}>
-              {t("page.moveTo")}
-            </Item>
-            {page.kind === "page" && (
-              <Item icon={<FileUp size={15} />} onClick={() => setImporting(true)}>
-                {t("fileImport.menu")}
-              </Item>
+            {canDuplicate && (
+              <PageMenuItem icon={<Copy size={15} />} onClick={run(actions.duplicate)}>
+                {t("page.duplicate")}
+              </PageMenuItem>
             )}
-            <Item icon={<Trash2 size={15} />} onClick={run(trash)} danger>
+            <PageMenuItem icon={<Pencil size={15} />} onClick={run(onRename)}>
+              {t("common.rename")}
+            </PageMenuItem>
+            <PageMenuItem icon={<CornerUpRight size={15} />} onClick={() => setMoving(true)}>
+              {t("page.moveTo")}
+            </PageMenuItem>
+            {page.kind === "page" && hasDocumentBody(page) && (
+              <PageMenuItem icon={<FileUp size={15} />} onClick={() => setImporting(true)}>
+                {t("fileImport.menu")}
+              </PageMenuItem>
+            )}
+            <PageMenuItem icon={<Trash2 size={15} />} onClick={run(trash)} danger>
               {t("page.trash")}
-            </Item>
+            </PageMenuItem>
           </>
         )}
         <Separator />
         {hasSplitRoom() && (
-          <Item icon={<Columns2 size={15} />} onClick={run(() => openInSidePane(`/page/${page.id}`))}>
+          <PageMenuItem icon={<Columns2 size={15} />} onClick={run(() => openInSidePane(`/page/${page.id}`))}>
             {t("split.openToSide")}
-          </Item>
+          </PageMenuItem>
         )}
         {/* With the tab bar on, "new tab" is one of its tabs, and the browser's is a new window. */}
         {tabs && (
-          <Item icon={<AppWindow size={15} />} onClick={run(() => openInTab(`/page/${page.id}`))}>
+          <PageMenuItem icon={<AppWindow size={15} />} onClick={run(() => openInTab(`/page/${page.id}`))}>
             {t("tabs.open")}
-          </Item>
+          </PageMenuItem>
         )}
-        <Item icon={<ExternalLink size={15} />} onClick={run(actions.openInNewTab)}>
+        <PageMenuItem icon={<ExternalLink size={15} />} onClick={run(actions.openInNewTab)}>
           {tabs ? t("page.openNewWindow") : t("page.openNewTab")}
-        </Item>
+        </PageMenuItem>
       </div>
     </Popover>
   );
@@ -162,7 +169,9 @@ export function MoveDialog({ page, all, onClose }: { page: PageSummary; all: Pag
     const q = query.trim().toLocaleLowerCase();
     const pagesThere = crossing ? (otherPages.data ?? []) : all;
     return pagesThere
-      .filter((p) => !below.has(p.id) && p.id !== page.parentId && p.kind === "page" && pageTitle(p.title).toLocaleLowerCase().includes(q))
+      .filter(
+        (p) => !below.has(p.id) && p.id !== page.parentId && p.kind === "page" && hasDocumentBody(p) && pageTitle(p.title).toLocaleLowerCase().includes(q),
+      )
       .slice(0, 50);
   }, [all, crossing, otherPages.data, page, query]);
 
@@ -224,9 +233,7 @@ export function MoveDialog({ page, all, onClose }: { page: PageSummary; all: Pag
         )}
         {choices.map((p) => (
           <button key={p.id} type="button" className={row} onClick={() => void move(p.id)}>
-            <span className="w-4 shrink-0 text-center">
-              {pageIcon(p.icon) ?? <FileText size={14} className="inline text-neutral-400" />}
-            </span>
+            <span className="w-4 shrink-0 text-center">{pageIcon(p.icon) ?? <FileText size={14} className="inline text-neutral-400" />}</span>
             <span className="truncate">{pageTitle(p.title)}</span>
           </button>
         ))}

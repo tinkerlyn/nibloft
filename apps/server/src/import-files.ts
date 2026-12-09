@@ -11,6 +11,10 @@ import { attachments, databaseProperties, databaseViews, pages } from "./db/sche
 import { fileStore } from "./files.js";
 import { appendContent, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
 import { assignUniqueIds } from "./databases.js";
+import { assertMayHaveChildren } from "./page-types.js";
+import { importFileInterchange } from "./import-file-pages.js";
+import { notFound } from "./http.js";
+import { requirePageRole } from "./permissions.js";
 import { nextPosition } from "./pages.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "./import.js";
 import { checkContent, parseMarkdown, splitFrontMatter, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
@@ -485,6 +489,8 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
 
   // --- 1. The files, archives unpacked ----------------------------------------------------------
   step("read", o.uploads.length);
+  if (await importFileInterchange(o, note)) return;
+  if (o.parentId && requirePageRole(db, o.userId, o.parentId, "editor").page.kind !== "page") throw notFound();
   const { roots, word } = await readUploads(o, note);
   const top: ImportNode[] = [];
   for (const root of roots) {
@@ -528,6 +534,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
 
   // --- 2. Pages, databases and rows, so links can point to them -------------------------------------------
   const count = (nodes: ImportNode[]): number => nodes.reduce((s, n) => s + 1 + count(n.children), 0);
+  if (o.parentId) assertMayHaveChildren(requirePageRole(db, o.userId, o.parentId, "editor").page);
   step("pages", count(top));
 
   const titleOf = (n: ImportNode): { title: string; icon: string | null } => {

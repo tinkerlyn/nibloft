@@ -9,7 +9,7 @@ import { useSyncExternalStore } from "react";
  */
 export interface Tab {
   id: string;
-  /** Path and query of the place it shows ("/page/…"). */
+  /** Address of the place it shows, including any query and fragment ("/page/…"). */
   path: string;
   pinned: boolean;
   /** What its side pane shows, when the tab is split in two (see lib/panes.ts). */
@@ -105,7 +105,10 @@ export const othersOf = (state: TabsState, id: string) => state.tabs.filter((t) 
 /** The tabs closed by "Close tabs to the right" (not pinned ones). */
 export function rightOf(state: TabsState, id: string) {
   const index = state.tabs.findIndex((t) => t.id === id);
-  return state.tabs.slice(index + 1).filter((t) => !t.pinned).map((t) => t.id);
+  return state.tabs
+    .slice(index + 1)
+    .filter((t) => !t.pinned)
+    .map((t) => t.id);
 }
 
 /** Pins a tab (it goes at the end of the pinned ones) or unpins it (it goes first after them). */

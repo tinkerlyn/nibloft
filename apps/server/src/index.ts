@@ -8,6 +8,7 @@ import { fileStore } from "./files.js";
 import { purgeOrphanViews } from "./databases.js";
 import { purgeAnnotationTombstones } from "./annotations.js";
 import { loadConfig } from "./config.js";
+import { purgeCreationKeys } from "./page-creation.js";
 import { openDb } from "./db/index.js";
 
 // The desktop app sends its token through a private pipe before the server starts listening.
@@ -32,11 +33,14 @@ void cleanOrphanFiles(db, config.dataDir).catch((err) => app.log.warn({ err }, "
 purgeOrphanViews(db);
 purgeOldAuditEvents(db);
 purgeAnnotationTombstones(db);
+purgeCreationKeys(db);
 setInterval(() => {
   purgeExpiredSessions(db);
   purgeOrphanViews(db);
   purgeOldAuditEvents(db);
   purgeAnnotationTombstones(db);
+  purgeCreationKeys(db);
+  void cleanOrphanFiles(db, config.dataDir).catch((err) => app.log.warn({ err }, "Couldn't remove orphan files"));
 }, 60 * 60 * 1000).unref();
 
 const shutdown = async () => {
@@ -60,3 +64,4 @@ if (config.desktop && parent > 0) {
 }
 
 await app.listen({ port: config.port, host: config.host });
+void app.automations.drainRowCreations().catch((err) => app.log.warn({ err }, "Couldn't recover row creation events"));

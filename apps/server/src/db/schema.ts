@@ -185,6 +185,7 @@ export const pages = sqliteTable(
     kind: text("kind", { enum: ["page", "database", "row", "block"] })
       .notNull()
       .default("page"),
+    pageType: text("page_type"),
     title: text("title").notNull().default(""),
     icon: text("icon"),
     // Databases only: a few lines shown under the title (a database page has rows, not free text).
@@ -386,6 +387,31 @@ export const attachments = sqliteTable(
     pageCount: integer("page_count"),
   },
   (t) => [index("attachments_page_idx").on(t.pageId)],
+);
+
+export const filePageBodies = sqliteTable("file_page_bodies", {
+  pageId: text("page_id")
+    .primaryKey()
+    .references(() => pages.id, { onDelete: "cascade" }),
+  attachmentId: text("attachment_id")
+    .notNull()
+    .unique()
+    .references(() => attachments.id),
+});
+
+export const pageCreationKeys = sqliteTable(
+  "page_creation_keys",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    // Keep a receipt after permanent deletion, so a replay cannot resurrect a deleted page.
+    pageId: text("page_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.key] }), index("page_creation_keys_created_idx").on(table.createdAt)],
 );
 
 export const databaseProperties = sqliteTable(
@@ -806,6 +832,16 @@ export const automationRuns = sqliteTable(
   },
   (t) => [index("automation_runs_idx").on(t.automationId, t.createdAt), uniqueIndex("automation_runs_key_unique").on(t.automationId, t.key)],
 );
+
+export const rowCreationEvents = sqliteTable("row_creation_events", {
+  rowId: text("row_id")
+    .primaryKey()
+    .references(() => pages.id, { onDelete: "cascade" }),
+  databaseId: text("database_id")
+    .notNull()
+    .references(() => pages.id, { onDelete: "cascade" }),
+  automationIds: text("automation_ids", { mode: "json" }).$type<string[]>().notNull(),
+});
 
 /** A template that makes a new page or row on a schedule (see recurrences.ts). */
 export const recurrences = sqliteTable("recurrences", {

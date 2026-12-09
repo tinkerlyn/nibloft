@@ -1,7 +1,16 @@
 import { useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileText } from "lucide-react";
-import { FILE_QUOTE_NODE, t, type FileInfo, type FileQuoteAttrs, type PageSummary, type ReaderSettings } from "@nibloft/shared";
+import {
+  FILE_QUOTE_NODE,
+  hasDocumentBody,
+  t,
+  type FileInfo,
+  type FileQuoteAttrs,
+  type PageSummary,
+  type ReaderSettings,
+  type SearchResult,
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { findEditor, insertBlocks } from "../lib/editors";
 import { useSidePane } from "../lib/panes";
@@ -35,7 +44,7 @@ export function useQuoteToPage(info: FileInfo, settings: ReaderSettings) {
     const editor = findEditor(pageId, side.pane === "side" ? "main" : "side");
     try {
       if (editor) {
-        if (!insertBlocks(editor, [block])) throw new Error();
+        if (!editor.isEditable || !insertBlocks(editor, [block])) throw new Error();
       } else await api(`/pages/${pageId}/content`, { method: "POST", body: { content: { type: "doc", content: [block] } } });
       done(pageId);
     } catch (e) {
@@ -78,12 +87,21 @@ function QuotePageDialog({
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const input = query.trim();
+  const rows = useQuery({
+    queryKey: ["quote-document-rows", input],
+    queryFn: () => api<{ results: SearchResult[] }>(`/search?kind=row&q=${encodeURIComponent(input)}`),
+    enabled: input.length > 0,
+  });
   const choices = useMemo(() => {
     const q = query.trim().toLocaleLowerCase();
-    const list = [...pages.values()].filter((p) => p.kind === "page" && pageTitle(p.title).toLocaleLowerCase().includes(q));
+    const candidates = new Map<string, Pick<PageSummary, "id" | "title" | "icon" | "pageType"> & { kind: string }>(pages);
+    if (hasDocumentBody(info.page)) candidates.set(info.page.id, info.page);
+    for (const result of rows.data?.results ?? []) candidates.set(result.id, result);
+    const list = [...candidates.values()].filter((p) => hasDocumentBody(p) && pageTitle(p.title).toLocaleLowerCase().includes(q));
     list.sort((a, b) => (a.id === info.page.id ? -1 : b.id === info.page.id ? 1 : pageTitle(a.title).localeCompare(pageTitle(b.title))));
     return list.slice(0, 50);
-  }, [pages, query, info.page.id]);
+  }, [pages, query, info.page, rows.data]);
   const row =
     "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-neutral-100 focus-visible:bg-neutral-100 outline-none dark:hover:bg-neutral-800 dark:focus-visible:bg-neutral-800";
   return (

@@ -5,6 +5,7 @@ import {
   KeyRound,
   Mail,
   Palette,
+  FileStack,
   Puzzle,
   ScrollText,
   ShieldCheck,
@@ -13,11 +14,7 @@ import {
   Users,
   UsersRound,
 } from "lucide-react";
-import {
-  t,
-  type PublicUser,
-  type MemberRole,
-} from "@nibloft/shared";
+import { t, type PublicUser, type MemberRole } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, ErrorText, Rich } from "../components/ui";
@@ -29,6 +26,7 @@ import { SsoAdmin } from "./SsoAdmin";
 import { SecurityAdmin } from "./SecurityAdmin";
 import { BrandingAdmin } from "./BrandingAdmin";
 import { CoverSearchAdmin } from "./CoverSearchAdmin";
+import { PageTypesAdmin } from "./PageTypesAdmin";
 import { GuestsAdmin } from "./GuestsAdmin";
 import { GroupsAdmin } from "./GroupsAdmin";
 import { AuditLogAdmin } from "./AuditLogAdmin";
@@ -42,6 +40,7 @@ const SECTIONS: SettingsSection[] = [
   { id: "users", icon: Users, label: () => t("admin.nav.users") },
   { id: "groups", icon: UsersRound, label: () => t("admin.nav.groups") },
   { id: "guests", icon: UserRound, label: () => t("admin.nav.guests") },
+  { id: "page-types", icon: FileStack, label: () => t("pageType.adminTitle") },
   { id: "invite", icon: UserPlus, label: () => t("admin.nav.invite") },
   { id: "backups", icon: DatabaseBackup, label: () => t("admin.nav.backups") },
   { id: "mail", icon: Mail, label: () => t("admin.nav.mail") },
@@ -84,6 +83,8 @@ function AdminSection({ id }: { id: string }) {
       return <GroupsAdmin />;
     case "guests":
       return <GuestsAdmin />;
+    case "page-types":
+      return <PageTypesAdmin />;
     case "invite":
       return <InviteAdmin />;
     case "backups":
@@ -121,13 +122,8 @@ function UsersAdmin() {
     queryFn: () => api<{ users: PublicUser[] }>("/admin/users"),
   });
   const updateUser = useMutation({
-    mutationFn: ({
-      id,
-      patch,
-    }: {
-      id: string;
-      patch: { role?: MemberRole; disabled?: boolean };
-    }) => api(`/admin/users/${id}`, { method: "PATCH", body: patch }),
+    mutationFn: ({ id, patch }: { id: string; patch: { role?: MemberRole; disabled?: boolean } }) =>
+      api(`/admin/users/${id}`, { method: "PATCH", body: patch }),
     onSettled: () => qc.invalidateQueries({ queryKey: ["admin", "users"] }),
   });
   const resetTwoFactor = useMutation({
@@ -142,98 +138,85 @@ function UsersAdmin() {
         <table className="w-full text-sm">
           <thead className="bg-neutral-50 text-left text-neutral-500 dark:bg-neutral-950">
             <tr>
-              <th className="px-3 py-2 font-medium">
-                {t("auth.name")}
-              </th>
-              <th className="px-3 py-2 font-medium">
-                {t("auth.email")}
-              </th>
-              <th className="px-3 py-2 font-medium">
-                {t("admin.role")}
-              </th>
-              <th className="px-3 py-2 font-medium">
-                {t("admin.status")}
-              </th>
+              <th className="px-3 py-2 font-medium">{t("auth.name")}</th>
+              <th className="px-3 py-2 font-medium">{t("auth.email")}</th>
+              <th className="px-3 py-2 font-medium">{t("admin.role")}</th>
+              <th className="px-3 py-2 font-medium">{t("admin.status")}</th>
             </tr>
           </thead>
           <tbody>
             {/* Guests have their own page. */}
-            {users.data?.users.filter((u) => u.role !== "guest").map((u) => (
-              <tr
-                key={u.id}
-                className="border-t border-neutral-200 dark:border-neutral-800"
-              >
-                <td className="px-3 py-2">
-                  {u.name}
-                  {u.twoFactor && (
-                    <span
-                      className="ml-2 rounded bg-green-100 px-1.5 py-0.5 text-xs text-green-800 dark:bg-green-900/40 dark:text-green-300"
-                      title={t("twoFactor.title")}
-                    >
-                      {t("twoFactor.badge")}
-                    </span>
-                  )}
-                </td>
-                <td className="px-3 py-2 text-neutral-500">
-                  {u.email}
-                  {u.id !== me?.id && <AdminUserEmail user={u} />}
-                </td>
-                <td className="px-3 py-2">
-                  <select
-                    className="rounded border border-neutral-300 bg-transparent px-2 py-1 dark:border-neutral-700"
-                    value={u.role}
-                    onChange={(e) =>
-                      updateUser.mutate({
-                        id: u.id,
-                        patch: { role: e.target.value as MemberRole },
-                      })
-                    }
-                  >
-                    <option value="member">{t("admin.member")}</option>
-                    <option value="admin">{t("admin.admin")}</option>
-                  </select>
-                </td>
-                <td className="px-3 py-2">
-                  {u.id === me?.id ? (
-                    <span className="text-neutral-400">
-                      {t("common.you")}
-                    </span>
-                  ) : (
-                    <Button
-                      variant={u.disabled ? "ghost" : "danger"}
-                      onClick={() =>
+            {users.data?.users
+              .filter((u) => u.role !== "guest")
+              .map((u) => (
+                <tr key={u.id} className="border-t border-neutral-200 dark:border-neutral-800">
+                  <td className="px-3 py-2">
+                    {u.name}
+                    {u.twoFactor && (
+                      <span
+                        className="ml-2 rounded bg-green-100 px-1.5 py-0.5 text-xs text-green-800 dark:bg-green-900/40 dark:text-green-300"
+                        title={t("twoFactor.title")}
+                      >
+                        {t("twoFactor.badge")}
+                      </span>
+                    )}
+                  </td>
+                  <td className="px-3 py-2 text-neutral-500">
+                    {u.email}
+                    {u.id !== me?.id && <AdminUserEmail user={u} />}
+                  </td>
+                  <td className="px-3 py-2">
+                    <select
+                      className="rounded border border-neutral-300 bg-transparent px-2 py-1 dark:border-neutral-700"
+                      value={u.role}
+                      onChange={(e) =>
                         updateUser.mutate({
                           id: u.id,
-                          patch: { disabled: !u.disabled },
+                          patch: { role: e.target.value as MemberRole },
                         })
                       }
                     >
-                      {u.disabled
-                        ? t("admin.enable")
-                        : t("admin.disable")}
-                    </Button>
-                  )}
-                  {u.twoFactor && u.id !== me?.id && (
-                    <Button
-                      variant="ghost"
-                      className="ml-2"
-                      onClick={() => {
-                        if (
-                          confirm(
-                            t("twoFactor.adminResetConfirm", {
-                              name: u.name,
-                            }),
+                      <option value="member">{t("admin.member")}</option>
+                      <option value="admin">{t("admin.admin")}</option>
+                    </select>
+                  </td>
+                  <td className="px-3 py-2">
+                    {u.id === me?.id ? (
+                      <span className="text-neutral-400">{t("common.you")}</span>
+                    ) : (
+                      <Button
+                        variant={u.disabled ? "ghost" : "danger"}
+                        onClick={() =>
+                          updateUser.mutate({
+                            id: u.id,
+                            patch: { disabled: !u.disabled },
+                          })
+                        }
+                      >
+                        {u.disabled ? t("admin.enable") : t("admin.disable")}
+                      </Button>
+                    )}
+                    {u.twoFactor && u.id !== me?.id && (
+                      <Button
+                        variant="ghost"
+                        className="ml-2"
+                        onClick={() => {
+                          if (
+                            confirm(
+                              t("twoFactor.adminResetConfirm", {
+                                name: u.name,
+                              }),
+                            )
                           )
-                        )
-                          resetTwoFactor.mutate(u.id);
-                      }}
-                    >
-                      {t("twoFactor.adminReset")}
-                    </Button>
-                  )}
-                </td>
-              </tr>
-            ))}
+                            resetTwoFactor.mutate(u.id);
+                        }}
+                      >
+                        {t("twoFactor.adminReset")}
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              ))}
           </tbody>
         </table>
       </div>
@@ -250,9 +233,7 @@ function BackupDownload() {
   });
   return (
     <section>
-      <h2 className="mb-1 text-lg font-semibold">
-        {t("admin.backup")}
-      </h2>
+      <h2 className="mb-1 text-lg font-semibold">{t("admin.backup")}</h2>
       <p className="mb-3 text-sm text-neutral-500">
         <Rich text={t("admin.backupHelp")} />
       </p>

@@ -2,11 +2,17 @@ import type { FastifyPluginAsync } from "fastify";
 import { instanceSettingsInput } from "@nibloft/shared";
 import { parseBody, requireAdmin, requireUser } from "../http.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
+import { pageTypeCapabilities } from "../page-types.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
 
 /** Server-wide choices, set by administrators. */
 export const settingsRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
+
+  app.get("/capabilities", async (req) => {
+    requireUser(req);
+    return pageTypeCapabilities(db);
+  });
 
   app.get("/admin/settings", async (req) => {
     requireAdmin(req);
@@ -19,7 +25,12 @@ export const settingsRoutes: FastifyPluginAsync = async (app) => {
     const body = req.body && typeof req.body === "object" ? req.body : {};
     const before = getInstanceSettings(db);
     // The logo is a file, changed through its own routes (routes/branding.ts).
-    const settings = saveInstanceSettings(db, parseBody(instanceSettingsInput, { ...before, ...body, logo: before.logo }));
+    const supplied = (body as { pageTypes?: unknown }).pageTypes;
+    const pageTypes = supplied && typeof supplied === "object" && !Array.isArray(supplied) ? { ...before.pageTypes, ...supplied } : supplied;
+    const settings = saveInstanceSettings(
+      db,
+      parseBody(instanceSettingsInput, { ...before, ...body, pageTypes: pageTypes === undefined ? before.pageTypes : pageTypes, logo: before.logo }),
+    );
     const keys = changedKeys(before, settings);
     // Values are kept here: none of these is a secret, and "guests forbidden" says more than "allowGuests changed".
     const values = Object.fromEntries(keys.map((k) => [k, settings[k as keyof typeof settings]]));

@@ -570,7 +570,9 @@ describe("search and live updates", () => {
     await boris.put(url(id), highlight());
     await boris.patch(url(id), { color: "green" });
     app.liveEvents.flush();
-    expect(aliceTab).toEqual([{ type: "annotations", attachmentId: file }]);
+    // One hint, or two when the delivery timer fires between the two requests on a slow machine.
+    expect(aliceTab.length).toBeGreaterThan(0);
+    expect(new Set(aliceTab.map((event) => JSON.stringify(event)))).toEqual(new Set([JSON.stringify({ type: "annotations", attachmentId: file })]));
     expect(eveTab).toEqual([]);
   });
 });

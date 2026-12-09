@@ -103,26 +103,66 @@ export function Modal({
   children,
   wide,
   closeRef,
+  trapFocus,
+  onRequestClose,
+  locked,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
+  trapFocus?: boolean;
+  onRequestClose?: () => void;
+  /** While true, Escape and a click outside leave the dialog open (work in progress has its own way to stop). */
+  locked?: boolean;
   /** Filled with the animated close, to close from outside (after a submit). */
   closeRef?: React.MutableRefObject<(() => void) | null>;
 }) {
-  const { closing, close } = useClosing(onClose);
+  const { closing, close: animateClose } = useClosing(onClose);
+  const close = useCallback(() => {
+    if (locked) return;
+    onRequestClose?.();
+    animateClose();
+  }, [animateClose, onRequestClose, locked]);
   if (closeRef) closeRef.current = close;
   const dialog = useRef<HTMLDivElement>(null);
   // Ready to type in: the first field gets the focus, and Escape closes from anywhere.
   useEffect(() => {
     const el = dialog.current;
     // Not on touch screens, where it would pop the keyboard up.
-    if (el && !el.contains(document.activeElement) && window.matchMedia?.("(hover: hover)").matches) el.querySelector<HTMLElement>("input, textarea, select")?.focus();
+    if (!trapFocus && el && !el.contains(document.activeElement) && window.matchMedia?.("(hover: hover)").matches)
+      el.querySelector<HTMLElement>("input, textarea, select")?.focus();
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && close();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  }, [close, trapFocus]);
+  useEffect(() => {
+    if (!trapFocus) return;
+    const el = dialog.current;
+    if (!el) return;
+    const previous = document.activeElement;
+    const controls = () =>
+      Array.from(
+        el.querySelectorAll<HTMLElement>(
+          "button:not(:disabled), input:not(:disabled):not([hidden]), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex='0']",
+        ),
+      );
+    if (!el.contains(previous)) (controls()[0] ?? el).focus();
+    const onTab = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const all = controls();
+      const index = all.indexOf(document.activeElement as HTMLElement);
+      if (index < 0 || (e.shiftKey ? index === 0 : index === all.length - 1)) {
+        e.preventDefault();
+        ((e.shiftKey ? all.at(-1) : all[0]) ?? el).focus();
+      }
+    };
+    document.addEventListener("keydown", onTab);
+    return () => {
+      document.removeEventListener("keydown", onTab);
+      if (previous instanceof HTMLElement && !el.contains(previous)) previous.focus();
+    };
+  }, [trapFocus]);
   return (
     <div
       className="nt-backdrop fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-4 pt-[10vh]"
@@ -132,6 +172,8 @@ export function Modal({
       <div
         ref={dialog}
         role="dialog"
+        aria-modal={trapFocus || undefined}
+        tabIndex={trapFocus ? -1 : undefined}
         aria-label={title}
         className={`nt-dialog w-full ${wide ? "max-w-xl" : "max-w-md"} rounded-xl border border-neutral-200 bg-white p-5 shadow-xl dark:border-neutral-800 dark:bg-neutral-900`}
       >

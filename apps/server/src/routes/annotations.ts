@@ -8,9 +8,9 @@ import {
   annotationPatchInput,
   readerSettingsInput,
   readingStateInput,
+  resolvePageType,
   t,
   type FileInfo,
-  type PageRole,
 } from "@nibloft/shared";
 import {
   annotationCursor,
@@ -33,6 +33,8 @@ import {
 } from "../annotations.js";
 import { attachmentSha256, pdfPageCount, pdfPageImage } from "../pdf.js";
 import { DocumentQueueFull } from "../document-tools.js";
+import type { DbLike } from "../db/index.js";
+import { assertUnlocked } from "../locks.js";
 import { workspaces } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 
@@ -48,11 +50,26 @@ export const annotationRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
   const dataDir = app.config.dataDir;
 
-  /** For writes: the caller may annotate the file, and new anchors get the file's current SHA-256. */
-  async function writeContext(userId: string, attachmentId: string): Promise<WriteContext> {
-    const { attachment, role } = fileAccess(db, userId, attachmentId);
-    if (!canAnnotate(role)) throw new HttpError(403, "forbidden", t("error.cannotAnnotate"));
-    return { userId, role: role as PageRole, attachmentId, fileSha: await attachmentSha256(db, dataDir, attachment) };
+  const filePage = (page: { kind: Parameters<typeof resolvePageType>[0]; pageType: string | null }) => resolvePageType(page.kind, page.pageType) === "file";
+
+  function mayWrite(tx: DbLike, userId: string, attachmentId: string) {
+    const access = fileAccess(tx, userId, attachmentId);
+    if (!canAnnotate(access.role)) throw new HttpError(403, "forbidden", t("error.cannotAnnotate"));
+    if (filePage(access.page)) assertUnlocked(access.page);
+    return access;
+  }
+
+  /** Rechecks the role and File lock after asynchronous hashing, in the annotation transaction. */
+  async function write<T>(userId: string, attachmentId: string, mutate: (tx: DbLike, ctx: WriteContext) => T) {
+    const { attachment } = mayWrite(db, userId, attachmentId);
+    const fileSha = await attachmentSha256(db, dataDir, attachment);
+    return db.transaction(
+      (tx) => {
+        const { role } = mayWrite(tx, userId, attachmentId);
+        return mutate(tx, { userId, role, attachmentId, fileSha });
+      },
+      { behavior: "immediate" },
+    );
   }
 
   app.get<{ Params: Params }>("/attachments/:id/info", async (req): Promise<FileInfo> => {
@@ -71,9 +88,9 @@ export const annotationRoutes: FastifyPluginAsync = async (app) => {
         url: `/api/attachments/${a.id}`,
         createdAt: a.createdAt.toISOString(),
       },
-      page: { id: page.id, title: page.title, icon: page.icon, kind: page.kind },
+      page: { id: page.id, title: page.title, icon: page.icon, kind: page.kind, pageType: resolvePageType(page.kind, page.pageType) },
       workspace: { id: space.id, name: space.name, kind: space.kind },
-      permissions: filePermissions(role),
+      permissions: filePermissions(role, filePage(page) && page.locked),
     };
   });
 
@@ -141,31 +158,27 @@ export const annotationRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: Params }>("/attachments/:id/annotations/batch", async (req) => {
     const user = requireUser(req);
     const { operations } = parseBody(annotationBatchInput, req.body);
-    const ctx = await writeContext(user.id, req.params.id);
-    const results = applyAnnotationBatch(db, ctx, operations);
+    const results = await write(user.id, req.params.id, (tx, ctx) => applyAnnotationBatch(tx, ctx, operations));
     return { results, cursor: annotationCursor(db) };
   });
 
   app.put<{ Params: AnnotationParams }>("/attachments/:id/annotations/:annotationId", async (req) => {
     const user = requireUser(req);
-    const ctx = await writeContext(user.id, req.params.id);
     const input = parseBody(annotationInput, req.body);
-    return { annotation: db.transaction((tx) => putAnnotation(tx, ctx, req.params.annotationId, input)) };
+    return { annotation: await write(user.id, req.params.id, (tx, ctx) => putAnnotation(tx, ctx, req.params.annotationId, input)) };
   });
 
   app.patch<{ Params: AnnotationParams }>("/attachments/:id/annotations/:annotationId", async (req) => {
     const user = requireUser(req);
-    const ctx = await writeContext(user.id, req.params.id);
     const input = parseBody(annotationPatchInput, req.body);
-    return { annotation: db.transaction((tx) => patchAnnotation(tx, ctx, req.params.annotationId, input)) };
+    return { annotation: await write(user.id, req.params.id, (tx, ctx) => patchAnnotation(tx, ctx, req.params.annotationId, input)) };
   });
 
   // `?baseRev=3`: only if it is still at that rev.
   app.delete<{ Params: AnnotationParams; Querystring: { baseRev?: string } }>("/attachments/:id/annotations/:annotationId", async (req) => {
     const user = requireUser(req);
-    const ctx = await writeContext(user.id, req.params.id);
     const { baseRev } = parseBody(z.object({ baseRev: z.coerce.number().int().min(0).optional() }), req.query);
-    return { annotation: db.transaction((tx) => deleteAnnotation(tx, ctx, req.params.annotationId, baseRev)) };
+    return { annotation: await write(user.id, req.params.id, (tx, ctx) => deleteAnnotation(tx, ctx, req.params.annotationId, baseRev)) };
   });
 
   // The pages that quote the file (fileQuote blocks), by annotation, among those the caller can read.

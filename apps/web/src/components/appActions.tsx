@@ -22,8 +22,10 @@ import {
   User,
   Waypoints,
 } from "lucide-react";
-import { localeLabel, LOCALES, currentLocale, t, type Locale, type PageDetail, type PageSummary, type WorkspaceSummary } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { localeLabel, LOCALES, currentLocale, t, type Locale, type PageDetail, type WorkspaceSummary } from "@nibloft/shared";
+import { creationTypeLabel, useTypedCreation } from "./TypedCreation";
+import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
+import { api, createPage } from "../lib/api";
 import { useRegisterActions, type Action } from "../lib/actions";
 import { setLocale } from "../lib/i18n";
 import { workspaceName } from "../lib/labels";
@@ -46,6 +48,7 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
   const refresh = useRefreshPages();
   const { user } = useSession();
   const workspaces = useWorkspaces().data ?? [];
+  const typed = useTypedCreation();
   const openPage = useMatch("/page/:id")?.params.id;
 
   useRegisterActions(() => {
@@ -57,7 +60,7 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
     const create = t("palette.kwCreate");
 
     async function newPage(w: WorkspaceSummary) {
-      const { page } = await api<{ page: PageSummary }>("/pages", { method: "POST", body: { workspaceId: w.id, parentId: null, title: "" } });
+      const { page } = await createPage({ workspaceId: w.id, parentId: null, title: "" });
       await refresh();
       navigate(`/page/${page.id}`);
     }
@@ -82,6 +85,16 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
         icon: <FilePlus size={16} />,
         run: () => newPage(w),
       });
+      for (const type of typed.types) {
+        actions.push({
+          id: `page.new:${w.id}:${type}`,
+          title: () => t("typedCreate.paletteTop", { type: pageTypeLabel(type), space }),
+          keywords: () => `${create} ${space} ${creationTypeLabel(type)}`,
+          section: "create",
+          icon: <PageTypeIcon type={type} className="size-4" />,
+          run: () => typed.choose(type, { workspaceId: w.id }, (id) => navigate(`/page/${id}`)),
+        });
+      }
     });
     spaces.forEach((w, i) => {
       const space = workspaceName(w);
@@ -203,6 +216,7 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
     }
     return actions;
   });
+  return typed.dialog;
 }
 
 /** As in the account page: saved for the account, then everything is drawn again in the new language. */

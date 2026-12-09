@@ -4,7 +4,7 @@ import { AlertTriangle, Check, Plus } from "lucide-react";
 import { atLeast, dependencyProps, rowDone, subItemProps, subItemsOf, t, type DatabaseData, type DatabaseRow } from "@nibloft/shared";
 import { useDatabase, useDatabaseActions } from "./hooks";
 import { pageTitle } from "../lib/tree";
-import { pageIcon } from "../lib/icons";
+import { isTypedBody, RowGlyph } from "../lib/icons";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -99,7 +99,11 @@ export function RowStructure({ databaseId, rowId }: { databaseId: string; rowId:
                     >
                       {finished && <Check size={11} />}
                     </span>
-                    {r.icon && <span className="[&_img]:h-4 [&_img]:w-4">{pageIcon(r.icon)}</span>}
+                    {(r.icon || isTypedBody(r.pageType)) && (
+                      <span className="[&_img]:h-4 [&_img]:w-4">
+                        <RowGlyph row={r} />
+                      </span>
+                    )}
                     <span className={`truncate ${finished ? "text-neutral-400 line-through" : ""}`}>{pageTitle(r.title)}</span>
                   </Link>
                 </li>

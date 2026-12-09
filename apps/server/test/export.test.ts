@@ -1,10 +1,13 @@
 import fs from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import yauzl from "yauzl";
 import { eq } from "drizzle-orm";
 import { attachments, pages } from "../src/db/schema.js";
+import { createFilePage } from "../src/file-pages.js";
+import { fileStore } from "../src/files.js";
 import { parseCsv } from "../src/import.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -65,6 +68,47 @@ async function invoices(c: Client, parentId: string | null = null) {
 }
 
 describe("export", () => {
+  it("exports File rows as typed stubs with their PDF original and manifest", async () => {
+    const { d, amount } = await invoices(boris);
+    const workspaceId = await boris.personalWorkspace();
+    await boris.put("/api/admin/settings", { pageTypes: { file: true } });
+    const data = Buffer.from("%PDF-1.4");
+    const attachment = {
+      id: randomUUID(),
+      filename: "primary.pdf",
+      mimeType: "application/pdf" as const,
+      size: data.length,
+      sha256: createHash("sha256").update(data).digest("hex"),
+    };
+    await fileStore(app.config.dataDir).putBuffer(attachment.id, data);
+    const row = await createFilePage(app.db, app.config.dataDir, {
+      id: randomUUID(),
+      workspaceId,
+      parentId: d.id,
+      kind: "row",
+      title: "Typed receipt",
+      userId: await boris.id(),
+      attachment,
+    });
+    expect((await boris.patch(`/api/databases/${d.id}/rows/${row.id}`, { values: { [amount.id]: 200 } })).statusCode).toBe(200);
+    const zip = await boris.get(`/api/pages/${d.id}/export`);
+    expect(zip.statusCode).toBe(200);
+    const files = await unzip(zip.rawPayload);
+    const stub = files["Factures/Typed receipt.md"];
+    expect(stub).toContain('title: "Typed receipt"');
+    expect(stub).toContain('pageType: "file"');
+    expect(stub).toContain("Montant:");
+    expect(stub).toContain("[PDF original](");
+    const manifest = JSON.parse(files["nibloft-export.json"]!);
+    expect(manifest).toMatchObject({
+      version: 1,
+      files: [{ page: "Factures/Typed receipt.md", title: "Typed receipt", filename: "primary.pdf", size: data.length, sha256: attachment.sha256 }],
+    });
+    expect(files[manifest.files[0].path]).toBe(data.toString());
+    const json = (await boris.get(`/api/databases/${d.id}/export?format=json`)).json();
+    expect(json.rows).toContainEqual(expect.objectContaining({ id: row.id, pageType: "file" }));
+  });
+
   it("database as CSV and JSON, with computed formulas and a view's order", async () => {
     const { d } = await invoices(boris);
     const csv = await boris.get(`/api/databases/${d.id}/export`);

@@ -3,6 +3,8 @@ import { APP_NAME_MAX } from "./branding.js";
 import { WEEK_STARTS } from "./dates.js";
 import { DEFAULT_PEERTUBE_ORIGINS } from "./video.js";
 
+import { pageTypeSettings } from "./page-types.js";
+
 const peertubeOrigin = z
   .string()
   .trim()
@@ -13,6 +15,8 @@ const peertubeOrigin = z
 
 /** Choices administrators make for the whole server ("Administration › Security"). */
 export const instanceSettingsInput = z.object({
+  /** Which optional page types may be created. Existing bodies remain readable. */
+  pageTypes: pageTypeSettings.prefault({}),
   /** Lets button webhooks call addresses of the server's own network (Home Assistant, n8n at home…). */
   webhookPrivateNetworks: z.boolean().default(false),
   /** Exact HTTPS origins allowed to supply PeerTube players. */

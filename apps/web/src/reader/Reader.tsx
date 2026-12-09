@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
+import { type PDFPageProxy } from "pdfjs-dist";
 import type { TextContent } from "pdfjs-dist/types/src/display/api";
 import { t, type AnnotationColor, type FileAnnotation, type FileInfo, type ReaderSettings, type ReaderZoom, type ReadingState } from "@nibloft/shared";
 import { api } from "../lib/api";
@@ -10,11 +10,11 @@ import { useReaderSettings } from "../lib/reader";
 import { usePaneNarrow } from "../lib/panes";
 import { useRegisterActions } from "../lib/actions";
 import { isMac } from "../components/QuickCapture";
-import { CSS_UNITS, openPdf } from "./pdf";
+import { usePdfDocument, usePdfPageMetrics, type LoadedPdf } from "./usePdfDocument";
+import { useOnline } from "../lib/api";
 import { annotationStore, useAnnotations } from "./annotations";
 import { ReaderContext, type ReaderContextValue, type Tool } from "./context";
 import { PdfPage } from "./PdfPage";
-import { asRotation, type Rotation } from "./geometry";
 import { clampScale, computeLayout, fitScale, leftOf, locate, PAGE_MARGIN, visibleRange, yOf, zoomStep, type PageSize } from "./layout";
 import { RenderQueue } from "./renderQueue";
 import { TopBar } from "./TopBar";
@@ -38,62 +38,20 @@ type Zoom = { mode: "fit-width" | "fit-page" } | { mode: "custom"; value: number
 const zoomOf = (z: ReaderZoom | null | undefined): Zoom | null =>
   z === "fit-width" || z === "fit-page" ? { mode: z } : typeof z === "number" ? { mode: "custom", value: clampScale(z) } : null;
 
-interface Loaded {
-  doc: PDFDocumentProxy;
-  sizes: PageSize[];
-  rotations: Rotation[];
-}
-
 /**
- * The PDF reader (/file/:attachmentId): the pages one under the other, drawn as they come near the screen, with the
- * annotations of everyone who can read the file. Loaded on its own (with PDF.js) when a file is opened.
+ * The PDF reader: pages drawn as they come near the screen, with the annotations of everyone who can read the file.
  */
-export default function Reader({ info }: { info: FileInfo }) {
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState(0);
+export default function Reader({ info, embedded = false }: { info: FileInfo; embedded?: boolean }) {
   const url = info.file.url;
-
-  useEffect(() => {
-    setLoaded(null);
-    setError(null);
-    const task = openPdf(url);
-    let alive = true;
-    task.onProgress = ({ loaded: done, total }: { loaded: number; total: number }) => alive && total && setProgress(done / total);
-    task.onPassword = () => {
-      task.destroy();
-      if (alive) setError(t("reader.passwordProtected"));
-    };
-    void task.promise
-      .then(async (doc) => {
-        // Every page is first given the first one's size; the others are measured just after (see ReaderView).
-        const first = await doc.getPage(1);
-        const vp = first.getViewport({ scale: CSS_UNITS });
-        const size = { width: vp.width, height: vp.height };
-        if (!alive) return;
-        setLoaded({
-          doc,
-          sizes: Array.from({ length: doc.numPages }, () => size),
-          rotations: Array.from({ length: doc.numPages }, () => asRotation(first.rotate)),
-        });
-      })
-      .catch(
-        (e: unknown) => alive && !error && setError(e instanceof Error && e.name === "InvalidPDFException" ? t("reader.invalidPdf") : t("reader.loadFailed")),
-      );
-    return () => {
-      alive = false;
-      void task.destroy();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
-
+  const { loaded, error, progress } = usePdfDocument(url);
+  const online = useOnline();
   if (error)
     return (
       <div className="flex h-full flex-col">
-        <TopBar info={info} />
+        {!embedded && <TopBar info={info} />}
         <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-neutral-500" data-reader-error>
           <div>
-            <p>{error}</p>
+            <p>{online ? error : t("offline.unavailable")}</p>
             <a href={`${url}?download`} className="mt-3 inline-block text-blue-600 hover:underline dark:text-blue-400">
               {t("reader.download")}
             </a>
@@ -101,11 +59,11 @@ export default function Reader({ info }: { info: FileInfo }) {
         </div>
       </div>
     );
-  if (!loaded) return <ReaderSkeleton info={info} progress={progress} />;
-  return <ReaderView key={url} info={info} loaded={loaded} />;
+  if (!loaded) return <ReaderSkeleton info={info} progress={progress} embedded={embedded} />;
+  return <ReaderView key={url} info={info} loaded={loaded} embedded={embedded} />;
 }
 
-function ReaderView({ info, loaded }: { info: FileInfo; loaded: Loaded }) {
+function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean }) {
   const { doc } = loaded;
   const attachmentId = info.file.id;
   const { user } = useSession();
@@ -139,46 +97,7 @@ function ReaderView({ info, loaded }: { info: FileInfo; loaded: Loaded }) {
   const textLayers = useRef(new Map()).current;
   const queue = useMemo(() => new RenderQueue(2), []);
 
-  // The real size of every page, measured after the first is shown (a long file opens at once).
-  const [sizes, setSizes] = useState(loaded.sizes);
-  const [rotations, setRotations] = useState(loaded.rotations);
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      const n = doc.numPages;
-      for (let start = 0; start < n && alive; start += 40) {
-        const batch = await Promise.all(
-          Array.from({ length: Math.min(40, n - start) }, (_, k) =>
-            getPage(start + k).then((p) => ({ vp: p.getViewport({ scale: CSS_UNITS }), rotate: asRotation(p.rotate) })),
-          ),
-        );
-        if (!alive) return;
-        setSizes((s) => {
-          const next = s.slice();
-          let changed = false;
-          batch.forEach(({ vp }, k) => {
-            const old = next[start + k]!;
-            if (Math.abs(old.width - vp.width) > 0.01 || Math.abs(old.height - vp.height) > 0.01) {
-              next[start + k] = { width: vp.width, height: vp.height };
-              changed = true;
-            }
-          });
-          return changed ? next : s;
-        });
-        setRotations((r) => {
-          const next = r.slice();
-          let changed = false;
-          batch.forEach(({ rotate }, k) => {
-            if (next[start + k] !== rotate) ((next[start + k] = rotate), (changed = true));
-          });
-          return changed ? next : r;
-        });
-      }
-    })().catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [doc, getPage]);
+  const { sizes, rotations } = usePdfPageMetrics(loaded, getPage);
 
   // The page size most pages have: "fit width" and "fit page" are measured on it.
   const typical = useMemo(() => {
@@ -315,20 +234,21 @@ function ReaderView({ info, loaded }: { info: FileInfo; loaded: Loaded }) {
     } else setRestored(true);
   }, [restored, view.width, reading, settingsQuery.data, annotationTarget, pageTarget]);
   // A link to a page, or to an annotation (again when the same link is followed again).
+  const measured = view.width > 0;
   useEffect(() => {
-    if (!view.width || !pageTarget) return;
+    if (!measured || !pageTarget) return;
     goTo(pageTarget - 1);
-  }, [pageTarget, view.width, location.key, goTo]);
+  }, [pageTarget, measured, location.key, goTo]);
   const byId = annotationSet?.byId;
   useEffect(() => {
-    if (!view.width || !annotationTarget || !byId) return;
+    if (!measured || !annotationTarget || !byId) return;
     const a = byId.get(annotationTarget);
     if (!a) return;
     const { page, offset } = annotationOffset(a, rotations);
     goTo(page, offset, { center: true });
     flash(a.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [annotationTarget, !!byId?.has(annotationTarget ?? ""), view.width, location.key]);
+  }, [annotationTarget, !!byId?.has(annotationTarget ?? ""), measured, location.key]);
 
   // The reading position is kept (on the server, so that another device opens here), a moment after scrolling stops.
   const zoomSetting: ReaderZoom = effectiveZoom.mode === "custom" ? Math.round(effectiveZoom.value * 100) / 100 : effectiveZoom.mode;
@@ -345,7 +265,8 @@ function ReaderView({ info, loaded }: { info: FileInfo; loaded: Loaded }) {
   }, [scroll.top, zoomSetting, restored, attachmentId, layout]);
 
   // Tools, panels.
-  const [tool, setTool] = useState<Tool>("select");
+  const [chosenTool, setTool] = useState<Tool>("select");
+  const tool = info.permissions.canAnnotate ? chosenTool : "select";
   const [panel, setPanel] = useState<PanelTab | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const find = useFind(doc.numPages, textContent, findOpen, () => pageRef.current);
@@ -459,6 +380,18 @@ function ReaderView({ info, loaded }: { info: FileInfo; loaded: Loaded }) {
       return;
     }
     if (mod || e.altKey) return;
+    // Escape is used only when it closes something here, so that it can still leave a File page's focus mode.
+    if (e.key === "Escape") {
+      if (interactions.escape()) e.preventDefault();
+      else if (findOpen) {
+        e.preventDefault();
+        setFindOpen(false);
+      } else if (tool !== "select") {
+        e.preventDefault();
+        setTool("select");
+      }
+      return;
+    }
     const keys: Record<string, () => void> = {
       ArrowLeft: () => goTo(currentPage - 1),
       ArrowRight: () => goTo(currentPage + 1),
@@ -472,11 +405,6 @@ function ReaderView({ info, loaded }: { info: FileInfo; loaded: Loaded }) {
       "0": () => zoomTo("fit-width"),
       h: () => interactions.highlightSelection(),
       H: () => interactions.highlightSelection(),
-      Escape: () => {
-        if (interactions.escape()) return;
-        if (findOpen) return setFindOpen(false);
-        if (tool !== "select") setTool("select");
-      },
     };
     const run = keys[e.key];
     if (!run) return;
@@ -515,6 +443,7 @@ function ReaderView({ info, loaded }: { info: FileInfo; loaded: Loaded }) {
       <div className="nt-reader flex h-full flex-col" data-reader onKeyDown={onKeyDown} data-dim={dim || undefined}>
         <TopBar
           info={info}
+          embedded={embedded}
           narrow={narrow}
           page={currentPage}
           pageCount={doc.numPages}

@@ -1,3 +1,4 @@
+import { isTypedPage } from "./page-types.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import {
@@ -83,7 +84,7 @@ export function splitNote(input: CaptureInput): { title: string; markdown: strin
 export function captureTargetPage(db: Db, userId: string, pageId: string): PageMeta | null {
   if (!atLeast(getPageRole(db, userId, pageId), "editor")) return null;
   const page = getPageMeta(db, pageId);
-  return page && page.kind !== "block" ? page : null;
+  return page && page.kind !== "block" && !isTypedPage(page) ? page : null;
 }
 
 /** Where the user's notes go: the page or database they chose, while they may still add to it; null for their inbox. */

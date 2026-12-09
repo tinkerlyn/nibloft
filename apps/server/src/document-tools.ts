@@ -38,7 +38,7 @@ const schedule = createDocumentQueue(2, 8, 15_000);
 const exec = promisify(execFile);
 
 function run(cmd: "pdfinfo" | "pdftoppm" | "pdftotext" | "tesseract", args: string[], timeout: number, maxBuffer = 1024 * 1024) {
-  return exec(cmd, args, { timeout, maxBuffer, encoding: "buffer", killSignal: "SIGKILL" });
+  return exec(cmd, args, { timeout, maxBuffer, encoding: "buffer", env: { ...process.env, LC_ALL: "C" }, killSignal: "SIGKILL" });
 }
 
 /** Reader jobs take a slot before downloading a file from a bucket. */
@@ -57,5 +57,5 @@ export async function inspectPdf(exec: typeof run, file: string, pagesToMeasure?
     const edge = Math.max(right - left, top - bottom);
     if (Number.isFinite(edge) && edge > 0) longestEdges.set(Number(page), edge);
   }
-  return { count: Number.isSafeInteger(count) && count > 0 ? count : null, longestEdges };
+  return { count: Number.isSafeInteger(count) && count > 0 ? count : null, longestEdges, encrypted: /^Encrypted:[ \t]+yes\b/im.test(info) };
 }

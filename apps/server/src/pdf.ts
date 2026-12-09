@@ -1,12 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { t } from "@nibloft/shared";
+import { HttpError } from "./http.js";
 import { eq } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import { attachments } from "./db/schema.js";
 import type { AttachmentRow } from "./attachments.js";
 import { fileStore, isFileId } from "./files.js";
-import { inspectPdf, withDocumentTool } from "./document-tools.js";
+import { DocumentQueueFull, inspectPdf, withDocumentTool } from "./document-tools.js";
 
 /**
  * What the file reader needs to know about an attached file besides its bytes: its SHA-256 (annotations remember which
@@ -184,4 +186,37 @@ export async function cleanPdfPageCache(db: Db, dataDir: string): Promise<number
     removed++;
   }
   return removed;
+}
+
+const invalidPdf = () => new HttpError(422, "invalid_pdf", t("error.filePageUnparseable"));
+const passwordPdf = () => new HttpError(422, "invalid_pdf", t("error.filePageEncrypted"));
+
+export async function validateFilePagePdf(file: string, size: number) {
+  const handle = await fs.promises.open(file, "r");
+  try {
+    const head = await handle.read(Buffer.alloc(Math.min(size, 1024)), 0, Math.min(size, 1024), 0);
+    if (!/(?:^|[\r\n])%PDF-(?:1\.\d|2\.0)(?=[\r\n]|$)/.test(head.buffer.subarray(0, head.bytesRead).toString("latin1")))
+      throw new HttpError(415, "unsupported_file_type", t("error.filePageOnlyPdf"));
+    const tailSize = Math.min(size, 4096);
+    const tail = await handle.read(Buffer.alloc(tailSize), 0, tailSize, size - tailSize);
+    const text = tail.buffer.subarray(0, tail.bytesRead).toString("latin1");
+    if (!/%%EOF[\x00\t\n\f\r ]*$/.test(text)) throw new HttpError(422, "invalid_pdf", t("error.filePageTruncated"));
+    const xref = /startxref[\x00\t\n\f\r ]+(\d+)[\x00\t\n\f\r ]+%%EOF[\x00\t\n\f\r ]*$/.exec(text);
+    if (!xref || Number(xref[1]) >= size) throw invalidPdf();
+  } finally {
+    await handle.close();
+  }
+  try {
+    // An owner password only restricts printing or copying: such a PDF opens without one, and pdfinfo reads it. One that
+    // needs a password to open makes pdfinfo fail with "Incorrect password" (below).
+    const { count } = await withDocumentTool((exec) => inspectPdf(exec, file));
+    if (count === null) throw invalidPdf();
+    return count;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    if (err instanceof DocumentQueueFull || (err as NodeJS.ErrnoException).code === "ENOENT")
+      throw new HttpError(503, "pdf_validation_unavailable", t("error.filePageParserUnavailable"));
+    if (/incorrect password/i.test(String((err as { stderr?: Buffer }).stderr ?? ""))) throw passwordPdf();
+    throw invalidPdf();
+  }
 }

@@ -1,3 +1,5 @@
+import { CreationSplit, useTypedCreation } from "../components/TypedCreation";
+import { NewRowControl } from "./NewRowControl";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -20,7 +22,7 @@ import {
 import { api } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
 import { pageTitle } from "../lib/tree";
-import { CalendarGrid, moveDate, placeRow, type CalendarEntry, type CalendarMode } from "./Calendar";
+import { CalendarGrid, calendarTypeButton, moveDate, placeRow, type CalendarEntry, type CalendarMode } from "./Calendar";
 import { colorLabel, OPTION_CLASSES } from "./format";
 import { dbKey, useDatabaseList } from "./hooks";
 import { Popover } from "./Popover";
@@ -86,16 +88,22 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
 
   // Databases where the reader can add a dated row.
   const writable = loaded.filter(({ source, data }) => atLeast(data.role, "editor") && calendarDateProp(data.properties, source.propertyId)?.type === "date");
+  const typed = useTypedCreation(!token && writable.length > 1);
   const [adding, setAdding] = useState<{ day: string; anchor: HTMLElement } | null>(null);
-  const addRow = async ({ source, data }: Loaded, day: string) => {
-    setAdding(null);
+  const prefill = ({ source, data }: Loaded, day: string) => {
     const prop = calendarDateProp(data.properties, source.propertyId)!;
+    return { values: { [prop.id]: { start: day, end: null } }, links: {} };
+  };
+  const openRow = (id: string) => navigate(`/page/${id}`);
+  const addRow = async (target: Loaded, day: string) => {
+    const { data } = target;
+    setAdding(null);
     const { row } = await api<{ row: DatabaseRow }>(`/databases/${data.id}/rows`, {
       method: "POST",
-      body: { values: { [prop.id]: { start: day, end: null } } },
+      body: { values: prefill(target, day).values },
     });
     await qc.invalidateQueries({ queryKey: dbKey(data.id) });
-    navigate(`/page/${row.id}`);
+    openRow(row.id);
   };
 
   const onMove = async (entry: CalendarEntry, from: string, to: string) => {
@@ -163,6 +171,19 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
           entries={entries}
           onMove={token ? undefined : onMove}
           onAdd={writable.length ? (day, anchor) => (writable.length === 1 ? addRow(writable[0]!, day) : setAdding({ day, anchor })) : undefined}
+          wrapAdd={
+            writable.length === 1
+              ? (day, primary) => (
+                  <NewRowControl
+                    databaseId={writable[0]!.data.id}
+                    primary={primary}
+                    prefill={() => prefill(writable[0]!, day)}
+                    onCreated={openRow}
+                    toggleClassName={calendarTypeButton}
+                  />
+                )
+              : undefined
+          }
           tools={
             <>
               {editable && (
@@ -183,17 +204,30 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
         <Popover anchor={adding.anchor} onClose={() => setAdding(null)} width={220}>
           <div className="px-2 pb-1 pt-1 text-xs font-medium text-neutral-500">{t("calendarBlock.addTo")}</div>
           {writable.map((w) => (
-            <button
+            <CreationSplit
               key={w.data.id}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
-              onClick={() => addRow(w, adding.day)}
-            >
-              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${OPTION_CLASSES[w.source.color]}`} />
-              <span className="truncate">{pageTitle(w.data.title)}</span>
-            </button>
+              types={typed.types}
+              onChoice={(type) => {
+                if (type === "document") return;
+                adding.anchor.focus();
+                setAdding(null);
+                void typed.choose(type, { databaseId: w.data.id, prefill: prefill(w, adding.day) }, openRow);
+              }}
+              className="flex items-center"
+              primary={
+                <button
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  onClick={() => addRow(w, adding.day)}
+                >
+                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${OPTION_CLASSES[w.source.color]}`} />
+                  <span className="truncate">{pageTitle(w.data.title)}</span>
+                </button>
+              }
+            />
           ))}
         </Popover>
       )}
+      {typed.dialog}
       {panel?.kind === "sources" && (
         <SourcesPanel anchor={panel.anchor} sources={sources} loaded={loaded} onChange={setSources} onClose={() => setPanel(null)} />
       )}

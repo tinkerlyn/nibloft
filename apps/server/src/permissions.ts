@@ -24,19 +24,20 @@ export interface ChainEntry {
   title: string;
   icon: string | null;
   deletedAt: number | null;
+  template: number;
 }
 
 /** The page followed by its ancestors, up to the root. Empty if the page does not exist. */
 export function getChain(db: DbLike, pageId: string): ChainEntry[] {
   return db.all<ChainEntry>(sql`
-    WITH RECURSIVE chain(id, parent_id, workspace_id, kind, title, icon, deleted_at, depth) AS (
-      SELECT id, parent_id, workspace_id, kind, title, icon, deleted_at, 0 FROM pages WHERE id = ${pageId}
+    WITH RECURSIVE chain(id, parent_id, workspace_id, kind, title, icon, deleted_at, template, depth) AS (
+      SELECT id, parent_id, workspace_id, kind, title, icon, deleted_at, template, 0 FROM pages WHERE id = ${pageId}
       UNION ALL
-      SELECT p.id, p.parent_id, p.workspace_id, p.kind, p.title, p.icon, p.deleted_at, chain.depth + 1
+      SELECT p.id, p.parent_id, p.workspace_id, p.kind, p.title, p.icon, p.deleted_at, p.template, chain.depth + 1
       FROM pages p JOIN chain ON p.id = chain.parent_id
       WHERE chain.depth < 1000
     )
-    SELECT id, parent_id AS parentId, workspace_id AS workspaceId, kind, title, icon, deleted_at AS deletedAt
+    SELECT id, parent_id AS parentId, workspace_id AS workspaceId, kind, title, icon, deleted_at AS deletedAt, template
     FROM chain ORDER BY depth
   `);
 }
@@ -50,7 +51,7 @@ export function bestWorkspaceRole(a: WorkspaceRole | null, b: WorkspaceRole | nu
   return WORKSPACE_RANK[a] >= WORKSPACE_RANK[b] ? a : b;
 }
 
-export function getWorkspaceRole(db: Db, userId: string, workspaceId: string): WorkspaceRole | null {
+export function getWorkspaceRole(db: DbLike, userId: string, workspaceId: string): WorkspaceRole | null {
   // A request made with a personal token only reaches the token's spaces, and only reads with a read-only one.
   if (!scopeAllows(workspaceId)) return null;
   // Given to the person, or to one of their groups: the best one counts.
@@ -94,7 +95,7 @@ export function groupIdsOf(db: Db, userId: string): string[] {
     .map((r) => r.id);
 }
 
-export function roleFromChain(db: Db, userId: string, chain: ChainEntry[]): PageRole | null {
+export function roleFromChain(db: DbLike, userId: string, chain: ChainEntry[]): PageRole | null {
   if (chain.length === 0 || !scopeAllows(chain[0].workspaceId)) return null;
   const wsRole = getWorkspaceRole(db, userId, chain[0].workspaceId);
   let role: PageRole | null = wsRole ? WORKSPACE_ROLE_TO_PAGE_ROLE[wsRole] : null;
@@ -123,7 +124,7 @@ export function getPageRole(db: Db, userId: string, pageId: string, opts: { incl
  * Throws 404 (never 403, so existence is not leaked) unless the user has at least `min` on the page.
  * Returns the page row, its chain and the user's role.
  */
-export function requirePageRole(db: Db, userId: string, pageId: string, min: PageRole, opts: { includeTrashed?: boolean } = {}) {
+export function requirePageRole(db: DbLike, userId: string, pageId: string, min: PageRole, opts: { includeTrashed?: boolean } = {}) {
   const chain = getChain(db, pageId);
   if (chain.length === 0) throw notFound();
   if (!opts.includeTrashed && isTrashed(chain)) throw notFound();
@@ -135,7 +136,7 @@ export function requirePageRole(db: Db, userId: string, pageId: string, min: Pag
 }
 
 /** Same rule for workspaces: non-members get a 404. */
-export function requireWorkspaceRole(db: Db, userId: string, workspaceId: string, allowed: readonly WorkspaceRole[]): WorkspaceRole {
+export function requireWorkspaceRole(db: DbLike, userId: string, workspaceId: string, allowed: readonly WorkspaceRole[]): WorkspaceRole {
   const role = getWorkspaceRole(db, userId, workspaceId);
   if (!role || !allowed.includes(role)) throw notFound();
   return role;

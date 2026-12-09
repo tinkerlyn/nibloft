@@ -51,21 +51,26 @@ Agents that only know OAuth connect as Claude does above.
 | Tool | What it does |
 | --- | --- |
 | `search` | Searches titles, content, values of database rows and attached files (PDFs, scans); filters: space, kind, database, author, edited since. |
-| `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages and databases of one. |
-| `read_page` | A page as Markdown, with its place in the tree; for a database row, its cell values too. |
+| `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages and databases of one, including `pageType`. |
+| `read_page` | A Document as Markdown. For other types, the title, type, canonical URL and explanation. Rows include the cells the caller can read. |
 | `list_databases`, `get_database` | Databases, and a database's columns, select options and views. |
 | `list_file_annotations` | The annotations made on an attached file (a PDF) in the reader, page by page: kind, color and what it means to you, the passage quoted, the comment, the author. |
-| `query_database` | Rows filtered and sorted, with their values by column name. |
-| `create_page` | A new page, with its content in Markdown. |
+| `query_database` | Rows filtered and sorted, with their type and values by column name. |
+| `create_page` | A new page, with optional `pageType` and Markdown for Documents. |
 | `capture_to_inbox` | Drops a quick note in your inbox, to file later (or in the page or database you chose in My account › Quick capture). |
-| `append_to_page`, `replace_page_content` | Adds to a page, or rewrites it (the previous content stays in its history). |
+| `append_to_page`, `replace_page_content` | Appends to or replaces a Document body. Other page types return an error that names the type. |
 | `update_page`, `move_page`, `trash_page` | Renames, moves, or moves to the trash (from which you can restore it). |
 | `create_database` | A new database with the columns asked for. |
-| `add_database_row`, `update_database_row` | Adds a row (with its page content), or changes cells. |
+| `add_database_row`, `update_database_row` | Adds a row (with optional `pageType` and Document content), or changes cells. |
 
 With read-only access, an agent only gets the reading tools. It acts as you: it can't reach what you can't, and its
 changes show at once to people who have the page open. It can't delete anything for good, change sharing, public
 links, your account or the administration.
+
+Typed page results use the same `pageType` as the HTTP API. The agent can read cells when the row was shared directly.
+The create tools accept `document`, `notebook` or `whiteboard` for `pageType`. The current server creates Documents and returns an unsupported type
+error for Notebook and Whiteboard. Use the multipart REST endpoint `POST /api/file-pages` to create a PDF File page or row.
+See [Page types](PAGE_TYPES.md) for body discovery and the HTTP contract.
 
 ## Keeping an eye on agents
 

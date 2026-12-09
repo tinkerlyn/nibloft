@@ -38,6 +38,7 @@ const ERROR_CODES = ["invalid_url", "unreachable", "not_nibloft", "link_expired"
 
 /** A sync error code from the server, in words. Unexpected errors keep their message. */
 export function syncErrorText(code: string): string {
+  if (code === "sync_page_types_unsupported") return t("error.syncPageTypesUnsupported");
   return (ERROR_CODES as readonly string[]).includes(code)
     ? t(`sync.error.${code as (typeof ERROR_CODES)[number]}`)
     : t("sync.error.failed", { message: code });

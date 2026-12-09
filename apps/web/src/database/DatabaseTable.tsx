@@ -51,7 +51,8 @@ import { useSession } from "../lib/session";
 import { pageTitle } from "../lib/tree";
 import { CREATABLE_TYPES } from "@nibloft/shared";
 import { usePluginPropertyTypes } from "../plugins/registry";
-import { pageIcon } from "../lib/icons";
+import { NewRowControl } from "./NewRowControl";
+import { isTypedBody, pageIcon, TypeGlyph } from "../lib/icons";
 import { RowMenu } from "./RowMenu";
 import type { MenuAnchor } from "../components/PageMenu";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
@@ -181,7 +182,8 @@ export function TableView({
     const next = collapsed.has(key) ? [...collapsed].filter((k) => k !== key) : [...collapsed, key];
     actions.updateView.mutate({ viewId: view.id, config: { ...view.config, collapsedGroups: next } });
   };
-  const addRow = (group?: { prop: DatabaseProperty; key: string }) => actions!.addRow.mutate(newRowValues(ctx, view?.config ?? {}, group));
+  const prefill = (group?: { prop: DatabaseProperty; key: string }) => newRowValues(ctx, view?.config ?? {}, group);
+  const addRow = (group?: { prop: DatabaseProperty; key: string }) => actions!.addRow.mutate(prefill(group));
   const columns = useMemo(() => orderedColumns(data.properties, view?.config.columns), [data.properties, view?.config.columns]);
   const visible = columns.filter((c) => !c.col.hidden);
   const hidden = columns.filter((c) => c.col.hidden);
@@ -405,13 +407,18 @@ export function TableView({
               </div>
               {visible.map((c) => (
                 <div key={c.prop.id} style={{ width: widthOf(c) }} className="relative shrink-0 border-r border-neutral-200 dark:border-neutral-800">
-                  {c.prop.type === "title" && (row.icon || node) ? (
+                  {c.prop.type === "title" && (row.icon || node || isTypedBody(row.pageType)) ? (
                     // The row's page icon sits between any sub-item indent and the title.
                     <div className="flex items-start">
                       {node && treeLead(node)}
                       {row.icon && (
                         <span className="flex h-[34px] shrink-0 items-center pl-2 leading-none [&_img]:h-4 [&_img]:w-4" data-row-icon>
                           {pageIcon(row.icon)}
+                        </span>
+                      )}
+                      {isTypedBody(row.pageType) && (
+                        <span className="flex h-[34px] shrink-0 items-center pl-1.5">
+                          <TypeGlyph type={row.pageType} small={!!row.icon} />
                         </span>
                       )}
                       <div className="min-w-0 flex-1">
@@ -615,13 +622,20 @@ export function TableView({
                   {open && shownRows.map((r) => renderRow(r))}
                   {open && cut && <ShowMoreRows shown={limit} total={countGroupRows(groups, (x) => !collapsed.has(x.key))} onMore={more} className="sticky left-0" />}
                   {open && !cut && editable && canMoveBetweenGroups(groupProp!.type) && (
-                    <button
-                      data-print-hide
-                      onClick={() => addRow({ prop: groupProp!, key: g.key })}
-                      className="sticky left-0 flex items-center gap-1.5 px-2 py-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
-                    >
-                      <Plus size={14} /> {t("table.newRow")}
-                    </button>
+                    <NewRowControl
+                      databaseId={data.id}
+                      prefill={() => prefill({ prop: groupProp!, key: g.key })}
+                      className="sticky left-0 inline-flex items-center"
+                      primary={
+                        <button
+                          data-print-hide
+                          onClick={() => addRow({ prop: groupProp!, key: g.key })}
+                          className="sticky left-0 flex items-center gap-1.5 px-2 py-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                        >
+                          <Plus size={14} /> {t("table.newRow")}
+                        </button>
+                      }
+                    />
                   )}
                   {open && !cut && renderCalcs(g.rows)}
                 </div>
@@ -641,13 +655,20 @@ export function TableView({
         </div>
       </div>
       {editable && !(groups && canMoveBetweenGroups(groupProp!.type)) && (
-        <button
-          data-print-hide
-          onClick={() => addRow()}
-          className="flex w-full items-center gap-1.5 px-2 py-1.5 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-        >
-          <Plus size={14} /> {t("table.newRow")}
-        </button>
+        <NewRowControl
+          databaseId={data.id}
+          prefill={prefill}
+          className="inline-flex items-center [&>button:first-child]:w-auto"
+          primary={
+            <button
+              data-print-hide
+              onClick={() => addRow()}
+              className="flex w-full items-center gap-1.5 px-2 py-1.5 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+            >
+              <Plus size={14} /> {t("table.newRow")}
+            </button>
+          }
+        />
       )}
       <div className="px-2 pt-1 text-xs text-neutral-400">
         {rows.length !== data.rows.length ? t("table.countOf", { count: rows.length, total: data.rows.length }) : t("table.count", { count: rows.length })}

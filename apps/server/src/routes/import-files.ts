@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import type { FastifyPluginAsync } from "fastify";
 import { t, type FileImportJob, type FileImportStatus } from "@nibloft/shared";
+import { scopeAllows } from "../api-tokens.js";
+import { assertDocumentCreation, assertMayHaveChildren } from "../page-types.js";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { requestLocale, withLocale } from "../i18n.js";
@@ -29,13 +31,16 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
     if (!parentId) requireWorkspaceRole(db, userId, workspaceId, CAN_CREATE_ROOT_PAGES);
     else {
       const { page } = requirePageRole(db, userId, parentId, "editor");
-      if (page.workspaceId !== workspaceId || page.kind !== "page") throw notFound();
+      if (page.workspaceId !== workspaceId) throw notFound();
+      assertMayHaveChildren(page);
+      if (page.kind !== "page" && page.kind !== "database") throw notFound();
     }
   };
 
   app.get<{ Querystring: { workspaceId?: string } }>("/", async (req): Promise<FileImportStatus> => {
     const user = requireUser(req);
     const workspaceId = req.query.workspaceId ?? "";
+    if (!scopeAllows(workspaceId)) throw notFound();
     // Only the person's own import is shown.
     return { job: publicJob(jobs.get(jobKey(workspaceId, user.id))) };
   });
@@ -50,6 +55,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
     const uploads: { name: string; disk: string; size: number }[] = [];
     let workspaceId = "";
     let parentId: string | null = null;
+    let pageType: string | undefined;
     let total = 0;
     let started = false;
     try {
@@ -59,6 +65,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
             throw new HttpError(400, "import_target_order", t("fileImport.error.targetOrder"));
           if (part.fieldname === "workspaceId") workspaceId = String(part.value);
           if (part.fieldname === "parentId") parentId = part.value ? String(part.value) : null;
+          if (part.fieldname === "pageType" || part.fieldname === "page_type") pageType = String(part.value);
           continue;
         }
         if (!uploads.length) {
@@ -76,6 +83,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
       if (!uploads.length) throw new HttpError(400, "no_file", t("fileImport.error.noFiles"));
       // The target or the user's permissions could have changed while the files were being uploaded.
       checkTarget(user.id, workspaceId, parentId);
+      assertDocumentCreation(db, { pageType });
       if ([...jobs.values()].some((j) => j.workspaceId === workspaceId && j.status === "running"))
         throw new HttpError(409, "import_running", t("error.importRunning"));
 
@@ -91,6 +99,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
         total: uploads.length,
         report: { pages: 0, databases: 0, rows: 0, files: 0, links: 0, notes: {}, details: {} },
         error: null,
+        errorCode: null,
         startedAt: Date.now(),
         undone: false,
         sources: uploads.map((u) => u.name).slice(0, 50),
@@ -121,6 +130,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
           if (!(e instanceof ImportLimitError)) req.log.error(e, "File import failed");
           job.status = "failed";
           job.error = e instanceof Error ? e.message : String(e);
+          if (e instanceof HttpError) job.errorCode = e.code;
         })
         .finally(() => {
           fs.rmSync(workDir, { recursive: true, force: true });

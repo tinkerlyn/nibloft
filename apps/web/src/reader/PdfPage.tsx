@@ -1,14 +1,12 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { TextLayer, type RenderTask } from "pdfjs-dist";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { TextLayer } from "pdfjs-dist";
 import { t } from "@nibloft/shared";
+import { PdfCanvas } from "./PdfCanvas";
 import { CSS_UNITS } from "./pdf";
 import { useReader } from "./context";
 import { InkAndNotes, TextMarks } from "./Marks";
 import { normalizeRect, type Rect } from "./geometry";
 import { pageText, pieceAt, type PageText } from "./text";
-
-/** The most pixels one page's canvas may have (Safari on iPad refuses larger canvases). */
-const MAX_CANVAS_PIXELS = 8_000_000;
 
 interface PdfLink {
   rect: Rect;
@@ -46,70 +44,14 @@ export const PdfPage = memo(function PdfPage({
   // stay the same while the file is open (else every page would be wiped and drawn again at each click).
   const { getPage, textContent, textLayers, queue } = r;
   const rotation = r.rotations[index] ?? 0;
-  const canvasHost = useRef<HTMLDivElement>(null);
   const textHost = useRef<HTMLDivElement>(null);
   const layer = useRef<TextLayer | null>(null);
   /** The page's text as "Find" reads it, to place its matches on the drawn text. */
   const pieces = useRef<PageText | null>(null);
   const [drawn, setDrawn] = useState(false);
+  const onDrawn = useCallback(() => setDrawn(true), []);
   const [textVersion, setTextVersion] = useState(0);
   const [links, setLinks] = useState<PdfLink[]>([]);
-
-  // The page itself, drawn by the queue (nearest pages first).
-  useEffect(() => {
-    let task: RenderTask | null = null;
-    let cancelled = false;
-    const stop = queue.schedule({
-      page: index,
-      cancel: () => task?.cancel(),
-      run: async () => {
-        const page = await getPage(index);
-        if (cancelled) return;
-        const viewport = page.getViewport({ scale: renderScale * CSS_UNITS });
-        let ratio = Math.min(window.devicePixelRatio || 1, 3);
-        if (viewport.width * viewport.height * ratio * ratio > MAX_CANVAS_PIXELS) ratio = Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.floor(viewport.width * ratio);
-        canvas.height = Math.floor(viewport.height * ratio);
-        canvas.className = "nt-reader-canvas";
-        task = page.render({
-          canvas,
-          canvasContext: canvas.getContext("2d", { alpha: false })!,
-          viewport,
-          transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
-        });
-        try {
-          await task.promise;
-        } catch (e) {
-          canvas.width = canvas.height = 0;
-          throw e;
-        }
-        const host = canvasHost.current;
-        if (cancelled || !host) {
-          canvas.width = canvas.height = 0;
-          return;
-        }
-        const old = host.querySelector("canvas");
-        host.replaceChildren(canvas);
-        if (old) old.width = old.height = 0;
-        setDrawn(true);
-      },
-    });
-    return () => {
-      cancelled = true;
-      stop();
-    };
-  }, [index, renderScale, getPage, queue]);
-
-  // The memory of a page that leaves the screen goes at once (canvases are large).
-  useEffect(() => {
-    const host = canvasHost.current;
-    return () => {
-      const c = host?.querySelector("canvas");
-      if (c) c.width = c.height = 0;
-      void getPage(index).then((p) => p.cleanup());
-    };
-  }, [index, getPage]);
 
   // The text, once; a zoom only measures it again.
   const renderScaleRef = useRef(renderScale);
@@ -227,7 +169,7 @@ export const PdfPage = memo(function PdfPage({
       role="region"
     >
       {!drawn && <div className="nt-reader-placeholder" />}
-      <div ref={canvasHost} className="nt-reader-canvas-host" />
+      <PdfCanvas index={index} renderScale={renderScale} getPage={getPage} queue={queue} onDrawn={onDrawn} />
       <TextMarks annotations={annotations} page={index} rotation={rotation} flashId={r.flashId} activeId={r.activeId} />
       {matchRects.length > 0 && (
         <div className="nt-reader-finds" aria-hidden>

@@ -54,7 +54,7 @@ const TAB_TYPE = "application/x-nibloft-tab";
 const TAB_PATH = /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin)?\/?$/;
 export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 
-const here = () => location.pathname + location.search;
+const here = () => location.pathname + location.search + location.hash;
 
 /**
  * Opens a place of the app in a new tab, in the background as in browsers (Ctrl+click, middle click, "Open in a new
@@ -74,7 +74,7 @@ export function useTabsSync(userId: string | undefined) {
   const { enabled } = useTabs();
   const location = useLocation();
   const navigate = useNavigate();
-  const path = location.pathname + location.search;
+  const path = location.pathname + location.search + location.hash;
   const arrived = useRef(false);
 
   useEffect(() => {
@@ -148,7 +148,7 @@ export function usePageSummaries() {
 
 /** What a tab shows: its title and icon. */
 export function usePlace(path: string, pages: Map<string, PageSummary>): { title: string; icon: ReactNode } {
-  const pathname = path.split("?")[0]!;
+  const pathname = path.split(/[?#]/)[0]!;
   const pageId = /^\/page\/([^/]+)/.exec(pathname)?.[1] ?? "";
   const known = pages.get(pageId);
   // Pages not in the sidebar (a database's rows): fetched on their own.
@@ -162,7 +162,7 @@ export function usePlace(path: string, pages: Map<string, PageSummary>): { title
     const page = known ?? detail;
     return {
       title: page ? pageTitle(page.title) : "…",
-      icon: <span className="w-4 shrink-0 text-center">{page ? <PageGlyph icon={page.icon} kind={page.kind} /> : null}</span>,
+      icon: <span className="w-4 shrink-0 text-center">{page ? <PageGlyph icon={page.icon} kind={page.kind} pageType={page.pageType} /> : null}</span>,
     };
   }
   if (fileId) return { title: file?.file.filename ?? "…", icon: icon(<FileText size={14} />) };
@@ -285,14 +285,7 @@ export function TabBar() {
       >
         <Plus size={16} />
       </button>
-      {menu && (
-        <TabMenu
-          tab={menu.tab}
-          anchor={menu.anchor}
-          onClose={() => setMenu(null)}
-          show={show}
-        />
-      )}
+      {menu && <TabMenu tab={menu.tab} anchor={menu.anchor} onClose={() => setMenu(null)} show={show} />}
     </div>
   );
 }
@@ -365,7 +358,12 @@ function TabItem({
           : "text-neutral-600 hover:bg-neutral-200/60 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
       } ${line}`}
     >
-      {divider && <span className="pointer-events-none absolute top-1.5 bottom-1.5 -left-[3px] w-px bg-neutral-200 group-hover:opacity-0 dark:bg-neutral-800" aria-hidden />}
+      {divider && (
+        <span
+          className="pointer-events-none absolute top-1.5 bottom-1.5 -left-[3px] w-px bg-neutral-200 group-hover:opacity-0 dark:bg-neutral-800"
+          aria-hidden
+        />
+      )}
       {icon}
       {!tab.pinned && (
         <>
@@ -408,7 +406,8 @@ function TabMenu({
     onClose();
     action();
   };
-  const item = "flex w-full items-center gap-2 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-neutral-100 disabled:opacity-40 disabled:hover:bg-transparent dark:hover:bg-neutral-800";
+  const item =
+    "flex w-full items-center gap-2 whitespace-nowrap rounded px-2 py-1.5 text-left hover:bg-neutral-100 disabled:opacity-40 disabled:hover:bg-transparent dark:hover:bg-neutral-800";
   return (
     <Popover anchor={element} onClose={onClose} width={240}>
       <div role="menu" aria-label={t("tabs.label")} data-tab-menu>

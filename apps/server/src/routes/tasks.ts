@@ -3,6 +3,7 @@ import { checkTaskInput, t } from "@nibloft/shared";
 import { HttpError, parseBody, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
 import { editContent, readContent } from "../collab.js";
+import { assertDocumentBody } from "../page-types.js";
 import { assertUnlocked } from "../locks.js";
 import { findTaskByKey, findTasks, listTasks, noteTaskChecked, setTaskChecked } from "../tasks.js";
 
@@ -25,6 +26,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const input = parseBody(checkTaskInput, req.body);
     const { page } = requirePageRole(db, user.id, input.pageId, "editor");
+    assertDocumentBody(page);
     assertUnlocked(page);
     const task = findTaskByKey(findTasks(readContent(app.collab, db, input.pageId)), input.key);
     // The page changed since the list was shown: nothing is checked by mistake.

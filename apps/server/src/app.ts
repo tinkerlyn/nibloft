@@ -86,6 +86,7 @@ import { brandingRoutes } from "./routes/branding.js";
 import { getInstanceSettings, loadAppName } from "./settings.js";
 import { brandIndexHtml, brandManifest, getBranding, logoType } from "./branding.js";
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
+import { filePageRoutes } from "./routes/file-pages.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -107,6 +108,7 @@ declare module "fastify" {
   interface FastifyRequest {
     user: UserRow | null;
     tokenScope: TokenScope | null;
+    creationReplay: boolean;
   }
 }
 
@@ -240,6 +242,7 @@ export async function buildApp(opts: {
   });
   app.decorateRequest("user", null);
   app.decorateRequest("tokenScope", null);
+  app.decorateRequest("creationReplay", false);
   const tokenLimiter = rateLimiter(TOKEN_REQUESTS_PER_MINUTE);
   // Reads the text of attached files in the background, for search.
   const extractor = createExtractor(opts.db, opts.config.dataDir, app.log);
@@ -393,8 +396,8 @@ export async function buildApp(opts: {
   // What apps and agents change with a token is logged, for "My account".
   app.addHook("onSend", async (req, reply, payload) => {
     const scope = req.tokenScope;
-    if (!scope || !req.user || reply.statusCode >= 400) return payload;
-    const action = agentAction(req.method, req.routeOptions.url);
+    if (!scope || !req.user || req.creationReplay || reply.statusCode >= 400) return payload;
+    let action = agentAction(req.method, req.routeOptions.url);
     if (!action) return payload;
     const params = req.params as { id?: string; rowId?: string; pageId?: string };
     // The page changed, or the one made (named in the answer).
@@ -412,8 +415,9 @@ export async function buildApp(opts: {
     }
     if (action.endsWith(".create") && typeof payload === "string") {
       try {
-        const body = JSON.parse(payload) as { page?: { id?: string }; database?: { id?: string }; row?: { id?: string } };
+        const body = JSON.parse(payload) as { page?: { id?: string; kind?: string }; database?: { id?: string }; row?: { id?: string } };
         pageId = body.page?.id ?? body.database?.id ?? body.row?.id ?? null;
+        if (req.routeOptions.url === "/api/file-pages" && body.page?.kind === "row") action = "row.create";
       } catch {
         // Not JSON: no page named.
       }
@@ -471,6 +475,7 @@ export async function buildApp(opts: {
   await app.register(invitationRoutes, { prefix: "/api/invitations" });
   await app.register(workspaceRoutes, { prefix: "/api/workspaces" });
   await app.register(pageRoutes, { prefix: "/api/pages" });
+  await app.register(filePageRoutes, { prefix: "/api" });
   await app.register(libraryRoutes, { prefix: "/api/pages" });
   await app.register(commentRoutes, { prefix: "/api" });
   await app.register(syncedBlockRoutes, { prefix: "/api" });

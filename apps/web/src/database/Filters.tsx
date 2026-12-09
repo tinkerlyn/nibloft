@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, ListFilter, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Layers, ListFilter, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import {
   t,
   type MessageKey,
   FILTER_OPERATORS_BY_KIND,
+  PAGE_TYPE_FILTER_ID,
+  PAGE_TYPES,
   RELATIVE_DATES,
   RELATIVE_DIRECTIONS,
   RELATIVE_UNITS,
@@ -30,6 +32,8 @@ import {
 import { Popover } from "./Popover";
 import { PropertyIcon } from "./icons";
 import { formatDateString, parseNumberInput } from "./format";
+import { useCapabilities } from "../lib/capabilities";
+import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { useUserDirectory } from "../lib/queries";
 
 /**
@@ -41,6 +45,7 @@ const control =
   "rounded border border-neutral-200 bg-transparent px-1.5 py-1 outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-900";
 const menuItem = "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800";
 
+const filterTypeLabel = (type: string) => (PAGE_TYPES.some((known) => known === type) ? pageTypeLabel(type) : type);
 const operatorLabel = (op: FilterOperator) => t(`filter.op.${op}` as MessageKey);
 const relativeDateLabel = (key: string) => t(`filter.relative.${key}` as MessageKey);
 const isRelativeDate = (v: unknown): v is string => (RELATIVE_DATES as readonly unknown[]).includes(v);
@@ -60,9 +65,27 @@ function rangeParts(value: unknown): [string | null, string | null] {
   return [a || null, b || null];
 }
 
+type FilterField = DatabaseProperty | { id: typeof PAGE_TYPE_FILTER_ID; type: "page_type"; name: string };
+const pageTypeField = (): FilterField => ({ id: PAGE_TYPE_FILTER_ID, type: "page_type", name: t("filter.pageType") });
+const fieldKind = (field: FilterField, data: Pick<DatabaseData, "rows">) => (field.type === "page_type" ? "page_type" : filterKind(field, data));
+const fieldOf = (data: DatabaseData, id: string) => (id === PAGE_TYPE_FILTER_ID ? pageTypeField() : data.properties.find((p) => p.id === id));
+
+function FieldIcon({ field }: { field: FilterField }) {
+  return field.type === "page_type" ? <Layers size={14} /> : <PropertyIcon type={field.type} />;
+}
+
+function useFilterFields(data: DatabaseData, config: ViewConfig): FilterField[] {
+  const { creatable } = useCapabilities();
+  const properties: FilterField[] = data.properties.filter((p) => p.type !== "button");
+  const usesPageType = [...(config.simpleFilters ?? []), ...(config.filters ?? [])].some((f) => f.propertyId === PAGE_TYPE_FILTER_ID);
+  if (usesPageType || creatable.some((type) => type !== "document") || data.rows.some((row) => row.pageType != null && row.pageType !== "document"))
+    properties.push(pageTypeField());
+  return properties;
+}
+
 /** A new filter on a column, with its first condition. */
-export function newFilter(prop: DatabaseProperty, data: Pick<DatabaseData, "rows">): ViewFilter {
-  return { propertyId: prop.id, operator: FILTER_OPERATORS_BY_KIND[filterKind(prop, data)][0]!, value: null };
+export function newFilter(prop: FilterField, data: Pick<DatabaseData, "rows">): ViewFilter {
+  return { propertyId: prop.id, operator: FILTER_OPERATORS_BY_KIND[fieldKind(prop, data)][0]!, value: null };
 }
 
 /** A filter with another condition, keeping what still makes sense of its value. */
@@ -82,7 +105,7 @@ export function withOperator(f: ViewFilter, kind: FilterKind, operator: FilterOp
 }
 
 /** Short text of a filter for its chip ("" while it has no value). */
-function useFilterSummary(prop: DatabaseProperty, kind: FilterKind, f: ViewFilter, data: DatabaseData): string {
+function useFilterSummary(prop: FilterField, kind: FilterKind, f: ViewFilter, data: DatabaseData): string {
   const users = useUserDirectory();
   if (VALUELESS_OPERATORS.includes(f.operator)) return operatorLabel(f.operator);
   if (!isActiveFilter(f, data)) {
@@ -103,8 +126,13 @@ function useFilterSummary(prop: DatabaseProperty, kind: FilterKind, f: ViewFilte
       }
       return f.operator === "is" ? dateLabel(String(v)) : withOp(dateLabel(String(v)));
     }
+    case "page_type": {
+      const label = filterTypeLabel(String(v));
+      return f.operator === "is" ? label : withOp(label);
+    }
     case "select":
     case "multi_select": {
+      if (prop.type === "page_type") return "";
       const name = prop.config.options?.find((o) => o.id === v)?.name ?? String(v);
       return f.operator === "is" || f.operator === "contains" ? name : withOp(name);
     }
@@ -144,7 +172,7 @@ export function FilterBar({
   const [adding, setAdding] = useState<HTMLElement | null>(null);
   const setSimple = (next: ViewFilter[]) => onChange({ simpleFilters: next });
 
-  const addSimple = (prop: DatabaseProperty) => {
+  const addSimple = (prop: FilterField) => {
     setAdding(null);
     setSimple([...simple, newFilter(prop, data)]);
     setFocus(simple.length);
@@ -159,7 +187,7 @@ export function FilterBar({
   return (
     <div className="flex w-full basis-full flex-wrap items-center gap-1.5 pt-1" role="toolbar" aria-label={t("view.filter")}>
       {simple.map((f, i) => {
-        const prop = data.properties.find((p) => p.id === f.propertyId);
+        const prop = fieldOf(data, f.propertyId);
         if (!prop) return null;
         return (
           <SimpleFilterChip
@@ -227,7 +255,7 @@ function SimpleFilterChip({
   onToAdvanced,
 }: {
   data: DatabaseData;
-  prop: DatabaseProperty;
+  prop: FilterField;
   filter: ViewFilter;
   editable: boolean;
   open: boolean;
@@ -239,13 +267,13 @@ function SimpleFilterChip({
 }) {
   // State, not a ref: the popover opened right after the chip is added needs the chip in the page.
   const [el, setEl] = useState<HTMLButtonElement | null>(null);
-  const kind = filterKind(prop, data);
+  const kind = fieldKind(prop, data);
   const summary = useFilterSummary(prop, kind, filter, data);
   const active = isActiveFilter(filter, data);
   return (
     <>
       <button ref={setEl} disabled={!editable} aria-expanded={open} onClick={() => (open ? onClose() : onOpen())} className={chipClass(active)}>
-        <PropertyIcon type={prop.type} />
+        <FieldIcon field={prop} />
         <span className="max-w-40 truncate font-medium">{prop.name}</span>
         {summary && <span className="max-w-56 truncate">: {summary}</span>}
         {editable && <ChevronDown size={13} className={`shrink-0 opacity-70 transition-transform duration-200 ${open ? "rotate-180" : ""}`} />}
@@ -259,7 +287,7 @@ function SimpleFilterChip({
           </div>
           {!VALUELESS_OPERATORS.includes(filter.operator) && (
             <div className="px-1 pb-1">
-              <FilterValue prop={prop} kind={kind} filter={filter} onChange={(value) => onChange({ ...filter, value })} />
+              <FieldValue data={data} prop={prop} kind={kind} filter={filter} onChange={(value) => onChange({ ...filter, value })} />
             </div>
           )}
         </Popover>
@@ -346,14 +374,14 @@ export function AddFilterMenu({
   data: DatabaseData;
   config: ViewConfig;
   onClose: () => void;
-  onAdd: (prop: DatabaseProperty) => void;
+  onAdd: (prop: FilterField) => void;
   onAdvanced: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const used = new Set((config.simpleFilters ?? []).map((f) => f.propertyId));
   const q = norm(query.trim());
-  const list = data.properties.filter((p) => p.type !== "button" && !used.has(p.id) && norm(p.name).includes(q));
+  const list = useFilterFields(data, config).filter((p) => !used.has(p.id) && norm(p.name).includes(q));
   const rules = (config.filters ?? []).length;
   const onKey = (e: ReactKeyboardEvent) => {
     if (e.key === "ArrowDown") setActive((i) => Math.min(i + 1, list.length - 1));
@@ -387,7 +415,7 @@ export function AddFilterMenu({
             className={`${menuItem} ${i === active ? "bg-neutral-100 dark:bg-neutral-800" : ""}`}
           >
             <span className="text-neutral-500">
-              <PropertyIcon type={p.type} />
+              <FieldIcon field={p} />
             </span>
             <span className="truncate">{p.name}</span>
           </button>
@@ -462,7 +490,7 @@ function AdvancedFilterEditor({
 }) {
   const filters = config.filters ?? [];
   const mode = config.filterMode ?? "and";
-  const properties = data.properties.filter((p) => p.type !== "button");
+  const properties = useFilterFields(data, config);
   const setFilters = (next: ViewFilter[]) => onChange({ filters: next });
   const replace = (i: number, next: ViewFilter) => setFilters(filters.map((f, j) => (j === i ? next : f)));
 
@@ -471,8 +499,8 @@ function AdvancedFilterEditor({
       <div className="px-1 text-xs font-medium text-neutral-500">{t("filter.advanced")}</div>
       {!filters.length && <p className="px-1 text-neutral-500">{t("filter.none")}</p>}
       {filters.map((f, i) => {
-        const prop = data.properties.find((p) => p.id === f.propertyId);
-        const kind = prop ? filterKind(prop, data) : "text";
+        const prop = fieldOf(data, f.propertyId);
+        const kind = prop ? fieldKind(prop, data) : "text";
         return (
           <div key={i} role="group" aria-label={t("filter.number", { n: i + 1 })} className="flex items-center gap-1.5">
             <div className="w-14 shrink-0 text-right text-neutral-500">
@@ -501,7 +529,7 @@ function AdvancedFilterEditor({
                 replace(
                   i,
                   newFilter(
-                    data.properties.find((x) => x.id === e.target.value)!,
+                    properties.find((x) => x.id === e.target.value)!,
                     data,
                   ),
                 )
@@ -528,7 +556,7 @@ function AdvancedFilterEditor({
             </select>
             <div className="min-w-0 flex-1">
               {prop && !VALUELESS_OPERATORS.includes(f.operator) && (
-                <FilterValue compact prop={prop} kind={kind} filter={f} onChange={(value) => replace(i, { ...f, value })} />
+                <FieldValue compact data={data} prop={prop} kind={kind} filter={f} onChange={(value) => replace(i, { ...f, value })} />
               )}
             </div>
             <button
@@ -562,6 +590,85 @@ function AdvancedFilterEditor({
 }
 
 // ---------- Values ----------
+
+function FieldValue({
+  prop,
+  kind,
+  filter,
+  onChange,
+  compact,
+  data,
+}: {
+  prop: FilterField;
+  kind: FilterKind;
+  filter: ViewFilter;
+  onChange: (value: ViewFilter["value"]) => void;
+  compact?: boolean;
+  data: DatabaseData;
+}) {
+  if (prop.type === "page_type") return <PageTypeValue data={data} value={filter.value} onChange={onChange} />;
+  return <FilterValue prop={prop} kind={kind} filter={filter} onChange={onChange} compact={compact} />;
+}
+
+function PageTypeValue({ data, value, onChange }: { data: DatabaseData; value?: ViewFilter["value"]; onChange: (value: string) => void }) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const capabilities = useCapabilities();
+  const options = [
+    ...new Set([
+      "document",
+      ...capabilities.creatable,
+      ...data.rows.map((row) => row.pageType ?? "document"),
+      ...(typeof value === "string" && value ? [value] : []),
+    ]),
+  ];
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={t("filter.value")}
+        aria-haspopup="menu"
+        aria-expanded={!!anchor}
+        onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
+        className={`${control} flex w-full items-center gap-1.5 text-left`}
+      >
+        {value ? (
+          <>
+            <PageTypeIcon type={String(value)} className="size-3.5 shrink-0" />
+            <span className="truncate">{filterTypeLabel(String(value))}</span>
+          </>
+        ) : (
+          t("common.choose")
+        )}
+        <ChevronDown size={12} className="ml-auto shrink-0" />
+      </button>
+      {anchor && (
+        <Popover anchor={anchor} onClose={() => setAnchor(null)} width={205}>
+          <div role="menu" aria-label={t("filter.pageType")}>
+            {options.map((type, i) => (
+              <button
+                key={type}
+                type="button"
+                role="menuitemradio"
+                aria-checked={value === type}
+                autoFocus={i === 0}
+                className={menuItem}
+                onClick={() => {
+                  anchor.focus();
+                  setAnchor(null);
+                  onChange(type);
+                }}
+              >
+                <PageTypeIcon type={type} className="size-4 shrink-0" />
+                <span className="truncate">{filterTypeLabel(type)}</span>
+                {value === type && <Check size={14} className="ml-auto shrink-0" />}
+              </button>
+            ))}
+          </div>
+        </Popover>
+      )}
+    </>
+  );
+}
 
 /** Text typed in a filter, saved after a short pause so each key press doesn't save the view. */
 function DebouncedInput({ value, onChange, numeric }: { value: string; onChange: (v: string | number | null) => void; numeric?: boolean }) {

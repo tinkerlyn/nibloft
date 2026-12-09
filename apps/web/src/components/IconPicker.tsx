@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ImagePlus, Shuffle, SmilePlus, X } from "lucide-react";
 import { CUSTOM_ICON_PREFIX, currentLocale, ICON_MAX_BYTES, t, type CustomIcon, type Locale } from "@nibloft/shared";
@@ -61,12 +61,33 @@ export function remember(icon: string) {
   }
 }
 
-export function IconPicker({ icon, editable, onChange }: { icon: string | null; editable: boolean; onChange: (icon: string | null) => void }) {
+export function IconPicker({
+  icon,
+  editable,
+  onChange,
+  compact,
+}: {
+  icon: string | null;
+  editable: boolean;
+  onChange: (icon: string | null) => void;
+  compact?: ReactNode;
+}) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  if (!editable && !icon) return null;
+  if (!editable && !icon && !compact) return null;
   return (
-    <div className="mb-2">
-      {icon ? (
+    <div className={compact ? "shrink-0" : "mb-2"}>
+      {compact && !editable ? (
+        <span className="grid size-8 place-items-center text-lg">{pageIcon(icon) ?? compact}</span>
+      ) : compact ? (
+        <button
+          type="button"
+          className="grid size-8 place-items-center rounded text-lg hover:bg-neutral-100 focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:bg-neutral-800"
+          aria-label={t(icon ? "icon.change" : "icon.add")}
+          onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
+        >
+          {pageIcon(icon) ?? compact}
+        </button>
+      ) : icon ? (
         <button
           disabled={!editable}
           onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}

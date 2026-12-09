@@ -69,8 +69,7 @@ export function createRecurrences(app: FastifyInstance) {
     }
     const parent = rule.parentId ? getPageMeta(db, rule.parentId) : null;
     if (!parent) throw new Error("The page to put them in is gone.");
-    const made = await call<{ page: { id: string } }>(author.id, locale, "POST", "/pages", { workspaceId: parent.workspaceId, parentId: parent.id, title });
-    await call(author.id, locale, "POST", `/pages/${made.page.id}/apply-template`, { templateId: template.id });
+    await call(author.id, locale, "POST", "/pages", { workspaceId: parent.workspaceId, parentId: parent.id, title, templateId: template.id });
   }
 
   let running = false;

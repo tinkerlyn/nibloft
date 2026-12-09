@@ -1,10 +1,11 @@
+import { assertDocumentBody, isTypedPage } from "./page-types.js";
 import type { FastifyInstance } from "fastify";
 import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
 import type {} from "@fastify/websocket";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
 import { atLeast, drawingText, linkCards } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
 import { guestsAllowed, isGuest } from "./guests.js";
@@ -150,6 +151,10 @@ export function createCollab(db: Db) {
   const lastEditors = new Map<string, string>();
   // Set by the app: what else to do once a page's content is saved.
   const storeHooks: { onStored?: (pageId: string, json: ProseMirrorNode) => void } = {};
+  function requireDocumentRoom(id: string) {
+    const page = db.select({ id: pages.id, kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, id)).get();
+    if (page) assertDocumentBody(page);
+  }
   const hocuspocus = new Hocuspocus<CollabContext>({
     debounce: 1500,
     maxDebounce: 10000,
@@ -158,11 +163,13 @@ export function createCollab(db: Db) {
     async onAuthenticate({ context, documentName, connectionConfig }) {
       const role = getPageRole(db, context.userId, documentName);
       if (!atLeast(role, "viewer")) throw new Error("forbidden");
+      requireDocumentRoom(documentName);
       // Viewers and commenters receive updates but cannot send any; nor can anyone while the page is locked.
       connectionConfig.readOnly = !atLeast(role, "editor") || isLocked(db, documentName);
     },
 
     async onLoadDocument({ document, documentName }) {
+      requireDocumentRoom(documentName);
       const row = db.select({ state: pages.contentState, json: pages.contentJson }).from(pages).where(eq(pages.id, documentName)).get();
       if (row?.state) Y.applyUpdate(document, new Uint8Array(row.state));
       // The content as it was before anyone edits it, if the history doesn't have it yet.
@@ -180,6 +187,12 @@ export function createCollab(db: Db) {
     },
 
     async onStoreDocument({ document, documentName }) {
+      const row = db.select({ kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, documentName)).get();
+      if (!row || isTypedPage(row)) {
+        editors.delete(documentName);
+        lastEditors.delete(documentName);
+        return;
+      }
       const { state, json, text } = encodeContent(document);
       db.update(pages)
         .set({ contentState: state, contentJson: json, contentText: text, updatedAt: new Date(), ...(lastEditors.has(documentName) ? { updatedBy: lastEditors.get(documentName) } : {}) })
@@ -266,23 +279,37 @@ export async function registerCollabRoute(app: FastifyInstance, collab: Collab) 
  * (devices that edited offline still merge their changes with it).
  */
 export async function editContent(collab: Collab, db: Db, pageId: string, change: (doc: Y.Doc) => void) {
+  const row = db.select({ id: pages.id, kind: pages.kind, pageType: pages.pageType, state: pages.contentState }).from(pages).where(eq(pages.id, pageId)).get();
+  if (row) assertDocumentBody(row);
   if (collab.documents.has(pageId)) {
     const connection = await collab.openDirectConnection(pageId);
     await connection.transact(change);
     await connection.disconnect();
     return;
   }
-  const y = new Y.Doc();
-  const row = db.select({ state: pages.contentState }).from(pages).where(eq(pages.id, pageId)).get();
-  if (row?.state) Y.applyUpdate(y, new Uint8Array(row.state));
-  change(y);
-  const { state, json, text } = encodeContent(y);
-  db.update(pages)
-    .set({ contentState: state, contentJson: json, contentText: text })
-    .where(eq(pages.id, pageId))
-    .run();
-  syncReminders(db, pageId, json);
+  const json = editStoredContent(db, pageId, row?.state ?? null, change);
   collab.storeHooks.onStored?.(pageId, json);
+}
+
+function editStoredContent(db: DbLike, pageId: string, previous: Buffer | null, change: (doc: Y.Doc) => void) {
+  const y = new Y.Doc();
+  try {
+    if (previous) Y.applyUpdate(y, new Uint8Array(previous));
+    change(y);
+    const { state, json, text } = encodeContent(y);
+    db.update(pages).set({ contentState: state, contentJson: json, contentText: text }).where(eq(pages.id, pageId)).run();
+    syncReminders(db, pageId, json);
+    return json;
+  } finally {
+    y.destroy();
+  }
+}
+
+/** Initial content for a new page or template copy, before it is visible to an editor. */
+export function writeInitialContent(tx: DbLike, pageId: string, content: ProseMirrorNode) {
+  const page = tx.select().from(pages).where(eq(pages.id, pageId)).get()!;
+  assertDocumentBody(page);
+  return editStoredContent(tx, pageId, page.contentState, (y) => setProsemirrorJSON(y, content));
 }
 
 /** Replaces a page's content. */

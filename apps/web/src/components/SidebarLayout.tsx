@@ -1,18 +1,11 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { ChevronsLeft, ChevronsRight, Menu } from "lucide-react";
 import { isMac } from "./QuickCapture";
 import { t } from "@nibloft/shared";
 import { usePane } from "../lib/panes";
+
+import { SurfaceFocusContext } from "../page-types/focus";
 
 interface SidebarState {
   /** Opens the drawer on phones. */
@@ -33,8 +26,7 @@ const WIDTH_KEY = "nibloft-sidebar-width";
 const DEFAULT_WIDTH = 256;
 const MIN_WIDTH = 200;
 const MAX_WIDTH = 480;
-const clampWidth = (w: number) =>
-  Math.round(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, w)));
+const clampWidth = (w: number) => Math.round(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, w)));
 
 function readWidth() {
   try {
@@ -69,6 +61,11 @@ export function SidebarLayout({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const surfaceFocus = useMemo(() => ({ focused, setFocused }), [focused]);
+  useEffect(() => {
+    if (focused) setOpen(false);
+  }, [focused]);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [width, setWidth] = useState(readWidth);
   const [resizing, setResizing] = useState(false);
@@ -173,15 +170,7 @@ export function SidebarLayout({
   const onHandleKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const step = e.shiftKey ? 48 : 16;
     const next =
-      e.key === "ArrowLeft"
-        ? width - step
-        : e.key === "ArrowRight"
-          ? width + step
-          : e.key === "Home"
-            ? MIN_WIDTH
-            : e.key === "End"
-              ? MAX_WIDTH
-              : null;
+      e.key === "ArrowLeft" ? width - step : e.key === "ArrowRight" ? width + step : e.key === "Home" ? MIN_WIDTH : e.key === "End" ? MAX_WIDTH : null;
     if (next === null) {
       if (e.key === "Enter" || e.key === " ") (e.preventDefault(), toggle());
       return;
@@ -208,23 +197,13 @@ export function SidebarLayout({
         className={`flex h-full overflow-hidden print:block print:h-auto print:overflow-visible ${resizing ? "cursor-col-resize select-none" : ""}`}
         style={{ "--sidebar-w": `${width}px` } as React.CSSProperties}
       >
-        {open && (
-          <div
-            className="nt-backdrop fixed inset-0 z-40 bg-black/30 md:hidden"
-            onClick={() => setOpen(false)}
-            aria-hidden
-          />
-        )}
+        {open && !focused && <div className="nt-backdrop fixed inset-0 z-40 bg-black/30 md:hidden" onClick={() => setOpen(false)} aria-hidden />}
         {/* Put away: hovering the left edge brings it out. */}
-        {collapsed && (
-          <div
-            className="fixed inset-y-0 left-0 z-40 hidden w-2 md:block"
-            onMouseEnter={() => peek(true)}
-            onMouseLeave={() => peek(false)}
-            aria-hidden
-          />
+        {collapsed && !focused && (
+          <div className="fixed inset-y-0 left-0 z-40 hidden w-2 md:block" onMouseEnter={() => peek(true)} onMouseLeave={() => peek(false)} aria-hidden />
         )}
         <aside
+          style={focused ? { display: "none" } : undefined}
           aria-label={t("sidebar.label")}
           inert={collapsed && !peeking && !open ? true : undefined}
           onMouseEnter={collapsed ? () => peek(true) : undefined}
@@ -239,11 +218,7 @@ export function SidebarLayout({
             data-sidebar-toggle
             className="absolute top-3 right-2 z-10 hidden rounded-md bg-neutral-50 p-1 text-neutral-500 opacity-0 transition-opacity group-hover/sidebar:opacity-100 hover:bg-neutral-200 focus-visible:opacity-100 md:block dark:bg-neutral-950 dark:hover:bg-neutral-800"
           >
-            {collapsed ? (
-              <ChevronsRight size={18} />
-            ) : (
-              <ChevronsLeft size={18} />
-            )}
+            {collapsed ? <ChevronsRight size={18} /> : <ChevronsLeft size={18} />}
           </button>
           {sidebar}
           {/* The edge, to resize or put away (wide screens). */}
@@ -268,13 +243,14 @@ export function SidebarLayout({
         </aside>
         <div
           className={`hidden shrink-0 md:block print:hidden ${resizing ? "" : "transition-[width] duration-(--nt-dur-slow) ease-(--nt-ease-in-out)"} ${collapsed ? "w-0" : "w-(--sidebar-w)"}`}
+          style={focused ? { display: "none" } : undefined}
           aria-hidden
         />
         <div className="flex min-w-0 flex-1 flex-col print:block">
-          {top}
+          {top && <div hidden={focused}>{top}</div>}
           {/* Not scrolled itself: each pane of the split view scrolls (components/SplitView.tsx). */}
           <main ref={main} className="min-h-0 min-w-0 flex-1 overflow-hidden print:overflow-visible">
-            {children}
+            <SurfaceFocusContext.Provider value={surfaceFocus}>{children}</SurfaceFocusContext.Provider>
           </main>
         </div>
       </div>
@@ -295,11 +271,7 @@ export function MenuButton({ className = "" }: { className?: string }) {
   if (!ctx || side) return null;
   return (
     <button
-      onClick={() =>
-        window.matchMedia?.("(min-width: 768px)").matches
-          ? ctx.toggle()
-          : ctx.open()
-      }
+      onClick={() => (window.matchMedia?.("(min-width: 768px)").matches ? ctx.toggle() : ctx.open())}
       onMouseEnter={() => ctx.collapsed && ctx.peek(true)}
       onMouseLeave={() => ctx.collapsed && ctx.peek(false)}
       aria-label={t("sidebar.open")}

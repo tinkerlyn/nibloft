@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { pages, syncLinks } from "../src/db/schema.js";
 import os from "node:os";
 import path from "node:path";
 import { buildApp } from "../src/app.js";
@@ -97,6 +100,24 @@ describe("desktop app: linking a space of a server", () => {
     await onServer.patch(`/api/pages/${page}`, { title: "Vacances d'été" });
     await onLocal.post(`/api/desktop/sync/${ws}/now`);
     expect((await onLocal.get(`/api/pages/${page}`)).json().page.title).toBe("Vacances d'été");
+  });
+
+  it("keeps local edits and both cursors when the server requires typed-page support", async () => {
+    const ws = (await onServer.post("/api/workspaces", { name: "Study" })).json().workspace.id;
+    await link(ws);
+    const pending = await onLocal.createPage(ws, "Offline notes");
+    const id = randomUUID();
+    server.db.insert(pages).values({ id, workspaceId: ws, pageType: "notebook", title: "Typed notes" }).run();
+    const cursors = () =>
+      local.db.select({ pulledSeq: syncLinks.pulledSeq, pushedSeq: syncLinks.pushedSeq }).from(syncLinks).where(eq(syncLinks.workspaceId, ws)).get();
+    const before = cursors();
+    const response = await onLocal.post(`/api/desktop/sync/${ws}/now`);
+    expect(response.json().links[0]).toMatchObject({ lastError: "sync_page_types_unsupported", pending: expect.any(Number) });
+    expect(response.json().links[0].pending).toBeGreaterThan(0);
+    expect(cursors()).toEqual(before);
+    expect((await onLocal.get(`/api/pages/${pending}`)).statusCode).toBe(200);
+    expect((await onServer.get(`/api/pages/${pending}`)).statusCode).toBe(404);
+    expect((await onLocal.get(`/api/pages/${id}`)).statusCode).toBe(404);
   });
 
   it("brings the server's personal space as a space of its own", async () => {

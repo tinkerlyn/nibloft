@@ -61,11 +61,14 @@ Ids are UUIDs. Dates are ISO 8601.
 | Request | What it does |
 | --- | --- |
 | `GET /api/auth/me` | The token's user. |
+| `GET /api/capabilities` | Body types the server supports and allows creating. |
 | `GET /api/users` | The people you work with (`id`, `name`, `email`), for person columns and mentions: those who share a space or a page with you. Administrators get everyone. |
 | `GET /api/workspaces` | The token's spaces, with your role in each (`viewer` with a read-only token). |
 | `GET /api/workspaces/:id/pages` | Every page and database of a space (`id`, `parentId`, `kind`, `title`, `icon`, `position`…). Database rows are not listed: query their database. |
-| `GET /api/pages/:id` | A page's details: title, icon, cover, `kind` (`page`, `database` or `row`), your role, breadcrumb. |
-| `POST /api/pages` | Creates a page: `{ "workspaceId", "parentId": null, "title", "icon"?, "markdown"? }` (or `content`, see below). A subpage gets a link at the end of its parent, unless `"linkInParent": false`. |
+| `GET /api/pages/:id` | A page's frame, including structural `kind`, `pageType`, your role and the breadcrumb you can see. |
+| `GET /api/pages/:id/body` | An authorized, versioned descriptor of the page or row body. |
+| `POST /api/file-pages` | Creates a File page or database row from a PDF. Multipart fields precede the `file` part. Requires `Idempotency-Key`. Returns `201 { page, body }` or `200` for a matching replay. See [the File creation contract](PAGE_TYPES.md#create-a-file-page-or-row). |
+| `POST /api/pages` | Creates a page: `{ "workspaceId", "parentId": null, "title", "icon"?, "pageType"?, "markdown"?, "templateId"? }` (or `content`, see below). Use `templateId` to copy a readable Document template and its children together. A subpage gets a link at the end of its parent, unless `"linkInParent": false`. |
 | `PATCH /api/pages/:id` | Changes `title`, `icon`, `cover` (`https://…` image) and its `coverCredit`, `fullWidth`, `propertiesView` (rows: `all`, `filled` or `hidden`), `locked`. While a page is locked, changes to its content, title, icon or cover (and, for a database, to its columns, views and templates) answer `423 Locked`. |
 | `POST /api/pages/:id/move` | Moves it: `{ "parentId": "…" or null, "index"?, "workspaceId"? }`. A line holding only a link to it moves with it, from the old parent to the end of the new one. With `workspaceId`, it goes to another space with all its subpages (owners and editors of both spaces only; `parentId` must then be a page of that space, or null). |
 | `DELETE /api/pages/:id` | Moves it to the trash, with its subpages. |
@@ -82,8 +85,13 @@ An `icon` is an emoji, or `icon:<id>` for an image uploaded in the icon picker: 
 
 ## Page content
 
-Pages and database rows have content. It is read and written as **Markdown**, or as the editor's JSON
-(ProseMirror) for everything Markdown can't say.
+Document pages and rows use **Markdown** and ProseMirror JSON. Check `pageType` before using the content or history APIs.
+Pages with other bodies return `409 unsupported_page_type` with their type and a `body` URL after access is checked. Sending
+The JSON page and row creation routes accept an optional `Idempotency-Key`. A keyed creation returns `201`, and an identical retry returns `200` with the same ID.
+Published File pages provide a URL at `GET /api/public/:token/pages/:pageId/file` for the original PDF with range requests and the same public-link checks.
+
+`pageType` in a page or row update returns `409 page_type_immutable`. See [Page types](PAGE_TYPES.md) for wire examples,
+creation switches and compatibility with older clients.
 
 | Request | What it does |
 | --- | --- |
@@ -125,7 +133,7 @@ A database is a page of kind `database`; its rows are pages of kind `row`, with 
 | `GET /api/databases/:id?page=…&block=…` | The same database as shown in a linked view: `views` are those of the block `block` (its `linkId`) in the page `page`, made from the database's first view the first time. |
 | `POST /api/databases/:id/query` | Rows filtered and sorted, a page at a time (below). |
 | `POST /api/databases` | Creates one: `{ "workspaceId", "parentId": null, "title" }`. |
-| `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "markdown"?, "after"? }`. With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. |
+| `POST /api/databases/:id/rows` | Adds a row: `{ "values": { … }, "pageType"?, "markdown"?, "after"? }`. With `after` (a row id, or `null` for first), the row is placed right after that row instead of last. |
 | `PATCH /api/databases/:id/rows/:rowId` | Changes cells: `{ "values": { … } }` (cells not named stay as they are; `null` empties one). |
 | `POST /api/databases/:id/rows/:rowId/duplicate` | Copies a row (cells, content, subpages, files) right after it. |
 | `POST /api/databases/:id/rows/:rowId/move` | Changes the manual order of the rows: `{ "after": rowId \| null }` (`null`: first). Views without a sort show this order. |
@@ -194,7 +202,7 @@ Operators, by column type:
 | --- | --- |
 | `POST /api/pages/:id/attachments` | Uploads a file (`multipart/form-data`, field `file`): `{ "attachment": { "id", "filename", "url" } }`. Put its `url` in the content (`![photo](/api/attachments/…)`) or in a file column. |
 | `GET /api/attachments/:id` | Downloads it (`?download` to save it under its name). An image with `?w=640` comes back at most that wide (320, 640, 1280 or 1920: the next one up), as a compressed WebP; the original when it can't be made smaller. |
-| `GET /api/attachments/:id/info` | What the reader needs: `{ "file": { "id", "filename", "mimeType", "size", "sha256", "pageCount", "url", "createdAt" }, "page": { "id", "title", "icon", "kind" }, "workspace": { "id", "name", "kind" }, "permissions": { "role", "canAnnotate", "canEditAll" } }`. `pageCount` is null when the server can't count the pages (not a PDF, no poppler). |
+| `GET /api/attachments/:id/info` | What the reader needs: `{ "file": { "id", "filename", "mimeType", "size", "sha256", "pageCount", "url", "createdAt" }, "page": { "id", "title", "icon", "kind", "pageType" }, "workspace": { "id", "name", "kind" }, "permissions": { "role", "canAnnotate", "canEditAll" } }`. `pageCount` is null when the server can't count the pages (not a PDF, no poppler). |
 | `GET /api/attachments/:id/thumbnail?page=0&width=320` | A zero-based PDF page as a PNG. The longest edge is capped at a size from 160, 320, 640, 1280 or 1920 pixels. A positive integer width rounds up to the next size and clamps at 1920. Invalid parameters or a page outside the PDF return 400. A file that cannot be read as a PDF returns 404. Missing Poppler tools return 501. Each user can make 60 requests per minute (429 beyond that). A busy render queue returns 503. |
 
 ### Annotations
@@ -218,6 +226,22 @@ else's the "editor" role. The full protocol (anchors, sync, conflicts, limits) i
 
 A read-only token can read all of it; writing needs a read-and-write token. Changes made with a token show in its
 activity as `annotation.set` and `annotation.remove`.
+
+### File-page ZIP interchange
+
+With a session, `GET /api/pages/:id/export` and `GET /api/workspaces/:id/export` download the readable page or space as a ZIP. The response
+header `Nibloft-File-Interchange: 1` signals the original PDFs and versioned manifest described in [Page types](PAGE_TYPES.md). Missing or
+damaged required PDFs return `409 file_body_unavailable`.
+
+Send a multipart `POST /api/import/files` with `workspaceId` and optional `parentId` before the file part. A ZIP with the root
+`nibloft-export.json` manifest imports File pages under the parent or File rows into the destination database. Submit a manifest archive
+on its own. Authentication accepts a session or a write token scoped to the destination space. A viewer or a token outside its scope
+receives `404 not_found`.
+
+The POST returns `{ "job": { … } }`. Poll `GET /api/import/files?workspaceId=…` for the caller's latest job and reports of unmapped
+cells. A failed manifest job has a localized `error` and a machine-readable `errorCode`. Use a session to trash the created pages and rows with
+`POST /api/import/files/:id/undo` while the job remains available.
+
 
 ## Automations
 
