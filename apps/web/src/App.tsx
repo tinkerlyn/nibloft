@@ -13,6 +13,7 @@ import { PublicFormPage } from "./pages/PublicFormPage";
 import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
 import { t } from "@nibloft/shared";
 import { placeRoutes } from "./routes";
+import { returnAfterLogin } from "./lib/login-return";
 
 // The Notebook surface alone on a memory store, for development (src/surface/dev). The constant condition lets the
 // production build drop it entirely.
@@ -90,6 +91,8 @@ function PrivateApp() {
 
   return (
     <Routes>
+      {/* Signed in while the login page was open: go where the visitor was headed (a consent page, a shared link). */}
+      <Route path="/login" element={<Navigate to={returnAfterLogin(location.state)} replace />} />
       <Route path="/oauth/authorize" element={<OauthAuthorizePage />} />
       {/* The setup assistant takes the whole screen, without the sidebar. */}
       {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}
