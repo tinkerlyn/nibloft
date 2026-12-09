@@ -108,7 +108,9 @@ jobs:
 
   docker-image:
     needs: test
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    # `changes` is skipped on a push, and a job is skipped when a job anywhere in its chain of needs was skipped,
+    # unless its condition names a status itself. So this asks for the result of the tests directly.
+    if: ${{ !cancelled() && needs.test.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     # One image build at a time per branch or tag, so that "main" never goes back to an older commit. A build still
     # waiting when a newer commit's build arrives is dropped (GitHub keeps one waiting), so after a quick series of
