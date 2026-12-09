@@ -1,0 +1,204 @@
+{
+  "nodes": {
+    "doc": {
+      "content": "block+"
+    },
+    "paragraph": {
+      "content": "inline*",
+      "group": "block",
+      "attrs": {
+        "textAlign": {
+          "default": null
+        },
+        "color": {
+          "default": null
+        },
+        "blockId": {
+          "default": null
+        },
+        "editedBy": {
+          "default": null
+        },
+        "editedByName": {
+          "default": null
+        },
+        "editedAt": {
+          "default": null
+        }
+      }
+    },
+    "text": {
+      "group": "inline"
+    },
+    "heading": {
+      "content": "inline*",
+      "group": "block",
+      "defining": true,
+      "attrs": {
+        "textAlign": {
+          "default": null
+        },
+        "color": {
+          "default": null
+        },
+        "blockId": {
+          "default": null
+        },
+        "editedBy": {
+          "default": null
+        },
+        "editedByName": {
+          "default": null
+        },
+        "editedAt": {
+          "default": null
+        },
+        "level": {
+          "default": 1
+        }
+      }
+    },
+    "bulletList": {
+      "content": "listItem+",
+      "group": "block list",
+      "attrs": {
+        "blockId": {
+          "default": null
+        }
+      }
+    },
+    "orderedList": {
+      "content": "listItem+",
+      "group": "block list",
+      "attrs": {
+        "blockId": {
+          "default": null
+        },
+        "start": {
+          "default": 1
+        },
+        "type": {
+          "default": null
+        }
+      }
+    },
+    "listItem": {
+      "content": "paragraph block*",
+      "defining": true,
+      "attrs": {
+        "color": {
+          "default": null
+        },
+        "blockId": {
+          "default": null
+        }
+      }
+    },
+    "taskList": {
+      "content": "taskItem+",
+      "group": "block list",
+      "attrs": {
+        "blockId": {
+          "default": null
+        }
+      }
+    },
+    "taskItem": {
+      "content": "paragraph block*",
+      "defining": true,
+      "attrs": {
+        "color": {
+          "default": null
+        },
+        "blockId": {
+          "default": null
+        },
+        "checked": {
+          "default": false
+        },
+        "repeat": {
+          "default": null
+        },
+        "repeatAt": {
+          "default": null
+        }
+      }
+    },
+    "blockquote": {
+      "content": "block+",
+      "group": "block",
+      "defining": true,
+      "attrs": {
+        "color": {
+          "default": null
+        },
+        "blockId": {
+          "default": null
+        }
+      }
+    },
+    "horizontalRule": {
+      "group": "block",
+      "attrs": {
+        "blockId": {
+          "default": null
+        }
+      }
+    },
+    "hardBreak": {
+      "group": "inline",
+      "inline": true,
+      "selectable": false,
+      "linebreakReplacement": true
+    }
+  },
+  "marks": {
+    "link": {
+      "inclusive": true,
+      "attrs": {
+        "href": {
+          "default": null
+        },
+        "target": {
+          "default": "_blank"
+        },
+        "rel": {
+          "default": "noopener noreferrer nofollow"
+        },
+        "class": {
+          "default": null
+        },
+        "title": {
+          "default": null
+        },
+        "icon": {
+          "default": null
+        }
+      }
+    },
+    "bold": {},
+    "code": {
+      "excludes": "_",
+      "code": true
+    },
+    "italic": {},
+    "strike": {},
+    "underline": {},
+    "textColor": {
+      "inclusive": false,
+      "attrs": {
+        "color": {
+          "default": null
+        }
+      }
+    },
+    "highlight": {
+      "inclusive": false,
+      "attrs": {
+        "color": {
+          "default": "yellow"
+        }
+      }
+    }
+  }
+}

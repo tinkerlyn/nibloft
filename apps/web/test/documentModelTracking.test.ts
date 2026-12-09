@@ -1,0 +1,167 @@
+import { getExtensionField } from "@tiptap/core";
+import { type Node as PMNode } from "@tiptap/pm/model";
+import { liftListItem, sinkListItem, wrapInList } from "@tiptap/pm/schema-list";
+import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import * as Y from "yjs";
+import { expect, test, vi } from "vitest";
+import { EditTracking } from "../src/editor/blockAttrs";
+import { apply, bindDocument, blocksInOrder, clone, enter, normalizedWire, schema, serialized, webDoc, webPeer } from "./documentModelHarness";
+import type { EditIntent } from "../../../packages/document-model/src/index";
+
+vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
+
+const NOW = 1_000_000;
+type Stamp = "none" | "same-recent" | "other-recent" | "same-old";
+const stampAttrs = (kind: Stamp) =>
+  kind === "none"
+    ? {}
+    : kind === "same-recent"
+      ? { editedBy: "staff", editedByName: "Staff", editedAt: NOW - 1000 }
+      : kind === "other-recent"
+        ? { editedBy: "other", editedByName: "Other", editedAt: NOW - 1000 }
+        : { editedBy: "staff", editedByName: "Staff", editedAt: NOW - 120_000 };
+const mk = (stamp: Stamp) => {
+  const p = (t = "", extra: Record<string, unknown> = {}) => schema.node("paragraph", { ...stampAttrs(stamp), ...extra }, t ? schema.text(t) : undefined);
+  const h = (t: string) => schema.node("heading", { level: 2, ...stampAttrs(stamp) }, schema.text(t));
+  const doc = (...b: PMNode[]) => schema.node("doc", null, b);
+  const li = (...b: PMNode[]) => schema.node("listItem", null, b);
+  const ti = (...b: PMNode[]) => schema.node("taskItem", null, b);
+  const ul = (...b: PMNode[]) => schema.node("bulletList", null, b);
+  const tl = (...b: PMNode[]) => schema.node("taskList", null, b);
+  return {
+    flat: doc(p("alpha"), p("beta", { color: "red" }), h("head"), ul(li(p("one")), li(p("two")), li(p("three"))), p("omega")),
+    nested: doc(ul(li(p("one"), ul(li(p("n1")), li(p("n2")))), li(p("two"), p("twob")), li(p()), li(p("four")))),
+    tasks: doc(tl(ti(p("t1")), ti(p("t2"), tl(ti(p("t2a")), ti(p()))), ti(p()))),
+    after: doc(ul(li(p("l1")), li(p("l2"))), p("after")),
+  } as Record<string, PMNode>;
+};
+const frag = (d: Y.Doc) => d.getXmlFragment("default");
+
+const user = { id: "staff", name: "Staff" };
+const run = (command: (s: EditorState, d?: (tr: Transaction) => void) => boolean, state: EditorState, pos: number) => {
+  let out: Transaction | null = null;
+  command(EditorState.create({ doc: state.doc, selection: TextSelection.create(state.doc, pos) }), (tr) => {
+    out = tr;
+  });
+  return out as Transaction | null;
+};
+const blocksOf = (model: ReturnType<typeof bindDocument>, d: PMNode) => {
+  const refs = blocksInOrder(model.project().blocks).filter((b) => b.kind === "text-block");
+  const starts: number[] = [];
+  d.descendants((n, pos) => {
+    if (n.isTextblock) starts.push(pos + 1);
+    return !n.isTextblock;
+  });
+  return refs.map((r, i) => ({ ref: r.ref, length: r.length, start: starts[i] }));
+};
+
+for (const stamp of ["none", "same-recent", "other-recent", "same-old"] as const) {
+  test(`edit tracking parity, existing stamps: ${stamp}`, () => {
+    const failures: string[] = [];
+    let compared = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    vi.setSystemTime(NOW);
+    try {
+      const tracked = EditTracking.configure({ user });
+      for (const [name, document] of Object.entries(mk(stamp))) {
+        const base = serialized(document, 10);
+        const pm = webDoc(base);
+        const probe = bindDocument(frag(clone(base, 11)));
+        const blocks = blocksOf(probe, pm);
+        type Case = { label: string; intent: (m: ReturnType<typeof bindDocument>) => EditIntent | null; web: (s: EditorState) => Transaction | null };
+        const cases: Case[] = [];
+        blocks.forEach((b, i) => {
+          const ref = (m: ReturnType<typeof bindDocument>) => blocksOf(m, pm)[i].ref;
+          for (const offset of new Set([0, Math.floor(b.length / 2), b.length]))
+            cases.push({
+              label: `Enter "${name}"#${i}@${offset}`,
+              intent: (m) => ({ type: "splitBlock", block: ref(m), offset }),
+              web: (s) => enter(s, b.start + offset),
+            });
+          if (b.length >= 2)
+            cases.push({
+              label: `type "${name}"#${i}`,
+              intent: (m) => ({ type: "replaceText", range: { from: { block: ref(m), offset: 1 }, to: { block: ref(m), offset: 1 } }, text: "X" }),
+              web: (s) => s.tr.insertText("X", b.start + 1, b.start + 1),
+            });
+          if (b.length >= 2)
+            cases.push({
+              label: `bold "${name}"#${i}`,
+              intent: (m) => ({ type: "toggleMark", range: { from: { block: ref(m), offset: 0 }, to: { block: ref(m), offset: 2 } }, mark: "bold" }),
+              web: (s) => s.tr.addMark(b.start, b.start + 2, schema.mark("bold")),
+            });
+          cases.push({
+            label: `list "${name}"#${i}`,
+            intent: (m) => ({ type: "convertToList", block: ref(m), listType: "bulletList" }),
+            web: (s) => run(wrapInList(schema.nodes.bulletList), s, b.start),
+          });
+        });
+        const items = blocksInOrder(probe.project().blocks).filter((b) => b.kind === "block" && (b.name === "listItem" || b.name === "taskItem"));
+        items.forEach((_, idx) => {
+          for (const t of ["indentListItem", "outdentListItem"] as const)
+            cases.push({
+              label: `${t} "${name}"#${idx}`,
+              intent: (m) => ({
+                type: t,
+                block: blocksInOrder(m.project().blocks).filter((b) => b.kind === "block" && (b.name === "listItem" || b.name === "taskItem"))[idx].ref,
+              }),
+              web: (s) => {
+                let n = 0;
+                let found = -1;
+                let kind = "listItem";
+                s.doc.descendants((node, pos) => {
+                  if (node.type.name === "listItem" || node.type.name === "taskItem") {
+                    if (n === idx) {
+                      found = pos;
+                      kind = node.type.name;
+                    }
+                    n++;
+                  }
+                });
+                return found < 0 ? null : run(t === "indentListItem" ? sinkListItem(schema.nodes[kind]) : liftListItem(schema.nodes[kind]), s, found + 2);
+              },
+            });
+        });
+        for (const c of cases) {
+          const a = clone(base, 20);
+          const w = clone(base, 21);
+          const model = bindDocument(frag(a), { user, now: Date.now });
+          const intent = c.intent(model);
+          if (!intent) continue;
+          const result = apply(model, intent);
+          if (!result.ok) continue;
+          const plugins = getExtensionField(tracked, "addProseMirrorPlugins", { options: tracked.options })!();
+          const view = webPeer(w, plugins);
+          const tr = c.web(view.state);
+          if (!tr) {
+            view.destroy();
+            continue;
+          }
+          view.dispatch(tr);
+          vi.runOnlyPendingTimers();
+          view.destroy();
+          compared++;
+          const nativeWire = JSON.stringify(normalizedWire(frag(a)));
+          const webWire = JSON.stringify(normalizedWire(frag(w)));
+          if (nativeWire !== webWire) {
+            // find which block attributes differ
+            const pick = (d: Y.Doc) => {
+              const out: unknown[] = [];
+              webDoc(d).descendants((n) => {
+                if (n.isTextblock) out.push([n.textContent, n.attrs.editedBy, n.attrs.editedByName, n.attrs.editedAt]);
+              });
+              return JSON.stringify(out);
+            };
+            failures.push(`[${stamp}] ${c.label}\n   native ${pick(a)}\n   web    ${pick(w)}`);
+          }
+        }
+      }
+      expect(compared).toBe(129);
+      expect(failures).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      vi.stubGlobal("window", undefined);
+    }
+  });
+}

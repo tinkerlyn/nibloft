@@ -1,0 +1,98 @@
+import { Schema, type MarkSpec, type NodeSpec } from "@tiptap/pm/model";
+
+const blockId = { default: null };
+const color = { default: null };
+const prose = {
+  textAlign: { default: null },
+  color,
+  blockId,
+  editedBy: { default: null },
+  editedByName: { default: null },
+  editedAt: { default: null },
+};
+
+// Keep mark order as well as specs in sync with baseExtensions. It controls mark precedence.
+const nodes = {
+  doc: { content: "block+" },
+  paragraph: { content: "inline*", group: "block", attrs: prose },
+  text: { group: "inline" },
+  heading: { content: "inline*", group: "block", defining: true, attrs: { ...prose, level: { default: 1 } } },
+  bulletList: { content: "listItem+", group: "block list", attrs: { blockId } },
+  orderedList: { content: "listItem+", group: "block list", attrs: { blockId, start: { default: 1 }, type: { default: null } } },
+  listItem: { content: "paragraph block*", defining: true, attrs: { color, blockId } },
+  taskList: { content: "taskItem+", group: "block list", attrs: { blockId } },
+  taskItem: {
+    content: "paragraph block*",
+    defining: true,
+    attrs: { color, blockId, checked: { default: false }, repeat: { default: null }, repeatAt: { default: null } },
+  },
+  blockquote: { content: "block+", group: "block", defining: true, attrs: { color, blockId } },
+  horizontalRule: { group: "block", attrs: { blockId } },
+  hardBreak: { group: "inline", inline: true, selectable: false, linebreakReplacement: true },
+} satisfies Record<string, NodeSpec>;
+
+const marks = {
+  link: {
+    inclusive: true,
+    attrs: {
+      href: { default: null },
+      target: { default: "_blank" },
+      rel: { default: "noopener noreferrer nofollow" },
+      class: { default: null },
+      title: { default: null },
+      icon: { default: null },
+    },
+  },
+  bold: {},
+  code: { excludes: "_", code: true },
+  italic: {},
+  strike: {},
+  underline: {},
+  textColor: { inclusive: false, attrs: { color: { default: null } } },
+  highlight: { inclusive: false, attrs: { color: { default: "yellow" } } },
+} satisfies Record<string, MarkSpec>;
+
+export const documentSchema = new Schema({ nodes, marks });
+export type BlockName = Exclude<keyof typeof nodes, "doc" | "text" | "hardBreak">;
+export type MarkName = keyof typeof marks;
+
+export type Attribute = string | number | boolean | null;
+export type Attributes = Readonly<Record<string, Attribute>>;
+
+const colors = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"];
+
+export function validUnicode(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(++i);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+  }
+  return true;
+}
+
+/** TipTap's generated specs mostly supply defaults. Enforce the web's stored primitive domains here too. */
+export function validAttribute(key: string, value: unknown, owner: string): value is Attribute {
+  if (typeof value === "string" && !validUnicode(value)) return false;
+  if (value === null) return !["level", "start", "checked"].includes(key);
+  switch (key) {
+    case "level":
+      return value === 1 || value === 2 || value === 3;
+    case "start":
+      return typeof value === "number" && Number.isSafeInteger(value);
+    case "checked":
+      return typeof value === "boolean";
+    case "editedAt":
+      return typeof value === "number" && Number.isFinite(value);
+    case "textAlign":
+      return value === "left" || value === "center" || value === "right" || value === "justify";
+    case "color":
+      return (
+        typeof value === "string" &&
+        (colors.includes(value) || (owner !== "textColor" && owner !== "highlight" && value.endsWith("-bg") && colors.includes(value.slice(0, -3))))
+      );
+    default:
+      return typeof value === "string";
+  }
+}
