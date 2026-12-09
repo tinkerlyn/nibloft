@@ -87,6 +87,32 @@ function cellText(cell: ProseMirrorNode, links: MarkdownLinks): string {
     .replace(/\n/g, " ");
 }
 
+function tableSpan(value: unknown, limit: number): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? Math.min(value, limit) : 1;
+}
+
+function tableMarkdown(rows: ProseMirrorNode[], links: MarkdownLinks): string {
+  // Markdown has no spans. Put the text in the first slot and leave the other covered slots empty.
+  const occupiedUntil: number[] = [];
+  let width = 0;
+  const grid = rows.map((row, rowIndex) => {
+    const values: string[] = [];
+    let column = 0;
+    for (const cell of row.content ?? []) {
+      while ((occupiedUntil[column] ?? 0) > rowIndex) column++;
+      values[column] = cellText(cell, links);
+      const end = column + tableSpan(cell.attrs?.colspan, 1000);
+      const nextRow = rowIndex + tableSpan(cell.attrs?.rowspan, rows.length - rowIndex);
+      for (; column < end; column++) occupiedUntil[column] = nextRow;
+    }
+    width = Math.max(width, column);
+    return values;
+  });
+  if (!width) return "";
+  const line = (row: string[]) => `| ${Array.from({ length: width }, (_, i) => row[i] ?? "").join(" | ")} |`;
+  return [line(grid[0]!), `|${" --- |".repeat(width)}`, ...grid.slice(1).map(line)].join("\n");
+}
+
 function block(n: ProseMirrorNode, links: MarkdownLinks): string {
   const children = (sep = "\n\n") =>
     (n.content ?? [])
@@ -154,13 +180,8 @@ function block(n: ProseMirrorNode, links: MarkdownLinks): string {
       const caption = typeof n.attrs?.caption === "string" ? n.attrs.caption.trim() : "";
       return caption ? `${inline([n], links)}\n*${escapeText(caption)}*` : inline([n], links);
     }
-    case "table": {
-      const rows = (n.content ?? []).map((r) => (r.content ?? []).map((c) => cellText(c, links)));
-      if (!rows.length) return "";
-      const width = Math.max(...rows.map((r) => r.length));
-      const line = (r: string[]) => `| ${Array.from({ length: width }, (_, i) => r[i] ?? "").join(" | ")} |`;
-      return [line(rows[0]!), `|${" --- |".repeat(width)}`, ...rows.slice(1).map(line)].join("\n");
-    }
+    case "table":
+      return tableMarkdown(n.content ?? [], links);
     case "fileAttachment":
       return `[📎 ${escapeText(String(n.attrs?.name ?? "file"))}](${dest(fileUrl(n.attrs?.url, links))})`;
     case "fileQuote": {

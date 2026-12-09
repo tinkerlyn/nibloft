@@ -46,6 +46,7 @@ import { setTaskRepeat, taskRepeatLabel } from "./taskRepeat";
 import { TaskRepeatDialog } from "./TaskRepeatDialog";
 import { canTurnIntoSynced, copySyncedBlock, turnIntoSynced, unsyncBlock } from "./syncedBlock";
 import { blockRange, blocksIn, deleteRange, duplicateRange, extendTo, moveRange, selectBlocks, type BlockRange } from "./blockSelection";
+import { tableDescendantDeduction } from "./handleTargets";
 
 /**
  * Which blocks the handle follows, inside others too (a list's items, a column's blocks, a tab's blocks). Not a tab
@@ -55,7 +56,10 @@ import { blockRange, blocksIn, deleteRange, duplicateRange, extendTo, moveRange,
  */
 const NOT_HANDLED = ["tabsPanel", "detailsSummary", "detailsContent"];
 const NESTED = {
-  rules: [{ id: "notHandled", evaluate: ({ node }: { node: { type: { name: string } } }) => (NOT_HANDLED.includes(node.type.name) ? 1000 : 0) }],
+  rules: [
+    { id: "notHandled", evaluate: ({ node }: { node: { type: { name: string } } }) => (NOT_HANDLED.includes(node.type.name) ? 1000 : 0) },
+    { id: "tableDescendant", evaluate: tableDescendantDeduction },
+  ],
 };
 
 /**

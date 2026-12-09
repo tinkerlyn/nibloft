@@ -14,6 +14,8 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
   (table cells included), two buttons make them a bulleted or numbered list, and a new alignment menu sets them left,
   centred, right or justified (Ctrl+Shift+L, E, R, J), handy in tables. On phones, the editing bar gets a numbered list
   button and the alignment menu. See [docs/EDITOR.md](docs/EDITOR.md#headings-lists-and-alignment-from-the-selection-toolbar).
+- **Table tools**. Insert rows above or below a cell and columns to either side. Select adjacent cells to merge them,
+  split a merged cell, or highlight the first column as a header.
 - **File pages**: a page or a database row can be a PDF. Choose File beside New page or New row and pick the PDF: the
   page opens straight in the reader, with its title, icon, properties, comments, sharing and trash like any other
   page. Highlights and pen notes are kept with the page and reach other people as they are made. A database can mix
@@ -152,6 +154,9 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
   toggle it is in.
 
 ### Fixed
+
+- **Table handles**. One handle at the upper left moves the whole table and opens its block menu. Markdown export
+  keeps cells aligned across merged rows and columns.
 
 - **Saving no longer slows down as an instance grows**: every save while typing, rename, deleted page and database row
   read the whole search index to find the page's old entry, which took about 20 ms per save with 100,000 pages and

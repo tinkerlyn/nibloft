@@ -31,6 +31,7 @@ import { PagePanels } from "../plugins/PagePanels";
 import { TextColorButton } from "./TextColorMenu";
 import { AlignButton, TextKindButton } from "./FormatControls";
 import { BlockHandle } from "./BlockHandle";
+import { TableMenu } from "./TableMenu";
 import { BlockShortcuts } from "./blockActions";
 import { BlockSelection, BlockSelectionKeys, blockRange } from "./blockSelection";
 import { SelectionSync } from "./selectionSync";
@@ -507,33 +508,5 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
       {/* Entries that plugins add (the AI assistant…). */}
       <PluginSelectionButtons editor={editor} pageId={pageId} />
     </BubbleMenu>
-  );
-}
-
-function TableMenu({ editor }: { editor: Editor }) {
-  const inTable = useEditorState({ editor, selector: ({ editor: e }) => e.isActive("table") });
-  if (!inTable) return null;
-  const b = "rounded px-2 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800";
-  return (
-    <div className="sticky top-0 z-10 mb-2 flex flex-wrap max-md:top-[52px] gap-1 rounded-lg border border-neutral-200 bg-white p-1 text-xs shadow-sm dark:border-neutral-700 dark:bg-neutral-900">
-      <button className={b} onClick={() => editor.chain().focus().addRowAfter().run()}>
-        + {t("editor.row")}
-      </button>
-      <button className={b} onClick={() => editor.chain().focus().addColumnAfter().run()}>
-        + {t("editor.column")}
-      </button>
-      <button className={b} onClick={() => editor.chain().focus().deleteRow().run()}>
-        − {t("editor.row")}
-      </button>
-      <button className={b} onClick={() => editor.chain().focus().deleteColumn().run()}>
-        − {t("editor.column")}
-      </button>
-      <button className={b} onClick={() => editor.chain().focus().toggleHeaderRow().run()}>
-        {t("editor.header")}
-      </button>
-      <button className={`${b} text-red-600`} onClick={() => editor.chain().focus().deleteTable().run()}>
-        {t("editor.deleteTable")}
-      </button>
-    </div>
   );
 }

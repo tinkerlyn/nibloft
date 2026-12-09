@@ -1,6 +1,15 @@
 import { Extension } from "@tiptap/core";
+import type { RuleContext } from "@tiptap/extension-drag-handle";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+
+/** Only the outer table participates in block actions, even when a cell contains blocks or another table. */
+export function tableDescendantDeduction({ $pos, depth }: Pick<RuleContext, "$pos" | "depth">): number {
+  for (let ancestor = depth - 1; ancestor > 0; ancestor--) {
+    if ($pos.node(ancestor).type.spec.tableRole === "table") return 1000;
+  }
+  return 0;
+}
 
 /**
  * The block handle finds the block under the pointer with ProseMirror's posAtCoords, which misses a block drawn by
@@ -17,6 +26,8 @@ import type { EditorView } from "@tiptap/pm/view";
  *
  * And for a block in a callout: left of its text, over the callout's emoji and in the margin where its handle sits,
  * the handle went to the whole callout.
+ *
+ * A table has one handle. Keep targeting the table as the pointer crosses cells and moves into the margin to its left.
  *
  * It also places the handle again when the page scrolls.
  */
@@ -66,18 +77,22 @@ export const HandleTargets = Extension.create({
           handleDOMEvents: {
             mousemove(view, event) {
               if (event.isTrusted) pointer = { x: event.clientX, y: event.clientY };
-              const block = atomBlockBeside(view, event.clientX, event.clientY);
-              const r =
-                block?.getBoundingClientRect() ??
-                nestedTextBeside(view, event.clientX, event.clientY) ??
-                calloutBlockBeside(view, event.clientX, event.clientY);
-              if (r) {
+              const { clientX: x, clientY: y } = event;
+              let target = tableBeside(view, x, y);
+              if (!target) {
+                const atom = atomBlockBeside(view, x, y);
+                const r = atom?.getBoundingClientRect() ?? nestedTextBeside(view, x, y) ?? calloutBlockBeside(view, x, y);
                 // Far enough from the edges for the handle not to prefer the block around it.
-                Object.defineProperty(event, "clientX", { value: Math.max(event.clientX, r.left + 16), configurable: true });
-                Object.defineProperty(event, "clientY", {
-                  value: block ? r.top + Math.min(16, r.height / 2) : Math.max(event.clientY, r.top + Math.min(14, r.height / 2)),
-                  configurable: true,
-                });
+                if (r) {
+                  target = {
+                    x: Math.max(x, r.left + 16),
+                    y: atom ? r.top + Math.min(16, r.height / 2) : Math.max(y, r.top + Math.min(14, r.height / 2)),
+                  };
+                }
+              }
+              if (target) {
+                Object.defineProperty(event, "clientX", { value: target.x, configurable: true });
+                Object.defineProperty(event, "clientY", { value: target.y, configurable: true });
                 // Only for the handle, which reads them in this same dispatch: once ProseMirror is done, the event
                 // gets its real position back for the listeners further up (a map being dragged in a widget follows
                 // document mousemoves, and froze or jumped when it got the corner of its block instead).
@@ -95,11 +110,46 @@ export const HandleTargets = Extension.create({
   },
 });
 
+/** How far left of a block its handle reaches (the "+" and the dots). */
+const HANDLE_WIDTH = 56;
+
+/** Keep the probe inside the table and past Tiptap's 12px edge penalty for nested nodes. */
+export function tableHandlePoint(
+  rect: Pick<DOMRect, "left" | "right" | "top" | "bottom" | "width" | "height">,
+  x: number,
+  y: number,
+): { x: number; y: number } | null {
+  if (!rect.width || !rect.height || x < rect.left - HANDLE_WIDTH || x >= rect.right || y < rect.top || y >= rect.bottom) return null;
+  const insetY = Math.min(16, rect.height / 2);
+  return {
+    x: rect.left + Math.min(16, rect.width / 2),
+    y: Math.min(Math.max(y, rect.top + insetY), rect.bottom - insetY),
+  };
+}
+
+function tableBeside(view: EditorView, x: number, y: number): { x: number; y: number } | null {
+  let nearest: { x: number; y: number } | null = null;
+  let left = Infinity;
+  for (const wrapper of view.dom.querySelectorAll<HTMLElement>(".tableWrapper")) {
+    if (wrapper.closest(".ProseMirror") !== view.dom || wrapper.closest("td, th")) continue;
+    const r = wrapper.getBoundingClientRect();
+    const point = tableHandlePoint(r, x, y);
+    if (!point) continue;
+    if (x >= r.left) return point;
+    if (r.left < left) {
+      nearest = point;
+      left = r.left;
+    }
+  }
+  return nearest;
+}
+
 /** The innermost block with its own view whose row the pointer is on (over it, or on its left). */
 function atomBlockBeside(view: EditorView, x: number, y: number): HTMLElement | null {
   let best: HTMLElement | null = null;
   let bestWidth = Infinity;
   for (const el of view.dom.querySelectorAll<HTMLElement>("div.react-renderer")) {
+    if (el.closest("td, th")) continue;
     const r = el.getBoundingClientRect();
     if (y < r.top || y > r.bottom || x > r.right || r.width >= bestWidth) continue;
     let pos: number;
@@ -146,9 +196,6 @@ function nestedTextBeside(view: EditorView, x: number, y: number): DOMRect | nul
   }
   return null;
 }
-
-/** How far left of a block its handle reaches (the "+" and the dots). */
-const HANDLE_WIDTH = 56;
 
 /**
  * The block of a callout whose row the pointer is on, at the left of its text: over the emoji, in the margin where the

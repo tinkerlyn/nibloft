@@ -1107,6 +1107,7 @@ body.nt-resizing-columns * {
   @apply relative border border-neutral-300 px-2 py-1 align-top dark:border-neutral-700;
 }
 .nibloft-content th {
+  /* The first row and first column use the same header cells. */
   @apply bg-neutral-50 text-left font-semibold dark:bg-neutral-800;
 }
 .nibloft-content .selectedCell::after {
@@ -1117,7 +1118,11 @@ body.nt-resizing-columns * {
   @apply pointer-events-none absolute top-0 -right-0.5 bottom-0 w-1 bg-blue-400;
 }
 .nibloft-content .tableWrapper {
-  @apply overflow-x-auto;
+  @apply my-4 overflow-x-auto;
+}
+.nibloft-content .tableWrapper > table {
+  /* The handle follows the wrapper, so its top lines up with the table. */
+  @apply my-0;
 }
 .nibloft-content p.is-empty::before,
 .nibloft-content h1.is-empty::before,

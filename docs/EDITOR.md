@@ -109,6 +109,17 @@ In Markdown (export, import, API), an inline equation is written `$…$` and a b
 ` ```math ` blocks are read as equations too. Equations from other tools' exports (HTML pages drawn with KaTeX, the
 API import) are kept as equations.
 
+## Tables
+
+Choose **3 × 3 table** from the "/" menu to insert a table. Hover over the table to show its handle at the upper
+left. Drag the grip to move the whole table, click it for the block menu, or click **+** to add a block below it.
+
+- Click a cell to show the table toolbar. Use the arrows to insert a row above or below the cell, or a column to
+  its left or right. The toolbar also lets you delete a row, column or the whole table.
+- Drag across adjacent cells to select them, then choose **Merge cells**. Click a merged cell and choose **Split cell**
+  to restore its grid.
+- Use **Toggle header row** and **Toggle header column** to highlight the first row or first column.
+
 ## Tabs: content side by side
 
 A **tabs block** shows a row of tabs, each with content of its own, one at a time: the steps of a procedure, the same

@@ -85,7 +85,8 @@ export function baseExtensions(opts: {
     TaskList,
     RepeatingTaskItem.configure({ nested: true }),
     TaskRepeatExtension,
-    TableKit.configure({ table: { resizable: true } }),
+    // The block handle selects and drags the table as one node.
+    TableKit.configure({ table: { resizable: true, allowTableNodeSelection: true } }),
     NibloftImage,
     ImageViewer,
     Callout,
