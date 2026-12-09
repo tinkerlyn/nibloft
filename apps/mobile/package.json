@@ -16,7 +16,8 @@
     "ios:ink-check": "node scripts/ios-ink-check.mjs",
     "notices": "node scripts/notices.mjs",
     "ios:about-check": "node scripts/ios-about-check.mjs",
-    "ios:connection-check": "node scripts/ios-connection-check.mjs"
+    "ios:connection-check": "node scripts/ios-connection-check.mjs",
+    "ios:auth-check": "node scripts/ios-auth-check.mjs"
   },
   "dependencies": {
     "@formatjs/intl-getcanonicallocales": "4.0.0",

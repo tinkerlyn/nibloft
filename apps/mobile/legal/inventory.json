@@ -1992,6 +1992,21 @@
       "modified": false,
       "modifiedDate": null,
       "noticeFiles": ["notices/SQLite-blessing.txt"]
+    },
+    {
+      "kind": "pod",
+      "name": "BrowserAuth",
+      "version": "0.1.0",
+      "licence": "AGPL-3.0-only",
+      "source": "https://github.com/tinkerlyn/nibloft/tree/main/apps/mobile/modules/browser-auth",
+      "origin": "Nibloft's local apps/mobile/modules/browser-auth/ios Swift module",
+      "copyright": "Tinkerlyn and Nibloft contributors",
+      "modified": false,
+      "modifiedDate": null,
+      "noticeFiles": [
+        "../../../LICENSE",
+        "../../../NOTICE.md"
+      ]
     }
   ]
 }

@@ -2,6 +2,10 @@ import type { ExpoConfig } from "expo/config";
 import { buildSource } from "./scripts/build-source.cjs";
 
 const appleTeamId = process.env.NIBLOFT_APPLE_TEAM_ID;
+const associatedDomain = process.env.NIBLOFT_IOS_ASSOCIATED_DOMAINS?.trim();
+if (associatedDomain && associatedDomain !== "nibloft.com") {
+  throw new Error("NIBLOFT_IOS_ASSOCIATED_DOMAINS must be nibloft.com for the installed iPad callback.");
+}
 
 export default {
   name: "Nibloft",
@@ -19,6 +23,7 @@ export default {
     supportsTablet: true,
     isTabletOnly: true,
     requireFullScreen: false,
+    ...(associatedDomain ? { associatedDomains: [`webcredentials:${associatedDomain}`, `applinks:${associatedDomain}`] } : {}),
   },
   plugins: [["expo-build-properties", { ios: { deploymentTarget: "26.0" } }], ["expo-sqlite", { enableFTS: true }], "./plugins/with-ipad.cjs"],
 } satisfies ExpoConfig;

@@ -11,4 +11,5 @@ export {
   t,
   tIn,
   type Locale,
+  CATALOGUES,
 } from "@nibloft/shared";

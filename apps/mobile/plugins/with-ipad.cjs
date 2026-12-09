@@ -8,6 +8,11 @@ module.exports = function withIpad(config) {
       throw new Error("Expected the SDK 58 Expo scene configuration.");
     }
     manifest.UIApplicationSupportsMultipleScenes = true;
+    if (config.ios?.associatedDomains?.includes("webcredentials:nibloft.com")) {
+      config.modResults.NibloftClaimedAuthRedirect = "https://nibloft.com/ipad/callback";
+    } else {
+      delete config.modResults.NibloftClaimedAuthRedirect;
+    }
     return config;
   });
 

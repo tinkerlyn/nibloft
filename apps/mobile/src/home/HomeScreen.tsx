@@ -39,6 +39,9 @@ export function HomeScreen() {
       <Pressable accessibilityRole="button" onPress={() => navigation.navigate("About")}>
         <Text style={styles.link}>{t("credits.about")}</Text>
       </Pressable>
+      <Pressable accessibilityRole="button" onPress={() => linkTo("/sign-in")}>
+        <Text style={styles.link}>{t("mobileAuth.signIn")}</Text>
+      </Pressable>
     </SafeAreaView>
   );
 }

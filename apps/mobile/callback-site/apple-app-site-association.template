@@ -1,0 +1,13 @@
+{
+  "webcredentials": {
+    "apps": ["__APP_ID__"]
+  },
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["__APP_ID__"],
+        "components": [{ "/": "/ipad/callback" }]
+      }
+    ]
+  }
+}

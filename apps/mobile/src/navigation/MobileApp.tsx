@@ -10,6 +10,8 @@ import { DocumentInputPrototypeScreen, useDocumentInputPrototype } from "../docu
 import { HomeScreen } from "../home/HomeScreen";
 import { InkPrototypeCheckScreen, InkPrototypeScreen } from "../ink/InkPrototypeScreen";
 import { SmokeScreen } from "../smoke/SmokeScreen";
+import { authLinking, authSimulatorMode, SignInRoute } from "../auth/mobileAuth";
+import { BrowserAuthCheckScreen } from "../auth/BrowserAuthCheckScreen";
 
 const RootStack = createNativeStackNavigator({
   initialRouteName: nibloftAbout.fixtureRequested() ? "About" : "Home",
@@ -21,6 +23,7 @@ const RootStack = createNativeStackNavigator({
     DocumentProjectionPrototype: { screen: DocumentProjectionPrototypeScreen, if: useDocumentProjectionPrototype, linking: "debug/document-projection" },
     About: { screen: AboutScreen, linking: "about" },
     ...(__DEV__ ? { ConnectionDebug: { screen: ConnectionDebugScreen, linking: "debug/connection" } } : {}),
+    SignIn: { screen: SignInRoute, linking: "sign-in" },
   },
 });
 
@@ -29,10 +32,11 @@ const Navigation = createStaticNavigation(RootStack);
 export function MobileApp() {
   if (nibloftCore.smokeRequested()) return <SmokeScreen />;
   if (studyInk.checkRequested()) return <InkPrototypeCheckScreen />;
+  if (authSimulatorMode === "check") return <BrowserAuthCheckScreen />;
 
   return (
     <NavigationIndependentTree>
-      <Navigation linking={{ prefixes: ["nibloft://"] }} />
+      <Navigation linking={authLinking} />
     </NavigationIndependentTree>
   );
 }

@@ -1,0 +1,74 @@
+import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { Linking } from "react-native";
+import { browserAuth } from "../../modules/browser-auth";
+import { beginAuthorization, completeAuthorization, connectServer, profileKey, retryConnectionInitialization, useConnectionSnapshot } from "../connection";
+import { AuthorizationFlow } from "./authorization";
+import { SignInScreen } from "./SignInScreen";
+
+const scheme = "nibloft://";
+const signInUrl = scheme + "sign-in";
+const claimedRedirect = browserAuth.claimedRedirectUri();
+export const authSimulatorMode = browserAuth.simulatorMode();
+const flow = new AuthorizationFlow(
+  { beginAuthorization, completeAuthorization, connectServer },
+  browserAuth,
+  claimedRedirect,
+  browserAuth.appVersion() ?? undefined,
+  __DEV__,
+);
+
+browserAuth.addListener("onFlowChange", flow.observe);
+
+export function SignInRoute() {
+  const navigation = useNavigation();
+  const focused = useIsFocused();
+  const { ready, startupError, profiles, accounts } = useConnectionSnapshot();
+  const reconnect = accounts.flatMap(({ identity, state }) => {
+    if (state !== "needs_sign_in") return [];
+    const entry = profiles.find(({ profile }) => profileKey(profile) === profileKey(identity));
+    return entry ? [{ profile: entry.profile, account: identity }] : [];
+  });
+  return (
+    <SignInScreen
+      flow={flow}
+      accounts={accounts.map(({ identity }) => identity)}
+      reconnect={reconnect}
+      startup={{ ready, error: startupError, retry: retryConnectionInitialization }}
+      focused={focused}
+      onClose={navigation.canGoBack() ? () => navigation.goBack() : undefined}
+    />
+  );
+}
+
+/** C01's link dispatcher can call this before routing general application URLs. */
+export function handleIncomingAuthCallback(url: string, coldStart = false) {
+  return flow.receiveCallback(url, coldStart);
+}
+
+async function routeUrl(url: string, coldStart = false) {
+  const result = await handleIncomingAuthCallback(url, coldStart);
+  if (result === "showSignIn") return signInUrl;
+  if (result === "unrelated") return url;
+  return undefined;
+}
+
+// React Navigation subscribes through this dispatcher. There is one live URL subscription.
+export const authLinking = {
+  prefixes: [scheme],
+  async getInitialURL() {
+    const [url, coldStart] = await Promise.all([Linking.getInitialURL(), browserAuth.consumeColdStart()]);
+    return url ? routeUrl(url, coldStart) : undefined;
+  },
+  subscribe(listener: (url: string) => void) {
+    let subscribed = true;
+    const subscription = Linking.addEventListener("url", ({ url }) => {
+      void routeUrl(url).then((nextUrl) => {
+        if (subscribed && nextUrl) listener(nextUrl);
+      });
+    });
+    return () => {
+      subscribed = false;
+      subscription.remove();
+    };
+  },
+};

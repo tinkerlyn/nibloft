@@ -1,5 +1,6 @@
 # Generated from ios/Podfile.lock. See apps/mobile/legal/README.md.
 PODS:
+  - BrowserAuth (0.1.0)
   - ConnectionKeychain (0.1.0)
   - DocumentInput (0.1.0)
   - DoubleConversion (1.1.6)
