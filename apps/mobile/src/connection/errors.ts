@@ -1,0 +1,115 @@
+const messages = {
+  invalid_url: "Enter a valid server address.",
+  invalid_request: "The request uses an invalid limit.",
+  insecure_url: "Enter an HTTPS server address.",
+  redirect_confirmation: "Confirm the new server address before connecting.",
+  redirect_blocked: "The server redirected this request.",
+  outside_issuer: "This address does not belong to the selected server.",
+  not_nibloft: "This address does not provide the Nibloft mobile API.",
+  captive_portal: "The server returned a web page. Check whether your network requires sign-in.",
+  malformed: "The server sent an invalid response.",
+  update_server: "Ask the server administrator to update or configure Nibloft.",
+  upgrade_required: "Update the Nibloft app to connect to this server.",
+  mobile_sign_in_unavailable: "This server does not offer iPad sign-in.",
+  duplicate_instance: "This Nibloft installation is already listed at another address.",
+  profile_has_accounts: "This server still has accounts on this iPad.",
+  server_identity_changed: "The Nibloft installation at this address has changed.",
+  tls: "The secure connection failed. Check the server certificate.",
+  timeout: "The server took too long to respond.",
+  response_too_large: "The server response exceeded the size limit.",
+  offline: "The server could not be reached.",
+  cancelled: "The operation was cancelled.",
+  state_mismatch: "The sign-in response does not match the request.",
+  issuer_mismatch: "The sign-in response came from a different server.",
+  identity_mismatch: "The browser signed in to a different account.",
+  callback_mismatch: "The sign-in response was sent to a different callback.",
+  replayed_callback: "This sign-in request has already ended. Start again.",
+  authorization_failed: "Sign-in could not be completed. Start again.",
+  storage: "Secure credential storage is unavailable.",
+  catalog_version: "The saved connections require a newer app version.",
+  catalog_corrupt: "The saved connection catalog could not be read.",
+  signed_out: "Sign in to this account first.",
+  needs_sign_in: "Sign in again to reconnect this account.",
+  session_expired: "This session expired. Sign in again.",
+  session_revoked: "This session was revoked. Sign in again.",
+  credential_rejected: "The server rejected this access credential.",
+  unauthorized: "The server did not authorize this request.",
+  forbidden: "You don’t have permission to do this.",
+  gone: "This resource is no longer available.",
+  locked: "This resource is locked.",
+  throttled: "The server asked the app to wait before trying again.",
+  server_error: "The server could not complete the request.",
+  api_error: "The server rejected the request.",
+} as const;
+
+export type ConnectionErrorCode = keyof typeof messages;
+
+export class ConnectionError extends Error {
+  constructor(
+    readonly code: ConnectionErrorCode,
+    readonly details: {
+      status?: number;
+      target?: string;
+      instanceId?: string;
+      retryAfterMs?: number;
+      rejectedBeforeGrant?: boolean;
+      delivery?: "unsent" | "unknown";
+      serverCode?: string;
+      reason?: "access_denied";
+      /** Bounded server text for display only. Never use these fields to identify an account. */
+      account?: { name?: string; email?: string };
+    } = {},
+  ) {
+    super(messages[code]);
+    this.name = "ConnectionError";
+  }
+}
+
+export function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+// Keep known application and OAuth codes here. Never expose a raw server body in an exception.
+const apiCodes: Record<string, ConnectionErrorCode> = {
+  session_expired: "session_expired",
+  session_revoked: "session_revoked",
+  refresh_reused: "session_revoked",
+  unknown_refresh_token: "needs_sign_in",
+  bad_token: "credential_rejected",
+  access_token_expired: "credential_rejected",
+  mobile_route_not_allowed: "forbidden",
+  forbidden: "forbidden",
+  gone: "gone",
+  locked: "locked",
+  upgrade_required: "upgrade_required",
+  mobile_upgrade_required: "upgrade_required",
+  mobile_contract_unsupported: "upgrade_required",
+  unsupported_contract_version: "upgrade_required",
+  invalid_contract_version: "upgrade_required",
+};
+
+export function apiError(status: number, body: unknown, retryAfterMs?: number, oauth = false): ConnectionError {
+  const { error, error_reason: reason } = record(body);
+  const wireCode = oauth && error === "invalid_grant" ? reason : error;
+  const known = typeof wireCode === "string" && Object.hasOwn(apiCodes, wireCode) ? apiCodes[wireCode] : undefined;
+  let fallback: ConnectionErrorCode = "api_error";
+  if (status === 426) fallback = "upgrade_required";
+  else if (status === 429) fallback = "throttled";
+  else if (status >= 500) fallback = "server_error";
+  else if (oauth) fallback = "authorization_failed";
+  else if (status === 401) fallback = "unauthorized";
+  else if (status === 403) fallback = "forbidden";
+  else if (status === 410) fallback = "gone";
+  else if (status === 423) fallback = "locked";
+  const knownForStatus = status === 429 || status >= 500 ? undefined : known;
+  return new ConnectionError(knownForStatus ?? fallback, {
+    status,
+    retryAfterMs,
+    ...(typeof error === "string" && /^[a-z0-9_]{1,64}$/.test(error) && { serverCode: error }),
+    rejectedBeforeGrant: oauth && status === 429 && error === "too_many_requests",
+  });
+}
+
+export const isTerminal = (error: ConnectionError) => ["session_expired", "session_revoked", "needs_sign_in"].includes(error.code);
+export const isUnreachable = (error: ConnectionError) => error.code === "offline" || error.code === "timeout";
+export const canRetry = (error: ConnectionError) => isUnreachable(error) || error.code === "throttled" || error.code === "server_error";

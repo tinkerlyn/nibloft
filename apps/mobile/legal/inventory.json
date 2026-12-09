@@ -699,6 +699,18 @@
     },
     {
       "kind": "pod",
+      "name": "ConnectionKeychain",
+      "version": "0.1.0",
+      "licence": "AGPL-3.0-only",
+      "source": "https://github.com/tinkerlyn/nibloft",
+      "origin": "apps/mobile/modules/connection-keychain/ios in the app source build.",
+      "copyright": "Nibloft contributors",
+      "modified": false,
+      "modifiedDate": null,
+      "noticeFiles": ["../../../LICENSE", "../../../NOTICE.md"]
+    },
+    {
+      "kind": "pod",
       "name": "DocumentInput",
       "version": "0.1.0",
       "licence": "AGPL-3.0-only",

@@ -1,0 +1,694 @@
+import { Authorization, boundedText, type ConnectionCrypto } from "./authorization";
+import {
+  exchangeTokens,
+  recoveryRemaining,
+  recoveryWindowMs,
+  refreshWait,
+  type RefreshAttempt,
+  type Catalog,
+  type ClockReading,
+  type Credentials,
+  type CredentialVault,
+} from "./credentials";
+import { Discovery, oauthMetadata, requireMobileSignIn } from "./discovery";
+import { canRetry, ConnectionError, isTerminal, isUnreachable, record } from "./errors";
+import {
+  abortable,
+  assertActive,
+  controlResponseLimit,
+  defaultTimeoutMs,
+  exchangeHttp,
+  json,
+  responseError,
+  successful,
+  type WireResponse,
+  type WireTransport,
+} from "./http";
+import {
+  accountKey,
+  profileKey,
+  validUserId,
+  type AccountIdentity,
+  type AuthorizationOptions,
+  type ConnectionSnapshot,
+  type ConnectionState,
+  type PendingAuthorization,
+  type ServerProfile,
+} from "./types";
+import { containsUrl, pinnedUrl, requestAddress } from "./urls";
+import { gateForVault, type WithLock } from "./gate";
+import { SessionRevocations } from "./revocations";
+
+const profileLifetime = 60_000;
+const profileRevalidateAfter = 45_000;
+const rotationCooldown = 30_000;
+
+export type RequestOptions = {
+  method?: "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE";
+  body?: unknown;
+  ifMatch?: string;
+  ifNoneMatch?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+};
+
+export type RequestResult<T> = { status: 304; etag?: string; notModified: true } | { status: number; etag?: string; notModified: false; data: T | undefined };
+
+export type ConnectionDependencies = {
+  vault: CredentialVault;
+  transport: WireTransport;
+  crypto: ConnectionCrypto;
+  clock: () => ClockReading;
+  allowLoopbackHttp?: boolean;
+  jitter?: () => number;
+  delay?: (ms: number) => Promise<void>;
+  withLock?: WithLock;
+};
+
+export class ConnectionClient {
+  private catalog: Catalog = { profiles: [], accounts: [] };
+  private snapshot: ConnectionSnapshot = { ready: false, profiles: [], accounts: [] };
+  private readonly profileStates = new Map<string, ConnectionState>();
+  private readonly accountStates = new Map<string, ConnectionState>();
+  private readonly listeners = new Set<() => void>();
+  private readonly checks = new Map<string, Promise<ServerProfile>>();
+  private readonly cachedProfiles = new Map<string, { profile: ServerProfile; checkedAt: number }>();
+  private readonly probeAfter = new Map<string, number>();
+  private readonly freshRejections = new Map<string, number>();
+  private readonly withLock: WithLock;
+  private readonly revocations: SessionRevocations;
+  private readonly refreshes = new Map<string, Promise<Credentials>>();
+  private readonly accessExpiry = new Map<string, { token: string; elapsed: number }>();
+  private readonly revisions = new Map<string, number>();
+  private readonly discovery: Discovery;
+  private readonly authorization: Authorization;
+  private readonly allowLoopbackHttp: boolean;
+  private readonly delay: (ms: number) => Promise<void>;
+  private readonly jitter: () => number;
+  private initialization?: Promise<void>;
+  private mutations = Promise.resolve();
+
+  constructor(private readonly deps: ConnectionDependencies) {
+    this.allowLoopbackHttp = deps.allowLoopbackHttp === true;
+    this.discovery = new Discovery(deps.transport, this.allowLoopbackHttp);
+    this.authorization = new Authorization(deps.crypto, () => deps.clock().elapsedMs);
+    this.delay = deps.delay ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.jitter = deps.jitter ?? Math.random;
+    this.withLock = deps.withLock ?? gateForVault(deps.vault);
+    this.revocations = new SessionRevocations(
+      deps.vault,
+      deps.transport,
+      deps.clock,
+      this.withLock,
+      this.allowLoopbackHttp,
+      async (entry) => {
+        await this.probeProfile(entry);
+      },
+      (issuer, url) => this.assertScope(issuer, url),
+    );
+  }
+
+  getSnapshot = () => this.snapshot;
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  initialize(): Promise<void> {
+    this.initialization ??= this.restore()
+      .then(() => {
+        for (const { identity, status } of this.catalog.accounts) {
+          if (status === "active" && this.accountStates.get(accountKey(identity)) === "offline") this.revalidateInBackground(identity);
+        }
+        void this.retryPendingRevocations().catch(() => undefined);
+      })
+      .catch((error: unknown) => {
+        this.initialization = undefined;
+        this.snapshot = { ...this.snapshot, ready: false, startupError: error instanceof ConnectionError ? error.code : "storage" };
+        for (const listener of this.listeners) listener();
+        throw error;
+      });
+    return this.initialization;
+  }
+
+  async recoverCatalog() {
+    if (this.snapshot.startupError !== "catalog_corrupt" || !this.deps.vault.recoverCatalog) throw new ConnectionError("catalog_corrupt");
+    await this.deps.vault.recoverCatalog();
+    await this.initialize();
+  }
+
+  retryPendingRevocations() {
+    return this.revocations.retry();
+  }
+
+  private async restore() {
+    const { pendingAuthorization, ...catalog } = await this.deps.vault.loadCatalog();
+    this.catalog = catalog;
+    if (pendingAuthorization) {
+      const { identity, id } = pendingAuthorization;
+      const credentials = await this.deps.vault.read(accountKey(identity));
+      if (credentials?.authorizationId === id) this.catalog = this.catalogWithStatus(identity, "active");
+      await this.deps.vault.saveCatalog(this.catalog);
+    }
+    for (const { identity, status } of this.catalog.accounts) {
+      const key = accountKey(identity);
+      const credentials = await this.deps.vault.read(key);
+      if (status !== "active" && credentials) await this.queueRevocationAndRemove(identity, key, credentials);
+      const hasCredentials = status === "active" && credentials !== null;
+      this.accountStates.set(key, hasCredentials ? "offline" : status === "signed_out" ? "signed_out" : "needs_sign_in");
+    }
+    this.publish();
+  }
+
+  /** A redirect or canonical address is confirmed by an explicit new call with the proposed target. */
+  async connectServer(input: string, options: { acceptReplacement?: string; signal?: AbortSignal } = {}): Promise<ServerProfile> {
+    await this.initialize();
+    const profile = await this.discovery.probe(input, options.signal);
+    return this.mutate(async () => {
+      assertActive(options.signal);
+      const current = this.catalog.profiles.find((entry) => !entry.retired && entry.profile.issuer === profile.issuer)?.profile;
+      if (current && current.instanceId !== profile.instanceId) {
+        this.setProfileState(current, "server_identity_changed");
+        if (options.acceptReplacement !== profile.instanceId) throw this.changed(profile);
+      }
+      requireMobileSignIn(profile);
+      const profiles = this.catalog.profiles
+        .filter((entry) => profileKey(entry.profile) !== profileKey(profile))
+        .map((entry) => (entry.profile.issuer === profile.issuer ? { ...entry, retired: true } : entry));
+      await this.save({ ...this.catalog, profiles: [...profiles, { profile, retired: false }] });
+      this.cacheProfile(profile);
+      if (current && current.instanceId !== profile.instanceId) this.cachedProfiles.delete(profileKey(current));
+      this.setProfileState(profile, "online");
+      return profile;
+    });
+  }
+
+  async forgetServer(profile: ServerProfile) {
+    await this.initialize();
+    await this.mutate(async () => {
+      const key = profileKey(profile);
+      if (this.catalog.accounts.some(({ identity }) => profileKey(identity) === key)) throw new ConnectionError("profile_has_accounts");
+      await this.save({ ...this.catalog, profiles: this.catalog.profiles.filter((entry) => profileKey(entry.profile) !== key) });
+      this.cachedProfiles.delete(key);
+      this.profileStates.delete(key);
+      this.probeAfter.delete(key);
+      this.publish();
+    });
+  }
+
+  async beginAuthorization(profile: ServerProfile, options: AuthorizationOptions = {}) {
+    const expectedAccount = options.expectedAccount && { ...options.expectedAccount };
+    await this.initialize();
+    const fresh = await this.profileForRequest(profile);
+    const metadata = await oauthMetadata(this.deps.transport, fresh, this.allowLoopbackHttp);
+    this.assertScope(fresh.issuer, new URL(metadata.authorizeUrl));
+    return this.authorization.begin(fresh, metadata, { ...options, expectedAccount });
+  }
+
+  async completeAuthorization(handle: PendingAuthorization, callbackUrl: string | null): Promise<AccountIdentity> {
+    const flow = this.authorization.consume(handle, callbackUrl);
+    const profile = await this.probeProfile(flow.profile);
+    if (profile.descriptor.issuer !== flow.profile.descriptor.issuer) throw new ConnectionError("issuer_mismatch");
+    this.assertUsable(profile);
+    this.assertScope(profile.issuer, new URL(flow.metadata.tokenUrl));
+    const issued = this.deps.clock().elapsedMs;
+    const tokens = await exchangeTokens(this.deps.transport, flow.metadata.tokenUrl, {
+      grant_type: "authorization_code",
+      code: flow.code,
+      redirect_uri: flow.redirectUri,
+      code_verifier: flow.verifier,
+    });
+    const issuedSession = this.revocations.entry(profile, tokens.refreshToken, flow.metadata.revokeUrl);
+    let uncertainCommit = false;
+    try {
+      const current = await this.send(profile, `/api/mobile/v${profile.contractVersion}/sessions/current`, "GET", tokens.accessToken, {
+        maxResponseBytes: controlResponseLimit,
+      });
+      if (!successful(current.status)) throw responseError(current);
+      const { user, session } = record(json(current));
+      const { id: userId, name, email } = record(user);
+      const sessionId = record(session).id;
+      if (!validUserId(userId) || typeof sessionId !== "string" || !sessionId) throw new ConnectionError("malformed");
+      const identity = Object.freeze({ issuer: profile.issuer, instanceId: profile.instanceId, userId });
+      const key = accountKey(identity);
+      if (flow.expectedAccount && accountKey(flow.expectedAccount) !== key) {
+        const displayName = boundedText(name, 120);
+        const displayEmail = boundedText(email, 254);
+        throw new ConnectionError("identity_mismatch", {
+          account: { ...(displayName && { name: displayName }), ...(displayEmail && { email: displayEmail }) },
+        });
+      }
+      const previous = await this.withLock(key, () =>
+        this.mutate(async () => {
+          this.assertUsable(profile);
+          const existing = await this.deps.vault.read(key);
+          const authorizationId = this.deps.crypto.randomToken();
+          const next = this.catalogWithStatus(identity, "active");
+          // The atomic Keychain write commits the sign-in. A matching intent can be reconciled on launch.
+          await this.deps.vault.saveCatalog({ ...this.catalog, pendingAuthorization: { id: authorizationId, identity } });
+          try {
+            this.assertUsable(profile);
+            await this.deps.vault.write(key, {
+              accessToken: tokens.accessToken,
+              refreshToken: tokens.refreshToken,
+              tokenUrl: flow.metadata.tokenUrl,
+              revokeUrl: flow.metadata.revokeUrl,
+              authorizationId,
+            });
+          } catch (error) {
+            const stored = await this.deps.vault.read(key).catch(() => undefined);
+            if (stored?.authorizationId !== authorizationId) {
+              uncertainCommit = stored === undefined;
+              if (!uncertainCommit) await this.deps.vault.saveCatalog(this.catalog).catch(() => undefined);
+              throw error;
+            }
+          }
+          this.catalog = next;
+          this.bump(key);
+          this.accessExpiry.set(key, { token: tokens.accessToken, elapsed: issued + tokens.expiresIn * 1000 });
+          this.accountStates.set(key, "online");
+          if (this.profileStates.get(profileKey(profile)) === "offline") this.profileStates.set(profileKey(profile), "online");
+          await this.deps.vault.saveCatalog(next).catch(() => undefined);
+          this.publish();
+          return existing;
+        }),
+      );
+      if (previous && previous.refreshToken !== tokens.refreshToken) {
+        await this.retireSession(profile, previous).catch(() => undefined);
+      }
+      return identity;
+    } catch (error) {
+      // A failed exchange can abandon a session. An unreadable commit may already be live locally.
+      if (!uncertainCommit) await this.revocations.retire(issuedSession);
+      throw error;
+    }
+  }
+
+  private async retireSession(profile: Pick<AccountIdentity, "issuer" | "instanceId">, credentials: Credentials) {
+    await this.revocations.retire(this.revocations.entry(profile, credentials.refreshToken, credentials.revokeUrl));
+  }
+
+  private async queueRevocationAndRemove(identity: AccountIdentity, key: string, credentials: Credentials) {
+    const entry = this.revocations.entry(identity, credentials.refreshToken, credentials.revokeUrl);
+    // The catalog already disables the credential. Leave it available for startup recovery until the queue is durable.
+    if (!(await this.revocations.remember(entry))) throw new ConnectionError("storage");
+    await this.deps.vault.remove(key);
+  }
+
+  /** Partition-bound JSON transport. Relative paths start at the account's issuer, including its prefix. */
+  forAccount(identity: AccountIdentity) {
+    const account = { ...identity };
+    return { request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options) };
+  }
+
+  async signOut(identity: AccountIdentity): Promise<void> {
+    await this.initialize();
+    const key = accountKey(identity);
+    const queued = await this.mutate(async () => {
+      if (!this.catalog.accounts.some((entry) => accountKey(entry.identity) === key)) return false;
+      const credentials = await this.deps.vault.read(key);
+      await this.setAccountStatus(identity, "signed_out");
+      this.bump(key);
+      this.setAccountState(key, "signed_out");
+      if (!credentials) return false;
+      await this.queueRevocationAndRemove(identity, key, credentials);
+      return true;
+    });
+    if (queued) await this.retryPendingRevocations().catch(() => undefined);
+  }
+
+  private async request<T>(identity: AccountIdentity, path: string, options: RequestOptions = {}): Promise<RequestResult<T>> {
+    await this.initialize();
+    assertActive(options.signal);
+    this.assertScope(identity.issuer, requestAddress(identity.issuer, path, this.allowLoopbackHttp));
+    const key = accountKey(identity);
+    const revision = this.revisions.get(key) ?? 0;
+    let credentials = await this.readActive(key, revision);
+    if (this.accountStates.get(key) === "offline") this.setAccountState(key, "connecting");
+    const method = options.method ?? "GET";
+    let response: WireResponse;
+    try {
+      const profile = await abortable(this.profileForRequest(identity), options.signal);
+      const expiry = this.accessExpiry.get(key);
+      let refreshed = false;
+      if (
+        credentials.pendingRefresh ||
+        (!this.recentRotation(credentials) && expiry?.token === credentials.accessToken && expiry.elapsed <= this.deps.clock().elapsedMs)
+      ) {
+        credentials = await abortable(this.refresh(identity, profile, credentials, revision), options.signal);
+        refreshed = true;
+      }
+      response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options);
+      if (response.status === 401) this.revalidateInBackground(identity, true);
+      if (response.status === 401 && responseError(response).code === "credential_rejected" && !refreshed && !this.recentRotation(credentials)) {
+        credentials = await abortable(this.refresh(identity, profile, credentials, revision), options.signal);
+        response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options);
+      }
+      if (response.status !== 304 && !successful(response.status)) {
+        const error = responseError(response);
+        if (isTerminal(error)) await this.invalidate(identity, key, revision, credentials.accessToken);
+        if (error.code === "credential_rejected" && (refreshed || this.recentRotation(credentials))) {
+          const rejections = (this.freshRejections.get(key) ?? 0) + 1;
+          this.freshRejections.set(key, rejections);
+          if (rejections >= 3) await this.invalidate(identity, key, revision, credentials.accessToken, true);
+        }
+        throw error;
+      }
+    } catch (error) {
+      if (this.revisionIs(key, revision) && error instanceof ConnectionError) {
+        if (isUnreachable(error) || error.code === "tls") this.setAccountState(key, "offline");
+        else if (error.code === "upgrade_required") {
+          this.setProfileState(identity, "upgrade_required");
+          this.cachedProfiles.delete(profileKey(identity));
+          this.revalidateInBackground(identity, true);
+        } else if (!["server_identity_changed", "cancelled"].includes(error.code)) this.setAccountState(key, "online");
+        else if (error.code === "cancelled" && this.accountStates.get(key) === "connecting") this.setAccountState(key, "offline");
+      }
+      throw error;
+    }
+    this.assertRevision(key, revision);
+    this.freshRejections.delete(key);
+    if (this.accountStates.get(key) === "connecting" || this.accountStates.get(key) === "offline") {
+      void this.retryPendingRevocations().catch(() => undefined);
+    }
+    this.setAccountState(key, "online");
+    const etag = response.headers.etag;
+    if (response.status === 304) return { status: 304, etag, notModified: true };
+    const data = method === "HEAD" || response.status === 204 || !response.body ? undefined : (json(response) as T);
+    return { status: response.status, etag, data, notModified: false };
+  }
+
+  private async sendWithRetry(profile: ServerProfile, key: string, revision: number, path: string, method: string, access: string, options: RequestOptions) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        this.assertRevision(key, revision);
+        const response = await this.send(profile, path, method, access, options);
+        this.assertRevision(key, revision);
+        if (response.status >= 500) this.revalidateInBackground(profile, true);
+        if (response.status === 429 || response.status >= 500) throw responseError(response);
+        return response;
+      } catch (error) {
+        if (!(error instanceof ConnectionError) || !canRetry(error) || !["GET", "HEAD", "OPTIONS"].includes(method) || attempt >= 2) throw error;
+        const wait = this.retryDelay(error, attempt);
+        if (wait > 5_000) throw error;
+        assertActive(options.signal);
+        await abortable(this.delay(wait), options.signal);
+      }
+    }
+  }
+
+  private send(profile: ServerProfile, path: string, method: string, accessToken: string, options: RequestOptions) {
+    this.assertUsable(profile);
+    const url = requestAddress(profile.issuer, path, this.allowLoopbackHttp);
+    this.assertScope(profile.issuer, url);
+    const headers: Record<string, string> = { accept: "application/json", authorization: `Bearer ${accessToken}` };
+    if (options.ifMatch !== undefined) headers["if-match"] = options.ifMatch;
+    if (options.ifNoneMatch !== undefined) headers["if-none-match"] = options.ifNoneMatch;
+    if (options.body !== undefined) headers["content-type"] = "application/json";
+    return exchangeHttp(this.deps.transport, {
+      url: url.href,
+      method,
+      headers,
+      body: JSON.stringify(options.body),
+      timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
+      maxResponseBytes: options.maxResponseBytes,
+      signal: options.signal,
+    });
+  }
+
+  private refresh(identity: AccountIdentity, profile: ServerProfile, rejected: Credentials, revision: number) {
+    const key = accountKey(identity);
+    const flight = `${key}:${revision}`;
+    const running = this.refreshes.get(flight);
+    if (running) return running;
+    const operation = this.withLock(key, async () => {
+      const current = await this.readActive(key, revision);
+      if (current.accessToken !== rejected.accessToken || (!current.pendingRefresh && this.recentRotation(current))) return current;
+      const fresh = await this.profileForRequest(profile);
+      return this.rotate(identity, fresh, key, revision, rejected);
+    }).finally(() => this.refreshes.delete(flight));
+    this.refreshes.set(flight, operation);
+    return operation;
+  }
+
+  private async rotate(identity: AccountIdentity, profile: ServerProfile, key: string, revision: number, rejected: Credentials): Promise<Credentials> {
+    const { credentials, staged } = await this.mutate(async () => {
+      const current = await this.readActive(key, revision);
+      if (current.accessToken !== rejected.accessToken || current.pendingRefresh) return { credentials: current, staged: false };
+      const pendingRefresh: RefreshAttempt = { requestId: this.deps.crypto.randomToken(), started: this.deps.clock() };
+      const credentials = { ...current, pendingRefresh };
+      await this.deps.vault.write(key, credentials);
+      return { credentials, staged: true };
+    });
+    let pending = credentials.pendingRefresh;
+    if (!pending) return credentials;
+    let definitelyUnspent = staged;
+    const journal = (pendingRefresh: RefreshAttempt) =>
+      this.mutate(async () => {
+        this.assertRevision(key, revision);
+        await this.deps.vault.write(key, { ...credentials, pendingRefresh });
+      });
+    for (let attempt = 0; ; attempt++) {
+      if (pending.retry) {
+        const wait = refreshWait(pending.retry, this.deps.clock());
+        if (wait > 0) throw new ConnectionError("throttled", { retryAfterMs: wait });
+        if (pending.retry.definitelyUnspent) {
+          // A first-attempt 429 comes from the rate limiter, before the server can rotate the token.
+          definitelyUnspent = true;
+          pending = { requestId: pending.requestId, started: this.deps.clock() };
+          await journal(pending);
+        }
+      }
+      const remaining = recoveryRemaining(pending.started, this.deps.clock());
+      try {
+        this.assertRevision(key, revision);
+        this.assertUsable(profile);
+        if (remaining <= 0) throw new ConnectionError("needs_sign_in");
+        this.assertScope(profile.issuer, pinnedUrl(profile.issuer, credentials.tokenUrl, this.allowLoopbackHttp));
+        const issued = this.deps.clock().elapsedMs;
+        const tokens = await exchangeTokens(
+          this.deps.transport,
+          credentials.tokenUrl,
+          {
+            grant_type: "refresh_token",
+            refresh_token: credentials.refreshToken,
+            refresh_request_id: pending.requestId,
+          },
+          Math.min(defaultTimeoutMs, remaining),
+        );
+        const requestId = pending.requestId;
+        const successor = {
+          ...credentials,
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          pendingRefresh: undefined,
+          rotatedAt: this.deps.clock(),
+        };
+        return await this.mutate(async () => {
+          this.assertRevision(key, revision);
+          this.assertRegistered(profile);
+          const stored = await this.readActive(key, revision);
+          if (stored.pendingRefresh?.requestId !== requestId || stored.refreshToken !== credentials.refreshToken) throw new ConnectionError("cancelled");
+          await this.deps.vault.write(key, successor);
+          this.accessExpiry.set(key, { token: successor.accessToken, elapsed: issued + tokens.expiresIn * 1000 });
+          return successor;
+        });
+      } catch (error) {
+        if (!(error instanceof ConnectionError)) throw error;
+        if (isTerminal(error)) await this.invalidate(identity, key, revision, credentials.accessToken);
+        const wait = this.retryDelay(error, attempt);
+        const definitelyRejected = definitelyUnspent && (error.details.rejectedBeforeGrant === true || error.details.delivery === "unsent");
+        definitelyUnspent = false;
+        if (error.details.retryAfterMs !== undefined || definitelyRejected) {
+          pending = { ...pending, retry: { received: this.deps.clock(), delayMs: wait, definitelyUnspent: definitelyRejected } };
+          await journal(pending);
+        }
+        if (!canRetry(error) || attempt >= 2 || wait > 5_000 || (!definitelyRejected && wait >= recoveryRemaining(pending.started, this.deps.clock())))
+          throw error;
+        await this.delay(wait);
+      }
+    }
+  }
+
+  private recentRotation(credentials: Credentials) {
+    return credentials.rotatedAt !== undefined && recoveryRemaining(credentials.rotatedAt, this.deps.clock()) > recoveryWindowMs - rotationCooldown;
+  }
+
+  private cacheProfile(profile: ServerProfile) {
+    this.cachedProfiles.set(profileKey(profile), { profile, checkedAt: this.deps.clock().elapsedMs });
+  }
+
+  private profileForRequest(identity: Pick<AccountIdentity, "issuer" | "instanceId">) {
+    this.assertRegistered(identity);
+    const cached = this.cachedProfiles.get(profileKey(identity));
+    const elapsed = this.deps.clock().elapsedMs;
+    if (cached && elapsed - cached.checkedAt < profileLifetime) {
+      if (elapsed - cached.checkedAt >= profileRevalidateAfter) this.revalidateInBackground(identity);
+      return Promise.resolve(cached.profile);
+    }
+    return this.checkedProfile(identity);
+  }
+
+  private revalidateInBackground(identity: Pick<AccountIdentity, "issuer" | "instanceId">, fromError = false) {
+    const key = profileKey(identity);
+    const now = this.deps.clock().elapsedMs;
+    if (this.checks.has(key) || (this.probeAfter.get(key) ?? 0) > now) return;
+    if (fromError) this.probeAfter.set(key, now + 5_000);
+    void this.checkedProfile(identity).catch(() => undefined);
+  }
+
+  private async probeProfile(identity: Pick<AccountIdentity, "issuer" | "instanceId">) {
+    const saved = this.assertRegistered(identity);
+    const profile = await this.discovery.probe(saved.issuer);
+    this.assertRegistered(identity);
+    if (profile.instanceId !== saved.instanceId) throw this.changed(profile);
+    requireMobileSignIn(profile);
+    return profile;
+  }
+
+  private checkedProfile(identity: Pick<AccountIdentity, "issuer" | "instanceId">): Promise<ServerProfile> {
+    const key = profileKey(identity);
+    const running = this.checks.get(key);
+    if (running) return running;
+    const operation = this.probeProfile(identity)
+      .then((profile) => {
+        this.cacheProfile(profile);
+        this.setProfileState(identity, "online");
+        return profile;
+      })
+      .catch((error: unknown) => {
+        if (error instanceof ConnectionError) {
+          this.probeAfter.set(key, this.deps.clock().elapsedMs + Math.max(5_000, error.details.retryAfterMs ?? 0));
+          if (error.code === "server_identity_changed" || error.code === "redirect_confirmation" || error.code === "issuer_mismatch") {
+            this.cachedProfiles.delete(key);
+            this.setProfileState(identity, "server_identity_changed");
+          } else if (error.code === "upgrade_required") {
+            this.cachedProfiles.delete(key);
+            this.setProfileState(identity, "upgrade_required");
+          } else if (isUnreachable(error) || error.code === "tls") this.setProfileState(identity, "offline");
+        }
+        throw error;
+      })
+      .finally(() => this.checks.delete(key));
+    this.checks.set(key, operation);
+    return operation;
+  }
+
+  private assertRegistered(identity: Pick<AccountIdentity, "issuer" | "instanceId">) {
+    const entry = this.catalog.profiles.find(({ profile }) => profileKey(profile) === profileKey(identity));
+    if (!entry || entry.retired) throw new ConnectionError("server_identity_changed");
+    return entry.profile;
+  }
+
+  private assertUsable(profile: Pick<ServerProfile, "issuer" | "instanceId">) {
+    this.assertRegistered(profile);
+    const state = this.profileStates.get(profileKey(profile));
+    if (state === "upgrade_required" || state === "server_identity_changed") throw new ConnectionError(state);
+  }
+
+  private assertScope(issuer: string, url: URL) {
+    if (
+      !containsUrl(issuer, url) ||
+      this.catalog.profiles.some(({ profile, retired }) => !retired && profile.issuer.length > issuer.length && containsUrl(profile.issuer, url))
+    )
+      throw new ConnectionError("outside_issuer");
+  }
+
+  private changed(profile: ServerProfile) {
+    return new ConnectionError("server_identity_changed", { target: profile.issuer, instanceId: profile.instanceId });
+  }
+
+  private async readActive(key: string, revision: number) {
+    this.assertRevision(key, revision);
+    const entry = this.catalog.accounts.find(({ identity }) => accountKey(identity) === key);
+    if (!entry || entry.status === "signed_out") throw new ConnectionError("signed_out");
+    if (entry.status === "needs_sign_in") throw new ConnectionError("needs_sign_in");
+    const credentials = await this.deps.vault.read(key);
+    this.assertRevision(key, revision);
+    if (!credentials) throw new ConnectionError("needs_sign_in");
+    return credentials;
+  }
+
+  private async invalidate(identity: AccountIdentity, key: string, revision: number, rejectedAccess: string, revoke = false) {
+    await this.mutate(async () => {
+      if (!this.revisionIs(key, revision)) return;
+      const credentials = await this.deps.vault.read(key);
+      if (credentials?.accessToken !== rejectedAccess) return;
+      await this.setAccountStatus(identity, "needs_sign_in");
+      this.bump(key);
+      this.setAccountState(key, "needs_sign_in");
+      if (revoke) await this.queueRevocationAndRemove(identity, key, credentials);
+      else await this.deps.vault.remove(key);
+    });
+  }
+
+  private bump(key: string) {
+    this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1);
+    this.accessExpiry.delete(key);
+    this.freshRejections.delete(key);
+  }
+
+  private revisionIs(key: string, revision: number) {
+    return (this.revisions.get(key) ?? 0) === revision;
+  }
+  private assertRevision(key: string, revision: number) {
+    if (!this.revisionIs(key, revision)) throw new ConnectionError("cancelled");
+  }
+
+  private retryDelay(error: ConnectionError, attempt: number) {
+    return Math.max(error.details.retryAfterMs ?? 0, 200 * 2 ** attempt * (0.5 + this.jitter()));
+  }
+
+  private mutate<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.mutations.then(operation);
+    this.mutations = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  private async save(catalog: Catalog) {
+    await this.deps.vault.saveCatalog(catalog);
+    this.catalog = catalog;
+  }
+
+  private setAccountStatus(identity: AccountIdentity, status: Catalog["accounts"][number]["status"]) {
+    return this.save(this.catalogWithStatus(identity, status));
+  }
+
+  private catalogWithStatus(identity: AccountIdentity, status: Catalog["accounts"][number]["status"]): Catalog {
+    const key = accountKey(identity);
+    const others = this.catalog.accounts.filter((entry) => accountKey(entry.identity) !== key);
+    return { ...this.catalog, accounts: [...others, { identity, status }] };
+  }
+
+  private setAccountState(key: string, state: ConnectionState) {
+    this.accountStates.set(key, state);
+    this.publish();
+  }
+
+  private setProfileState(profile: Pick<ServerProfile, "issuer" | "instanceId">, state: ConnectionState) {
+    this.profileStates.set(profileKey(profile), state);
+    this.publish();
+  }
+
+  private publish() {
+    const profiles = this.catalog.profiles.map(({ profile, retired }) => ({
+      profile,
+      sharedInstanceId: this.catalog.profiles.some((other) => other.profile.issuer !== profile.issuer && other.profile.instanceId === profile.instanceId),
+      state: retired ? ("server_identity_changed" as const) : (this.profileStates.get(profileKey(profile)) ?? ("signed_out" as const)),
+    }));
+    const accountProfileStates = new Map(profiles.map(({ profile, state }) => [profileKey(profile), state]));
+    const accounts = this.catalog.accounts.map(({ identity }) => {
+      const profile = accountProfileStates.get(profileKey(identity));
+      const state =
+        profile === "server_identity_changed" || profile === "upgrade_required" ? profile : (this.accountStates.get(accountKey(identity)) ?? "needs_sign_in");
+      return { identity, state };
+    });
+    this.snapshot = { ready: true, profiles, accounts };
+    for (const listener of this.listeners) listener();
+  }
+}

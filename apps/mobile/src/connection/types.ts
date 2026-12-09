@@ -1,0 +1,56 @@
+import type { MobileDiscovery } from "../reuse/contracts";
+import { ConnectionError, type ConnectionErrorCode } from "./errors";
+import { normalizeServerUrl } from "./urls";
+
+export const HOSTED_ISSUER = "https://app.nibloft.com";
+export const DEFAULT_REDIRECT_URI = "nibloft://oauth/callback";
+export const MOBILE_CLIENT_ID = "nibloft-ipad";
+
+export type ServerProfile = Readonly<{
+  issuer: string;
+  instanceId: string;
+  contractVersion: number;
+  descriptor: MobileDiscovery;
+}>;
+
+export type AccountIdentity = Readonly<{
+  issuer: string;
+  instanceId: string;
+  userId: string;
+}>;
+
+export const profileKey = ({ issuer, instanceId }: Pick<ServerProfile, "issuer" | "instanceId">) => JSON.stringify([issuer, instanceId]);
+export const validUserId = (value: unknown): value is string => typeof value === "string" && /^[!-~]{1,128}$/.test(value);
+export const validInstanceId = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+export function validIssuer(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    return value === normalizeServerUrl(value, true);
+  } catch {
+    return false;
+  }
+}
+
+/** The issuer, instance ID and user ID in serialization order. */
+export function canonicalAccountTuple({ issuer, instanceId, userId }: AccountIdentity): readonly [string, string, string] {
+  if (!validIssuer(issuer) || !validInstanceId(instanceId) || !validUserId(userId)) throw new ConnectionError("malformed");
+  return [issuer, instanceId, userId];
+}
+
+/** Credential lookup key. Use partitionId for file paths. */
+export const accountKey = (identity: AccountIdentity) => JSON.stringify(canonicalAccountTuple(identity));
+
+export type ConnectionState = "signed_out" | "connecting" | "online" | "offline" | "needs_sign_in" | "upgrade_required" | "server_identity_changed";
+export type AccountConnection = Readonly<{ identity: AccountIdentity; state: ConnectionState }>;
+export type ProfileConnection = Readonly<{ profile: ServerProfile; state: ConnectionState; sharedInstanceId?: boolean }>;
+export type ConnectionSnapshot = Readonly<{
+  ready: boolean;
+  startupError?: ConnectionErrorCode;
+  profiles: readonly ProfileConnection[];
+  accounts: readonly AccountConnection[];
+}>;
+
+export type AuthorizationOptions = { redirectUri?: string; deviceName?: string; appVersion?: string; expectedAccount?: AccountIdentity };
+declare const pendingAuthorization: unique symbol;
+export type PendingAuthorization = { readonly [pendingAuthorization]: true };
+export type AuthorizationStart = { authorizeUrl: string; handle: PendingAuthorization };

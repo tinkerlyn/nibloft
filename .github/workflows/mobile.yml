@@ -45,6 +45,7 @@ jobs:
       - run: pnpm --filter @nibloft/mobile ios:runtime-tests
       - run: pnpm --filter @nibloft/mobile exec node scripts/ios.mjs document-input
       - run: pnpm --filter @nibloft/mobile ios:about-check
+      - run: pnpm --filter @nibloft/mobile ios:connection-check
       - uses: actions/upload-artifact@v7
         if: always()
         with:
