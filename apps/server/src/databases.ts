@@ -8,15 +8,13 @@ import {
   type ViewType,
   COMPUTED_TYPES,
   FormulaError,
-  computeCalc,
   evaluateFormula,
-  formulaCalcInput,
+  type EvaluationInput,
+  type EvaluationRelatedDatabase,
+  type EvaluationRelatedRow,
   formulaReferences as formulaReferencesOf,
-  makeDate,
   parseFormula,
   toFormulaResult,
-  type FValue,
-  type FPage,
   type FormulaNode,
   type FormulaResult,
   valueSchema,
@@ -26,7 +24,6 @@ import {
   normalizeOptions,
   PEOPLE_TYPES,
   uniqueIdText,
-  type CalcFunction,
   type RelatedRow,
   type RollupValue,
   type CellValue,
@@ -41,12 +38,21 @@ import {
   type SelectOption,
   type ViewOwner,
 } from "@nibloft/shared";
+import {
+  evaluateServerDatabaseRows,
+  evaluateServerRelatedFormulas,
+  registeredFormulaFunction,
+  UnknownFormulaFunction,
+  type ServerEvaluationEnvironment,
+} from "@nibloft/shared/server/database-evaluation";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getChain, getPageRole, isTrashed } from "./permissions.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
+
+export { DATABASE_EVALUATOR_REVISION } from "@nibloft/shared";
 
 export type PropertyRow = typeof databaseProperties.$inferSelect;
 
@@ -349,160 +355,99 @@ function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
 export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead, project?: ProjectRow) {
   if (project) for (const row of rows) project(row, properties);
   const related: Record<string, RelatedRow> = {};
-  // Related rows with their columns, so that formulas can read them: current.prop("Price").
-  const relatedRows = new Map<string, RelatedRowData>();
   const rollupTargets: Record<string, DatabaseProperty | null> = {};
-  const targetCache = new Map<string, { properties: DatabaseProperty[]; rows: Map<string, DatabaseRow> } | null>();
+  if (!properties.some((p) => p.type === "relation" || p.type === "rollup" || p.type === "formula")) return { related, rollupTargets };
+
+  const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  type TargetRow = { row: DatabaseRow; evaluation?: EvaluationInput<EvaluationRelatedRow> };
+  type Target = { rows: Map<string, TargetRow>; input: EvaluationRelatedDatabase };
+  const targetCache = new Map<string, EvaluationInput<Target>>();
   const target = (databaseId: string) => {
-    if (!targetCache.has(databaseId)) {
-      const isDatabase = db.select({ id: pages.id }).from(pages).where(and(eq(pages.id, databaseId), eq(pages.kind, "database"), isNull(pages.deletedAt))).get();
-      if (!isDatabase || !canRead(databaseId)) targetCache.set(databaseId, null);
-      else {
-        const props = listProperties(db, databaseId);
-        const targetRows = listRowPages(db, databaseId).map((r) => toRow(r, props));
-        // Formulas of the related rows, so rollups can use them (without their own relations).
-        if (project) for (const row of targetRows) project(row, props);
-        computeFormulas(db, props, targetRows, {}, {});
-        targetCache.set(databaseId, { properties: props, rows: new Map(targetRows.map((r) => [r.id, r])) });
-      }
+    const cached = targetCache.get(databaseId);
+    if (cached) return cached;
+    const isDatabase = db.select({ id: pages.id }).from(pages).where(and(eq(pages.id, databaseId), eq(pages.kind, "database"), isNull(pages.deletedAt))).get();
+    let result: EvaluationInput<Target>;
+    if (!isDatabase) result = { kind: "empty" };
+    else if (!canRead(databaseId)) result = { kind: "redacted" };
+    else {
+      const props = listProperties(db, databaseId);
+      const targetRows = listRowPages(db, databaseId).map((r) => toRow(r, props));
+      if (project) for (const row of targetRows) project(row, props);
+      evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone), properties: props, rows: targetRows });
+      const byId = new Map<string, TargetRow>(targetRows.map((row) => [row.id, { row }]));
+      result = {
+        kind: "available",
+        value: {
+          rows: byId,
+          input: {
+            properties: props,
+            row: (id) => {
+              const found = byId.get(id);
+              if (!found) return { kind: "empty" };
+              return (found.evaluation ??= {
+                kind: "available",
+                value: { label: found.row.title, raw: { kind: "available", value: found.row } },
+              });
+            },
+          },
+        },
+      };
     }
-    return targetCache.get(databaseId)!;
+    targetCache.set(databaseId, result);
+    return result;
   };
 
   for (const prop of properties) {
     if (prop.type !== "relation") continue;
-    const t = prop.config.databaseId ? target(prop.config.databaseId) : null;
+    const databaseId = prop.config.databaseId;
+    const found = databaseId ? target(databaseId) : null;
     for (const row of rows) {
       const ids = (row.values[prop.id] as string[] | null) ?? [];
-      // Whoever reads a database reads its live rows (a role is the best one along the chain; a public link reaching a
-      // database reaches its rows): the check on the database above covers them.
-      const live = t ? ids.filter((id) => t.rows.has(id)) : [];
+      // Access to the database covers its live rows, including those reached by a public link.
+      const live = found?.kind === "available" ? ids.filter((id) => {
+        const target = found.value.rows.get(id)?.row;
+        if (!target) return false;
+        if (!Object.hasOwn(related, id)) related[id] = { title: target.title, icon: target.icon, pageType: target.pageType, databaseId: databaseId! };
+        return true;
+      }) : [];
       row.values[prop.id] = live.length ? live : null;
-      for (const id of live) {
-        const r = t!.rows.get(id)!;
-        related[id] = { title: r.title, icon: r.icon, pageType: r.pageType, databaseId: prop.config.databaseId! };
-        relatedRows.set(id, { row: r, properties: t!.properties });
-      }
     }
   }
+  if (!properties.some((p) => p.type === "formula" || p.type === "rollup")) return { related, rollupTargets };
 
-  for (const prop of properties) {
-    if (prop.type !== "rollup") continue;
-    const relation = properties.find((p) => p.id === prop.config.relationPropertyId && p.type === "relation");
-    const t = relation?.config.databaseId ? target(relation.config.databaseId) : null;
-    const targetProp = t?.properties.find((p) => p.id === prop.config.targetPropertyId && p.type !== "rollup" && p.type !== "relation") ?? null;
-    const fn = prop.config.rollupFunction as CalcFunction | "show_original" | undefined;
-    rollupTargets[prop.id] = targetProp;
-    for (const row of rows) {
-      if (!relation || !t || !targetProp || !fn) {
-        row.values[prop.id] = null;
-        continue;
-      }
-      const values = ((row.values[relation.id] as string[] | null) ?? []).map((id) => t.rows.get(id)!.values[targetProp.id] ?? null);
-      let value: RollupValue | null;
-      if (fn === "show_original") {
-        const shown = values.filter((v) => v !== null && !(Array.isArray(v) && v.length === 0));
-        value = shown.length ? { kind: "list", values: shown } : null;
-      } else if (targetProp.type === "formula") {
-        const input = formulaCalcInput(values);
-        value = computeCalc(fn, input.values, input.type);
-      } else value = computeCalc(fn, values, targetProp.type);
-      row.values[prop.id] = value;
-    }
-  }
-  computeFormulas(db, properties, rows, related, rollupTargets, relatedRows);
-  return { related, rollupTargets };
+  const relatedDatabase = (id: string): EvaluationInput<EvaluationRelatedDatabase> => {
+    const found = target(id);
+    return found.kind === "available" ? { kind: "available", value: found.value.input } : found;
+  };
+
+  const targets = evaluateServerDatabaseRows(
+    { ...evaluationEnvironment(db, timeZone), databaseId: "", properties, rows, relatedDatabase },
+    (id) => related[id]?.title,
+  );
+  return { related, rollupTargets: targets };
 }
 
-interface RelatedRowData {
-  row: DatabaseRow;
-  properties: DatabaseProperty[];
-}
-
-interface FormulaContext {
-  related: Record<string, RelatedRow>;
-  rollupTargets: Record<string, DatabaseProperty | null>;
-  relatedRows: Map<string, RelatedRowData>;
-  userName: (id: string) => string;
-}
-
-/** A related row as formulas see it: its title, and its columns through prop(). */
-function relatedPage(id: string, ctx: FormulaContext): FPage {
-  const data = ctx.relatedRows.get(id);
-  const title = data?.row.title ?? ctx.related[id]?.title ?? "";
-  // The related row's own relations and rollups are not followed (one level only).
-  const inner: FormulaContext = { ...ctx, rollupTargets: {}, relatedRows: new Map() };
+function evaluationEnvironment(db: DbLike, timeZone: string): ServerEvaluationEnvironment {
+  let names: Map<string, string> | undefined;
   return {
-    page: id,
-    title,
-    prop: (name) => {
-      if (!data) return null;
-      const p = data.properties.find((x) => x.name === name);
-      if (!p) throw new FormulaError(t("formula.error.unknownColumn", { name }));
-      if (p.type === "title") return data.row.title || null;
-      return toFormulaValue(p, data.row.values[p.id] ?? null, inner);
+    locale: currentLocale(),
+    timeZone,
+    now: Date.now,
+    personName: (id) => {
+      names ??= new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
+      return names.get(id) ?? "";
     },
+    functions: registeredFormulaFunction,
+    parse: parseCached,
   };
 }
 
-/** Value of a cell as formulas see it: numbers, texts, booleans, dates, lists. */
-function toFormulaValue(prop: DatabaseProperty, value: CellValue, ctx: FormulaContext): FValue {
-  if (value === null || value === undefined) return prop.type === "checkbox" ? false : null;
-  switch (prop.type) {
-    case "number":
-    case "currency":
-    case "percent":
-      return value as number;
-    case "checkbox":
-      return value === true;
-    case "date": {
-      const d = value as { start: string; end?: string | null };
-      return makeDate(d.start, d.end);
-    }
-    case "created_time":
-    case "last_edited_time":
-      return makeDate(value as string);
-    case "select":
-    case "status":
-      return prop.config.options?.find((o) => o.id === value)?.name ?? null;
-    case "multi_select":
-      return (value as string[]).map((id) => prop.config.options?.find((o) => o.id === id)?.name ?? "").filter(Boolean);
-    case "person":
-    case "created_by":
-    case "last_edited_by":
-      return (value as string[]).map(ctx.userName);
-    case "unique_id":
-      return prop.config.prefix ? uniqueIdText(prop, value) : (value as number);
-    case "file":
-      return (value as { name: string }[]).map((f) => f.name);
-    case "relation":
-      return (value as string[]).map((id) => relatedPage(id, ctx));
-    case "rollup": {
-      const r = value as RollupValue;
-      if (r.kind === "list") {
-        const target = ctx.rollupTargets[prop.id];
-        return target ? r.values.map((v) => toFormulaValue(target, v, ctx)) : [];
-      }
-      return r.kind === "date" ? makeDate(r.value) : r.value;
-    }
-    case "formula": {
-      const f = value as FormulaResult;
-      if (f.kind === "error") throw new FormulaError(t("formula.error.columnInError", { name: prop.name }));
-      if (f.kind === "date") return makeDate(f.value);
-      return f.value;
-    }
-    default:
-      return String(value);
-  }
-}
-
-/** A formula column that has no expression yet: its cells stay empty. */
-class EmptyFormula extends Error {}
-
+// The first requester’s locale remains attached to a cached parse error, as before.
+// An unknown function is reparsed when its plugin becomes available.
 const parsedFormulas = new Map<string, FormulaNode | FormulaError>();
 function parseCached(expression: string): FormulaNode {
   let parsed = parsedFormulas.get(expression);
-  if (!parsed) {
+  if (!parsed || (parsed instanceof UnknownFormulaFunction && registeredFormulaFunction(parsed.functionName))) {
     try {
       parsed = parseFormula(expression);
     } catch (e) {
@@ -513,60 +458,6 @@ function parseCached(expression: string): FormulaNode {
   }
   if (parsed instanceof FormulaError) throw parsed;
   return parsed;
-}
-
-/** Fills formula cells. Formulas may read other formulas; loops are reported as errors. */
-export function computeFormulas(
-  db: DbLike,
-  properties: DatabaseProperty[],
-  rows: DatabaseRow[],
-  related: Record<string, RelatedRow>,
-  rollupTargets: Record<string, DatabaseProperty | null>,
-  relatedRows: Map<string, RelatedRowData> = new Map(),
-) {
-  const formulas = properties.filter((p) => p.type === "formula");
-  if (!formulas.length) return;
-  const byName = new Map(properties.map((p) => [p.name, p]));
-  let names: Map<string, string> | null = null;
-  const userName = (id: string) => {
-    names ??= new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
-    return names.get(id) ?? "";
-  };
-  const ctx: FormulaContext = { related, rollupTargets, relatedRows, userName };
-
-  for (const row of rows) {
-    const done = new Map<string, FormulaResult | null>();
-    const visiting = new Set<string>();
-    const compute = (prop: DatabaseProperty): FormulaResult | null => {
-      if (done.has(prop.id)) return done.get(prop.id)!;
-      if (visiting.has(prop.id)) throw new FormulaError(t("formula.error.circular"));
-      visiting.add(prop.id);
-      let result: FormulaResult | null = null;
-      try {
-        if (!prop.config.expression?.trim()) throw new EmptyFormula();
-        const node = parseCached(prop.config.expression ?? "");
-        result = toFormulaResult(
-          evaluateFormula(node, (name) => {
-            const p = byName.get(name);
-            if (!p) throw new FormulaError(t("formula.error.unknownColumn", { name }));
-            if (p.type === "title") return row.title || null;
-            if (p.type === "formula") {
-              const r = compute(p);
-              return r ? toFormulaValue(p, r, ctx) : null;
-            }
-            return toFormulaValue(p, row.values[p.id] ?? null, ctx);
-          }, { rowId: row.id }),
-        );
-      } catch (e) {
-        if (e instanceof FormulaError) result = { kind: "error", value: e.message };
-        else if (!(e instanceof EmptyFormula)) throw e;
-      }
-      visiting.delete(prop.id);
-      done.set(prop.id, result);
-      return result;
-    };
-    for (const f of formulas) row.values[f.id] = compute(f);
-  }
 }
 
 /** Checks a formula when it is saved: syntax, known columns, no loop through other formulas. */

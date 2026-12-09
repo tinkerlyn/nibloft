@@ -1,4 +1,5 @@
-import { collator, dateTimeFormat, numberFormat, t, type MessageKey } from "./i18n/index.js";
+import { collator, dateTimeFormat, intlLocale, numberFormat, t, tIn, type Locale, type MessageKey } from "./i18n/index.js";
+import { formulaCalendar } from "./formula-calendar.js";
 /**
  * Formula language for database columns.
  *
@@ -21,6 +22,13 @@ export class FormulaError extends Error {
   }
 }
 
+/** The expression is valid only when this function is supplied by the caller. */
+export class UnknownFormulaFunction extends FormulaError {
+  constructor(readonly functionName: string, translate: typeof t, position?: number) {
+    super(translate("formula.error.unknownFunction", { name: functionName }), position);
+  }
+}
+
 // --- Syntax ---------------------------------------------------------------------------------
 
 type Token =
@@ -32,7 +40,7 @@ type Token =
 
 const OPERATORS = ["==", "!=", ">=", "<=", "&&", "||", "+", "-", "*", "/", "%", "^", ">", "<", "!", "(", ")", ",", "?", ":", "=", ".", "[", "]"];
 
-function tokenize(src: string): Token[] {
+function tokenize(src: string, t: typeof translateDefault): Token[] {
   const out: Token[] = [];
   let i = 0;
   while (i < src.length) {
@@ -93,9 +101,12 @@ export type FormulaNode =
   | { type: "cond"; test: FormulaNode; then: FormulaNode; else: FormulaNode };
 
 /** Parses an expression; throws FormulaError with the position of the problem. */
-export function parseFormula(src: string): FormulaNode {
+const translateDefault = t;
+
+export function parseFormula(src: string, functions: FormulaFunctionRegistry = registeredFormulaFunction, t = translateDefault): FormulaNode {
+  const resolveFunction = (name: string) => builtinName(name) ?? functions(name)?.name;
   if (!src.trim()) throw new FormulaError(t("formula.error.empty"), 0);
-  const tokens = tokenize(src);
+  const tokens = tokenize(src, t);
   let pos = 0;
   const peek = () => tokens[pos]!;
   const isOp = (v: string) => peek().t === "op" && (peek() as { v: string }).v === v;
@@ -203,9 +214,11 @@ export function parseFormula(src: string): FormulaNode {
       if ((args.length !== 1 && args.length !== 2) || nameArg?.type !== "str") throw new FormulaError(t("formula.error.propArgument"), p);
       return args.length === 2 ? { type: "prop", name: nameArg.value, of: args[0] } : { type: "prop", name: nameArg.value };
     }
-    const fn = resolveFunction(name);
-    const spec = fn ? FUNCTIONS[fn] : undefined;
-    if (!fn || !spec) throw new FormulaError(t("formula.error.unknownFunction", { name }), p);
+    const builtin = builtinName(name);
+    const external = builtin === undefined ? functions(name) : undefined;
+    const fn = builtin ?? external?.name;
+    const spec = builtin === undefined ? external?.spec : FUNCTIONS[builtin];
+    if (!fn || !spec) throw new UnknownFormulaFunction(name, t, p);
     if (args.length < spec.min || args.length > spec.max) {
       throw new FormulaError(
         t("formula.error.argumentCount", { fn, count: spec.min === spec.max ? spec.min : t("formula.error.argumentRange", { min: spec.min, max: spec.max === Infinity ? "n" : spec.max }) }),
@@ -334,182 +347,13 @@ export type FValue = number | string | boolean | FDate | FPage | FValue[] | null
 const isDate = (v: FValue): v is FDate => typeof v === "object" && v !== null && !Array.isArray(v) && "date" in v;
 const isPage = (v: FValue): v is FPage => typeof v === "object" && v !== null && !Array.isArray(v) && "page" in v;
 
-export function makeDate(iso: string, end?: string | null): FDate | null {
-  const parse = (s: string) => (s.length <= 10 ? new Date(`${s}T00:00:00`) : new Date(s));
-  const d = parse(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return { date: d, end: end ? parse(end) : null, time: iso.length > 10 };
-}
-
-const pad = (n: number) => String(n).padStart(2, "0");
-const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-
-const DATE_TEXT: Intl.DateTimeFormatOptions = { day: "2-digit", month: "2-digit", year: "numeric" };
-const DATE_TIME_TEXT: Intl.DateTimeFormatOptions = { ...DATE_TEXT, hour: "2-digit", minute: "2-digit", hour12: false };
-
-function toText(v: FValue): string {
-  if (v === null) return "";
-  if (typeof v === "string") return v;
-  if (typeof v === "number") return numberFormat({ maximumFractionDigits: 10, useGrouping: false }).format(v);
-  if (typeof v === "boolean") return v ? t("formula.true") : t("formula.false");
-  if (Array.isArray(v)) return v.map(toText).join(", ");
-  if (isPage(v)) return v.title;
-  const d = v.date;
-  return dateTimeFormat(v.time ? DATE_TIME_TEXT : DATE_TEXT)
-    .format(d)
-    .replace(",", "");
-}
-
-const typeName = (v: FValue) =>
-  t(v === null ? "formula.type.empty" : Array.isArray(v) ? "formula.type.list" : isDate(v) ? "formula.type.date" : isPage(v) ? "formula.type.page" : typeof v === "number" ? "formula.type.number" : typeof v === "string" ? "formula.type.text" : "formula.type.boolean");
-
-function num(v: FValue, fn: string): number {
-  if (v === null) return 0;
-  if (typeof v === "number") return v;
-  if (typeof v === "boolean") return v ? 1 : 0;
-  throw new FormulaError(t("formula.error.expectsNumber", { fn, type: typeName(v) }));
-}
-function date(v: FValue, fn: string): FDate {
-  if (isDate(v)) return v;
-  throw new FormulaError(v === null ? t("formula.error.expectsDateEmpty", { fn }) : t("formula.error.expectsDate", { fn, type: typeName(v) }));
-}
-function list(v: FValue): FValue[] {
-  return Array.isArray(v) ? v : v === null ? [] : [v];
-}
-function page(v: FValue, fn: string): FPage {
-  if (isPage(v)) return v;
-  throw new FormulaError(t("formula.error.expectsPage", { fn, type: typeName(v) }));
-}
-function int(v: FValue, fn: string): number {
-  return Math.trunc(num(v, fn));
-}
-/** Pages become their titles, for plugins' functions. */
-const plain = (v: FValue): FValue => (Array.isArray(v) ? v.map(plain) : isPage(v) ? v.title : v);
-
-// Limits, so that one formula can't hang the server.
-const MAX_TEXT = 100_000;
-const MAX_REGEX_INPUT = 5_000;
-function checkLength(s: string, fn: string): string {
-  if (s.length > MAX_TEXT) throw new FormulaError(t("formula.error.tooLong", { fn }));
-  return s;
-}
-/**
- * A regular expression from a formula. Patterns are kept short and nested repetitions such as (a+)+
- * are refused: they can take exponential time on some texts.
- */
-function regex(pattern: FValue, text: FValue, fn: string, flags = ""): { re: RegExp; text: string } {
-  const src = toText(pattern);
-  const input = toText(text);
-  // Nested or alternated repetitions, (a+)+ or (a|aa)*, and many unbounded repetitions in a row.
-  const nested = /\((?:[^()\\]|\\.)*[*+}|](?:[^()\\]|\\.)*\)\s*[*+{]/.test(src);
-  const unbounded = (src.match(/(?<!\\)(?:[*+]|\{\d+,\})/g) ?? []).length;
-  if (src.length > 200 || nested || unbounded > 4) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
-  if (input.length > MAX_REGEX_INPUT) throw new FormulaError(t("formula.error.tooLong", { fn }));
-  try {
-    return { re: new RegExp(src, flags), text: input };
-  } catch {
-    throw new FormulaError(t("formula.error.badRegex", { fn, pattern: src }));
-  }
-}
-const truthy = (v: FValue): boolean => (Array.isArray(v) ? v.length > 0 : v !== null && v !== false && v !== 0 && v !== "");
-const empty = (v: FValue) => v === null || v === "" || (Array.isArray(v) && v.length === 0);
-
-function equals(a: FValue, b: FValue): boolean {
-  if (isDate(a) && isDate(b)) return a.date.getTime() === b.date.getTime();
-  if (isPage(a) && isPage(b)) return a.page === b.page;
-  // A related page equals its title.
-  if (isPage(a) && typeof b === "string") return a.title === b;
-  if (isPage(b) && typeof a === "string") return b.title === a;
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => equals(v, b[i]!));
-  if (empty(a) && empty(b)) return true;
-  return a === b;
-}
-
-/** Order of two values for sort(): empty values last, then numbers, texts, dates… */
-function order(a: FValue, b: FValue): number {
-  if (empty(a) || empty(b)) return empty(a) ? (empty(b) ? 0 : 1) : -1;
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
-  if (isDate(a) && isDate(b)) return a.date.getTime() - b.date.getTime();
-  return collator({ numeric: true }).compare(toText(a), toText(b));
-}
-
-/** ISO 8601 week number (weeks start on Monday, week 1 holds the first Thursday). */
-function isoWeek(d: Date): number {
-  const x = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-  x.setUTCDate(x.getUTCDate() + 4 - (x.getUTCDay() || 7));
-  return Math.ceil(((x.getTime() - Date.UTC(x.getUTCFullYear(), 0, 1)) / 86_400_000 + 1) / 7);
-}
-
-function compare(a: FValue, b: FValue, op: string): boolean {
-  let x: number | string;
-  let y: number | string;
-  if (isDate(a) && isDate(b)) [x, y] = [a.date.getTime(), b.date.getTime()];
-  else if ((typeof a === "string" || isPage(a)) && (typeof b === "string" || isPage(b))) [x, y] = [collator().compare(toText(a), toText(b)), 0];
-  else [x, y] = [num(a, op), num(b, op)];
-  return op === ">" ? x > y : op === "<" ? x < y : op === ">=" ? x >= y : x <= y;
-}
-
-const UNITS: Record<string, string> = {
-  year: "years", years: "years", an: "years", ans: "years", année: "years", années: "years",
-  quarter: "quarters", quarters: "quarters", trimestre: "quarters", trimestres: "quarters",
-  month: "months", months: "months", mois: "months",
-  week: "weeks", weeks: "weeks", semaine: "weeks", semaines: "weeks",
-  day: "days", days: "days", jour: "days", jours: "days",
-  hour: "hours", hours: "hours", heure: "hours", heures: "hours",
-  minute: "minutes", minutes: "minutes",
-};
-function unit(v: FValue, fn: string): string {
-  const u = UNITS[String(v).toLowerCase()];
-  if (!u) throw new FormulaError(t("formula.error.unknownUnit", { fn, unit: toText(v) }));
-  return u;
-}
-function addTo(d: FDate, n: number, u: string): FDate {
-  const r = new Date(d.date);
-  const months = u === "years" ? 12 * n : u === "quarters" ? 3 * n : u === "months" ? n : 0;
-  if (months) {
-    // 31 January + 1 month = 28 (or 29) February, not 3 March.
-    const day = r.getDate();
-    r.setDate(1);
-    r.setMonth(r.getMonth() + months);
-    r.setDate(Math.min(day, new Date(r.getFullYear(), r.getMonth() + 1, 0).getDate()));
-  } else if (u === "weeks") r.setDate(r.getDate() + 7 * n);
-  else if (u === "days") r.setDate(r.getDate() + n);
-  else if (u === "hours") r.setHours(r.getHours() + n);
-  else r.setMinutes(r.getMinutes() + n);
-  return { date: r, end: null, time: d.time || u === "hours" || u === "minutes" };
-}
-function monthsBetween(a: Date, b: Date) {
-  let m = (a.getFullYear() - b.getFullYear()) * 12 + (a.getMonth() - b.getMonth());
-  // Only count whole months.
-  if (m > 0 && a.getDate() < b.getDate()) m--;
-  if (m < 0 && a.getDate() > b.getDate()) m++;
-  return m;
-}
-
-function formatDate(d: FDate, pattern: string): string {
-  const x = d.date;
-  return pattern.replace(/YYYY|YY|MMMM|MM|M|DDDD|DD|D|HH|mm|ss/g, (tok) => {
-    switch (tok) {
-      case "YYYY": return String(x.getFullYear());
-      case "YY": return String(x.getFullYear()).slice(-2);
-      case "MMMM": return dateTimeFormat({ month: "long" }).format(x);
-      case "MM": return pad(x.getMonth() + 1);
-      case "M": return String(x.getMonth() + 1);
-      case "DDDD": return dateTimeFormat({ weekday: "long" }).format(x);
-      case "DD": return pad(x.getDate());
-      case "D": return String(x.getDate());
-      case "HH": return pad(x.getHours());
-      case "mm": return pad(x.getMinutes());
-      default: return pad(x.getSeconds());
-    }
-  });
-}
-
 /** What a function knows about the formula being computed. */
 export interface FormulaContext {
   /** Id of the row (page) whose formula is computed, for id(). */
   rowId?: string;
+  /** Keeps wall-clock reads at their original call sites. Supply a fixed clock for offline evaluation. */
+  now?: () => number;
+  functions?: FormulaFunctionRegistry;
 }
 
 export interface FunctionSpec {
@@ -525,285 +369,441 @@ export interface FunctionSpec {
   help: string;
 }
 
-const numeric = (fn: (x: number) => number, name: string): FunctionSpec["run"] => (a) => fn(num(a[0]!, `${name}()`));
-const flatNumbers = (a: FValue[], fn: string) => a.flatMap(list).filter((v) => v !== null).map((v) => num(v, fn));
+/** Resolves a plugin function by name, ignoring case. Undefined means the function is unavailable. */
+export type FormulaFunctionRegistry = (name: string) => { name: string; spec: Pick<FunctionSpec, "min" | "max" | "run"> } | undefined;
 
-const BUILTINS: Record<string, Omit<FunctionSpec, "help">> = {
-  if: { min: 3, max: 3, lazy: true, run: (_, l) => (truthy(l[0]!()) ? l[1]!() : l[2]!()) },
-  ifs: {
-    min: 2,
-    max: Infinity,
-    lazy: true,
-    run: (_, l) => {
-      for (let i = 0; i + 1 < l.length; i += 2) if (truthy(l[i]!())) return l[i + 1]!();
-      return l.length % 2 ? l[l.length - 1]!() : null;
-    },
-  },
-  and: { min: 1, max: Infinity, lazy: true, run: (_, l) => l.every((f) => truthy(f())) },
-  or: { min: 1, max: Infinity, lazy: true, run: (_, l) => l.some((f) => truthy(f())) },
-  not: { min: 1, max: 1, run: (a) => !truthy(a[0]!) },
-  empty: { min: 1, max: 1, run: (a) => empty(a[0]!) },
+/** Result of a formula cell, as stored in row values. */
+export type FormulaResult =
+  | { kind: "number"; value: number }
+  | { kind: "text"; value: string }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "date"; value: string }
+  | { kind: "list"; value: string[] }
+  | { kind: "error"; value: string };
 
-  length: { min: 1, max: 1, run: (a) => (Array.isArray(a[0]) ? a[0].length : toText(a[0]!).length) },
-  concat: {
-    min: 1,
-    max: Infinity,
-    run: (a) => (a.some(Array.isArray) ? a.flatMap(list) : a.map(toText).join("")),
-  },
-  join: { min: 1, max: 2, run: (a) => list(a[0]!).map(toText).join(a[1] === undefined ? ", " : toText(a[1]!)) },
-  contains: {
-    min: 2,
-    max: 2,
-    run: (a) => (Array.isArray(a[0]) ? a[0].some((v) => equals(v, a[1]!)) : toText(a[0]!).toLowerCase().includes(toText(a[1]!).toLowerCase())),
-  },
-  lower: { min: 1, max: 1, run: (a) => toText(a[0]!).toLowerCase() },
-  upper: { min: 1, max: 1, run: (a) => toText(a[0]!).toUpperCase() },
-  trim: { min: 1, max: 1, run: (a) => toText(a[0]!).trim() },
-  replace: { min: 3, max: 3, run: (a) => toText(a[0]!).replace(toText(a[1]!), toText(a[2]!)) },
-  replaceAll: { min: 3, max: 3, run: (a) => toText(a[0]!).split(toText(a[1]!)).join(toText(a[2]!)) },
-  slice: {
-    min: 2,
-    max: 3,
-    run: (a) => (Array.isArray(a[0]) ? a[0].slice(num(a[1]!, "slice()"), a[2] === undefined ? undefined : num(a[2], "slice()")) : toText(a[0]!).slice(num(a[1]!, "slice()"), a[2] === undefined ? undefined : num(a[2], "slice()"))),
-  },
-  format: { min: 1, max: 1, run: (a) => toText(a[0]!) },
-  toNumber: {
-    min: 1,
-    max: 1,
-    run: (a) => {
-      const v = a[0]!;
-      if (isDate(v)) return v.date.getTime();
-      if (typeof v === "boolean") return v ? 1 : 0;
-      if (typeof v === "number") return v;
-      const n = Number(toText(v).replace(/\s/g, "").replace(",", "."));
-      return Number.isFinite(n) && toText(v).trim() !== "" ? n : null;
-    },
-  },
+const NUMBER_TEXT = { maximumFractionDigits: 10, useGrouping: false };
 
-  abs: { min: 1, max: 1, run: numeric(Math.abs, "abs") },
-  round: {
-    min: 1,
-    max: 2,
-    run: (a) => {
-      const f = 10 ** (a[1] === undefined ? 0 : num(a[1], "round()"));
-      return Math.round(num(a[0]!, "round()") * f) / f;
-    },
-  },
-  floor: { min: 1, max: 1, run: numeric(Math.floor, "floor") },
-  ceil: { min: 1, max: 1, run: numeric(Math.ceil, "ceil") },
-  sqrt: { min: 1, max: 1, run: numeric(Math.sqrt, "sqrt") },
-  pow: { min: 2, max: 2, run: (a) => num(a[0]!, "pow()") ** num(a[1]!, "pow()") },
-  min: { min: 1, max: Infinity, run: (a) => { const n = flatNumbers(a, "min()"); return n.length ? Math.min(...n) : null; } },
-  max: { min: 1, max: Infinity, run: (a) => { const n = flatNumbers(a, "max()"); return n.length ? Math.max(...n) : null; } },
-  sum: { min: 1, max: Infinity, run: (a) => flatNumbers(a, "sum()").reduce((x, y) => x + y, 0) },
-  average: {
-    min: 1,
-    max: Infinity,
-    run: (a) => { const n = flatNumbers(a, "average()"); return n.length ? n.reduce((x, y) => x + y, 0) / n.length : null; },
-  },
+function createFormulaOperations(
+  t: typeof translateDefault,
+  numberText: (value: number) => string,
+  formattedDate: (date: Date, options: Intl.DateTimeFormatOptions) => string,
+  collator: (options?: Intl.CollatorOptions) => Intl.Collator,
+  calendar: ReturnType<typeof formulaCalendar>,
+) {
+  function makeDate(iso: string, end?: string | null): FDate | null {
+    const parse = (s: string) => calendar.parse(s.length <= 10 ? `${s}T00:00:00` : s);
+    const d = parse(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    return { date: d, end: end ? parse(end) : null, time: iso.length > 10 };
+  }
 
-  now: { min: 0, max: 0, run: () => ({ date: new Date(), end: null, time: true }) },
-  today: { min: 0, max: 0, run: () => makeDate(isoDay(new Date())) },
-  dateAdd: { min: 3, max: 3, run: (a) => addTo(date(a[0]!, "dateAdd()"), num(a[1]!, "dateAdd()"), unit(a[2]!, "dateAdd()")) },
-  dateSubtract: { min: 3, max: 3, run: (a) => addTo(date(a[0]!, "dateSubtract()"), -num(a[1]!, "dateSubtract()"), unit(a[2]!, "dateSubtract()")) },
-  dateBetween: {
-    min: 3,
-    max: 3,
-    run: (a) => {
-      const x = date(a[0]!, "dateBetween()").date;
-      const y = date(a[1]!, "dateBetween()").date;
-      const u = unit(a[2]!, "dateBetween()");
-      if (u === "years") return Math.trunc(monthsBetween(x, y) / 12);
-      if (u === "quarters") return Math.trunc(monthsBetween(x, y) / 3);
-      if (u === "months") return monthsBetween(x, y);
-      const ms = x.getTime() - y.getTime();
-      const per = { weeks: 604_800_000, days: 86_400_000, hours: 3_600_000, minutes: 60_000 }[u]!;
-      // Days are counted on the calendar, so a change of summer time doesn't shift them.
-      if (u === "days" || u === "weeks") {
-        const days = Math.round((Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()) - Date.UTC(y.getFullYear(), y.getMonth(), y.getDate())) / 86_400_000);
-        return u === "days" ? days : Math.trunc(days / 7);
-      }
-      return Math.trunc(ms / per);
-    },
-  },
-  dateStart: { min: 1, max: 1, run: (a) => ({ ...date(a[0]!, "dateStart()"), end: null }) },
-  dateEnd: {
-    min: 1,
-    max: 1,
-    run: (a) => {
-      const d = date(a[0]!, "dateEnd()");
-      return { date: d.end ?? d.date, end: null, time: d.time };
-    },
-  },
-  formatDate: { min: 2, max: 2, run: (a) => formatDate(date(a[0]!, "formatDate()"), toText(a[1]!)) },
-  year: { min: 1, max: 1, run: (a) => date(a[0]!, "year()").date.getFullYear() },
-  month: { min: 1, max: 1, run: (a) => date(a[0]!, "month()").date.getMonth() + 1 },
-  date: { min: 1, max: 1, run: (a) => date(a[0]!, "date()").date.getDate() },
-  day: { min: 1, max: 1, run: (a) => date(a[0]!, "day()").date.getDay() },
-  hour: { min: 1, max: 1, run: (a) => date(a[0]!, "hour()").date.getHours() },
-  minute: { min: 1, max: 1, run: (a) => date(a[0]!, "minute()").date.getMinutes() },
-  timestamp: { min: 1, max: 1, run: (a) => date(a[0]!, "timestamp()").date.getTime() },
-  parseDate: {
-    min: 1,
-    max: 1,
-    run: (a) => {
-      const s = toText(a[0]!).trim();
-      const fr = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
-      return makeDate(fr ? `${fr[3]}-${fr[2]!.padStart(2, "0")}-${fr[1]!.padStart(2, "0")}` : s);
-    },
-  },
+  const pad = (n: number) => String(n).padStart(2, "0");
+  function isoDay(d: Date): string {
+    const parts = calendar.parts(d);
+    return `${parts.year}-${pad(parts.month + 1)}-${pad(parts.day)}`;
+  }
 
-  // Local variables defined by let() and lets().
-  let: { min: 3, max: 3, lazy: true, run: (_, l) => l[2]!({ [toText(l[0]!())]: l[1]!() }) },
-  lets: {
-    min: 3,
-    max: Infinity,
-    lazy: true,
-    run: (_, l) => {
-      const vars: Record<string, FValue> = {};
-      for (let i = 0; i + 1 < l.length; i += 2) vars[toText(l[i]!())] = l[i + 1]!({ ...vars });
-      return l[l.length - 1]!(vars);
-    },
-  },
+  const DATE_TEXT: Intl.DateTimeFormatOptions = { day: "2-digit", month: "2-digit", year: "numeric" };
+  const DATE_TIME_TEXT: Intl.DateTimeFormatOptions = { ...DATE_TEXT, hour: "2-digit", minute: "2-digit", hour12: false };
+  const MONTH_TEXT: Intl.DateTimeFormatOptions = { month: "long" };
+  const WEEKDAY_TEXT: Intl.DateTimeFormatOptions = { weekday: "long" };
 
-  // Lists. The expression of map, filter… sees each item as `current`, and its position (from 0) as `index`.
-  map: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).map((current, index) => l[1]!({ current, index })) },
-  filter: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).filter((current, index) => truthy(l[1]!({ current, index }))) },
-  find: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).find((current, index) => truthy(l[1]!({ current, index }))) ?? null },
-  findIndex: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).findIndex((current, index) => truthy(l[1]!({ current, index }))) },
-  some: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).some((current, index) => truthy(l[1]!({ current, index }))) },
-  every: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).every((current, index) => truthy(l[1]!({ current, index }))) },
-  sort: {
-    min: 1,
-    max: 2,
-    lazy: true,
-    run: (_, l) => {
-      const items = list(l[0]!());
-      // sort(list, current.prop("Price")): sorted by an expression of each item.
-      const keys = l[1] ? items.map((current, index) => l[1]!({ current, index })) : items;
-      return items
-        .map((v, i) => i)
-        .sort((x, y) => order(keys[x]!, keys[y]!))
-        .map((i) => items[i]!);
-    },
-  },
-  reverse: { min: 1, max: 1, run: (a) => [...list(a[0]!)].reverse() },
-  unique: { min: 1, max: 1, run: (a) => list(a[0]!).filter((v, i, all) => all.findIndex((w) => equals(v, w)) === i) },
-  flat: { min: 1, max: 1, run: (a) => list(a[0]!).flatMap(list) },
-  at: {
-    min: 2,
-    max: 2,
-    run: (a) => (Array.isArray(a[0]) || isPage(a[0]!) ? (list(a[0]!).at(int(a[1]!, "at()")) ?? null) : toText(a[0]!).at(int(a[1]!, "at()")) ?? null),
-  },
-  first: { min: 1, max: 1, run: (a) => list(a[0]!)[0] ?? null },
-  last: { min: 1, max: 1, run: (a) => list(a[0]!).at(-1) ?? null },
-  includes: {
-    min: 2,
-    max: 2,
-    run: (a) => (Array.isArray(a[0]) ? a[0].some((v) => equals(v, a[1]!)) : toText(a[0]!).includes(toText(a[1]!))),
-  },
-  split: { min: 1, max: 2, run: (a) => checkLength(toText(a[0]!), "split()").split(a[1] === undefined ? "," : toText(a[1]!)) },
-  median: {
-    min: 1,
-    max: Infinity,
-    run: (a) => {
-      const n = flatNumbers(a, "median()").sort((x, y) => x - y);
-      if (!n.length) return null;
-      const m = n.length >> 1;
-      return n.length % 2 ? n[m]! : (n[m - 1]! + n[m]!) / 2;
-    },
-  },
+  function toText(v: FValue): string {
+    if (v === null) return "";
+    if (typeof v === "string") return v;
+    if (typeof v === "number") return numberText(v);
+    if (typeof v === "boolean") return v ? t("formula.true") : t("formula.false");
+    if (Array.isArray(v)) return v.map(toText).join(", ");
+    if (isPage(v)) return v.title;
+    const d = v.date;
+    return formattedDate(d, v.time ? DATE_TIME_TEXT : DATE_TEXT).replace(",", "");
+  }
 
-  // Texts.
-  test: { min: 2, max: 2, run: (a) => { const r = regex(a[1]!, a[0]!, "test()"); return r.re.test(r.text); } },
-  match: { min: 2, max: 2, run: (a) => { const r = regex(a[1]!, a[0]!, "match()", "g"); return r.text.match(r.re) ?? []; } },
-  replaceRegex: { min: 3, max: 3, run: (a) => { const r = regex(a[1]!, a[0]!, "replaceRegex()"); return r.text.replace(r.re, toText(a[2]!)); } },
-  replaceAllRegex: { min: 3, max: 3, run: (a) => { const r = regex(a[1]!, a[0]!, "replaceAllRegex()", "g"); return r.text.replace(r.re, toText(a[2]!)); } },
-  repeat: {
-    min: 2,
-    max: 2,
-    run: (a) => {
-      const s = toText(a[0]!);
-      const n = Math.max(0, int(a[1]!, "repeat()"));
-      return checkLength(s.length * n > MAX_TEXT ? "x".repeat(MAX_TEXT + 1) : s.repeat(n), "repeat()");
-    },
-  },
-  padStart: { min: 2, max: 3, run: (a) => toText(a[0]!).padStart(Math.min(int(a[1]!, "padStart()"), MAX_TEXT), a[2] === undefined ? " " : toText(a[2]!)) },
-  padEnd: { min: 2, max: 3, run: (a) => toText(a[0]!).padEnd(Math.min(int(a[1]!, "padEnd()"), MAX_TEXT), a[2] === undefined ? " " : toText(a[2]!)) },
-  name: { min: 1, max: 1, run: (a) => (Array.isArray(a[0]) ? a[0].map(toText) : toText(a[0]!)) },
+  const typeName = (v: FValue) =>
+    t(v === null ? "formula.type.empty" : Array.isArray(v) ? "formula.type.list" : isDate(v) ? "formula.type.date" : isPage(v) ? "formula.type.page" : typeof v === "number" ? "formula.type.number" : typeof v === "string" ? "formula.type.text" : "formula.type.boolean");
 
-  // Numbers.
-  sign: { min: 1, max: 1, run: numeric(Math.sign, "sign") },
-  cbrt: { min: 1, max: 1, run: numeric(Math.cbrt, "cbrt") },
-  exp: { min: 1, max: 1, run: numeric(Math.exp, "exp") },
-  ln: { min: 1, max: 1, run: numeric(Math.log, "ln") },
-  log10: { min: 1, max: 1, run: numeric(Math.log10, "log10") },
-  log2: { min: 1, max: 1, run: numeric(Math.log2, "log2") },
+  function num(v: FValue, fn: string): number {
+    if (v === null) return 0;
+    if (typeof v === "number") return v;
+    if (typeof v === "boolean") return v ? 1 : 0;
+    throw new FormulaError(t("formula.error.expectsNumber", { fn, type: typeName(v) }));
+  }
+  function date(v: FValue, fn: string): FDate {
+    if (isDate(v)) return v;
+    throw new FormulaError(v === null ? t("formula.error.expectsDateEmpty", { fn }) : t("formula.error.expectsDate", { fn, type: typeName(v) }));
+  }
+  function list(v: FValue): FValue[] {
+    return Array.isArray(v) ? v : v === null ? [] : [v];
+  }
+  function page(v: FValue, fn: string): FPage {
+    if (isPage(v)) return v;
+    throw new FormulaError(t("formula.error.expectsPage", { fn, type: typeName(v) }));
+  }
+  function int(v: FValue, fn: string): number {
+    return Math.trunc(num(v, fn));
+  }
+  /** Pages become their titles, for plugins' functions. */
+  const plain = (v: FValue): FValue => (Array.isArray(v) ? v.map(plain) : isPage(v) ? v.title : v);
 
-  // Dates.
-  week: { min: 1, max: 1, run: (a) => isoWeek(date(a[0]!, "week()").date) },
-  fromTimestamp: {
-    min: 1,
-    max: 1,
-    run: (a) => {
-      const d = new Date(num(a[0]!, "fromTimestamp()"));
-      return Number.isNaN(d.getTime()) ? null : { date: d, end: null, time: true };
-    },
-  },
-  dateRange: {
-    min: 2,
-    max: 2,
-    run: (a) => {
-      const start = date(a[0]!, "dateRange()");
-      const end = date(a[1]!, "dateRange()");
-      return { date: start.date, end: end.date, time: start.time || end.time };
-    },
-  },
+  // Limits, so that one formula can't hang the server.
+  const MAX_TEXT = 100_000;
+  const MAX_REGEX_INPUT = 5_000;
+  function checkLength(s: string, fn: string): string {
+    if (s.length > MAX_TEXT) throw new FormulaError(t("formula.error.tooLong", { fn }));
+    return s;
+  }
+  /**
+   * A regular expression from a formula. Patterns are kept short and nested repetitions such as (a+)+
+   * are refused: they can take exponential time on some texts.
+   */
+  function regex(pattern: FValue, text: FValue, fn: string, flags = ""): { re: RegExp; text: string } {
+    const src = toText(pattern);
+    const input = toText(text);
+    // Nested or alternated repetitions, (a+)+ or (a|aa)*, and many unbounded repetitions in a row.
+    const nested = /\((?:[^()\\]|\\.)*[*+}|](?:[^()\\]|\\.)*\)\s*[*+{]/.test(src);
+    const unbounded = (src.match(/(?<!\\)(?:[*+]|\{\d+,\})/g) ?? []).length;
+    if (src.length > 200 || nested || unbounded > 4) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
+    if (input.length > MAX_REGEX_INPUT) throw new FormulaError(t("formula.error.tooLong", { fn }));
+    try {
+      return { re: new RegExp(src, flags), text: input };
+    } catch {
+      throw new FormulaError(t("formula.error.badRegex", { fn, pattern: src }));
+    }
+  }
+  const truthy = (v: FValue): boolean => (Array.isArray(v) ? v.length > 0 : v !== null && v !== false && v !== 0 && v !== "");
+  const empty = (v: FValue) => v === null || v === "" || (Array.isArray(v) && v.length === 0);
 
-  // Pages.
-  id: { min: 0, max: 1, run: (a, _, ctx) => (a.length ? page(a[0]!, "id()").page : (ctx.rowId ?? null)) },
-};
+  function equals(a: FValue, b: FValue): boolean {
+    if (isDate(a) && isDate(b)) return a.date.getTime() === b.date.getTime();
+    if (isPage(a) && isPage(b)) return a.page === b.page;
+    // A related page equals its title.
+    if (isPage(a) && typeof b === "string") return a.title === b;
+    if (isPage(b) && typeof a === "string") return b.title === a;
+    if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => equals(v, b[i]!));
+    if (empty(a) && empty(b)) return true;
+    return a === b;
+  }
 
-// Built-in functions take their help from the message catalogue, in the current language.
-export const FUNCTIONS: Record<string, FunctionSpec> = Object.fromEntries(
-  Object.entries(BUILTINS).map(([name, spec]) => [
-    name,
-    Object.defineProperty({ ...spec, help: "" }, "help", { get: () => t(`formula.help.${name}` as MessageKey), enumerable: true }),
-  ]),
-);
+  /** Order of two values for sort(): empty values last, then numbers, texts, dates… */
+  function order(a: FValue, b: FValue): number {
+    if (empty(a) || empty(b)) return empty(a) ? (empty(b) ? 0 : 1) : -1;
+    if (typeof a === "number" && typeof b === "number") return a - b;
+    if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+    if (isDate(a) && isDate(b)) return a.date.getTime() - b.date.getTime();
+    return collator({ numeric: true }).compare(toText(a), toText(b));
+  }
 
-const FUNCTION_ALIASES: Record<string, string> = Object.fromEntries(Object.keys(FUNCTIONS).map((k) => [k.toLowerCase(), k]));
-const BUILTIN_FUNCTIONS = new Set(Object.keys(FUNCTIONS));
-/** Functions whose second argument is an expression of `current` and `index`. */
-const LAMBDA_FUNCTIONS = new Set(["map", "filter", "find", "findIndex", "some", "every", "sort"]);
+  /** ISO 8601 week number (weeks start on Monday, week 1 holds the first Thursday). */
+  function isoWeek(d: Date): number {
+    const parts = calendar.parts(d);
+    const x = new Date(Date.UTC(parts.year, parts.month, parts.day));
+    x.setUTCDate(x.getUTCDate() + 4 - (x.getUTCDay() || 7));
+    return Math.ceil(((x.getTime() - Date.UTC(x.getUTCFullYear(), 0, 1)) / 86_400_000 + 1) / 7);
+  }
 
-/** Canonical name of a function, whatever its case: "datebetween" → "dateBetween". */
-function resolveFunction(name: string): string | undefined {
-  const key = name.toLowerCase();
-  const fn = Object.hasOwn(FUNCTION_ALIASES, key) ? FUNCTION_ALIASES[key] : undefined;
-  return fn && Object.hasOwn(FUNCTIONS, fn) ? fn : undefined;
-}
+  function compare(a: FValue, b: FValue, op: string): boolean {
+    let x: number | string;
+    let y: number | string;
+    if (isDate(a) && isDate(b)) [x, y] = [a.date.getTime(), b.date.getTime()];
+    else if ((typeof a === "string" || isPage(a)) && (typeof b === "string" || isPage(b))) [x, y] = [collator().compare(toText(a), toText(b)), 0];
+    else [x, y] = [num(a, op), num(b, op)];
+    return op === ">" ? x > y : op === "<" ? x < y : op === ">=" ? x >= y : x <= y;
+  }
 
-/** Adds a function from a plugin. Built-in functions can't be replaced. Returns a function that removes it. */
-export function registerFormulaFunction(name: string, spec: Omit<FunctionSpec, "lazy">): () => void {
-  if (!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(name)) throw new Error(`Invalid function name: ${name}`);
-  const key = name.toLowerCase();
-  if (BUILTIN_FUNCTIONS.has(name) || Object.hasOwn(FUNCTION_ALIASES, key)) throw new Error(`The function ${name}() already exists.`);
-  FUNCTIONS[name] = { ...spec, lazy: false };
-  FUNCTION_ALIASES[key] = name;
-  return () => {
-    if (FUNCTIONS[name]?.run !== spec.run) return;
-    delete FUNCTIONS[name];
-    delete FUNCTION_ALIASES[key];
+  const UNITS: Record<string, string> = {
+    year: "years", years: "years", an: "years", ans: "years", année: "years", années: "years",
+    quarter: "quarters", quarters: "quarters", trimestre: "quarters", trimestres: "quarters",
+    month: "months", months: "months", mois: "months",
+    week: "weeks", weeks: "weeks", semaine: "weeks", semaines: "weeks",
+    day: "days", days: "days", jour: "days", jours: "days",
+    hour: "hours", hours: "hours", heure: "hours", heures: "hours",
+    minute: "minutes", minutes: "minutes",
   };
-}
+  function unit(v: FValue, fn: string): string {
+    const u = UNITS[String(v).toLowerCase()];
+    if (!u) throw new FormulaError(t("formula.error.unknownUnit", { fn, unit: toText(v) }));
+    return u;
+  }
+  function addTo(d: FDate, n: number, u: string): FDate {
+    const r = calendar.add(d.date, n, u);
+    return { date: r, end: null, time: d.time || u === "hours" || u === "minutes" };
+  }
+  function monthsBetween(a: Date, b: Date) {
+    const x = calendar.parts(a);
+    const y = calendar.parts(b);
+    let m = (x.year - y.year) * 12 + (x.month - y.month);
+    // Only count whole months.
+    if (m > 0 && x.day < y.day) m--;
+    if (m < 0 && x.day > y.day) m++;
+    return m;
+  }
 
-// --- Evaluation -----------------------------------------------------------------------------
+  function formatDate(d: FDate, pattern: string): string {
+    const x = d.date;
+    const parts = calendar.parts(x);
+    return pattern.replace(/YYYY|YY|MMMM|MM|M|DDDD|DD|D|HH|mm|ss/g, (tok) => {
+      switch (tok) {
+        case "YYYY": return String(parts.year);
+        case "YY": return String(parts.year).slice(-2);
+        case "MMMM": return formattedDate(x, MONTH_TEXT);
+        case "MM": return pad(parts.month + 1);
+        case "M": return String(parts.month + 1);
+        case "DDDD": return formattedDate(x, WEEKDAY_TEXT);
+        case "DD": return pad(parts.day);
+        case "D": return String(parts.day);
+        case "HH": return pad(parts.hour);
+        case "mm": return pad(parts.minute);
+        default: return pad(parts.second);
+      }
+    });
+  }
 
-/** Evaluates a parsed expression. `getProp` returns a column's value, or throws FormulaError. */
-export function evaluateFormula(node: FormulaNode, getProp: (name: string) => FValue, ctx: FormulaContext = {}): FValue {
+  const numeric = (fn: (x: number) => number, name: string): FunctionSpec["run"] => (a) => fn(num(a[0]!, `${name}()`));
+  const flatNumbers = (a: FValue[], fn: string) => a.flatMap(list).filter((v) => v !== null).map((v) => num(v, fn));
+
+  const BUILTINS: Record<string, Omit<FunctionSpec, "help">> = {
+    if: { min: 3, max: 3, lazy: true, run: (_, l) => (truthy(l[0]!()) ? l[1]!() : l[2]!()) },
+    ifs: {
+      min: 2,
+      max: Infinity,
+      lazy: true,
+      run: (_, l) => {
+        for (let i = 0; i + 1 < l.length; i += 2) if (truthy(l[i]!())) return l[i + 1]!();
+        return l.length % 2 ? l[l.length - 1]!() : null;
+      },
+    },
+    and: { min: 1, max: Infinity, lazy: true, run: (_, l) => l.every((f) => truthy(f())) },
+    or: { min: 1, max: Infinity, lazy: true, run: (_, l) => l.some((f) => truthy(f())) },
+    not: { min: 1, max: 1, run: (a) => !truthy(a[0]!) },
+    empty: { min: 1, max: 1, run: (a) => empty(a[0]!) },
+
+    length: { min: 1, max: 1, run: (a) => (Array.isArray(a[0]) ? a[0].length : toText(a[0]!).length) },
+    concat: {
+      min: 1,
+      max: Infinity,
+      run: (a) => (a.some(Array.isArray) ? a.flatMap(list) : a.map(toText).join("")),
+    },
+    join: { min: 1, max: 2, run: (a) => list(a[0]!).map(toText).join(a[1] === undefined ? ", " : toText(a[1]!)) },
+    contains: {
+      min: 2,
+      max: 2,
+      run: (a) => (Array.isArray(a[0]) ? a[0].some((v) => equals(v, a[1]!)) : toText(a[0]!).toLowerCase().includes(toText(a[1]!).toLowerCase())),
+    },
+    lower: { min: 1, max: 1, run: (a) => toText(a[0]!).toLowerCase() },
+    upper: { min: 1, max: 1, run: (a) => toText(a[0]!).toUpperCase() },
+    trim: { min: 1, max: 1, run: (a) => toText(a[0]!).trim() },
+    replace: { min: 3, max: 3, run: (a) => toText(a[0]!).replace(toText(a[1]!), toText(a[2]!)) },
+    replaceAll: { min: 3, max: 3, run: (a) => toText(a[0]!).split(toText(a[1]!)).join(toText(a[2]!)) },
+    slice: {
+      min: 2,
+      max: 3,
+      run: (a) => (Array.isArray(a[0]) ? a[0].slice(num(a[1]!, "slice()"), a[2] === undefined ? undefined : num(a[2], "slice()")) : toText(a[0]!).slice(num(a[1]!, "slice()"), a[2] === undefined ? undefined : num(a[2], "slice()"))),
+    },
+    format: { min: 1, max: 1, run: (a) => toText(a[0]!) },
+    toNumber: {
+      min: 1,
+      max: 1,
+      run: (a) => {
+        const v = a[0]!;
+        if (isDate(v)) return v.date.getTime();
+        if (typeof v === "boolean") return v ? 1 : 0;
+        if (typeof v === "number") return v;
+        const n = Number(toText(v).replace(/\s/g, "").replace(",", "."));
+        return Number.isFinite(n) && toText(v).trim() !== "" ? n : null;
+      },
+    },
+
+    abs: { min: 1, max: 1, run: numeric(Math.abs, "abs") },
+    round: {
+      min: 1,
+      max: 2,
+      run: (a) => {
+        const f = 10 ** (a[1] === undefined ? 0 : num(a[1], "round()"));
+        return Math.round(num(a[0]!, "round()") * f) / f;
+      },
+    },
+    floor: { min: 1, max: 1, run: numeric(Math.floor, "floor") },
+    ceil: { min: 1, max: 1, run: numeric(Math.ceil, "ceil") },
+    sqrt: { min: 1, max: 1, run: numeric(Math.sqrt, "sqrt") },
+    pow: { min: 2, max: 2, run: (a) => num(a[0]!, "pow()") ** num(a[1]!, "pow()") },
+    min: { min: 1, max: Infinity, run: (a) => { const n = flatNumbers(a, "min()"); return n.length ? Math.min(...n) : null; } },
+    max: { min: 1, max: Infinity, run: (a) => { const n = flatNumbers(a, "max()"); return n.length ? Math.max(...n) : null; } },
+    sum: { min: 1, max: Infinity, run: (a) => flatNumbers(a, "sum()").reduce((x, y) => x + y, 0) },
+    average: {
+      min: 1,
+      max: Infinity,
+      run: (a) => { const n = flatNumbers(a, "average()"); return n.length ? n.reduce((x, y) => x + y, 0) / n.length : null; },
+    },
+
+    now: { min: 0, max: 0, run: (_a, _l, ctx) => ({ date: new Date((ctx.now ?? Date.now)()), end: null, time: true }) },
+    today: { min: 0, max: 0, run: (_a, _l, ctx) => makeDate(isoDay(new Date((ctx.now ?? Date.now)()))) },
+    dateAdd: { min: 3, max: 3, run: (a) => addTo(date(a[0]!, "dateAdd()"), num(a[1]!, "dateAdd()"), unit(a[2]!, "dateAdd()")) },
+    dateSubtract: { min: 3, max: 3, run: (a) => addTo(date(a[0]!, "dateSubtract()"), -num(a[1]!, "dateSubtract()"), unit(a[2]!, "dateSubtract()")) },
+    dateBetween: {
+      min: 3,
+      max: 3,
+      run: (a) => {
+        const x = date(a[0]!, "dateBetween()").date;
+        const y = date(a[1]!, "dateBetween()").date;
+        const u = unit(a[2]!, "dateBetween()");
+        if (u === "years") return Math.trunc(monthsBetween(x, y) / 12);
+        if (u === "quarters") return Math.trunc(monthsBetween(x, y) / 3);
+        if (u === "months") return monthsBetween(x, y);
+        const ms = x.getTime() - y.getTime();
+        const per = { weeks: 604_800_000, days: 86_400_000, hours: 3_600_000, minutes: 60_000 }[u]!;
+        // Days are counted on the calendar, so a change of summer time doesn't shift them.
+        if (u === "days" || u === "weeks") {
+          const a = calendar.parts(x);
+          const b = calendar.parts(y);
+          const days = Math.round((Date.UTC(a.year, a.month, a.day) - Date.UTC(b.year, b.month, b.day)) / 86_400_000);
+          return u === "days" ? days : Math.trunc(days / 7);
+        }
+        return Math.trunc(ms / per);
+      },
+    },
+    dateStart: { min: 1, max: 1, run: (a) => ({ ...date(a[0]!, "dateStart()"), end: null }) },
+    dateEnd: {
+      min: 1,
+      max: 1,
+      run: (a) => {
+        const d = date(a[0]!, "dateEnd()");
+        return { date: d.end ?? d.date, end: null, time: d.time };
+      },
+    },
+    formatDate: { min: 2, max: 2, run: (a) => formatDate(date(a[0]!, "formatDate()"), toText(a[1]!)) },
+    year: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "year()").date).year },
+    month: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "month()").date).month + 1 },
+    date: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "date()").date).day },
+    day: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "day()").date).weekday },
+    hour: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "hour()").date).hour },
+    minute: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "minute()").date).minute },
+    timestamp: { min: 1, max: 1, run: (a) => date(a[0]!, "timestamp()").date.getTime() },
+    parseDate: {
+      min: 1,
+      max: 1,
+      run: (a) => {
+        const s = toText(a[0]!).trim();
+        const fr = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+        return makeDate(fr ? `${fr[3]}-${fr[2]!.padStart(2, "0")}-${fr[1]!.padStart(2, "0")}` : s);
+      },
+    },
+
+    // Local variables defined by let() and lets().
+    let: { min: 3, max: 3, lazy: true, run: (_, l) => l[2]!({ [toText(l[0]!())]: l[1]!() }) },
+    lets: {
+      min: 3,
+      max: Infinity,
+      lazy: true,
+      run: (_, l) => {
+        const vars: Record<string, FValue> = {};
+        for (let i = 0; i + 1 < l.length; i += 2) vars[toText(l[i]!())] = l[i + 1]!({ ...vars });
+        return l[l.length - 1]!(vars);
+      },
+    },
+
+    // Lists. The expression of map, filter… sees each item as `current`, and its position (from 0) as `index`.
+    map: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).map((current, index) => l[1]!({ current, index })) },
+    filter: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).filter((current, index) => truthy(l[1]!({ current, index }))) },
+    find: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).find((current, index) => truthy(l[1]!({ current, index }))) ?? null },
+    findIndex: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).findIndex((current, index) => truthy(l[1]!({ current, index }))) },
+    some: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).some((current, index) => truthy(l[1]!({ current, index }))) },
+    every: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).every((current, index) => truthy(l[1]!({ current, index }))) },
+    sort: {
+      min: 1,
+      max: 2,
+      lazy: true,
+      run: (_, l) => {
+        const items = list(l[0]!());
+        // sort(list, current.prop("Price")): sorted by an expression of each item.
+        const keys = l[1] ? items.map((current, index) => l[1]!({ current, index })) : items;
+        return items
+          .map((v, i) => i)
+          .sort((x, y) => order(keys[x]!, keys[y]!))
+          .map((i) => items[i]!);
+      },
+    },
+    reverse: { min: 1, max: 1, run: (a) => [...list(a[0]!)].reverse() },
+    unique: { min: 1, max: 1, run: (a) => list(a[0]!).filter((v, i, all) => all.findIndex((w) => equals(v, w)) === i) },
+    flat: { min: 1, max: 1, run: (a) => list(a[0]!).flatMap(list) },
+    at: {
+      min: 2,
+      max: 2,
+      run: (a) => (Array.isArray(a[0]) || isPage(a[0]!) ? (list(a[0]!).at(int(a[1]!, "at()")) ?? null) : toText(a[0]!).at(int(a[1]!, "at()")) ?? null),
+    },
+    first: { min: 1, max: 1, run: (a) => list(a[0]!)[0] ?? null },
+    last: { min: 1, max: 1, run: (a) => list(a[0]!).at(-1) ?? null },
+    includes: {
+      min: 2,
+      max: 2,
+      run: (a) => (Array.isArray(a[0]) ? a[0].some((v) => equals(v, a[1]!)) : toText(a[0]!).includes(toText(a[1]!))),
+    },
+    split: { min: 1, max: 2, run: (a) => checkLength(toText(a[0]!), "split()").split(a[1] === undefined ? "," : toText(a[1]!)) },
+    median: {
+      min: 1,
+      max: Infinity,
+      run: (a) => {
+        const n = flatNumbers(a, "median()").sort((x, y) => x - y);
+        if (!n.length) return null;
+        const m = n.length >> 1;
+        return n.length % 2 ? n[m]! : (n[m - 1]! + n[m]!) / 2;
+      },
+    },
+
+    // Texts.
+    test: { min: 2, max: 2, run: (a) => { const r = regex(a[1]!, a[0]!, "test()"); return r.re.test(r.text); } },
+    match: { min: 2, max: 2, run: (a) => { const r = regex(a[1]!, a[0]!, "match()", "g"); return r.text.match(r.re) ?? []; } },
+    replaceRegex: { min: 3, max: 3, run: (a) => { const r = regex(a[1]!, a[0]!, "replaceRegex()"); return r.text.replace(r.re, toText(a[2]!)); } },
+    replaceAllRegex: { min: 3, max: 3, run: (a) => { const r = regex(a[1]!, a[0]!, "replaceAllRegex()", "g"); return r.text.replace(r.re, toText(a[2]!)); } },
+    repeat: {
+      min: 2,
+      max: 2,
+      run: (a) => {
+        const s = toText(a[0]!);
+        const n = Math.max(0, int(a[1]!, "repeat()"));
+        return checkLength(s.length * n > MAX_TEXT ? "x".repeat(MAX_TEXT + 1) : s.repeat(n), "repeat()");
+      },
+    },
+    padStart: { min: 2, max: 3, run: (a) => toText(a[0]!).padStart(Math.min(int(a[1]!, "padStart()"), MAX_TEXT), a[2] === undefined ? " " : toText(a[2]!)) },
+    padEnd: { min: 2, max: 3, run: (a) => toText(a[0]!).padEnd(Math.min(int(a[1]!, "padEnd()"), MAX_TEXT), a[2] === undefined ? " " : toText(a[2]!)) },
+    name: { min: 1, max: 1, run: (a) => (Array.isArray(a[0]) ? a[0].map(toText) : toText(a[0]!)) },
+
+    // Numbers.
+    sign: { min: 1, max: 1, run: numeric(Math.sign, "sign") },
+    cbrt: { min: 1, max: 1, run: numeric(Math.cbrt, "cbrt") },
+    exp: { min: 1, max: 1, run: numeric(Math.exp, "exp") },
+    ln: { min: 1, max: 1, run: numeric(Math.log, "ln") },
+    log10: { min: 1, max: 1, run: numeric(Math.log10, "log10") },
+    log2: { min: 1, max: 1, run: numeric(Math.log2, "log2") },
+
+    // Dates.
+    week: { min: 1, max: 1, run: (a) => isoWeek(date(a[0]!, "week()").date) },
+    fromTimestamp: {
+      min: 1,
+      max: 1,
+      run: (a) => {
+        const d = new Date(num(a[0]!, "fromTimestamp()"));
+        return Number.isNaN(d.getTime()) ? null : { date: d, end: null, time: true };
+      },
+    },
+    dateRange: {
+      min: 2,
+      max: 2,
+      run: (a) => {
+        const start = date(a[0]!, "dateRange()");
+        const end = date(a[1]!, "dateRange()");
+        return { date: start.date, end: end.date, time: start.time || end.time };
+      },
+    },
+
+    // Pages.
+    id: { min: 0, max: 1, run: (a, _, ctx) => (a.length ? page(a[0]!, "id()").page : (ctx.rowId ?? null)) },
+  };
+
   type Vars = Record<string, FValue>;
-  const ev = (n: FormulaNode, vars: Vars): FValue => {
+  type ReadProperty = (name: string) => FValue;
+  const noVariables: Vars = {};
+
+  function ev(n: FormulaNode, vars: Vars, getProp: ReadProperty, ctx: FormulaContext): FValue {
     switch (n.type) {
       case "num":
       case "str":
@@ -812,33 +812,35 @@ export function evaluateFormula(node: FormulaNode, getProp: (name: string) => FV
       case "var":
         return Object.hasOwn(vars, n.name) ? vars[n.name]! : null;
       case "list":
-        return n.items.map((i) => ev(i, vars));
+        return n.items.map((i) => ev(i, vars, getProp, ctx));
       case "prop": {
         if (!n.of) return getProp(n.name);
         // current.prop("Price"), or on a list of pages, the list of their values.
-        const of = ev(n.of, vars);
+        const of = ev(n.of, vars, getProp, ctx);
         const read = (v: FValue): FValue => (v === null ? null : page(v, "prop()").prop(n.name));
         return Array.isArray(of) ? of.map(read) : read(of);
       }
       case "cond":
-        return truthy(ev(n.test, vars)) ? ev(n.then, vars) : ev(n.else, vars);
+        return truthy(ev(n.test, vars, getProp, ctx)) ? ev(n.then, vars, getProp, ctx) : ev(n.else, vars, getProp, ctx);
       case "unary": {
-        const v = ev(n.arg, vars);
+        const v = ev(n.arg, vars, getProp, ctx);
         return n.op === "!" ? !truthy(v) : -num(v, "« - »");
       }
       case "call": {
+        const builtin = Object.hasOwn(BUILTINS, n.name) ? BUILTINS[n.name] : undefined;
         // A plugin's function may have been removed since the expression was parsed.
-        const spec = Object.hasOwn(FUNCTIONS, n.name) ? FUNCTIONS[n.name] : undefined;
-        if (!spec) throw new FormulaError(t("formula.error.unknownFunction", { name: n.name }));
-        if (spec.lazy) return spec.run([], n.args.map((a) => (extra?: Vars) => ev(a, extra ? { ...vars, ...extra } : vars)), ctx);
-        const args = n.args.map((a) => ev(a, vars));
-        return spec.run(BUILTIN_FUNCTIONS.has(n.name) ? args : args.map(plain), [], ctx);
+        const external = builtin ? undefined : (ctx.functions ?? registeredFormulaFunction)(n.name);
+        if (!builtin && external?.name !== n.name) throw new UnknownFormulaFunction(n.name, t);
+        if (builtin?.lazy) return builtin.run([], n.args.map((a) => (extra?: Vars) => ev(a, extra ? { ...vars, ...extra } : vars, getProp, ctx)), ctx);
+        const args: FValue[] = [];
+        for (const arg of n.args) args.push(ev(arg, vars, getProp, ctx));
+        return builtin ? builtin.run(args, [], ctx) : external!.spec.run(args.map(plain), [], ctx);
       }
       case "binary": {
-        if (n.op === "&&") return truthy(ev(n.left, vars)) && truthy(ev(n.right, vars));
-        if (n.op === "||") return truthy(ev(n.left, vars)) || truthy(ev(n.right, vars));
-        const a = ev(n.left, vars);
-        const b = ev(n.right, vars);
+        if (n.op === "&&") return truthy(ev(n.left, vars, getProp, ctx)) && truthy(ev(n.right, vars, getProp, ctx));
+        if (n.op === "||") return truthy(ev(n.left, vars, getProp, ctx)) || truthy(ev(n.right, vars, getProp, ctx));
+        const a = ev(n.left, vars, getProp, ctx);
+        const b = ev(n.right, vars, getProp, ctx);
         switch (n.op) {
           case "+":
             if (typeof a === "string" || typeof b === "string" || isPage(a) || isPage(b)) return checkLength(toText(a) + toText(b), "« + »");
@@ -867,26 +869,119 @@ export function evaluateFormula(node: FormulaNode, getProp: (name: string) => FV
         }
       }
     }
-  };
-  return ev(node, {});
+  }
+
+  /** Evaluates a parsed expression. `getProp` returns a column's value, or throws FormulaError. */
+  function evaluateFormula(node: FormulaNode, getProp: ReadProperty, ctx: FormulaContext = {}): FValue {
+    return ev(node, noVariables, getProp, ctx);
+  }
+
+  function toFormulaResult(v: FValue): FormulaResult | null {
+    if (v === null) return null;
+    if (typeof v === "number") return Number.isFinite(v) ? { kind: "number", value: Math.round(v * 1e9) / 1e9 } : { kind: "error", value: t("formula.error.infinite") };
+    if (typeof v === "string") return v === "" ? null : { kind: "text", value: v };
+    if (typeof v === "boolean") return { kind: "boolean", value: v };
+    if (Array.isArray(v)) return v.length ? { kind: "list", value: v.map(toText) } : null;
+    if (isPage(v)) return v.title ? { kind: "text", value: v.title } : null;
+    const d = v.date;
+    return { kind: "date", value: v.time ? d.toISOString() : isoDay(d) };
+  }
+
+  return { makeDate, evaluateFormula, toFormulaResult, builtins: BUILTINS, parseDateTime: calendar.parseTime };
 }
 
-/** Result of a formula cell, as stored in row values. */
-export type FormulaResult =
-  | { kind: "number"; value: number }
-  | { kind: "text"; value: string }
-  | { kind: "boolean"; value: boolean }
-  | { kind: "date"; value: string }
-  | { kind: "list"; value: string[] }
-  | { kind: "error"; value: string };
+const defaultOperations = createFormulaOperations(
+  t,
+  (value) => numberFormat(NUMBER_TEXT).format(value),
+  (date, options) => dateTimeFormat(options).format(date),
+  collator,
+  formulaCalendar(),
+);
+export const { makeDate, evaluateFormula, toFormulaResult } = defaultOperations;
 
-export function toFormulaResult(v: FValue): FormulaResult | null {
-  if (v === null) return null;
-  if (typeof v === "number") return Number.isFinite(v) ? { kind: "number", value: Math.round(v * 1e9) / 1e9 } : { kind: "error", value: t("formula.error.infinite") };
-  if (typeof v === "string") return v === "" ? null : { kind: "text", value: v };
-  if (typeof v === "boolean") return { kind: "boolean", value: v };
-  if (Array.isArray(v)) return v.length ? { kind: "list", value: v.map(toText) } : null;
-  if (isPage(v)) return v.title ? { kind: "text", value: v.title } : null;
-  const d = v.date;
-  return { kind: "date", value: v.time ? d.toISOString() : isoDay(d) };
+/** A formula engine with explicit formatting and calendar settings. */
+export type FormulaOperations = Pick<ReturnType<typeof createFormulaOperations>, "makeDate" | "evaluateFormula" | "toFormulaResult" | "parseDateTime">;
+
+// Allow one day for the difference between the UTC instant and the local calendar date.
+const GREGORIAN_REFORM = Date.UTC(1582, 9, 16);
+
+function namedDateFormat(tag: string, timeZone: string, calendar: ReturnType<typeof formulaCalendar>) {
+  const formatters = new WeakMap<Intl.DateTimeFormatOptions, Intl.DateTimeFormat>();
+  return (date: Date, options: Intl.DateTimeFormatOptions) => {
+    if (date.getTime() < GREGORIAN_REFORM) {
+      // Format a Gregorian year with the same leap pattern and weekdays. This keeps
+      // the locale's date layout while avoiding different Julian cutovers in Intl.
+      const fields = calendar.parts(date);
+      const surrogateYear = 2000 + ((fields.year % 400) + 400) % 400;
+      const surrogate = Date.UTC(surrogateYear, fields.month, fields.day, fields.hour, fields.minute, fields.second);
+      const year = fields.year > 0 ? fields.year : 1 - fields.year;
+      return dateTimeFormat({ ...options, timeZone: "UTC" }, tag)
+        .formatToParts(surrogate)
+        .map((part) => part.type === "year" ? String(year) : part.value)
+        .join("");
+    }
+
+    let formatter = formatters.get(options);
+    if (!formatter) {
+      formatter = dateTimeFormat({ ...options, timeZone }, tag);
+      formatters.set(options, formatter);
+    }
+    return formatter.format(date);
+  };
+}
+
+const operationCache = new Map<string, FormulaOperations>();
+export function formulaOperations(locale: Locale, timeZone: string): FormulaOperations {
+  const key = `${locale}|${timeZone}`;
+  let operations = operationCache.get(key);
+  if (!operations) {
+    const tag = intlLocale(locale, null);
+    const calendar = formulaCalendar(timeZone);
+    operations = createFormulaOperations(
+      (key, params) => tIn(locale, key, params),
+      numberFormat(NUMBER_TEXT, tag).format,
+      namedDateFormat(tag, timeZone, calendar),
+      (options) => collator(options, tag),
+      calendar,
+    );
+    if (operationCache.size >= 32) operationCache.clear();
+    operationCache.set(key, operations);
+  }
+  return operations;
+}
+
+// Built-in functions take their help from the message catalogue, in the current language.
+export const FUNCTIONS: Record<string, FunctionSpec> = Object.fromEntries(
+  Object.entries(defaultOperations.builtins).map(([name, spec]) => [
+    name,
+    Object.defineProperty({ ...spec, help: "" }, "help", { get: () => t(`formula.help.${name}` as MessageKey), enumerable: true }),
+  ]),
+);
+
+const FUNCTION_ALIASES: Record<string, string> = Object.fromEntries(Object.keys(FUNCTIONS).map((k) => [k.toLowerCase(), k]));
+const BUILTIN_NAMES = new Map(Object.keys(FUNCTIONS).map((name) => [name.toLowerCase(), name]));
+/** Functions whose second argument is an expression of `current` and `index`. */
+const LAMBDA_FUNCTIONS = new Set(["map", "filter", "find", "findIndex", "some", "every", "sort"]);
+
+/** Canonical name of a function, whatever its case: "datebetween" → "dateBetween". */
+const builtinName = (name: string) => BUILTIN_NAMES.get(name.toLowerCase());
+
+export function registeredFormulaFunction(name: string): ReturnType<FormulaFunctionRegistry> {
+  const key = name.toLowerCase();
+  const fn = Object.hasOwn(FUNCTION_ALIASES, key) ? FUNCTION_ALIASES[key] : undefined;
+  return fn && !builtinName(fn) && Object.hasOwn(FUNCTIONS, fn) ? { name: fn, spec: FUNCTIONS[fn]! } : undefined;
+}
+
+/** Adds a function from a plugin. Built-in functions can't be replaced. Returns a function that removes it. */
+export function registerFormulaFunction(name: string, spec: Omit<FunctionSpec, "lazy">): () => void {
+  if (!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(name)) throw new Error(`Invalid function name: ${name}`);
+  const key = name.toLowerCase();
+  if (Object.hasOwn(FUNCTION_ALIASES, key)) throw new Error(`The function ${name}() already exists.`);
+  FUNCTIONS[name] = { ...spec, lazy: false };
+  FUNCTION_ALIASES[key] = name;
+  return () => {
+    if (FUNCTIONS[name]?.run !== spec.run) return;
+    delete FUNCTIONS[name];
+    delete FUNCTION_ALIASES[key];
+  };
 }

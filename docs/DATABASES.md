@@ -32,3 +32,39 @@ ends. A row opened as a page says which rows it is still waiting on (those not d
 - **When a row's dates move, move the rows it blocks too**: with this box ticked (under the option), moving the end
   of a row's date by some days moves the rows it blocks by as many days, then the rows they block, and so on, so the
   gaps between them stay. Changing only the start of a row moves nothing else. Times of day are kept.
+
+## Database evaluation
+
+`@nibloft/shared` exports `evaluateDatabaseRows` for one database at a time. Supply the ordered property definitions,
+rows with titles and raw cells, and a resolver for related database schemas and their permitted rows. The environment
+also supplies person names, the locale, effective time zone, a clock, and a case-insensitive lookup for available
+formula functions. The evaluator uses the supplied named zone, ISO week numbering and day-first slash dates.
+The server supplies its own time zone. Database views apply account date order and instance week start separately.
+
+The resolver attaches a label to a visible row. Its raw cells may be available separately. A genuinely empty value
+participates in the normal empty-cell rules. A redacted row is excluded from a relation. A redacted cell on a
+visible row is read as empty. Unavailable data means the caller has yet to load a dependency. Cells that need such
+data carry an `unavailable` marker. An unavailable plugin function gives the usual formula error and an
+`unknown-function` marker. A caller with cached server results can use those markers to decide when to show a stale
+value.
+
+Rollups run before local formulas. Related formulas use the target row's raw values with one level of relation
+access, as in the server. `snapshotDatabaseEvaluation` records dependency reads and `updateDatabaseEvaluation`
+uses changed database, row and optional property IDs to update those results. Supply both raw writes for a twin
+edit and a whole-row change for an insertion, removal, or change in row access. The snapshot takes a single
+clock reading. An update starts a fresh snapshot after changes to root column definitions, locale, time zone,
+function or person resolver identity, or a clock reading used by the last snapshot.
+
+For other changes that affect evaluation, bump the required `contextRevision` when passing updated inputs. This
+covers related schema, access and data changes that are absent from the edit list, as well as function or person
+data behind the same resolver. The evaluator invalidates these inputs only when the caller bumps the revision.
+Keep it stable for changes represented in the row edit list. A formula that reads nested relation labels can
+depend on a whole relation column. One edit to that column can cost about as much as taking a snapshot.
+
+`DATABASE_EVALUATOR_REVISION` identifies the result semantics. Bump it when changing coercion, formula or rollup
+results, dependency or error behavior, date interpretation, or the meaning of the incomplete markers. This lets a
+replica compare its evaluator with the revision of cached server results. The server exports the revision. The database replica item will carry it in the mobile projection. When adding or re-capturing golden outputs, append their checksums under the new
+revision in the shared package's fixture test.
+
+The server still loads rows and schemas, checks access, filters relation IDs and labels, looks up users, manages
+plugin registration, and assembles responses. The evaluator reads the projection the caller supplies.

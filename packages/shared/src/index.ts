@@ -7,7 +7,25 @@ export * from "./images.js";
 export * from "./users.js";
 export * from "./databases.js";
 export * from "./calculations.js";
-export * from "./formula.js";
+export {
+  FormulaError,
+  FUNCTIONS,
+  evaluateFormula,
+  formulaReferences,
+  makeDate,
+  parseFormula,
+  registerFormulaFunction,
+  renameFormulaReference,
+  toFormulaResult,
+  type FDate,
+  type FPage,
+  type FValue,
+  type FormulaContext,
+  type FormulaFunctionRegistry,
+  type FormulaNode,
+  type FormulaResult,
+  type FunctionSpec,
+} from "./formula.js";
 export * from "./views.js";
 export * from "./subitems.js";
 export * from "./calendar.js";
@@ -42,3 +60,23 @@ export * from "./i18n/index.js";
 import "./i18n/zod.js";
 export * from "./page-types.js";
 export * from "./mobile.js";
+
+export {
+  DATABASE_EVALUATOR_REVISION,
+  affectedDatabaseCells,
+  evaluateDatabaseRows,
+  snapshotDatabaseEvaluation,
+  updateDatabaseEvaluation,
+  type DatabaseEvaluationInput,
+  type DatabaseEvaluationResult,
+  type DatabaseEvaluationSnapshot,
+  type EvaluationChange,
+  type EvaluationEnvironment,
+  type EvaluationIncomplete,
+  type EvaluationInput,
+  type EvaluationRelatedDatabase,
+  type EvaluationRelatedRow,
+  type EvaluationRow,
+  type EvaluationRowResult,
+  type IncrementalDatabaseEvaluationInput,
+} from "./database-evaluation.js";

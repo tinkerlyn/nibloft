@@ -5,9 +5,11 @@
   "type": "module",
   "license": "AGPL-3.0-only",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./server/database-evaluation": "./src/database-evaluation-server.ts"
   },
   "scripts": {
+    "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc -p .",
     "i18n:check": "tsx scripts/i18n-check.ts"
   },

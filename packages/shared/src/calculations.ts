@@ -50,7 +50,8 @@ const GENERIC: CalcFunction[] = ["count_all", "count_values", "count_unique", "c
 /** Calculations that make sense for a column of the given type. */
 export function calcFunctionsFor(type: PropertyType): CalcFunction[] {
   // A formula's result type is only known per row: offer everything, results adapt.
-  if (type === "formula") return [...GENERIC, "sum", "average", "median", "min", "max", "range", "earliest", "latest", "date_range", "checked", "percent_checked"];
+  if (type === "formula")
+    return [...GENERIC, "sum", "average", "median", "min", "max", "range", "earliest", "latest", "date_range", "checked", "percent_checked"];
   if (type === "checkbox") return ["count_all", "checked", "unchecked", "percent_checked", "percent_unchecked"];
   if (NUMERIC.includes(type)) return [...GENERIC, "sum", "average", "median", "min", "max", "range"];
   if (DATES.includes(type)) return [...GENERIC, "earliest", "latest", "date_range"];
@@ -91,10 +92,14 @@ export function formulaCalcInput(values: CellValue[]): { values: CellValue[]; ty
 
 const isEmpty = (v: CellValue) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && v.length === 0);
 
-function dateOf(v: CellValue): number | null {
-  if (typeof v === "string") return Date.parse(v);
-  if (v && typeof v === "object" && "start" in v) return Date.parse((v as DateValue).start);
+function dateOf(v: CellValue): string | null {
+  if (typeof v === "string") return v;
+  if (v && typeof v === "object" && "start" in v) return (v as DateValue).start;
   return null;
+}
+
+function percent(count: number, total: number): CalcResult {
+  return { kind: "percent", value: total ? (count / total) * 100 : 0 };
 }
 
 function numbers(values: CellValue[]) {
@@ -102,51 +107,65 @@ function numbers(values: CellValue[]) {
 }
 
 /** Computes a calculation over the values of a column (or of related rows, for rollups). */
-export function computeCalc(fn: CalcFunction, values: CellValue[], _type: PropertyType): CalcResult | null {
+export function computeCalc(fn: CalcFunction, values: CellValue[], _type: PropertyType, parseDate: (value: string) => number = Date.parse): CalcResult | null {
   const total = values.length;
-  const filled = values.filter((v) => !isEmpty(v));
-  const pct = (n: number): CalcResult => ({ kind: "percent", value: total ? (n / total) * 100 : 0 });
   switch (fn) {
     case "count_all":
       return { kind: "count", value: total };
-    case "count_values":
-      return { kind: "count", value: filled.reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 1), 0) };
+    case "count_values": {
+      let count = 0;
+      for (const v of values) if (!isEmpty(v)) count += Array.isArray(v) ? v.length : 1;
+      return { kind: "count", value: count };
+    }
     case "count_unique": {
       const seen = new Set<string>();
-      for (const v of filled) for (const item of Array.isArray(v) ? v : [v]) seen.add(JSON.stringify(item));
+      for (const v of values) if (!isEmpty(v)) for (const item of Array.isArray(v) ? v : [v]) seen.add(JSON.stringify(item));
       return { kind: "count", value: seen.size };
     }
     case "count_empty":
-      return { kind: "count", value: total - filled.length };
     case "count_not_empty":
-      return { kind: "count", value: filled.length };
     case "percent_empty":
-      return pct(total - filled.length);
-    case "percent_not_empty":
-      return pct(filled.length);
+    case "percent_not_empty": {
+      let filled = 0;
+      for (const v of values) if (!isEmpty(v)) filled++;
+      const count = fn === "count_empty" || fn === "percent_empty" ? total - filled : filled;
+      return fn === "count_empty" || fn === "count_not_empty" ? { kind: "count", value: count } : percent(count, total);
+    }
     case "checked":
-      return { kind: "count", value: values.filter((v) => v === true).length };
     case "unchecked":
-      return { kind: "count", value: values.filter((v) => v !== true).length };
     case "percent_checked":
-      return pct(values.filter((v) => v === true).length);
-    case "percent_unchecked":
-      return pct(values.filter((v) => v !== true).length);
+    case "percent_unchecked": {
+      const checked = fn === "checked" || fn === "percent_checked";
+      const count = values.reduce<number>((n, value) => ((value === true) === checked ? n + 1 : n), 0);
+      return fn === "checked" || fn === "unchecked" ? { kind: "count", value: count } : percent(count, total);
+    }
   }
   if (fn === "earliest" || fn === "latest" || fn === "date_range") {
-    const times = values.map(dateOf).filter((t): t is number => t !== null && !Number.isNaN(t));
-    if (!times.length) return null;
-    const lo = Math.min(...times);
-    const hi = Math.max(...times);
+    let earliest: string | null = null;
+    let latest: string | null = null;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const v of values) {
+      const original = dateOf(v);
+      if (original === null) continue;
+      const time = parseDate(original);
+      if (Number.isNaN(time)) continue;
+      // Preserve the first original spelling on a tie, including date-only values.
+      if (earliest === null || time < lo) {
+        earliest = original;
+        lo = time;
+      }
+      if (latest === null || time > hi) {
+        latest = original;
+        hi = time;
+      }
+    }
+    if (earliest === null || latest === null) return null;
     if (fn === "date_range") return { kind: "days", value: Math.round((hi - lo) / 86_400_000) };
-    // Return the original string so date-only values stay date-only.
-    const pick = fn === "earliest" ? lo : hi;
-    const original = values.find((v) => dateOf(v) === pick)!;
-    return { kind: "date", value: typeof original === "string" ? original : (original as DateValue).start };
+    return { kind: "date", value: fn === "earliest" ? earliest : latest };
   }
   const nums = numbers(values);
   if (!nums.length) return fn === "sum" ? { kind: "number", value: 0 } : null;
-  const sorted = [...nums].sort((a, b) => a - b);
   let value: number;
   switch (fn) {
     case "sum":
@@ -156,19 +175,24 @@ export function computeCalc(fn: CalcFunction, values: CellValue[], _type: Proper
       value = nums.reduce((a, b) => a + b, 0) / nums.length;
       break;
     case "median": {
-      const mid = sorted.length >> 1;
-      value = sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+      nums.sort((a, b) => a - b);
+      const mid = nums.length >> 1;
+      value = nums.length % 2 ? nums[mid]! : (nums[mid - 1]! + nums[mid]!) / 2;
       break;
     }
     case "min":
-      value = sorted[0]!;
-      break;
     case "max":
-      value = sorted[sorted.length - 1]!;
+    case "range": {
+      let lo = nums[0]!;
+      let hi = lo;
+      for (const n of nums) {
+        if (n < lo) lo = n;
+        // A stable sort takes the last tied maximum, including signed zero.
+        if (n >= hi) hi = n;
+      }
+      value = fn === "min" ? lo : fn === "max" ? hi : hi - lo;
       break;
-    case "range":
-      value = sorted[sorted.length - 1]! - sorted[0]!;
-      break;
+    }
     default:
       return null;
   }

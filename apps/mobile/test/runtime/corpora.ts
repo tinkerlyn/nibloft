@@ -1,5 +1,6 @@
 import { contentCorpus } from "./content.corpus";
 import { contractsCorpus } from "./contracts.corpus";
+import { databaseEvaluationCorpus } from "./database-evaluation.corpus";
 import { databaseCorpus } from "./database.corpus";
 import { datesCorpus } from "./dates.corpus";
 import { documentCorpus } from "./document.corpus";
@@ -13,6 +14,7 @@ export const corpora = [
   ...intlCorpus,
   ...datesCorpus,
   ...databaseCorpus,
+  ...databaseEvaluationCorpus,
   ...contentCorpus,
   ...yjsCorpus,
   ...documentCorpus,
