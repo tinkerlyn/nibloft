@@ -45,7 +45,7 @@ branch any more.
 
 | Event | What CI does ([ci.yml](.github/workflows/ci.yml)) |
 |---|---|
-| Pull request | Typecheck, lint, translations, audit, tests |
+| Pull request | Typecheck, lint, translations, audit, tests. Only what the change touches: a change to `apps/mobile` alone gets the iPad app's typecheck, lint and tests, one to docs alone nothing. A draft is checked once it is marked ready |
 | Push to `main` | Same, then publishes `ghcr.io/tinkerlyn/nibloft:main` and `:sha-<short commit>` (linux/amd64) |
 | Tag `v1.2.3` | Same, then publishes `:1.2.3`, `:1.2` and `:latest` |
 

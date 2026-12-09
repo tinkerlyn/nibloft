@@ -1,6 +1,7 @@
 # Checks the code, then publishes the Docker image to GitHub's registry as ghcr.io/tinkerlyn/nibloft (linux/amd64).
 # The image is only built once the tests pass:
-#   - pull request       -> tests only
+#   - pull request       -> tests only, and only what the change touches (a draft runs nothing until it is ready):
+#                           a change to the iPad app alone gets its own quick checks, one to docs alone none at all
 #   - push to main       -> tags "main" and "sha-<short commit>"
 #   - git tag "v1.2.3"   -> tags "1.2.3", "1.2" and "latest"
 name: CI
@@ -10,6 +11,8 @@ on:
     branches: [main]
     tags: ["v*.*.*"]
   pull_request:
+    # "ready_for_review": a draft is checked once it is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -21,7 +24,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # What a pull request changes. Runner minutes are paid for, and the full checks take about ten minutes.
+  changes:
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      full: ${{ steps.files.outputs.full }}
+      mobile: ${{ steps.files.outputs.mobile }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # When the list can't be read, everything is checked.
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' > files.txt; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The full checks unless every file is in the iPad app or is documentation.
+          if grep -qvE '^(apps/mobile/|docs/)|\.md$' files.txt; then full=true; else full=false; fi
+          if grep -q '^apps/mobile/' files.txt; then mobile=true; else mobile=false; fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "mobile=$mobile" >> "$GITHUB_OUTPUT"
+          echo "full=$full mobile=$mobile"
+
   test:
+    needs: changes
+    # Every push to main and every tag; a pull request when it changes more than the iPad app or documentation, or
+    # when its changes could not be read.
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.full == 'true' || needs.changes.result == 'failure') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -51,6 +87,24 @@ jobs:
       - run: pnpm test
         env:
           NIBLOFT_SKIP_OCR: ${{ steps.ocr.outcome == 'failure' && '1' || '' }}
+
+  # A pull request that changes only the iPad app (and maybe documentation): its own checks, without the web and server
+  # tests. The checks on a simulator are in mobile.yml, on demand.
+  mobile:
+    needs: changes
+    if: needs.changes.outputs.full == 'false' && needs.changes.outputs.mobile == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @nibloft/mobile typecheck
+      - run: pnpm exec eslint apps/mobile
+      - run: pnpm --filter @nibloft/mobile test
 
   docker-image:
     needs: test
