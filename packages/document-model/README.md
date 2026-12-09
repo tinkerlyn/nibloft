@@ -165,6 +165,20 @@ compatible content. The guard protects opaque items present at preflight.
 | `outdentListItem` or Backspace lifting an item | Lifting the first outer item preserves the original list and its surviving siblings, including their anchors. A middle split retains the side chosen by the web's sibling reconciliation, including a larger trailing half when the surrounding blocks do not anchor the left. Nested outdent keeps the holder's prefix and recreates the blocks that cross the lifted item. Concurrent edits inside recreated items can be lost. | Same as the web binding in the tested first and middle cases. |
 | `deleteBlock` | Deletes the selected known block. Concurrent edits targeting that block or its children can be lost. Other Y items stay in place. | Same Yjs deletion rule as the web binding. |
 
+### Known limitations
+
+Backspace at the start of a list paragraph can lose typing from an offline
+collaborator in another item. The web tests exercise TipTap's ListKeymap and
+the native intent in both update orders. In the nested list fixture, lifting
+`one` loses typing in `n2`, and lifting `two` loses typing in `one` and `n1`.
+In the fixture with empty items, lifting the first empty paragraph inside the
+outer ordered list loses typing in `x1`. Both clients produce the same
+document in each case.
+
+The model matches the web in both update and client-ID orders. Improving
+how offline typing is recovered after these lifts is tracked in
+[issue #105](https://github.com/tinkerlyn/nibloft/issues/105).
+
 ## Coverage and extending the model
 
 Supported families include paragraphs, headings, bullet/ordered/task lists and
@@ -199,6 +213,7 @@ edit. This includes inline mentions, page links, dates and equations.
 Test the package with `pnpm --filter @nibloft/document-model test`. The
 portable corpus consumes checked-in JSON fixtures and uses no Node APIs.
 The web test generates and checks those fixtures against `baseExtensions`
-and y-tiptap, with browser globals stubbed and no editor DOM. F02 and the
-real-device trial own release Hermes, Metro resolution and mixed-client
-testing over the live transport.
+and y-tiptap, with browser globals stubbed and no editor DOM. The iPad's
+Release Hermes corpus runs the model against the same fixtures through
+`src/reuse/document`. The real-device trial covers mixed-client testing over
+the live transport.

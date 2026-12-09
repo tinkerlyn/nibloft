@@ -52,6 +52,9 @@ importers:
       '@formatjs/intl-pluralrules':
         specifier: 7.2.1
         version: 7.2.1
+      '@nibloft/document-model':
+        specifier: workspace:*
+        version: link:../../packages/document-model
       '@nibloft/shared':
         specifier: workspace:*
         version: link:../../packages/shared

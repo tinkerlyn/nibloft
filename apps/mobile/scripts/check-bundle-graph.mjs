@@ -34,6 +34,9 @@ export function checkBundleGraph(file, { runtimeTests = false } = {}) {
   if (!paths.some((path) => path.endsWith("/apps/mobile/src/runtime/lib0-webcrypto.ts"))) {
     throw new Error("Metro did not include the native lib0 entropy adapter.");
   }
+  if (!paths.some((path) => path.endsWith("/packages/document-model/src/index.ts"))) {
+    throw new Error("Metro did not include the Document model.");
+  }
   for (const path of paths) {
     if (path.startsWith("node:") || isBuiltin(path) || /\/apps\/(web|server)\/src\//.test(path)) {
       throw new Error(`Web/server or Node-only module in the native Metro graph: ${path}`);

@@ -22,6 +22,59 @@ Number output comparisons allow narrow/nonbreaking spaces to differ from ordinar
 
 Runtime references include React Native's [Hermes guide](https://reactnative.dev/docs/hermes), Hermes' [feature notes](https://github.com/meta/hermes/blob/static_h/doc/Features.md), Expo's [runtime globals](https://docs.expo.dev/versions/latest/sdk/expo/#wintercg-apis) and [Crypto API](https://docs.expo.dev/versions/latest/sdk/crypto/#cryptogetrandomvaluestypedarray), and the [FormatJS React Native guide](https://formatjs.github.io/docs/guides/react-native-hermes/).
 
+## Document model
+
+Release Hermes 260318099.0.5 on the iPad Air 11-inch (M4) simulator with
+iPadOS 26.5 matched Node 26.14.0 on all 391 document model cases and completed
+534,647 protected-item checks. The merged runtime report covered 541 cases,
+including 20 replica storage cases. It recorded 537 passes, four informational
+facts and no failures. The earlier document model run also matched Node 22.23.5.
+
+The corpus opens the web fixtures and projects them again during and after
+remote delivery. Each read checks the encoded update, state vector and
+transaction count. The edit matrix exercises every intent around protected
+inline content and at list and quote depth. Three clients contribute the
+model edit, collaborator typing and a delete-only update. Each of the six
+merge orders checks full update bytes and protected item IDs and content.
+
+Separate known text runs before and after an unknown-marked run stay editable.
+The corpus checks where typing lands and that deletion across the mark refuses.
+An unknown attribute makes a list, list item or quote opaque and hides its
+descendant refs. The ancestor cases check editing on the clean replica and then
+merging the attribute from a peer. They also check in-place edits when a
+transaction listener adds the attribute after preflight. For an ambiguous
+structural refusal, the matrix records the outcome of the same edit on a clean
+fixture.
+
+The scaled cases run 200 steps for each of 300 seeds (`3 + 7919 * i`, with
+`i` from 0 to 299). Each seed chooses the inline content, list and quote depth,
+opaque block placement and ancestor attributes separately, producing 226
+distinct layouts in the recorded run. The cases check
+the original client, clock and wire bytes of every protected item after each
+step. A replica receives the updates every ten steps. The report includes
+layout signatures, digests of the scaled updates and complete bytes for the
+individual cases.
+
+Text offsets count UTF-16 code units. Local offsets inside a surrogate pair
+refuse with `invalid-range`. Offsets between a base character and combining
+mark are valid and preserve the original code units. A raw remote Yjs edit
+that splits a surrogate pair replaces the broken units with U+FFFD. The
+corpus checks the resulting text, local relative selections and anchors.
+
+Yjs assigns a random client ID if a remote update advances the receiver's
+own client state. Reusing the fixture author's ID caused a byte mismatch in
+the first parity run because the next edit was encoded with that random ID.
+The corpus uses distinct deterministic IDs and checks them when every
+document closes. The mixed-client case includes IDs below and at 2³¹ and
+near 2³².
+
+The model uses Hermes' `Object.hasOwn`, `Array.prototype.at` and standard
+iterators. Yjs uses the existing UTF-8 and Expo entropy support. The model
+requires no new startup polyfill. Both Metro graphs include the ProseMirror
+model and portable lib0 SHA-256. The app graph reaches the model through the
+read-only Document projection prototype, whose route and home row are
+available in debug builds.
+
 ## Run the corpus
 
 ```sh

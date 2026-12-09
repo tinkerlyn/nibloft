@@ -28,6 +28,9 @@ export function HomeScreen() {
           <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/document-input")}>
             <Text style={styles.link}>Open Document input prototype</Text>
           </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/document-projection")}>
+            <Text style={styles.link}>Open Document projection prototype</Text>
+          </Pressable>
           <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/connection")}>
             <Text style={styles.link}>Connections</Text>
           </Pressable>

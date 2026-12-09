@@ -5,6 +5,7 @@ import { nibloftCore } from "../../modules/nibloft-core";
 import { studyInk } from "../../modules/study-ink";
 import { AboutScreen } from "../about/AboutScreen";
 import { ConnectionDebugScreen } from "../connection/debug/ConnectionDebugScreen";
+import { DocumentProjectionPrototypeScreen, useDocumentProjectionPrototype } from "../document/DocumentProjectionPrototypeScreen";
 import { DocumentInputPrototypeScreen, useDocumentInputPrototype } from "../document/input/DocumentInputPrototypeScreen";
 import { HomeScreen } from "../home/HomeScreen";
 import { InkPrototypeCheckScreen, InkPrototypeScreen } from "../ink/InkPrototypeScreen";
@@ -17,6 +18,7 @@ const RootStack = createNativeStackNavigator({
     Home: { screen: HomeScreen, linking: "" },
     ...(__DEV__ ? { InkPrototype: { screen: InkPrototypeScreen, linking: "ink-prototype" } } : {}),
     DocumentInputPrototype: { screen: DocumentInputPrototypeScreen, if: useDocumentInputPrototype, linking: "debug/document-input" },
+    DocumentProjectionPrototype: { screen: DocumentProjectionPrototypeScreen, if: useDocumentProjectionPrototype, linking: "debug/document-projection" },
     About: { screen: AboutScreen, linking: "about" },
     ...(__DEV__ ? { ConnectionDebug: { screen: ConnectionDebugScreen, linking: "debug/connection" } } : {}),
   },
