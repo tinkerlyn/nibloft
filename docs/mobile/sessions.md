@@ -1,0 +1,115 @@
+# iPad device sessions
+
+The iPad app is the public OAuth client `nibloft-ipad` on every installation. It has a fixed ID and no client secret or dynamic registration record. Start at [mobile discovery](discovery.md) to get the canonical issuer, OAuth endpoints and `oauthClient.redirectUris`. The built-in callbacks are:
+
+- `https://nibloft.com/ipad/callback` for builds that claim the HTTPS link through associated domains.
+- `nibloft://oauth/callback` for builds that register the transitional private-use scheme.
+
+Choose a callback the installed build handles and the server advertises. Match it byte for byte in the authorization request and the exchange. Case, suffixes, query parameters, fragments and URL normalization cannot substitute for an allowlisted value. Operators can replace the list with [`MOBILE_OAUTH_REDIRECT_URIS`](../DEPLOYMENT.md#environment-variables) for their own signed builds. Dynamic registration reserves the built-in and configured callback paths and their descendants on the same origin. For this reservation only, it compares normalized paths and hosts, ignoring userinfo, query and fragment, trailing host dots, default ports, case, doubled and trailing slashes, decoded dot segments, per-segment path parameters and percent-encoding variants. It also reserves display names containing `nibloftforipad` or `nibloftipad` after Unicode compatibility normalization, lowercasing and removal of non-ASCII letters and digits. The browser consent endpoints apply the same reservations to existing dynamic clients. The preconfigured client ID selects the official iPad approval. Every dynamic client that reaches consent has a localized **Third-party app** heading and shows the registered callback host. The heading and host are independent of the client-supplied name.
+
+## Sign in
+
+1. Probe the selected HTTPS origin as described in [discovery](discovery.md). Require the exact same issuer in discovery and OAuth metadata. Bind the pending flow to that issuer, the discovery instance ID, the selected redirect URI and a new random `state`. Generate a fresh RFC 7636 verifier (43–128 unreserved ASCII characters) and compute the unpadded base64url SHA-256 challenge.
+2. Open the metadata's authorization endpoint in the platform's system authentication session. These are decoded example query parameters. URL-encode each value on the wire.
+
+   ```text
+   GET /oauth/authorize
+   client_id=nibloft-ipad
+   response_type=code
+   redirect_uri=https://nibloft.com/ipad/callback
+   code_challenge_method=S256
+   code_challenge=<base64url SHA-256 challenge>
+   state=<fresh random state>
+   device_name=Study iPad
+   platform=iPadOS
+   app_version=1.0.0
+   ```
+
+   State is required (1–512 visible ASCII characters). The app should use a random 32-byte value encoded as unpadded base64url. The device name is required and limited to 80 characters after trimming. Platform and app version are optional, limited to 32 and 40 characters. All three are client-reported display fields. Control characters and bidi overrides are rejected.
+
+3. Nibloft uses its normal browser sign-in, including TOTP, passkeys and configured SSO. A valid browser cookie leads to a page showing the app, account and reported device name. Approval is always explicit, including in an already signed-in browser or when a device has used the same name before. Device names and the public client ID cannot establish device identity. Consent covers the account's current effective permissions. These include member spaces, group grants and page shares. A page-only guest can approve without a workspace picker. The API routes in this release are listed below.
+4. Approval returns to the exact callback with `code`, `state` and `iss`. Denial returns `error=access_denied`, `state` and `iss`. An invalid request stays on the instance with an error screen. Check the callback destination, require exactly one matching `state` and `iss` on success or denial, and consume the pending flow once. A missing, duplicate or mismatched value aborts the flow before any token exchange.
+5. Send the code to the token endpoint from the pinned issuer's metadata. OAuth token and revocation requests accept form-encoded bodies. Do not follow redirects with credentials.
+
+   ```http
+   POST /api/oauth/token
+   Content-Type: application/x-www-form-urlencoded
+
+   grant_type=authorization_code&client_id=nibloft-ipad&code=<code>&redirect_uri=https%3A%2F%2Fnibloft.com%2Fipad%2Fcallback&code_verifier=<verifier>
+   ```
+
+   The response carries `access_token`, `token_type: "Bearer"`, `expires_in` (seconds) and `refresh_token`. The code is valid for five minutes and tied to the exact callback, PKCE verifier and still-live approving browser session at the time of exchange. Reusing an exchanged code with the correct callback and verifier revokes the family it issued. If the exchange response is lost, start a new browser authorization.
+
+## Credentials and refresh recovery
+
+The 12-minute access lifetime limits the usefulness of a leaked access token while leaving room for routine requests between refreshes. An issued device session expires after 30 days without a successful rotation and at most 90 days after sign-in. Rotation slides the 30-day deadline up to the 90-day limit and replaces both tokens. Access expiry is capped at session expiry. Every authenticated request checks the live device session and current account status. The server stops accepting the previous access token as soon as the refresh commits.
+
+For an approval made through OIDC, the device expiry is also capped by **iPad session length** in [SSO settings](../SSO.md). The limit runs from the browser's last provider sign-in and defaults to the configured browser session length. The device records the issuer that authenticated the approving browser. A longer setting applies only to new approvals. A shorter setting caps existing SSO devices immediately, on both REST access and refresh. Replacing or removing the provider or OIDC application expires its device sessions and requires a fresh browser sign-in. An older linked browser session of unknown provenance also has to sign in again before it can approve. Password and passkey approvals keep the 30-day idle and 90-day absolute limits.
+
+After a device expires or is revoked, the server retains a terminal lookup for 180 days from the effective deadline or revocation time. A retained current access or refresh credential returns `session_expired` or `session_revoked`, as does a retained older refresh credential. After retention the lookup expires and maintenance purges it. Refresh then returns `unknown_refresh_token` and REST returns `bad_token` for the old access token.
+
+The app must preserve unsent work on all of these errors, including unrecognized credentials after purge or server replacement. Ask the user to sign in again when the device credential can no longer be refreshed. Keep unsent work attached to its original origin, instance ID and account until the user chooses what to do. Resume sending it only after confirming the same account on the same instance.
+
+Before a refresh, persist a fresh random 32-byte unpadded base64url `refresh_request_id` alongside the refresh credential in Keychain. Serialize refresh per device session and reuse both values for retries until the successor is durably stored.
+
+```http
+POST /api/oauth/token
+Content-Type: application/x-www-form-urlencoded
+
+grant_type=refresh_token&client_id=nibloft-ipad&refresh_token=<refresh-token>&refresh_request_id=<request-id>
+```
+
+A retry is recoverable if all the following hold:
+
+- The token is the immediately preceding generation and the session is live.
+- The server time is at or after the recorded rotation and strictly before its stored 30-second recovery deadline.
+- The request ID exactly matches the one used for that rotation.
+
+The server returns the same successor access and refresh tokens and their remaining access lifetime. The recovery deadline is written once at rotation and stays fixed on retries. An earlier server clock than the rotation time invalidates recovery. Recovery neither rotates again nor extends either expiry. Two concurrent requests with the same token and request ID get the same successor. A new request ID, a replay at or past 30 seconds, or any older ancestor revokes the entire device family. IP and user agent are recorded for account security but are unsuitable as fingerprint inputs because the device may change networks during a retry. The random request ID makes recovery depend on possession of the original request's second value. If the server's `APP_SECRET` changes after rotation, recovery cannot reproduce the original successor and revokes that family.
+
+| Response | Client action |
+| --- | --- |
+| HTTP 401 `access_token_expired` or `bad_token` from an authenticated route | Use the latest locally stored access token if another serialized operation has already rotated it. Otherwise try refresh once. |
+| HTTP 401 `session_revoked` or `session_expired` from an authenticated route | Clear the unusable credentials, preserve the local data, and ask the user to sign in again. |
+| OAuth `invalid_grant` with `error_reason: invalid_code` or `code_reused` | Restart the browser flow. A replayed valid code revoked its issued session. |
+| OAuth `invalid_grant` with `error_reason: unknown_refresh_token` or `session_expired` | Clear the unusable credentials, preserve the local data, and ask the user to sign in again. |
+| OAuth `invalid_grant` with `error_reason: session_revoked` or `refresh_reused` | Clear the unusable credentials, preserve the local data, and show the revoked-session state with a sign-in action. |
+| Transport failure, HTTP 5xx or HTTP 429 on refresh | Retry the same request within the recovery window. Honor `Retry-After`. If a response may have been lost and the window may have elapsed, start a new sign-in instead of replaying the old token. |
+| OAuth `invalid_request`, `invalid_client` or `unsupported_grant_type` | Surface the configuration or client error. Repeating the same payload cannot fix it. |
+| HTTP 403 `mobile_route_not_allowed` | Treat the resource or method as unavailable to this mobile session. |
+
+The OAuth token endpoint is limited to 60 requests per minute per IP, as is mobile token revocation. An approval from the browser is limited to 30 requests per minute per IP. The mobile REST principal is subject to the existing per-credential request limiter, keyed by device session so token rotation does not reset its budget.
+
+## Inspect and revoke
+
+Send access credentials only as `Authorization: Bearer <access-token>` to the pinned origin. All session routes use the negotiated version prefix.
+
+| Request | Result |
+| --- | --- |
+| `GET /api/mobile/v1/sessions/current` | Mobile bearer only. Returns `{ user, session }`. |
+| `GET /api/mobile/v1/sessions` | Returns `{ sessions }` for the authenticated account. A browser cookie also gets `browserSessions`, with current-session marker, creation and expiration times. |
+| `DELETE /api/mobile/v1/sessions/<id>` | Revokes an owned device session. Returns `204` even if that session has already been revoked, while its revocation audit record is retained, or `404` for an unknown or unowned ID. |
+| `POST /api/oauth/revoke` | Send `token=<token>` in the body with no Authorization header. The latest access token or any known refresh token from a family revokes the whole device session. The response is `200` for known and unknown tokens. |
+
+Each active device entry includes its `id`, `clientId`, `ssoIssuer` (when approved via SSO), `deviceName`, `platform`, `appVersion`, `createdAt`, `lastUsedAt`, `lastIp`, `lastUserAgent`, `expiresAt` and `absoluteExpiresAt`. Account Security lists web and iPad sessions, recent device sign-ins and revocations (including refresh reuse), and controls to revoke an iPad or sign out everywhere. Sign-out everywhere covers browser and iPad sessions. Revoke personal API tokens and MCP connections separately in the account's API section. An ordinary browser sign-out ends that browser session and invalidates its unused approvals. It leaves issued device sessions usable.
+
+A password change or password reset, admin or SCIM disable, account deletion, sign-out everywhere, or disabling guests revokes affected device sessions and discards outstanding approvals. Re-enabling an account or guests leaves the revoked device sessions revoked. Unrelated devices and accounts keep their existing credentials except when a trigger intentionally covers the whole account or all guests.
+
+A throttled OAuth revoke (`429`) has taken no action. Honor `Retry-After` and retry with the same credential. If the device still holds a usable access token, it can revoke its own session with the authenticated `DELETE` endpoint, which has a per-session request budget.
+
+**S03 permission boundary.** A mobile principal carries the user's full account permissions. Each route S03 admits must enforce current permissions for the specific resource, along with current locks and lifecycle rules. Route admission by itself grants no access to a resource.
+
+Beyond these session routes, S02 allows a mobile principal to call `GET /api/mobile/discovery` and `GET /api/capabilities`. Content, account mutation, MCP and WebSocket admission are unavailable to this credential. S03 extends `mobileRouteAllowed` and must resolve current permissions at the resource. S07a will need live session revalidation and closure on expiry, revocation or grant loss. S13 can bind a push installation to the stable device session ID and must check liveness independently of the most recent access token. C01 owns per-instance Keychain storage, serialized refresh and the retry state. C02 owns the system authentication session, callback association and state/issuer checks.
+
+## Restore from backup
+
+Restoring an older database revives device sessions revoked after that backup and restores the refresh tokens that were current at backup time. Existing browser sessions, personal API tokens and agent connections can also roll back to the snapshot. Keep the instance private on restart until an administrator uses **Administration → Security → Revoke all iPad sessions**, or calls the cookie-authenticated `POST /api/admin/settings/revoke-device-sessions` action. It invalidates all restored device families and pending device approvals and records the operation in the audit log. Users can revoke other recovered credentials in their account. See [deployment and restore](../DEPLOYMENT.md#deploying-nibloft).
+
+## Storage and security
+
+- Access tokens, refresh tokens and codes are opaque. SQLite stores SHA-256 digests, including old refresh generations and consumed-code bindings through the lifetime of the family. For recovery the server derives the original successor from the preceding credential, request ID and the instance's `APP_SECRET` with distinct HMAC labels for access and refresh. SQLite stores no recoverable token plaintext. The row also stores account and client IDs, reported device metadata, timestamps, last trusted-proxy IP and user agent, and revocation time and reason. Revocation and session maintenance remove ended device records, consumed-code bindings and refresh-recovery fields. The terminal table keeps only the last access digest, the known refresh digests, the terminal error and each lookup’s retention deadline. Session maintenance also purges unused expired codes and terminal lookups past retention. Sign-in, refresh reuse and revocation write account audit events with session IDs and reasons as applicable.
+- PKCE S256 limits the value of an intercepted code. A different app can claim a private-use scheme. The transitional `nibloft:` scheme is a compatibility exception to the RFC 8252 reverse-domain recommendation. Claimed HTTPS is preferred for the official signed build, and operator private schemes use reverse-domain names. [RFC 8252](https://www.rfc-editor.org/rfc/rfc8252.html) · [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html)
+- A malicious instance can share a callback URL. The client must validate the exact `iss` and state against its pending flow before delivering the code or verifier to any token endpoint. Use TLS and keep credentials pinned to the validated profile. PKCE and rotation do not protect credentials if the device or the chosen server is controlled by an attacker. [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207.html) · [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html)
+- Approval and denial require a live browser cookie and a same-origin JSON POST. A still-valid browser cookie can approve a device without fresh authentication when its policy permits, so access to an unattended browser can translate into a device session. The fixed product name shown during approval is the first-party client identity, regardless of site branding. The existing Origin check and absence of cross-origin CORS on approval protect the cookie-backed operation, with frame denial on the OAuth page. The UI escapes and isolates the reported device name as text. Post-login SSO return paths stay inside the instance. The server validates the exact registered redirect again on decision and exchange before constructing the callback.
+- Someone who obtains both the preceding refresh token and request ID can reproduce its successor during the recovery window. A competing rotation with a different request ID exposes reuse and revokes that family.
+- Keep token payloads, response bodies, callback URLs containing codes, and refresh request IDs out of logs, including proxy and client instrumentation.

@@ -1,3 +1,4 @@
+import { mobileRedirectsFromEnv } from "./mobile/sessions/client.js";
 import path from "node:path";
 import { s3SettingsFromEnv, type S3Settings } from "./s3.js";
 
@@ -48,6 +49,7 @@ export interface Config {
    * nothing else. Null (the default): no such cookie.
    */
   sessionHintCookieDomain?: string | null;
+  mobileOAuthRedirectUris?: string[];
 }
 
 /** The source code linked from the interface when SOURCE_CODE_URL isn't set. */
@@ -105,6 +107,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     desktop,
     files: s3SettingsFromEnv(env),
     sourceCodeUrl: sourceCodeUrl(env.SOURCE_CODE_URL),
+    mobileOAuthRedirectUris: mobileRedirectsFromEnv(env.MOBILE_OAUTH_REDIRECT_URIS),
     sessionHintCookieDomain: sessionHintCookieDomain(env.SESSION_HINT_COOKIE_DOMAIN, appUrl),
   };
 }

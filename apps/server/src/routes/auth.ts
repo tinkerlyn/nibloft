@@ -10,7 +10,7 @@ import { passwordAttemptLimiter } from "../auth/password-attempts.js";
 import { deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { effectiveWorkspaceMembers, emailChanges, users, workspaceMembers, workspaces } from "../db/schema.js";
-import { HttpError, parseBody, requireUser } from "../http.js";
+import { HttpError, parseBody, requireUser, unauthorized } from "../http.js";
 import { assertEmailAvailable, avatarsDir, revokeAccountLinks, toPublicUser } from "../users.js";
 import { imageExtension } from "../images.js";
 import { clearSessionCookie, startSession } from "./session-cookie.js";
@@ -69,6 +69,18 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true };
   });
 
+  app.post("/logout-everywhere", async (req, reply) => {
+    const user = requireUser(req);
+    if (!req.cookies[SESSION_COOKIE] || req.tokenScope || req.mobilePrincipal) throw unauthorized();
+    app.db.transaction((tx) => {
+      deleteUserSessions(tx, user.id, req, "signed_out_everywhere");
+      audit(tx, req, { action: "auth.logout", details: { everywhere: true } }, { atomic: true });
+    }, { behavior: "immediate" });
+    clearSessionCookie(app, reply);
+    app.collab.closeEndedSessions(user.id);
+    return { ok: true };
+  });
+
   app.get("/me", async (req) => ({ user: toPublicUser(requireUser(req)) }));
 
   /** Items to hide from one's sidebar (My account › Appearance). */
@@ -124,13 +136,13 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         const values = { email, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + EMAIL_CHANGE_TTL_MS) };
         tx.insert(emailChanges).values({ userId: user.id, ...values }).onConflictDoUpdate({ target: emailChanges.userId, set: values }).run();
       }
+      if (set.passwordHash) deleteUserSessions(tx, user.id, req, "password_changed");
       return Object.keys(set).length ? tx.update(users).set(set).where(eq(users.id, user.id)).returning().get() : current;
     });
     if (set.email) audit(db, req, { action: "account.email_changed", details: { from: user.email, to: set.email } });
     if (input.newPassword) audit(app.db, req, { action: "account.password_changed" });
     if (input.newPassword) {
       // Signs out every other device; this one gets a fresh session.
-      deleteUserSessions(app.db, user.id);
       startSession(app, reply, user.id);
     }
     return { user: toPublicUser(updated), ...(token ? { emailConfirmationPending: true } : {}) };
@@ -232,6 +244,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     audit(db, req, { action: "account.deleted", details: { spacesDeleted: toDelete.length } });
     db.transaction((tx) => {
       if (toDelete.length) tx.delete(workspaces).where(inArray(workspaces.id, toDelete)).run();
+      deleteUserSessions(tx, user.id, req, "account_deleted");
       // Sessions, memberships and shares go with the account; what it wrote in shared spaces stays.
       tx.delete(users).where(eq(users.id, user.id)).run();
     });

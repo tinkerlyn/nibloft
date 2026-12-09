@@ -122,9 +122,9 @@ export const passwordResetRoutes: FastifyPluginAsync = async (app) => {
       const r = valid(input.token);
       if (!r) throw invalid();
       revokeAccountLinks(tx, r.userId);
+      deleteUserSessions(tx, r.userId, req, "password_reset");
       return tx.update(users).set({ passwordHash }).where(eq(users.id, r.userId)).returning().get();
     });
-    deleteUserSessions(db, who.id);
     audit(db, req, { action: "account.password_reset", actor: who });
     return { ok: true };
   });

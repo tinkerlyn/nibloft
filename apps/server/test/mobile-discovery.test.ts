@@ -92,7 +92,8 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
       version,
       sourceCodeUrl,
       branding: { name: "Nibloft", logoUrl: null },
-      operations: {},
+      oauthClient: { clientId: "nibloft-ipad", redirectUris: ["https://nibloft.com/ipad/callback", "nibloft://oauth/callback"] },
+      operations: { sessions: { signIn: true, refresh: true, revoke: true } },
       pageTypes: { supported: ["document", "file", "notebook", "whiteboard"], creatable: ["document"] },
     });
     expect(publicResponse.json()).toEqual(descriptor);
@@ -243,8 +244,17 @@ it("upgrades a populated pre-mobile SQLite database and preserves its new ID acr
   try {
     const old = new Database(file);
     try {
-      migrate(drizzle(old), { migrationsFolder: fileURLToPath(new URL("../migrations", import.meta.url)) });
+      const bundledMigrations = fileURLToPath(new URL("../migrations", import.meta.url));
+      const previousMigrations = path.join(dataDir, "previous-migrations");
+      const previousMeta = path.join(previousMigrations, "meta");
+      fs.mkdirSync(previousMeta, { recursive: true });
+      const journal = JSON.parse(fs.readFileSync(path.join(bundledMigrations, "meta/_journal.json"), "utf8"));
+      journal.entries = journal.entries.filter(({ tag }: { tag: string }) => tag !== "0065_browser_session_auth_source");
+      fs.writeFileSync(path.join(previousMeta, "_journal.json"), JSON.stringify(journal));
+      for (const { tag } of journal.entries) fs.symlinkSync(path.join(bundledMigrations, tag + ".sql"), path.join(previousMigrations, tag + ".sql"));
+      migrate(drizzle(old), { migrationsFolder: previousMigrations });
       old.exec("INSERT INTO users (id, name, email, password_hash) VALUES ('before', 'Before', 'before@example.test', 'fixture')");
+      old.exec("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('old-browser', 'before', 9999999999999)");
     } finally {
       old.close();
     }
@@ -253,6 +263,9 @@ it("upgrades a populated pre-mobile SQLite database and preserves its new ID acr
       const app = await buildApp({ db, config });
       try {
         expect(db.$client.prepare("SELECT name FROM users WHERE id = 'before'").pluck().get()).toBe("Before");
+        expect(db.$client.prepare("SELECT auth_source FROM sessions WHERE token_hash = 'old-browser'").pluck().get()).toBeNull();
+        expect(db.$client.pragma("integrity_check", { simple: true })).toBe("ok");
+        expect(db.$client.pragma("foreign_key_check")).toEqual([]);
         const response = await app.inject(discovery);
         expect(response.statusCode).toBe(200);
         return mobileDiscoverySchema.parse(response.json()).instanceId;

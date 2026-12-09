@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check } from "lucide-react";
 import { t, type InstanceSettings } from "@nibloft/shared";
 import { api } from "../lib/api";
-import { ErrorText } from "../components/ui";
+import { Button, ErrorText } from "../components/ui";
 import { brandingKey } from "../lib/branding";
 
 const key = ["admin", "settings"];
@@ -16,6 +16,7 @@ export function SecurityAdmin() {
   const [saved, setSaved] = useState(false);
   const [origins, setOrigins] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [revoked, setRevoked] = useState(false);
   const s = settings.data;
   if (!s) return null;
 
@@ -33,6 +34,22 @@ export function SecurityAdmin() {
         await qc.invalidateQueries({ queryKey: ["webhook-policy"] });
       }
       setSaved(true);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function revokeDeviceSessions() {
+    if (!window.confirm(t("admin.revokeDeviceSessionsConfirm"))) return;
+    setSaving(true);
+    setError(null);
+    setRevoked(false);
+    try {
+      await api("/admin/settings/revoke-device-sessions", { method: "POST" });
+      await qc.invalidateQueries({ queryKey: ["account-sessions"] });
+      setRevoked(true);
     } catch (e) {
       setError(e);
     } finally {
@@ -87,6 +104,17 @@ export function SecurityAdmin() {
           <Check size={14} /> {t("admin.securitySaved")}
         </p>
       )}
+      <div className="mt-4 border-t border-neutral-200 pt-4 text-sm dark:border-neutral-800">
+        <p className="mb-2 text-neutral-500">{t("admin.revokeDeviceSessionsHelp")}</p>
+        <Button type="button" variant="ghost" disabled={saving} onClick={() => void revokeDeviceSessions()}>
+          {t("admin.revokeDeviceSessions")}
+        </Button>
+        {revoked && (
+          <p className="mt-2 text-green-600" role="status">
+            {t("admin.deviceSessionsRevoked")}
+          </p>
+        )}
+      </div>
       <ErrorText error={error} />
     </section>
   );

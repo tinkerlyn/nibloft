@@ -1,0 +1,4 @@
+{
+  "sha256": "61d1af01455f488c3ab8691be65a9944c7a69b09df9e6e69b774014a7bbc8982",
+  "dependsOn": ["0002.01_s02_session_hardening"]
+}

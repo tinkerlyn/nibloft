@@ -3,6 +3,7 @@ import { z } from "zod";
 /** Who gets an account the first time they sign in with SSO. */
 export const SSO_SIGNUPS = ["invited", "domains", "anyone"] as const;
 export type SsoSignup = (typeof SSO_SIGNUPS)[number];
+export const MAX_SSO_DEVICE_SESSION_HOURS = 90 * 24;
 export const SSO_SIGNUP_ROLES = ["member", "guest"] as const;
 
 /** Single sign-on with an OpenID Connect provider (Microsoft Entra ID, Google, Keycloak…), set by administrators. */
@@ -32,11 +33,14 @@ export const ssoSettingsInput = z.object({
   passwordLogin: z.boolean().default(true),
   /** Sessions opened with SSO end after this, so that people removed at the provider lose access. */
   sessionHours: z.number().int().min(1).max(720).default(12),
+  /** Null inherits the browser session length. Omission preserves an existing explicit choice. */
+  deviceSessionHours: z.number().int().min(1).max(MAX_SSO_DEVICE_SESSION_HOURS).nullable().optional(),
 });
 export type SsoSettingsInput = z.infer<typeof ssoSettingsInput>;
 
 /** The settings as shown to administrators: secrets are never sent back. */
 export interface SsoSettings extends Omit<SsoSettingsInput, "clientSecret"> {
+  deviceSessionHours: number | null;
   hasSecret: boolean;
   /** The address to give the provider (the "redirect URI"). */
   redirectUri: string;

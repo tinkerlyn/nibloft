@@ -1,3 +1,4 @@
+import { DeviceSessions } from "../components/DeviceSessions";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -130,6 +131,9 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
           <TwoFactorSection />
           <Section title={t("passkeys.title")}>
             <PasskeysPanel />
+          </Section>
+          <Section title={t("account.sessions.title")}>
+            <DeviceSessions />
           </Section>
         </>
       );

@@ -19,8 +19,7 @@ with reduced functionality as long as that contract includes its required connec
 
 After negotiating, enable each known feature only when its required operation flags are `true`. For example,
 a server without resumable uploads can still offer the rest of the app. If a required connection operation is
-missing, show that mobile sign-in is unavailable and ask the administrator to update or enable it. S01 by
-itself reaches this state because it advertises discovery only.
+missing, show that mobile sign-in is unavailable and ask the administrator to update or enable it. A server with S02 and without S03 advertises sign-in and refresh while scoped application requests remain unavailable.
 
 Additive operations and response fields can ship within a contract version. A breaking route or wire change
 requires a new version. Versioned mobile service routes use `/api/mobile/v<version>/<area>/…`, where the
@@ -59,7 +58,7 @@ sequence for each item. An item without a schema change leaves its slots unused.
 | Item | Discovery area and flags | Reserved migration basename |
 | --- | --- | --- |
 | S01 | Discovery document | `0001_s01_instance_id` |
-| S02 | `sessions` · `signIn`, `refresh`, `revoke` | `0002_s02_sessions` |
+| [S02](sessions.md) | `sessions` · `signIn`, `refresh`, `revoke` | `0002_s02_sessions` |
 | S03 | `access` · `scopedRequests` | `0003_s03_access` |
 | S04 | `catalog` · `snapshot` | `0004_s04_catalog` |
 | S05 | `changes` · `deltas` | `0005_s05_changes` |

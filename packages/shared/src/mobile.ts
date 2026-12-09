@@ -32,11 +32,35 @@ export const mobileContractRangeSchema = z
     message: "Expected an ordered contract version range",
   });
 
+export const mobileRedirectUriSchema = z
+  .string()
+  .max(2000)
+  .refine((value) => {
+    // Match these as original strings. Parsing is for syntax and safety, not canonicalization.
+    if (!/^[a-z][a-z0-9+.-]*:/.test(value) || /[\s\p{Cc}?#%\\]/u.test(value)) return false;
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return false;
+    }
+    if (url.username || url.password) return false;
+    if (url.protocol === "https:") return value === url.href && !!url.hostname;
+    const scheme = url.protocol.slice(0, -1);
+    return (
+      (scheme === "nibloft" || /^[a-z][a-z0-9.-]*\.[a-z][a-z0-9.-]*$/.test(scheme)) &&
+      !["about", "data", "javascript", "file", "http", "blob"].includes(scheme) &&
+      value === url.href &&
+      url.pathname.startsWith("/") &&
+      !url.pathname.startsWith("//")
+    );
+  });
+
 export const mobileDiscoverySchema = mobileContractRangeSchema.safeExtend({
   // Keep the exact configured issuer for OAuth comparisons. It must identify an HTTP(S) origin.
   issuer: mobileIssuerSchema,
   oauthMetadataUrl: httpUrl,
-  oauthClient: z.object({ clientId: z.string().min(1), redirectUri: z.url({ protocol: /^https$/ }) }).optional(),
+  oauthClient: z.object({ clientId: z.string().min(1), redirectUris: z.array(mobileRedirectUriSchema).min(1).max(10) }).optional(),
   instanceId: z.string().regex(/^[a-f0-9]{32}$/),
   version: z.string().min(1),
   sourceCodeUrl: httpUrl,
@@ -74,4 +98,54 @@ export function negotiateMobileContract(payload: unknown, app: MobileContractRan
   return descriptor.success
     ? { state: "compatible", version: Math.min(app.contractVersion, range.data.contractVersion), descriptor: descriptor.data }
     : { state: "malformed" };
+}
+
+export const MOBILE_CLIENT_ID = "nibloft-ipad";
+
+export const mobileAuthorizationInput = z.object({
+  clientId: z.literal(MOBILE_CLIENT_ID),
+  redirectUri: z.string().min(1).max(2000),
+  responseType: z.literal("code"),
+  codeChallengeMethod: z.literal("S256"),
+  codeChallenge: z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/),
+  state: z
+    .string()
+    .min(1)
+    .max(512)
+    .regex(/^[!-~]+$/),
+  deviceName: mobileDeviceText(80),
+  platform: mobileDeviceText(32).optional(),
+  appVersion: mobileDeviceText(40).optional(),
+});
+
+function mobileDeviceText(max: number) {
+  // Reject controls, including bidi overrides, while retaining ordinary names from all locales.
+  return z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine((value) => !/[\p{Cc}\p{Bidi_Control}]/u.test(value));
+}
+
+export interface MobileDeviceSession {
+  id: string;
+  clientId: string;
+  ssoIssuer?: string | null;
+  deviceName: string;
+  platform: string | null;
+  appVersion: string | null;
+  createdAt: string;
+  lastUsedAt: string;
+  lastIp: string;
+  lastUserAgent: string | null;
+  expiresAt: string;
+  absoluteExpiresAt: string;
+}
+
+export interface MobileSessionActivity {
+  id: string;
+  action: "account.device_session_created" | "account.device_session_revoked" | "account.device_refresh_reused";
+  createdAt: string;
+  deviceName: string | null;
 }

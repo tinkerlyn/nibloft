@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
-import { t, type SsoSettings, type SsoSignup } from "@nibloft/shared";
+import { MAX_SSO_DEVICE_SESSION_HOURS, t, type SsoSettings, type SsoSignup } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
 import { Button, Select } from "../components/ui";
@@ -22,6 +22,7 @@ interface Form {
   linkByEmail: boolean;
   trustProviderEmail: boolean;
   sessionHours: number;
+  deviceSessionHours: number | null;
 }
 
 const toForm = (s: SsoSettings | null): Form => ({
@@ -36,6 +37,7 @@ const toForm = (s: SsoSettings | null): Form => ({
   linkByEmail: s?.linkByEmail ?? true,
   trustProviderEmail: s?.trustProviderEmail ?? false,
   sessionHours: s?.sessionHours ?? 12,
+  deviceSessionHours: s?.deviceSessionHours ?? null,
 });
 
 /** A value to copy into the provider's settings. */
@@ -276,6 +278,19 @@ export function SsoAdmin() {
               }
             />,
             t("sso.sessionHoursHelp"),
+          )}
+          {field(
+            t("sso.deviceSessionHours"),
+            <input
+              type="number"
+              min={1}
+              max={MAX_SSO_DEVICE_SESSION_HOURS}
+              className={input}
+              value={form.deviceSessionHours ?? ""}
+              placeholder={String(form.sessionHours)}
+              onChange={(e) => set({ deviceSessionHours: e.target.value === "" ? null : e.target.valueAsNumber })}
+            />,
+            t("sso.deviceSessionHoursHelp"),
           )}
           <label className="flex items-start gap-2 pt-6 text-sm">
             <input

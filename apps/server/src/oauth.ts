@@ -70,7 +70,7 @@ export function createCode(db: Db, userId: string, input: OauthAuthorizeInput): 
   return code;
 }
 
-const s256 = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
+export const s256 = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
 
 export interface TokenResponse {
   access_token: string;

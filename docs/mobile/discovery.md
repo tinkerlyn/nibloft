@@ -10,11 +10,12 @@ authorization-server metadata keeps its standard `/.well-known/` location.
   "minContractVersion": 1,
   "issuer": "https://app.nibloft.com",
   "oauthMetadataUrl": "https://app.nibloft.com/.well-known/oauth-authorization-server",
+  "oauthClient": { "clientId": "nibloft-ipad", "redirectUris": ["https://nibloft.com/ipad/callback", "nibloft://oauth/callback"] },
   "instanceId": "f840e641efcc4ab29ed81aae65134802",
   "version": "0.1.0-dev",
   "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",
   "branding": { "name": "Nibloft", "logoUrl": null },
-  "operations": {},
+  "operations": { "sessions": { "signIn": true, "refresh": true, "revoke": true } },
   "pageTypes": {
     "supported": ["document", "file", "notebook", "whiteboard"],
     "creatable": ["document"]
@@ -28,7 +29,7 @@ authorization-server metadata keeps its standard `/.well-known/` location.
 | `minContractVersion` | Lowest supported mobile protocol version. Both limits are inclusive positive integers. |
 | `issuer` | Configured canonical origin and exact OAuth issuer from `APP_URL`, with no trailing slash. |
 | `oauthMetadataUrl` | Absolute URL of the authorization server's metadata on the issuer origin. |
-| `oauthClient` | Optional `{ clientId, redirectUri }` set by S02. The public mobile OAuth client and its exact claimed HTTPS callback. |
+| `oauthClient` | Optional `{ clientId, redirectUris }` with the public OAuth client and its [exact callbacks](sessions.md). |
 | `instanceId` | Stable, opaque 32-character lowercase hexadecimal database identity. |
 | `version` | Running server version, identical to `/api/health`. |
 | `sourceCodeUrl` | Public link to the server's source code, identical to `/api/health`. |
@@ -103,7 +104,7 @@ before accepting replay. A matching instance ID alone never authorizes replay of
    version 1 the requirements are `sessions.signIn`, `sessions.refresh` and `access.scopedRequests`.
 4. Before OAuth, fetch metadata on the validated origin without credentials or foreign redirects. Require
    its `issuer` to match the descriptor's exact issuer and keep authorization and token endpoints on that
-   origin. When S02 sets `oauthClient`, use its exact claimed callback and validate callback state and
+   origin. Choose an advertised `oauthClient.redirectUris` entry that the installed build handles. Validate callback state and
    issuer before exchanging the code.
 5. Pin credentials, cache and outbox to the canonical origin and instance ID, and to the authenticated
    account for account data. Check page-type switches and operation flags before showing creation options.

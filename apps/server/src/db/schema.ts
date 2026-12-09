@@ -130,6 +130,8 @@ export const sessions = sqliteTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    // "local" or the verified OIDC issuer. Older sessions have unknown provenance.
+    authSource: text("auth_source"),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
     createdAt: createdAt(),
   },

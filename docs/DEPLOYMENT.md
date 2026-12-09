@@ -18,6 +18,11 @@ ZFS or Btrfs. Markdown exports (pages) and CSV/JSON exports (databases) can be
 downloaded from the interface; they give you your data in a readable format, they don't replace backups.
 The admin can also download a full backup from **Administration › Backup** (a .zip to unzip into `/data`, with the container stopped, to restore).
 
+After restoring a database backup, device sessions revoked after the snapshot and the credentials
+that were current at backup time come back with it. Keep the service private after restarting, then
+use **Administration → Security → Revoke all iPad sessions** before reopening it to users. The action
+also clears restored device approvals and writes an audit entry. See [device session restore](mobile/sessions.md#restore-from-backup).
+
 **Automatic backups** (Administration › Automatic backups) make that same .zip every day or every week, at a set
 time, and keep the last copies (`nibloft-backup-YYYY-MM-DD-HHMM.zip`; other files in the folder are left alone).
 They go to:
@@ -65,6 +70,7 @@ rotates the incarnation on every boot. Clients use the new incarnation to reconc
 | `DEMO_PAGE` | no | `false` to stop giving new users a demo page on their first visit (default: given). |
 | `UPDATE_CHECK` | no | `true` to look for new Nibloft releases: the server then asks GitHub twice a day (sending nothing about your server) and tells administrators. Off by default. |
 | `UPDATE_CHECK_URL` | no | Where the latest release is read from when `UPDATE_CHECK=true` (default: the GitHub API's latest release of `tinkerlyn/nibloft`). |
+| `MOBILE_OAUTH_REDIRECT_URIS` | no | Comma-separated replacement callback list for operators distributing a signed iPad build. Defaults to `https://nibloft.com/ipad/callback,nibloft://oauth/callback`. Use exact HTTPS or reverse-domain private-use URIs without credentials, queries or fragments. Configure the signed build to claim or register the chosen URI. See [iPad device sessions](mobile/sessions.md). |
 | `SESSION_HINT_COOKIE_DOMAIN` | no | A domain (e.g. `nibloft.com`, for an app at `app.nibloft.com`): while someone is signed in, a cookie `nibloft_signed_in=1` is set on that domain (Path=/, Secure, SameSite=Lax, readable by scripts, as long as the session), so that a landing page on the same domain can offer "Open workspace" instead of "Log in". It holds nothing but `1`. Cleared on sign-out, account deletion, and whenever a request comes with a session that no longer exists. Must be the host of `APP_URL` or a parent domain of it. Off by default. |
 | `SOURCE_CODE_URL` | no | The "Source code" link shown on the sign-in page, in My account and in Administration (default `https://github.com/tinkerlyn/nibloft`). Nibloft is under the AGPL: if you run a modified version, point this at its source code. |
 | `OCR_LANGS` | no | Languages read in images and scanned PDFs, joined by `+` (default `fra+eng`). The image ships French and English; other languages need their `tesseract-ocr-<lang>` package. |

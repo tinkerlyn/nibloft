@@ -9,8 +9,8 @@ import { createSession, SESSION_COOKIE, SESSION_TTL_MS } from "../auth/sessions.
 export const SIGNED_IN_HINT_COOKIE = "nibloft_signed_in";
 
 /** Every sign-in goes through here: password, two-factor code, passkey, SSO, invitation, first administrator, desktop. */
-export function startSession(app: FastifyInstance, reply: FastifyReply, userId: string, ttlMs: number = SESSION_TTL_MS): void {
-  const { token, expiresAt } = createSession(app.db, userId, ttlMs);
+export function startSession(app: FastifyInstance, reply: FastifyReply, userId: string, ttlMs: number = SESSION_TTL_MS, authSource = "local"): void {
+  const { token, expiresAt } = createSession(app.db, userId, ttlMs, authSource);
   reply.setCookie(SESSION_COOKIE, token, {
     path: "/",
     httpOnly: true,

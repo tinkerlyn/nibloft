@@ -8,7 +8,7 @@ export interface MobileArea {
 
 export const mobileRoutes: FastifyPluginAsync = async (app) => {
   const areas: MobileArea[] = [
-    // Each area adds one entry, e.g. (await import("./sessions/index.js")).mobileArea,
+    (await import("./sessions/index.js")).mobileArea,
   ];
   for (const { routes } of areas) await app.register(routes);
 

@@ -82,7 +82,7 @@ export function apiIfChanged<T>(path: string, etag: string | null | undefined) {
 async function request<T>(path: string, init: RequestOptions & { etag?: string | null }) {
   const changesSession =
     (init.method === "POST" &&
-      (["/auth/login", "/auth/login/2fa", "/auth/login/passkey", "/auth/logout", "/setup"].includes(path) || /^\/invitations\/[^/]+\/accept$/.test(path))) ||
+      (["/auth/login", "/auth/login/2fa", "/auth/login/passkey", "/auth/logout", "/auth/logout-everywhere", "/setup"].includes(path) || /^\/invitations\/[^/]+\/accept$/.test(path))) ||
     (path === "/auth/me" && (init.method === "DELETE" || (init.method === "PATCH" && !!(init.body as { newPassword?: string } | undefined)?.newPassword)));
   let res: Response;
   const headers: Record<string, string> = {};

@@ -9,10 +9,11 @@ import {
   type SsoSettingsInput,
 } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
-import { ssoSettings } from "./db/schema.js";
+import { sessions, ssoSettings } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { hashToken, newToken } from "./auth/tokens.js";
+import { capSsoDevices } from "./mobile/sessions/store.js";
 
 const ROW = "default";
 /** Where the provider sends people back. */
@@ -55,6 +56,7 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
     const { clientSecret: _, ...c } = ssoSettingsInput.parse(r.config);
     return {
       ...c,
+      deviceSessionHours: c.deviceSessionHours ?? null,
       hasSecret: !!r.secret,
       redirectUri: redirectUri(),
       scim: { url: `${opts.appUrl}${SCIM_PATH}`, enabled: !!r.scimTokenHash },
@@ -65,8 +67,9 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
     const old = row();
     const oldConfig = old ? ssoSettingsInput.parse(old.config) : null;
     // A secret is kept only for the same application at the same provider.
+    const issuer = input.issuer.replace(/\/+$/, "");
     const sameApp =
-      oldConfig?.issuer === input.issuer &&
+      oldConfig?.issuer === issuer &&
       oldConfig.clientId === input.clientId;
     const secret = input.clientSecret
       ? encryptSecret(key, input.clientSecret)
@@ -79,20 +82,33 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
       throw new HttpError(400, "invalid_input", t("sso.domainsRequired"));
     const { clientSecret: _, ...stored } = input;
     const values = {
-      config: { ...stored, issuer: input.issuer.replace(/\/+$/, "") },
+      config: { ...stored, issuer, deviceSessionHours: input.deviceSessionHours === undefined && sameApp ? oldConfig?.deviceSessionHours : input.deviceSessionHours },
       secret,
       updatedAt: new Date(),
     };
-    db.insert(ssoSettings)
-      .values({ id: ROW, ...values })
-      .onConflictDoUpdate({ target: ssoSettings.id, set: values })
-      .run();
+    db.transaction((tx) => {
+      // Changing the provider or the OIDC application requires fresh approval.
+      if (oldConfig && !sameApp) {
+        capSsoDevices(tx, null);
+        tx.update(sessions).set({ authSource: "stale-sso" }).where(eq(sessions.authSource, oldConfig.issuer)).run();
+      }
+      tx.insert(ssoSettings)
+        .values({ id: ROW, ...values })
+        .onConflictDoUpdate({ target: ssoSettings.id, set: values })
+        .run();
+      capSsoDevices(tx, { issuer, hours: values.config.deviceSessionHours ?? input.sessionHours });
+    }, { behavior: "immediate" });
     discovery = null;
     return get()!;
   }
 
   function remove() {
-    db.delete(ssoSettings).where(eq(ssoSettings.id, ROW)).run();
+    db.transaction((tx) => {
+      const old = config();
+      tx.delete(ssoSettings).where(eq(ssoSettings.id, ROW)).run();
+      if (old) tx.update(sessions).set({ authSource: "stale-sso" }).where(eq(sessions.authSource, old.issuer)).run();
+      capSsoDevices(tx, null);
+    }, { behavior: "immediate" });
     discovery = null;
   }
 

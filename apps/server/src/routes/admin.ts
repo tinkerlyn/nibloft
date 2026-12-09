@@ -89,9 +89,9 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
         assertEmailAvailable(tx, target.id, input.email);
         revokeAccountLinks(tx, target.id);
       }
+      if (input.disabled) deleteUserSessions(tx, target.id, req, "account_disabled");
       return tx.update(users).set({ ...input, ...(input.email ? { emailVerified: true } : {}) }).where(eq(users.id, target.id)).returning().get();
     });
-    if (input.disabled) deleteUserSessions(app.db, target.id);
     const who = personTarget(app.db, target.id);
     if (input.email) audit(app.db, req, { action: "account.email_changed", target: who, details: { from: target.email, to: input.email } });
     if (input.role && input.role !== target.role) audit(app.db, req, { action: "user.role_changed", target: who, details: { from: target.role, to: input.role } });

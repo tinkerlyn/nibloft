@@ -111,6 +111,12 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
       if (req.query.error) return back(reply, "denied");
       if (!saved || !req.query.code || req.query.state !== saved.state)
         return back(reply, "expired");
+      const provider = sso.config();
+      if (!provider) return back(reply, "failed");
+      const sameProvider = () => {
+        const current = sso.config();
+        return current?.issuer === provider.issuer && current.clientId === provider.clientId;
+      };
       let who: SsoIdentity;
       try {
         who = await sso.finish(req.query.code, saved.nonce, saved.verifier);
@@ -118,12 +124,14 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
         req.log.warn({ err }, "SSO sign-in failed");
         return back(reply, "failed");
       }
+      if (!sameProvider()) return back(reply, "failed");
       const found = await account(who, saved.invite, requestLocale(req), req);
       if (typeof found === "string") {
         audit(db, req, { action: "auth.login_failed", actor: null, details: { email: who.email ?? null, method: "sso", reason: found } });
         return back(reply, found);
       }
-      startSession(app, reply, found.id, sso.config()!.sessionHours * 3600_000);
+      if (!sameProvider()) return back(reply, "failed");
+      startSession(app, reply, found.id, sso.config()!.sessionHours * 3600_000, provider.issuer);
       audit(db, req, { action: "auth.login", actor: found, details: { method: "sso" } });
       return reply.redirect(saved.next);
     },

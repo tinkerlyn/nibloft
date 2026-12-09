@@ -1,7 +1,10 @@
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { z } from "zod";
-import { appName, oauthAuthorizeInput, OAUTH_SCOPES, t } from "@nibloft/shared";
+import { MOBILE_CLIENT_ID, mobileIssuerSchema, appName, oauthAuthorizeInput, OAUTH_SCOPES, t } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { isReservedMobileName, isReservedMobileRedirect, MOBILE_CLIENT_NAME, mobileClient } from "../mobile/sessions/client.js";
+import { DeviceGrantError, deviceGrant, isDeviceGrant } from "../mobile/sessions/grants.js";
+import { MOBILE_ACCESS_PREFIX, MOBILE_REFRESH_PREFIX, revokeDeviceToken } from "../mobile/sessions/store.js";
 import { getWorkspaceRole } from "../permissions.js";
 import { createCode, exchangeCode, getClient, OauthError, refreshToken, registerClient, revokeToken } from "../oauth.js";
 
@@ -77,6 +80,7 @@ export const oauthRoutes: FastifyPluginAsync = async (app) => {
   });
 
   const oauthError = (reply: FastifyReply, err: unknown) => {
+    if (err instanceof DeviceGrantError) return reply.status(err.status).send({ error: err.code, error_description: err.message, error_reason: err.reason });
     if (err instanceof OauthError) return reply.status(err.status).send({ error: err.code, error_description: err.message });
     if (err instanceof z.ZodError) return reply.status(400).send({ error: "invalid_request", error_description: z.prettifyError(err) });
     throw err;
@@ -88,6 +92,11 @@ export const oauthRoutes: FastifyPluginAsync = async (app) => {
     cors(reply);
     try {
       const input = registerInput.parse(req.body);
+      if ((req.body as { client_id?: unknown }).client_id === MOBILE_CLIENT_ID)
+        throw new OauthError("invalid_client_metadata", "This client identifier is reserved.");
+      if (input.redirect_uris.some((uri) => isReservedMobileRedirect(uri, app.config)))
+        throw new OauthError("invalid_redirect_uri", "This redirect URI is reserved.");
+      if (isReservedMobileName(input.client_name)) throw new OauthError("invalid_client_metadata", "This client name is reserved.");
       const client = registerClient(db, { name: input.client_name || "App", redirectUris: input.redirect_uris });
       return reply.status(201).send({
         client_id: client.id,
@@ -107,6 +116,7 @@ export const oauthRoutes: FastifyPluginAsync = async (app) => {
   app.post("/token", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req, reply) => {
     cors(reply).header("cache-control", "no-store");
     try {
+      if (isDeviceGrant(req.body)) return deviceGrant(req);
       const input = tokenInput.parse(req.body);
       return input.grant_type === "authorization_code"
         ? exchangeCode(db, { code: input.code, clientId: input.client_id, redirectUri: input.redirect_uri, verifier: input.code_verifier })
@@ -119,18 +129,35 @@ export const oauthRoutes: FastifyPluginAsync = async (app) => {
     }
   });
 
+  const deviceRevokeLimit = app.rateLimit({
+    max: 60,
+    timeWindow: "1 minute",
+    errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
+  });
   app.post("/revoke", async (req, reply) => {
     cors(reply);
     const token = (req.body as { token?: unknown } | null)?.token;
-    if (typeof token === "string" && token) revokeToken(db, token);
+    if (typeof token === "string" && token) {
+      if (token.startsWith(MOBILE_ACCESS_PREFIX) || token.startsWith(MOBILE_REFRESH_PREFIX)) {
+        reply.header("cache-control", "no-store");
+        await deviceRevokeLimit.call(app, req, reply);
+        revokeDeviceToken(db, req, token);
+      } else revokeToken(db, token);
+    }
     return reply.status(200).send({});
   });
 
   // For the consent page: the app asking, if it is known and may be sent back to that address.
   app.get<{ Params: { id: string }; Querystring: { redirect_uri?: string } }>("/clients/:id", async (req) => {
     requireUser(req);
+    if (req.params.id === MOBILE_CLIENT_ID) {
+      if (!mobileIssuerSchema.safeParse(app.config.appUrl).success || !mobileClient(app.config).redirectUris.includes(req.query.redirect_uri ?? ""))
+        throw notFound();
+      return { name: MOBILE_CLIENT_NAME, redirectHost: new URL(req.query.redirect_uri!).host };
+    }
+    if (isReservedMobileRedirect(req.query.redirect_uri ?? "", app.config)) throw notFound();
     const client = getClient(db, req.params.id);
-    if (!client || !client.redirectUris.includes(req.query.redirect_uri ?? "")) throw notFound();
+    if (!client || isReservedMobileName(client.name) || !client.redirectUris.includes(req.query.redirect_uri ?? "")) throw notFound();
     return { name: client.name, redirectHost: new URL(req.query.redirect_uri!).host };
   });
 
@@ -138,8 +165,9 @@ export const oauthRoutes: FastifyPluginAsync = async (app) => {
   app.post("/authorize", async (req) => {
     const user = requireUser(req);
     const input = parseBody(oauthAuthorizeInput, req.body);
+    if (input.clientId === MOBILE_CLIENT_ID || isReservedMobileRedirect(input.redirectUri, app.config)) throw notFound();
     const client = getClient(db, input.clientId);
-    if (!client || !client.redirectUris.includes(input.redirectUri)) throw notFound();
+    if (!client || isReservedMobileName(client.name) || !client.redirectUris.includes(input.redirectUri)) throw notFound();
     if (input.workspaceIds.some((id) => !getWorkspaceRole(db, user.id, id))) throw new HttpError(400, "bad_workspace", t("error.tokenWorkspace"));
     const url = new URL(input.redirectUri);
     url.searchParams.set("code", createCode(db, user.id, input));

@@ -442,6 +442,13 @@
       "when": 1796828347637,
       "tag": "0064_surface_live_text",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1796843913250,
+      "tag": "0065_browser_session_auth_source",
+      "breakpoints": true
     }
   ]
 }

@@ -78,6 +78,8 @@ import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
 import { reminderRoutes } from "./routes/reminders.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
 import { auditRoutes } from "./routes/audit.js";
+import { mobileRouteAllowed } from "./mobile/sessions/index.js";
+import { deviceCredential, MOBILE_ACCESS_PREFIX, noteDeviceUse, type MobilePrincipal } from "./mobile/sessions/store.js";
 import { oauthDiscoveryRoutes, oauthRoutes } from "./routes/oauth.js";
 import { mcpRoutes } from "./mcp.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
@@ -111,6 +113,7 @@ declare module "fastify" {
   interface FastifyRequest {
     user: UserRow | null;
     tokenScope: TokenScope | null;
+    mobilePrincipal: MobilePrincipal | null;
     creationReplay: boolean;
     surfaceCommitted: boolean;
   }
@@ -244,6 +247,7 @@ export async function buildApp(opts: {
   });
   app.decorateRequest("user", null);
   app.decorateRequest("tokenScope", null);
+  app.decorateRequest("mobilePrincipal", null);
   app.decorateRequest("creationReplay", false);
   app.decorateRequest("surfaceCommitted", false);
   const tokenLimiter = rateLimiter(TOKEN_REQUESTS_PER_MINUTE);
@@ -352,9 +356,22 @@ export async function buildApp(opts: {
     }
     // Discovery is an installation-wide representation, independent of any credentials sent with it.
     if (req.routeOptions.config.publicMobileDiscovery) return;
+    // A mobile credential never falls back to cookie auth, including at a WebSocket upgrade.
+    const authorization = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    if (authorization?.startsWith(MOBILE_ACCESS_PREFIX)) {
+      const found = deviceCredential(opts.db, authorization);
+      const say = (key: "error.badToken" | "error.mobileRouteNotAllowed" | "error.tooManyRequests") => withLocale(requestLocale(req), () => t(key));
+      if (found.error) return reply.code(401).send({ error: found.error, message: say("error.badToken") });
+      if (!mobileRouteAllowed(req.method, route)) return reply.code(403).send({ error: "mobile_route_not_allowed", message: say("error.mobileRouteNotAllowed") });
+      if (!tokenLimiter(found.principal.sessionId)) throw new HttpError(429, "too_many_requests", say("error.tooManyRequests"));
+      req.user = found.principal.user;
+      req.mobilePrincipal = found.principal;
+      noteDeviceUse(opts.db, found.session, req);
+      return;
+    }
     // Personal API tokens ("Authorization: Bearer nt_…"), for scripts and other apps.
     // (SCIM has its own token, checked by its routes.)
-    const bearer = route?.startsWith("/api/") && !route.startsWith(SCIM_PATH) ? /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] : undefined;
+    const bearer = route?.startsWith("/api/") && !route.startsWith(SCIM_PATH) ? authorization : undefined;
     if (bearer) {
       const say = (key: "error.badToken" | "error.tokenNotAllowed" | "error.tokenReadOnly" | "error.tooManyRequests") =>
         withLocale(requestLocale(req), () => t(key));

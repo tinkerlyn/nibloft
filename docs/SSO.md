@@ -48,6 +48,11 @@ Then:
   [EDITOR.md](EDITOR.md#guests)) can also sign in with the provider; they stay guests.
 - **SSO session length**: 12 hours by default. After that, people go through Microsoft again: a click if they are
   still signed in there, the door closed if their account was disabled.
+- **iPad session length**: leave it blank to inherit the SSO browser length, or set a limit of 1 to 2160 hours
+  (90 days) from the last provider sign-in. A higher limit applies to new approvals. Reducing the limit
+  takes effect immediately on existing SSO device sessions. With a longer limit, someone removed at the
+  identity provider keeps iPad access until the device session expires unless SCIM or an administrator
+  disables their Nibloft account first. See [iPad device sessions](mobile/sessions.md#credentials-and-refresh-recovery).
 - **Allow passwords too**: turn it off to make SSO the only way in. Administrators can always still sign in with
   their password ("Administrator? Sign in with a password" on the sign-in page), so a broken setup or an expired
   secret doesn't lock everyone out.

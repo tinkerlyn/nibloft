@@ -1,0 +1,271 @@
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
+import type { MobileDeviceSession, MobileSessionActivity } from "@nibloft/shared";
+import { audit } from "../../audit.js";
+import { hashToken } from "../../auth/tokens.js";
+import type { Db, DbLike } from "../../db/index.js";
+import { auditEvents, users } from "../../db/schema.js";
+import { guestsAllowed, isGuest } from "../../guests.js";
+import {
+  deviceAuthorizationCodes,
+  deviceRefreshTokens,
+  deviceSessions,
+  deviceTokenTombstones,
+  type DeviceRevokeReason,
+  type DeviceTerminalError,
+} from "./schema.js";
+
+export const MOBILE_ACCESS_PREFIX = "nm_at_";
+export const MOBILE_REFRESH_PREFIX = "nm_rt_";
+export const MOBILE_CODE_PREFIX = "nm_code_";
+export const ACCESS_SECONDS = 12 * 60;
+export const IDLE_MS = 30 * 24 * 60 * 60_000;
+export const ABSOLUTE_MS = 90 * 24 * 60 * 60_000;
+export const DEVICE_TOMBSTONE_RETENTION_MS = 180 * 24 * 60 * 60_000;
+
+type DeviceRow = typeof deviceSessions.$inferSelect;
+type User = typeof users.$inferSelect;
+
+export interface MobilePrincipal {
+  kind: "mobile";
+  user: User;
+  sessionId: string;
+  clientId: string;
+}
+
+export function eligibleDeviceUser(db: DbLike, user: Pick<User, "disabled" | "role">) {
+  return !user.disabled && (!isGuest(user) || guestsAllowed(db));
+}
+
+export function describeDevice(row: DeviceRow): MobileDeviceSession {
+  return {
+    id: row.id,
+    clientId: row.clientId,
+    ssoIssuer: row.ssoIssuer,
+    deviceName: row.deviceName,
+    platform: row.platform,
+    appVersion: row.appVersion,
+    createdAt: new Date(row.createdAt).toISOString(),
+    lastUsedAt: new Date(row.lastUsedAt).toISOString(),
+    lastIp: row.lastIp,
+    lastUserAgent: row.lastUserAgent,
+    expiresAt: new Date(row.expiresAt).toISOString(),
+    absoluteExpiresAt: new Date(row.absoluteExpiresAt).toISOString(),
+  };
+}
+
+export function listDevices(db: DbLike, userId: string, now = Date.now()) {
+  return db
+    .select()
+    .from(deviceSessions)
+    .where(
+      and(eq(deviceSessions.userId, userId), isNull(deviceSessions.revokedAt), gt(deviceSessions.expiresAt, now), gt(deviceSessions.absoluteExpiresAt, now)),
+    )
+    .orderBy(desc(deviceSessions.lastUsedAt))
+    .all()
+    .map(describeDevice);
+}
+
+/** Shorter policies take effect on existing devices. Increasing a limit never extends an issued session. */
+export function capSsoDevices(db: DbLike, provider: { issuer: string; hours: number } | null, now = Date.now()) {
+  const deadline = provider
+    ? sql`case when ${deviceSessions.ssoIssuer} = ${provider.issuer} then ${deviceSessions.ssoAuthenticatedAt} + ${provider.hours * 3600_000} else ${now} end`
+    : now;
+  db.update(deviceSessions)
+    .set({
+      absoluteExpiresAt: sql`min(${deviceSessions.absoluteExpiresAt}, ${deadline})`,
+      expiresAt: sql`min(${deviceSessions.expiresAt}, ${deadline})`,
+      accessExpiresAt: sql`min(${deviceSessions.accessExpiresAt}, ${deadline})`,
+    })
+    .where(and(isNotNull(deviceSessions.ssoIssuer), isNull(deviceSessions.revokedAt)))
+    .run();
+}
+
+export function deviceTerminalError(db: DbLike, tokenHash: string, now: number): DeviceTerminalError | undefined {
+  return db
+    .select({ error: deviceTokenTombstones.error })
+    .from(deviceTokenTombstones)
+    .where(and(eq(deviceTokenTombstones.tokenHash, tokenHash), gt(deviceTokenTombstones.retainUntil, now)))
+    .get()?.error;
+}
+
+export function deviceCredential(db: DbLike, token: string, now = Date.now()) {
+  if (!/^nm_at_[A-Za-z0-9_-]{43}$/.test(token)) return { error: "bad_token" } as const;
+  const tokenHash = hashToken(token);
+  const row = db
+    .select({ session: deviceSessions, user: users })
+    .from(deviceSessions)
+    .innerJoin(users, eq(users.id, deviceSessions.userId))
+    .where(eq(deviceSessions.accessHash, tokenHash))
+    .get();
+  if (!row) return { error: deviceTerminalError(db, tokenHash, now) ?? "bad_token" } as const;
+  const { session, user } = row;
+  if (session.revokedAt !== null || !eligibleDeviceUser(db, user)) return { error: "session_revoked" } as const;
+  if (session.expiresAt <= now || session.absoluteExpiresAt <= now) return { error: "session_expired" } as const;
+  if (session.accessExpiresAt <= now) return { error: "access_token_expired" } as const;
+  const principal: MobilePrincipal = { kind: "mobile", user, sessionId: session.id, clientId: session.clientId };
+  return { principal, session } as const;
+}
+
+export function deviceRequestDetails(req: FastifyRequest) {
+  return { lastIp: req.ip, lastUserAgent: req.headers["user-agent"]?.slice(0, 512) ?? null };
+}
+
+export function noteDeviceUse(db: DbLike, session: DeviceRow, req: FastifyRequest, now = Date.now()) {
+  const details = deviceRequestDetails(req);
+  if (now - session.lastUsedAt < 60_000 && details.lastIp === session.lastIp && details.lastUserAgent === session.lastUserAgent) return;
+  db.update(deviceSessions)
+    .set({ lastUsedAt: now, ...details })
+    .where(and(eq(deviceSessions.id, session.id), isNull(deviceSessions.revokedAt), eq(deviceSessions.generation, session.generation)))
+    .run();
+}
+
+export function revokeDevices(
+  db: DbLike,
+  req: FastifyRequest | null,
+  selector: { userId: string; sessionId?: string },
+  reason: DeviceRevokeReason,
+  now = Date.now(),
+) {
+  const { userId, sessionId } = selector;
+  if (!sessionId)
+    db.delete(deviceAuthorizationCodes)
+      .where(and(eq(deviceAuthorizationCodes.userId, userId), isNull(deviceAuthorizationCodes.sessionId)))
+      .run();
+  return markDevicesRevoked(db, req, and(eq(deviceSessions.userId, userId), sessionId ? eq(deviceSessions.id, sessionId) : undefined), reason, now);
+}
+
+export function revokeGuestDevices(db: DbLike, req: FastifyRequest) {
+  const guestIds = db.select({ id: users.id }).from(users).where(eq(users.role, "guest"));
+  db.delete(deviceAuthorizationCodes)
+    .where(and(inArray(deviceAuthorizationCodes.userId, guestIds), isNull(deviceAuthorizationCodes.sessionId)))
+    .run();
+  return markDevicesRevoked(db, req, inArray(deviceSessions.userId, guestIds), "guests_disabled", Date.now());
+}
+
+export function revokeAllDevices(db: DbLike, req: FastifyRequest) {
+  db.delete(deviceAuthorizationCodes).where(isNull(deviceAuthorizationCodes.sessionId)).run();
+  return markDevicesRevoked(db, req, undefined, "admin_revoked_all", Date.now());
+}
+
+function markDevicesRevoked(db: DbLike, req: FastifyRequest | null, scope: SQL | undefined, reason: DeviceRevokeReason, now: number) {
+  const revoked = db
+    .update(deviceSessions)
+    .set({ revokedAt: now, revokeReason: reason })
+    .where(and(scope, isNull(deviceSessions.revokedAt), gt(deviceSessions.expiresAt, now), gt(deviceSessions.absoluteExpiresAt, now)))
+    .returning({ id: deviceSessions.id, userId: deviceSessions.userId })
+    .all();
+  for (const { id, userId } of revoked) {
+    audit(
+      db,
+      req,
+      {
+        action: reason === "refresh_reused" ? "account.device_refresh_reused" : "account.device_session_revoked",
+        target: { type: "session", id },
+        details: { userId, reason },
+      },
+      { atomic: true },
+    );
+  }
+  tombstoneEndedDevices(db, now, scope);
+  return revoked.length;
+}
+
+const DEVICE_ACTIVITY = ["account.device_session_created", "account.device_session_revoked", "account.device_refresh_reused"] as const;
+
+// TODO(tinkerlyn/nibloft#111): send device sign-in and refresh-reuse email notifications.
+export function listDeviceActivity(db: DbLike, userId: string): MobileSessionActivity[] {
+  return db
+    .select({
+      id: auditEvents.id,
+      action: auditEvents.action,
+      createdAt: auditEvents.createdAt,
+      deviceName: deviceSessions.deviceName,
+    })
+    .from(auditEvents)
+    .leftJoin(deviceSessions, and(eq(deviceSessions.id, auditEvents.targetId), eq(deviceSessions.userId, userId)))
+    .where(
+      and(
+        inArray(auditEvents.action, DEVICE_ACTIVITY),
+        or(
+          and(eq(auditEvents.action, "account.device_session_created"), eq(auditEvents.actorId, userId)),
+          sql`json_extract(${auditEvents.details}, '$.userId') = ${userId}`,
+        ),
+      ),
+    )
+    .orderBy(desc(auditEvents.createdAt), desc(auditEvents.id))
+    .limit(20)
+    .all()
+    .map(({ action, createdAt, ...entry }) => ({ ...entry, action: action as MobileSessionActivity["action"], createdAt: createdAt.toISOString() }));
+}
+
+export function revokeDeviceToken(db: Db, req: FastifyRequest, token: string) {
+  if (token.length > 200) return;
+  const digest = hashToken(token);
+  db.transaction(
+    (tx) => {
+      const sessionId = token.startsWith(MOBILE_REFRESH_PREFIX)
+        ? tx.select({ id: deviceRefreshTokens.sessionId }).from(deviceRefreshTokens).where(eq(deviceRefreshTokens.tokenHash, digest)).get()?.id
+        : tx.select({ id: deviceSessions.id }).from(deviceSessions).where(eq(deviceSessions.accessHash, digest)).get()?.id;
+      if (!sessionId) return;
+      const session = tx.select({ userId: deviceSessions.userId }).from(deviceSessions).where(eq(deviceSessions.id, sessionId)).get();
+      if (session) revokeDevices(tx, req, { userId: session.userId, sessionId }, "oauth_revoked");
+    },
+    { behavior: "immediate" },
+  );
+}
+
+/** Called within the maintenance or revocation transaction. Remove the family and keep only token digests and their outcome. */
+function tombstoneEndedDevices(db: DbLike, now: number, scope?: SQL) {
+  const ended = and(scope, or(isNotNull(deviceSessions.revokedAt), lte(deviceSessions.expiresAt, now), lte(deviceSessions.absoluteExpiresAt, now)));
+  const error = sql<DeviceTerminalError>`case when ${deviceSessions.revokedAt} is null then 'session_expired' else 'session_revoked' end`;
+  const retainUntil = sql<number>`coalesce(${deviceSessions.revokedAt}, min(${deviceSessions.expiresAt}, ${deviceSessions.absoluteExpiresAt})) + ${DEVICE_TOMBSTONE_RETENTION_MS}`;
+  const terminal = { error: error.as("error"), retainUntil: retainUntil.as("retain_until") };
+  db.insert(deviceTokenTombstones)
+    .select(
+      db
+        .select({ tokenHash: deviceSessions.accessHash, ...terminal })
+        .from(deviceSessions)
+        .where(and(ended, gt(retainUntil, now))),
+    )
+    .run();
+  db.insert(deviceTokenTombstones)
+    .select(
+      db
+        .select({ tokenHash: deviceRefreshTokens.tokenHash, ...terminal })
+        .from(deviceRefreshTokens)
+        .innerJoin(deviceSessions, eq(deviceRefreshTokens.sessionId, deviceSessions.id))
+        .where(and(ended, gt(retainUntil, now))),
+    )
+    .run();
+  // Refresh recovery fields and consumed approvals are removed by foreign-key cascades.
+  db.delete(deviceSessions).where(ended).run();
+}
+
+export function deviceRevocationRecorded(db: DbLike, userId: string, sessionId: string) {
+  return !!db
+    .select({ id: auditEvents.id })
+    .from(auditEvents)
+    .where(
+      and(
+        inArray(auditEvents.action, ["account.device_session_revoked", "account.device_refresh_reused"]),
+        eq(auditEvents.targetType, "session"),
+        eq(auditEvents.targetId, sessionId),
+        sql`json_extract(${auditEvents.details}, '$.userId') = ${userId}`,
+      ),
+    )
+    .get();
+}
+
+export function purgeDeviceSessions(db: Db, now = Date.now()) {
+  db.transaction(
+    (tx) => {
+      tx.delete(deviceAuthorizationCodes)
+        .where(and(isNull(deviceAuthorizationCodes.sessionId), lt(deviceAuthorizationCodes.expiresAt, now)))
+        .run();
+      tombstoneEndedDevices(tx, now);
+      tx.delete(deviceTokenTombstones).where(lte(deviceTokenTombstones.retainUntil, now)).run();
+    },
+    { behavior: "immediate" },
+  );
+}

@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { appName, t } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { appName, MOBILE_CLIENT_ID, mobileAuthorizationInput, t } from "@nibloft/shared";
+import { api, ApiError } from "../lib/api";
+import { signOut } from "../lib/session-actions";
+import { useSession } from "../lib/session";
 import { useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { AuthCard, Button, ErrorText } from "../components/ui";
@@ -21,6 +23,103 @@ function sendBack(redirectUri: string, error: string, state: string | null) {
  */
 export function OauthAuthorizePage() {
   const [params] = useSearchParams();
+  if (params.getAll("client_id").includes(MOBILE_CLIENT_ID)) return <MobileApproval params={params} />;
+  return <AppApproval params={params} />;
+}
+
+function MobileApproval({ params }: { params: URLSearchParams }) {
+  const { user } = useSession();
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const fields = {
+    clientId: "client_id",
+    redirectUri: "redirect_uri",
+    codeChallenge: "code_challenge",
+    codeChallengeMethod: "code_challenge_method",
+    responseType: "response_type",
+    state: "state",
+    deviceName: "device_name",
+    platform: "platform",
+    appVersion: "app_version",
+  };
+  const duplicate = Object.values(fields).some((field) => params.getAll(field).length > 1);
+  const parsed = mobileAuthorizationInput.safeParse(
+    Object.fromEntries(Object.entries(fields).map(([field, param]) => [field, params.get(param) ?? undefined])),
+  );
+  const input = !duplicate && parsed.success ? parsed.data : null;
+  const redirect = input?.redirectUri;
+  const client = useQuery({
+    queryKey: ["oauth-mobile-client", redirect],
+    queryFn: () => api<{ name: string }>(`/oauth/clients/${MOBILE_CLIENT_ID}?redirect_uri=${encodeURIComponent(redirect!)}`),
+    enabled: !!redirect,
+    retry: false,
+  });
+
+  async function decide(decision: "allow" | "deny") {
+    if (!input || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api<{ redirectUrl: string }>("/mobile/v1/sessions/authorize", { method: "POST", body: { ...input, decision } });
+      window.location.assign(result.redirectUrl);
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  }
+
+  if (client.isLoading) return <AuthCard title={appName()}>{t("common.loading")}</AuthCard>;
+  if (!input || !client.data)
+    return (
+      <AuthCard title={appName()}>
+        <p data-oauth-invalid>{t("oauth.invalid")}</p>
+      </AuthCard>
+    );
+
+  return (
+    <AuthCard title={t("oauth.title", { name: client.data.name })} subtitle={t("oauth.mobile.approval")}>
+      <form
+        className="space-y-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void decide("allow");
+        }}
+        data-oauth-mobile-form
+      >
+        <dl className="min-w-0 space-y-2 break-words text-sm">
+          <div>
+            <dt className="font-medium">{t("oauth.mobile.device")}</dt>
+            <dd>
+              <bdi>{input.deviceName}</bdi>
+            </dd>
+          </div>
+          <div>
+            <dt className="font-medium">{t("oauth.mobile.account")}</dt>
+            <dd>
+              <bdi>{user?.email}</bdi>
+            </dd>
+          </div>
+        </dl>
+        <ErrorText error={error} />
+        <div className="flex gap-2">
+          <Button type="submit" disabled={busy} className="flex-1">
+            {t("oauth.allow")}
+          </Button>
+          <Button type="button" disabled={busy} variant="ghost" onClick={() => void decide("deny")}>
+            {t("oauth.deny")}
+          </Button>
+        </div>
+        {error instanceof ApiError && error.code === "browser_sign_in_required" && (
+          <Button type="button" variant="ghost" onClick={() => void signOut()}>
+            {t("auth.logout")}
+          </Button>
+        )}
+      </form>
+    </AuthCard>
+  );
+}
+
+function AppApproval({ params }: { params: URLSearchParams }) {
   const clientId = params.get("client_id") ?? "";
   const redirectUri = params.get("redirect_uri") ?? "";
   const challenge = params.get("code_challenge") ?? "";
@@ -80,8 +179,12 @@ export function OauthAuthorizePage() {
 
   const name = client.data.name;
   return (
-    <AuthCard title={t("oauth.title", { name })} subtitle={t("oauth.subtitle", { name })}>
+    <AuthCard title={t("oauth.thirdPartyApp")}>
       <form onSubmit={allow} className="space-y-4" data-oauth-form>
+        <p className="break-words text-sm">
+          <bdi>{t("oauth.subtitle", { name: name.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "") })}</bdi>
+        </p>
+        <p className="break-words text-xs text-neutral-500">{t("oauth.redirect", { host: client.data.redirectHost })}</p>
         <fieldset>
           <legend className="mb-1 text-sm font-medium">{t("tokens.spaces")}</legend>
           {(workspaces.data ?? []).map((w) => (
@@ -105,7 +208,6 @@ export function OauthAuthorizePage() {
             </label>
           ))}
         </fieldset>
-        <p className="text-xs text-neutral-500">{t("oauth.redirect", { host: client.data.redirectHost })}</p>
         <ErrorText error={error} />
         <div className="flex gap-2">
           <Button type="submit" disabled={busy} className="flex-1">

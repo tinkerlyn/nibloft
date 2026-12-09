@@ -179,10 +179,10 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
     if (!Object.keys(set).length) return u;
     const updated = db.transaction((tx) => {
       if (set.email) revokeAccountLinks(tx, u.id);
+      if (set.disabled) deleteUserSessions(tx, u.id, null, "account_disabled");
       return tx.update(users).set(set).where(eq(users.id, u.id)).returning().get();
     });
     if (set.disabled) {
-      deleteUserSessions(db, u.id);
       app.collab.revalidateAll();
     }
     if (set.disabled !== undefined) {
