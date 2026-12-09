@@ -1,0 +1,699 @@
+# Nibloft for iPad · shell and screen layout
+
+This is the layout every iPad screen follows. Feature agents read it before building a screen; if a question about
+layout or behaviour isn't answered here, ask in the issue rather than guess, and add the answer here.
+
+- Values (colours, sizes, durations) come from [`src/design/tokens.ts`](../../src/design/tokens.ts). Never type a hex,
+  a size or a duration into a screen: name the token.
+- Shared building blocks (sidebar row, toolbar group, inspector section, sheet, chip, banner, palette…) are in
+  [`components.md`](components.md). Reuse them; don't draw a second version.
+- The web app is the reference for words, order and behaviour. Where the iPad does something else, this file says so
+  and why, in one line marked **Deviation**.
+
+Settled by the owner and not reopened here: direction A of the mockups (persistent sidebar, toolbar, inspector) is the
+shell; File, Notebook and Whiteboard pages use direction C's focus mode with a floating Pencil palette; direction B's
+"open beside" is one feature, not the navigation model, and there is no tab strip; the sidebar matches the web (all
+spaces, same order and hierarchy); everything is native (no web views); PencilKit draws ink.
+
+Contents: [1 Principles](#1-principles) · [2 Window sizes](#2-window-sizes) · [3 The shell](#3-the-shell) ·
+[4 Sidebar](#4-sidebar) · [5 Toolbar](#5-toolbar) · [6 Inspector](#6-inspector) · [7 Page frame](#7-page-frame) ·
+[8 Focus mode and the Pencil palette](#8-focus-mode-and-the-pencil-palette) · [9 Open beside](#9-open-beside) ·
+[10 The seven screens](#10-the-seven-screens) · [11 States](#11-states) · [12 Appearance and accessibility](#12-appearance-and-accessibility) ·
+[13 Pointer, keyboard and menu bar](#13-pointer-keyboard-and-menu-bar) · [14 Open questions](#14-open-questions-for-the-owner)
+
+---
+
+## 1. Principles
+
+1. **System first.** Where iPadOS 26 has the control (split view with inspector column, navigation bar, sheets,
+   popovers, menus, context menus, segmented controls, search field), use the real one. Draw our own only where the
+   system has nothing (the Pencil palette, chips, page content). components.md lists which is which.
+2. **Same words, same order as the web.** Labels come from the shared translations (`packages/shared/src/i18n`).
+   The sidebar, the page menu and the reader's tools appear in the web's order.
+3. **One place per thing.** Properties and comments live in the inspector; ink tools live in the Pencil palette;
+   navigation lives in the sidebar. Other entry points (the title capsule, a toolbar button) open those same places.
+4. **Ink surfaces get the room.** On File, Notebook and Whiteboard pages the panels step aside (focus mode).
+5. **Nothing only by gesture or colour.** Every swipe, squeeze or drag has a button or a menu command; every colour has
+   a text label.
+
+## 2. Window sizes
+
+iPadOS 26 windows resize freely. Layout depends on the **window's** width, not the device. Four classes
+(`layoutClass()` in tokens.ts):
+
+| Class | Window width | Sidebar | Inspector | Example windows |
+| --- | --- | --- | --- | --- |
+| `wide` | ≥ 1220 | docked | docked beside the sidebar | 13″ landscape full screen (1366 × 1024 Air, 1376 × 1032 Pro) |
+| `regular` | 900–1219 | docked | docked, and the sidebar steps aside while it is open | 11″ landscape (1180 × 820 Air, 1210 × 834 Pro); 13″ portrait (1024 × 1366, 1032 × 1376) |
+| `medium` | 600–899 | overlays the page | overlays the page (trailing panel) | 11″ portrait (820 × 1180, 834 × 1210); half of a 13″ landscape screen (≈ 680) |
+| `compact` | < 600 | root of a navigation stack | sheet | half of an 11″ landscape screen (≈ 585); a third of the screen (≈ 375–450); the narrowest window |
+
+- The thresholds are computed, not arbitrary: `regular` = sidebar 300 + `contentMin` 600; `wide` = sidebar 300 +
+  inspector 320 + 600 (`canDockSidebar()`, `canDockBoth()`). If the person resizes the sidebar or inspector, the same
+  rule applies with their widths.
+- The split view's horizontal size class decides between one column (compact) and columns (regular). Use the system's
+  size class for that switch, and `layoutClass()` only to refine "regular". They agree at 600 within a few points; when
+  they disagree, the size class wins.
+- **Minimum window:** the app asks for 375 × 480 (`windowMinimum`, `UIWindowScene.sizeRestrictions.minimumSize`).
+  The system may allow smaller; every screen must stay usable at 320 pt wide (`designFloorWidth`).
+- **Short windows** (height < 600, `breakpoints.shortHeight`): the Pencil palette docks on a side edge instead of the
+  bottom, and sheets open at the large detent.
+- **Narrowest** (width < 400): the toolbar keeps at most three trailing items (the rest go in More), and the Pencil
+  palette starts minimised.
+- **Window controls.** In a window, iPadOS 26 puts the close/minimise/tile controls at the leading edge of the toolbar.
+  The navigation bar wraps around them by itself. App-drawn chrome near the top-leading corner (focus-mode leading
+  group, the overlay sidebar's header) must lay out against the window-control-aware layout guide (UIKit's corner
+  adaptation for layout margins, iPadOS 26), never a fixed inset. No essential control in the top-leading 100 × 60 pt.
+
+Collapse order when the window shrinks (each step happens only when the previous one isn't enough):
+
+1. The inspector stops being docked: in `regular` it docks only while the sidebar steps aside; in `medium` it overlays.
+2. The sidebar stops being docked and overlays (`medium`).
+3. Toolbar items move into the More menu, lowest priority first (section 5 gives each type's order).
+4. One column (`compact`): the sidebar becomes the root of a navigation stack, the inspector a sheet, open beside
+   stacks its panes or moves the second page to a new window (section 9).
+
+Growing the window reverses the steps, restoring what the person had open (a docked sidebar they had hidden stays
+hidden).
+
+## 3. The shell
+
+```
+ regular / wide                                                    medium (portrait 11″)
+┌────────────┬───────────────────────────────────┬────────────┐   ┌──────────────────────────────┐
+│  SIDEBAR   │ ◧ ‹ ›  Title          [⌕ ⚑][◨ …] │ INSPECTOR  │   │ ◧ ‹ ›  Title    [💬 ⇪][◨ …]  │
+│ (glass,    │  Breadcrumb · status              │ (glass,    │   │                              │
+│  docked)   │───────────────────────────────────│  docked)   │   │          PAGE                │
+│            │                                   │            │   │                              │
+│            │              PAGE                 │ tabs       │   │ ┌─────────┐       ┌─────────┐│
+│            │                                   │ sections   │   │ │SIDEBAR  │       │INSPECTOR││
+│            │                                   │            │   │ │(overlay)│       │(overlay)││
+│            │                                   │            │   │ └─────────┘       └─────────┘│
+└────────────┴───────────────────────────────────┴────────────┘   └──────────────────────────────┘
+```
+
+- **The container is a `UISplitViewController`** with a sidebar column, a secondary column and the iPadOS 26 inspector
+  column. Preferred route: Expo Router's `SplitView` (it is that controller, with `SplitView.Inspector`). If it can't
+  yet show, hide and overlay columns from code as this spec needs, wrap the controller in a small native module
+  (components.md, AppShell). Never imitate the split view with React Native views.
+- The sidebar and the inspector are Liquid Glass columns floating over the page (system appearance). The page scrolls
+  under the toolbar with the system's scroll-edge effect.
+- **Sidebar visibility** is per window and remembered in the window's scene state: the sidebar toggle (◧) in the
+  toolbar, ⌘\ (web shortcut) or ⌃⌘S (iPadOS standard), or a swipe from the leading edge in overlay mode. An overlaid
+  sidebar closes when a page is chosen, on a tap outside it, or Esc.
+- **Inspector visibility** is per window: the inspector toggle (◨), ⌥⌘I, or the comments button (opens it on Comments).
+  It stays open while moving between pages of the same type; it opens on the tab last used for that type.
+- **Navigation.** A page replaces the secondary column's content; back/forward (‹ ›, ⌘[ ⌘]) walk that window's history,
+  like the web. Tapping the current page's row again scrolls the page to the top. In `compact`, the sidebar is the
+  root of the stack; a page pushes over it, and Back returns to the sidebar.
+- **Several windows.** Each iPadOS window is an independent Nibloft scene with its own sidebar, history, panes and
+  focus state, restored after relaunch (work item A04b). "Open in New Window" exists on every page link (section 4).
+
+## 4. Sidebar
+
+The iPad sidebar shows the same items as the web sidebar (apps/web/src/components/AppShell.tsx), in the same order,
+honouring the person's hidden items (`user.sidebarHidden`, My account › Appearance) and the guest variant.
+
+```
+┌──────────────────────────────┐
+│ [logo] Instance name         │  1  only when Administration › Branding sets a name or logo
+│        Powered by Nibloft    │
+│ (●) Amara Osei               │  2  account row → Account
+│ ( ⚠ Offline, 2 changes … )   │  3  sync status pill, only when something is unsent or failed
+│ ⌕  Search               ⌘K   │  4
+│ ⇩  Capture             ⌥⌘N   │  5  not for guests
+│ ⌂  Home                      │  6  guests: "Shared"
+│ 🔔 Reminders              3   │  7  badge = reminders due + unread mentions/replies
+│ ☑  Tasks                     │  8  not for guests
+│ ▤  Library                   │  9  not for guests
+│ ⋰  Graph                     │ 10  not for guests
+│ ⏱  Timer          (plugins)  │ 11  plugin items, in the web's order
+│ ───────── scrolls ────────── │
+│ ★ Favorites                  │ 12  only when there are favorites
+│   📅 Exam plan — January     │
+│ 👤 Personal            ⋯  +  │ 13  one section per space, in the person's order
+│   ▸ 📚 Courses               │
+│     ▾ 🧫 Cell Biology        │
+│         ▦ Lectures           │      databases are tree nodes; their rows are not listed
+│         ▢ Reading notes      │
+│ 👥 Biology BSc         ⋯  +  │
+│   …                          │
+│ ⇄ Shared                     │ 14  only when pages are shared with the person
+│ +  New space                 │ 15  not for guests
+│ ─────── pinned footer ─────── │
+│ 🗑  Trash                     │ 16  not for guests
+│ ⇣  Offline              ⚠   │ 17  iPad: replaces the web's desktop-only "Sync" (see below)
+│ 👤 Account                   │ 18
+│ ⚙  Administration       ⚠   │ 19  admins only; ⚠ when an update is available
+│ ⎋  Log out          v1.42.0  │ 20
+└──────────────────────────────┘
+```
+
+**Deviation** from mockup A: no space switcher and no four-icon grid. The web lists every space as a section, and the
+owner asked for the web's structure. **Deviation** from mockup A: database rows are not in the tree; the web's tree
+leaves them out (`inTree` in apps/server/src/pages.ts), so they appear only inside their database. **Deviation** from
+the web: item 17 is "Offline" (downloads, storage, Wi-Fi only; work item R04), in the slot the desktop app uses for its
+Sync item, since both are about the local copy.
+
+### Row anatomy
+
+```
+ ◀ 8 ▶◀10▶◀ 16 × depth ▶◀ 28 ▶◀ 20 ▶◀10▶                                   ◀ accessories ▶◀10▶
+┌──────────────────────────────────────────────────────────────────────────────────────────────┐
+│       ░░░░░░░░░░░░░░░░░░░  ⌄    🧫    Cell Biology                        ⇣  ●   [⋯] [+]   │ 44 pt min
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+   inset   padding   indent  disclosure icon  title (body 17, one line;     offline  unsent  pointer
+                                                 two lines at AX sizes)      glyph   dot     hover only
+```
+
+| Part | Spec |
+| --- | --- |
+| Height | 44 pt minimum at every text size (`layout.sidebarRow.minHeight`). At accessibility text sizes the title wraps to two lines and the row grows. |
+| Indent | 16 pt per tree level (`indent`). **Deviation**: the web uses 12; iPad rows have larger text. |
+| Disclosure | Chevron 14 pt in a 28 × 44 hit area, pointing right; rotates 90° when expanded (`motion.base`). Shown only for nodes with children (system outline behaviour). **Deviation**: the web shows a dimmed chevron on leaves. Expansion state is per person, synced like the web's. |
+| Icon | 20 pt. The page's own icon (emoji or image); otherwise its type glyph (`pageTypeGlyph`, tinted `labelTertiary`) for File, Notebook, Whiteboard, database; a Document without an icon shows the document glyph. A typed page with its own icon shows the icon with a small type glyph after it, as on the web (`RowGlyph`). |
+| Title | `typography.sidebarRow`; selected row `sidebarRowSelected` on `fillSelected`, radius `radius.row`. Untitled pages read "Untitled" in `labelTertiary`. |
+| Accessories | In this order, each only when true: lock (locked page), offline glyph `⇣` (kept offline by the person or inside a space kept offline), unsent dot (●, `tint`, the page has changes not yet sent). With a pointer hovering: `⋯` (page menu) and `+` (new subpage) at 28 × 28, as on the web. Touch has no hover buttons: use swipe and the context menu. |
+| Unavailable offline | When offline, a page that isn't downloaded shows its title in `labelQuaternary` with a cloud-slash glyph; tapping opens the "not downloaded" state (section 11). |
+
+**Section headers** (Favorites, each space, Shared): `typography.sidebarSection`, `labelTertiary`, the system sidebar
+header style. The space header shows the space's icon, its name, and on hover or always on touch: `⋯` (Space settings
+for shared spaces, Export, Import a file, Keep space offline) and `+` (new page at the space's top level; opens New page,
+section 10.6). **Deviation**: headers are in sentence case as iPadOS draws them, not the web's uppercase (see open
+questions). Tapping a space header collapses or expands the section.
+
+**Interactions**
+
+| Action | Result |
+| --- | --- |
+| Tap a row | Opens the page in the focused pane. In overlay mode the sidebar closes. |
+| Tap the disclosure | Expands or collapses without opening. |
+| Long press / secondary click | Context menu, with a preview of the page. Order: Open to the Side · Open in New Window · ─ · Add to/Remove from Favorites · Copy link · ─ · Rename · Duplicate (⌘D) · Move to… · Keep Offline · Lock/Unlock · ─ · Move to Trash (destructive). The web's page menu entries keep its order; the first two and Keep Offline are the iPad's additions. "Open in a new tab" from the web is "Open in New Window" on iPad. |
+| Swipe left (trailing) | Trash (destructive, asks to confirm if the page has subpages), More (the context menu). Favorites rows: Remove from Favorites. |
+| Swipe right (leading) | Favorite / Unfavorite. |
+| Drag a row | Lifts; drop before/after a row (2 pt `dropLine`) or onto it to nest (`dropInside` fill), as the web's tree. Onto a space header: to that space's top level (another space asks to confirm, as the web's PendingSpaceMove). Onto Favorites: stars it there. Onto the page area's trailing edge: Open to the Side. Out of the window: a new window (system). |
+| Drag a space header | Reorders spaces. |
+| Rename | Inline text field in the row; Return saves, Esc cancels (web). |
+| Keyboard | ↑ ↓ move, → expands / goes to the first child, ← collapses / goes to the parent, Return opens, Space opens without moving focus out of the sidebar, ⌘⌫ trash. |
+
+Scrolling: the destinations (items 1–11) and the footer (16–20) stay put; only the middle scrolls. When the window is
+shorter than 600 pt, the whole sidebar scrolls and the footer comes at the end of the list.
+
+## 5. Toolbar
+
+The toolbar is the secondary column's navigation bar (system Liquid Glass; items are grouped in glass capsules
+automatically). Leading to trailing:
+
+```
+[◧] [‹ ›]  📄 Title of the page ⌄                 [status] [type group…] [💬² ⇪] [◨ ⋯]
+           Cell Biology › Lectures
+```
+
+- **Leading:** sidebar toggle ◧ (only when the sidebar isn't visible; when docked, its own header has the toggle) ·
+  back/forward group ‹ › (long press: history menu).
+- **Title block:** type glyph or page icon, the title (`toolbarTitle`) and a subtitle (`toolbarSubtitle`). The title is
+  a button: tap opens the title menu (Rename, Change icon, Copy link, Move to…, the breadcrumb ancestors to jump to).
+  The subtitle shows the breadcrumb (`Space › Parent`) by default; File pages show "PDF · page 43 of 58"; Notebook
+  "Notebook · page 3 of 5"; a database "24 pages". Use the navigation item's native title and subtitle (iPadOS 26).
+- **Status item** (before the trailing groups, only when needed): lock badge (`lockBadge`) when the page is locked;
+  the sync pill (`syncStatus`) when this page has unsent changes, is offline-only or failed. In `compact` these move
+  into the subtitle as text ("Offline · 2 changes waiting").
+- **Trailing groups**, per type:
+
+| Page type | Groups (leading → trailing) | Move to More first → last as space runs out |
+| --- | --- | --- |
+| Document | [Comments² · Share] [Inspector ◨ · More ⋯] | Share, Comments |
+| Database | [Search · Filter · Sort] [**New** (prominent)] [Inspector · More] | Sort, Filter, Search |
+| File (PDF), not in focus | [Find] [Comments · Share] [Focus ⤢ · Inspector · More] | Share, Find, Comments |
+| Notebook, not in focus | [Comments · Share] [Focus · Inspector · More] | Share, Comments |
+| Whiteboard, not in focus | [Comments · Share] [Focus · Inspector · More] | Share, Comments |
+| Home, Library, Tasks, Reminders, Graph, Trash | [Search] [More] where the web has actions | — |
+
+  More (⋯) is a menu: the page's commands in the web's page-menu order, the items that didn't fit, and (ink types)
+  Enter Focus Mode. **Deviation** from the system: our own More menu, never the automatic overflow, so items keep their
+  order. Pencil tools are never in the toolbar (section 8). **Deviation** from mockup A, which put them in the centre
+  of the toolbar: the owner chose C's palette.
+- Comments shows the count of open threads as a badge. Tapping it opens the inspector on Comments (in focus mode, the
+  page card on Comments).
+- Share opens the share sheet of Nibloft (work item A05a) for those who can manage sharing; otherwise the system
+  share sheet with the page link.
+- People can customise the toolbar (iPadOS toolbar customisation) only for the trailing type group; the inspector,
+  More and the leading groups are fixed.
+
+## 6. Inspector
+
+The inspector is the details panel of the page in the focused pane. Contents are tabs (a segmented control at the top,
+44 pt), then scrolling sections (`InspectorSection`, components.md). The close button ✕ sits at the trailing end of
+the tab row.
+
+| Page type | Tabs (first is the default the first time; later, the last used) |
+| --- | --- |
+| Document | Details · Comments · Outline |
+| Database | View · Details · Comments |
+| File (PDF) | Annotations · Pages · Details · Comments |
+| Notebook | Details · Comments · Pages |
+| Whiteboard | Details · Comments |
+
+- **Details** (every type): title and type line ("Notebook · 5 pages · in Lectures"); the row's properties for a
+  database row (name, value; tap a value to edit it in place or in a popover, as the web's RowProperties); Backlinks
+  (count, tap to list); Info (created, last edited by and when, location); page actions that have no other home on
+  touch (Lock, Full width for Documents, Keep Offline). Pages that aren't rows have no properties section.
+- **Comments:** open threads, newest activity first; a Resolved toggle; a reply field pinned at the bottom (44 pt,
+  `radius.capsule`). On a Document, tapping a thread scrolls the page to its passage and marks it
+  (`commentHighlightActive`); on a canvas, to its pin.
+- **Outline** (Document): headings, indented by level; tap jumps (web's table of contents).
+- **View** (database): layout (Table, Board, Gallery, List, Calendar, Timeline), visible properties, filter, sort,
+  group, as the web's view menu, for the current view.
+- **Annotations** (File): filter chips (All · Mine · each study colour with its label · other people), then cards
+  grouped by page (`AnnotationCard`): colour bar, label and page ("Key term · p. 43"), quote, comment, author. The card
+  of an annotation being drawn sits at the top with "drawing…". Tap jumps and flashes the mark (`motion.flash`).
+- **Pages** (File): a segmented choice of Thumbnails (pages with a mark where there are annotations) or Outline
+  (the PDF's bookmarks), as the web's side panel. **Pages** (Notebook): sheets as thumbnails with reorder, add, paper
+  and page size.
+
+**When narrow:** `wide` docked; `regular` docked while the sidebar steps aside (closing the inspector brings the
+sidebar back if it was docked); `medium` a trailing overlay panel (`radius.panel`, `material.chrome`) that stays until
+closed and doesn't dim the page; `compact` a sheet with medium and large detents and a grabber, tabs at its top.
+**Deviation** from mockup A, which made the portrait inspector a bottom sheet: the system inspector overlays in
+regular width and becomes a sheet only in compact width; following it keeps one component and puts the inspector in
+the same place in every orientation. At accessibility text sizes the docked inspector widens to 400
+(`layout.inspector.accessibilityWidth`); in `regular` and below it then becomes a sheet.
+
+## 7. Page frame
+
+Every page has the same frame (docs/PAGE_TYPES.md: ID, title, icon, access, lock, sharing, comments, trash); only the
+body differs by type. Where each frame element appears:
+
+| Element | Document and database | File, Notebook, Whiteboard |
+| --- | --- | --- |
+| Title | Large title in the page (`pageTitle`), editable inline; and in the toolbar title once scrolled past it | Toolbar title (title capsule in focus mode); renamed from the title menu or Details |
+| Icon | Above the title (`pageIcon`), tap to change (emoji, upload, remove), as the web's IconPicker | Before the toolbar title |
+| Cover | Full width above the icon, 208 pt (144 in compact), drag to reposition, credit line bottom-trailing (web PageCover) | Not shown (the web's typed frame has none) |
+| Breadcrumbs | Toolbar subtitle | Toolbar subtitle, replaced by the page indicator; full path in the title menu |
+| Properties | Under the title for rows (web layout: name column `propertyName`, value `propertyValue`, rows of 36 pt), honouring the row's `propertiesView` (all, filled, hidden); also in Details | Details tab / page card |
+| Comments | Toolbar button with count; passage marks in the text; Comments tab | Toolbar or capsule button; pins on Whiteboard; Comments tab |
+| Lock | Lock badge in the toolbar; page is read-only; editors tap the badge to unlock (asks to confirm, as the web) | Same; ink tools disabled with "Locked" in the palette |
+| Download state | Sidebar offline glyph; "Keep Offline" in Details and the context menu; not-downloaded state (section 11) | Same; plus a download progress ring in the title block while the original file downloads |
+| Sync and unsent changes | Sync pill in the toolbar for this page, in the sidebar for the whole account (web SyncStatus); unsent dot on rows | Same |
+| Role | Viewers and commenters see no editing affordances; a "Can view" / "Can comment" chip in the subtitle | Same; palette shows only the tools the role allows (commenters: none on canvases; highlights on PDFs follow the web's rules) |
+| Trash | Banner "This page is in the trash" with Restore and Delete permanently | Same |
+
+## 8. Focus mode and the Pencil palette
+
+### When it engages
+
+- Opening a **File, Notebook or Whiteboard** page in the main pane engages focus mode, unless the person left focus mode
+  on a page of that type in this window; the choice is remembered per window and per type (scene state).
+  **Deviation** from the web, which remembers it per page for the browser session and starts unfocused: ink surfaces
+  are where the iPad differs most, and mockup A's notes asked for per-type memory.
+- Opening the page from a comment link or a search result does not engage it (the web skips focus with a comment
+  target too).
+- Focus mode is per window. In open beside (section 9) the window is always in the focus layout.
+
+### What changes
+
+```
+ regular, File page in focus mode
+┌───────────────────────────────────────────────────────────────────────────────┐
+│ [◧ ‹]  [📕 Course reader, ch. 11  p. 43 of 58 ⌄]          [⤡ ⌕ ☰ 💬 ⋯]        │
+│                                                                               │
+│ ┌──┐           ┌──────────────────────────────┐                              │
+│ │41│           │                              │                              │
+│ │42│           │          PDF page            │                              │
+│ │43│           │                              │                              │
+│ │44│           │                              │                              │
+│ └──┘           └──────────────────────────────┘                              │
+│            ╭───────────────────────────────────────────────╮                 │
+│            │ ✎  ✎  ▮  ◻  ⌫ │ ● ● ● ● │ ↶ ↷ │ ⌄ │  palette               │
+│            ╰───────────────────────────────────────────────╯                 │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+- The sidebar collapses and the inspector closes (both animate out, `motion.slow`; cross-fade with Reduce Motion).
+- The navigation bar stays, with fewer items, so it reads as C's capsules: leading [◧ sidebar · ‹ back]; the title
+  capsule [type glyph · title · page indicator · ⌄]; trailing [⤡ exit focus · type items · ⋯]. Type items: File
+  [Find · Annotations ☰ · Comments]; Notebook [Comments · Share]; Whiteboard [Comments · Share]. This is the same system
+  bar as section 5, reconfigured, not a second chrome. The page scrolls under it.
+- File: a page strip (thumbnails rail, `layout.thumbnails.railWidth`) floats at the leading edge, hidden in `compact`;
+  tap a thumbnail to jump. Notebook: a page scrubber floats at the bottom centre above the palette (thumbnails,
+  "3 / 5", + new page). Whiteboard: zoom capsule (− 85 % +, ⤢ fit) and overview map bottom leading.
+
+### Getting things back
+
+| Want | How (focus mode stays on) |
+| --- | --- |
+| The sidebar | ◧, ⌘\, or swipe from the leading edge: it overlays the page and closes after choosing a page. |
+| Properties, comments, details | Tap the title capsule: the **page card**, a popover (360 wide, `layout.popover.pageCardWidth`) holding the inspector of section 6 with the same tabs. ⌥⌘I opens it too. Comments in the capsule opens it on Comments. In `compact` it is a sheet. |
+| The full layout | ⤡ in the capsule, ⌃⌘F, Esc (when nothing else takes Esc: a popover, find, a selection, a lasso; as the web's `leavesFocus`), or "Exit Focus Mode" in More and the View menu. The sidebar and inspector come back as they were before. |
+
+### The Pencil palette
+
+One floating palette per window, shown on ink pages whether or not focus mode is on; it acts on the focused pane. It is
+the only place ink tools live (section 5). Anatomy (bottom-docked; on a side edge it turns into a column in the same
+order):
+
+```
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ⠿ │ [tools …] │ [colours …] │ [insert … (Whiteboard)] │ ↶ ↷ │ ⌄               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ grip  40 × 64 wells,           28 pt swatches in          undo   options
+       raised = current         44 pt hit areas            redo
+```
+
+| Page type | Tools, in order | Colours |
+| --- | --- | --- |
+| File (PDF) | Select · Highlight · Pen · Area · Note · Eraser (web reader: Select · Highlight · Pen · Area) | Highlight, Area, Note: the four study colours with their labels (`studyColor`), then "More colours" (all eight annotation colours). Pen: the reader's five pen colours (`readerPenColors`). |
+| Notebook | Pen · Highlighter · Eraser · Lasso · Ruler | Pen: `canvasInk` default, blue, red, green; Highlighter: yellow; "More colours" opens the system colour picker. |
+| Whiteboard | Select · Pen · Highlighter · Eraser · Lasso, then insert: Sticky note · Shape · Text · Image or page card | As Notebook; sticky notes use `blockColor` backgrounds. |
+
+- **Highlight on a PDF** with the Pencil snaps to the text under the stroke and makes a text highlight annotation;
+  over a figure or blank space it makes highlighter ink. A finger with Highlight selected selects text, then highlights.
+- **Options ⌄:** stroke width (three for the reader, `readerInkWidths`; four for canvases, as the web's keys 1–4),
+  Draw with Finger (on/off), Hide Palette, Minimise. Long press on a swatch shows its label; the label is also
+  the swatch's accessibility label ("Key term, yellow").
+- **Position:** docked at the bottom centre of the focused pane, `edgeInset` 16 above the bottom safe area, by
+  default. Drag by the grip to the leading or trailing edge (it becomes vertical, as in mockup C's Notebook) or back to
+  the bottom; it snaps to the nearest of the three. Drag it to a corner, or choose Minimise, to shrink it to a 52 pt
+  dot showing the current tool and colour; tap the dot to expand it. Position and minimised state are remembered per
+  device. It never covers the inspector or the sidebar; when the inspector docks, it recentres in the page area. It
+  hides while the software keyboard is up (typing on a board), and while a sheet covers the page.
+- **Short windows** start it on the trailing edge; **narrowest** windows start it minimised.
+- **⇧⌘P** shows and hides it (mockup C).
+
+### Pencil behaviour
+
+| Input | Behaviour |
+| --- | --- |
+| Pencil touch | Always inks with the current tool on ink pages, focusing that pane if needed (no lost first stroke). |
+| Finger | Scrolls, zooms, turns pages, selects, opens things. Draws only when Draw with Finger is on (then two fingers scroll). |
+| Draw with Finger default | Follows the system's "Only Draw with Apple Pencil" setting (`UIPencilInteraction.prefersPencilOnlyDrawing`, PencilKit's default drawing policy): with no Pencil ever paired, fingers draw. The palette toggle overrides it on this device. |
+| Double-tap | Follows the person's system setting (`preferredTapAction`), eraser by default. Never destructive. |
+| Squeeze (Pencil Pro) | Follows `preferredSqueezeAction`; by default shows the **squeeze palette** at the tip: a ring of 44 pt buttons (current tool, three other tools of this page type, undo) with the page's four colours on an outer arc. It closes on the next stroke or a tap outside. Mockup C's ring. |
+| Hover (Pencil hover) | Previews the mark: a circle the width and colour of the tool's stroke under the tip; over PDF text with Highlight, a faint preview of the line that would be highlighted. Never starts an action. |
+| Barrel roll | Rotates marker and highlighter tips (PencilKit). |
+| No Pencil at all | The palette still shows; tools work with a finger once Draw with Finger is on (it is on by default without a paired Pencil). |
+
+## 9. Open beside
+
+A second page next to the current one in the same window: a PDF beside its notes is the main case. It is the web's
+"Open to the side" (apps/web/src/components/SplitView.tsx) with the same words and shortcuts.
+
+**Invoking**
+
+- Context menu of a page row, link, mention, page card or database row: **Open to the Side**.
+- ⌘⇧\ (web): opens the page shown to the side, or closes the side pane if one is open. In the page's More menu:
+  "Open Current Page to the Side".
+- With a pointer or keyboard, ⌥-click on a link (web's Alt+click).
+- Drag a row or a link onto the trailing half of the page area: a drop zone (`dropInside` tint, "Open to the Side")
+  appears over that half.
+- On a File page, a quote's source link and "Open notes beside" (Details) open the linked Document to the side.
+
+**Layout**
+
+```
+ side by side (landscape, area ≥ 640 wide)        stacked (portrait, area < 900 wide)
+┌─────────────────────┬─┬──────────────────────┐   ┌──────────────────────────────┐
+│▔▔▔▔▔ (focus line)   │ │                      │   │▔▔▔▔ 📕 Course reader · p.43 ⋯│
+│📕 Course reader ⋯   │┃│ ‹ 📄 Lecture 7  💬 ⋯ ✕│   │          PDF                 │
+│                     │┃│                      │   │                              │
+│        PDF          │ │      Document        │   ├━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┤
+│                     │ │                      │   │‹ 📓 Lecture 8  💬 ⋯ ✕        │
+│   ╭ palette ╮       │ │                      │   │        Notebook              │
+└─────────────────────┴─┴──────────────────────┘   └──────────────────────────────┘
+```
+
+- The page area (secondary column) splits into the **main pane** and the **side pane** with a divider (1 pt visible,
+  24 pt hit area, resize pointer). Drag to resize; double-tap the divider for equal halves (web: double-click). The
+  ratio is remembered per window (web default 0.5). A pane is never narrower or shorter than 320 pt
+  (`layout.panes.minWidth`, web `MIN_PANE_WIDTH`).
+- `paneArrangement()` decides: side by side when the area is landscape and at least 640 wide; stacked (main on top) in a
+  portrait area narrower than 900 with room for two 320 pt panes (mockup B's portrait); otherwise side by side if it
+  fits, else stacked if it fits.
+- Opening beside collapses a docked sidebar and closes the inspector first if that is what makes room. If two panes
+  still don't fit (a `compact` window too short to stack), the page opens in a **new window** instead and a toast says
+  "Opened in a new window".
+- When the window later shrinks below what two panes need, the side pane closes and its page is kept as the window's
+  "forward" history entry; a toast offers "Open in New Window".
+
+**Panes and focus**
+
+- Each pane has a **pane header** (44 pt, components.md PaneHeader): type glyph, title, page indicator or chips of the
+  main properties when room allows, Comments, More ⋯. The side pane's header adds ‹ (its own history) and ✕ close
+  (⌘⇧\). More holds Swap Panes, Open in Main Pane, Close Side Pane (web's SideHeader commands) and Move to New Window.
+- The window toolbar keeps navigation (◧, ‹ › for the focused pane) and the inspector toggle and More; page titles move
+  into the pane headers.
+- **The focused pane** is the one last touched, clicked or keyboard-focused. ⌘⌥\ switches (web). It is marked by a
+  2 pt `tint` line along the top of its header and announced to VoiceOver ("Course reader, focused pane"). The focused
+  pane receives keyboard shortcuts, the toolbar's ‹ ›, the inspector (which shows the focused pane's page), and the
+  Pencil palette. A Pencil touch in the other ink pane focuses it and draws at once.
+- Each pane keeps its own tool, zoom and scroll. Both panes are in the focus layout (sidebar overlay, no docked
+  inspector).
+- Dragging a highlight, an annotation card or a text selection from the PDF pane into a Document pane inserts a linked
+  quote (web's fileQuote) at the drop point.
+
+**Relation to iPadOS windows:** open beside is inside one window. "Open in New Window" (context menus, ⇧⌘N for a blank
+window) creates a separate scene the system can tile next to this one. Both are offered; neither replaces the other.
+The web's tabs map to windows on iPad: there is no tab strip.
+
+## 10. The seven screens
+
+Each screen lists what shows at each layout class; controls not repeated here behave as sections 4–9 say.
+
+### 10.1 Document
+
+Regions: sidebar · toolbar (Document groups) · page (cover, icon, title, properties for a row, body) · inspector
+(Details · Comments · Outline).
+
+| Class | Sidebar | Page | Inspector |
+| --- | --- | --- | --- |
+| wide | docked | column max 768 with 48 margins, centred in the page area; full-width pages use 96 margins | docked when open |
+| regular | docked; steps aside while the inspector is open | same | docked when open |
+| medium | overlay | column fills the width with 48 margins | overlay panel |
+| compact | stack root | 20 pt margins; cover 144 | sheet |
+
+- Body text `contentBody`, headings `heading1–3`, blocks as the native editor work items define (R06, E01–E06). Blocks
+  the app can't edit yet show the **unsupported block** placeholder (section 11) and are preserved.
+- The large title scrolls with the page; the toolbar title fades in when it scrolls under the bar.
+- Selection, the block menu and the formatting bar are the editor's own (work items R06/E01); they float above the
+  keyboard or the selection, never in the window toolbar.
+
+### 10.2 Database
+
+Regions: sidebar · toolbar (Database groups; **New** creates a row with the database's default template, or opens New
+page if typed rows are creatable) · page: icon, title, description, view tabs (the web's views, with + new view),
+then the view · inspector (View · Details · Comments).
+
+| Class | Content |
+| --- | --- |
+| wide, regular | Table at full width up to 1152 (`databaseMaxWidth`), scrolling sideways when columns don't fit; the Name column stays pinned. |
+| medium | Same; the view tabs scroll sideways. |
+| compact | Table shows Name and the first two visible properties; the rest scroll sideways. View tabs become a menu button with the current view's name. Toolbar keeps Search and New; Filter and Sort go to More. |
+
+- Rows: 44 pt; the Name cell shows the row's icon or type glyph, the title and, on hover, an Open button. Tap the name:
+  opens the row as a page (pushes; context menu offers Open to the Side, Open in New Window). Tap another cell: edits
+  it (popover for selects, dates, people; inline for text and numbers).
+- Type is never icon-only: when typed rows exist, a "Type" property can show it in words (mockup A's Type column).
+- Board, Gallery, Calendar, Timeline and List views follow the same frame (work items D03–D05).
+
+### 10.3 File (PDF)
+
+Regions: toolbar or focus capsules · reader (pages on `surfaces.readerDesk`) · page strip (focus) · Pencil palette ·
+inspector or page card (Annotations · Pages · Details · Comments).
+
+| Class | Default state on open | Reader | Palette | Annotations |
+| --- | --- | --- | --- | --- |
+| wide | focus mode | fit width of the page area, max zoom 400 % | bottom centre | page card; or inspector if the person exits focus (docked beside the sidebar) |
+| regular | focus mode | fit width | bottom centre | page card; inspector docked when out of focus |
+| medium | focus mode | fit width; page strip hidden until ☰ | bottom centre | page card; inspector overlays when out of focus |
+| compact | focus mode | fit width, no page strip | bottom, minimised under 400 wide | sheet |
+
+- Finger: scrolls continuously, pinch zooms; double-tap with a finger toggles fit-width / 200 %. ← → and Page Up/Down
+  turn pages with a keyboard; + − 0 zoom (web).
+- Text selection with a finger shows the selection bar (web's SelectionToolbar order: the study colours, then
+  Underline, Strike, Note, Copy, Quote into…). Tapping an existing mark opens its popover (colour, comment, quote, copy,
+  delete), as the web.
+- Dark mode: pages dimmed, never inverted, when "Dim pages in dark mode" is on (web reading setting;
+  `surfaces.readerPageDimmed`, `readerDimFilter`).
+- **Deviation** from mockup C: annotations stay in the inspector list (the web's side panel); margin cards are an open
+  question.
+
+### 10.4 Notebook
+
+Regions: toolbar or focus capsules · sheets (paper, `surfaces.paper`) · page rail (out of focus, leading, 96) or page
+scrubber (focus, bottom) · palette · inspector or page card (Details · Comments · Pages).
+
+| Class | Sheets | Pages | Palette |
+| --- | --- | --- | --- |
+| wide, regular | one sheet fit to height in landscape; two side by side when the page area is wider than two sheets at 90 % height | scrubber (focus) | bottom centre |
+| medium (portrait) | fit width | scrubber | bottom centre |
+| compact | fit width | scrubber collapses to "3 / 5" with ‹ › | bottom, minimised under 400 wide |
+
+- Swipe with one finger between sheets (vertical scroll, as the web); + at the end of the scrubber adds a sheet with the
+  notebook's paper; N with a keyboard (web). Sheet menu (long press a thumbnail): Duplicate, Paper…, Move, Delete.
+- Paper stays light in dark mode unless the person turns on dark paper (web `paperColors`).
+
+### 10.5 Whiteboard
+
+Regions: toolbar or focus capsules · canvas (`surfaces.whiteboard`, dot grid) · zoom capsule and overview map (bottom
+leading) · palette (with insert tools) · comment pins · inspector or page card (Details · Comments).
+
+| Class | Canvas | Controls |
+| --- | --- | --- |
+| wide, regular, medium | edge to edge under the bar | zoom capsule + overview map bottom leading; palette bottom centre |
+| compact | edge to edge | zoom capsule only (overview in More); palette minimised under 400 wide |
+
+- Finger: pan with one finger when the Select tool is active, two fingers always; pinch zoom; tap selects. Keyboard: ⌘A,
+  ⌘D, ⌘Z/⌘⇧Z/⌘Y, Space-drag pans (web).
+- Comment pins: avatar dots on the board; tap opens the thread in the page card.
+- Page cards and PDF snippets on the board open their page on tap; ⌥-tap or the context menu opens them to the side.
+
+### 10.6 New page
+
+A form sheet (640 × 560, `layout.sheet`) over the current screen; in `compact` a full-height sheet.
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ Cancel              New page in Lectures                 │
+├──────────────────────────────────────────────────────────┤
+│ ┌───────────────────────┐  ┌───────────────────────┐     │
+│ │ [preview] 📄 Document │  │ [preview] 📓 Notebook  │     │
+│ │ Text, lists, tables…  │  │ Handwritten pages…     │     │
+│ └───────────────────────┘  └───────────────────────┘     │
+│ ┌───────────────────────┐  ┌───────────────────────┐     │
+│ │ [preview] ▭ Whiteboard│  │ [preview] 📕 File      │     │
+│ └───────────────────────┘  └───────────────────────┘     │
+│ TEMPLATES OF LECTURES                                    │
+│ [📓 Cornell notes] [📄 Lecture summary] [📕 Slides+notes]│
+└──────────────────────────────────────────────────────────┘
+```
+
+- Opened by: ⌘N (new page where the focused page is: its database, or as a subpage of a Document; from Home, the first
+  space's top level), the + of a space header or row, the database's New, the File menu.
+- Shows only the types `GET /api/capabilities` lists as creatable **and** the destination allows (docs/PAGE_TYPES.md).
+  When only Document is creatable and there are no templates, the sheet is skipped and a Document is created at once
+  (mockup A).
+- Choosing **Document** creates and opens it with the title focused. **Notebook** pushes a second step in the sheet:
+  paper (the web's presets) and page size, with the web's defaults preselected, and Create. **Whiteboard** creates and
+  opens it. **File** opens the system document picker (PDF); after picking, the file uploads in the background (progress
+  in the title block) and the page opens at once from the local copy.
+- Templates of the destination database appear as chips with their type glyph; tapping creates from the template.
+- Keyboard: arrow keys move between cards, Return creates, Esc cancels.
+
+### 10.7 Portrait
+
+Portrait is not a separate layout; it is the size classes above. For full screen:
+
+| Device | Size | Class | Shell |
+| --- | --- | --- | --- |
+| 11″ portrait | 820 × 1180 (Air), 834 × 1210 (Pro) | medium | Sidebar overlays (from ◧, ⌘\, edge swipe) and closes on choosing a page (mockup A7). Inspector overlays as a trailing panel. Document column fills the width with 48 margins. Open beside stacks vertically. |
+| 13″ portrait | 1024 × 1366, 1032 × 1376 | regular | Sidebar docked; the inspector docks while the sidebar steps aside. Open beside: stacked (area < 900 once the sidebar collapses). |
+
+In portrait on ink pages, the Notebook sheet fits the width and the palette sits at the bottom; the PDF fits width.
+
+## 11. States
+
+Use the shared components (components.md: EmptyState, Skeleton, PlaceholderBlock, Banner, Toast). Text comes from the
+shared translations; where the web has a string, use it.
+
+| State | Where | What shows | Actions |
+| --- | --- | --- | --- |
+| Loading | Page area, sidebar tree, inspector | Skeleton bars shaped like the content after 150 ms (`motion.skeletonDelay`), never a spinner on a full page; PDF pages show a shimmering placeholder sheet at the page's size | — |
+| Empty space | Sidebar section | "No pages" in `labelTertiary` (web `tree.empty`) | + New page |
+| Empty page | Document body | Placeholder text of the editor ("Type / for commands" equivalent) | — |
+| Empty database view | View area | EmptyState: "No pages" with the view's filter summary | New, Clear filters |
+| Empty search, inbox, tasks | Their screens | EmptyState with the web's message | — |
+| Offline, page downloaded | Page | Works normally; sync pill "Offline" / "Offline, n changes waiting" (web strings) | — |
+| Offline, not downloaded | Page area | EmptyState: cloud-slash glyph, "Not downloaded", "This page isn't on this iPad yet. It will open when you're back online." | Keep Offline (downloads when online) |
+| Original file not downloaded | File page | The frame and annotations list show; the reader shows the not-downloaded state with a progress ring once online | Download now |
+| Unsupported block | Inside a Document | PlaceholderBlock: type glyph, the block's name ("Mermaid diagram"), "Edit this on the web", its plain text if any, read-only; preserved untouched on save | Open on the web (system browser) |
+| Unknown page type or newer body version | Page area | Frame (title, properties, comments) as usual; body EmptyState "This page needs a newer version of Nibloft" | Check for updates (App Store) |
+| Module off | New page | The type is simply not offered (section 10.6) | — |
+| Locked | Page | Lock badge; editing disabled; tapping a disabled control shows "This page is locked" | Unlock (editors) |
+| Read-only role | Page | No editing affordances; subtitle chip "Can view" | — |
+| Trashed | Page | Banner (`danger` tint) "This page is in the trash" | Restore, Delete permanently |
+| Access lost | Page | EmptyState "You no longer have access to this page"; the local copy is removed (owner's decision on revoked data) | Back |
+| Sync failed | Toolbar, sidebar | Red pill "n changes couldn't be saved" (web string); tap lists them | Retry, Dismiss |
+| Error loading | Page area | EmptyState with the error text and the page ID | Try again |
+| Update available (admin) | Sidebar Administration row | ⚠ glyph | — |
+
+## 12. Appearance and accessibility
+
+**Light and dark.** Follow the system, or the person's theme preference (work item A03, same values as the web's).
+Every colour comes from a `Themed` token. Paper stays light unless dark paper is chosen; PDF pages dim, never invert.
+Highlights multiply in both appearances (the page under them is light or dimmed).
+
+**Reduce Transparency, Increase Contrast.** Glass becomes opaque with a hairline (`material.chrome.fallback*`); system
+components do this by themselves. Increase Contrast also raises `labelTertiary` to `labelSecondary`.
+
+**Dynamic Type.** All text scales with its text style (`typography`), up to the accessibility sizes. Page content of
+File, Notebook and Whiteboard does not scale (it zooms). The toolbar keeps icons at every size and shows their labels
+in the large content viewer on long press (system bar items do this). Sidebar rows wrap to two lines. The inspector
+widens then becomes a sheet. Chips wrap rather than truncate in the inspector; in table cells they truncate with the
+full value in the cell's accessibility value.
+
+**VoiceOver order:** sidebar → toolbar (leading → trailing) → page header (title, properties) → page content → Pencil
+palette → inspector. In open beside: main pane, then side pane, each a container named after its page ("Course reader,
+PDF, side pane"). Rows read their type and state ("Krebs cycle map, whiteboard, kept offline, 2 unsent changes").
+Study colours read their label first ("Key term, yellow"). Canvas content is read as a list in reading order (strokes
+grouped into lines and shapes, sticky notes, cards), with a summary ("8 shapes, 3 sticky notes"). Custom rotors on
+Documents: Headings, Comments, Links; on PDFs: Annotations, Pages.
+
+**Reduce Motion:** panels and focus mode cross-fade instead of sliding; durations become 0 (`motion`), as the web's
+`prefers-reduced-motion` rules.
+
+**Targets:** 44 × 44 pt for every control (`hitTarget.min`); hover-only buttons (row ⋯ and +) may be 28 because
+touch has the context menu.
+
+## 13. Pointer, keyboard and menu bar
+
+**Pointer.** System controls get the system hover effect. App-drawn controls use the shared `Tappable`
+(components.md), which adds the highlight hover effect; rows get the fill hover (`fillHover`). Row ⋯ and + appear on
+hover, as on the web. The divider shows the resize pointer. Right-click opens context menus. ⌥-click on a link opens it
+to the side.
+
+**Keyboard shortcuts.** The web's shortcuts are kept; iPad additions follow iPadOS conventions. Every shortcut is also a
+menu bar command (iPadOS 26 menu bar), so people find them with ⌘-hold or the menu bar.
+
+| Command | Keys | Source |
+| --- | --- | --- |
+| Search | ⌘K | web |
+| Quick capture | ⌥⌘N | web |
+| Show/Hide Sidebar | ⌘\ (and ⌃⌘S) | web; iPadOS |
+| Show/Hide Inspector | ⌥⌘I | iPad. **Deviation** from mockup A's ⌘⌥0: ⌥⌘I is the Inspector shortcut of Apple's own iPad and Mac apps. |
+| Enter/Exit Focus Mode | ⌃⌘F; Esc exits | iPad (iPadOS full-screen convention); Esc as the web |
+| Show/Hide Pencil Palette | ⇧⌘P | mockup C |
+| Open to the Side / Close Side Pane | ⇧⌘\ | web |
+| Switch Pane | ⌥⌘\ | web |
+| Back / Forward | ⌘[ / ⌘] | iPadOS |
+| New Page | ⌘N | iPad |
+| New Window | ⇧⌘N | iPad |
+| Duplicate | ⌘D | web |
+| Undo / Redo | ⌘Z / ⇧⌘Z, ⌘Y | web |
+| Find in page (PDF) | ⌘F | web |
+| Reader: next/previous page, zoom, fit width, highlight selection | → ← Page Down/Up · + − · 0 · H | web |
+| Notebook: pen, highlighter, eraser, new page, widths | P · H · E · N · 1–4 | web |
+| Editor: link, highlight, align, move block | ⌘K with a selection, ⇧⌘H, ⇧⌘L/E/R/J, ⇧⌘↑/↓ | web |
+
+**Menu bar** (iPadOS 26 `UIMainMenuSystem`; document-style File items removed):
+
+- **File:** New Page ⌘N · New Window ⇧⌘N · Quick Capture ⌥⌘N · Import… · Close Side Pane
+- **Edit:** system items · Find ⌘F
+- **View:** Show Sidebar ⌘\ · Show Inspector ⌥⌘I · Enter Focus Mode ⌃⌘F · Show Pencil Palette ⇧⌘P · Zoom In/Out/Fit
+- **Go:** Back ⌘[ · Forward ⌘] · Search ⌘K · Home · Reminders · Tasks · Library · Graph
+- **Page:** Add to Favorites · Share… · Copy Link · Rename · Duplicate ⌘D · Move to… · Keep Offline · Lock · Move to Trash
+- **Window:** Open to the Side ⇧⌘\ · Switch Pane ⌥⌘\ · Swap Panes · Open in Main Pane · system window items
+
+## 14. Open questions for the owner
+
+Only matters of taste; each has a default the work proceeds with.
+
+1. **Primary buttons: blue or black?** The web's primary button is black (white in dark mode); iPadOS prominent buttons
+   use the app tint. **Default: blue tint** (`colors.tint`) for prominent buttons (database New, sheet Create), as the
+   mockups showed; `buttonNeutralFill` stays available if you prefer the web's black.
+2. **Type glyph colours in the sidebar.** The web draws File, Notebook and Whiteboard glyphs in grey; the mockups gave
+   each type a colour (red, orange, teal). **Default: grey, as the web** (`pageTypeGlyph`, `labelTertiary`).
+3. **PDF annotations in the margin.** The web lists them in a side panel; mockup C put cards in the margin beside each
+   highlight. **Default: the list only** (inspector Annotations tab, page card in focus mode); margin cards can come
+   later as a setting.
+4. **Sidebar section headers: uppercase or sentence case?** The web writes FAVORITES and space names in small capitals;
+   iPadOS sidebars use sentence case. **Default: sentence case**, the system's style.
