@@ -1,11 +1,11 @@
-import { PAGE_TYPES } from "@nibloft/shared";
-import { KNOWN_ITEM_TYPES } from "@nibloft/surface";
 import { openDatabaseAsync } from "expo-sqlite";
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { Doc } from "yjs";
 import { nibloftCore } from "../../modules/nibloft-core";
 import { windowSizeClass, type WindowSizeClass } from "../navigation/windowSize";
+import { PAGE_TYPES } from "../reuse/contracts";
+import { KNOWN_ITEM_TYPES } from "../reuse/surface";
 
 type SceneSize = { width: number; height: number };
 type WindowSizes = Partial<Record<WindowSizeClass, SceneSize>>;

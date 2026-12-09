@@ -5,6 +5,9 @@ import globals from "globals";
 import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
+const mobileReuseImport = /^@nibloft\/(shared|surface|document-model)(\/|$)|(^|\/)packages\/(shared|surface|document-model)(\/(?!test\/fixtures\/.+\.json$)|$)/;
+const mobileReuseMessage = "Use the entry point in apps/mobile/src/reuse.";
+
 export default tseslint.config(
   { ignores: ["**/dist/**", "**/node_modules/**", "apps/server/migrations/**", "apps/server/plugins/*/assets/**", "apps/web/public/**", "apps/desktop/src-tauri/target/**", "apps/desktop/src-tauri/gen/**", "apps/desktop/local-server/**", "landing/.wrangler/**"] },
   js.configs.recommended,
@@ -22,6 +25,22 @@ export default tseslint.config(
       "no-useless-assignment": "off",
       "preserve-caught-error": "off",
       "no-irregular-whitespace": ["error", { skipStrings: true, skipTemplates: true, skipRegExps: true, skipComments: true }],
+    },
+  },
+  {
+    files: ["apps/mobile/**/*.{js,cjs,mjs,ts,tsx}"],
+    ignores: ["apps/mobile/src/reuse/**", "apps/mobile/ios/**", "apps/mobile/.ios-build/**"],
+    rules: {
+      "no-restricted-imports": ["error", {
+        patterns: [{
+          regex: mobileReuseImport.source,
+          message: mobileReuseMessage,
+        }],
+      }],
+      "no-restricted-syntax": ["error", {
+        selector: `:matches(ImportExpression > Literal, CallExpression[callee.name='require'] > Literal, TSImportType Literal, TSExternalModuleReference > Literal)[value=/${mobileReuseImport.source}/]`,
+        message: mobileReuseMessage,
+      }],
     },
   },
   {

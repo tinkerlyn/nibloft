@@ -17,8 +17,9 @@ Run these from `apps/mobile`, or prefix each script name with `pnpm --filter @ni
 | `pnpm ios:embedded:debug` | Builds Debug with embedded development-mode Hermes bytecode. |
 | `pnpm ios:embedded:release` | Builds Release with embedded production-mode Hermes bytecode. |
 | `pnpm ios:smoke` | Builds and launches embedded Release, asserts the results and writes `.ios-build/smoke-result.json`. |
+| `pnpm ios:runtime-tests` | Runs the portable corpus under Node and embedded Release Hermes, and writes `.ios-build/runtime-result.json`. |
 
-`NIBLOFT_SIMULATOR_UDID` selects the exact simulator for `ios:smoke`. By default the script selects the iPad Air 11-inch (M4) on the latest installed iPadOS 26 runtime. It boots and installs on that device only. Both embedded builds print the `.app` path and check that the bundle is Hermes bytecode and contains one React, React Native and Yjs package root. The same graph check rejects WebView imports. Metro runs briefly to produce each embedded bundle. A running Metro server is unnecessary when launching these apps.
+`NIBLOFT_SIMULATOR_UDID` selects the exact simulator for `ios:smoke` and `ios:runtime-tests`. By default the script selects the iPad Air 11-inch (M4) on the latest installed iPadOS 26 runtime. It boots and installs on that device only. Both embedded builds print the `.app` path and check that the bundle is Hermes bytecode and contains one React, React Native and Yjs package root. The same graph check rejects DOM and Node-only dependencies. See the [runtime corpus and results](docs/runtime-compatibility.md). Metro runs briefly to produce each embedded bundle. A running Metro server is unnecessary when launching these apps.
 
 Component and native integration coverage runs on the simulator. The Linux Vitest suite exercises pure TypeScript logic without loading React Native. Fixtures for page contracts live in `test/fixtures/page-types/`.
 

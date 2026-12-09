@@ -47,10 +47,18 @@ jobs:
       - run: pnpm --filter @nibloft/mobile typecheck
       - run: pnpm --filter @nibloft/mobile ios:prebuild
       - run: pnpm --filter @nibloft/mobile ios:smoke
+      - run: pnpm --filter @nibloft/mobile ios:runtime-tests
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ipad-smoke-result
           path: apps/mobile/.ios-build/smoke-result.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ipad-runtime-result
+          path: apps/mobile/.ios-build/runtime-result.json
           include-hidden-files: true
           if-no-files-found: ignore

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports -- Loaded as CommonJS by Expo. */
 const { writeFileSync } = require("node:fs");
+const { isBuiltin } = require("node:module");
 const { dirname, resolve, sep } = require("node:path");
 const { getDefaultConfig } = require("expo/metro-config");
 
@@ -7,6 +8,10 @@ const config = getDefaultConfig(__dirname);
 const workspaceSources = ["shared", "surface"].map((name) => resolve(__dirname, "../../packages", name, "src") + sep);
 const resolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, name, platform) => {
+  // Expo can alias built-ins to an empty shim. Reject the original request.
+  if (name.startsWith("node:") || isBuiltin(name)) {
+    throw new Error(`Node built-in ${name} imported from ${context.originModulePath}`);
+  }
   if (name === "lib0/webcrypto" && context.originModulePath.includes("/node_modules/lib0/")) {
     name = resolve(__dirname, "src/runtime/lib0-webcrypto.ts");
   }

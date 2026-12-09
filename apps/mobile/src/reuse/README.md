@@ -1,0 +1,23 @@
+# Shared code in the iPad app
+
+Import workspace APIs through these entry points. Add a named export when a new native caller needs one. `surface` exposes the package's public API because the package is already the headless Notebook and Whiteboard contract.
+
+| Entry point | Origin and exports | Native callers |
+| --- | --- | --- |
+| `contracts` | `@nibloft/shared` page types, instance settings and plugin manifest schemas, server discovery, contract negotiation and their types | Server connection, sign-in, replica storage (R01), page shell |
+| `database` | `@nibloft/shared` formula parsing, reference discovery, evaluation and result conversion, view filtering/sorting/grouping, calculations, date order and week preferences, recurrence and task repetition | Offline database evaluation (D01), database views, date and task editors |
+| `content` | `@nibloft/shared` annotation input and File quotes, legacy drawing sanitization/geometry, link target rules and video source mapping | Document renderer, File reader and PencilKit conversion (C05) |
+| `i18n` | `@nibloft/shared` locale resolver, translation functions and Intl formatters. Loading the shared barrel also installs its localized Zod error map. | App shell, validation and account preferences |
+| `surface` | `@nibloft/surface` portable codec, geometry, base64, order and request/response contracts | Notebook and Whiteboard sync, storage and PencilKit conversion (C05, R01) |
+| `document` | Reserved for `@nibloft/document-model` | Native Document binding (C04) |
+
+When `@nibloft/document-model` lands on `main`, add `"@nibloft/document-model": "workspace:*"` to the mobile dependencies and replace `export {}` in `document.ts` with `export * from "@nibloft/document-model"`. Register the model's portable corpus and run `ios:runtime-tests`. Metro needs the same raw TypeScript `.js` fallback as shared only if that package uses `.js` specifiers in its TypeScript source.
+
+The ESLint config checks direct imports, re-exports, literal dynamic imports, `require()` and import types outside this directory. A package's JSON test fixtures can be shared directly. The embedded bundle checks guard a different boundary. Metro rejects Node built-in requests, including `node:` names that Expo could otherwise shim. The post-build graph rejects both web and server application sources and these package groups.
+
+- `react-native-webview` and `@expo/dom-webview` host web content.
+- `react-dom`, `react-native-web`, `prosemirror-view`, `@tiptap/react`, `jsdom`, `happy-dom`, `dompurify`, `pdfjs-dist` and `y-indexeddb` require browser rendering, DOM APIs or browser persistence.
+- `better-sqlite3`, `sharp`, `postgres` and `undici` use Node networking, binary bindings or server transports.
+- `isomorphic-webcrypto` would bring in lib0's legacy React Native entry. Use the existing Expo Crypto shim.
+
+The graph also checks for one React, React Native and Yjs package root, one Yjs runtime entry and the native lib0 shim. The production entry excludes the portable runtime test graph. [Runtime compatibility and corpus registration](../../docs/runtime-compatibility.md)
