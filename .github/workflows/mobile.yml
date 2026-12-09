@@ -1,0 +1,56 @@
+name: iPad
+
+on:
+  pull_request:
+    paths:
+      - "apps/mobile/**"
+      - "packages/shared/**"
+      - "packages/surface/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/mobile.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/mobile/**"
+      - "packages/shared/**"
+      - "packages/surface/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/mobile.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipad-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    name: Embedded iPad simulator smoke
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/ReactNative
+          key: react-native-${{ runner.arch }}-xcode26.5-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @nibloft/mobile test
+      - run: pnpm --filter @nibloft/mobile typecheck
+      - run: pnpm --filter @nibloft/mobile ios:prebuild
+      - run: pnpm --filter @nibloft/mobile ios:smoke
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ipad-smoke-result
+          path: apps/mobile/.ios-build/smoke-result.json
+          include-hidden-files: true
+          if-no-files-found: ignore

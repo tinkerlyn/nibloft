@@ -1,0 +1,9 @@
+{
+  "extends": ["../../tsconfig.base.json", "expo/tsconfig.base"],
+  "compilerOptions": {
+    "strict": true,
+    "allowJs": false,
+    "types": ["node"]
+  },
+  "include": ["app.config.ts", "index.ts", "src/**/*.ts", "src/**/*.tsx", "modules/**/*.ts", "modules/**/*.tsx", "test/**/*.ts", "test/**/*.tsx"]
+}

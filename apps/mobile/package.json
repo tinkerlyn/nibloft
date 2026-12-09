@@ -1,0 +1,46 @@
+{
+  "name": "@nibloft/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "main": "index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "ios:prebuild": "expo prebuild --platform ios --no-install && pod install --project-directory=ios",
+    "ios:debug": "expo run:ios --no-install --device",
+    "ios:embedded:debug": "node scripts/ios.mjs Debug",
+    "ios:embedded:release": "node scripts/ios.mjs Release",
+    "ios:smoke": "node scripts/ios.mjs smoke"
+  },
+  "dependencies": {
+    "@nibloft/shared": "workspace:*",
+    "@nibloft/surface": "workspace:*",
+    "@react-navigation/native": "^7.5.3",
+    "@react-navigation/native-stack": "^7.0.0",
+    "expo": "~58.1.2",
+    "expo-build-properties": "~58.0.12",
+    "expo-crypto": "~58.0.9",
+    "expo-sqlite": "~58.0.18",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-screens": "~4.31.0",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  },
+  "expo": {
+    "autolinking": {
+      "ios": {
+        "exclude": [
+          "@expo/dom-webview"
+        ]
+      }
+    }
+  }
+}

@@ -35,7 +35,7 @@ export type ValidateStrokeResult = { ok: true } | Failure;
 export type StrokeBoundsResult = { ok: true; bounds: Bounds } | Failure;
 
 class InvalidBytes {
-  declare readonly error: StrokeError;
+  readonly error: StrokeError;
 
   constructor(error: StrokeError) {
     this.error = error;
@@ -43,8 +43,8 @@ class InvalidBytes {
 }
 
 class Reader {
-  declare offset: number;
-  declare readonly bytes: Uint8Array;
+  offset: number;
+  readonly bytes: Uint8Array;
 
   constructor(bytes: Uint8Array) {
     this.offset = 0;
@@ -85,8 +85,8 @@ class Reader {
 }
 
 class Writer {
-  declare offset: number;
-  declare readonly bytes: Uint8Array;
+  offset: number;
+  readonly bytes: Uint8Array;
 
   constructor(capacity: number) {
     this.offset = 0;
