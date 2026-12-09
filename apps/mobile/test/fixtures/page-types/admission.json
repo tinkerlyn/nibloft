@@ -1,0 +1,384 @@
+{
+  "readOnly": {
+    "frame": {
+      "page": {
+        "id": "b0000000-0000-4000-8000-000000000004",
+        "kind": "page",
+        "pageType": "notebook",
+        "workspaceId": "b0000000-0000-4000-8000-000000000002",
+        "parentId": "b0000000-0000-4000-8000-000000000003",
+        "title": "notebook page",
+        "icon": null,
+        "position": 2,
+        "role": "viewer",
+        "breadcrumb": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000003",
+            "kind": "page",
+            "title": "Notes",
+            "icon": null
+          }
+        ],
+        "description": "",
+        "fullWidth": false,
+        "propertiesView": "all",
+        "cover": null,
+        "coverPosition": 50,
+        "coverCredit": null,
+        "createdAt": "2026-01-02T03:04:05.000Z",
+        "updatedAt": "2026-01-02T03:04:05.000Z",
+        "home": false,
+        "template": false,
+        "locked": false
+      }
+    },
+    "surface": {
+      "pageType": "notebook",
+      "schemaVersion": 1,
+      "epoch": {
+        "incarnation": "1234567890abcdef1234567890abcdef",
+        "generation": 1
+      },
+      "seq": 5,
+      "surface": {
+        "manifest": "/api/pages/b0000000-0000-4000-8000-000000000004/surface",
+        "items": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/scopes/{scopeId}/items",
+        "ops": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/ops",
+        "scopeCount": 1,
+        "itemCount": 1,
+        "boardScopeId": null
+      },
+      "actions": {
+        "read": true,
+        "edit": false,
+        "reason": "read_only_token"
+      }
+    },
+    "file": {
+      "pageType": "file",
+      "schemaVersion": 1,
+      "revision": 1,
+      "attachmentId": "f0000000-0000-4000-8000-000000000015",
+      "filename": "Lecture.pdf",
+      "mimeType": "application/pdf",
+      "size": 652,
+      "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+      "pageCount": 1,
+      "actions": [
+        "download"
+      ]
+    },
+    "ops": {
+      "status": 403,
+      "body": {
+        "error": "token_read_only",
+        "message": "This API token is read-only."
+      }
+    },
+    "sharing": {
+      "status": 403,
+      "body": {
+        "error": "token_not_allowed",
+        "message": "API tokens can't be used for this request."
+      }
+    }
+  },
+  "locked": {
+    "surfaceBody": {
+      "pageType": "notebook",
+      "schemaVersion": 1,
+      "epoch": {
+        "incarnation": "1234567890abcdef1234567890abcdef",
+        "generation": 1
+      },
+      "seq": 5,
+      "surface": {
+        "manifest": "/api/pages/b0000000-0000-4000-8000-000000000004/surface",
+        "items": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/scopes/{scopeId}/items",
+        "ops": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/ops",
+        "scopeCount": 1,
+        "itemCount": 1,
+        "boardScopeId": null
+      },
+      "actions": {
+        "read": true,
+        "edit": false,
+        "reason": "locked"
+      }
+    },
+    "surfaceWrite": {
+      "status": 423,
+      "body": {
+        "error": "locked",
+        "message": "This page is locked: unlock it to change it."
+      }
+    },
+    "fileBody": {
+      "pageType": "file",
+      "schemaVersion": 1,
+      "revision": 1,
+      "attachmentId": "f0000000-0000-4000-8000-000000000015",
+      "filename": "Lecture.pdf",
+      "mimeType": "application/pdf",
+      "size": 652,
+      "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+      "pageCount": 1,
+      "actions": [
+        "download"
+      ]
+    },
+    "fileWrite": {
+      "status": 423,
+      "body": {
+        "error": "locked",
+        "message": "This page is locked: unlock it to change it."
+      }
+    }
+  },
+  "higherVersion": {
+    "body": {
+      "pageType": "notebook",
+      "schemaVersion": 2,
+      "epoch": {
+        "incarnation": "1234567890abcdef1234567890abcdef",
+        "generation": 1
+      },
+      "seq": 1,
+      "surface": {
+        "manifest": "/api/pages/b0000000-0000-4000-8000-000000000006/surface",
+        "items": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/scopes/{scopeId}/items",
+        "ops": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/ops",
+        "scopeCount": 1,
+        "itemCount": 0,
+        "boardScopeId": null
+      },
+      "actions": {
+        "read": true,
+        "edit": true
+      }
+    },
+    "manifest": {
+      "pageId": "b0000000-0000-4000-8000-000000000006",
+      "pageType": "notebook",
+      "schemaVersion": 1,
+      "epoch": {
+        "incarnation": "1234567890abcdef1234567890abcdef",
+        "generation": 1
+      },
+      "seq": 1,
+      "lowWater": 0,
+      "scopes": [
+        {
+          "id": "b0000000-0000-4000-8000-000000000019",
+          "kind": "sheet",
+          "order": "a0",
+          "height": 1414.2,
+          "paper": {
+            "kind": "ruled",
+            "spacing": 33.33
+          },
+          "rev": 1,
+          "seq": 1,
+          "itemSeq": 0,
+          "itemCount": 0,
+          "createdBy": "b0000000-0000-4000-8000-000000000012",
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "deletedAt": null
+        }
+      ],
+      "itemTypes": [
+        "stroke",
+        "text",
+        "sticky",
+        "shape"
+      ],
+      "actions": {
+        "edit": true
+      },
+      "limits": {
+        "strokeBytes": 384000,
+        "payloadJsonBytes": 32768,
+        "textChars": 10000,
+        "paperJsonBytes": 2048,
+        "sheetItems": 10000,
+        "sheetBytes": 8388608,
+        "notebookSheets": 500,
+        "retainedSheets": 1000,
+        "pageBytes": 268435456,
+        "boardItems": 20000,
+        "boardBytes": 33554432,
+        "issuedItemIds": 1000000,
+        "issuedScopeIds": 2000,
+        "receiptsPerPage": 1000000,
+        "opsPerRequest": 200,
+        "mutationsPerOperation": 2000,
+        "mutationsPerRequest": 5000,
+        "requestBytes": 5242880,
+        "itemsPerPage": 2000,
+        "readPageBytes": 4194304,
+        "retentionDays": 90
+      }
+    },
+    "writes": {
+      "results": [
+        {
+          "opId": "f0000000-0000-4000-8000-000000000194",
+          "outcome": "applied",
+          "status": 200,
+          "replayed": false,
+          "items": [
+            {
+              "id": "f0000000-0000-4000-8000-000000000195",
+              "rev": 1
+            }
+          ],
+          "scopes": []
+        }
+      ]
+    },
+    "items": {
+      "scopeId": "b0000000-0000-4000-8000-000000000019",
+      "epoch": {
+        "incarnation": "1234567890abcdef1234567890abcdef",
+        "generation": 1
+      },
+      "mode": "full",
+      "items": [
+        {
+          "id": "f0000000-0000-4000-8000-000000000195",
+          "scopeId": "b0000000-0000-4000-8000-000000000019",
+          "type": "text",
+          "order": "a0",
+          "rev": 1,
+          "payload": {
+            "x": 10,
+            "y": 20,
+            "text": "v1 write to v2 head",
+            "size": 20,
+            "color": "default"
+          },
+          "bounds": [
+            10,
+            20,
+            238,
+            44
+          ],
+          "createdBy": "b0000000-0000-4000-8000-000000000012",
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "deleted": [],
+      "next": null,
+      "cursor": 2
+    }
+  },
+  "errors": {
+    "unsupportedContent": {
+      "status": 409,
+      "body": {
+        "pageType": "file",
+        "body": "/api/pages/f0000000-0000-4000-8000-00000000000a/body",
+        "error": "unsupported_page_type",
+        "message": "This operation isn't available for pages of type file."
+      }
+    },
+    "unsupportedSurface": {
+      "status": 409,
+      "body": {
+        "pageType": "document",
+        "body": "/api/pages/b0000000-0000-4000-8000-000000000003/body",
+        "error": "unsupported_page_type",
+        "message": "This operation isn't available for pages of type document."
+      }
+    },
+    "disabledNotebook": {
+      "status": 409,
+      "body": {
+        "pageType": "notebook",
+        "error": "page_type_disabled",
+        "message": "Creating pages of type notebook is turned off."
+      }
+    },
+    "disabledWhiteboardRow": {
+      "status": 409,
+      "body": {
+        "pageType": "whiteboard",
+        "error": "page_type_disabled",
+        "message": "Creating pages of type whiteboard is turned off."
+      }
+    },
+    "typedLeaf": {
+      "status": 409,
+      "body": {
+        "error": "page_type_leaf",
+        "message": "This page can't contain subpages."
+      }
+    },
+    "immutableType": {
+      "status": 409,
+      "body": {
+        "error": "page_type_immutable",
+        "message": "A page's type is fixed when it is created."
+      }
+    },
+    "missingFileMapping": {
+      "status": 409,
+      "body": {
+        "error": "file_body_unavailable",
+        "message": "The file for this page is unavailable."
+      }
+    },
+    "missingSurfaceHead": {
+      "status": 409,
+      "body": {
+        "error": "surface_body_unavailable",
+        "message": "This page’s drawing could not be opened."
+      }
+    },
+    "guestDatabaseDenied": {
+      "status": 404,
+      "body": {
+        "error": "not_found",
+        "message": "Not found."
+      }
+    },
+    "guestParentDenied": {
+      "status": 404,
+      "body": {
+        "error": "not_found",
+        "message": "Not found."
+      }
+    },
+    "guestSiblingRowDenied": {
+      "status": 404,
+      "body": {
+        "error": "not_found",
+        "message": "Not found."
+      }
+    },
+    "unauthorized": {
+      "status": 401,
+      "body": {
+        "error": "unauthorized",
+        "message": "Please sign in."
+      }
+    }
+  },
+  "existingFileWithCreationDisabled": {
+    "pageType": "file",
+    "schemaVersion": 1,
+    "revision": 1,
+    "attachmentId": "f0000000-0000-4000-8000-00000000000b",
+    "filename": "Lecture.pdf",
+    "mimeType": "application/pdf",
+    "size": 652,
+    "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+    "pageCount": 1,
+    "actions": [
+      "download",
+      "annotate"
+    ]
+  }
+}

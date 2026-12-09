@@ -1,0 +1,39 @@
+{
+  "enabled": {
+    "pageTypes": {
+      "supported": [
+        "document",
+        "file",
+        "notebook",
+        "whiteboard"
+      ],
+      "creatable": [
+        "document",
+        "file",
+        "notebook",
+        "whiteboard"
+      ]
+    },
+    "surfaceSync": {
+      "schemaVersion": 1,
+      "incarnation": "1234567890abcdef1234567890abcdef"
+    }
+  },
+  "disabled": {
+    "pageTypes": {
+      "supported": [
+        "document",
+        "file",
+        "notebook",
+        "whiteboard"
+      ],
+      "creatable": [
+        "document"
+      ]
+    },
+    "surfaceSync": {
+      "schemaVersion": 1,
+      "incarnation": "1234567890abcdef1234567890abcdef"
+    }
+  }
+}

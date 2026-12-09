@@ -1,0 +1,250 @@
+{
+  "page": {
+    "request": {
+      "method": "POST",
+      "url": "/api/pages",
+      "headers": {
+        "idempotency-key": "f0000000-0000-4000-8000-0000000000cb",
+        "x-nibloft-sync-incarnation": "1234567890abcdef1234567890abcdef"
+      },
+      "body": {
+        "id": "f0000000-0000-4000-8000-0000000000c9",
+        "initialSheetId": "f0000000-0000-4000-8000-0000000000ca",
+        "workspaceId": "b0000000-0000-4000-8000-000000000002",
+        "pageType": "notebook",
+        "title": "Offline lecture",
+        "linkInParent": false
+      }
+    },
+    "status": 200,
+    "answer": {
+      "page": {
+        "id": "f0000000-0000-4000-8000-0000000000c9",
+        "kind": "page",
+        "pageType": "notebook",
+        "workspaceId": "b0000000-0000-4000-8000-000000000002",
+        "parentId": null,
+        "title": "Offline lecture",
+        "icon": null,
+        "position": 2
+      }
+    },
+    "replay": {
+      "page": {
+        "id": "f0000000-0000-4000-8000-0000000000c9",
+        "kind": "page",
+        "pageType": "notebook",
+        "workspaceId": "b0000000-0000-4000-8000-000000000002",
+        "parentId": null,
+        "title": "Offline lecture",
+        "icon": null,
+        "position": 2
+      }
+    },
+    "manifest": {
+      "pageId": "f0000000-0000-4000-8000-0000000000c9",
+      "pageType": "notebook",
+      "schemaVersion": 1,
+      "epoch": {
+        "incarnation": "1234567890abcdef1234567890abcdef",
+        "generation": 1
+      },
+      "seq": 1,
+      "lowWater": 0,
+      "scopes": [
+        {
+          "id": "f0000000-0000-4000-8000-0000000000ca",
+          "kind": "sheet",
+          "order": "a0",
+          "height": 1414.2,
+          "paper": {
+            "kind": "ruled",
+            "spacing": 33.33
+          },
+          "rev": 1,
+          "seq": 1,
+          "itemSeq": 0,
+          "itemCount": 0,
+          "createdBy": "b0000000-0000-4000-8000-000000000012",
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "deletedAt": null
+        }
+      ],
+      "itemTypes": [
+        "stroke",
+        "text",
+        "sticky",
+        "shape"
+      ],
+      "actions": {
+        "edit": true
+      },
+      "limits": {
+        "strokeBytes": 384000,
+        "payloadJsonBytes": 32768,
+        "textChars": 10000,
+        "paperJsonBytes": 2048,
+        "sheetItems": 10000,
+        "sheetBytes": 8388608,
+        "notebookSheets": 500,
+        "retainedSheets": 1000,
+        "pageBytes": 268435456,
+        "boardItems": 20000,
+        "boardBytes": 33554432,
+        "issuedItemIds": 1000000,
+        "issuedScopeIds": 2000,
+        "receiptsPerPage": 1000000,
+        "opsPerRequest": 200,
+        "mutationsPerOperation": 2000,
+        "mutationsPerRequest": 5000,
+        "requestBytes": 5242880,
+        "itemsPerPage": 2000,
+        "readPageBytes": 4194304,
+        "retentionDays": 90
+      }
+    }
+  },
+  "row": {
+    "request": {
+      "method": "POST",
+      "url": "/api/databases/b0000000-0000-4000-8000-000000000008/rows",
+      "headers": {
+        "idempotency-key": "f0000000-0000-4000-8000-0000000000cd",
+        "x-nibloft-sync-incarnation": "1234567890abcdef1234567890abcdef"
+      },
+      "body": {
+        "id": "f0000000-0000-4000-8000-0000000000cc",
+        "pageType": "whiteboard",
+        "title": "Offline sketch",
+        "values": {},
+        "after": null
+      }
+    },
+    "status": 200,
+    "answer": {
+      "row": {
+        "id": "f0000000-0000-4000-8000-0000000000cc",
+        "pageType": "whiteboard",
+        "title": "Offline sketch",
+        "icon": null,
+        "values": {
+          "b0000000-0000-4000-8000-000000000009": "Offline sketch",
+          "b0000000-0000-4000-8000-000000000010": null,
+          "b0000000-0000-4000-8000-000000000011": null
+        },
+        "cover": null,
+        "coverPosition": 50,
+        "createdAt": "2026-01-02T03:04:05.000Z",
+        "updatedAt": "2026-01-02T03:04:05.000Z",
+        "createdBy": "b0000000-0000-4000-8000-000000000012"
+      },
+      "related": {},
+      "people": {}
+    },
+    "replay": {
+      "row": {
+        "id": "f0000000-0000-4000-8000-0000000000cc",
+        "pageType": "whiteboard",
+        "title": "Offline sketch",
+        "icon": null,
+        "values": {
+          "b0000000-0000-4000-8000-000000000009": "Offline sketch",
+          "b0000000-0000-4000-8000-000000000010": null,
+          "b0000000-0000-4000-8000-000000000011": null
+        },
+        "cover": null,
+        "coverPosition": 50,
+        "createdAt": "2026-01-02T03:04:05.000Z",
+        "updatedAt": "2026-01-02T03:04:05.000Z",
+        "createdBy": "b0000000-0000-4000-8000-000000000012"
+      },
+      "related": {},
+      "people": {}
+    },
+    "manifest": {
+      "pageId": "f0000000-0000-4000-8000-0000000000cc",
+      "pageType": "whiteboard",
+      "schemaVersion": 1,
+      "epoch": {
+        "incarnation": "1234567890abcdef1234567890abcdef",
+        "generation": 1
+      },
+      "seq": 1,
+      "lowWater": 0,
+      "scopes": [
+        {
+          "id": "f0000000-0000-4000-8000-0000000000cc",
+          "kind": "board",
+          "order": "a0",
+          "height": null,
+          "paper": null,
+          "rev": 1,
+          "seq": 1,
+          "itemSeq": 0,
+          "itemCount": 0,
+          "createdBy": "b0000000-0000-4000-8000-000000000012",
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "deletedAt": null
+        }
+      ],
+      "itemTypes": [
+        "stroke",
+        "text",
+        "sticky",
+        "shape"
+      ],
+      "actions": {
+        "edit": true
+      },
+      "limits": {
+        "strokeBytes": 384000,
+        "payloadJsonBytes": 32768,
+        "textChars": 10000,
+        "paperJsonBytes": 2048,
+        "sheetItems": 10000,
+        "sheetBytes": 8388608,
+        "notebookSheets": 500,
+        "retainedSheets": 1000,
+        "pageBytes": 268435456,
+        "boardItems": 20000,
+        "boardBytes": 33554432,
+        "issuedItemIds": 1000000,
+        "issuedScopeIds": 2000,
+        "receiptsPerPage": 1000000,
+        "opsPerRequest": 200,
+        "mutationsPerOperation": 2000,
+        "mutationsPerRequest": 5000,
+        "requestBytes": 5242880,
+        "itemsPerPage": 2000,
+        "readPageBytes": 4194304,
+        "retentionDays": 90
+      }
+    }
+  },
+  "errors": {
+    "staleEpoch": {
+      "status": 409,
+      "body": {
+        "incarnation": "1234567890abcdef1234567890abcdef",
+        "error": "stale_epoch",
+        "message": "The drawing has changed since your last connection."
+      }
+    },
+    "changedIntent": {
+      "status": 409,
+      "body": {
+        "error": "idempotency_key_reused",
+        "message": "This Idempotency-Key is already in use for a different creation request."
+      }
+    },
+    "reservedId": {
+      "status": 409,
+      "body": {
+        "error": "page_id_unavailable",
+        "message": "That page ID is unavailable."
+      }
+    }
+  }
+}

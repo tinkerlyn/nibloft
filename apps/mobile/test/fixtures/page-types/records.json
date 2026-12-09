@@ -1,0 +1,4576 @@
+{
+  "page/document": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000001",
+          "kind": "page",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "document page",
+          "icon": null,
+          "position": 0,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000001/content"
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000001",
+          "kind": "page",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "document page",
+          "icon": null,
+          "position": 0,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000001/content"
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000001",
+          "kind": "page",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "document page",
+          "icon": null,
+          "position": 0,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000001/content"
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000001",
+          "kind": "page",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "document page",
+          "icon": null,
+          "position": 0,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000001/content"
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000001",
+          "kind": "page",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "document page",
+          "icon": null,
+          "position": 0,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000001/content"
+      }
+    }
+  },
+  "page/file": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000000a",
+          "kind": "page",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "File page",
+          "icon": null,
+          "position": 1,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-00000000000b",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download",
+          "annotate"
+        ]
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000000a",
+          "kind": "page",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "File page",
+          "icon": null,
+          "position": 1,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-00000000000b",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download",
+          "annotate"
+        ]
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000000a",
+          "kind": "page",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "File page",
+          "icon": null,
+          "position": 1,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-00000000000b",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download",
+          "annotate"
+        ]
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000000a",
+          "kind": "page",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "File page",
+          "icon": null,
+          "position": 1,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-00000000000b",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download"
+        ]
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000000a",
+          "kind": "page",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "File page",
+          "icon": null,
+          "position": 1,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-00000000000b",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download",
+          "annotate"
+        ]
+      }
+    }
+  },
+  "page/notebook": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000004",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "notebook page",
+          "icon": null,
+          "position": 2,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000004/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000004",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "notebook page",
+          "icon": null,
+          "position": 2,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000004/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000004",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "notebook page",
+          "icon": null,
+          "position": 2,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000004/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000004",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "notebook page",
+          "icon": null,
+          "position": 2,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000004/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000004",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "notebook page",
+          "icon": null,
+          "position": 2,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000004/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000004/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      }
+    }
+  },
+  "page/whiteboard": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000005",
+          "kind": "page",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "whiteboard page",
+          "icon": null,
+          "position": 3,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000005/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000005"
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000005",
+          "kind": "page",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "whiteboard page",
+          "icon": null,
+          "position": 3,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000005/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000005"
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000005",
+          "kind": "page",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "whiteboard page",
+          "icon": null,
+          "position": 3,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000005/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000005"
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000005",
+          "kind": "page",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "whiteboard page",
+          "icon": null,
+          "position": 3,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000005/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000005"
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000005",
+          "kind": "page",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "whiteboard page",
+          "icon": null,
+          "position": 3,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000005/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000005/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000005"
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      }
+    }
+  },
+  "page/future-format": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001e",
+          "kind": "page",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-format page",
+          "icon": null,
+          "position": 4,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001e",
+          "kind": "page",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-format page",
+          "icon": null,
+          "position": 4,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001e",
+          "kind": "page",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-format page",
+          "icon": null,
+          "position": 4,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001e",
+          "kind": "page",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-format page",
+          "icon": null,
+          "position": 4,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001e",
+          "kind": "page",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-format page",
+          "icon": null,
+          "position": 4,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    }
+  },
+  "page/future-version": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000006",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-version page",
+          "icon": null,
+          "position": 5,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000006/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000006",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-version page",
+          "icon": null,
+          "position": 5,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000006/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000006",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-version page",
+          "icon": null,
+          "position": 5,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000006/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000006",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-version page",
+          "icon": null,
+          "position": 5,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000006/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000006",
+          "kind": "page",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "future-version page",
+          "icon": null,
+          "position": 5,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000006/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000006/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      }
+    }
+  },
+  "row/document": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "kind": "row",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "document row",
+          "icon": null,
+          "position": 0,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000007/content"
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "pageType": "document",
+          "title": "document row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "document row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "full",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "kind": "row",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "document row",
+          "icon": null,
+          "position": 0,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000007/content"
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "pageType": "document",
+          "title": "document row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "document row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "editor",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "kind": "row",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "document row",
+          "icon": null,
+          "position": 0,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000007/content"
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "pageType": "document",
+          "title": "document row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "document row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "kind": "row",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "document row",
+          "icon": null,
+          "position": 0,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000007/content"
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "pageType": "document",
+          "title": "document row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "document row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "viewer",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "kind": "row",
+          "pageType": "document",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "document row",
+          "icon": null,
+          "position": 0,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "document",
+        "schemaVersion": 1,
+        "content": "/api/pages/b0000000-0000-4000-8000-000000000007/content"
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000007",
+          "pageType": "document",
+          "title": "document row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "document row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    }
+  },
+  "row/file": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "File row",
+          "icon": null,
+          "position": 1,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-000000000015",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download",
+          "annotate"
+        ]
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "pageType": "file",
+          "title": "File row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "File row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "full",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "File row",
+          "icon": null,
+          "position": 1,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-000000000015",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download",
+          "annotate"
+        ]
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "pageType": "file",
+          "title": "File row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "File row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "editor",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "File row",
+          "icon": null,
+          "position": 1,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-000000000015",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download",
+          "annotate"
+        ]
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "pageType": "file",
+          "title": "File row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "File row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "File row",
+          "icon": null,
+          "position": 1,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-000000000015",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download"
+        ]
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "pageType": "file",
+          "title": "File row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "File row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "viewer",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "File row",
+          "icon": null,
+          "position": 1,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "file",
+        "schemaVersion": 1,
+        "revision": 1,
+        "attachmentId": "f0000000-0000-4000-8000-000000000015",
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "size": 652,
+        "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "pageCount": 1,
+        "actions": [
+          "download",
+          "annotate"
+        ]
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-000000000014",
+          "pageType": "file",
+          "title": "File row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "File row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    }
+  },
+  "row/notebook": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "notebook row",
+          "icon": null,
+          "position": 2,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000013/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "pageType": "notebook",
+          "title": "notebook row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "notebook row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "full",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "notebook row",
+          "icon": null,
+          "position": 2,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000013/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "pageType": "notebook",
+          "title": "notebook row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "notebook row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "editor",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "notebook row",
+          "icon": null,
+          "position": 2,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000013/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "pageType": "notebook",
+          "title": "notebook row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "notebook row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "notebook row",
+          "icon": null,
+          "position": 2,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000013/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "pageType": "notebook",
+          "title": "notebook row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "notebook row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "viewer",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "notebook row",
+          "icon": null,
+          "position": 2,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000013/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000013/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000013",
+          "pageType": "notebook",
+          "title": "notebook row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "notebook row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    }
+  },
+  "row/whiteboard": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "whiteboard row",
+          "icon": null,
+          "position": 3,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000014/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000014"
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "pageType": "whiteboard",
+          "title": "whiteboard row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "whiteboard row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "full",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "whiteboard row",
+          "icon": null,
+          "position": 3,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000014/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000014"
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "pageType": "whiteboard",
+          "title": "whiteboard row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "whiteboard row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "editor",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "whiteboard row",
+          "icon": null,
+          "position": 3,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000014/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000014"
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "pageType": "whiteboard",
+          "title": "whiteboard row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "whiteboard row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "whiteboard row",
+          "icon": null,
+          "position": 3,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000014/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000014"
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "pageType": "whiteboard",
+          "title": "whiteboard row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "whiteboard row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "viewer",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "kind": "row",
+          "pageType": "whiteboard",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "whiteboard row",
+          "icon": null,
+          "position": 3,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "whiteboard",
+        "schemaVersion": 1,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000014/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000014/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": "b0000000-0000-4000-8000-000000000014"
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000014",
+          "pageType": "whiteboard",
+          "title": "whiteboard row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "whiteboard row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    }
+  },
+  "row/future-format": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "kind": "row",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-format row",
+          "icon": null,
+          "position": 4,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "pageType": "future-format",
+          "title": "future-format row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-format row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "full",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "kind": "row",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-format row",
+          "icon": null,
+          "position": 4,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "pageType": "future-format",
+          "title": "future-format row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-format row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "editor",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "kind": "row",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-format row",
+          "icon": null,
+          "position": 4,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "pageType": "future-format",
+          "title": "future-format row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-format row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "kind": "row",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-format row",
+          "icon": null,
+          "position": 4,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "pageType": "future-format",
+          "title": "future-format row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-format row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "viewer",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "kind": "row",
+          "pageType": "future-format",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-format row",
+          "icon": null,
+          "position": 4,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "future-format",
+        "schemaVersion": 1,
+        "unsupported": true
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "f0000000-0000-4000-8000-00000000001f",
+          "pageType": "future-format",
+          "title": "future-format row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-format row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    }
+  },
+  "row/future-version": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-version row",
+          "icon": null,
+          "position": 5,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000015/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "pageType": "notebook",
+          "title": "future-version row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-version row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "full",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-version row",
+          "icon": null,
+          "position": 5,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000015/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": true
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "pageType": "notebook",
+          "title": "future-version row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-version row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "editor",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-version row",
+          "icon": null,
+          "position": 5,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000015/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "pageType": "notebook",
+          "title": "future-version row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-version row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-version row",
+          "icon": null,
+          "position": 5,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000008",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000015/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "pageType": "notebook",
+          "title": "future-version row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-version row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "viewer",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    },
+    "guest": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "kind": "row",
+          "pageType": "notebook",
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000008",
+          "title": "future-version row",
+          "icon": null,
+          "position": 5,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": "notebook",
+        "schemaVersion": 2,
+        "epoch": {
+          "incarnation": "1234567890abcdef1234567890abcdef",
+          "generation": 1
+        },
+        "seq": 1,
+        "surface": {
+          "manifest": "/api/pages/b0000000-0000-4000-8000-000000000015/surface",
+          "items": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/scopes/{scopeId}/items",
+          "ops": "/api/pages/b0000000-0000-4000-8000-000000000015/surface/ops",
+          "scopeCount": 1,
+          "itemCount": 0,
+          "boardScopeId": null
+        },
+        "actions": {
+          "read": true,
+          "edit": false,
+          "reason": "role"
+        }
+      },
+      "row": {
+        "properties": [
+          {
+            "id": "b0000000-0000-4000-8000-000000000009",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000010",
+            "name": "Tags",
+            "type": "multi_select",
+            "config": {
+              "options": []
+            },
+            "position": 1
+          },
+          {
+            "id": "b0000000-0000-4000-8000-000000000011",
+            "name": "Subject",
+            "type": "text",
+            "config": {},
+            "position": 2
+          }
+        ],
+        "row": {
+          "id": "b0000000-0000-4000-8000-000000000015",
+          "pageType": "notebook",
+          "title": "future-version row",
+          "icon": null,
+          "values": {
+            "b0000000-0000-4000-8000-000000000009": "future-version row",
+            "b0000000-0000-4000-8000-000000000010": null,
+            "b0000000-0000-4000-8000-000000000011": "Physics"
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "createdBy": "b0000000-0000-4000-8000-000000000012"
+        },
+        "role": "commenter",
+        "people": {},
+        "related": {},
+        "rollupTargets": {}
+      }
+    }
+  },
+  "structural/database": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000008",
+          "kind": "database",
+          "pageType": null,
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": null,
+          "title": "Lessons",
+          "icon": null,
+          "position": 1,
+          "role": "full",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": null,
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000008",
+          "kind": "database",
+          "pageType": null,
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": null,
+          "title": "Lessons",
+          "icon": null,
+          "position": 1,
+          "role": "editor",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": null,
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000008",
+          "kind": "database",
+          "pageType": null,
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": null,
+          "title": "Lessons",
+          "icon": null,
+          "position": 1,
+          "role": "commenter",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": null,
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000008",
+          "kind": "database",
+          "pageType": null,
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": null,
+          "title": "Lessons",
+          "icon": null,
+          "position": 1,
+          "role": "viewer",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": null,
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    }
+  },
+  "structural/block": {
+    "full": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000016",
+          "kind": "block",
+          "pageType": null,
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "",
+          "icon": null,
+          "position": 6,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": null,
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "editor": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000016",
+          "kind": "block",
+          "pageType": null,
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "",
+          "icon": null,
+          "position": 6,
+          "role": "editor",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": null,
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "commenter": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000016",
+          "kind": "block",
+          "pageType": null,
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "",
+          "icon": null,
+          "position": 6,
+          "role": "commenter",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": null,
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    },
+    "viewer": {
+      "frame": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000016",
+          "kind": "block",
+          "pageType": null,
+          "workspaceId": "b0000000-0000-4000-8000-000000000002",
+          "parentId": "b0000000-0000-4000-8000-000000000003",
+          "title": "",
+          "icon": null,
+          "position": 6,
+          "role": "viewer",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000003",
+              "kind": "page",
+              "title": "Notes",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        }
+      },
+      "body": {
+        "pageType": null,
+        "schemaVersion": 1,
+        "unsupported": true
+      }
+    }
+  }
+}

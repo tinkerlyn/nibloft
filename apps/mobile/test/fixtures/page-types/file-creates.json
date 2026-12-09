@@ -1,0 +1,243 @@
+{
+  "page": {
+    "request": {
+      "method": "POST",
+      "url": "/api/file-pages",
+      "headers": {
+        "content-type": "multipart/form-data; boundary=nibloft-mobile-fixture-boundary",
+        "idempotency-key": "fixture-page"
+      },
+      "fields": {
+        "workspaceId": "b0000000-0000-4000-8000-000000000001",
+        "title": "Course PDF"
+      },
+      "file": {
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "base64": "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCAxMDcgPj4Kc3RyZWFtCkJUIC9GMSAxOCBUZiA3MiA3MjAgVGQgKFF1aXR0YW5jZSBkZSBsb3llciBvY3RvYnJlKSBUaiAwIC0yOCBUZCAoTW9udGFudCA5NTAgZXVyb3MgY2hhcmdlcyBjb21wcmlzZXMpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAwMDAwMzk5IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNDY5CiUlRU9GCg=="
+      }
+    },
+    "created": {
+      "status": 201,
+      "body": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000002",
+          "kind": "page",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000001",
+          "parentId": null,
+          "title": "Course PDF",
+          "icon": null,
+          "position": 1,
+          "role": "full",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        },
+        "body": {
+          "pageType": "file",
+          "schemaVersion": 1,
+          "revision": 1,
+          "attachmentId": "b0000000-0000-4000-8000-000000000003",
+          "filename": "Lecture.pdf",
+          "mimeType": "application/pdf",
+          "size": 652,
+          "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+          "pageCount": 1,
+          "actions": [
+            "download",
+            "annotate"
+          ]
+        }
+      }
+    },
+    "replay": {
+      "status": 200,
+      "body": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000002",
+          "kind": "page",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000001",
+          "parentId": null,
+          "title": "Course PDF",
+          "icon": null,
+          "position": 1,
+          "role": "full",
+          "breadcrumb": [],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        },
+        "body": {
+          "pageType": "file",
+          "schemaVersion": 1,
+          "revision": 1,
+          "attachmentId": "b0000000-0000-4000-8000-000000000003",
+          "filename": "Lecture.pdf",
+          "mimeType": "application/pdf",
+          "size": 652,
+          "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+          "pageCount": 1,
+          "actions": [
+            "download",
+            "annotate"
+          ]
+        }
+      }
+    }
+  },
+  "row": {
+    "request": {
+      "method": "POST",
+      "url": "/api/file-pages",
+      "headers": {
+        "content-type": "multipart/form-data; boundary=nibloft-mobile-fixture-boundary",
+        "idempotency-key": "fixture-row"
+      },
+      "fields": {
+        "databaseId": "b0000000-0000-4000-8000-000000000004",
+        "title": "Course PDF"
+      },
+      "file": {
+        "filename": "Lecture.pdf",
+        "mimeType": "application/pdf",
+        "base64": "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCAxMDcgPj4Kc3RyZWFtCkJUIC9GMSAxOCBUZiA3MiA3MjAgVGQgKFF1aXR0YW5jZSBkZSBsb3llciBvY3RvYnJlKSBUaiAwIC0yOCBUZCAoTW9udGFudCA5NTAgZXVyb3MgY2hhcmdlcyBjb21wcmlzZXMpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAwMDAwMzk5IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNDY5CiUlRU9GCg=="
+      }
+    },
+    "created": {
+      "status": 201,
+      "body": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000005",
+          "kind": "row",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000001",
+          "parentId": "b0000000-0000-4000-8000-000000000004",
+          "title": "Course PDF",
+          "icon": null,
+          "position": 0,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000004",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        },
+        "body": {
+          "pageType": "file",
+          "schemaVersion": 1,
+          "revision": 1,
+          "attachmentId": "b0000000-0000-4000-8000-000000000006",
+          "filename": "Lecture.pdf",
+          "mimeType": "application/pdf",
+          "size": 652,
+          "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+          "pageCount": 1,
+          "actions": [
+            "download",
+            "annotate"
+          ]
+        }
+      }
+    },
+    "replay": {
+      "status": 200,
+      "body": {
+        "page": {
+          "id": "b0000000-0000-4000-8000-000000000005",
+          "kind": "row",
+          "pageType": "file",
+          "workspaceId": "b0000000-0000-4000-8000-000000000001",
+          "parentId": "b0000000-0000-4000-8000-000000000004",
+          "title": "Course PDF",
+          "icon": null,
+          "position": 0,
+          "role": "full",
+          "breadcrumb": [
+            {
+              "id": "b0000000-0000-4000-8000-000000000004",
+              "kind": "database",
+              "title": "Lessons",
+              "icon": null
+            }
+          ],
+          "description": "",
+          "fullWidth": false,
+          "propertiesView": "all",
+          "cover": null,
+          "coverPosition": 50,
+          "coverCredit": null,
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-01-02T03:04:05.000Z",
+          "home": false,
+          "template": false,
+          "locked": false
+        },
+        "body": {
+          "pageType": "file",
+          "schemaVersion": 1,
+          "revision": 1,
+          "attachmentId": "b0000000-0000-4000-8000-000000000006",
+          "filename": "Lecture.pdf",
+          "mimeType": "application/pdf",
+          "size": 652,
+          "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+          "pageCount": 1,
+          "actions": [
+            "download",
+            "annotate"
+          ]
+        }
+      }
+    }
+  },
+  "errors": {
+    "changed": {
+      "status": 409,
+      "body": {
+        "error": "idempotency_key_reused",
+        "message": "This Idempotency-Key is already in use for a different creation request."
+      }
+    },
+    "disabled": {
+      "status": 409,
+      "body": {
+        "pageType": "file",
+        "error": "page_type_disabled",
+        "message": "Creating pages of type file is turned off."
+      }
+    }
+  }
+}

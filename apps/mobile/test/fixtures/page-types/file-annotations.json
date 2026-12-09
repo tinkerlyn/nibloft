@@ -1,0 +1,499 @@
+{
+  "attachmentPath": "/api/attachments/f0000000-0000-4000-8000-000000000015",
+  "annotationPath": "/api/attachments/f0000000-0000-4000-8000-000000000015/annotations",
+  "info": {
+    "file": {
+      "id": "f0000000-0000-4000-8000-000000000015",
+      "filename": "Lecture.pdf",
+      "mimeType": "application/pdf",
+      "size": 652,
+      "sha256": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+      "pageCount": 1,
+      "url": "/api/attachments/f0000000-0000-4000-8000-000000000015",
+      "createdAt": "2026-01-02T03:04:05.000Z"
+    },
+    "page": {
+      "id": "f0000000-0000-4000-8000-000000000014",
+      "title": "File row",
+      "icon": null,
+      "kind": "row",
+      "pageType": "file"
+    },
+    "workspace": {
+      "id": "b0000000-0000-4000-8000-000000000002",
+      "name": "Personal space",
+      "kind": "personal"
+    },
+    "permissions": {
+      "role": "commenter",
+      "canAnnotate": true,
+      "canEditAll": false
+    }
+  },
+  "original": {
+    "status": 200,
+    "mimeType": "application/pdf",
+    "base64": "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9LaWRzIFszIDAgUl0gL0NvdW50IDEgPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCA2MTIgNzkyXSAvQ29udGVudHMgNCAwIFIgL1Jlc291cmNlcyA8PCAvRm9udCA8PCAvRjEgNSAwIFIgPj4gPj4gPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0xlbmd0aCAxMDcgPj4Kc3RyZWFtCkJUIC9GMSAxOCBUZiA3MiA3MjAgVGQgKFF1aXR0YW5jZSBkZSBsb3llciBvY3RvYnJlKSBUaiAwIC0yOCBUZCAoTW9udGFudCA5NTAgZXVyb3MgY2hhcmdlcyBjb21wcmlzZXMpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKNSAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCnhyZWYKMCA2CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAwOSAwMDAwMCBuIAowMDAwMDAwMDU4IDAwMDAwIG4gCjAwMDAwMDAxMTUgMDAwMDAgbiAKMDAwMDAwMDI0MSAwMDAwMCBuIAowMDAwMDAwMzk5IDAwMDAwIG4gCnRyYWlsZXIKPDwgL1NpemUgNiAvUm9vdCAxIDAgUiA+PgpzdGFydHhyZWYKNDY5CiUlRU9GCg=="
+  },
+  "before": {
+    "annotations": [],
+    "deleted": [],
+    "cursor": "0",
+    "full": true
+  },
+  "batch": {
+    "body": {
+      "operations": [
+        {
+          "op": "put",
+          "id": "f0000000-0000-4000-8000-00000000012d",
+          "body": {
+            "kind": "ink",
+            "color": "blue",
+            "baseRev": 0,
+            "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+            "anchor": {
+              "v": 1,
+              "pages": [
+                {
+                  "page": 0
+                }
+              ],
+              "strokes": [
+                {
+                  "tool": "pen",
+                  "color": "#1d4ed8",
+                  "width": 0.004,
+                  "points": [
+                    [
+                      0.1,
+                      0.1,
+                      0.5,
+                      0
+                    ],
+                    [
+                      0.12,
+                      0.11,
+                      0.6,
+                      16
+                    ]
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "op": "put",
+          "id": "f0000000-0000-4000-8000-00000000012e",
+          "body": {
+            "kind": "note",
+            "color": "yellow",
+            "baseRev": 0,
+            "anchor": {
+              "v": 1,
+              "pages": [
+                {
+                  "page": 0,
+                  "point": [
+                    0.2,
+                    0.3
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "op": "patch",
+          "id": "f0000000-0000-4000-8000-00000000012d",
+          "body": {
+            "baseRev": 0,
+            "comment": "Conflict with revision 1"
+          }
+        },
+        {
+          "op": "delete",
+          "id": "f0000000-0000-4000-8000-00000000012e",
+          "baseRev": 1
+        }
+      ]
+    },
+    "answer": {
+      "results": [
+        {
+          "id": "f0000000-0000-4000-8000-00000000012d",
+          "status": 200,
+          "annotation": {
+            "id": "f0000000-0000-4000-8000-00000000012d",
+            "attachmentId": "f0000000-0000-4000-8000-000000000015",
+            "kind": "ink",
+            "color": "blue",
+            "page": 0,
+            "anchor": {
+              "v": 1,
+              "pages": [
+                {
+                  "page": 0
+                }
+              ],
+              "strokes": [
+                {
+                  "tool": "pen",
+                  "color": "#1d4ed8",
+                  "width": 0.004,
+                  "points": [
+                    [
+                      0.1,
+                      0.1,
+                      0.5,
+                      0
+                    ],
+                    [
+                      0.12,
+                      0.11,
+                      0.6,
+                      16
+                    ]
+                  ]
+                }
+              ]
+            },
+            "comment": null,
+            "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+            "rev": 1,
+            "createdBy": "b0000000-0000-4000-8000-000000000018",
+            "createdByName": "Guest",
+            "updatedBy": "b0000000-0000-4000-8000-000000000018",
+            "createdAt": "2026-01-02T03:04:05.000Z",
+            "updatedAt": "2026-01-02T03:04:05.000Z",
+            "deletedAt": null
+          }
+        },
+        {
+          "id": "f0000000-0000-4000-8000-00000000012e",
+          "status": 200,
+          "annotation": {
+            "id": "f0000000-0000-4000-8000-00000000012e",
+            "attachmentId": "f0000000-0000-4000-8000-000000000015",
+            "kind": "note",
+            "color": "yellow",
+            "page": 0,
+            "anchor": {
+              "v": 1,
+              "pages": [
+                {
+                  "page": 0,
+                  "point": [
+                    0.2,
+                    0.3
+                  ]
+                }
+              ]
+            },
+            "comment": null,
+            "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+            "rev": 1,
+            "createdBy": "b0000000-0000-4000-8000-000000000018",
+            "createdByName": "Guest",
+            "updatedBy": "b0000000-0000-4000-8000-000000000018",
+            "createdAt": "2026-01-02T03:04:05.000Z",
+            "updatedAt": "2026-01-02T03:04:05.000Z",
+            "deletedAt": null
+          }
+        },
+        {
+          "id": "f0000000-0000-4000-8000-00000000012d",
+          "status": 409,
+          "error": "annotation_conflict",
+          "message": "This annotation was changed meanwhile.",
+          "annotation": {
+            "id": "f0000000-0000-4000-8000-00000000012d",
+            "attachmentId": "f0000000-0000-4000-8000-000000000015",
+            "kind": "ink",
+            "color": "blue",
+            "page": 0,
+            "anchor": {
+              "v": 1,
+              "pages": [
+                {
+                  "page": 0
+                }
+              ],
+              "strokes": [
+                {
+                  "tool": "pen",
+                  "color": "#1d4ed8",
+                  "width": 0.004,
+                  "points": [
+                    [
+                      0.1,
+                      0.1,
+                      0.5,
+                      0
+                    ],
+                    [
+                      0.12,
+                      0.11,
+                      0.6,
+                      16
+                    ]
+                  ]
+                }
+              ]
+            },
+            "comment": null,
+            "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+            "rev": 1,
+            "createdBy": "b0000000-0000-4000-8000-000000000018",
+            "createdByName": "Guest",
+            "updatedBy": "b0000000-0000-4000-8000-000000000018",
+            "createdAt": "2026-01-02T03:04:05.000Z",
+            "updatedAt": "2026-01-02T03:04:05.000Z",
+            "deletedAt": null
+          }
+        },
+        {
+          "id": "f0000000-0000-4000-8000-00000000012e",
+          "status": 200,
+          "annotation": {
+            "id": "f0000000-0000-4000-8000-00000000012e",
+            "attachmentId": "f0000000-0000-4000-8000-000000000015",
+            "kind": "note",
+            "color": "yellow",
+            "page": 0,
+            "anchor": {
+              "v": 1,
+              "pages": [
+                {
+                  "page": 0,
+                  "point": [
+                    0.2,
+                    0.3
+                  ]
+                }
+              ]
+            },
+            "comment": null,
+            "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+            "rev": 2,
+            "createdBy": "b0000000-0000-4000-8000-000000000018",
+            "createdByName": "Guest",
+            "updatedBy": "b0000000-0000-4000-8000-000000000018",
+            "createdAt": "2026-01-02T03:04:05.000Z",
+            "updatedAt": "2026-01-02T03:04:05.000Z",
+            "deletedAt": "2026-01-02T03:04:05.000Z"
+          }
+        }
+      ],
+      "cursor": "3"
+    }
+  },
+  "delta": {
+    "annotations": [
+      {
+        "id": "f0000000-0000-4000-8000-00000000012d",
+        "attachmentId": "f0000000-0000-4000-8000-000000000015",
+        "kind": "ink",
+        "color": "blue",
+        "page": 0,
+        "anchor": {
+          "v": 1,
+          "pages": [
+            {
+              "page": 0
+            }
+          ],
+          "strokes": [
+            {
+              "tool": "pen",
+              "color": "#1d4ed8",
+              "width": 0.004,
+              "points": [
+                [
+                  0.1,
+                  0.1,
+                  0.5,
+                  0
+                ],
+                [
+                  0.12,
+                  0.11,
+                  0.6,
+                  16
+                ]
+              ]
+            }
+          ]
+        },
+        "comment": null,
+        "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "rev": 1,
+        "createdBy": "b0000000-0000-4000-8000-000000000018",
+        "createdByName": "Guest",
+        "updatedBy": "b0000000-0000-4000-8000-000000000018",
+        "createdAt": "2026-01-02T03:04:05.000Z",
+        "updatedAt": "2026-01-02T03:04:05.000Z",
+        "deletedAt": null
+      }
+    ],
+    "deleted": [
+      "f0000000-0000-4000-8000-00000000012e"
+    ],
+    "cursor": "3",
+    "full": false
+  },
+  "full": {
+    "annotations": [
+      {
+        "id": "f0000000-0000-4000-8000-00000000012d",
+        "attachmentId": "f0000000-0000-4000-8000-000000000015",
+        "kind": "ink",
+        "color": "blue",
+        "page": 0,
+        "anchor": {
+          "v": 1,
+          "pages": [
+            {
+              "page": 0
+            }
+          ],
+          "strokes": [
+            {
+              "tool": "pen",
+              "color": "#1d4ed8",
+              "width": 0.004,
+              "points": [
+                [
+                  0.1,
+                  0.1,
+                  0.5,
+                  0
+                ],
+                [
+                  0.12,
+                  0.11,
+                  0.6,
+                  16
+                ]
+              ]
+            }
+          ]
+        },
+        "comment": null,
+        "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "rev": 1,
+        "createdBy": "b0000000-0000-4000-8000-000000000018",
+        "createdByName": "Guest",
+        "updatedBy": "b0000000-0000-4000-8000-000000000018",
+        "createdAt": "2026-01-02T03:04:05.000Z",
+        "updatedAt": "2026-01-02T03:04:05.000Z",
+        "deletedAt": null
+      }
+    ],
+    "deleted": [],
+    "cursor": "3",
+    "full": true
+  },
+  "expiredCursor": {
+    "annotations": [
+      {
+        "id": "f0000000-0000-4000-8000-00000000012d",
+        "attachmentId": "f0000000-0000-4000-8000-000000000015",
+        "kind": "ink",
+        "color": "blue",
+        "page": 0,
+        "anchor": {
+          "v": 1,
+          "pages": [
+            {
+              "page": 0
+            }
+          ],
+          "strokes": [
+            {
+              "tool": "pen",
+              "color": "#1d4ed8",
+              "width": 0.004,
+              "points": [
+                [
+                  0.1,
+                  0.1,
+                  0.5,
+                  0
+                ],
+                [
+                  0.12,
+                  0.11,
+                  0.6,
+                  16
+                ]
+              ]
+            }
+          ]
+        },
+        "comment": null,
+        "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "rev": 1,
+        "createdBy": "b0000000-0000-4000-8000-000000000018",
+        "createdByName": "Guest",
+        "updatedBy": "b0000000-0000-4000-8000-000000000018",
+        "createdAt": "2026-01-02T03:04:05.000Z",
+        "updatedAt": "2026-01-02T03:04:05.000Z",
+        "deletedAt": null
+      }
+    ],
+    "deleted": [],
+    "cursor": "3",
+    "full": true
+  },
+  "stalePutAfterPurge": {
+    "body": {
+      "kind": "note",
+      "anchor": {
+        "v": 1,
+        "pages": [
+          {
+            "page": 0,
+            "point": [
+              0.2,
+              0.3
+            ]
+          }
+        ]
+      },
+      "color": "yellow",
+      "baseRev": 1
+    },
+    "answer": {
+      "annotation": {
+        "id": "f0000000-0000-4000-8000-00000000012e",
+        "attachmentId": "f0000000-0000-4000-8000-000000000015",
+        "kind": "note",
+        "color": "yellow",
+        "page": 0,
+        "anchor": {
+          "v": 1,
+          "pages": [
+            {
+              "page": 0,
+              "point": [
+                0.2,
+                0.3
+              ]
+            }
+          ]
+        },
+        "comment": null,
+        "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+        "rev": 1,
+        "createdBy": "b0000000-0000-4000-8000-000000000018",
+        "createdByName": "Guest",
+        "updatedBy": "b0000000-0000-4000-8000-000000000018",
+        "createdAt": "2026-01-02T03:04:05.000Z",
+        "updatedAt": "2026-01-02T03:04:05.000Z",
+        "deletedAt": null
+      }
+    }
+  }
+}
