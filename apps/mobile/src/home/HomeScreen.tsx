@@ -4,9 +4,10 @@ import { useLinkTo, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { documentInputCheckRequested } from "../document/input/DocumentInputPrototypeScreen";
+import { t } from "../reuse/i18n";
 
 export function HomeScreen() {
-  const navigation = useNavigation<NativeStackNavigationProp<{ InkPrototype: undefined }>>();
+  const navigation = useNavigation<NativeStackNavigationProp<{ InkPrototype: undefined; About: undefined }>>();
   const linkTo = useLinkTo();
   useEffect(() => {
     if (!documentInputCheckRequested()) return;
@@ -29,6 +30,9 @@ export function HomeScreen() {
           </Pressable>
         </>
       )}
+      <Pressable accessibilityRole="button" onPress={() => navigation.navigate("About")}>
+        <Text style={styles.link}>{t("credits.about")}</Text>
+      </Pressable>
     </SafeAreaView>
   );
 }

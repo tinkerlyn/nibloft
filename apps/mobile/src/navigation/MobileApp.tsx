@@ -1,18 +1,22 @@
 import { createStaticNavigation, NavigationIndependentTree } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { nibloftAbout } from "../../modules/nibloft-about";
 import { nibloftCore } from "../../modules/nibloft-core";
 import { studyInk } from "../../modules/study-ink";
+import { AboutScreen } from "../about/AboutScreen";
 import { DocumentInputPrototypeScreen, useDocumentInputPrototype } from "../document/input/DocumentInputPrototypeScreen";
 import { HomeScreen } from "../home/HomeScreen";
 import { InkPrototypeCheckScreen, InkPrototypeScreen } from "../ink/InkPrototypeScreen";
 import { SmokeScreen } from "../smoke/SmokeScreen";
 
 const RootStack = createNativeStackNavigator({
+  initialRouteName: nibloftAbout.fixtureRequested() ? "About" : "Home",
   screenOptions: { headerShown: false },
   screens: {
     Home: { screen: HomeScreen, linking: "" },
     ...(__DEV__ ? { InkPrototype: { screen: InkPrototypeScreen, linking: "ink-prototype" } } : {}),
     DocumentInputPrototype: { screen: DocumentInputPrototypeScreen, if: useDocumentInputPrototype, linking: "debug/document-input" },
+    About: { screen: AboutScreen, linking: "about" },
   },
 });
 

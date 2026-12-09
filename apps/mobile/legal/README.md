@@ -86,24 +86,41 @@ cannot enumerate.
 
 ## Generate for a build
 
-The generator uses Node.js, pnpm and Ruby's standard YAML library. From the repository root, after
-`pnpm install --frozen-lockfile` and, for a build using pods, after generating the
-build's `Podfile.lock`:
+The generator uses Node.js, pnpm and Ruby's standard YAML library. After `pnpm install --frozen-lockfile`, run:
 
 ```sh
-node scripts/mobile-notices.mjs \
-  --lockfile pnpm-lock.yaml \
-  --workspace apps/mobile \
-  --podfile-lock apps/mobile/ios/Podfile.lock \
-  --inventory apps/mobile/legal/inventory.json \
-  --out-dir apps/mobile/legal/dist
+pnpm --filter @nibloft/mobile notices
 ```
 
-Omit `--podfile-lock` for builds that do not use CocoaPods. Pass `--source-url <url>` with the public, version-specific
-Corresponding Source URL for a distributed build. The default is the repository URL for local development.
+The output goes to the ignored `legal/dist/` directory. The Expo config plugin adds generation to the native
+bundle phase, which validates the real CocoaPods lock and copies the four generated files into the app's
+`NibloftLegal/` resource directory. A generation failure fails the Xcode build, including Debug.
 
-Bundle `THIRD-PARTY-NOTICES.txt`, `notices.json`, `LICENSE.txt` and `NOTICE.txt` from the generated directory as app
-resources. The About screen uses the bundled files for the Nootion and Boris Tronquoy credit, modification date,
-AGPL licence and warranty terms, and offline third-party notices. It links to the app build's source. Connection
-details show the connected server's own source URL. Include the same notices and inventory in the build's
-Corresponding Source archive.
+### Review the resolved pods
+
+[`pods.lock.yml`](pods.lock.yml) records every resolved root pod and version from the generated `ios/Podfile.lock`.
+The snapshot omits CocoaPods' generated paths, subspec duplication and checksums so the dependency changes are
+visible in review. The macOS build compares the snapshot with the real lock. The cross-platform mobile test checks
+the committed snapshot and the production JS closure against the policy and inventory.
+
+After an intentional change to the pod set, run `pnpm --filter @nibloft/mobile ios:prebuild` followed by
+`pnpm --filter @nibloft/mobile notices --update-pods`. Review the snapshot diff, update the exact entries and
+verbatim notices in `legal/`, then re-run `pnpm --filter @nibloft/mobile notices`. Commit the snapshot,
+inventory and notices together. React Native's prebuilt framework includes third-party libraries whose podspec
+facades carry React Native's MIT metadata. Use the actual library's licence when inventorying one of those pods.
+
+### Set the app build identity
+
+Export these values in the environment used for prebuild, notices generation and the native build.
+
+| Environment variable | Value |
+| --- | --- |
+| `NIBLOFT_APP_SOURCE_ARCHIVE_URL` | Public, immutable Corresponding Source archive URL for a distributed build. This takes precedence over the repository link. |
+| `NIBLOFT_APP_SOURCE_SHA` | Full 40-character commit SHA of the app build. Without an archive URL, the GitHub repository link points to this commit. |
+| `NIBLOFT_APP_SOURCE_URL` | Source repository URL. Defaults to `https://github.com/tinkerlyn/nibloft` for local development. |
+| `NIBLOFT_IOS_BUILD_NUMBER` | Native iOS build number set during Expo prebuild. Defaults to `1`. |
+
+The release workflow supplies the archive URL, commit and build number in `app-source.json`. About reads the app
+source from Expo's build config, the build number from the native bundle and the server source from the active
+instance's discovery descriptor. With no source inputs, About links to the repository and labels the build as a
+development build with an unknown commit. Licence and notice views read bundled resources.

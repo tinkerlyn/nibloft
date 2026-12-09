@@ -33,6 +33,13 @@ module.exports = function withIpad(config) {
       if (!bundle?.shellScript.includes(skipDebug)) throw new Error("Expo's Debug bundling phase changed.");
       bundle.shellScript = bundle.shellScript.replace(skipDebug, skipMetro);
     }
+    // This phase also runs for Metro Debug builds. Generate before React Native can skip JS embedding.
+    const notices = JSON.stringify(
+      '"$NODE_BINARY" "$PROJECT_ROOT/scripts/notices.mjs" --bundle-dir "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH" || exit $?\n\n',
+    ).slice(1, -1);
+    if (!bundle.shellScript.includes(notices)) {
+      bundle.shellScript = bundle.shellScript.replace(skipMetro, () => notices + skipMetro);
+    }
     return config;
   });
 };

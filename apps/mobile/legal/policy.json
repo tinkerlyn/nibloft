@@ -37,5 +37,108 @@
     "SSPL-1.0",
     "UNLICENSED"
   ],
-  "reviewedExceptions": []
+  "reviewedExceptions": [
+    {
+      "name": "fmt",
+      "version": "12.1.0",
+      "licence": "MIT WITH fmt-exception",
+      "reason": "The locked LICENSE includes the fmt exception and the full MIT terms."
+    },
+    {
+      "name": "graceful-fs",
+      "version": "4.2.12",
+      "licence": "BlueOak-1.0.0",
+      "reason": "The locked package declares the Blue Oak Model License and includes its licence text."
+    },
+    {
+      "name": "Hermes dtoa",
+      "version": "260318099.0.5",
+      "licence": "dtoa",
+      "reason": "The exact permission and attribution notice is in the linked dtoa source header."
+    },
+    {
+      "name": "Hermes LLVH",
+      "version": "260318099.0.5",
+      "licence": "Apache-2.0 WITH LLVM-exception",
+      "reason": "The locked LLVH licence includes the LLVM exception to Apache 2.0."
+    },
+    {
+      "name": "Hermes LLVH",
+      "version": "260318099.0.5",
+      "licence": "NCSA",
+      "reason": "The same LLVH file preserves the legacy LLVM and system interface notices."
+    },
+    {
+      "name": "lightningcss",
+      "version": "1.33.0",
+      "licence": "MPL-2.0",
+      "reason": "The locked Metro build dependency declares MPL 2.0 and includes its licence text."
+    },
+    {
+      "name": "lightningcss-darwin-arm64",
+      "version": "1.33.0",
+      "licence": "MPL-2.0",
+      "reason": "The locked Metro build dependency declares MPL 2.0 and includes its licence text."
+    },
+    {
+      "name": "lightningcss-darwin-x64",
+      "version": "1.33.0",
+      "licence": "MPL-2.0",
+      "reason": "The locked Metro build dependency declares MPL 2.0 and includes its licence text."
+    },
+    {
+      "name": "lightningcss-linux-arm-gnueabihf",
+      "version": "1.33.0",
+      "licence": "MPL-2.0",
+      "reason": "The locked Metro build dependency declares MPL 2.0 and includes its licence text."
+    },
+    {
+      "name": "lightningcss-linux-arm64-gnu",
+      "version": "1.33.0",
+      "licence": "MPL-2.0",
+      "reason": "The locked Metro build dependency declares MPL 2.0 and includes its licence text."
+    },
+    {
+      "name": "lightningcss-linux-arm64-musl",
+      "version": "1.33.0",
+      "licence": "MPL-2.0",
+      "reason": "The locked Metro build dependency declares MPL 2.0 and includes its licence text."
+    },
+    {
+      "name": "lightningcss-linux-x64-gnu",
+      "version": "1.33.0",
+      "licence": "MPL-2.0",
+      "reason": "The locked Metro build dependency declares MPL 2.0 and includes its licence text."
+    },
+    {
+      "name": "lightningcss-linux-x64-musl",
+      "version": "1.33.0",
+      "licence": "MPL-2.0",
+      "reason": "The locked Metro build dependency declares MPL 2.0 and includes its licence text."
+    },
+    {
+      "name": "minimatch",
+      "version": "10.2.6",
+      "licence": "BlueOak-1.0.0",
+      "reason": "The locked package declares the Blue Oak Model License and includes its licence text."
+    },
+    {
+      "name": "sax",
+      "version": "1.6.1",
+      "licence": "BlueOak-1.0.0",
+      "reason": "The locked package declares the Blue Oak Model License and includes its licence text."
+    },
+    {
+      "name": "SQLite",
+      "version": "3.53.3",
+      "licence": "blessing",
+      "reason": "The exact vendored header carries the SQLite authors’ public-domain dedication."
+    },
+    {
+      "name": "Unicode CLDR locale data",
+      "version": "49",
+      "licence": "Unicode-3.0",
+      "reason": "The pinned CLDR release declares Unicode License V3 for its data and includes the notice."
+    }
+  ]
 }

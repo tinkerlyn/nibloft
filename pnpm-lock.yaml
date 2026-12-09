@@ -70,6 +70,9 @@ importers:
       expo-build-properties:
         specifier: ~58.0.12
         version: 58.0.12(expo@58.1.2(@babel/core@7.29.7)(react-dom@19.3.1(react@19.3.0))(react-native@0.88.2(@babel/core@7.29.7)(@types/react@19.3.3)(react@19.3.0))(react@19.3.0)(typescript@6.0.3))
+      expo-constants:
+        specifier: ~58.0.16
+        version: 58.0.16(expo@58.1.2(@babel/core@7.29.7)(react-dom@19.3.1(react@19.3.0))(react-native@0.88.2(@babel/core@7.29.7)(@types/react@19.3.3)(react@19.3.0))(react@19.3.0)(typescript@6.0.3))(react-native@0.88.2(@babel/core@7.29.7)(@types/react@19.3.3)(react@19.3.0))(typescript@6.0.3)
       expo-crypto:
         specifier: ~58.0.9
         version: 58.0.9(expo@58.1.2(@babel/core@7.29.7)(react-dom@19.3.1(react@19.3.0))(react-native@0.88.2(@babel/core@7.29.7)(@types/react@19.3.3)(react@19.3.0))(react@19.3.0)(typescript@6.0.3))

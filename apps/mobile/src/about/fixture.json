@@ -1,0 +1,10 @@
+{
+  "build": {
+    "sourceArchiveUrl": "https://archive.example.org/nibloft/89abcdef0123456789abcdef0123456789abcdef.tar.gz",
+    "commit": "89abcdef0123456789abcdef0123456789abcdef"
+  },
+  "instance": {
+    "issuer": "https://ipad-fixture.example.net",
+    "sourceCodeUrl": "https://code.example.net/fixture/instance-source"
+  }
+}

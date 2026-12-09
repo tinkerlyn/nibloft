@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { readPolicy, requiredText, selectLicence } from "./mobile-licence-policy.mjs";
+import { lockedPods, readLockfile } from "./mobile-lockfiles.mjs";
 import { packageNotices } from "./package-notices.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -70,38 +71,6 @@ function inventoryNotices(component, inventoryDir) {
     if (!text || text.includes("\0")) throw new Error(`${label}: missing or invalid notice text in ${name}`);
     return { file: name, text };
   });
-}
-
-// CocoaPods uses Ruby's YAML library for its lockfile. Use it for both locks so
-// quoted keys, flow mappings and CocoaPods' symbol keys are read consistently.
-function readLockfile(file) {
-  try {
-    return JSON.parse(
-      execFileSync(
-        "ruby",
-        ["-rjson", "-ryaml", "-e", "print JSON.generate(YAML.safe_load(File.read(ARGV.fetch(0)), permitted_classes: [Symbol]))", "--", file],
-        { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
-      ),
-    );
-  } catch (error) {
-    throw new Error(`Cannot read ${file} with Ruby YAML: ${error.stderr?.trim().split("\n")[0] || error.message}`);
-  }
-}
-
-function lockedPods(file) {
-  const lock = readLockfile(file);
-  if (!lock?.PODS && lock?.COCOAPODS && !lock.DEPENDENCIES && !lock["SPEC CHECKSUMS"]) return [];
-  if (!Array.isArray(lock?.PODS)) throw new Error(`${file}: missing or invalid PODS section`);
-  const pods = new Map();
-  for (const entry of lock.PODS) {
-    const [spec] = typeof entry === "string" ? [entry] : Object.keys(entry ?? {});
-    const match = /^([\w.+-]+)(?:\/[\w./+-]+)? \(([\w.+-]+)\)$/.exec(spec);
-    if (!match) throw new Error(`${file}: invalid locked pod ${JSON.stringify(entry)}`);
-    const [, name, version] = match;
-    const component = { kind: "pod", name, version };
-    pods.set(componentKey(component), component);
-  }
-  return [...pods.values()];
 }
 
 const dependencyMaps = (item) => [item.dependencies, item.optionalDependencies];
@@ -289,8 +258,17 @@ function main() {
   };
   const inventory = readInventory(inventoryFile);
   if (values["podfile-lock"]) {
+    const resolved = new Set();
     for (const component of lockedPods(absolute("podfile-lock"))) {
-      if (!inventory.has(componentKey(component))) throw new Error(`${componentLabel(component)}: missing from the mobile inventory`);
+      const key = componentKey(component);
+      if (!inventory.has(key))
+        throw new Error(`${componentLabel(component)}: missing from the mobile inventory. Add its exact version and notice files to ${inventoryFile}`);
+      resolved.add(key);
+    }
+    for (const [key, component] of inventory) {
+      if (component.kind === "pod" && !resolved.has(key)) {
+        throw new Error(`${componentLabel(component)}: no longer resolved. Remove its entry from ${inventoryFile}`);
+      }
     }
   }
 

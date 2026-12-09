@@ -1,5 +1,6 @@
 /.expo/
 /.ios-build/
+/legal/dist/
 /ios/
 /android/
 /.env*

@@ -1,0 +1,2 @@
+  "author": "Evert Pot <me@evertpot.com>",
+  "license": "MIT",

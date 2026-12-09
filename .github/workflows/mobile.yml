@@ -7,6 +7,12 @@ on:
       - "packages/shared/**"
       - "packages/surface/**"
       - "pnpm-lock.yaml"
+      - "scripts/mobile-lockfiles.mjs"
+      - "scripts/mobile-notices.mjs"
+      - "scripts/mobile-licence-policy.mjs"
+      - "scripts/package-notices.mjs"
+      - "LICENSE"
+      - "NOTICE.md"
       - ".github/workflows/mobile.yml"
   push:
     branches: [main]
@@ -15,6 +21,12 @@ on:
       - "packages/shared/**"
       - "packages/surface/**"
       - "pnpm-lock.yaml"
+      - "scripts/mobile-lockfiles.mjs"
+      - "scripts/mobile-notices.mjs"
+      - "scripts/mobile-licence-policy.mjs"
+      - "scripts/package-notices.mjs"
+      - "LICENSE"
+      - "NOTICE.md"
       - ".github/workflows/mobile.yml"
 
 permissions:
@@ -52,11 +64,14 @@ jobs:
           NIBLOFT_INK_REUSE_RELEASE: "1"
       - run: pnpm --filter @nibloft/mobile ios:runtime-tests
       - run: pnpm --filter @nibloft/mobile exec node scripts/ios.mjs document-input
+      - run: pnpm --filter @nibloft/mobile ios:about-check
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: ipad-smoke-result
-          path: apps/mobile/.ios-build/smoke-result.json
+          path: |
+            apps/mobile/.ios-build/smoke-result.json
+            apps/mobile/.ios-build/about-result.json
           include-hidden-files: true
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
