@@ -1,0 +1,330 @@
+[
+  {
+    "reason": "title",
+    "message": "send",
+    "value": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300,
+      "title": "Quarterly review"
+    }
+  },
+  {
+    "reason": "body",
+    "message": "send",
+    "value": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300,
+      "body": "New reply from Alex"
+    }
+  },
+  {
+    "reason": "free text",
+    "message": "send",
+    "value": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300,
+      "note": "Open the project page"
+    }
+  },
+  {
+    "reason": "server-chosen event handle",
+    "message": "send",
+    "value": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300,
+      "eventHandle": "a2k_71zcevEr5uQPVF5FOCaEiaQ4doNv"
+    }
+  },
+  {
+    "reason": "server-chosen priority",
+    "message": "send",
+    "value": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300,
+      "priority": "prompt"
+    }
+  },
+  {
+    "reason": "wrong-length idempotency key",
+    "message": "send",
+    "value": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "UGFnZQ",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300
+    }
+  },
+  {
+    "reason": "padded idempotency key",
+    "message": "send",
+    "value": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg==",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300
+    }
+  },
+  {
+    "reason": "standard base64 alphabet",
+    "message": "send",
+    "value": {
+      "capabilityId": "+/GNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300
+    }
+  },
+  {
+    "reason": "unknown alert kind",
+    "message": "send",
+    "value": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+      "kind": "page_shared",
+      "expiresAt": 1800000300
+    }
+  },
+  {
+    "reason": "fractional time",
+    "message": "send",
+    "value": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300.5
+    }
+  },
+  {
+    "reason": "unknown nested field",
+    "message": "start",
+    "value": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "target": {
+        "environment": "production",
+        "topic": "dev.nibloft.ipad",
+        "deviceToken": "_aGNznxyZr8bBgP_HbL2iNjK7EVDEZ36vCb6ylzkjhI",
+        "account": "Alex"
+      },
+      "replaces": null
+    }
+  },
+  {
+    "reason": "device clock instead of a relay nonce",
+    "message": "start",
+    "value": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "target": {
+        "environment": "production",
+        "topic": "dev.nibloft.ipad",
+        "deviceToken": "_aGNznxyZr8bBgP_HbL2iNjK7EVDEZ36vCb6ylzkjhI"
+      },
+      "replaces": null,
+      "validUntil": 1800000060
+    }
+  },
+  {
+    "reason": "APNs token of 257 bytes",
+    "message": "start",
+    "value": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "target": {
+        "environment": "production",
+        "topic": "dev.nibloft.ipad",
+        "deviceToken": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+      },
+      "replaces": null
+    }
+  },
+  {
+    "reason": "topic of 129 bytes",
+    "message": "start",
+    "value": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "target": {
+        "environment": "production",
+        "topic": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "deviceToken": "_aGNznxyZr8bBgP_HbL2iNjK7EVDEZ36vCb6ylzkjhI"
+      },
+      "replaces": null
+    }
+  },
+  {
+    "reason": "identity installation key",
+    "message": "prepare",
+    "value": {
+      "installationId": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  {
+    "reason": "order-8 installation key",
+    "message": "start",
+    "value": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "xxdqcD1N2E-6PAt2DRBnDyogU_osOczGTsf9d5KsA3o",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "target": {
+        "environment": "production",
+        "topic": "dev.nibloft.ipad",
+        "deviceToken": "_aGNznxyZr8bBgP_HbL2iNjK7EVDEZ36vCb6ylzkjhI"
+      },
+      "replaces": null
+    }
+  },
+  {
+    "reason": "non-canonical installation key",
+    "message": "commit",
+    "value": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "9v_______________________________________38",
+      "instanceId": "f840e641efcc4ab29ed81aae65134802",
+      "intentId": "LA8sdcPjmCdlj2hkOMs38FSq44MWtnS5",
+      "grant": "Yb-V6s0AuHgv3AElzoI9ZBUG2_k_K9-FxJgLssz91I4"
+    }
+  },
+  {
+    "reason": "mixed-order instance key",
+    "message": "intent",
+    "value": {
+      "instanceHandle": "AWnTwC8-3RIcr74d_UXEz0qsIWp5425jJkGfKmVNLUY",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "instanceId": "f840e641efcc4ab29ed81aae65134802",
+      "intentId": "LA8sdcPjmCdlj2hkOMs38FSq44MWtnS5",
+      "expiresAt": 1800000600
+    }
+  },
+  {
+    "reason": "small-order instance key",
+    "message": "revoke",
+    "value": {
+      "instanceHandle": "7P_______________________________________38",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw"
+    }
+  },
+  {
+    "reason": "off-curve instance key",
+    "message": "capability",
+    "value": {
+      "instanceHandle": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "expiresAt": 1800604800
+    }
+  },
+  {
+    "reason": "proof without a receipt",
+    "message": "proof",
+    "value": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw"
+    }
+  },
+  {
+    "reason": "proof carrying the secret",
+    "message": "proof",
+    "value": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "tokenProof": "zxdGaBgHjrjrzzFEG9wCe5zo5WRzrSA4BPSddTBI-74"
+    }
+  },
+  {
+    "reason": "challenge without the installation key",
+    "message": "challenge",
+    "value": {
+      "aps": {
+        "content-available": 1
+      },
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "secret": "zxdGaBgHjrjrzzFEG9wCe5zo5WRzrSA4BPSddTBI-74"
+    }
+  },
+  {
+    "reason": "alert with mutable content",
+    "message": "alert",
+    "value": {
+      "aps": {
+        "alert": {
+          "loc-key": "PUSH_REMINDER_DUE"
+        },
+        "sound": "default",
+        "thread-id": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "mutable-content": 1
+      },
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "eventHandle": "wkzt90ckPEXIMxnFiQ9l9pY4pQ6K2MJB"
+    }
+  },
+  {
+    "reason": "alert without the default sound",
+    "message": "alert",
+    "value": {
+      "aps": {
+        "alert": {
+          "loc-key": "PUSH_REMINDER_DUE"
+        },
+        "thread-id": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+      },
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "eventHandle": "wkzt90ckPEXIMxnFiQ9l9pY4pQ6K2MJB"
+    }
+  },
+  {
+    "reason": "alert with an instance handle",
+    "message": "alert",
+    "value": {
+      "aps": {
+        "alert": {
+          "loc-key": "PUSH_REMINDER_DUE"
+        },
+        "sound": "default",
+        "thread-id": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+      },
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "eventHandle": "wkzt90ckPEXIMxnFiQ9l9pY4pQ6K2MJB",
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc"
+    }
+  },
+  {
+    "reason": "alert thread for another installation",
+    "message": "alert",
+    "value": {
+      "aps": {
+        "alert": {
+          "loc-key": "PUSH_REMINDER_DUE"
+        },
+        "sound": "default",
+        "thread-id": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc"
+      },
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "eventHandle": "wkzt90ckPEXIMxnFiQ9l9pY4pQ6K2MJB"
+    }
+  },
+  {
+    "reason": "discovery minimum above maximum",
+    "message": "discovery",
+    "value": {
+      "contractVersion": 1,
+      "minContractVersion": 2
+    }
+  }
+]

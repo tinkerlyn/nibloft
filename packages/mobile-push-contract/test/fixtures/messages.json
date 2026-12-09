@@ -1,0 +1,268 @@
+{
+  "now": 1800000000,
+  "messages": {
+    "discovery": {
+      "contractVersion": 1,
+      "minContractVersion": 1
+    },
+    "nonceIssued": {
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "expiresAt": 1800000120,
+      "relayTime": 1800000000
+    },
+    "prepare": {
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+    },
+    "intent": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "instanceId": "f840e641efcc4ab29ed81aae65134802",
+      "intentId": "LA8sdcPjmCdlj2hkOMs38FSq44MWtnS5",
+      "expiresAt": 1800000600
+    },
+    "start": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "target": {
+        "environment": "production",
+        "topic": "dev.nibloft.ipad",
+        "deviceToken": "_aGNznxyZr8bBgP_HbL2iNjK7EVDEZ36vCb6ylzkjhI"
+      },
+      "replaces": null
+    },
+    "started": {
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "expiresAt": 1800000120
+    },
+    "challenge": {
+      "aps": {
+        "content-available": 1
+      },
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "secret": "zxdGaBgHjrjrzzFEG9wCe5zo5WRzrSA4BPSddTBI-74"
+    },
+    "proof": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "receipt": "FTB-khmC9SydrjZQqwJZZpzMDLX6uM0irUytL_N-VHk"
+    },
+    "grant": {
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "grant": "Yb-V6s0AuHgv3AElzoI9ZBUG2_k_K9-FxJgLssz91I4",
+      "expiresAt": 1800000120
+    },
+    "commit": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "instanceId": "f840e641efcc4ab29ed81aae65134802",
+      "intentId": "LA8sdcPjmCdlj2hkOMs38FSq44MWtnS5",
+      "grant": "Yb-V6s0AuHgv3AElzoI9ZBUG2_k_K9-FxJgLssz91I4"
+    },
+    "redeem": {
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "grant": "Yb-V6s0AuHgv3AElzoI9ZBUG2_k_K9-FxJgLssz91I4",
+      "expiresAt": 1800604800
+    },
+    "capability": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "expiresAt": 1800604800
+    },
+    "revoke": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw"
+    },
+    "revoked": {
+      "status": "revoked"
+    },
+    "send": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+      "kind": "reminder_due",
+      "expiresAt": 1800000300
+    },
+    "feedback": {
+      "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+      "validUntil": 1800000060
+    },
+    "alert": {
+      "aps": {
+        "alert": {
+          "loc-key": "PUSH_REMINDER_DUE"
+        },
+        "sound": "default",
+        "thread-id": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+      },
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "eventHandle": "wkzt90ckPEXIMxnFiQ9l9pY4pQ6K2MJB"
+    }
+  },
+  "sendExchanges": [
+    {
+      "note": "first request",
+      "now": 1800000000,
+      "request": {
+        "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+        "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+        "kind": "reminder_due",
+        "expiresAt": 1800000300
+      },
+      "signature": "BKBulttmwyeVAWiOaLjhmBQRbJAvsp3xO3y7nVa6DHTNtTr-4Nb28gLF5CBI9q8kj1n_m8JoReUniF_DBED4BA",
+      "response": {
+        "status": "accepted",
+        "eventHandle": "wkzt90ckPEXIMxnFiQ9l9pY4pQ6K2MJB"
+      }
+    },
+    {
+      "note": "retry after a lost response, unchanged",
+      "now": 1800000020,
+      "request": {
+        "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+        "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+        "kind": "reminder_due",
+        "expiresAt": 1800000300
+      },
+      "signature": "BKBulttmwyeVAWiOaLjhmBQRbJAvsp3xO3y7nVa6DHTNtTr-4Nb28gLF5CBI9q8kj1n_m8JoReUniF_DBED4BA",
+      "response": {
+        "status": "deduplicated",
+        "eventHandle": "wkzt90ckPEXIMxnFiQ9l9pY4pQ6K2MJB"
+      }
+    },
+    {
+      "note": "retry with a new deadline under the same key",
+      "now": 1800000020,
+      "request": {
+        "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+        "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+        "kind": "reminder_due",
+        "expiresAt": 1800000240
+      },
+      "signature": "hlo2uv5-qvlOAos8rklpyG71XgFRB32IEtQCoSa6AkBmmi0nWxyzHaUKdGcioJRaXdTnHNbL2wgmHvIe__F6Bw",
+      "response": {
+        "status": "idempotency_conflict",
+        "relayTime": 1800000020
+      }
+    }
+  ],
+  "sendResponses": [
+    {
+      "status": "accepted",
+      "eventHandle": "wkzt90ckPEXIMxnFiQ9l9pY4pQ6K2MJB"
+    },
+    {
+      "status": "deduplicated",
+      "eventHandle": "wkzt90ckPEXIMxnFiQ9l9pY4pQ6K2MJB"
+    },
+    {
+      "status": "capability_unknown",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "capability_expired",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "capability_revoked",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "token_invalid",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "payload_rejected",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "idempotency_conflict",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "time_out_of_window",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "rate_limited",
+      "retryAfterSeconds": 30,
+      "relayTime": 1800000000
+    }
+  ],
+  "feedbackResponses": [
+    {
+      "status": "active"
+    },
+    {
+      "status": "capability_unknown",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "capability_expired",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "capability_revoked",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "token_invalid",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "payload_rejected",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "time_out_of_window",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "rate_limited",
+      "retryAfterSeconds": 30,
+      "relayTime": 1800000000
+    }
+  ],
+  "enrollmentErrors": [
+    {
+      "status": "enrollment_rejected",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "attempt_spent",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "route_unavailable",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "installation_limit",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "capability_mismatch",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "nonce_invalid",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "payload_rejected",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "time_out_of_window",
+      "relayTime": 1800000000
+    },
+    {
+      "status": "rate_limited",
+      "retryAfterSeconds": 30,
+      "relayTime": 1800000000
+    }
+  ]
+}

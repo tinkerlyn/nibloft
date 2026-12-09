@@ -1,0 +1,498 @@
+{
+  "seeds": {
+    "server": "9d61b19deffd5a60ba844af492ec2cc444449c5697b326919703bac031cae7f6",
+    "app": "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    "otherServer": "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
+  },
+  "publicKeys": {
+    "server": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+    "app": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+    "otherServer": "_FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU"
+  },
+  "vectors": {
+    "enrollment-start": {
+      "signer": "app",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "body": {
+        "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+        "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+        "target": {
+          "environment": "production",
+          "topic": "dev.nibloft.ipad",
+          "deviceToken": "_aGNznxyZr8bBgP_HbL2iNjK7EVDEZ36vCb6ylzkjhI"
+        },
+        "replaces": null
+      },
+      "canonical": "001f6e69626c6f66742d707573682f312f656e726f6c6c6d656e742d73746172740020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa94700203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c0020000000006b49d2000ff4091c73392b152daa4655fda3bb5bed0ec1c9e5f5411c000a70726f64756374696f6e00106465762e6e69626c6f66742e697061640020fda18dce7c7266bf1b0603ff1db2f688d8caec4543119dfabc26faca5ce48e120000",
+      "signature": "dUfj43DaWNBSmoU-kJV9opnQuHtv1235E8Kl9FdtpqE8Gr7pe1JJ31fwQdtK-IRFFXEiNF8FkRylD7vL54rUAQ"
+    },
+    "enrollment-proof": {
+      "signer": "app",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "body": {
+        "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+        "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+        "receipt": "FTB-khmC9SydrjZQqwJZZpzMDLX6uM0irUytL_N-VHk"
+      },
+      "canonical": "001f6e69626c6f66742d707573682f312f656e726f6c6c6d656e742d70726f6f660020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa94700203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c0020000000006b49d2000ff4091c73392b152daa4655fda3bb5bed0ec1c9e5f5411c002015307e921982f52c9dae3650ab0259669ccc0cb5fab8cd22ad4cad2ff37e5479",
+      "signature": "zXduQSALcpfAjZQbTCo1iCQ9pn2hzbc7SHSyXs76hJv9B-uNHFi5wP8p9L59VT3k1oTBIABOeI_uKaEfNLVzAA"
+    },
+    "registration-commit": {
+      "signer": "app",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "body": {
+        "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+        "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "instanceId": "f840e641efcc4ab29ed81aae65134802",
+        "intentId": "LA8sdcPjmCdlj2hkOMs38FSq44MWtnS5",
+        "grant": "Yb-V6s0AuHgv3AElzoI9ZBUG2_k_K9-FxJgLssz91I4"
+      },
+      "canonical": "00226e69626c6f66742d707573682f312f726567697374726174696f6e2d636f6d6d69740020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa94700203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c0020663834306536343165666363346162323965643831616165363531333438303200182c0f2c75c3e39827658f686438cb37f054aae38316b674b9002061bf95eacd00b8782fdc0125ce823d641506dbf93f2bdf85c4980bb2ccfdd48e",
+      "signature": "PE5EkTfH4z8yeDzHeahKvF7_dEs0e2jmJKFUXzBMaEYfhZ03-57AH289iLZpmlZBvG-wscnRg56gyDPQwwW7Cw"
+    },
+    "enrollment-redeem": {
+      "signer": "server",
+      "publicKey": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "body": {
+        "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "grant": "Yb-V6s0AuHgv3AElzoI9ZBUG2_k_K9-FxJgLssz91I4",
+        "expiresAt": 1800604800,
+        "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc"
+      },
+      "canonical": "00206e69626c6f66742d707573682f312f656e726f6c6c6d656e742d72656465656d0020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa94700203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c002061bf95eacd00b8782fdc0125ce823d641506dbf93f2bdf85c4980bb2ccfdd48e0008000000006b530c80",
+      "signature": "nddrsAHO2VvNpHIa18tsBd8_WKN4taYag_e71ZafdP_0omF5uSWiT_BKXCnicJCp8e-xr9vgpnkqVtgyikr8CA"
+    },
+    "app-revoke": {
+      "signer": "app",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "body": {
+        "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+        "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw"
+      },
+      "canonical": "00196e69626c6f66742d707573682f312f6170702d7265766f6b650020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa94700203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c0020000000006b49d2000ff4091c73392b152daa4655fda3bb5bed0ec1c9e5f5411c",
+      "signature": "d5zMrOsTiVrdz_0TMNFTrV8FHZSCMm61nanmfP9xq3QYjpThAgPT6dz_RklfOl5juwvGGjQRfx-kPRPOGUafAQ"
+    },
+    "sender-revoke": {
+      "signer": "server",
+      "publicKey": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "body": {
+        "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+        "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+        "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw"
+      },
+      "canonical": "001c6e69626c6f66742d707573682f312f73656e6465722d7265766f6b650020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa94700203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c0020000000006b49d2000ff4091c73392b152daa4655fda3bb5bed0ec1c9e5f5411c",
+      "signature": "SQWLyZuU0MkaxntSLSe4GU2B0UmEx2j6qF6zNOat4gDYNVbmjA9d23QaXbDDg5PLrc0q_xm2vfFy8xNmTVaGBw"
+    },
+    "send": {
+      "signer": "server",
+      "publicKey": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "body": {
+        "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+        "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg",
+        "kind": "reminder_due",
+        "expiresAt": 1800000300,
+        "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc"
+      },
+      "canonical": "00136e69626c6f66742d707573682f312f73656e640020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa947001826418d46390d0f7674255d95c42fcc919695e0f5f428fe4100106d07d0ad40b310b3b3272dce7c1be6be000c72656d696e6465725f6475650008000000006b49d32c",
+      "signature": "BKBulttmwyeVAWiOaLjhmBQRbJAvsp3xO3y7nVa6DHTNtTr-4Nb28gLF5CBI9q8kj1n_m8JoReUniF_DBED4BA"
+    },
+    "feedback": {
+      "signer": "server",
+      "publicKey": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "body": {
+        "capabilityId": "JkGNRjkND3Z0JV2VxC_MkZaV4PX0KP5B",
+        "validUntil": 1800000060,
+        "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc"
+      },
+      "canonical": "00176e69626c6f66742d707573682f312f666565646261636b0020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa947001826418d46390d0f7674255d95c42fcc919695e0f5f428fe410008000000006b49d23c",
+      "signature": "pOZ6hPSjDVAOhBzo9RfPZFZk9A_a1C39KfVdBUuIUF0-PXTGN3YbEDsmmnzTQUnUWHXVbDHbXV6P2v9spQPuCg"
+    }
+  },
+  "nonce": {
+    "relayKey": "85cbfb0c3dae34b17dc4bb224b5956a8db02100ca6ef3142fc446c1a86211b39",
+    "now": 1800000000,
+    "windowStart": 1800000000,
+    "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+    "expiresAt": 1800000120
+  },
+  "receipt": {
+    "secret": "zxdGaBgHjrjrzzFEG9wCe5zo5WRzrSA4BPSddTBI-74",
+    "start": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "nonce": "AAAAAGtJ0gAP9AkcczkrFS2qRlX9o7tb7Q7ByeX1QRw",
+      "target": {
+        "environment": "production",
+        "topic": "dev.nibloft.ipad",
+        "deviceToken": "_aGNznxyZr8bBgP_HbL2iNjK7EVDEZ36vCb6ylzkjhI"
+      },
+      "replaces": null
+    },
+    "canonical": "00216e69626c6f66742d707573682f312f656e726f6c6c6d656e742d7265636569707400203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c0020fda18dce7c7266bf1b0603ff1db2f688d8caec4543119dfabc26faca5ce48e1200106465762e6e69626c6f66742e69706164000a70726f64756374696f6e0020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa9470020000000006b49d2000ff4091c73392b152daa4655fda3bb5bed0ec1c9e5f5411c",
+    "receipt": "FTB-khmC9SydrjZQqwJZZpzMDLX6uM0irUytL_N-VHk"
+  },
+  "collapseId": {
+    "relayKey": "f61c70c1e55aac763b1664873485b3f7a04b469442acb675726b159052f5e285",
+    "input": {
+      "instanceHandle": "zanSUD_YF12GV9bko1cEqIDmPN_4HRgu4U_V1IQvqUc",
+      "installationId": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "idempotencyKey": "bQfQrUCzELOzJy3OfBvmvg"
+    },
+    "canonical": "001a6e69626c6f66742d707573682f312f636f6c6c617073652d69640020cda9d2503fd8175d8657d6e4a35704a880e63cdff81d182ee14fd5d4842fa94700203d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c00106d07d0ad40b310b3b3272dce7c1be6be",
+    "collapseId": "lS_QX8buASOJpq4tGWu4gL4aLq-K5X3W2n5_VbiOOGI"
+  },
+  "points": [
+    {
+      "name": "order 1 point (0·T8), canonical",
+      "encoding": "0100000000000000000000000000000000000000000000000000000000000000",
+      "verdict": "small_order"
+    },
+    {
+      "name": "order 1 point (0·T8), negative zero",
+      "encoding": "0100000000000000000000000000000000000000000000000000000000000080",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "order 1 point (0·T8), y + p, sign 0",
+      "encoding": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "order 1 point (0·T8), y + p, sign 1",
+      "encoding": "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "order 8 point (1·T8), canonical",
+      "encoding": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+      "verdict": "small_order"
+    },
+    {
+      "name": "order 4 point (2·T8), canonical",
+      "encoding": "0000000000000000000000000000000000000000000000000000000000000080",
+      "verdict": "small_order"
+    },
+    {
+      "name": "order 4 point (2·T8), y + p, sign 0",
+      "encoding": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "order 4 point (2·T8), y + p, sign 1",
+      "encoding": "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "order 8 point (3·T8), canonical",
+      "encoding": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+      "verdict": "small_order"
+    },
+    {
+      "name": "order 2 point (4·T8), canonical",
+      "encoding": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "small_order"
+    },
+    {
+      "name": "order 2 point (4·T8), negative zero",
+      "encoding": "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "order 8 point (5·T8), canonical",
+      "encoding": "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+      "verdict": "small_order"
+    },
+    {
+      "name": "order 4 point (6·T8), canonical",
+      "encoding": "0000000000000000000000000000000000000000000000000000000000000000",
+      "verdict": "small_order"
+    },
+    {
+      "name": "order 8 point (7·T8), canonical",
+      "encoding": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+      "verdict": "small_order"
+    },
+    {
+      "name": "y = 2 encoded as y + p, sign 0",
+      "encoding": "efffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 2 encoded as y + p, sign 1",
+      "encoding": "efffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 3 encoded as y + p, sign 0",
+      "encoding": "f0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 3 encoded as y + p, sign 1",
+      "encoding": "f0ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 4 encoded as y + p, sign 0",
+      "encoding": "f1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 4 encoded as y + p, sign 1",
+      "encoding": "f1ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 5 encoded as y + p, sign 0",
+      "encoding": "f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 5 encoded as y + p, sign 1",
+      "encoding": "f2ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 6 encoded as y + p, sign 0",
+      "encoding": "f3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 6 encoded as y + p, sign 1",
+      "encoding": "f3ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 7 encoded as y + p, sign 0",
+      "encoding": "f4ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 7 encoded as y + p, sign 1",
+      "encoding": "f4ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 8 encoded as y + p, sign 0",
+      "encoding": "f5ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 8 encoded as y + p, sign 1",
+      "encoding": "f5ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 9 encoded as y + p, sign 0",
+      "encoding": "f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 9 encoded as y + p, sign 1",
+      "encoding": "f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 10 encoded as y + p, sign 0",
+      "encoding": "f7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 10 encoded as y + p, sign 1",
+      "encoding": "f7ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 11 encoded as y + p, sign 0",
+      "encoding": "f8ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 11 encoded as y + p, sign 1",
+      "encoding": "f8ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 12 encoded as y + p, sign 0",
+      "encoding": "f9ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 12 encoded as y + p, sign 1",
+      "encoding": "f9ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 13 encoded as y + p, sign 0",
+      "encoding": "faffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 13 encoded as y + p, sign 1",
+      "encoding": "faffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 14 encoded as y + p, sign 0",
+      "encoding": "fbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 14 encoded as y + p, sign 1",
+      "encoding": "fbffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 15 encoded as y + p, sign 0",
+      "encoding": "fcffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 15 encoded as y + p, sign 1",
+      "encoding": "fcffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 16 encoded as y + p, sign 0",
+      "encoding": "fdffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 16 encoded as y + p, sign 1",
+      "encoding": "fdffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 17 encoded as y + p, sign 0",
+      "encoding": "feffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 17 encoded as y + p, sign 1",
+      "encoding": "feffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 18 encoded as y + p, sign 0",
+      "encoding": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "y = 18 encoded as y + p, sign 1",
+      "encoding": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "all ones",
+      "encoding": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "verdict": "non_canonical"
+    },
+    {
+      "name": "off curve (y = 2)",
+      "encoding": "0200000000000000000000000000000000000000000000000000000000000000",
+      "verdict": "not_on_curve"
+    },
+    {
+      "name": "app key plus order-8 torsion point",
+      "encoding": "0169d3c02f3edd121cafbe1dfd45c4cf4aac216a79e36e6326419f2a654d2d46",
+      "verdict": "mixed_order"
+    },
+    {
+      "name": "app key plus order-4 torsion point",
+      "encoding": "e16c0bbb8a9aed2119dd3057675579fca6a881f5b5ab6f09fad362f705ac11b3",
+      "verdict": "mixed_order"
+    },
+    {
+      "name": "app key plus order-2 torsion point",
+      "encoding": "b0bfe83c17bc76a56d48f558b2e481436367d330d13b69733f32aa0ed50b99f3",
+      "verdict": "mixed_order"
+    },
+    {
+      "name": "app key",
+      "encoding": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "verdict": "valid"
+    },
+    {
+      "name": "base point",
+      "encoding": "5866666666666666666666666666666666666666666666666666666666666666",
+      "verdict": "valid"
+    }
+  ],
+  "signatures": [
+    {
+      "name": "valid signature",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "message": "76616c6964",
+      "signature": "NoYo-G1_8MnxARUNiUx3iQB992-_bf_-BVNj_wZ9C2b3bqnJ3Kt-B3IPfOO5LOllbJ_O-v33MrYeoDfJ86RDBA",
+      "verdict": "valid",
+      "reason": "equation"
+    },
+    {
+      "name": "valid signature over a different message",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "message": "6f74686572",
+      "signature": "NoYo-G1_8MnxARUNiUx3iQB992-_bf_-BVNj_wZ9C2b3bqnJ3Kt-B3IPfOO5LOllbJ_O-v33MrYeoDfJ86RDBA",
+      "verdict": "invalid",
+      "reason": "equation"
+    },
+    {
+      "name": "S + L (non-canonical S)",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "message": "76616c6964",
+      "signature": "NoYo-G1_8MnxARUNiUx3iQB992-_bf_-BVNj_wZ9C2bkQp8m9w6RX0isc4aYJsh6bJ_O-v33MrYeoDfJ86RDFA",
+      "verdict": "invalid",
+      "reason": "signature non_canonical_s"
+    },
+    {
+      "name": "identity key, identity R, S = 0 (verifies for any message without the check)",
+      "publicKey": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "message": "616e79206d657373616765",
+      "signature": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "verdict": "invalid",
+      "reason": "key small_order"
+    },
+    {
+      "name": "order-8 key, order-2 R, S = 0",
+      "publicKey": "xxdqcD1N2E-6PAt2DRBnDyogU_osOczGTsf9d5KsA3o",
+      "message": "6f726465722d38206b65792030",
+      "signature": "7P_______________________________________38AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "verdict": "invalid",
+      "reason": "key small_order"
+    },
+    {
+      "name": "mixed-order key, k mod 8 = 0",
+      "publicKey": "AWnTwC8-3RIcr74d_UXEz0qsIWp5425jJkGfKmVNLUY",
+      "message": "6d69786564206b65792039",
+      "signature": "DgquXo3Kie3oYfd5gbHoezkq5Cd9zl5-9DeCONpEioa0sIgxW_voyC717SIf4SppTcWK8fpiAcClsTaxQ-o1Bw",
+      "verdict": "invalid",
+      "reason": "key mixed_order"
+    },
+    {
+      "name": "mixed-order key, k mod 8 = 3",
+      "publicKey": "AWnTwC8-3RIcr74d_UXEz0qsIWp5425jJkGfKmVNLUY",
+      "message": "6d69786564206b65792034",
+      "signature": "USSEW3dztqaJkYii1717dBIxILcV33i0v8cB6yxXThJIhz6LI4iGae3ezvAG_-F2-SB4I2qGM233B1ZmdfcxDQ",
+      "verdict": "invalid",
+      "reason": "key mixed_order"
+    },
+    {
+      "name": "honest key, mixed-order R",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "message": "6d697865642052",
+      "signature": "LJGYN2Tu-5_usrvj6OjXxSsYR7XaSHuTe3yb2WVEXBJDUISZG6Ir9NXIJ_WasalxNLEIshFxa4t2QMuR_pFJBw",
+      "verdict": "invalid",
+      "reason": "signature r_mixed_order"
+    },
+    {
+      "name": "honest key, identity R, S = k·a",
+      "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+      "message": "6964656e746974792052",
+      "signature": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD0tj7YbhhVWhC6lOz__g_yAyHequsJuaFvskvbuUczAg",
+      "verdict": "invalid",
+      "reason": "signature r_small_order"
+    }
+  ]
+}

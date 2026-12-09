@@ -2,6 +2,7 @@
 
 [Discovery](discovery.md) is the native client's first request. The mobile contract has its own version range.
 The installed server version in discovery is for display and diagnosis.
+[Push relay](push-relay.md) specifies iPad enrollment, delivery and the threat model.
 
 ## Compatibility
 
