@@ -1,0 +1,139 @@
+name: iPad Corresponding Source
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: App version at the selected commit
+        required: true
+        type: string
+      build_number:
+        description: iPad build number
+        required: true
+        type: string
+      publish:
+        description: Publish a GitHub release and verify the anonymous download
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      build_number:
+        required: true
+        type: string
+      publish:
+        type: boolean
+        default: false
+    outputs:
+      artifact_name:
+        description: Workflow artifact containing the archive, manifest, directions and app-source.json
+        value: ${{ jobs.package.outputs.artifact_name }}
+      commit:
+        description: Exact source and build commit
+        value: ${{ jobs.package.outputs.commit }}
+      published_source_url:
+        description: Archive URL after a successful anonymous verification when publish is enabled
+        value: ${{ jobs.publish.outputs.source_url }}
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact_name: ${{ steps.source.outputs.artifact_name }}
+      archive: ${{ steps.source.outputs.archive }}
+      commit: ${{ steps.source.outputs.commit }}
+      tag: ${{ steps.source.outputs.tag }}
+      source_url: ${{ steps.source.outputs.source_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test scripts/mobile-source-archive.test.mjs
+      - name: Package and verify source from this commit
+        id: source
+        env:
+          APP_VERSION: ${{ inputs.version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+        run: |
+          node scripts/mobile-source-archive.mjs --commit "$GITHUB_SHA" --version "$APP_VERSION" --build-number "$BUILD_NUMBER" --out-dir "$RUNNER_TEMP/ipad-source"
+          manifest="$RUNNER_TEMP/ipad-source/source-manifest.json"
+          archive=$(jq -er .archive "$manifest")
+          node scripts/mobile-source-archive.mjs --verify "$manifest" --archive "$RUNNER_TEMP/ipad-source/$archive" --rebuild-check
+          tag="ipad-v$APP_VERSION-$BUILD_NUMBER"
+          {
+            echo "artifact_name=$tag-source"
+            echo "archive=$archive"
+            echo "commit=$(jq -er .commit "$manifest")"
+            echo "tag=$tag"
+            echo "source_url=$(jq -er .NIBLOFT_APP_SOURCE_ARCHIVE_URL "$RUNNER_TEMP/ipad-source/app-source.json")"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.source.outputs.artifact_name }}
+          path: ${{ runner.temp }}/ipad-source/
+          if-no-files-found: error
+
+  publish:
+    if: inputs.publish
+    needs: package
+    concurrency:
+      group: ipad-source-publish-${{ needs.package.outputs.tag }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      source_url: ${{ steps.public_check.outputs.source_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.package.outputs.commit }}
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package.outputs.artifact_name }}
+          path: ${{ runner.temp }}/ipad-source
+      - name: Create the public source release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.package.outputs.tag }}
+          COMMIT: ${{ needs.package.outputs.commit }}
+          ARCHIVE: ${{ needs.package.outputs.archive }}
+        working-directory: ${{ runner.temp }}/ipad-source
+        run: |
+          test "$GITHUB_REPOSITORY" = tinkerlyn/nibloft
+          existing=$(git ls-remote --refs "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$TAG")
+          if [[ -n "$existing" ]]; then
+            echo "Source tag $TAG already exists. Use a new build number." >&2
+            exit 1
+          fi
+          gh release create "$TAG" "$ARCHIVE" source-manifest.json source-access.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$COMMIT" --latest=false \
+            --title "Nibloft for iPad source $TAG" --notes-file source-access.txt
+      - name: Verify the public download without credentials
+        id: public_check
+        env:
+          SOURCE_URL: ${{ needs.package.outputs.source_url }}
+        run: |
+          node scripts/mobile-source-archive.mjs --verify "$RUNNER_TEMP/ipad-source/source-manifest.json" --url "$SOURCE_URL"
+          echo "source_url=$SOURCE_URL" >> "$GITHUB_OUTPUT"

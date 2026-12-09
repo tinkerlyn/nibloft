@@ -2,6 +2,35 @@
 
 The combined app is AGPL-3.0-only. See the repository's [Licence](../../../LICENSE) and [Notice](../../../NOTICE.md).
 
+## Corresponding Source for a distributed build
+
+Run **iPad Corresponding Source** for the exact commit, app version and build number before sending a build to
+TestFlight or the App Store. It packages tracked files, generates the notices, verifies the archive, then runs a
+frozen pnpm install, mobile typecheck and iOS bundle export in a clean extraction. The artifact contains the archive,
+`source-manifest.json`, `source-access.txt` and `app-source.json`.
+
+The **Publish** input defaults to false. Enable it to make a public release tagged `ipad-v<version>-<build>` with the
+archive, manifest and directions. The workflow verifies the public download without credentials. Preserve each
+build's release and use a new build number for a different build. To verify a download yourself, download the
+manifest from the release and run this from a checkout of the repo.
+
+```sh
+node scripts/mobile-source-archive.mjs --verify source-manifest.json --url "$PUBLIC_ARCHIVE_URL"
+```
+
+To prepare the same files locally, use `--version <version> --build-number <build> --out-dir <directory>`. Add
+`--commit <revision>` to select a commit other than `HEAD`. Set `--base-url` or `NIBLOFT_SOURCE_BASE_URL` to the
+public directory that will serve the archive if you use another host. Run `--verify <manifest> --archive <path>
+--rebuild-check` to repeat the clean build. On a Mac with Xcode and CocoaPods, add `--native-build` to compile the
+unsigned simulator app too.
+
+TestFlight and App Store workflows must call `mobile-source.yml` with `publish: true` and `contents: write`. Make
+the distribution job depend on that workflow and require a nonempty `published_source_url` output. Check out the
+returned `commit` and set each key from `app-source.json` as an environment variable for Expo config and bundling.
+This gives About the archive URL and commit and sets the Expo iOS build number. Confirm About shows the same source
+and the build uses the same notice inputs before distributing it. Use `source-access.txt` for the public download
+and hash directions.
+
 ## Declare bundled inputs
 
 The generator follows the selected workspace's locked production JavaScript dependencies, including transitive and
