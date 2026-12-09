@@ -995,6 +995,7 @@ export const it: Catalogue = {
   "error.emptyCsv": "Il file non ha righe (la prima riga deve essere l'intestazione).",
   "error.fileNotFound": "File non trovato.",
   "error.fileTooLarge": "File troppo grande (max {max} MB).",
+  "error.cardImageUnreadable": "Scegli un'immagine PNG, JPEG, GIF, WebP o AVIF leggibile.",
   "error.forbidden": "Accesso negato.",
   "error.homePage": "La tua pagina iniziale non può essere spostata nel cestino.",
   "error.iconTooLarge": "L'immagine è troppo grande (al massimo 1 MB).",

@@ -997,6 +997,7 @@ export const de: Catalogue = {
   "error.emptyCsv": "Die Datei hat keine Zeilen (die erste Zeile muss die Kopfzeile sein).",
   "error.fileNotFound": "Datei nicht gefunden.",
   "error.fileTooLarge": "Datei zu groß (max. {max} MB).",
+  "error.cardImageUnreadable": "Wähle ein lesbares PNG-, JPEG-, GIF-, WebP- oder AVIF-Bild.",
   "error.forbidden": "Zugriff verweigert.",
   "error.homePage": "Deine Startseite kann nicht in den Papierkorb verschoben werden.",
   "error.iconTooLarge": "Das Bild ist zu groß (höchstens 1 MB).",

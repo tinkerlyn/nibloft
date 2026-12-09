@@ -10,12 +10,14 @@ export interface UploadedFile {
   url: string;
 }
 
-export async function uploadFile(pageId: string, file: File): Promise<UploadedFile> {
+export async function uploadFile(pageId: string, file: File, kind?: "card-image"): Promise<UploadedFile> {
   const form = new FormData();
   form.append("file", file, file.name);
-  const res = await fetch(`/api/pages/${pageId}/attachments`, { method: "POST", body: form, credentials: "same-origin" });
+  const query = kind ? `?kind=${kind}` : "";
+  const res = await fetch(`/api/pages/${pageId}/attachments${query}`, { method: "POST", body: form, credentials: "same-origin" });
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(res.status, data?.error ?? "error", data?.message ?? t("common.errorStatus", { status: res.status }));
+  if (!data?.attachment?.url) throw new Error(t("error.internal"));
   return data.attachment;
 }
 
@@ -46,13 +48,14 @@ export async function insertFiles(editor: Editor, pageId: string, files: File[],
   }
 }
 
-export function pickFiles(accept: string): Promise<File[]> {
+export function pickFiles(accept: string, multiple = true): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept = accept;
-    input.multiple = true;
+    input.multiple = multiple;
     input.onchange = () => resolve(Array.from(input.files ?? []));
+    input.oncancel = () => resolve([]);
     input.click();
   });
 }

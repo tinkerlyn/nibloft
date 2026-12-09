@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
+import sharp from "sharp";
 import { fetchModeOf, sendAttachment } from "../attachments.js";
 import { imageWidth, sendImageVariant } from "../image-variants.js";
 import { fileStore, streamToTemp } from "../files.js";
@@ -9,36 +10,66 @@ import { sha256OfFile } from "../pdf.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
-import { t } from "@nibloft/shared";
+import { IMAGE_WIDTHS, t } from "@nibloft/shared";
+
+const CARD_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
+
+async function prepareCardImage(source: string) {
+  const image = sharp(source, { failOn: "warning" });
+  try {
+    const { mediaType, pages } = await image.metadata();
+    if (!mediaType || !CARD_IMAGE_TYPES.has(mediaType)) throw new Error("Unsupported card image type");
+    // Keep multi-frame WebP as WebP so the animation is preserved.
+    if (mediaType !== "image/webp" || (pages ?? 1) > 1) return { mimeType: mediaType, png: null };
+    const maxWidth = IMAGE_WIDTHS.at(-1)!;
+    const png = await image.autoOrient().resize(maxWidth, maxWidth, { fit: "inside", withoutEnlargement: true }).png().toBuffer();
+    return { mimeType: "image/png", png };
+  } catch {
+    throw new HttpError(400, "bad_image", t("error.cardImageUnreadable"));
+  }
+}
 
 export const attachmentRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
   const dataDir = app.config.dataDir;
 
-  app.post<{ Params: { id: string } }>("/pages/:id/attachments", async (req) => {
+  app.post<{ Params: { id: string }; Querystring: { kind?: string } }>("/pages/:id/attachments", async (req) => {
     const user = requireUser(req);
     requirePageRole(db, user.id, req.params.id, "editor");
     const file = await req.file();
     if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
     const id = randomUUID();
     const store = fileStore(dataDir);
-    const tooLarge = () => new HttpError(413, "too_large", t("error.fileTooLarge", { max: app.config.maxUploadMb }));
+    const maxMb = app.config.maxUploadMb;
+    const tooLarge = () => new HttpError(413, "too_large", t("error.fileTooLarge", { max: maxMb }));
     const tmp = await streamToTemp(store, file.file, Infinity, tooLarge);
-    if (file.file.truncated) {
+    const converted = `${tmp.file}.png`;
+    const cardImage = req.query.kind === "card-image";
+    try {
+      if (file.file.truncated) throw tooLarge();
+      const prepared = cardImage ? await prepareCardImage(tmp.file) : null;
+      const mimeType = prepared?.mimeType ?? (file.mimetype || "application/octet-stream");
+      const source = prepared?.png ? converted : tmp.file;
+      let filename = (file.filename || "file").replace(/[\\/\r\n]/g, "_").slice(0, 255);
+      if (prepared?.png) {
+        if (prepared.png.length > maxMb * 1024 * 1024) throw tooLarge();
+        await fs.promises.writeFile(converted, prepared.png, { mode: 0o600 });
+        filename = `${filename.replace(/\.[^.]+$/, "").slice(0, 251) || "image"}.png`;
+      }
+      // Hashed while it is still on the disk: the file reader's annotations remember which version they were made on.
+      const sha256 = await sha256OfFile(source);
+      const size = await store.putFile(id, source, mimeType);
+      const row = db
+        .insert(attachments)
+        .values({ id, pageId: req.params.id, filename, mimeType, size, sha256, createdBy: user.id })
+        .returning()
+        .get();
+      app.extractor.wake();
+      return { attachment: { id: row.id, filename: row.filename, mimeType: row.mimeType, size: row.size, url: `/api/attachments/${row.id}` } };
+    } finally {
       await fs.promises.rm(tmp.file, { force: true });
-      throw tooLarge();
+      if (cardImage) await fs.promises.rm(converted, { force: true });
     }
-    // Hashed while it is still on the disk: the file reader's annotations remember which version they were made on.
-    const sha256 = await sha256OfFile(tmp.file);
-    const size = await store.putFile(id, tmp.file, file.mimetype || "application/octet-stream");
-    const filename = (file.filename || "file").replace(/[\\/\r\n]/g, "_").slice(0, 255);
-    const row = db
-      .insert(attachments)
-      .values({ id, pageId: req.params.id, filename, mimeType: file.mimetype || "application/octet-stream", size, sha256, createdBy: user.id })
-      .returning()
-      .get();
-    app.extractor.wake();
-    return { attachment: { id: row.id, filename: row.filename, mimeType: row.mimeType, size: row.size, url: `/api/attachments/${row.id}` } };
   });
 
   // `?w=640`: an image at most that wide, compressed (see image-variants.ts); the file as it is otherwise.

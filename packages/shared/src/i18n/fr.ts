@@ -998,6 +998,7 @@ export const fr: Messages = {
   "error.emptyCsv": "Le fichier ne contient aucune ligne (la première ligne doit être l'en-tête).",
   "error.fileNotFound": "Fichier introuvable.",
   "error.fileTooLarge": "Fichier trop volumineux (max {max} Mo).",
+  "error.cardImageUnreadable": "Choisissez une image PNG, JPEG, GIF, WebP ou AVIF valide.",
   "error.forbidden": "Accès refusé.",
   "error.homePage": "Votre page d'accueil ne peut pas être mise à la corbeille.",
   "error.iconTooLarge": "L'image est trop lourde (1 Mo maximum).",

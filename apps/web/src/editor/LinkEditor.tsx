@@ -16,6 +16,7 @@ import { hasTypedBody } from "../page-types/type";
 import { copyText } from "../lib/browser";
 import { Button, CancelButton, Modal } from "../components/ui";
 import { IconPanel, remember } from "../components/IconPicker";
+import { toast } from "../components/Toasts";
 import { pickFiles, uploadFile } from "./upload";
 import { LinkIcon } from "./LinkIcon";
 import {
@@ -448,6 +449,7 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
   const [preview, setPreview] = useState<LinkPreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [brokenImage, setBrokenImage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [iconAnchor, setIconAnchor] = useState<HTMLElement | null>(null);
   const closeRef = useRef<(() => void) | null>(null);
@@ -465,12 +467,18 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
     const p = await fetchPreview(url);
     setLoading(false);
     setPreview(p);
-    if (p) setDraft((d) => fillFromPreview({ ...d, style, href: url }, p, force));
+    if (p)
+      setDraft((d) => {
+        const filled = fillFromPreview({ ...d, style, href: url }, p, force);
+        // A preview request can finish after the user picks a new image.
+        return d.image === draft.image ? filled : { ...filled, image: d.image };
+      });
     else if (force) setError(t("link.previewFailed"));
   }
 
   function save(e: FormEvent) {
     e.preventDefault();
+    if (uploading) return;
     const url = normalizeHref(href);
     if (!url) return setError(t("link.invalid"));
     applyLink(editor.view, target, { ...draft, href: url });
@@ -479,14 +487,23 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
   }
 
   async function upload() {
-    const [file] = await pickFiles("image/png,image/jpeg,image/gif,image/webp,image/avif");
-    if (!file) return;
+    let file: File | undefined;
     setUploading(true);
-    setError(null);
     try {
-      set({ image: (await uploadFile(pageId, file)).url });
+      [file] = await pickFiles("image/png,image/jpeg,image/gif,image/webp,image/avif,.webp", false);
+      if (!file) return;
+      setError(null);
+      const { url } = await uploadFile(pageId, file, "card-image");
+      const image = new Image();
+      image.referrerPolicy = "no-referrer";
+      image.src = url;
+      await image.decode();
+      set({ image: url });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      toast({
+        text: t("editor.uploadFailed", { name: file?.name ?? t("link.image"), error: err instanceof Error ? err.message : String(err) }),
+        tone: "error",
+      });
     } finally {
       setUploading(false);
     }
@@ -528,7 +545,7 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
         <div>
           <div className="mb-1 flex items-center justify-between gap-2">
             <span className={label.replace("mb-1 ", "")}>{card ? t("link.title") : t("link.text")}</span>
-            <button type="button" className={small} onClick={() => void load(true)} disabled={loading || !href.trim()} title={t("link.fillHelp")}>
+            <button type="button" className={small} onClick={() => void load(true)} disabled={loading || uploading || !href.trim()} title={t("link.fillHelp")}>
               {loading ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />} {t("link.fill")}
             </button>
           </div>
@@ -604,11 +621,13 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
           <div>
             <span className={label}>{t("link.image")}</span>
             <div className="flex flex-wrap items-start gap-3">
-              {draft.image ? (
+              {draft.image && draft.image !== brokenImage ? (
                 <img
+                  key={draft.image}
                   src={draft.image}
                   alt=""
                   referrerPolicy="no-referrer"
+                  onError={() => setBrokenImage(draft.image)}
                   className="aspect-[1.91/1] w-40 rounded-md border border-neutral-200 object-cover dark:border-neutral-700"
                 />
               ) : (
@@ -623,18 +642,18 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
                 <button
                   type="button"
                   className={small}
-                  disabled={loading || !href.trim()}
+                  disabled={loading || uploading || !href.trim()}
                   onClick={async () => {
                     const url = normalizeHref(href);
                     const p = preview?.url === url ? preview : url ? await fetchPreview(url) : null;
-                    if (p?.image) set({ image: p.image });
+                    if (p?.image) setDraft((d) => (d.image === draft.image ? { ...d, image: p.image } : d));
                     else setError(t("link.noPageImage"));
                   }}
                 >
                   <Globe size={13} /> {t("link.imageFromPage")}
                 </button>
                 {draft.image && (
-                  <button type="button" className={small} onClick={() => set({ image: null })}>
+                  <button type="button" className={small} onClick={() => set({ image: null })} disabled={uploading}>
                     <X size={13} /> {t("link.imageRemove")}
                   </button>
                 )}
@@ -663,7 +682,7 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
           )}
           <div className="flex gap-2">
             <CancelButton onClose={onClose} />
-            <Button type="submit" disabled={!href.trim()}>
+            <Button type="submit" disabled={uploading || !href.trim()}>
               {t("common.save")}
             </Button>
           </div>

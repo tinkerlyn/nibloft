@@ -14,16 +14,59 @@ beforeEach(async () => {
   boris = await setupAdmin(app);
 });
 
-const upload = async (pageId: string, data: Buffer, filename: string, type: string) => {
+const postUpload = (pageId: string, data: Buffer, filename: string, type: string, query = "") => {
   const boundary = "----nibloft";
   const body = Buffer.concat([
     Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: ${type}\r\n\r\n`),
     data,
     Buffer.from(`\r\n--${boundary}--\r\n`),
   ]);
-  const res = await boris.request("POST", `/api/pages/${pageId}/attachments`, body, { "content-type": `multipart/form-data; boundary=${boundary}` });
+  return boris.request("POST", `/api/pages/${pageId}/attachments${query}`, body, { "content-type": `multipart/form-data; boundary=${boundary}` });
+};
+
+const upload = async (pageId: string, data: Buffer, filename: string, type: string) => {
+  const res = await postUpload(pageId, data, filename, type);
+  expect(res.statusCode).toBe(200);
   return res.json().attachment as { id: string; url: string; size: number };
 };
+
+describe("link card image uploads", () => {
+  it("converts a WebP even when the browser sends a generic content type", async () => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Links");
+    const webp = await sharp({ create: { width: 64, height: 32, channels: 4, background: "#12345680" } }).webp().toBuffer();
+    const res = await postUpload(page, webp, "thumbnail.webp", "application/octet-stream", "?kind=card-image");
+    expect(res.statusCode).toBe(200);
+    const { attachment } = res.json();
+    expect(attachment).toMatchObject({ filename: "thumbnail.png", mimeType: "image/png" });
+    const image = await boris.get(attachment.url);
+    expect(image.statusCode).toBe(200);
+    expect(image.headers["content-type"]).toBe("image/png");
+    expect(await sharp(image.rawPayload).metadata()).toMatchObject({ format: "png", width: 64, height: 32, hasAlpha: true });
+
+    const original = await upload(page, webp, "original.webp", "image/webp");
+    expect((await boris.get(original.url)).rawPayload).toEqual(webp);
+  });
+
+  it("keeps animated WebP playable with the correct content type", async () => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Animation");
+    const pixels = Buffer.from([255, 0, 0, 255, 0, 255, 0, 255]);
+    const webp = await sharp(pixels, { raw: { width: 1, height: 2, channels: 4, pageHeight: 1 } }).webp({ delay: [100, 100] }).toBuffer();
+    expect(await sharp(webp).metadata()).toMatchObject({ pages: 2 });
+    const res = await postUpload(page, webp, "animation.webp", "application/octet-stream", "?kind=card-image");
+    expect(res.statusCode).toBe(200);
+    const image = await boris.get(res.json().attachment.url);
+    expect(image.headers["content-type"]).toBe("image/webp");
+    expect(image.rawPayload).toEqual(webp);
+  });
+
+  it("rejects unreadable files without leaving an attachment", async () => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Broken image");
+    const res = await postUpload(page, Buffer.from("RIFF1234WEBP"), "broken.webp", "image/webp", "?kind=card-image");
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: "bad_image", message: expect.any(String) });
+    expect(fs.readdirSync(path.join(app.config.dataDir, "uploads"))).toEqual([]);
+  });
+});
 
 /** A photo-like JPEG: noise compresses badly, as photos do. */
 const photo = (width: number, height: number) =>

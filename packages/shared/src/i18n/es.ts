@@ -996,6 +996,7 @@ export const es: Catalogue = {
   "error.emptyCsv": "El archivo no tiene filas (la primera línea debe ser el encabezado).",
   "error.fileNotFound": "Archivo no encontrado.",
   "error.fileTooLarge": "Archivo demasiado grande (máx. {max} MB).",
+  "error.cardImageUnreadable": "Elige una imagen PNG, JPEG, GIF, WebP o AVIF que se pueda abrir.",
   "error.forbidden": "Acceso denegado.",
   "error.homePage": "Tu página de inicio no se puede mover a la papelera.",
   "error.iconTooLarge": "La imagen es demasiado grande (1 MB como máximo).",

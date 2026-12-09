@@ -995,6 +995,7 @@ export const en = {
   "error.homePage": "Your home page can't be moved to the trash.",
   "error.iconTooLarge": "The image is too large (1 MB at most).",
   "error.imageFormat": "Unsupported format (PNG, JPEG, WebP or GIF).",
+  "error.cardImageUnreadable": "Choose a readable PNG, JPEG, GIF, WebP or AVIF image.",
   "error.imageTooLarge": "Image too large (max 2 MB).",
   "error.importRunning": "An import is already running for this space.",
   "error.internal": "Internal server error.",

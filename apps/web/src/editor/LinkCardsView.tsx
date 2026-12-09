@@ -114,7 +114,7 @@ function Card({
   onDragEnd: () => void;
 }) {
   const href = safeHref(card.href);
-  const [broken, setBroken] = useState(false);
+  const [brokenImage, setBrokenImage] = useState<string | null>(null);
   const tool =
     "rounded-md bg-white/90 p-1.5 text-neutral-600 shadow-sm hover:bg-white hover:text-neutral-900 dark:bg-neutral-800/90 dark:text-neutral-300 dark:hover:bg-neutral-800";
   return (
@@ -140,14 +140,15 @@ function Card({
         }}
         className="flex h-full flex-col overflow-hidden rounded-lg border border-neutral-200 bg-white text-inherit no-underline transition hover:border-neutral-300 hover:shadow-md dark:border-neutral-800 dark:bg-neutral-900 dark:hover:border-neutral-700"
       >
-        {card.image && !broken && (
+        {card.image && card.image !== brokenImage && (
           <img
+            key={card.image}
             src={card.image}
             alt=""
             draggable={false}
             loading="lazy"
             referrerPolicy="no-referrer"
-            onError={() => setBroken(true)}
+            onError={() => setBrokenImage(card.image)}
             className="aspect-[1.91/1] w-full border-b border-neutral-200 bg-neutral-100 object-cover dark:border-neutral-800 dark:bg-neutral-800"
           />
         )}
