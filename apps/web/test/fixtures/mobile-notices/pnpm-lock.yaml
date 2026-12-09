@@ -1,0 +1,42 @@
+lockfileVersion: '9.0'
+
+importers:
+  apps/ipad:
+    dependencies:
+      direct:
+        specifier: 1.0.0
+        version: 1.0.0
+      dual-alias:
+        specifier: npm:dual@2.0.0
+        version: dual@2.0.0
+    devDependencies:
+      tooling:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+  direct@1.0.0:
+    resolution: {tarball: 'https://example.org/direct-1.0.0.tgz'}
+  dual@2.0.0:
+    resolution: {tarball: 'https://example.org/dual-2.0.0.tgz'}
+  tooling@1.0.0:
+    resolution: {tarball: 'https://example.org/tooling-1.0.0.tgz'}
+  transitive@3.0.0:
+    resolution: {tarball: 'https://example.org/transitive-3.0.0.tgz'}
+  other-platform@1.0.0:
+    resolution: {tarball: 'https://example.org/other-platform-1.0.0.tgz'}
+    os: [fixture-other-os]
+  unrelated@4.0.0:
+    resolution: {tarball: 'https://example.org/unrelated-4.0.0.tgz'}
+
+snapshots:
+  direct@1.0.0:
+    dependencies:
+      transitive: 3.0.0
+    optionalDependencies:
+      other-platform: 1.0.0
+  dual@2.0.0: {}
+  tooling@1.0.0: {}
+  other-platform@1.0.0: {}
+  transitive@3.0.0: {}
+  unrelated@4.0.0: {}

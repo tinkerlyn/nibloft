@@ -1,0 +1,1 @@
+Example BSD-3-Clause notice for SampleKit.

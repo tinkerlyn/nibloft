@@ -1,0 +1,8 @@
+{
+  "name": "direct",
+  "version": "1.0.0",
+  "license": "MIT",
+  "dependencies": {
+    "transitive": "3.0.0"
+  }
+}

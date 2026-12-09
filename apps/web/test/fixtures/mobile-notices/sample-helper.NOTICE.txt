@@ -1,0 +1,1 @@
+Example MIT notice for the copied Swift helper.

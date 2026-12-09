@@ -1,0 +1,12 @@
+{
+  "name": "@nibloft/mobile-fixture",
+  "version": "0.2.0",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "direct": "1.0.0",
+    "dual-alias": "npm:dual@2.0.0"
+  },
+  "devDependencies": {
+    "tooling": "1.0.0"
+  }
+}

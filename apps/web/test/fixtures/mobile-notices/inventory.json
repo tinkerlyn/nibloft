@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "components": [
+    {
+      "kind": "pod",
+      "name": "SampleKit",
+      "version": "1.2.3",
+      "licence": "BSD-3-Clause",
+      "source": "https://example.org/SampleKit/releases/1.2.3",
+      "origin": "Sources/SampleKit at 1.2.3",
+      "copyright": "Copyright (c) 2026 SampleKit contributors",
+      "modified": false,
+      "modifiedDate": null,
+      "noticeFiles": ["SampleKit.NOTICE.txt"]
+    },
+    {
+      "kind": "copied-code",
+      "name": "Sample Swift helper",
+      "version": "fixture-1",
+      "licence": "MIT",
+      "source": "https://example.org/sample-helper/commit/f1",
+      "origin": "Sources/Helper.swift",
+      "copyright": "Copyright (c) 2026 Sample Helper contributors",
+      "modified": true,
+      "modifiedDate": "2026-12-09",
+      "noticeFiles": ["sample-helper.NOTICE.txt"]
+    }
+  ]
+}

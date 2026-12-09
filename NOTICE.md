@@ -29,6 +29,16 @@ Everyone who uses Nibloft over a network can get its source code through the "So
 sign-in page, in My account and in Administration). The link points to `SOURCE_CODE_URL`, which defaults to
 https://github.com/tinkerlyn/nibloft. Whoever runs a further modified version must point it at that version's source.
 
+## Nibloft for iPad
+
+The iPad app is part of this modified version of Nootion by Boris Tronquoy. The combined app is licensed under the GNU
+Affero General Public License, version 3 only (AGPL-3.0-only). The Nootion and Nibloft copyright notices above apply.
+See [LICENSE](LICENSE) for the full text and warranty terms.
+
+The app's [source code](https://github.com/tinkerlyn/nibloft/tree/main/apps/mobile) is in `apps/mobile`.
+Third-party notices are generated for inclusion in the app bundle from its locked dependencies and the
+[mobile inventory](apps/mobile/legal/README.md).
+
 ## Significant modifications
 
 Newest last. Keep this list up to date with each significant change.
@@ -52,3 +62,4 @@ Newest last. Keep this list up to date with each significant change.
   login limits; a narrower Content-Security-Policy; approved PeerTube instances; desktop IPC limited to the launcher.
 - 2026-12-07: Docker and desktop releases carry licence texts and generated third-party notices. The web app links
   to the AGPL licence and the third-party notices.
+- 2026-12-09: started Nibloft for iPad and its bundled licence notices.

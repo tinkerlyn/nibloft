@@ -1,0 +1,9 @@
+PODS:
+  - SampleKit/Core (1.2.3):
+    - SampleKit/Support (= 1.2.3)
+  - SampleKit/Support (1.2.3)
+
+DEPENDENCIES:
+  - SampleKit/Core
+
+COCOAPODS: 1.16.2

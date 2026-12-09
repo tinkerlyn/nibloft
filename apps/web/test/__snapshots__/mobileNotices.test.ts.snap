@@ -1,0 +1,175 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`snapshots the offline notices and manifest for exactly the locked production inputs 1`] = `
+"Nibloft for iPad — third-party notices
+Version: 0.2.0
+App licence: AGPL-3.0-only (bundled LICENSE.txt)
+Based on Nootion by Boris Tronquoy. Copyright (C) 2026 Boris Tronquoy.
+Nibloft for iPad is part of the modified version of Nootion. Work on the iPad app started on 2026-12-09.
+Project copyright and modifications: NOTICE.txt
+Nibloft is distributed without warranty. See the bundled licence for the warranty terms.
+App source: https://example.org/releases/ipad-v0.2.0/source.tar.gz
+
+------------------------------------------------------------------------
+
+Sample Swift helper fixture-1 — MIT
+Component: copied-code
+Source: https://example.org/sample-helper/commit/f1
+Origin: Sources/Helper.swift
+Copyright (c) 2026 Sample Helper contributors
+Modified: yes (2026-12-09)
+
+--- sample-helper.NOTICE.txt ---
+Example MIT notice for the copied Swift helper.
+
+------------------------------------------------------------------------
+
+direct 1.0.0 — MIT
+Component: npm
+Source: https://example.org/direct-1.0.0.tgz
+
+--- LICENSE ---
+Copyright (c) 2026 direct fixture authors
+
+Example licence notice for direct.
+
+------------------------------------------------------------------------
+
+dual 2.0.0 — MIT AND BSD-2-Clause
+Component: npm
+Declared licence: (MIT OR SSPL-1.0) AND BSD-2-Clause. Using MIT AND BSD-2-Clause.
+Source: https://example.org/dual-2.0.0.tgz
+
+--- LICENSE ---
+Copyright (c) 2026 dual fixture authors
+
+Example licence notice for dual.
+
+------------------------------------------------------------------------
+
+transitive 3.0.0 — Apache-2.0
+Component: npm
+Source: https://example.org/transitive-3.0.0.tgz
+
+--- LICENSE ---
+Copyright (c) 2026 transitive fixture authors
+
+Example licence notice for transitive.
+
+------------------------------------------------------------------------
+
+SampleKit 1.2.3 — BSD-3-Clause
+Component: pod
+Source: https://example.org/SampleKit/releases/1.2.3
+Origin: Sources/SampleKit at 1.2.3
+Copyright (c) 2026 SampleKit contributors
+Modified: no
+
+--- SampleKit.NOTICE.txt ---
+Example BSD-3-Clause notice for SampleKit.
+"
+`;
+
+exports[`snapshots the offline notices and manifest for exactly the locked production inputs 2`] = `
+{
+  "app": {
+    "attribution": "Based on Nootion by Boris Tronquoy. Copyright (C) 2026 Boris Tronquoy.",
+    "licence": "AGPL-3.0-only",
+    "licenceFile": "LICENSE.txt",
+    "modifiedSince": "2026-12-09",
+    "name": "Nibloft for iPad",
+    "noticesFile": "THIRD-PARTY-NOTICES.txt",
+    "projectNoticeFile": "NOTICE.txt",
+    "source": "https://example.org/releases/ipad-v0.2.0/source.tar.gz",
+    "version": "0.2.0",
+    "warranty": "Nibloft is distributed without warranty. See the bundled licence for the warranty terms.",
+  },
+  "components": [
+    {
+      "copyright": "Copyright (c) 2026 Sample Helper contributors",
+      "declaredLicence": "MIT",
+      "kind": "copied-code",
+      "licence": "MIT",
+      "modified": true,
+      "modifiedDate": "2026-12-09",
+      "name": "Sample Swift helper",
+      "notices": [
+        {
+          "file": "sample-helper.NOTICE.txt",
+          "text": "Example MIT notice for the copied Swift helper.",
+        },
+      ],
+      "origin": "Sources/Helper.swift",
+      "source": "https://example.org/sample-helper/commit/f1",
+      "version": "fixture-1",
+    },
+    {
+      "declaredLicence": "MIT",
+      "kind": "npm",
+      "licence": "MIT",
+      "name": "direct",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "Copyright (c) 2026 direct fixture authors
+
+Example licence notice for direct.",
+        },
+      ],
+      "source": "https://example.org/direct-1.0.0.tgz",
+      "version": "1.0.0",
+    },
+    {
+      "declaredLicence": "(MIT OR SSPL-1.0) AND BSD-2-Clause",
+      "kind": "npm",
+      "licence": "MIT AND BSD-2-Clause",
+      "name": "dual",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "Copyright (c) 2026 dual fixture authors
+
+Example licence notice for dual.",
+        },
+      ],
+      "source": "https://example.org/dual-2.0.0.tgz",
+      "version": "2.0.0",
+    },
+    {
+      "declaredLicence": "Apache-2.0",
+      "kind": "npm",
+      "licence": "Apache-2.0",
+      "name": "transitive",
+      "notices": [
+        {
+          "file": "LICENSE",
+          "text": "Copyright (c) 2026 transitive fixture authors
+
+Example licence notice for transitive.",
+        },
+      ],
+      "source": "https://example.org/transitive-3.0.0.tgz",
+      "version": "3.0.0",
+    },
+    {
+      "copyright": "Copyright (c) 2026 SampleKit contributors",
+      "declaredLicence": "BSD-3-Clause",
+      "kind": "pod",
+      "licence": "BSD-3-Clause",
+      "modified": false,
+      "modifiedDate": null,
+      "name": "SampleKit",
+      "notices": [
+        {
+          "file": "SampleKit.NOTICE.txt",
+          "text": "Example BSD-3-Clause notice for SampleKit.",
+        },
+      ],
+      "origin": "Sources/SampleKit at 1.2.3",
+      "source": "https://example.org/SampleKit/releases/1.2.3",
+      "version": "1.2.3",
+    },
+  ],
+  "schemaVersion": 1,
+}
+`;
