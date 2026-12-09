@@ -1,4 +1,14 @@
-import { commands, createChainableState, getAttributesFromExtensions, getSchema, resolveExtensions, type CommandProps } from "@tiptap/core";
+import {
+  CommandManager,
+  commands,
+  createChainableState,
+  getAttributesFromExtensions,
+  getExtensionField,
+  getSchema,
+  resolveExtensions,
+  type CommandProps,
+  type Editor,
+} from "@tiptap/core";
 import { type Node as PMNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Plugin, type Transaction } from "@tiptap/pm/state";
 import { ySyncPlugin, ySyncPluginKey, initProseMirrorDoc } from "@tiptap/y-tiptap";
@@ -18,6 +28,26 @@ export function enter(state: EditorState, pos: number): Transaction | null {
   const item = selection.$from.depth >= 2 ? selection.$from.node(-1) : null;
   if (item && ["listItem", "taskItem"].includes(item.type.name) && commands.splitListItem(item.type)(props)) return tr;
   return commands.createParagraphNear()(props) || commands.liftEmptyBlock()(props) || commands.splitBlock()(props) ? tr : null;
+}
+
+export function listBackspace(view: FakeView, start: number) {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start)));
+  const editor = {
+    view,
+    schema,
+    extensionManager: { commands },
+    get state() {
+      return view.state;
+    },
+    get commands() {
+      return manager.commands;
+    },
+    chain: () => manager.createChain(),
+  } as unknown as Editor;
+  const manager = new CommandManager({ editor });
+  const extension = resolveExtensions(extensions).find(({ name }) => name === "listKeymap")!;
+  const shortcuts = getExtensionField(extension, "addKeyboardShortcuts", { name: extension.name, options: extension.options, editor })!();
+  return shortcuts.Backspace({ editor });
 }
 
 /** A ProseMirror "view" with no DOM that runs plugin views, so ySyncPlugin binds exactly as on the web. */

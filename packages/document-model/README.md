@@ -47,8 +47,14 @@ conversion path belongs on the native read side.
   boundary, so the shared text object's boundary is the write boundary.
 - The model resolves every intent against the current Y types, checks the
   revision and validates the whole affected range before opening a
-  local transaction. Edit tracking, when configured, uses a separate metadata
-  transaction. Structural changes operate on a small validated region.
+  local transaction. The callback checks the Yjs change journal before
+  applying the preflight plan. A conflicting listener write returns
+  `stale-projection` and the model adds no bytes. A passing journal check
+  guarantees the plan's items, positions and inputs are unchanged. The
+  sole exception is unknown attributes on strict ancestors that an
+  in-place plan leaves untouched. Edit tracking uses a separate metadata
+  transaction and skips stamping if a listener changes the fragment.
+  Structural changes operate on a small validated region.
   ProseMirror supplies content expressions, attribute defaults, mark rules
   and pure fragment operations. There is no ProseMirror document-to-Y
   reconciliation on the live fragment.
@@ -129,7 +135,8 @@ identifies a live Y item and survives edits to its contents. Call
 - Refusals include `protected-content`, `missing-block`, `invalid-range`,
   `invalid-text`, `invalid-attribute`, `invalid-mark`,
   `unsupported-structure`, `stale-projection` and `active-transaction`.
-  A refusal emits no transaction. A request to apply inside another Yjs
+  A preflight refusal emits no transaction. A refusal at transaction start
+  adds no bytes to writes already made by a listener. A request to apply inside another Yjs
   transaction or its observers is refused so the write always has the
   distinct `DOCUMENT_EDIT_ORIGIN` for local undo filtering.
 - Pass the user's ID, name and a clock to enable edit tracking. It writes
@@ -140,6 +147,10 @@ identifies a live Y item and survives edits to its contents. Call
   when neighboring prose is copied to rebuild a list item. Track
   `DOCUMENT_EDIT_ORIGIN` in the undo manager so the separate
   `DOCUMENT_METADATA_ORIGIN` write stays outside the undo history.
+- Hosts must deliver peer updates outside transaction-start listeners.
+  Yjs records a nested listener write under the enclosing transaction's
+  origin. An undo manager tracking `DOCUMENT_EDIT_ORIGIN` can therefore
+  undo a peer's change even when the guarded model edit refuses.
 - `createAnchor(range)` returns the web's Base64 Yjs relative start and end
   plus the quote for a supported passage within one block. The start sticks
   to the first character and the end to the last. `resolveAnchor(anchor,
@@ -149,21 +160,47 @@ identifies a live Y item and survives edits to its contents. Call
 
 ## Concurrency
 
-Yjs cannot move or rename an XML item in place. A concurrent change within
-a slice deleted by another peer can be superseded even when it authored
-compatible content. The guard protects opaque items present at preflight.
+The model preserves the IDs and encoded item bytes of unsupported content
+present at preflight, or refuses the edit without writing. This includes
+unknown descendants, marks and attributes on the edited block, its
+neighbors and its ancestors. A peer can also add unknown content concurrently
+to an original XML node that the local edit keeps. The portable corpus
+compares the new item IDs and bytes in both delivery orders.
 
-| Intent | Yjs identity and concurrent edits | Web comparison |
+Yjs cannot move or rename an XML item in place. When an edit deletes an item
+or copies its content to a new parent, concurrent changes attached to the
+deleted original can be lost. The table identifies the affected items in
+the fixtures checked in both the model and the real y-tiptap binding. Other
+original items in those fixtures stay live. Text offsets are UTF-16. A
+character slice listed as recreated is copied elsewhere. A listed deletion
+removes content selected by the edit. The cases also check peer additions
+to retained XML nodes even when some of their original characters move.
+
+| Intent and fixture | Original items deleted or recreated by the model | Web comparison |
 | --- | --- | --- |
-| `replaceText` within a text run, `toggleMark`, `setBlockAttribute` | Keeps the shared item. Edits to retained content and unrelated attrs survive. Normal Yjs deletion and same-key formatting or attribute conflict rules apply. | Same as the web binding. |
-| `insertBlock`, `insertListItem` | Inserts new items and keeps adjacent shared items and anchors. | Same as the web binding. The wire test checks populated defaults. |
-| `setBlockType` with a different name, `convertToList` | Recreates the renamed or wrapped block. Concurrent typing, formatting or attrs inside the deleted block can be lost. Passage anchors can fall back to the quote. | Same as the web binding when it changes the Y parent or name. |
-| `splitBlock`, `insertHardBreak` inside text | On a nonempty prose split at offset zero, the unchanged text keeps its original Y item. In a mid-text split one text slice stays in place. A list split retains trailing children when the existing Y item becomes the right side. Edits and anchors inside a recreated slice can be affected by its deletion. | Same wire as the web binding. The web can recreate offset-zero prose between mapped siblings. The native split keeps its text and anchors. List splits use the web's mapped-sibling and child-equality rules for trailing content. |
-| `joinBlocks`, Backspace joining text | Keeps the destination text when possible. The joined-in block is removed and concurrent edits or anchors inside it can be lost. | Same as the web binding for the tested joins. |
-| `replaceText` across a hard break | Recreates the following portion in the first text run. Its old Y positions can stop resolving. | The web uses the same wire shape. This concurrent case remains unverified. |
-| `indentListItem` | Recreates the moved item under another parent. Concurrent edits in the moved item can be lost. Adjacent items stay in place. | Same as the web binding in both merge orders. |
-| `outdentListItem` or Backspace lifting an item | Lifting the first outer item preserves the original list and its surviving siblings, including their anchors. A middle split retains the side chosen by the web's sibling reconciliation, including a larger trailing half when the surrounding blocks do not anchor the left. Nested outdent keeps the holder's prefix and recreates the blocks that cross the lifted item. Concurrent edits inside recreated items can be lost. | Same as the web binding in the tested first and middle cases. |
-| `deleteBlock` | Deletes the selected known block. Concurrent edits targeting that block or its children can be lost. Other Y items stay in place. | Same Yjs deletion rule as the web binding. |
+| `replaceText` within a run, `toggleMark`, `setBlockAttribute` | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. |
+| `replaceText` removing a hard break between text runs | Deletes the break and recreates the following run in the preceding run. | Same. |
+| `insertBlock` or `insertListItem` before an existing neighbor | Keeps all original items. | Same. |
+| `setBlockType` changing paragraph to heading | Recreates the paragraph and its original contents in the new heading. | Same. |
+| `convertToList` wrapping an isolated paragraph | Recreates the paragraph and its original contents under the new item. | Same. |
+| `splitBlock` in the middle of prose | Recreates the text after the split offset. If the split is just before a break, recreates the following break and text types in the new paragraph. | Same. |
+| `splitBlock` at the start of prose between mapped siblings | Keeps the original paragraph and all its text. | Keeps the paragraph item as the empty left block and recreates its characters in a new right block. |
+| `splitBlock` inside a list item | When the original item stays on the left, recreates the right text slice and trailing child subtrees. When it stays on the right, recreates the left text slice. | Same in the mapped-sibling, trailing-child and right- and left-retention fixtures. |
+| `splitBlock` lifting the middle empty item in the ordered-list fixture | Recreates the empty paragraph and the trailing item subtree containing `o3` and `x1`. | Same. |
+| `insertHardBreak` inside text | Recreates the suffix of the text run. | Same. |
+| `insertHardBreak` at the start of prose | Keeps the original run. | Recreates the run. |
+| `joinBlocks` joining prose | Recreates the right paragraph's contents under the left paragraph. | Same. |
+| `joinBlocks` or Backspace with an empty left text block | Deletes the empty left block if its content type is compatible and the parent allows removal. Keeps the right block's type, attributes, and original text items. A protected left block causes a refusal. | Matches the Delete and Backspace commands for known empty blocks, including headings and paragraphs with differing metadata. |
+| `indentListItem` sinking an item into a new or existing nested list | Recreates the moved list item and its descendants. | Same. |
+| `outdentListItem` lifting the first or last item of an outer list | Deletes the selected wrapper and recreates its descendants under their new parent. | Same. |
+| `outdentListItem` lifting a middle item of an outer list | Deletes the lifted wrapper and recreates its descendants. The original list keeps either the preceding or trailing side. The other side's items and descendants are recreated. | Same in both the surrounding-block and larger-trailing-side fixtures. |
+| `outdentListItem` lifting the first nested item | Deletes the inner list item and recreates the lifted content and trailing inner list under their new parent. The original inner list also goes away. | Same in the nested-list fixture. |
+| `backspaceAtBlockStart` lifting `one` in the nested-list fixture | Recreates `one` and its nested list, including `n1` and `n2`. | Same. |
+| `backspaceAtBlockStart` lifting `two` in the nested-list fixture | Recreates `one` and its nested list in the preceding list, and lifts `two` and `twob` out of the selected item. | Same. |
+| `backspaceAtBlockStart` lifting the middle empty item in the ordered-list fixture | Recreates the empty paragraph and the trailing item subtree containing `o3` and `x1`. | Same. |
+| `backspaceAtBlockStart` joining with preceding prose or the last paragraph of the preceding list | Deletes the selected paragraph and recreates its content in the destination paragraph. | Same in both join fixtures. |
+| `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
+| `deleteBlock` clearing the only required paragraph in the document | Keeps the paragraph and its sole text type. Deletes the paragraph's existing characters. | Same. |
 
 ### Known limitations
 
@@ -175,8 +212,10 @@ In the fixture with empty items, lifting the first empty paragraph inside the
 outer ordered list loses typing in `x1`. Both clients produce the same
 document in each case.
 
-The model matches the web in both update and client-ID orders. Improving
-how offline typing is recovered after these lifts is tracked in
+The model matches the web in both update and client-ID orders in these
+fixtures. Both also lose a peer's newly added unknown attribute, mark or
+child when its original XML parent is recreated. Improving how offline
+typing is recovered after these lifts is tracked in
 [issue #105](https://github.com/tinkerlyn/nibloft/issues/105).
 
 ## Coverage and extending the model

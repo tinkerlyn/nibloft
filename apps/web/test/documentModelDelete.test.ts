@@ -1,14 +1,12 @@
-import { CommandManager, commands, getExtensionField, resolveExtensions, type Editor } from "@tiptap/core";
-import { TextSelection } from "@tiptap/pm/state";
 import { type Node as PMNode } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import { expect, test, vi } from "vitest";
-import { baseExtensions } from "../src/editor/extensions";
 import {
   apply,
   bindDocument,
   blocksInOrder,
   clone,
+  listBackspace,
   normalizedWire,
   schema,
   serialized,
@@ -79,23 +77,7 @@ function backspace(view: FakeView, proseIndex: number) {
     return !node.isTextblock;
   });
   expect(start).toBeGreaterThan(0);
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start)));
-  const editor = {
-    view,
-    schema,
-    extensionManager: { commands },
-    get state() {
-      return view.state;
-    },
-    get commands() {
-      return manager.commands;
-    },
-    chain: () => manager.createChain(),
-  } as unknown as Editor;
-  const manager = new CommandManager({ editor });
-  const extension = resolveExtensions(baseExtensions({ collaborative: true, plugins: [] })).find(({ name }) => name === "listKeymap")!;
-  const shortcuts = getExtensionField(extension, "addKeyboardShortcuts", { name: extension.name, options: extension.options, editor })!();
-  expect(shortcuts.Backspace({ editor })).toBe(true);
+  expect(listBackspace(view, start)).toBe(true);
 }
 
 const concurrentParity = webParity.flatMap((scenario) => [5, 4_000_000_000].map((clientId) => ({ ...scenario, clientId })));

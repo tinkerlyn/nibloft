@@ -1,4 +1,5 @@
 import { env } from "node:process";
+import { joinForward } from "@tiptap/pm/commands";
 import { type Mark, type Node as PMNode } from "@tiptap/pm/model";
 import { liftListItem, sinkListItem } from "@tiptap/pm/schema-list";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -223,6 +224,14 @@ function pickStep(r: (n: number) => number, blocks: ReturnType<typeof textBlocks
         const pos = b.start + b.length + 1; // after b's closing token
         const $pos = s.doc.resolve(pos);
         if ($pos.nodeAfter?.isTextblock !== true || $pos.nodeBefore?.isTextblock !== true) return null;
+        if (b.length === 0) {
+          const selected = EditorState.create({ doc: s.doc, selection: TextSelection.create(s.doc, b.start) });
+          let joined: Transaction | null = null;
+          joinForward(selected, (tr) => {
+            joined = tr;
+          });
+          return joined;
+        }
         return s.tr.join(pos);
       },
     };

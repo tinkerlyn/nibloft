@@ -19,6 +19,8 @@ import {
 } from "./documentFixtures";
 import { documentAncestorCases } from "./documentAncestor.corpus";
 import { documentProtectionCases } from "./documentProtection.corpus";
+import { documentStructureCases } from "./documentStructure.corpus";
+import { documentTransactionCases } from "./documentTransaction.corpus";
 import { defineCorpus, toHex } from "./suite";
 
 const interopCases = defineCorpus("Document model", (test) => {
@@ -269,4 +271,4 @@ const interopCases = defineCorpus("Document model", (test) => {
   });
 });
 
-export const documentCorpus = [...documentProtectionCases, ...documentAncestorCases, ...interopCases];
+export const documentCorpus = [...documentProtectionCases, ...documentAncestorCases, ...interopCases, ...documentTransactionCases, ...documentStructureCases];

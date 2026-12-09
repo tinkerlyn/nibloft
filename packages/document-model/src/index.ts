@@ -1,8 +1,8 @@
 import * as Y from "yjs";
 import { createAnchor, encodeSelection, resolveAnchor, resolveSelection, type PassageAnchor, type RelativeSelection } from "./anchors";
 import { noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
-import { inspect, type BlockRef, type Entry, type TextRange } from "./projection";
-import { validUnicode } from "./schema";
+import { inspect, type BlockRef, type Entry, type Inspection, type TextRange } from "./projection";
+import { documentSchema, validUnicode } from "./schema";
 
 export type { AnchoredPassage, PassageAnchor, RelativeSelection, ResolvedPassage } from "./anchors";
 export type { EditIntent, RefusalReason } from "./edits";
@@ -29,22 +29,67 @@ export type EditResult =
     }
   | { ok: false; reason: RefusalReason };
 
-function stamp(doc: Y.Doc, entries: readonly Entry[], user: DocumentEditTracking["user"], now: number) {
+function* documentChanges(fragment: Y.XmlFragment, transaction: Y.Transaction) {
+  for (const [type, keys] of transaction.changed) {
+    for (let ancestor: typeof type | null = type; ancestor; ancestor = ancestor.parent) {
+      if (ancestor === (fragment as unknown)) {
+        yield { type, keys };
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * The preflight plan stays valid if the journal shows unchanged items,
+ * positions, and inputs. The sole exception is unknown attributes on strict
+ * ancestors that an in-place plan neither reads nor writes.
+ */
+function validateTransactionStart(fragment: Y.XmlFragment, transaction: Y.Transaction, before: Inspection, intent: EditIntent) {
+  let target: Entry | undefined;
+  switch (intent.type) {
+    case "replaceText":
+    case "toggleMark":
+      target = before.entries.get(intent.range.from.block);
+      break;
+    case "insertHardBreak":
+    case "setBlockAttribute":
+      target = before.entries.get(intent.block);
+      break;
+  }
+  for (const { type, keys } of documentChanges(fragment, transaction)) {
+    if (!(type instanceof Y.XmlElement) || !target) return false;
+    const entry = before.parents.get(type);
+    if (!entry || entry.view.kind === "opaque-block") return false;
+    const specs = documentSchema.nodes[entry.view.name].spec.attrs ?? {};
+    if ([...keys].some((key) => key === null || Object.hasOwn(specs, key))) return false;
+    let ancestor: Y.XmlElement | Y.XmlFragment | null = target.parent;
+    while (ancestor instanceof Y.XmlElement && ancestor !== type) {
+      const parent: unknown = ancestor.parent;
+      ancestor = parent instanceof Y.XmlFragment ? parent : null;
+    }
+    if (ancestor !== type) return false;
+  }
+  return true;
+}
+
+function stamp(fragment: Y.XmlFragment, doc: Y.Doc, entries: readonly Entry[], user: DocumentEditTracking["user"], now: number) {
   const { id, name } = user;
   if (!Number.isFinite(now) || !validUnicode(id) || !validUnicode(name)) return [];
   const targets = entries.filter(
     (entry) => entry.view.kind === "text-block" && (entry.view.attrs.editedBy !== id || now - (Number(entry.view.attrs.editedAt) || 0) >= QUIET),
   );
   if (!targets.length) return [];
-  doc.transact(() => {
+  return doc.transact((transaction) => {
+    if (!documentChanges(fragment, transaction).next().done) return [];
     for (const entry of targets) {
       const type = entry.y as Y.XmlElement<Record<string, string | number>>;
       for (const [key, value] of Object.entries({ editedBy: id, editedByName: name, editedAt: now })) {
         if (type.getAttribute(key) !== value) type.setAttribute(key, value);
       }
     }
+    return targets;
   }, DOCUMENT_METADATA_ORIGIN);
-  return targets;
 }
 
 function tracksProse(intent: EditIntent, before: ReturnType<typeof inspect>): boolean {
@@ -92,8 +137,11 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
           selection: "range" in intent ? encodeSelection(before, intent.range) : null,
         };
       const timestamp = tracking && tracksProse(intent, before) ? tracking.now() : undefined;
+      if (destroyed || expectedRevision !== revision) return { ok: false, reason: "stale-projection" };
       const touched = new Set<unknown>();
       const placement = doc.transact((transaction) => {
+        if (destroyed) return "stale-projection" as const;
+        if (!validateTransactionStart(fragment, transaction, before, intent)) return "stale-projection" as const;
         const result = plan();
         for (const type of transaction.changed.keys()) {
           for (let ancestor: typeof type | null = type; ancestor; ancestor = ancestor.parent) {
@@ -102,6 +150,7 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
         }
         return result;
       }, DOCUMENT_EDIT_ORIGIN);
+      if (typeof placement === "string") return { ok: false, reason: placement };
       const after = read();
       const added = after.ordered.filter((entry) => !before.entries.has(entry.view.ref));
       if (tracking && timestamp !== undefined) {
@@ -109,7 +158,7 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
         // tracks the two prose blocks on either side of the split.
         const edited = placement?.editedBlocks && new Set<unknown>(placement.editedBlocks);
         const tracked = after.ordered.filter((entry) => (edited ? edited.has(entry.y) : !before.entries.has(entry.view.ref) || touched.has(entry.y)));
-        for (const entry of stamp(doc, tracked, tracking.user, timestamp)) touched.add(entry.y);
+        for (const entry of stamp(fragment, doc, tracked, tracking.user, timestamp)) touched.add(entry.y);
       }
       const changed = after.ordered.filter((entry) => touched.has(entry.y) && before.entries.has(entry.view.ref));
       const point = ({ y, offset }: Placement["anchor"]) => {

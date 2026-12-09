@@ -424,6 +424,12 @@ function join(snapshot: Inspection, entry: Entry, next: Entry): Plan {
   if (next.view.kind === "opaque-block" || !entry.clean || !next.clean) return "protected-content";
   if (entry.parent !== next.parent || entry.index + 1 !== next.index || entry.view.kind !== "text-block" || next.view.kind !== "text-block")
     return "unsupported-structure";
+  if (entry.clean.content.size === 0 && entry.clean.type.compatibleContent(next.clean.type) && allows(snapshot, entry, 1)) {
+    return () => {
+      entry.parent.delete(entry.index, 1);
+      return caret(next.y as Y.XmlElement);
+    };
+  }
   const merged = entry.clean.copy(entry.clean.content.append(next.clean.content));
   if (!allows(snapshot, entry, 2, merged)) return "unsupported-structure";
   return appendTextBlock(entry, next, () => entry.parent.delete(next.index, 1));
@@ -616,6 +622,17 @@ function convertToList(inspection: Inspection, entry: Entry, name: ListName): Pl
 
 function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Entry): Plan {
   if (!entry.clean) return "protected-content";
+  if (entry.view.name === "paragraph" && entry.parent === fragment && fragment.length === 1) {
+    const empty = schema.nodes.paragraph.create();
+    const y = entry.y as Y.XmlElement;
+    return () => {
+      // The web fills the document with an empty paragraph and keeps the
+      // existing element and its text type when it is the only child.
+      truncate(entry, 0);
+      writeAttributes(y, empty);
+      return caret(y);
+    };
+  }
   // A wrapper that requires this sole child must go with it. Never widen across any sibling.
   let target = entry;
   for (let parent = inspection.parents.get(target.parent); parent && !allows(inspection, target, 1); parent = inspection.parents.get(target.parent)) {
