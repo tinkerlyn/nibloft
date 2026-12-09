@@ -1,0 +1,269 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
+import { drizzle } from "drizzle-orm/better-sqlite3";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import type { FastifyInstance } from "fastify";
+import { afterEach, expect, it, vi } from "vitest";
+import { mobileContractRangeSchema, mobileDiscoverySchema, negotiateMobileContract } from "@nibloft/shared";
+import { buildApp } from "../src/app.js";
+import { loadConfig } from "../src/config.js";
+import { openDb } from "../src/db/index.js";
+import { validateMobileDiscovery } from "../src/mobile/discovery.js";
+import { makeApp, setupAdmin } from "./helpers.js";
+
+const discovery = "/api/mobile/discovery";
+const oauthMetadata = "/.well-known/oauth-authorization-server";
+
+async function close(app: FastifyInstance) {
+  await app.close();
+  app.db.$client.close();
+  fs.rmSync(app.config.dataDir, { recursive: true, force: true });
+}
+
+afterEach(() => vi.unstubAllEnvs());
+
+// Snapshots captured against origin/main (1f4badae), before the mobile route is registered.
+it.each([false, true])("preserves the legacy health response (desktop %s)", async (desktop) => {
+  vi.stubEnv("NIBLOFT_VERSION", "0.1.2");
+  const app = await makeApp(undefined, desktop ? { NIBLOFT_DESKTOP_TOKEN: "local-desktop-token".repeat(2) } : {});
+  try {
+    const health = await app.inject("/api/health");
+    expect(health.statusCode).toBe(200);
+    if (desktop) {
+      expect(health.json()).toMatchInlineSnapshot(`
+        {
+          "desktop": true,
+          "ok": true,
+          "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",
+          "version": "0.1.2",
+        }
+      `);
+    } else {
+      expect(health.json()).toMatchInlineSnapshot(`
+        {
+          "ok": true,
+          "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",
+          "version": "0.1.2",
+        }
+      `);
+    }
+  } finally {
+    await close(app);
+  }
+});
+
+it("reports an unsupported APP_URL path without disrupting existing discovery", async () => {
+  const issuer = "https://notes.example.test/nibloft";
+  const app = await makeApp(undefined, { APP_URL: issuer });
+  try {
+    expect((await app.inject("/api/health")).statusCode).toBe(200);
+    const oauth = await app.inject(oauthMetadata);
+    expect(oauth.statusCode).toBe(200);
+    expect(oauth.json().issuer).toBe(issuer);
+    for (const response of await Promise.all([app.inject(discovery), app.inject(discovery)])) {
+      expect(response.statusCode).toBe(503);
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(response.json()).toMatchObject({ error: "mobile_unavailable", message: expect.stringContaining("APP_URL") });
+    }
+  } finally {
+    await close(app);
+  }
+});
+
+it("agrees with legacy discovery and revalidates changes to branding and instance-wide creation switches", async () => {
+  const app = await makeApp(undefined, { APP_URL: "https://notes.example.test", SOURCE_CODE_URL: "https://code.example.test/nibloft" });
+  try {
+    const publicResponse = await app.inject(discovery);
+    expect(publicResponse.statusCode).toBe(200);
+    expect(publicResponse.headers["cache-control"]).toBe("private, no-cache");
+    expect(publicResponse.headers.etag).toMatch(/^W\//);
+    const descriptor = mobileDiscoverySchema.parse(publicResponse.json());
+    const { version, sourceCodeUrl } = (await app.inject("/api/health")).json();
+    const { issuer } = (await app.inject(oauthMetadata)).json();
+    expect(descriptor).toEqual({
+      contractVersion: 1,
+      minContractVersion: 1,
+      instanceId: expect.stringMatching(/^[a-f0-9]{32}$/),
+      issuer,
+      oauthMetadataUrl: issuer + oauthMetadata,
+      version,
+      sourceCodeUrl,
+      branding: { name: "Nibloft", logoUrl: null },
+      operations: {},
+      pageTypes: { supported: ["document", "file", "notebook", "whiteboard"], creatable: ["document"] },
+    });
+    expect(publicResponse.json()).toEqual(descriptor);
+    expect((await app.inject("/api/capabilities")).statusCode).toBe(401);
+    const admin = await setupAdmin(app);
+    expect((await admin.get("/api/capabilities")).json().pageTypes).toEqual(descriptor.pageTypes);
+
+    // Neither stale cookies nor accidental bearer headers change this public response.
+    const credentials = await admin.request("GET", discovery, undefined, { authorization: "Bearer invalid", cookie: "nibloft_signed_in=1" });
+    expect(credentials.statusCode).toBe(200);
+    expect(credentials.headers["set-cookie"]).toBeUndefined();
+    expect(credentials.body).toBe(publicResponse.body);
+    expect(credentials.headers.etag).toBe(publicResponse.headers.etag);
+    const condition = { "if-none-match": `"old", ${publicResponse.headers.etag!.replace(/^W\//, "")}` };
+    const fresh = await app.inject({ url: discovery, headers: condition });
+    expect(fresh.statusCode).toBe(304);
+    expect(fresh.body).toBe("");
+    const head = await app.inject({ method: "HEAD", url: discovery });
+    expect(head.statusCode).toBe(200);
+    expect(head.headers.etag).toBe(publicResponse.headers.etag);
+    expect(head.body).toBe("");
+
+    expect((await admin.put("/api/admin/settings", { appName: "Example Notes", pageTypes: { notebook: true } })).statusCode).toBe(200);
+    const auditCount = () => app.db.$client.prepare("SELECT count(*) FROM audit_events").pluck().get();
+    const before = auditCount();
+    const changed = await app.inject({ url: discovery, headers: condition });
+    expect(changed.statusCode).toBe(200);
+    expect(changed.headers.etag).not.toBe(publicResponse.headers.etag);
+    expect(changed.json().branding).toEqual({ name: "Example Notes", logoUrl: null });
+    expect((await app.inject("/api/branding")).json().branding).toMatchObject(changed.json().branding);
+    expect(changed.json().pageTypes.creatable).toEqual(["document", "notebook"]);
+    expect(changed.json().pageTypes).toEqual((await admin.get("/api/capabilities")).json().pageTypes);
+    expect(auditCount()).toBe(before);
+  } finally {
+    await close(app);
+  }
+});
+
+it.each([
+  { trust: "10.0.0.10", remote: "10.0.0.10", host: "backend.local:3000", forwarded: "notes.example.test", proto: "https" },
+  { trust: "10.0.0.10", remote: "10.0.0.10", host: "alias.example.test", forwarded: "alias.example.test", proto: "http" },
+  { trust: "10.0.0.10", remote: "198.51.100.27", host: "alias.example.test", forwarded: "spoof.example.test", proto: "http" },
+  { trust: "false", remote: "10.0.0.10", host: "alias.example.test", forwarded: "spoof.example.test", proto: "http" },
+])("serves the configured OAuth issuer via $host (trust $trust, peer $remote)", async ({ trust, remote, host, forwarded, proto }) => {
+  const issuer = "https://notes.example.test";
+  const app = await makeApp(undefined, { APP_URL: issuer, TRUST_PROXY: trust });
+  try {
+    const headers = { host, "x-forwarded-host": forwarded, "x-forwarded-proto": proto, "x-forwarded-for": "203.0.113.34" };
+    const a = await app.inject({ url: discovery, remoteAddress: remote, headers });
+    const b = await app.inject({ url: oauthMetadata, remoteAddress: remote, headers });
+    expect(a.statusCode).toBe(200);
+    expect(b.statusCode).toBe(200);
+    expect(a.json()).toMatchObject({ issuer, oauthMetadataUrl: issuer + oauthMetadata });
+    expect(b.json().issuer).toBe(issuer);
+  } finally {
+    await close(app);
+  }
+});
+
+it("uses the API error shape and Retry-After when public discovery is throttled", async () => {
+  const app = await makeApp();
+  try {
+    for (let i = 0; i < 120; i++) expect((await app.inject(discovery)).statusCode).toBe(200);
+    const rejected = await app.inject(discovery);
+    expect(rejected.statusCode).toBe(429);
+    expect(Number(rejected.headers["retry-after"])).toBeGreaterThan(0);
+    expect(rejected.json()).toEqual({ error: "too_many_requests", message: expect.any(String) });
+  } finally {
+    await close(app);
+  }
+});
+
+it("accepts a newer range and ignores unknown fields, operations and areas", async () => {
+  const app = await makeApp();
+  try {
+    const current = (await app.inject(discovery)).json();
+    const future = {
+      ...current,
+      contractVersion: 3,
+      extra: true,
+      branding: { ...current.branding, futureIcons: [] },
+      operations: { catalog: { snapshot: true, futureOperation: { description: "unknown" } }, futureArea: { futureOperation: true } },
+      pageTypes: { ...current.pageTypes, supported: [...current.pageTypes.supported, "future"] },
+    };
+    const parsed = mobileDiscoverySchema.parse(future);
+    expect(parsed.contractVersion).toBe(3);
+    expect(parsed.minContractVersion).toBe(1);
+    expect(parsed.operations).toEqual({ catalog: { snapshot: true } });
+    expect(parsed).not.toHaveProperty("extra");
+    expect(parsed.branding).toEqual(current.branding);
+    expect(parsed.pageTypes.supported).toContain("future");
+    expect(mobileDiscoverySchema.safeParse({ ...future, minContractVersion: 2 }).success).toBe(true);
+    expect(mobileDiscoverySchema.safeParse({ ...future, minContractVersion: 4 }).success).toBe(false);
+    expect(negotiateMobileContract(future, { contractVersion: 2, minContractVersion: 1 })).toEqual({
+      state: "compatible",
+      version: 2,
+      descriptor: parsed,
+    });
+
+    expect(validateMobileDiscovery({ ...parsed, operations: { catalog: { snapshot: true } } }).operations).toEqual({ catalog: { snapshot: true } });
+    expect(() => validateMobileDiscovery(future)).toThrow("missing from the shared schema");
+  } finally {
+    await close(app);
+  }
+});
+
+it("negotiates the envelope before parsing fields that a later contract can change", () => {
+  const current = { contractVersion: 1, minContractVersion: 1 };
+  const future = {
+    contractVersion: 3,
+    minContractVersion: 2,
+    instanceId: { bytes: [1, 2] },
+    issuer: ["https://notes.example.test", "nibloft"],
+    pageTypes: ["document"],
+  };
+  expect(mobileContractRangeSchema.parse(future)).toEqual({ contractVersion: 3, minContractVersion: 2 });
+  expect(mobileDiscoverySchema.safeParse(future).success).toBe(false);
+  expect(negotiateMobileContract(future, current)).toEqual({ state: "update_app" });
+  expect(negotiateMobileContract(current, future)).toEqual({ state: "update_server" });
+  expect(negotiateMobileContract({ ...future, minContractVersion: 1 }, current)).toEqual({ state: "malformed" });
+  expect(negotiateMobileContract({ ...future, minContractVersion: 4 }, current)).toEqual({ state: "malformed" });
+  expect(negotiateMobileContract({ contractVersion: 1 }, current)).toEqual({ state: "malformed" });
+  expect(negotiateMobileContract({ error: "mobile_unavailable" }, current)).toEqual({ state: "update_server" });
+  expect(negotiateMobileContract({ ok: true, version: "0.1.0" }, current)).toEqual({ state: "not_mobile_endpoint" });
+});
+
+it("regenerates a missing instance row on startup and saves the replacement", async () => {
+  const db = openDb(":memory:");
+  const old = db.$client.prepare("SELECT instance_id FROM mobile_instance").pluck().get();
+  db.$client.exec("DELETE FROM mobile_instance");
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-mobile-id-repair-"));
+  const app = await buildApp({ db, config: loadConfig({ DATA_DIR: dataDir }) });
+  try {
+    const response = await app.inject(discovery);
+    expect(response.statusCode).toBe(200);
+    const { instanceId } = mobileDiscoverySchema.parse(response.json());
+    expect(instanceId).not.toBe(old);
+    expect(db.$client.prepare("SELECT instance_id FROM mobile_instance").pluck().get()).toBe(instanceId);
+  } finally {
+    await close(app);
+  }
+});
+
+it("upgrades a populated pre-mobile SQLite database and preserves its new ID across restarts", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-mobile-upgrade-"));
+  const file = path.join(dataDir, "nibloft.db");
+  const config = loadConfig({ DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false" });
+  try {
+    const old = new Database(file);
+    try {
+      migrate(drizzle(old), { migrationsFolder: fileURLToPath(new URL("../migrations", import.meta.url)) });
+      old.exec("INSERT INTO users (id, name, email, password_hash) VALUES ('before', 'Before', 'before@example.test', 'fixture')");
+    } finally {
+      old.close();
+    }
+    const boot = async () => {
+      const db = openDb(file);
+      const app = await buildApp({ db, config });
+      try {
+        expect(db.$client.prepare("SELECT name FROM users WHERE id = 'before'").pluck().get()).toBe("Before");
+        const response = await app.inject(discovery);
+        expect(response.statusCode).toBe(200);
+        return mobileDiscoverySchema.parse(response.json()).instanceId;
+      } finally {
+        await app.close();
+        db.$client.close();
+      }
+    };
+    const id = await boot();
+    expect(await boot()).toBe(id);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

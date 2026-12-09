@@ -28,6 +28,7 @@ import { t } from "@nibloft/shared";
 import type { UserRow } from "./users.js";
 import { setupRoutes } from "./routes/setup.js";
 import { desktopRoutes } from "./routes/desktop.js";
+import { mobileRoutes } from "./mobile/index.js";
 import { syncRoutes } from "./routes/sync.js";
 import { authRoutes } from "./routes/auth.js";
 import { groupAdminRoutes, groupRoutes } from "./routes/groups.js";
@@ -349,6 +350,8 @@ export async function buildApp(opts: {
         );
       }
     }
+    // Discovery is an installation-wide representation, independent of any credentials sent with it.
+    if (req.routeOptions.config.publicMobileDiscovery) return;
     // Personal API tokens ("Authorization: Bearer nt_…"), for scripts and other apps.
     // (SCIM has its own token, checked by its routes.)
     const bearer = route?.startsWith("/api/") && !route.startsWith(SCIM_PATH) ? /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1] : undefined;
@@ -481,6 +484,7 @@ export async function buildApp(opts: {
   }));
   await app.register(setupRoutes, { prefix: "/api" });
   await app.register(desktopRoutes, { prefix: "/api/desktop" });
+  await app.register(mobileRoutes, { prefix: "/api/mobile" });
   await app.register(syncRoutes, { prefix: "/api/sync" });
   await app.register(authRoutes, { prefix: "/api/auth" });
   await app.register(twoFactorRoutes, { prefix: "/api/auth" });

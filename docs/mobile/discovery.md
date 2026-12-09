@@ -1,0 +1,118 @@
+# Discover a Nibloft instance
+
+`GET /api/mobile/discovery` returns JSON before sign-in. It sits under the mobile API prefix so a legacy
+Nibloft returns an API 404, even when its web app serves HTML for unknown browser paths. The OAuth
+authorization-server metadata keeps its standard `/.well-known/` location.
+
+```json
+{
+  "contractVersion": 1,
+  "minContractVersion": 1,
+  "issuer": "https://app.nibloft.com",
+  "oauthMetadataUrl": "https://app.nibloft.com/.well-known/oauth-authorization-server",
+  "instanceId": "f840e641efcc4ab29ed81aae65134802",
+  "version": "0.1.0-dev",
+  "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",
+  "branding": { "name": "Nibloft", "logoUrl": null },
+  "operations": {},
+  "pageTypes": {
+    "supported": ["document", "file", "notebook", "whiteboard"],
+    "creatable": ["document"]
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `contractVersion` | Highest supported mobile protocol version. |
+| `minContractVersion` | Lowest supported mobile protocol version. Both limits are inclusive positive integers. |
+| `issuer` | Configured canonical origin and exact OAuth issuer from `APP_URL`, with no trailing slash. |
+| `oauthMetadataUrl` | Absolute URL of the authorization server's metadata on the issuer origin. |
+| `oauthClient` | Optional `{ clientId, redirectUri }` set by S02. The public mobile OAuth client and its exact claimed HTTPS callback. |
+| `instanceId` | Stable, opaque 32-character lowercase hexadecimal database identity. |
+| `version` | Running server version, identical to `/api/health`. |
+| `sourceCodeUrl` | Public link to the server's source code, identical to `/api/health`. |
+| `branding` | The sign-in page's display `name` and origin-relative `logoUrl`, or `null` for the default logo. |
+| `operations` | The [per-area operation flags](README.md#areas-and-migration-allocations). Only a known flag set to `true` enables an operation. |
+| `pageTypes.supported` | Body type identifiers implemented by this instance. This says which formats the server understands. Mobile access to a format also requires its operation flags. |
+| `pageTypes.creatable` | The subset enabled for creation at this instance. Destination permissions, locks, lifecycle and storage or sync restrictions still apply. The authenticated `GET /api/capabilities` carries the same instance-wide lists. |
+
+Behind an HTTPS reverse proxy, set `APP_URL` to the canonical public HTTPS address clients use. Discovery
+takes its issuer from that setting, just as OAuth does. It never uses `Host`, `Forwarded` or
+`X-Forwarded-*` to select an issuer, so an alias or a spoofed header cannot change the credential target.
+`TRUST_PROXY` still governs the request IP used for the rate limit. If the server does not trust the
+proxy, its clients share one IP budget. See [Deployment](../DEPLOYMENT.md#environment-variables).
+
+Nibloft's web app and API expect root paths. A path-bearing or otherwise invalid `APP_URL` makes mobile
+discovery return an uncached `503` with `error: "mobile_unavailable"`. The server starts and logs a
+warning for the administrator to configure a bare HTTP(S) origin. Existing OAuth metadata still uses the
+configured issuer.
+
+The response carries the same version and source link as health and the same name and logo as sign-in.
+It adds public protocol metadata, a random database identity, and instance-wide feature switches so the app
+can choose a sign-in flow and decide what it can offer. The instance-wide creation switches are newly
+public here. They were previously available through authenticated `GET /api/capabilities`. Discovery
+contains no account, workspace, grant, content, secret or synchronization cursor information. The identity
+is public and grants no access. Requests are independent of cookies and bearer credentials.
+
+`Cache-Control: private, no-cache` lets the client keep the JSON and its weak `ETag`. Revalidate with
+`If-None-Match` before using it for a connection decision. A matching representation returns `304`.
+Revalidation catches instance replacements, configuration changes and upgrades. Private caching prevents a
+shared intermediary from holding an installation's descriptor.
+
+## Instance identity, backups and clones
+
+Startup generates the ID once in `nibloft.db` when migration `0001_s01_instance_id` creates the
+`mobile_instance` singleton. It survives restarts and upgrades. The server's full backup ZIP and raw
+SQLite backups include the row. Restoring a backup made after S01 therefore restores that backup's ID.
+A pre-S01 backup has no ID and gets a new one when upgraded. If the singleton row was deleted, startup
+regenerates it, logs a warning and clients must reconnect.
+
+Copying a database preserves its ID. A clone at another origin is a distinct client profile because the
+canonical origin is also part of the key. To give an independent clone a fresh ID, stop the clone and
+after restoring or upgrading its database, run the following SQL against the **clone** before accepting
+mobile clients.
+
+```sql
+UPDATE mobile_instance SET instance_id = lower(hex(randomblob(16))) WHERE id = 1;
+```
+
+Start the clone again so discovery reads the replacement ID.
+
+The instance ID identifies a database lineage. Restore freshness comes from a separate generation. The
+existing authenticated `surfaceSync.incarnation` already rotates on supported restores for Notebook and
+Whiteboard and still follows the [surface restore procedure](../DEPLOYMENT.md#restoring-notebook-and-whiteboard-sync).
+S05 owns a separate mobile replay generation. It must live outside reverted state or rotate during restore
+before accepting replay. A matching instance ID alone never authorizes replay of queued edits.
+
+## Client connection algorithm
+
+1. Normalize the user's URL to an HTTPS origin. Reject URL credentials, a path beyond `/`, a query or a
+   fragment. Probe `/api/mobile/discovery` without cookies or bearer credentials. Keep redirects on the
+   selected origin. On a 304, use only the cached response for this exact probe URL. Transport failures
+   and invalid JSON are connection errors. After a discovery 404, a valid legacy `/api/health` identifies
+   an older Nibloft and the app asks the administrator to update.
+2. Pass the raw JSON and the app's supported range to
+   [`negotiateMobileContract`](../../packages/shared/src/mobile.ts). It reads the two version fields with
+   `mobileContractRangeSchema` first and only parses the full descriptor when there is a compatible version.
+   Handle the five states below before using descriptor fields.
+3. Compare the normalized origin of the validated `issuer` to the selected
+   origin. On a mismatch, stop and show the canonical address. Let the user explicitly select it and probe
+   again. An ID change on a saved origin also requires reconnection and review before any queued writes.
+   Require the first-party client metadata and the connection operations for the app's version. For
+   version 1 the requirements are `sessions.signIn`, `sessions.refresh` and `access.scopedRequests`.
+4. Before OAuth, fetch metadata on the validated origin without credentials or foreign redirects. Require
+   its `issuer` to match the descriptor's exact issuer and keep authorization and token endpoints on that
+   origin. When S02 sets `oauthClient`, use its exact claimed callback and validate callback state and
+   issuer before exchanging the code.
+5. Pin credentials, cache and outbox to the canonical origin and instance ID, and to the authenticated
+   account for account data. Check page-type switches and operation flags before showing creation options.
+   The signed-in route makes the authorization decision for the destination.
+
+| State | Client action |
+| --- | --- |
+| `compatible` | Use the returned descriptor and highest common version. |
+| `update_app` | Ask the user to update the app. The server requires a newer protocol. |
+| `update_server` | Ask the administrator to update the server or fix its configuration. This also covers `503 mobile_unavailable`. |
+| `not_mobile_endpoint` | The JSON has no mobile version envelope. On a 404, use the legacy health probe to distinguish an older Nibloft server. |
+| `malformed` | Show a connection error. The envelope or compatible descriptor failed validation. |

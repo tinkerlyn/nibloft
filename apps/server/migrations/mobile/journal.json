@@ -1,0 +1,20 @@
+[
+  "0001_s01_instance_id",
+  "0002_s02_sessions",
+  "0003_s03_access",
+  "0004_s04_catalog",
+  "0005_s05_changes",
+  "0006_s06_commands",
+  "0007_s07_documents",
+  "0008_s07a_live_documents",
+  "0009_s08_assets",
+  "0010_s08a_annotations",
+  "0011_s09_database",
+  "0012_s10_surfaces",
+  "0013_s11_personal",
+  "0014_s12a_sharing",
+  "0015_s12b_content_admin",
+  "0016_s12c_actions",
+  "0017_s12d_account_admin",
+  "0018_s13_push"
+]

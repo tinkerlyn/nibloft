@@ -55,10 +55,11 @@ rotates the incarnation on every boot. Clients use the new incarnation to reconc
 
 | Variable | Required | Description |
 |---|---|---|
-| `APP_URL` | yes | Address typed in the browser, without a trailing `/` (e.g. `http://<yourLocalIp>:3000` or `https://mynibloft.example.com`). Used for invitation links, iCal links and CSRF protection: always open Nibloft at this address. |
+| `APP_URL` | yes | Public HTTP(S) origin without a path, query, fragment or trailing `/` (e.g. `http://<yourLocalIp>:3000` or `https://mynibloft.example.com`). Used for links, CSRF protection and the OAuth issuer. Open Nibloft at this address. |
 | `APP_SECRET` | yes | Random string of at least 16 characters (`openssl rand -hex 32`). Generate it once and never change it: it encrypts the secrets kept in the database (plugin settings and accounts, the SSO client secret, the e-mail and backup passwords) and signs cookies. Changing it means typing those secrets again. With [`docker-compose.yml`](../docker-compose.yml), it is read from a `.env` file next to it (see [`.env.example`](../.env.example), which also gives the PowerShell command for Windows); Docker refuses to start without it, and the server refuses the examples of older versions of the file. |
 | `TZ` | no | Time zone (e.g. `Europe/Paris`). |
 | `PORT` | no | Port the server listens on inside the container (default `3000`). To change the port on the host, change `ports:` instead. |
+| `MIGRATIONS_DIR` | no | Override the packaged migrations directory. Include the Drizzle journal and SQL files and the complete `mobile/` directory. When `mobile/` is absent, the server warns and uses its bundled mobile migrations if available. |
 | `MAX_UPLOAD_MB` | no | Maximum size of an attached file, in MB (default `50`). |
 | `IMPORT_MAX_MB` | no | Maximum size of an import from files (all the files sent at once, archives included), in MB (default `500`). Once uncompressed, archives may hold up to four times as much. |
 | `DEMO_PAGE` | no | `false` to stop giving new users a demo page on their first visit (default: given). |

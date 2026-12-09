@@ -6,6 +6,7 @@ and fill databases, and search, as you, with a **personal token**. AI assistants
 
 - [Tokens](#tokens)
 - [Requests and errors](#requests-and-errors)
+- [Mobile API and discovery](mobile/README.md)
 - [Spaces and pages](#spaces-and-pages)
 - [Page content](#page-content)
 - [Databases](#databases)

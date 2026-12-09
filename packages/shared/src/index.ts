@@ -41,3 +41,4 @@ export * from "./onboarding.js";
 export * from "./i18n/index.js";
 import "./i18n/zod.js";
 export * from "./page-types.js";
+export * from "./mobile.js";

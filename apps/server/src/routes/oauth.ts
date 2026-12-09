@@ -13,6 +13,8 @@ const cors = (reply: FastifyReply) =>
     .header("access-control-allow-headers", "authorization, content-type, mcp-protocol-version, mcp-session-id")
     .header("access-control-expose-headers", "www-authenticate, mcp-session-id");
 
+export const OAUTH_SERVER_METADATA_PATH = "/.well-known/oauth-authorization-server";
+
 /** OAuth 2.1 discovery (RFC 9728 and RFC 8414), at the root of the server, for apps connecting to /mcp. */
 export const oauthDiscoveryRoutes: FastifyPluginAsync = async (app) => {
   const base = app.config.appUrl;
@@ -39,7 +41,7 @@ export const oauthDiscoveryRoutes: FastifyPluginAsync = async (app) => {
   for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
     app.get(path, async (_req, reply) => cors(reply).send(resource()));
   }
-  for (const path of ["/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/mcp", "/.well-known/openid-configuration"]) {
+  for (const path of [OAUTH_SERVER_METADATA_PATH, "/.well-known/oauth-authorization-server/mcp", "/.well-known/openid-configuration"]) {
     app.get(path, async (_req, reply) => cors(reply).send(server()));
   }
   app.options("/.well-known/*", async (_req, reply) => cors(reply).status(204).send());

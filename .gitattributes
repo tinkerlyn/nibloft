@@ -1,3 +1,6 @@
 # Scripts that run in the Linux container: always LF line endings, even on Windows.
 *.sh text eol=lf
 docker/Dockerfile text eol=lf
+
+# Preserve the bytes recorded in the mobile migration checksums.
+apps/server/migrations/mobile/*.sql text eol=lf

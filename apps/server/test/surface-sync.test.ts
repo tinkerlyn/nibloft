@@ -1079,6 +1079,7 @@ function unzip(bytes: Buffer): Promise<Record<string, Buffer>> {
 
 describe("database durability", () => {
   it("rotates the incarnation using the app backup marker and the raw-restore flag, fencing persisted receipts", async () => {
+    const mobile = ok(await new Client(app).get("/api/mobile/discovery"));
     const head = await makeSurface();
     const op = operation(head, newItem(head.scopes[0].id));
     applied((await send(head.pageId, [op]))[0]);
@@ -1101,6 +1102,7 @@ describe("database durability", () => {
       restored.cookie = admin.cookie;
       const newEpoch = ok(await restored.get(manifestPath(head.pageId))).epoch;
       expect(newEpoch.incarnation).not.toBe(head.epoch.incarnation);
+      expect(ok(await new Client(restoredApp).get("/api/mobile/discovery")).instanceId).toBe(mobile.instanceId);
       expect(restoredApp.db.$client.prepare("SELECT rotate_on_start FROM sync_instance").pluck().get()).toBe(0);
       expect((await send(head.pageId, [op], restored))[0]).toMatchObject({ error: "stale_epoch", epoch: newEpoch });
       expect(problem(await restored.get(itemPath(head.pageId, head.scopes[0].id) + "?since=1&epoch=" + epochParam(head)), 410, "resync_required").reason).toBe(
