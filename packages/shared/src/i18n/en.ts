@@ -689,6 +689,8 @@ export const en = {
   "error.descriptionKind": "Only a database has a description.",
   "error.databaseLocked": "This database is locked: its columns and views can't be changed until it is unlocked.",
   "error.pageLocked": "This page is locked: unlock it to change it.",
+  "error.pageTrashed": "This page is in the trash.",
+  "error.requestTooLarge": "The request body is too large.",
   "lock.badge": "Locked",
   "lock.databaseHint": "Locked: columns and views can't be changed, rows can still be added and filled in.",
   "lock.keywords": "lock unlock read-only freeze",

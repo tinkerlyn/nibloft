@@ -59,7 +59,7 @@ sequence for each item. An item without a schema change leaves its slots unused.
 | --- | --- | --- |
 | S01 | Discovery document | `0001_s01_instance_id` |
 | [S02](sessions.md) | `sessions` · `signIn`, `refresh`, `revoke` | `0002_s02_sessions` |
-| S03 | `access` · `scopedRequests` | `0003_s03_access` |
+| [S03](access.md) | `access` · `scopedRequests` | `0003_s03_access` |
 | S04 | `catalog` · `snapshot` | `0004_s04_catalog` |
 | S05 | `changes` · `deltas` | `0005_s05_changes` |
 | S06 | `commands` · `pages`, `rows` | `0006_s06_commands` |

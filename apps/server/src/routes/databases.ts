@@ -68,6 +68,7 @@ import { IMPORT_MAX_ROWS, parseCsv, planImport } from "../import.js";
 import { t } from "@nibloft/shared";
 import { fromAutomation, queueRowCreation, rowSnapshot } from "../automations.js";
 import { assertUnlocked } from "../locks.js";
+import { recheckActiveMobileOperation } from "../mobile/access/operations.js";
 import {
   afterRoleLinks,
   canWriteRelation,
@@ -550,6 +551,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
           userId: user.id,
           onFilesCopied: app.extractor.wake,
           onCreate(tx, copiedId) {
+            recheckActiveMobileOperation(tx, req);
             const previous = findCreation(tx, receipt);
             if (previous) throw new TemplateReplay(previous);
             if (!listRowTemplates(tx, databaseId).some((tpl) => tpl.id === template.id)) throw notFound();

@@ -6,6 +6,7 @@ import { hashToken } from "../../auth/tokens.js";
 import { sessions } from "../../db/schema.js";
 import { HttpError, notFound, requireUser, unauthorized } from "../../http.js";
 import { toPublicUser } from "../../users.js";
+import { ownedDevice } from "../access.js";
 import type { MobileArea } from "../index.js";
 import { mobileClient } from "./client.js";
 import { authorizeDevice } from "./grants.js";
@@ -13,18 +14,6 @@ import { deviceSessions } from "./schema.js";
 import { describeDevice, deviceRevocationRecorded, listDeviceActivity, listDevices, revokeDevices } from "./store.js";
 
 const PATH = "/v1/sessions";
-const API = "/api/mobile" + PATH;
-
-/**
- * S03: a mobile principal carries the user's full account permissions. Every admitted handler must
- * enforce current resource permissions, locks and lifecycle rules. Match registered routes and methods here.
- */
-export function mobileRouteAllowed(method: string, route: string | null) {
-  if (method === "GET") {
-    return route === API || route === API + "/current" || route === "/api/mobile/discovery" || route === "/api/capabilities";
-  }
-  return method === "DELETE" && route === API + "/:id";
-}
 
 function sessionOwner(req: FastifyRequest) {
   const user = requireUser(req);
@@ -39,13 +28,21 @@ export const mobileArea: MobileArea = {
   }),
   routes: async (app) => {
     const { db } = app;
-    app.post(PATH + "/authorize", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
-      reply.header("cache-control", "no-store");
-      // A cross-origin browser cannot post JSON here without CORS. The global hook checks Origin too.
-      if (req.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json")
-        throw new HttpError(415, "invalid_input", t("error.invalidInput"));
-      return authorizeDevice(req);
-    });
+    app.post(
+      PATH + "/authorize",
+      {
+        config: {
+          rateLimit: { max: 30, timeWindow: "1 minute" },
+        },
+      },
+      async (req, reply) => {
+        reply.header("cache-control", "no-store");
+        // A cross-origin browser cannot post JSON here without CORS. The global hook checks Origin too.
+        if (req.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json")
+          throw new HttpError(415, "invalid_input", t("error.invalidInput"));
+        return authorizeDevice(req);
+      },
+    );
 
     app.get(PATH, async (req, reply) => {
       reply.header("cache-control", "no-store");
@@ -78,11 +75,7 @@ export const mobileArea: MobileArea = {
       const user = sessionOwner(req);
       db.transaction(
         (tx) => {
-          const session = tx
-            .select({ id: deviceSessions.id })
-            .from(deviceSessions)
-            .where(and(eq(deviceSessions.id, req.params.id), eq(deviceSessions.userId, user.id)))
-            .get();
+          const session = ownedDevice(tx, user.id, req.params.id);
           if (!session) {
             if (deviceRevocationRecorded(tx, user.id, req.params.id)) return;
             throw notFound();

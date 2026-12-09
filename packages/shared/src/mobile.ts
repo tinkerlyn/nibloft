@@ -76,6 +76,32 @@ export type MobileContractRange = z.infer<typeof mobileContractRangeSchema>;
 export type MobileDiscovery = z.infer<typeof mobileDiscoverySchema>;
 export type MobileOperations = z.infer<typeof mobileOperationsSchema>;
 
+export const MOBILE_ACCESS_ERROR_STATUS = {
+  invalid_input: 400,
+  request_error: 400,
+  unauthorized: 401,
+  bad_token: 401,
+  access_token_expired: 401,
+  session_expired: 401,
+  session_revoked: 401,
+  mobile_route_not_allowed: 403,
+  forbidden: 403,
+  guest_forbidden: 403,
+  bad_origin: 403,
+  not_found: 404,
+  page_trashed: 409,
+  space_archived: 409,
+  payload_too_large: 413,
+  locked: 423,
+  upgrade_required: 426,
+  too_many_requests: 429,
+  internal: 500,
+  busy: 503,
+  mobile_unavailable: 503,
+} as const;
+
+export type MobileAccessError = { error: keyof typeof MOBILE_ACCESS_ERROR_STATUS; message: string };
+
 export type MobileNegotiation =
   | { state: "compatible"; version: number; descriptor: MobileDiscovery }
   | { state: "update_app" }

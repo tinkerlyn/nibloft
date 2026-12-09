@@ -8,12 +8,6 @@ import { pageTypeCapabilities } from "../page-types.js";
 import { OAUTH_SERVER_METADATA_PATH } from "../routes/oauth.js";
 import { currentVersion } from "../updates.js";
 
-declare module "fastify" {
-  interface FastifyContextConfig {
-    publicMobileDiscovery?: true;
-  }
-}
-
 export type MobileAdvertisement = Partial<Pick<MobileDiscovery, "operations" | "oauthClient">>;
 
 export function validateMobileDiscovery(descriptor: MobileDiscovery) {
@@ -43,7 +37,7 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
   app.get(
     "/discovery",
     {
-      config: { publicMobileDiscovery: true },
+      config: { mobileScopes: [{ methods: ["GET", "HEAD"], credentials: "public" }] },
       preHandler: app.rateLimit({
         max: 120,
         timeWindow: "1 minute",

@@ -8,6 +8,7 @@ import type { DbLike } from "./db/index.js";
 import { users } from "./db/schema.js";
 import { guestForbidden, guestsAllowed, isGuest } from "./guests.js";
 import { HttpError, requireUser, unauthorized } from "./http.js";
+import { recheckActiveMobileOperation } from "./mobile/access/operations.js";
 
 type Credential = { userId: string } & ({ kind: "token"; digest: string; tokenId: string } | { kind: "session"; digest: string });
 
@@ -31,6 +32,7 @@ export function resolveCredential(db: DbLike, credential: Credential) {
 }
 
 export function recheckRequest<T>(db: DbLike, req: FastifyRequest, fn: (userId: string) => T): T {
+  recheckActiveMobileOperation(db, req);
   const userId = requireUser(req).id;
   const credential = requestCredential(req);
   // An admitted request without a session or bearer came from the in-process API.

@@ -81,6 +81,7 @@ export function fileAccess(db: DbLike, userId: string, attachmentId: string) {
 
 export const canAnnotate = (role: PageRole | null) => atLeast(role, "commenter");
 export const canEditAll = (role: PageRole | null) => atLeast(role, "editor");
+export const canEditAnnotation = (role: PageRole, userId: string, authorId: string | null) => authorId === userId || canEditAll(role);
 
 function namesOf(db: DbLike, ids: (string | null)[]): Map<string, string> {
   const wanted = [...new Set(ids.filter((id): id is string => !!id))];
@@ -188,7 +189,7 @@ const conflict = (db: DbLike, row: AnnotationRow) =>
 /** Annotating needs "commenter"; someone else's annotation (or one whose author is gone), "editor". */
 function checkWrite(ctx: WriteContext, row: AnnotationRow | undefined) {
   if (!canAnnotate(ctx.role)) throw cannotAnnotate();
-  if (row && row.createdBy !== ctx.userId && !canEditAll(ctx.role)) throw notYours();
+  if (row && !canEditAnnotation(ctx.role, ctx.userId, row.createdBy)) throw notYours();
 }
 
 function checkId(id: string) {

@@ -95,16 +95,20 @@ export function groupIdsOf(db: Db, userId: string): string[] {
     .map((r) => r.id);
 }
 
-export function roleFromChain(db: DbLike, userId: string, chain: ChainEntry[]): PageRole | null {
-  if (chain.length === 0 || !scopeAllows(chain[0].workspaceId)) return null;
-  const wsRole = getWorkspaceRole(db, userId, chain[0].workspaceId);
+export function roleFromChain(db: DbLike, userId: string, chain: ChainEntry[], missingPageId?: string): PageRole | null {
+  // Mobile probes run both grant queries even when the target is missing. An empty workspace id can never grant access.
+  const workspaceId = chain[0]?.workspaceId ?? "";
+  if ((!chain.length && missingPageId === undefined) || !scopeAllows(workspaceId)) return null;
+  const wsRole = getWorkspaceRole(db, userId, workspaceId);
+  const pageIds = chain.length ? chain.map((c) => c.id) : [missingPageId!];
   let role: PageRole | null = wsRole ? WORKSPACE_ROLE_TO_PAGE_ROLE[wsRole] : null;
   const shares = db
     .select({ role: effectivePagePermissions.role })
     .from(effectivePagePermissions)
-    .where(and(eq(effectivePagePermissions.userId, userId), inArray(effectivePagePermissions.pageId, chain.map((c) => c.id))))
+    .where(and(eq(effectivePagePermissions.userId, userId), inArray(effectivePagePermissions.pageId, pageIds)))
     .all();
   for (const s of shares) role = maxRole(role, s.role);
+  if (!chain.length) return null;
   if (role && currentTokenScope()?.readOnly) return "viewer";
   return role;
 }

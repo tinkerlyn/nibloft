@@ -697,6 +697,8 @@ export const fr: Messages = {
   "error.descriptionKind": "Seule une base de données a une description.",
   "error.databaseLocked": "Cette base est verrouillée : ses colonnes et ses vues ne peuvent pas changer tant qu'elle n'est pas déverrouillée.",
   "error.pageLocked": "Cette page est verrouillée : déverrouillez-la pour la modifier.",
+  "error.pageTrashed": "Cette page est dans la corbeille.",
+  "error.requestTooLarge": "Le corps de la requête est trop volumineux.",
   "lock.badge": "Verrouillée",
   "lock.databaseHint": "Verrouillée : les colonnes et les vues ne peuvent pas être modifiées, les lignes peuvent toujours être ajoutées et remplies.",
   "lock.keywords": "verrouiller déverrouiller verrou lecture seule figer lock",

@@ -1,0 +1,155 @@
+[
+  {
+    "status": 400,
+    "body": {
+      "error": "invalid_input",
+      "message": "Invalid data."
+    }
+  },
+  {
+    "status": 400,
+    "body": {
+      "error": "request_error",
+      "message": "Bad Request"
+    }
+  },
+  {
+    "status": 401,
+    "body": {
+      "error": "unauthorized",
+      "message": "Please sign in."
+    }
+  },
+  {
+    "status": 401,
+    "body": {
+      "error": "bad_token",
+      "message": "Unknown or expired API token."
+    }
+  },
+  {
+    "status": 401,
+    "body": {
+      "error": "access_token_expired",
+      "message": "Unknown or expired API token."
+    }
+  },
+  {
+    "status": 401,
+    "body": {
+      "error": "session_expired",
+      "message": "Unknown or expired API token."
+    }
+  },
+  {
+    "status": 401,
+    "body": {
+      "error": "session_revoked",
+      "message": "Unknown or expired API token."
+    }
+  },
+  {
+    "status": 403,
+    "body": {
+      "error": "mobile_route_not_allowed",
+      "message": "An iPad session cannot use this endpoint."
+    }
+  },
+  {
+    "status": 403,
+    "body": {
+      "error": "forbidden",
+      "message": "Access denied."
+    }
+  },
+  {
+    "status": 403,
+    "body": {
+      "error": "guest_forbidden",
+      "message": "Guests can't do this: only the pages shared with them are open to them."
+    }
+  },
+  {
+    "status": 403,
+    "body": {
+      "error": "bad_origin",
+      "message": "Request origin refused."
+    }
+  },
+  {
+    "status": 404,
+    "body": {
+      "error": "not_found",
+      "message": "Not found."
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "error": "page_trashed",
+      "message": "This page is in the trash."
+    }
+  },
+  {
+    "status": 409,
+    "body": {
+      "error": "space_archived",
+      "message": "This space is archived."
+    }
+  },
+  {
+    "status": 413,
+    "body": {
+      "error": "payload_too_large",
+      "message": "The request is too large."
+    }
+  },
+  {
+    "status": 423,
+    "body": {
+      "error": "locked",
+      "message": "This page is locked: unlock it to change it."
+    }
+  },
+  {
+    "status": 426,
+    "body": {
+      "error": "upgrade_required",
+      "message": "Update the app to use this feature."
+    }
+  },
+  {
+    "status": 429,
+    "body": {
+      "error": "too_many_requests",
+      "message": "Too many requests: wait a minute and try again."
+    },
+    "headers": {
+      "retry-after": "60"
+    }
+  },
+  {
+    "status": 500,
+    "body": {
+      "error": "internal",
+      "message": "Internal server error."
+    }
+  },
+  {
+    "status": 503,
+    "body": {
+      "error": "busy",
+      "message": "The server is busy. Try again."
+    },
+    "headers": {
+      "retry-after": "1"
+    }
+  },
+  {
+    "status": 503,
+    "body": {
+      "error": "mobile_unavailable",
+      "message": "Mobile discovery requires APP_URL to be an HTTP(S) origin without a path, query or fragment."
+    }
+  }
+]

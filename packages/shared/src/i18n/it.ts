@@ -694,6 +694,8 @@ export const it: Catalogue = {
   "error.descriptionKind": "Solo un database ha una descrizione.",
   "error.databaseLocked": "Questo database è bloccato: le sue colonne e viste non possono essere modificate finché non viene sbloccato.",
   "error.pageLocked": "Questa pagina è bloccata: sbloccala per modificarla.",
+  "error.pageTrashed": "Questa pagina è nel cestino.",
+  "error.requestTooLarge": "Il corpo della richiesta è troppo grande.",
   "lock.badge": "Bloccata",
   "lock.databaseHint": "Bloccato: colonne e viste non possono essere modificate, le righe possono ancora essere aggiunte e compilate.",
   "lock.keywords": "blocca sblocca lucchetto sola lettura congela lock unlock",

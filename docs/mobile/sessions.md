@@ -97,9 +97,7 @@ A password change or password reset, admin or SCIM disable, account deletion, si
 
 A throttled OAuth revoke (`429`) has taken no action. Honor `Retry-After` and retry with the same credential. If the device still holds a usable access token, it can revoke its own session with the authenticated `DELETE` endpoint, which has a per-session request budget.
 
-**S03 permission boundary.** A mobile principal carries the user's full account permissions. Each route S03 admits must enforce current permissions for the specific resource, along with current locks and lifecycle rules. Route admission by itself grants no access to a resource.
-
-Beyond these session routes, S02 allows a mobile principal to call `GET /api/mobile/discovery` and `GET /api/capabilities`. Content, account mutation, MCP and WebSocket admission are unavailable to this credential. S03 extends `mobileRouteAllowed` and must resolve current permissions at the resource. S07a will need live session revalidation and closure on expiry, revocation or grant loss. S13 can bind a push installation to the stable device session ID and must check liveness independently of the most recent access token. C01 owns per-instance Keychain storage, serialized refresh and the retry state. C02 owns the system authentication session, callback association and state/issuer checks.
+The [mobile REST scope](access.md) uses the current account and resource grants, lifecycle states and locks. It lists the admitted methods and the one legacy endpoint available to a device bearer. S07a will need live session revalidation and closure on expiry, revocation or grant loss. S13 can bind a push installation to the stable device session ID and must check liveness independently of the most recent access token. C01 owns per-instance Keychain storage, serialized refresh and the retry state. C02 owns the system authentication session, callback association and state/issuer checks.
 
 ## Restore from backup
 

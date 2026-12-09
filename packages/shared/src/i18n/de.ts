@@ -696,6 +696,8 @@ export const de: Catalogue = {
   "error.descriptionKind": "Nur eine Datenbank hat eine Beschreibung.",
   "error.databaseLocked": "Diese Datenbank ist gesperrt: Ihre Spalten und Ansichten können erst nach dem Entsperren geändert werden.",
   "error.pageLocked": "Diese Seite ist gesperrt: Entsperre sie, um sie zu ändern.",
+  "error.pageTrashed": "Diese Seite befindet sich im Papierkorb.",
+  "error.requestTooLarge": "Der Inhalt der Anfrage ist zu groß.",
   "lock.badge": "Gesperrt",
   "lock.databaseHint": "Gesperrt: Spalten und Ansichten können nicht geändert werden, Zeilen können weiterhin hinzugefügt und ausgefüllt werden.",
   "lock.keywords": "sperren entsperren schreibgeschützt nur lesen einfrieren lock unlock",

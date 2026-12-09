@@ -10,6 +10,7 @@ import { ABSOLUTE_MS, ACCESS_SECONDS, DEVICE_TOMBSTONE_RETENTION_MS, IDLE_MS } f
 import { s256 } from "../src/oauth.js";
 import { getPageRole, getWorkspaceRole } from "../src/permissions.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { approval, approveDevice, bearer, exchangeDevice, ORIGIN, PATH, REDIRECT, signInDevice, VERIFIER, type TokenPair } from "./mobile-session-helpers.js";
 import { startFakeOidc } from "./oidc-fake.js";
 
 const registeredRoutes = vi.hoisted(() => [] as { method: string; url: string }[]);
@@ -27,27 +28,8 @@ vi.mock("fastify", async (importOriginal) => {
   };
 });
 
-const PATH = "/api/mobile/v1/sessions";
-const REDIRECT = "https://nibloft.com/ipad/callback";
 const PRIVATE_REDIRECT = "nibloft://oauth/callback";
-const ORIGIN = "http://localhost:3000";
-const VERIFIER = "~a.".repeat(15);
 const MEMBER = { name: "Alice", email: "alice@example.com", password: "alice-password" };
-
-const approval = {
-  clientId: MOBILE_CLIENT_ID,
-  redirectUri: REDIRECT,
-  responseType: "code",
-  codeChallengeMethod: "S256",
-  codeChallenge: s256(VERIFIER),
-  state: "app-state+test",
-  deviceName: "<iPad> of Alice",
-  platform: "iPadOS",
-  appVersion: "1.0",
-  decision: "allow",
-};
-
-type TokenPair = { access_token: string; refresh_token: string; token_type: string; expires_in: number };
 
 let app: FastifyInstance;
 let admin: Client;
@@ -67,32 +49,14 @@ afterEach(async () => {
   app.db.$client.close();
 });
 
-async function authorize(browser = admin, data: Partial<typeof approval> = {}) {
-  const res = await browser.post(PATH + "/authorize", { ...approval, ...data }, { origin: ORIGIN });
-  expect(res.statusCode, res.body).toBe(200);
-  expect(res.headers["cache-control"]).toBe("no-store");
-  return new URL(res.json().redirectUrl);
-}
-
-function exchange(code: string | null, extra: Record<string, unknown> = {}) {
-  const body = { grant_type: "authorization_code", client_id: MOBILE_CLIENT_ID, code, redirect_uri: REDIRECT, code_verifier: VERIFIER, ...extra };
-  return anon.post("/api/oauth/token", body);
-}
-
-async function signIn(browser = admin, data: Partial<typeof approval> = {}): Promise<TokenPair> {
-  const callback = await authorize(browser, data);
-  const response = await exchange(callback.searchParams.get("code"), { redirect_uri: data.redirectUri ?? REDIRECT });
-  expect(response.statusCode, response.body).toBe(200);
-  expect(response.headers["cache-control"]).toBe("no-store");
-  return response.json();
-}
+const authorize = (browser = admin, data: Partial<typeof approval> = {}) => approveDevice(browser, data);
+const exchange = (code: string | null, extra: Record<string, unknown> = {}) => exchangeDevice(anon, code, extra);
+const signIn = (browser = admin, data: Partial<typeof approval> = {}) => signInDevice(anon, browser, data);
 
 function refresh(refreshToken: string, requestId: string = newToken(), extra: Record<string, unknown> = {}) {
   const data = { grant_type: "refresh_token", client_id: MOBILE_CLIENT_ID, refresh_token: refreshToken, refresh_request_id: requestId, ...extra };
   return anon.post("/api/oauth/token", data);
 }
-
-const bearer = (access: string) => ({ authorization: `Bearer ${access}` });
 
 function mobile(access: string, url = PATH + "/current", method = "GET") {
   return anon.request(method, url, undefined, bearer(access));
@@ -536,7 +500,7 @@ describe("device principal and session revocation", () => {
   });
 
   it("denies every registered route and method outside the mobile allowlist", async () => {
-    const tokens = await signIn();
+    let tokens = await signIn();
     const allowed = new Map([
       [`DELETE ${PATH}/:id`, 404],
       ["GET /api/capabilities", 200],
@@ -547,7 +511,14 @@ describe("device principal and session revocation", () => {
     ]);
     const routes = new Map(registeredRoutes.map((entry) => [`${entry.method} ${entry.url}`, entry]));
     expect(routes.size).toBeGreaterThan(200);
+    expect([...app.mobileScopes].flatMap(([route, definition]) => (definition.credentials !== "legacy" || definition.device ? [route] : [])).sort()).toEqual(
+      [...allowed.keys()].sort(),
+    );
+    const limit = Number(process.env.API_RATE_LIMIT ?? 300);
+    let requests = 0;
     for (const [route, { method, url }] of routes) {
+      if (url.startsWith("/api/mobile/")) expect(app.mobileScopes.has(route), route).toBe(true);
+      if (requests++ % limit === 0 && requests > 1) tokens = await signIn();
       const response = await mobile(tokens.access_token, url.replace(/:[\w]+/g, "route-check").replace(/\*$/, "route-check"), method);
       const expected = allowed.get(route);
       expect(response.statusCode, route).toBe(expected ?? 403);

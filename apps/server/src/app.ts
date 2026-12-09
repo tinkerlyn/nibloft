@@ -78,8 +78,9 @@ import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
 import { reminderRoutes } from "./routes/reminders.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
 import { auditRoutes } from "./routes/audit.js";
-import { mobileRouteAllowed } from "./mobile/sessions/index.js";
-import { deviceCredential, MOBILE_ACCESS_PREFIX, noteDeviceUse, type MobilePrincipal } from "./mobile/sessions/store.js";
+import { admitMobileRequest, recheckMobileAccess, registerMobileScopeRegistry } from "./mobile/access.js";
+import { recheckActiveMobileOperation } from "./mobile/access/operations.js";
+import type { MobilePrincipal } from "./mobile/sessions/store.js";
 import { oauthDiscoveryRoutes, oauthRoutes } from "./routes/oauth.js";
 import { mcpRoutes } from "./mcp.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
@@ -248,6 +249,8 @@ export async function buildApp(opts: {
   app.decorateRequest("user", null);
   app.decorateRequest("tokenScope", null);
   app.decorateRequest("mobilePrincipal", null);
+  app.decorateRequest("mobileGrant", null);
+  registerMobileScopeRegistry(app);
   app.decorateRequest("creationReplay", false);
   app.decorateRequest("surfaceCommitted", false);
   const tokenLimiter = rateLimiter(TOKEN_REQUESTS_PER_MINUTE);
@@ -344,31 +347,12 @@ export async function buildApp(opts: {
     }
     // CSRF: browsers always send Origin on cross-site mutations; reject those not coming from the app itself.
     const route = matchedRoute(req);
-    if (!SAFE_METHODS.has(req.method) && route?.startsWith("/api/") && !APP_ENDPOINTS.test(route)) {
-      const origin = req.headers.origin;
-      if (origin && origin !== opts.config.appUrl && origin !== `${req.protocol}://${req.host}`) {
-        throw new HttpError(
-          403,
-          "bad_origin",
-          withLocale(requestLocale(req), () => t("error.badOrigin")),
-        );
-      }
-    }
-    // Discovery is an installation-wide representation, independent of any credentials sent with it.
-    if (req.routeOptions.config.publicMobileDiscovery) return;
-    // A mobile credential never falls back to cookie auth, including at a WebSocket upgrade.
+    const origin = req.headers.origin;
+    const badOrigin = !!origin && !SAFE_METHODS.has(req.method) && route?.startsWith("/api/") === true && !APP_ENDPOINTS.test(route)
+      && origin !== opts.config.appUrl && origin !== `${req.protocol}://${req.host}`;
+    if (admitMobileRequest(req, reply, tokenLimiter, badOrigin)) return;
+    if (badOrigin) throw new HttpError(403, "bad_origin", withLocale(requestLocale(req), () => t("error.badOrigin")));
     const authorization = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
-    if (authorization?.startsWith(MOBILE_ACCESS_PREFIX)) {
-      const found = deviceCredential(opts.db, authorization);
-      const say = (key: "error.badToken" | "error.mobileRouteNotAllowed" | "error.tooManyRequests") => withLocale(requestLocale(req), () => t(key));
-      if (found.error) return reply.code(401).send({ error: found.error, message: say("error.badToken") });
-      if (!mobileRouteAllowed(req.method, route)) return reply.code(403).send({ error: "mobile_route_not_allowed", message: say("error.mobileRouteNotAllowed") });
-      if (!tokenLimiter(found.principal.sessionId)) throw new HttpError(429, "too_many_requests", say("error.tooManyRequests"));
-      req.user = found.principal.user;
-      req.mobilePrincipal = found.principal;
-      noteDeviceUse(opts.db, found.session, req);
-      return;
-    }
     // Personal API tokens ("Authorization: Bearer nt_…"), for scripts and other apps.
     // (SCIM has its own token, checked by its routes.)
     const bearer = route?.startsWith("/api/") && !route.startsWith(SCIM_PATH) ? authorization : undefined;
@@ -387,6 +371,7 @@ export async function buildApp(opts: {
     // The server calling its own API as a user (see internal.ts); only from inside the process.
     const actAs = req.headers[ACT_AS_HEADER];
     if (typeof actAs === "string" && req.headers[INTERNAL_HEADER] === INTERNAL_SECRET) {
+      recheckActiveMobileOperation(opts.db, req);
       req.user = opts.db.select().from(users).where(eq(users.id, actAs)).get() ?? null;
       if (req.user?.disabled) req.user = null;
       return;
@@ -400,6 +385,7 @@ export async function buildApp(opts: {
   });
   // Guests: signed out while administrators have turned guests off, and refused what only members may do.
   app.addHook("onRequest", async (req) => {
+    if (req.mobilePrincipal) return;
     if (!isGuest(req.user)) return;
     if (!guestsAllowed(opts.db)) {
       if (req.tokenScope)
@@ -416,6 +402,9 @@ export async function buildApp(opts: {
   // From here on (the body is parsed), t() speaks the user's language until the response is sent,
   // and permission checks stay within the token's scope for requests made with one.
   app.addHook("preValidation", (req, _reply, done) => withLocale(requestLocale(req), () => withTokenScope(req.tokenScope, done)));
+  app.addHook("preHandler", async (req) => {
+    if (req.mobilePrincipal) req.mobileGrant = recheckMobileAccess(opts.db, req);
+  });
 
   // What apps and agents change with a token is logged, for "My account".
   app.addHook("onSend", async (req, reply, payload) => {
@@ -454,10 +443,13 @@ export async function buildApp(opts: {
     if (err instanceof HttpError) {
       return reply.status(err.statusCode).send({ ...err.data, error: err.code, message: err.message });
     }
-    if (/\/surface(?:\/|$)/.test(req.routeOptions.url ?? "")) {
+    const surface = /\/surface(?:\/|$)/.test(req.routeOptions.url ?? "");
+    if (req.mobilePrincipal || surface) {
       const code = (err as { code?: string }).code;
-      const say = (key: "error.surfaceTooLarge" | "error.invalidInput" | "error.surfaceBusy") => withLocale(requestLocale(req), () => t(key));
-      if (code === "FST_ERR_CTP_BODY_TOO_LARGE") return reply.code(413).send({ error: "payload_too_large", message: say("error.surfaceTooLarge") });
+      const say = (key: "error.surfaceTooLarge" | "error.requestTooLarge" | "error.invalidInput" | "error.surfaceBusy") => withLocale(requestLocale(req), () => t(key));
+      if (code === "FST_ERR_CTP_BODY_TOO_LARGE") {
+        return reply.code(413).send({ error: "payload_too_large", message: say(surface ? "error.surfaceTooLarge" : "error.requestTooLarge") });
+      }
       if (code === "FST_ERR_CTP_INVALID_JSON_BODY" || code === "FST_ERR_CTP_EMPTY_JSON_BODY") {
         return reply.code(400).send({ error: "invalid_input", message: say("error.invalidInput") });
       }

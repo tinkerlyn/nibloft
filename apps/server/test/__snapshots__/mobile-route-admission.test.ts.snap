@@ -1,0 +1,42 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`preserves response bytes through the legacy page and reader authorization paths 1`] = `
+[
+  [
+    200,
+    "{"page":{"id":"legacy-page","kind":"page","pageType":"document","workspaceId":"legacy-space","parentId":"legacy-parent","title":"Shared page","icon":null,"position":0,"role":"full","breadcrumb":[{"id":"legacy-parent","kind":"page","title":"Hidden ancestor","icon":null}],"description":"","fullWidth":false,"propertiesView":"all","cover":null,"coverPosition":50,"coverCredit":null,"createdAt":"2026-01-01T12:00:00.000Z","updatedAt":"2026-01-01T12:00:00.000Z","home":false,"template":false,"locked":false}}",
+  ],
+  [
+    200,
+    "{"page":{"id":"legacy-page","kind":"page","pageType":"document","workspaceId":"legacy-space","parentId":"legacy-parent","title":"Shared page","icon":null,"position":0,"role":"commenter","breadcrumb":[],"description":"","fullWidth":false,"propertiesView":"all","cover":null,"coverPosition":50,"coverCredit":null,"createdAt":"2026-01-01T12:00:00.000Z","updatedAt":"2026-01-01T12:00:00.000Z","home":false,"template":false,"locked":false}}",
+  ],
+  [
+    404,
+    "{"error":"not_found","message":"Ressource introuvable."}",
+  ],
+  [
+    404,
+    "{"error":"not_found","message":"Ressource introuvable."}",
+  ],
+  [
+    403,
+    "{"error":"token_read_only","message":"Ce jeton d'API est en lecture seule."}",
+  ],
+  [
+    404,
+    "{"error":"not_found","message":"Ressource introuvable."}",
+  ],
+  [
+    403,
+    "{"error":"forbidden","message":"Seuls les éditeurs de la page peuvent modifier les annotations des autres."}",
+  ],
+  [
+    200,
+    "{"annotation":{"id":"00000000-0000-4000-8000-000000000001","attachmentId":"legacy-file","kind":"note","color":"yellow","page":0,"anchor":{"v":1},"comment":null,"fileSha":null,"rev":1,"createdBy":null,"createdByName":"","updatedBy":null,"createdAt":"2026-01-01T12:00:00.000Z","updatedAt":"2026-01-01T12:00:00.000Z","deletedAt":null}}",
+  ],
+  [
+    401,
+    "{"error":"unauthorized","message":"Connexion requise."}",
+  ],
+]
+`;

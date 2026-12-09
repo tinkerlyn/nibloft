@@ -14,7 +14,7 @@ export const mobileRoutes: FastifyPluginAsync = async (app) => {
 
   await app.register(mobileDiscoveryRoutes, {
     describe: () => {
-      const operations: Record<string, object> = {};
+      const operations: Record<string, object> = { access: { scopedRequests: true } };
       let oauthClient: MobileAdvertisement["oauthClient"];
       for (const area of areas) {
         const info = area.describe(app);
