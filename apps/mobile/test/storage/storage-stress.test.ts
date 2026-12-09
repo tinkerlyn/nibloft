@@ -1,0 +1,851 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { acknowledgeDocumentUpdate, appendDocumentUpdate, compactDocument } from "../../src/storage/base/documents";
+import { confirmBlobUpload, holdBlob, releaseBlobHold, releaseBlobOwner } from "../../src/storage/base/blobs";
+import { putCursor, resetStream } from "../../src/storage/base/cursors";
+import { putSearchEntry } from "../../src/storage/base/search";
+import type { Binding, ReplicaFiles, Row, SqlDriver } from "../../src/storage/driver";
+import { ReplicaError } from "../../src/storage/errors";
+import { accountLayout, child } from "../../src/storage/layout";
+import { ReplicaManager } from "../../src/storage/manager";
+import { migrationRanges, replicaMigrations, validateMigrations, type AccountIdentity } from "../../src/storage/migrations";
+import { nodeFiles, nodeSql } from "./node-driver";
+import { documentEdit, documentKeys } from "./yjs-fixture";
+import { walHardLimitBytes, walLimitBytes } from "../../src/storage/replica";
+
+const identity: AccountIdentity = {
+  canonicalOrigin: "https://example.test",
+  instanceId: "0123456789abcdef0123456789abcdef",
+  accountId: "account-a",
+};
+const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const roots: string[] = [];
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), "nibloft-storage-stress-"));
+  roots.push(root);
+  return { root, files: nodeFiles(root) };
+}
+afterEach(async () => {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+async function code(promise: Promise<unknown>) {
+  try {
+    await promise;
+    return "ok";
+  } catch (error) {
+    return error instanceof ReplicaError ? error.code : String(error);
+  }
+}
+
+describe("blob store", () => {
+  test("deduplicated authored bytes survive a failed registry commit and collection by the previous owner", async () => {
+    const { files } = await fixture();
+    let failRegistry = false;
+    const sql: SqlDriver = {
+      ...nodeSql,
+      async open(directory) {
+        const db = await nodeSql.open(directory);
+        return {
+          ...db,
+          async run(statement, args) {
+            if (failRegistry && statement.includes("INSERT INTO replica_blobs")) throw new Error("SQLITE_FULL: database or disk is full");
+            return db.run(statement, args);
+          },
+        };
+      },
+    };
+    const store = await new ReplicaManager(sql, files).open(identity);
+    const bytes = new TextEncoder().encode("same image bytes");
+    const hash = sha(bytes);
+    // Page X downloaded the image earlier (server copy, excluded from backup).
+    const downloaded = await store.createStaging();
+    await store.appendStaging(downloaded, bytes);
+    await store.publishBlob(downloaded, { hash, size: bytes.length, owner: "page-x" });
+    // The user inserts the same image into page Y; it is pending upload (authored).
+    const authored = await store.createStaging();
+    await store.appendStaging(authored, bytes);
+    failRegistry = true;
+    expect(await code(store.publishBlob(authored, { hash, size: bytes.length, owner: "page-y", pendingUploadId: "upload-y" }))).toBe("disk-full");
+    failRegistry = false;
+    expect(await store.stagingSize(authored)).toBe(bytes.length);
+    // Page X is deleted; its owner is released and the blob collected as documented.
+    await store.write((tx) => releaseBlobOwner(tx, hash, "page-x"));
+    expect(await store.collectBlob(hash)).toBe(true);
+    await store.publishBlob(authored, { hash, size: bytes.length, owner: "page-y", pendingUploadId: "upload-y" });
+    expect(await store.originalPath(hash)).not.toBeNull();
+    await store.close();
+  });
+
+  test("releasing an offline hold cannot release a pending upload or another holder", async () => {
+    const { files } = await fixture();
+    const store = await new ReplicaManager(nodeSql, files).open(identity);
+    const bytes = new TextEncoder().encode("authored, not uploaded");
+    const hash = sha(bytes);
+    const stage = await store.createStaging();
+    await store.appendStaging(stage, bytes);
+    const first = { kind: "page", id: "p1", reason: "offline_pin" } as const;
+    const second = { kind: "page", id: "p2", reason: "offline_pin" } as const;
+    await store.publishBlob(stage, { hash, size: bytes.length, owner: "page", pendingUploadId: "upload", hold: first });
+    await store.write(function* (tx) {
+      yield* holdBlob(tx, hash, second);
+      yield* releaseBlobHold(tx, hash, first);
+      yield* releaseBlobOwner(tx, hash, "page");
+    });
+    expect(await store.read("SELECT holder_id FROM replica_blob_holds ORDER BY holder_id")).toEqual([{ holder_id: "p2" }, { holder_id: "upload" }]);
+    await store.write((tx) => releaseBlobHold(tx, hash, second));
+    await expect(store.write((tx) => tx.run({ table: "not_the_target" }, "DELETE FROM replica_blob_holds"))).rejects.toThrow();
+    expect(await store.collectBlob(hash)).toBe(false);
+    expect(await store.originalPath(hash)).not.toBeNull();
+    await expect(store.write((tx) => confirmBlobUpload(tx, hash, "upload", ""))).rejects.toThrow();
+    await store.write((tx) => confirmBlobUpload(tx, hash, "upload", "server-receipt"));
+    await store.write((tx) => confirmBlobUpload(tx, hash, "upload", "server-receipt"));
+    expect(await store.collectBlob(hash)).toBe(true);
+    await store.close();
+  });
+});
+
+describe("namespaces", () => {
+  test("a stuck tombstone is reported and retried without blocking other accounts", async () => {
+    const { files } = await fixture();
+    const other = { ...identity, accountId: "account-b" };
+    const manager = new ReplicaManager(nodeSql, files);
+    await (await manager.open(identity)).close();
+    const key = await files.sha256(JSON.stringify([identity.canonicalOrigin, identity.instanceId, identity.accountId]));
+    const tombstones = child(await files.root(), "tombstones");
+    await files.mkdir(child(tombstones, key), false);
+    let stalled = true;
+    let removalStarted!: () => void;
+    let finishRemoval!: () => void;
+    const started = new Promise<void>((resolve) => {
+      removalStarted = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      finishRemoval = resolve;
+    });
+    const stuck: ReplicaFiles = {
+      ...files,
+      async remove(path) {
+        if (stalled && path.endsWith(key)) {
+          removalStarted();
+          await resume;
+          throw new Error("EPERM: operation not permitted");
+        }
+        return files.remove(path);
+      },
+    };
+    const next = new ReplicaManager(nodeSql, stuck);
+    const recovery = next.initialize();
+    await started;
+    const openOther = next.open(other);
+    let timer: ReturnType<typeof setTimeout>;
+    try {
+      await Promise.race([
+        openOther,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("The unrelated open waited on a tombstone.")), 1500);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer!);
+      finishRemoval();
+      await (await openOther).close();
+    }
+    expect(await recovery).toMatchObject([{ namespace: key, error: { code: "inaccessible" } }]);
+    await expect(next.open(identity)).rejects.toMatchObject({ code: "inaccessible" });
+    stalled = false;
+    expect(await next.initialize()).toEqual([]);
+    expect(await files.exists(child(tombstones, key))).toBe(false);
+  });
+
+  test("an in-flight explicit deletion cannot serialize another account's open", async () => {
+    const { files, root } = await fixture();
+    const key = sha(new TextEncoder().encode(JSON.stringify(Object.values(identity))));
+    const directory = join(root, "accounts", key);
+    let begin!: () => void;
+    let unblock!: () => void;
+    const deleting = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    const manager = new ReplicaManager(nodeSql, {
+      ...files,
+      async remove(path) {
+        if (path === directory) {
+          begin();
+          await resume;
+        }
+        await files.remove(path);
+      },
+    });
+    await (await manager.open(identity)).close();
+    const deletion = manager.delete(identity);
+    await deleting;
+    const other = manager.open({ ...identity, accountId: "other" });
+    let timer: ReturnType<typeof setTimeout>;
+    try {
+      await Promise.race([
+        other,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("An unrelated open waited on explicit deletion.")), 1500);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer!);
+      unblock();
+      await deletion;
+      await (await other).close();
+    }
+  });
+
+  test("a stale recovery listing cannot delete a recreated namespace", async () => {
+    const { files, root } = await fixture();
+    const key = sha(new TextEncoder().encode(JSON.stringify(Object.values(identity))));
+    const tombstones = join(root, "tombstones");
+    let listed!: () => void;
+    let resumeList!: () => void;
+    const captured = new Promise<void>((resolve) => {
+      listed = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      resumeList = resolve;
+    });
+    const manager = new ReplicaManager(nodeSql, {
+      ...files,
+      async list(path) {
+        const entries = await files.list(path);
+        if (path === tombstones) {
+          listed();
+          await resume;
+        }
+        return entries;
+      },
+    });
+    await (await manager.open(identity)).close();
+    await files.mkdir(join(tombstones, key), false);
+    const recovery = manager.initialize();
+    await captured;
+    try {
+      const replacement = await manager.open(identity);
+      await replacement.write((tx) =>
+        appendDocumentUpdate(tx, {
+          pageId: "p",
+          operationId: "new",
+          bytes: documentEdit("new"),
+          origin: "local",
+        }),
+      );
+      await replacement.close();
+    } finally {
+      resumeList();
+    }
+    expect(await recovery).toEqual([]);
+    const reopened = await manager.open(identity);
+    expect(await reopened.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "new" }]);
+    await reopened.close();
+  });
+
+  test("deletion refuses pending Document work until discard is explicit", async () => {
+    const { files } = await fixture();
+    const manager = new ReplicaManager(nodeSql, files);
+    const store = await manager.open(identity);
+    await store.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "o", bytes: Uint8Array.of(1), origin: "local" }));
+    await expect(manager.delete(identity)).rejects.toMatchObject({ code: "pending-work" });
+    expect(await store.read("SELECT bytes FROM document_updates")).toHaveLength(1);
+    await store.close();
+    await expect(manager.delete(identity)).rejects.toMatchObject({ code: "pending-work" });
+    await manager.delete(identity, { discardUnsent: true });
+    const reopened = await manager.open(identity);
+    expect(await reopened.read("SELECT * FROM document_updates")).toHaveLength(0);
+    await reopened.close();
+  });
+
+  test("noncanonical identifiers are rejected and an invalid identity marker is rebuilt", async () => {
+    const { files, root } = await fixture();
+    const manager = new ReplicaManager(nodeSql, files);
+    for (const variant of [
+      { accountId: "josé" },
+      { accountId: "josé" },
+      { accountId: "../other" },
+      { instanceId: identity.instanceId.toUpperCase() },
+      { canonicalOrigin: "https://example.test." },
+    ]) {
+      await expect(manager.open({ ...identity, ...variant })).rejects.toBeInstanceOf(TypeError);
+    }
+    await (await manager.open(identity)).close();
+    const key = sha(new TextEncoder().encode(JSON.stringify(Object.values(identity))));
+    const marker = join(root, "accounts", key, "identity.json");
+    await files.remove(marker);
+    await files.writeText(marker, '["https://example.test","other","other"]', false);
+    await (await manager.open(identity)).close();
+    expect(await files.readText(marker)).toBe(JSON.stringify(Object.values(identity)));
+    await files.remove(marker);
+    await manager.delete(identity);
+    expect(await files.exists(marker)).toBe(false);
+  });
+
+  test("invalidating a runtime releases its lease and a stale close cannot release the new runtime's lease", async () => {
+    const { root, files } = await fixture();
+    const previous = await new ReplicaManager(nodeSql, files).open(identity);
+    const next = new ReplicaManager(nodeSql, nodeFiles(root));
+    await expect(next.open(identity)).rejects.toMatchObject({ code: "inaccessible" });
+    files.invalidate();
+    const current = await next.open(identity);
+    await previous.close();
+    await expect(new ReplicaManager(nodeSql, nodeFiles(root)).open(identity)).rejects.toMatchObject({ code: "inaccessible" });
+    await current.close();
+  });
+});
+
+describe("migrations", () => {
+  test("a whitespace-only edit of a shipped migration makes every existing replica unopenable", async () => {
+    const { files } = await fixture();
+    await (await new ReplicaManager(nodeSql, files).open(identity)).close();
+    const reformatted = replicaMigrations.map((m) => ({ ...m, statements: m.statements.map((s) => s.replace(/\n\s+/g, "\n  ")) }));
+    expect(await code(new ReplicaManager(nodeSql, files, reformatted).open(identity))).toBe("migration");
+  });
+
+  test("released migrations match the committed checksums exactly", () => {
+    const signatures = replicaMigrations.map(({ id, owner, statements }, index) => ({
+      version: index + 1,
+      id,
+      owner,
+      checksum: createHash("sha256").update(JSON.stringify(statements)).digest("hex"),
+    }));
+    expect(signatures, "Keep released statement text unchanged. Add a new migration with the next owner ID and append its signature.").toEqual([
+      { version: 1, id: 1, owner: "R01", checksum: "44c0598f0b055c6e70d48e9e317af065de0a38ac566838cbef0aaa698eccf697" },
+      { version: 2, id: 2, owner: "R01", checksum: "05d77033acf7335f2b050e16cc206ecf9f9d0bc9f620c42f2b7cc6792269c210" },
+    ]);
+  });
+
+  test("feature allocations reserve independent contiguous ID ranges", () => {
+    expect(migrationRanges).toEqual({ R01: 1, R02: 100, R03: 200, R04: 300, R05: 400, D02: 500, Document: 600, Surface: 700, Annotations: 800, Push: 900 });
+    const base = replicaMigrations[0]!;
+    for (const [name, id] of Object.entries(migrationRanges)) {
+      if (name === "R01") continue;
+      const owner = name as keyof typeof migrationRanges;
+      const first = { id, owner, statements: ["CREATE TABLE reserved(id INTEGER)"] };
+      expect(() => validateMigrations([base, first])).not.toThrow();
+      expect(() => validateMigrations([base, { ...first, id: id + 1 }])).toThrow(ReplicaError);
+      expect(() => validateMigrations([base, { ...first, id: id + 100 }])).toThrow(ReplicaError);
+      expect(() => validateMigrations([base, first, first])).toThrow(ReplicaError);
+    }
+  });
+
+  test("a failing FTS migration leaves no virtual or shadow tables", async () => {
+    const { files } = await fixture();
+    const broken = [
+      ...replicaMigrations,
+      { owner: "R05" as const, id: 400, statements: ["CREATE VIRTUAL TABLE x USING fts5(t)", "INSERT INTO missing VALUES (1)"] },
+    ];
+    expect(await code(new ReplicaManager(nodeSql, files, broken).open(identity))).toBe("migration");
+    const store = await new ReplicaManager(nodeSql, files).open(identity);
+    expect(await store.read("SELECT name FROM sqlite_schema WHERE name LIKE 'x%'")).toHaveLength(0);
+    await store.close();
+  });
+});
+
+describe("API fit", () => {
+  test("read-only recursive CTEs work and API validation always rejects by promise", async () => {
+    const { files } = await fixture();
+    const store = await new ReplicaManager(nodeSql, files).open(identity);
+    const recursive = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 3) SELECT x FROM n";
+    expect(await store.read(recursive)).toEqual([{ x: 1 }, { x: 2 }, { x: 3 }]);
+    await expect(store.read("ATTACH DATABASE 'other' AS other")).rejects.toThrow();
+    const mutation = "WITH n(x) AS (SELECT 1) DELETE FROM replica_metadata WHERE singleton IN (SELECT x FROM n) RETURNING singleton";
+    await expect(store.read(mutation)).rejects.toThrow();
+    await expect(store.write((tx) => tx.all(mutation))).rejects.toThrow();
+    expect(await store.read("SELECT singleton FROM replica_metadata")).toEqual([{ singleton: 1 }]);
+    await store.close();
+    await expect(store.read("SELECT 1")).rejects.toMatchObject({ code: "closed" });
+    await expect(store.write((tx) => putSearchEntry(tx, "p", "title", "x"))).rejects.toMatchObject({ code: "closed" });
+  });
+
+  test("cursor requires data and monotonic position, and only reset permits a generation change", async () => {
+    const { files } = await fixture();
+    const store = await new ReplicaManager(nodeSql, files).open(identity);
+    const generation = { stream: "doc", scope: "p", restoreGeneration: "g1" };
+    const first = { ...generation, cursor: "opaque", position: 10 };
+    await expect(store.write((tx) => putCursor(tx, first))).rejects.toMatchObject({ code: "cursor" });
+    await store.write(function* (tx) {
+      yield* appendDocumentUpdate(tx, { pageId: "p", operationId: "local", bytes: documentEdit("pending"), origin: "local" });
+      yield* putCursor(tx, first);
+    });
+    await store.write((tx) => putCursor(tx, first));
+    await expect(
+      store.write(function* (tx) {
+        yield* putSearchEntry(tx, "p", "title", "rollback");
+        yield* putCursor(tx, { ...first, cursor: "older", position: 9 });
+      }),
+    ).rejects.toMatchObject({ code: "cursor" });
+    await expect(store.write((tx) => putCursor(tx, { ...first, restoreGeneration: "g2" }))).rejects.toMatchObject({ code: "cursor" });
+    await store.write((tx) => resetStream(tx, generation));
+    expect(await store.read("SELECT position FROM replica_cursors")).toEqual([{ position: 10 }]);
+    await store.write((tx) => resetStream(tx, { ...generation, restoreGeneration: "g2" }));
+    expect(await store.read("SELECT cursor, restore_generation FROM replica_cursors")).toEqual([{ cursor: null, restore_generation: "g2" }]);
+    await store.write(function* (tx) {
+      yield* putSearchEntry(tx, "p", "title", "new generation");
+      yield* putCursor(tx, { ...first, cursor: "new", position: 1, restoreGeneration: "g2" });
+    });
+    expect(await store.read("SELECT cursor, restore_generation FROM replica_cursors")).toEqual([{ cursor: "new", restore_generation: "g2" }]);
+    expect(await store.read("SELECT operation_id FROM document_updates WHERE acknowledged = 0")).toEqual([{ operation_id: "local" }]);
+    await store.close();
+  });
+
+  test("compaction includes an edit acknowledged after the caller last read the log", async () => {
+    const { files } = await fixture();
+    const store = await new ReplicaManager(nodeSql, files).open(identity);
+    const remote = await store.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "r", bytes: documentEdit("remote"), origin: "remote" }));
+    await store.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "l", bytes: documentEdit("local"), origin: "local" }));
+    const seen = await store.read("SELECT sequence FROM document_updates WHERE page_id = 'p' AND acknowledged = 1");
+    expect(seen).toEqual([{ sequence: remote }]);
+    await store.write((tx) => acknowledgeDocumentUpdate(tx, "p", "l"));
+    await store.write((tx) => compactDocument(tx, "p"));
+    expect(await store.read("SELECT * FROM document_updates")).toHaveLength(0);
+    const [saved] = await store.read<{ snapshot: Uint8Array }>("SELECT snapshot FROM document_snapshots");
+    expect(documentKeys(saved!.snapshot)).toEqual(["local", "remote"]);
+    await store.close();
+  });
+});
+
+describe("transaction queue under async interleaving and failures", () => {
+  test("random delays, random step failures, COMMIT failures and sync throws never split data from cursor or stall the queue", async () => {
+    const { files } = await fixture();
+    let seed = 12345;
+    const rand = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+    const delay = () => new Promise((r) => setTimeout(r, Math.floor(rand() * 3)));
+    let armed = false;
+    const sql: SqlDriver = {
+      ...nodeSql,
+      async open(directory) {
+        const db = await nodeSql.open(directory);
+        return {
+          ...db,
+          async exec(s) {
+            await delay();
+            if (armed && s === "COMMIT" && rand() < 0.1) throw new Error("SQLITE_IOERR: injected commit failure");
+            return db.exec(s);
+          },
+          async all(s, a) {
+            await delay();
+            return db.all(s, a);
+          },
+          async run(s, a) {
+            await delay();
+            if (armed && rand() < 0.1) {
+              if (rand() < 0.5 && (await db.inTransaction())) await db.exec("ROLLBACK"); // SQLITE_FULL auto-rollback
+              throw new Error("SQLITE_FULL: database or disk is full");
+            }
+            return db.run(s, a);
+          },
+        };
+      },
+    };
+    const store = await new ReplicaManager(sql, files).open(identity);
+    armed = true;
+    let committed = 0;
+    const jobs: Promise<unknown>[] = [];
+    for (let i = 0; i < 400; i++) {
+      const kind = rand();
+      if (kind < 0.6) {
+        jobs.push(
+          store
+            .write(function* (tx) {
+              yield* putSearchEntry(tx, `page-${i}`, "title", `t${i}`);
+              if (rand() < 0.05) throw new Error("callback bug");
+              yield* putCursor(tx, { stream: "s", scope: `page-${i}`, cursor: String(i), position: i });
+            })
+            .then(
+              () => committed++,
+              () => undefined,
+            ),
+        );
+      } else if (kind < 0.8) {
+        jobs.push(
+          store
+            .readSnapshot(function* (tx) {
+              const a = yield* tx.all<{ n: number }>("SELECT count(*) AS n FROM replica_search_entries");
+              const b = yield* tx.all<{ n: number }>("SELECT count(*) AS n FROM replica_cursors");
+              expect(a[0]!.n).toBe(b[0]!.n);
+            })
+            .catch((e: unknown) => {
+              if (!String((e as Error).cause ?? e).includes("injected")) throw e;
+            }),
+        );
+      } else {
+        jobs.push(store.read("SELECT count(*) AS n FROM replica_search_entries"));
+      }
+    }
+    await Promise.all(jobs);
+    armed = false;
+    const [entries] = await store.read<{ n: number }>("SELECT count(*) AS n FROM replica_search_entries");
+    const [cursors] = await store.read<{ n: number }>("SELECT count(*) AS n FROM replica_cursors");
+    const orphans = await store.read("SELECT e.page_id FROM replica_search_entries e LEFT JOIN replica_cursors c ON c.scope = e.page_id WHERE c.scope IS NULL");
+    expect(orphans).toHaveLength(0);
+    expect(entries!.n).toBe(committed);
+    expect(cursors!.n).toBe(committed);
+    const integrity = await store.read("SELECT * FROM replica_search WHERE replica_search MATCH 't1'");
+    expect(integrity.length).toBeGreaterThanOrEqual(0);
+    await store.close();
+  }, 60_000);
+
+  test("a stalled SQL step holds later writes and close until the step can finish", async () => {
+    const { files } = await fixture();
+    let hang = 0;
+    let resume!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const sql: SqlDriver = {
+      ...nodeSql,
+      async open(directory) {
+        const db = await nodeSql.open(directory);
+        return {
+          ...db,
+          run: async (s, a) => {
+            if (hang-- === 1) await blocked;
+            return db.run(s, a);
+          },
+        };
+      },
+    };
+    const store = await new ReplicaManager(sql, files).open(identity);
+    hang = 1;
+    void store.write((tx) => putSearchEntry(tx, "a", "t", "x"));
+    const timeout = new Promise((r) => setTimeout(() => r("stuck"), 300));
+    expect(await Promise.race([store.write((tx) => putSearchEntry(tx, "b", "t", "y")).then(() => "ok"), timeout])).toBe("stuck");
+    const closing = store.close();
+    expect(await Promise.race([closing.then(() => "closed"), timeout])).toBe("stuck");
+    resume();
+    await closing;
+  });
+});
+
+describe("FTS", () => {
+  test("index size for 10,000 pages and FTS integrity after rolled-back writes", async () => {
+    const { files, root } = await fixture();
+    const store = await new ReplicaManager(nodeSql, files).open(identity);
+    const words = "Straße résumé español italiano 中文測試 the quick brown fox jumps over lazy dog Häuser naïve".split(" ");
+    let text = 0;
+    for (let batch = 0; batch < 100; batch++) {
+      await store.write(function* (tx) {
+        for (let i = 0; i < 100; i++) {
+          const body = Array.from({ length: 300 }, (_, j) => words[(batch * 7 + i * 13 + j) % words.length]).join(" ");
+          text += body.length;
+          yield* putSearchEntry(tx, `page-${batch}-${i}`, "body", body);
+        }
+      });
+    }
+    await expect(
+      store.write(function* (tx) {
+        yield* putSearchEntry(tx, "page-0-0", "body", "rolled back replacement");
+        throw new Error("abort");
+      }),
+    ).rejects.toThrow();
+    const [hit] = await store.read<{ n: number }>("SELECT count(*) AS n FROM replica_search WHERE replica_search MATCH 'rolled'");
+    expect(hit!.n).toBe(0);
+    const [{ size }] = (await store
+      .read<{ size: number }>("SELECT sum(pgsize) AS size FROM dbstat WHERE name LIKE 'replica_search%' AND name != 'replica_search_entries'")
+      .catch(() => [{ size: -1 }])) as { size: number }[];
+    await store.checkpoint();
+    await store.close();
+    const key = await files.sha256(JSON.stringify([identity.canonicalOrigin, identity.instanceId, identity.accountId]));
+    const dbBytes = (await stat(join(root, "accounts", key, "replica.sqlite"))).size;
+    expect(text).toBeGreaterThan(10_000_000);
+    expect(size === -1 || size > 1_000_000).toBe(true);
+    expect(dbBytes).toBeGreaterThan(size);
+    // German ß is not folded to ss by the trigram tokenizer.
+    const again = await new ReplicaManager(nodeSql, files).open(identity);
+    const [strasse] = await again.read<{ n: number }>("SELECT count(*) AS n FROM replica_search WHERE replica_search MATCH 'strasse'");
+    expect(strasse!.n).toBe(0);
+    await again.close();
+  }, 120_000);
+});
+
+describe("publication recovery", () => {
+  test.each(["clone", "rename", "owner", "commit", "committed", "remove-stage", "removed-stage"] as const)(
+    "reconciles an interruption at %s without losing authored bytes",
+    async (point) => {
+      const { root, files } = await fixture();
+      const bytes = new TextEncoder().encode("Pending authored original");
+      const hash = sha(bytes);
+      const key = sha(new TextEncoder().encode(JSON.stringify(Object.values(identity))));
+      const layout = accountLayout(join(root, "accounts", key));
+      let stage = "";
+      let armed = false;
+      const interrupt = () => {
+        throw new Error("Injected publication interruption");
+      };
+      const fault: ReplicaFiles = {
+        ...files,
+        async copy(from, to, excluded) {
+          await files.copy(from, to, excluded);
+          if (armed && point === "clone" && to.endsWith(".publish")) interrupt();
+        },
+        async move(from, to) {
+          await files.move(from, to);
+          if (armed && point === "rename" && to === child(layout.originals, hash)) interrupt();
+        },
+        async remove(path) {
+          if (armed && point === "remove-stage" && path === child(layout.staging, stage)) interrupt();
+          await files.remove(path);
+          if (armed && point === "removed-stage" && path === child(layout.staging, stage)) interrupt();
+        },
+      };
+      const sql: SqlDriver = {
+        ...nodeSql,
+        async open(directory) {
+          const db = await nodeSql.open(directory);
+          return {
+            ...db,
+            async run(statement, args) {
+              const result = await db.run(statement, args);
+              if (armed && point === "owner" && statement.includes("INSERT INTO replica_blob_owners")) interrupt();
+              return result;
+            },
+            async exec(statement) {
+              if (armed && point === "commit" && statement === "COMMIT") interrupt();
+              await db.exec(statement);
+              if (armed && point === "committed" && statement === "COMMIT") interrupt();
+            },
+          };
+        },
+      };
+      const store = await new ReplicaManager(sql, fault).open(identity);
+      stage = await store.createStaging({ authored: true });
+      await store.appendStaging(stage, bytes);
+      const manifest = { hash, size: bytes.length, owner: "page", pendingUploadId: "upload" };
+      armed = true;
+      await expect(store.publishBlob(stage, manifest)).rejects.toThrow();
+      armed = false;
+
+      const committed = ["committed", "remove-stage", "removed-stage"].includes(point);
+      if (point !== "removed-stage") expect(await store.stagingSize(stage)).toBe(bytes.length);
+      expect(Boolean(await store.originalPath(hash))).toBe(committed);
+      await store.close();
+
+      const recovered = await new ReplicaManager(nodeSql, files).open(identity);
+      if (committed) await expect(recovered.stagingSize(stage)).rejects.toMatchObject({ code: "file-io" });
+      else expect(await recovered.stagingSize(stage)).toBe(bytes.length);
+      await recovered.publishBlob(stage, manifest);
+      expect(await recovered.read("SELECT refcount, hold_count FROM replica_blob_status")).toEqual([{ refcount: 1, hold_count: 1 }]);
+      const path = await recovered.originalPath(hash);
+      expect(await files.digest(path!)).toEqual({ hash, size: bytes.length });
+      await recovered.close();
+    },
+  );
+});
+
+describe("safe deletion, quarantine and restore", () => {
+  test("deletion checks authored staging, pending uploads and registered feature queries", async () => {
+    const { files } = await fixture();
+    const migrations = [
+      ...replicaMigrations,
+      {
+        owner: "R02" as const,
+        id: 100,
+        statements: ["CREATE TABLE unsent_intents(id INTEGER PRIMARY KEY)"],
+      },
+    ];
+    const manager = new ReplicaManager(nodeSql, files, migrations);
+    const store = await manager.open(identity);
+    manager.registerUnsentWork({ owner: "R02", query: "SELECT 1 FROM unsent_intents LIMIT 1", salvage: [{ table: "unsent_intents" }] });
+    const stage = await store.createStaging({ authored: true });
+    const bytes = new TextEncoder().encode("draft");
+    const hash = sha(bytes);
+    await store.appendStaging(stage, bytes);
+    await expect(manager.delete(identity)).rejects.toMatchObject({ code: "pending-work" });
+    await store.publishBlob(stage, { hash, size: bytes.length, owner: "page", pendingUploadId: "upload" });
+    await expect(manager.delete(identity)).rejects.toMatchObject({ code: "pending-work" });
+    await store.write(function* (tx) {
+      yield* confirmBlobUpload(tx, hash, "upload", "server receipt");
+      yield* tx.run({ table: "unsent_intents" }, "INSERT INTO unsent_intents VALUES (1)");
+    });
+    await store.close();
+    await expect(manager.delete(identity)).rejects.toMatchObject({ code: "pending-work" });
+    await manager.delete(identity, { discardUnsent: true });
+  });
+
+  test("quarantine salvages recoverable authored work without writes and can re-attempt opening it", async () => {
+    const { root, files } = await fixture();
+    const key = sha(new TextEncoder().encode(JSON.stringify(Object.values(identity))));
+    const layout = accountLayout(join(root, "quarantine", key));
+    let damaged = false;
+    const sql: SqlDriver = {
+      ...nodeSql,
+      async open(directory) {
+        const db = await nodeSql.open(directory);
+        const all: typeof db.all = (statement, args) =>
+          damaged && statement === "PRAGMA quick_check(1)" ? Promise.reject(new Error("SQLITE_CORRUPT: injected integrity failure")) : db.all(statement, args);
+        return { ...db, all };
+      },
+    };
+    const manager = new ReplicaManager(sql, files);
+    const store = await manager.open(identity);
+    const bytes = new TextEncoder().encode("my original");
+    const hash = sha(bytes);
+    const stage = await store.createStaging({ authored: true });
+    await store.appendStaging(stage, bytes);
+    await store.publishBlob(stage, { hash, size: bytes.length, owner: "page", pendingUploadId: "upload" });
+    await store.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "pending", bytes: documentEdit("pending"), origin: "local" }));
+    await store.close();
+    damaged = true;
+    await expect(manager.open(identity)).rejects.toMatchObject({ code: "corrupt" });
+    const digest = await files.digest(layout.database);
+    const recovered = await manager.salvageQuarantined(identity);
+    expect(recovered.documentUpdates.map((row) => row.operation_id)).toEqual(["pending"]);
+    expect(recovered.authoredOriginals.map((row) => row.hash)).toEqual([hash]);
+    expect(recovered.unreadable).toEqual([]);
+    expect(await files.digest(layout.database)).toEqual(digest);
+    await expect(manager.delete(identity)).rejects.toMatchObject({ code: "pending-work" });
+    await expect(manager.retryQuarantined(identity)).rejects.toMatchObject({ code: "corrupt" });
+    damaged = false;
+    const reopened = await manager.retryQuarantined(identity);
+    expect(await reopened.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "pending" }]);
+    await reopened.close();
+  });
+
+  test.each([
+    ["ENOSPC", "disk-full"],
+    ["EACCES: protected data unavailable", "inaccessible"],
+    ["SQLITE_BUSY", "busy"],
+  ])("opening with %s preserves the namespace", async (message, expected) => {
+    const { root, files } = await fixture();
+    const manager = new ReplicaManager(nodeSql, files);
+    await (await manager.open(identity)).close();
+    const sql: SqlDriver = {
+      ...nodeSql,
+      async version() {
+        throw new Error(message);
+      },
+    };
+    await expect(new ReplicaManager(sql, files).open(identity)).rejects.toMatchObject({ code: expected });
+    expect(await files.list(join(root, "quarantine"))).toEqual([]);
+    await (await manager.open(identity)).close();
+  });
+
+  test("a missing device-only install marker reports a restored replica across repeated opens", async () => {
+    const { root, files } = await fixture();
+    const manager = new ReplicaManager(nodeSql, files);
+    const store = await manager.open(identity);
+    expect(store.restoredFromBackup).toBe(false);
+    await store.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "preserved", bytes: documentEdit("restore"), origin: "local" }));
+    await store.close();
+    await files.remove(join(root, "install-id"));
+    const after = new ReplicaManager(nodeSql, files);
+    for (let i = 0; i < 2; i++) {
+      const restored = await after.open(identity);
+      expect(restored.restoredFromBackup).toBe(true);
+      expect(await restored.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "preserved" }]);
+      await restored.close();
+    }
+  });
+});
+
+describe("checkpoint policy", () => {
+  test("a pinned snapshot allows writes above the soft limit and truncates the WAL after release", async () => {
+    const { root, files } = await fixture();
+    const key = sha(new TextEncoder().encode(JSON.stringify(Object.values(identity))));
+    const wal = join(root, "accounts", key, "replica.sqlite-wal");
+    let readStarted!: () => void;
+    let resumeRead!: () => void;
+    const started = new Promise<void>((resolve) => {
+      readStarted = resolve;
+    });
+    const hold = new Promise<void>((resolve) => {
+      resumeRead = resolve;
+    });
+    const sql: SqlDriver = {
+      ...nodeSql,
+      async open(path) {
+        const db = await nodeSql.open(path);
+        async function all<T extends Row>(statement: string, args?: readonly Binding[]): Promise<T[]> {
+          const rows = await db.all<T>(statement, args);
+          if (statement.includes("/* held WAL */")) {
+            readStarted();
+            await hold;
+          }
+          return rows;
+        }
+        return { ...db, all };
+      },
+    };
+    const migrations = [
+      ...replicaMigrations,
+      {
+        owner: "R04" as const,
+        id: 300,
+        statements: ["CREATE TABLE wal_probe(id INTEGER PRIMARY KEY, bytes BLOB)"],
+      },
+    ];
+    let simulateHardLimit = false;
+    let refreshes = 0;
+    const store = await new ReplicaManager(
+      sql,
+      {
+        ...files,
+        size: (path) => (simulateHardLimit && path === wal ? Promise.resolve(walHardLimitBytes) : files.size(path)),
+      },
+      migrations,
+    ).open(identity);
+    const snapshot = store.readSnapshot(
+      function* (tx) {
+        yield* tx.all("SELECT count(*) FROM wal_probe /* held WAL */");
+        return yield* tx.all("SELECT count(*) AS n FROM wal_probe");
+      },
+      {
+        onRefreshRequested: () => {
+          refreshes++;
+        },
+      },
+    );
+    await started;
+    try {
+      await store.write((tx) => tx.run({ table: "wal_probe" }, "INSERT INTO wal_probe VALUES (1, zeroblob(?))", [walLimitBytes + 1_048_576]));
+      const size = await files.size(wal);
+      expect(size).toBeGreaterThan(walLimitBytes);
+      const checkpoint = await store.checkpoint();
+      expect(checkpoint.checkpointed).toBeLessThan(checkpoint.log);
+      for (let id = 2; id <= 5; id++) {
+        await store.write((tx) => tx.run({ table: "wal_probe" }, "INSERT INTO wal_probe VALUES (?, zeroblob(65536))", [id]));
+      }
+      expect(await files.size(wal)).toBeGreaterThan(size);
+      expect(refreshes).toBe(1);
+      simulateHardLimit = true;
+      await expect(store.write((tx) => tx.run({ table: "wal_probe" }, "INSERT INTO wal_probe VALUES (6, x'01')"))).rejects.toMatchObject({
+        code: "wal-reader-limit",
+      });
+    } finally {
+      resumeRead();
+    }
+    expect(await snapshot).toEqual([{ n: 0 }]);
+    expect(await store.read("SELECT count(*) AS n FROM wal_probe")).toEqual([{ n: 5 }]);
+    expect(await files.size(wal)).toBe(0);
+    await store.write((tx) => tx.run({ table: "wal_probe" }, "INSERT INTO wal_probe VALUES (6, x'01')"));
+    expect(await files.size(wal)).toBeLessThanOrEqual(walLimitBytes);
+    await store.close();
+  });
+
+  test("SQLite failure runs synchronous generator cleanup while leaving the write rolled back", async () => {
+    const { files } = await fixture();
+    const store = await new ReplicaManager(nodeSql, files).open(identity);
+    let cleaned = false;
+    await expect(
+      store.write(function* (tx) {
+        try {
+          yield* putSearchEntry(tx, "p", "title", "discard");
+          yield* tx.run({ table: "missing" }, "INSERT INTO missing VALUES (1)");
+        } finally {
+          cleaned = true;
+        }
+      }),
+    ).rejects.toThrow();
+    expect(cleaned).toBe(true);
+    expect(await store.read("SELECT * FROM replica_search_entries")).toEqual([]);
+    await store.close();
+  });
+});

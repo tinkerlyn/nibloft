@@ -1,7 +1,15 @@
 import ExpoModulesCore
 import UIKit
 
+private let replicaFileQueue = DispatchQueue(label: "dev.nibloft.replica.files", qos: .utility, attributes: .concurrent)
+
 public final class NibloftCoreModule: Module {
+  private let replicaLeases = ReplicaLeases()
+
+  public override func willDestroy() {
+    replicaLeases.invalidate()
+  }
+
   public func definition() -> ModuleDefinition {
     Name("NibloftCore")
 
@@ -13,6 +21,75 @@ public final class NibloftCoreModule: Module {
       #else
       false
       #endif
+    }
+
+    AsyncFunction("replicaRoot") { [replicaLeases] in try replicaLeases.perform { try ReplicaFiles.root() } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaMkdir") { [replicaLeases] (path: String, excluded: Bool) in
+      try replicaLeases.perform { try ReplicaFiles.mkdir(path, excluded) }
+    }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaExists") { [replicaLeases] (path: String) in try replicaLeases.perform { try ReplicaFiles.exists(path) } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaList") { [replicaLeases] (path: String) in try replicaLeases.perform { try ReplicaFiles.list(path) } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaRemove") { [replicaLeases] (path: String) in try replicaLeases.perform { try ReplicaFiles.remove(path) } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaReplace") { [replicaLeases] (from: String, to: String) in
+      try replicaLeases.perform { try ReplicaFiles.replace(from, to) }
+    }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaMove") { [replicaLeases] (from: String, to: String) in try replicaLeases.perform { try ReplicaFiles.move(from, to) } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaProtect") { [replicaLeases] (path: String, excluded: Bool) in
+      try replicaLeases.perform { try ReplicaFiles.protect(path, excluded) }
+    }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaCreate") { [replicaLeases] (path: String, excluded: Bool) in
+      try replicaLeases.perform { try ReplicaFiles.create(path, excluded) }
+    }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaSize") { [replicaLeases] (path: String) in try replicaLeases.perform { try ReplicaFiles.size(path) } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaAppend") { [replicaLeases] (path: String, data: Data) in try replicaLeases.perform { try ReplicaFiles.append(path, data) } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaDigest") { [replicaLeases] (path: String) in try replicaLeases.perform { try ReplicaFiles.digest(path) } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaSync") { [replicaLeases] (path: String) in try replicaLeases.perform { try ReplicaFiles.sync(path) } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaCopy") { [replicaLeases] (source: String, destination: String, excluded: Bool) in
+      try replicaLeases.perform { try ReplicaFiles.copy(source, destination, excluded) }
+    }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaReadText") { [replicaLeases] (path: String) in try replicaLeases.perform { try ReplicaFiles.readText(path) } }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaWriteText") { [replicaLeases] (path: String, value: String, excluded: Bool) in
+      try replicaLeases.perform { try ReplicaFiles.writeText(path, value, excluded) }
+    }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaLease") { [replicaLeases] (path: String) in try replicaLeases.acquire(path) }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaRelease") { [replicaLeases] (path: String) in replicaLeases.release(path) }.runOnQueue(replicaFileQueue)
+
+    Function("checkReplicaLeaseReload") { () -> Bool in
+      #if targetEnvironment(simulator)
+      let path = "test/" + UUID().uuidString
+      let previous = ReplicaLeases()
+      let next = ReplicaLeases()
+      do {
+        try previous.acquire(path)
+        guard (try? next.acquire(path)) == nil else { return false }
+        let heldUntilFileOperationFinishes = try previous.perform {
+          previous.invalidate()
+          return (try? next.acquire(path)) == nil
+        }
+        guard heldUntilFileOperationFinishes else { return false }
+        try next.acquire(path)
+        previous.release(path)
+        let third = ReplicaLeases()
+        guard (try? third.acquire(path)) == nil else { return false }
+        next.invalidate()
+        try third.acquire(path)
+        return true
+      } catch {
+        return false
+      }
+      #else
+      return false
+      #endif
+    }
+    AsyncFunction("replicaVersion") { (path: String) in try ReplicaFiles.checked { try ReplicaFiles.version(path) } }
+
+    Function("replicaCrashMode") { () -> String? in
+      #if targetEnvironment(simulator)
+      let args = ProcessInfo.processInfo.arguments
+      if args.contains("--nibloft-storage-crash") { return "crash" }
+      if args.contains("--nibloft-storage-recover") { return "recover" }
+      #endif
+      return nil
     }
 
     AsyncFunction("checkFileProtection") { () -> [String: Any] in
@@ -49,9 +126,9 @@ public final class NibloftCoreModule: Module {
           NSLocalizedDescriptionKey: "The simulator scene did not expose a key window."
         ])
       }
-      // Resize the native app window without depending on the simulator's multitasking mode.
+      // Exercise both sides of the layout breakpoint, including on iPad mini in portrait.
       var frame = window.frame
-      frame.size.width = expanded ? scene.screen.bounds.width : 580
+      frame.size.width = expanded ? max(scene.screen.bounds.width, 840) : 580
       window.frame = frame
       window.layoutIfNeeded()
       #endif

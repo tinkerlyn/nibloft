@@ -4,7 +4,7 @@ Expo SDK 58 and React Native 0.88 run on the New Architecture with Hermes. The a
 
 ## Local development
 
-Install from the repo root with `pnpm install --frozen-lockfile`. Use Node 22.13 or newer in the Node 22 line, or Node 24.3 or newer in the Node 24 line, and the workspace version of pnpm. Native builds use Xcode 26.5, CocoaPods and an iPadOS 26 simulator. Open the Simulator runtime through Xcode settings if you need to install it.
+Install from the repo root with `pnpm install --frozen-lockfile`. Use Node 22.16 or newer in the Node 22 line, or Node 24.3 or newer in the Node 24 line, and the workspace version of pnpm. Native builds use Xcode 26.5, CocoaPods and an iPadOS 26 simulator. Open the Simulator runtime through Xcode settings if you need to install it.
 
 Run these from `apps/mobile`, or prefix each script name with `pnpm --filter @nibloft/mobile` from the repo root.
 

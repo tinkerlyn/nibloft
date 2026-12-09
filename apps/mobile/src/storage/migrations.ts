@@ -1,0 +1,137 @@
+import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
+import type { ReplicaFiles, Row, SqlConnection } from "./driver";
+import { classify, ReplicaError } from "./errors";
+
+export const migrationRanges = {
+  R01: 1,
+  R02: 100,
+  R03: 200,
+  R04: 300,
+  R05: 400,
+  D02: 500,
+  Document: 600,
+  Surface: 700,
+  Annotations: 800,
+  Push: 900,
+} as const;
+
+export interface Migration {
+  owner: keyof typeof migrationRanges;
+  id: number;
+  statements: readonly string[];
+}
+
+// Append in release order. Version is the length of the released prefix, not a feature ID.
+export const replicaMigrations: readonly Migration[] = [baseMigration, abandonedUploadsMigration];
+
+export function validateMigrations(migrations: readonly Migration[]): void {
+  const nextId = new Map<string, number>();
+  for (const { id, owner, statements } of migrations) {
+    const start = migrationRanges[owner];
+    if (!start || id !== (nextId.get(owner) ?? start) || id >= (owner === "R01" ? 100 : start + 100) || !statements.length) {
+      throw new ReplicaError("migration", `Invalid migration allocation for ${owner} (${id}).`);
+    }
+    for (const statement of statements) {
+      // Prepared statements never execute a second statement. Reject common
+      // bundling mistakes too, while allowing delimiters inside a trigger.
+      const trigger = /^\s*CREATE\s+TRIGGER\b[\s\S]*\bEND\s*$/i.test(statement);
+      if (!/^\s*(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|REPLACE)\b/i.test(statement) || (!trigger && statement.includes(";"))) {
+        throw new ReplicaError("migration", `Expected individually prepared statements for migration ${id}.`);
+      }
+    }
+    nextId.set(owner, id + 1);
+  }
+  if (migrations[0]?.id !== 1) throw new ReplicaError("migration", "The replica base migration must come first.");
+}
+
+export interface AccountIdentity {
+  canonicalOrigin: string;
+  instanceId: string;
+  accountId: string;
+}
+
+export class StoredIdentityMismatch extends ReplicaError {
+  constructor(readonly storedIdentity: AccountIdentity) {
+    super("identity-mismatch", "The stored replica belongs to a different account.");
+  }
+}
+
+export class MigrationHistoryMismatch extends ReplicaError {
+  constructor(cause?: unknown) {
+    super("migration", "The database migration history differs from the app.", cause);
+  }
+}
+
+export async function assertIdentity(db: SqlConnection, identity: AccountIdentity): Promise<void> {
+  const [stored] = await db
+    .all<{ canonical_origin: string; instance_id: string; account_id: string }>(
+      "SELECT canonical_origin, instance_id, account_id FROM replica_metadata WHERE singleton = 1",
+    )
+    .catch((error: unknown) => {
+      if (/no such (table|column)/i.test(String(error))) throw new MigrationHistoryMismatch(error);
+      throw error;
+    });
+  if (!stored) throw new MigrationHistoryMismatch();
+  if (stored.canonical_origin !== identity.canonicalOrigin || stored.instance_id !== identity.instanceId || stored.account_id !== identity.accountId) {
+    throw new StoredIdentityMismatch({
+      canonicalOrigin: stored.canonical_origin,
+      instanceId: stored.instance_id,
+      accountId: stored.account_id,
+    });
+  }
+}
+
+export async function migrate(
+  db: SqlConnection,
+  oldVersion: number,
+  identity: AccountIdentity,
+  installId: string,
+  migrations: readonly Migration[],
+  hash: ReplicaFiles["sha256"],
+): Promise<void> {
+  const checksums = await Promise.all(migrations.map((migration) => hash(JSON.stringify(migration.statements))));
+  let current = oldVersion;
+  try {
+    if (oldVersion > 0) {
+      await assertIdentity(db, identity);
+      const history = await db.all<Row>("SELECT version, id, owner, checksum FROM replica_migrations ORDER BY version").catch((error: unknown) => {
+        if (/no such (table|column)/i.test(String(error))) throw new MigrationHistoryMismatch(error);
+        throw error;
+      });
+      if (
+        history.length !== oldVersion ||
+        history.some((row, i) => row.version !== i + 1 || row.id !== migrations[i]?.id || row.owner !== migrations[i]?.owner || row.checksum !== checksums[i])
+      ) {
+        throw new MigrationHistoryMismatch();
+      }
+    }
+    if (oldVersion === migrations.length) return;
+    await db.exec("BEGIN IMMEDIATE");
+    if (oldVersion === 0) {
+      await db.exec(`CREATE TABLE replica_migrations (
+        version INTEGER PRIMARY KEY, id INTEGER NOT NULL UNIQUE, owner TEXT NOT NULL, checksum TEXT NOT NULL
+      ) STRICT`);
+    }
+    for (let i = oldVersion; i < migrations.length; i++) {
+      const migration = migrations[i]!;
+      current = i + 1;
+      for (const statement of migration.statements) await db.run(statement);
+      if (i === 0) {
+        await db.run("INSERT INTO replica_metadata(singleton, canonical_origin, instance_id, account_id, install_id) VALUES (1, ?, ?, ?, ?)", [
+          identity.canonicalOrigin,
+          identity.instanceId,
+          identity.accountId,
+          installId,
+        ]);
+      }
+      await db.run("INSERT INTO replica_migrations VALUES (?, ?, ?, ?)", [current, migration.id, migration.owner, checksums[i]!]);
+    }
+    await db.exec(`PRAGMA user_version = ${current}`);
+    await db.exec("COMMIT");
+  } catch (error) {
+    if (await db.inTransaction()) await db.exec("ROLLBACK");
+    const cause = classify(error);
+    if (cause instanceof ReplicaError) throw cause;
+    throw new ReplicaError("migration", `Replica migration failed at version ${current}.`, cause);
+  }
+}

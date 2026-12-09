@@ -1,0 +1,588 @@
+import { holdBlob, type BlobHold } from "./base/blobs";
+import type { Binding, ReplicaFiles, Row, SqlConnection } from "./driver";
+import { classify, ReplicaError } from "./errors";
+import { accountLayout, child, databaseName, originalHash, stagingId } from "./layout";
+import {
+  checkReadStatement,
+  executeTask,
+  Queue,
+  storageTransaction,
+  transactionContext,
+  type Change,
+  type ReadTransaction,
+  type Task,
+  type WriteTransaction,
+} from "./transaction";
+
+export interface BlobManifest {
+  hash: string;
+  size: number;
+  owner: string;
+  /** Stable operation ID of an authored upload that has yet to receive a receipt. */
+  pendingUploadId?: string;
+  hold?: BlobHold;
+}
+
+export interface Commit {
+  readonly sequence: number;
+  readonly changes: readonly Change[];
+}
+
+interface BlobRow extends Row {
+  size: number;
+  backed_up: number;
+}
+
+export const walLimitBytes = 8 * 1024 * 1024;
+export const walHardLimitBytes = 128 * 1024 * 1024;
+
+export interface RestoreStatus {
+  readonly restoredFromBackup: boolean;
+  readonly installMarkerLost: boolean;
+}
+
+export interface SnapshotOptions {
+  readonly onRefreshRequested?: () => void;
+}
+
+interface ReaderState extends SnapshotOptions {
+  pressured: boolean;
+}
+export const reconcilePublications = Symbol("recover committed blob publications");
+export const prepareReplicaDeletion = Symbol("fence replica admissions during deletion checks");
+export const shutdownReplica = Symbol("close replica connections");
+
+export class Replica {
+  #writer: SqlConnection;
+  #reader: SqlConnection;
+  #files: ReplicaFiles;
+  #layout: ReturnType<typeof accountLayout>;
+  #closeNamespace: () => Promise<void>;
+  #writes = new Queue();
+  #reads = new Queue();
+  #blobOperations = new Queue();
+  #listeners = new Set<(commit: Commit) => void>();
+  #sequence = 0;
+  #inCallback = false;
+  #callbackViolation?: ReplicaError;
+  #closed = false;
+  #deleting = false;
+  #activeReader?: ReaderState;
+  #restoreStatus: RestoreStatus;
+  #shutdown?: Promise<void>;
+  #failed?: ReplicaError;
+
+  constructor(
+    writer: SqlConnection,
+    reader: SqlConnection,
+    files: ReplicaFiles,
+    layout: ReturnType<typeof accountLayout>,
+    closeNamespace: () => Promise<void>,
+    restoreStatus: RestoreStatus,
+    private readonly installId: string,
+  ) {
+    this.#writer = writer;
+    this.#reader = reader;
+    this.#files = files;
+    this.#layout = layout;
+    this.#closeNamespace = closeNamespace;
+    this.#restoreStatus = restoreStatus;
+  }
+
+  get restoredFromBackup(): boolean {
+    return this.#restoreStatus.restoredFromBackup;
+  }
+
+  get installMarkerLost(): boolean {
+    return this.#restoreStatus.installMarkerLost;
+  }
+
+  /** Call after sync finishes reconciling this replica against the current install. */
+  async acknowledgeRestore(): Promise<void> {
+    const installId = this.installId;
+    await this.write((tx) =>
+      storageTransaction(tx).runInternal({ table: "replica_metadata" }, "UPDATE replica_metadata SET install_id = ? WHERE singleton = 1", [installId]),
+    );
+    this.#restoreStatus = { restoredFromBackup: false, installMarkerLost: false };
+  }
+
+  #assertOutsideCallback() {
+    if (this.#inCallback) {
+      this.#callbackViolation = new ReplicaError("nested-write", "Use the supplied transaction inside a replica callback.");
+      throw this.#callbackViolation;
+    }
+  }
+
+  #assertOpen() {
+    this.#assertOutsideCallback();
+    if (this.#failed) throw this.#failed;
+    if (this.#closed) throw new ReplicaError("closed", "The replica is closed.");
+    if (this.#deleting) throw new ReplicaError("busy", "The replica is being checked for deletion.");
+  }
+
+  #resume = <T>(fn: () => T): T => {
+    this.#inCallback = true;
+    try {
+      const result = fn();
+      if (this.#callbackViolation) throw this.#callbackViolation;
+      return result;
+    } finally {
+      this.#callbackViolation = undefined;
+      this.#inCallback = false;
+    }
+  };
+
+  #enqueue<T>(queue: Queue, work: () => Promise<T>): Promise<T> {
+    return queue.add(async () => {
+      if (this.#failed) throw this.#failed;
+      try {
+        return await work();
+      } catch (error) {
+        throw classify(error);
+      }
+    });
+  }
+
+  async #file<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      throw classify(error, true);
+    }
+  }
+
+  async #rollback(db: SqlConnection, originalError: unknown): Promise<never> {
+    try {
+      if (await db.inTransaction()) await db.exec("ROLLBACK");
+    } catch (rollbackError) {
+      this.#failed = new ReplicaError(
+        "inaccessible",
+        "Close and reopen the replica after transaction recovery failed.",
+        new AggregateError([originalError, rollbackError]),
+      );
+    }
+    throw this.#failed ?? classify(originalError);
+  }
+
+  async #write<T>(work: (tx: WriteTransaction) => Task<T>): Promise<T> {
+    const changes = new Map<string, Change>();
+    const tx = transactionContext(
+      this.#writer,
+      (change) => {
+        changes.set(JSON.stringify([change.table, change.key]), Object.freeze({ ...change }));
+      },
+      true,
+    );
+    let result: T;
+    try {
+      await this.#limitWalGrowth();
+      await this.#writer.exec("BEGIN IMMEDIATE");
+      result = await executeTask(
+        this.#resume(() => work(tx)),
+        this.#resume,
+      );
+      await this.#writer.exec("COMMIT");
+    } catch (error) {
+      return this.#rollback(this.#writer, error);
+    }
+
+    // A write can cross the soft threshold itself. Signal before returning, but
+    // a diagnostic/stat error must never turn a durable commit into a rejection.
+    const reader = this.#activeReader;
+    if (reader && !reader.pressured) {
+      try {
+        this.#signalPressure(reader, await this.#walSize());
+      } catch {
+        // The next admission will check the WAL again.
+      }
+    }
+
+    if (changes.size) {
+      const commit = Object.freeze({ sequence: ++this.#sequence, changes: Object.freeze([...changes.values()]) });
+      for (const listener of [...this.#listeners]) {
+        // Observers run in commit order. Their failures do not change the write result.
+        try {
+          void Promise.resolve(listener(commit)).catch(() => undefined);
+        } catch {
+          /* The commit is already durable. */
+        }
+      }
+    }
+    return result;
+  }
+
+  #request<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      this.#assertOpen();
+      return work();
+    } catch (error) {
+      const result = Promise.reject<T>(error);
+      // A fire-and-forget nested request still aborts the outer callback.
+      // Keep that ignored rejection from reaching the runtime as unhandled.
+      if (this.#inCallback) void result.catch(() => undefined);
+      return result;
+    }
+  }
+
+  write<T>(work: (tx: WriteTransaction) => Task<T>): Promise<T> {
+    return this.#request(() => this.#enqueue(this.#writes, () => this.#write(work)));
+  }
+
+  read<T extends Row>(sql: string, args?: readonly Binding[]): Promise<T[]> {
+    return this.#request(() => {
+      checkReadStatement(sql);
+      return this.#read(() => this.#reader.all<T>(sql, args));
+    });
+  }
+
+  #read<T>(work: () => Promise<T>, options: SnapshotOptions = {}): Promise<T> {
+    return this.#reads.add(async () => {
+      const reader = { ...options, pressured: false };
+      this.#activeReader = reader;
+      try {
+        return await work();
+      } catch (error) {
+        throw classify(error);
+      } finally {
+        this.#activeReader = undefined;
+        if (reader.pressured) await this.#trimAfterReader();
+      }
+    });
+  }
+
+  async readSnapshot<T>(work: (tx: ReadTransaction) => Task<T>, options?: SnapshotOptions): Promise<T> {
+    this.#assertOpen();
+    return this.#read(async () => {
+      const { all } = transactionContext(this.#reader, () => undefined);
+      try {
+        await this.#reader.exec("BEGIN");
+        const result = await executeTask(
+          this.#resume(() => work({ all })),
+          this.#resume,
+        );
+        await this.#reader.exec("COMMIT");
+        return result;
+      } catch (error) {
+        return this.#rollback(this.#reader, error);
+      }
+    }, options);
+  }
+
+  subscribe(listener: (commit: Commit) => void): () => void {
+    this.#assertOpen();
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  async #checkpoint(mode: "PASSIVE" | "TRUNCATE" = "PASSIVE"): Promise<{ busy: number; log: number; checkpointed: number }> {
+    const [result] = await this.#writer.all<{ busy: number; log: number; checkpointed: number }>(`PRAGMA wal_checkpoint(${mode})`);
+    if (!result) throw new Error("SQLite did not return the checkpoint status.");
+    return result;
+  }
+
+  #walSize(): Promise<number> {
+    const wal = child(this.#layout.directory, databaseName + "-wal");
+    return this.#file(async () => ((await this.#files.exists(wal)) ? this.#files.size(wal) : 0));
+  }
+
+  #signalPressure(reader: ReaderState, bytes: number) {
+    if (reader !== this.#activeReader || reader.pressured || bytes < walLimitBytes) return;
+    reader.pressured = true;
+    void Promise.resolve()
+      .then(() => reader.onRefreshRequested?.())
+      .catch(() => undefined);
+  }
+
+  async #limitWalGrowth() {
+    const reader = this.#activeReader;
+    if (!reader) return;
+    const bytes = await this.#walSize();
+    this.#signalPressure(reader, bytes);
+    if (bytes < walHardLimitBytes || reader !== this.#activeReader) return;
+    const { busy, log, checkpointed } = await this.#checkpoint();
+    if (reader === this.#activeReader && (busy || checkpointed < log)) {
+      throw new ReplicaError("wal-reader-limit", "A long-lived reader is pinning the replica WAL past the 128 MiB hard limit. Refresh the snapshot and retry.");
+    }
+  }
+
+  #trimAfterReader() {
+    // The reader has committed or rolled back, and its lane remains occupied
+    // until the writer finishes maintenance.
+    return this.#enqueue(this.#writes, async () => {
+      await this.#writer.exec("PRAGMA busy_timeout = 0");
+      try {
+        await this.#checkpoint("TRUNCATE");
+      } finally {
+        await this.#writer.exec("PRAGMA busy_timeout = 2500");
+      }
+    }).catch(() => undefined);
+  }
+
+  async checkpoint(): Promise<{ busy: number; log: number; checkpointed: number }> {
+    this.#assertOpen();
+    return this.#enqueue(this.#writes, () => this.#checkpoint());
+  }
+
+  async [prepareReplicaDeletion](authorize: (db: SqlConnection) => Promise<void>): Promise<void> {
+    this.#assertOutsideCallback();
+    if (this.#closed) throw new ReplicaError("closed", "The replica is closed.");
+    this.#deleting = true;
+    try {
+      await this.#blobOperations.drain();
+      await Promise.all([this.#writes.drain(), this.#reads.drain()]);
+      await authorize(this.#reader);
+      await this[shutdownReplica]();
+    } finally {
+      this.#deleting = false;
+    }
+  }
+
+  close(): Promise<void> {
+    this.#assertOutsideCallback();
+    return this.#closeNamespace();
+  }
+
+  /** Manager only. Stops new admissions, then drains queued reads/writes before releasing the file lease. */
+  [shutdownReplica](): Promise<void> {
+    this.#closed = true;
+    this.#shutdown ??= (async () => {
+      // Accepted file jobs may still need to publish their registry transaction.
+      await this.#blobOperations.drain();
+      await Promise.all([this.#writes.drain(), this.#reads.drain()]);
+      this.#listeners.clear();
+      await this.#reader.close();
+      await this.#writer.close();
+    })();
+    return this.#shutdown;
+  }
+
+  #stage(id: string): string {
+    if (!stagingId.test(id)) throw new TypeError("Invalid replica staging ID.");
+    return child(this.#layout.staging, id);
+  }
+
+  #original(hash: string): string {
+    if (!originalHash.test(hash)) throw new TypeError("Expected a lowercase SHA-256 digest.");
+    return child(this.#layout.originals, hash);
+  }
+
+  #blob<T>(work: () => Promise<T>): Promise<T> {
+    this.#assertOpen();
+    return this.#enqueue(this.#blobOperations, work);
+  }
+
+  #authoredStage(id: string): string {
+    return this.#stage(id) + ".authored";
+  }
+
+  async createStaging({ authored = false }: { authored?: boolean } = {}): Promise<string> {
+    return this.#blob(() =>
+      this.#file(async () => {
+        const id = this.#files.randomId();
+        await this.#files.create(this.#stage(id), true);
+        if (authored) await this.#files.create(this.#authoredStage(id), true);
+        return id;
+      }),
+    );
+  }
+
+  async appendStaging(id: string, bytes: Uint8Array): Promise<void> {
+    const path = this.#stage(id);
+    return this.#blob(async () => {
+      const match = await this.#publication(id);
+      if (match) throw new ReplicaError("blob-integrity", "The staging ID has already been published.");
+      await this.#file(() => this.#files.append(path, bytes));
+    });
+  }
+
+  async stagingSize(id: string): Promise<number> {
+    const path = this.#stage(id);
+    return this.#blob(() => this.#file(() => this.#files.size(path)));
+  }
+
+  async discardStaging(id: string): Promise<void> {
+    const path = this.#stage(id);
+    return this.#blob(() =>
+      this.#file(async () => {
+        await this.#files.remove(path);
+        await this.#files.remove(this.#authoredStage(id));
+      }),
+    );
+  }
+
+  #publication(id: string): Promise<{ hash: string } | undefined> {
+    return this.#enqueue(this.#writes, async () => {
+      const [row] = await this.#writer.all<{ hash: string }>("SELECT hash FROM replica_blob_publications WHERE stage_id = ?", [id]);
+      return row;
+    });
+  }
+
+  async #clearPublication(id: string, hash: string) {
+    await this.#file(async () => {
+      await this.#files.remove(this.#stage(id));
+      await this.#files.remove(this.#authoredStage(id));
+    });
+    await this.#enqueue(this.#writes, () =>
+      this.#write((tx) =>
+        storageTransaction(tx).runInternal({ table: "replica_blob_publications", key: hash }, "DELETE FROM replica_blob_publications WHERE stage_id = ?", [id]),
+      ),
+    );
+  }
+
+  /** Called under the startup lease, before a handle is exposed. */
+  async [reconcilePublications](): Promise<void> {
+    const leftovers = await this.#file(() => this.#files.list(this.#layout.staging));
+    for (const name of leftovers) {
+      if (/^\.[a-f0-9]{32}\.publish$/.test(name)) await this.#file(() => this.#files.remove(child(this.#layout.staging, name)));
+    }
+    const rows = await this.#writer.all<{ stage_id: string; hash: string; size: number }>(
+      `SELECT p.stage_id, p.hash, b.size FROM replica_blob_publications p JOIN replica_blobs b ON b.hash = p.hash`,
+    );
+    for (const row of rows) {
+      const original = this.#original(row.hash);
+      const staged = this.#stage(row.stage_id);
+      if (await this.#file(() => this.#files.exists(staged))) {
+        if (!(await this.#file(() => this.#files.exists(original)))) continue;
+        const verified = await this.#file(() => this.#files.digest(original));
+        if (verified.hash !== row.hash || verified.size !== row.size) continue;
+      }
+      await this.#clearPublication(row.stage_id, row.hash);
+    }
+  }
+
+  async publishBlob(id: string, manifest: BlobManifest): Promise<void> {
+    const staged = this.#stage(id);
+    const { hash, size, owner, pendingUploadId, hold } = manifest;
+    const original = this.#original(hash);
+    if (!Number.isSafeInteger(size) || size < 0 || !owner || pendingUploadId === "") throw new TypeError("Invalid original size or owner.");
+    return this.#blob(async () => {
+      const publication = await this.#publication(id);
+      if (publication && publication.hash !== hash) throw new ReplicaError("blob-integrity", "The staging ID has already been published for another digest.");
+      const [row] = await this.#enqueue(this.#writes, () =>
+        this.#writer.all<BlobRow & { owned: number }>(
+          `SELECT size, backed_up, EXISTS(SELECT 1 FROM replica_blob_owners WHERE hash = b.hash AND owner = ?) AS owned
+         FROM replica_blobs b WHERE hash = ?`,
+          [owner, hash],
+        ),
+      );
+      const hasStage = await this.#file(async () => {
+        if (row && row.size !== size) throw new ReplicaError("blob-integrity", "The saved original has a different size.");
+        const hasOriginal = await this.#files.exists(original);
+        const hasStage = await this.#files.exists(staged);
+        if (!hasStage && (!hasOriginal || !row?.owned)) throw new ReplicaError("blob-integrity", "The staged original is missing.");
+        if (hasStage) {
+          const marker = this.#authoredStage(id);
+          if (pendingUploadId && !(await this.#files.exists(marker))) await this.#files.create(marker, true);
+          if (!pendingUploadId && (await this.#files.exists(marker))) {
+            throw new ReplicaError("pending-work", "Publishing an authored stage requires a pending upload ID.");
+          }
+        }
+        for (const path of [hasStage && staged, hasOriginal && original]) {
+          if (!path) continue;
+          const verified = await this.#files.digest(path);
+          if (verified.hash !== hash || verified.size !== size) {
+            throw new ReplicaError("blob-integrity", "The original does not match the advertised digest and size.");
+          }
+        }
+        if (hasStage) await this.#files.sync(staged);
+        if (!hasOriginal) {
+          const temporary = child(this.#layout.staging, `.${id}.publish`);
+          await this.#files.remove(temporary);
+          // Keep the staging inode until the registry and ownership commit. APFS
+          // clones share blocks, so a failed publication retains the only input.
+          await this.#files.copy(staged, temporary, true);
+          await this.#files.move(temporary, original);
+        }
+        if (pendingUploadId || row?.backed_up) {
+          const marker = child(this.#layout.authored, hash);
+          if (!(await this.#files.exists(marker))) await this.#files.create(marker, false);
+        }
+        await this.#files.protect(original, !(pendingUploadId || row?.backed_up));
+        await this.#files.sync(original);
+        await this.#files.sync(this.#layout.originals);
+        return hasStage;
+      });
+      await this.#enqueue(this.#writes, () =>
+        this.#write(function* (tx) {
+          const writer = storageTransaction(tx);
+          yield* writer.runInternal(
+            { table: "replica_blobs", key: hash },
+            `INSERT INTO replica_blobs(hash, size, verified, backed_up) VALUES (?, ?, 1, ?)
+           ON CONFLICT(hash) DO UPDATE SET backed_up = max(backed_up, excluded.backed_up)`,
+            [hash, size, pendingUploadId ? 1 : 0],
+          );
+          yield* writer.runInternal(
+            { table: "replica_blob_owners", key: hash },
+            "INSERT INTO replica_blob_owners(hash, owner) VALUES (?, ?) ON CONFLICT DO NOTHING",
+            [hash, owner],
+          );
+          if (hold) yield* holdBlob(tx, hash, hold);
+          if (pendingUploadId) {
+            yield* writer.runInternal(
+              { table: "replica_blob_holds", key: hash },
+              `INSERT INTO replica_blob_holds(hash, holder_kind, holder_id, reason)
+             SELECT ?, 'upload', ?, 'pending_upload' WHERE NOT EXISTS (
+               SELECT 1 FROM replica_blob_upload_receipts WHERE hash = ? AND upload_id = ?
+               UNION ALL SELECT 1 FROM replica_blob_upload_abandonments WHERE hash = ? AND upload_id = ?
+             ) ON CONFLICT DO NOTHING`,
+              [hash, pendingUploadId, hash, pendingUploadId, hash, pendingUploadId],
+            );
+          }
+          if (hasStage) {
+            yield* writer.runInternal(
+              { table: "replica_blob_publications", key: hash },
+              "INSERT INTO replica_blob_publications VALUES (?, ?) ON CONFLICT DO NOTHING",
+              [id, hash],
+            );
+          }
+        }),
+      );
+      if (hasStage || publication) await this.#clearPublication(id, hash);
+    });
+  }
+
+  /** A path is issued only for a registered, verified original in this namespace. */
+  async originalPath(hash: string): Promise<string | null> {
+    const path = this.#original(hash);
+    return this.#blob(async () => {
+      const [row] = await this.#enqueue(this.#writes, () => this.#writer.all("SELECT hash FROM replica_blobs WHERE hash = ? AND verified = 1", [hash]));
+      return row && (await this.#file(() => this.#files.exists(path))) ? path : null;
+    });
+  }
+
+  async collectBlob(hash: string): Promise<boolean> {
+    const path = this.#original(hash);
+    return this.#blob(async () => {
+      const { deleted, referenced } = await this.#enqueue(this.#writes, async () => {
+        const result = await this.#write((tx) =>
+          storageTransaction(tx).runInternal(
+            { table: "replica_blobs", key: hash },
+            `DELETE FROM replica_blobs WHERE hash = ?
+             AND NOT EXISTS (SELECT 1 FROM replica_blob_owners WHERE hash = ?)
+             AND NOT EXISTS (SELECT 1 FROM replica_blob_holds WHERE hash = ?)`,
+            [hash, hash, hash],
+          ),
+        );
+        const stillRegistered = result.changes === 0 && (await this.#writer.all("SELECT hash FROM replica_blobs WHERE hash = ?", [hash])).length > 0;
+        return { deleted: result.changes > 0, referenced: stillRegistered };
+      });
+      if (referenced) return false;
+      const existed = await this.#file(async () => {
+        await this.#files.remove(child(this.#layout.authored, hash));
+        if (!(await this.#files.exists(path))) return false;
+        await this.#files.remove(path);
+        return true;
+      });
+      return existed || deleted;
+    });
+  }
+
+  async removeCaches(): Promise<void> {
+    return this.#blob(() =>
+      this.#file(async () => {
+        await this.#files.remove(this.#layout.caches);
+        await this.#files.mkdir(this.#layout.caches, true);
+      }),
+    );
+  }
+}

@@ -1,15 +1,28 @@
 import { writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, expect, test } from "vitest";
+import { nodeFiles, nodeSql } from "../storage/node-driver";
+import { storageCorpus } from "../storage/storage.corpus";
 import { corpora } from "./corpora";
 import { runCase, type RuntimeResult } from "./suite";
 
 const results: RuntimeResult[] = [];
-for (const runtimeCase of corpora) {
-  test(runtimeCase.name, async () => {
-    const result = await runCase(runtimeCase);
-    results.push(result);
-    expect(result.error).toBeUndefined();
-  });
+const storage = storageCorpus(async () => {
+  const root = await mkdtemp(join(tmpdir(), "nibloft-storage-"));
+  return { files: nodeFiles(root), sql: nodeSql, cleanup: () => rm(root, { force: true, recursive: true }) };
+});
+for (const runtimeCase of [...corpora, ...storage]) {
+  test(
+    runtimeCase.name,
+    async () => {
+      const result = await runCase(runtimeCase);
+      results.push(result);
+      expect(result.error).toBeUndefined();
+    },
+    30_000,
+  );
 }
 
 afterAll(() => {

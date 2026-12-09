@@ -8,6 +8,7 @@ Pod::Spec.new do |s|
   s.author         = 'Tinkerlyn'
   s.platform       = :ios, '26.0'
   s.source         = { :git => 'https://github.com/tinkerlyn/nibloft.git' }
+  s.libraries      = 'sqlite3'
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
   s.source_files   = '*.swift'
