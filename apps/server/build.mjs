@@ -11,7 +11,10 @@ await build({
   // Native modules and fastify plugins stay in node_modules.
   packages: "external",
   // Workspace packages are TypeScript sources: bundle them.
-  alias: { "@nibloft/shared": "../../packages/shared/src/index.ts" },
+  alias: {
+    "@nibloft/shared": "../../packages/shared/src/index.ts",
+    "@nibloft/surface": "../../packages/surface/src/index.ts",
+  },
   banner: {
     js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);",
   },

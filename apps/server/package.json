@@ -24,6 +24,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@node-rs/argon2": "^2.0.2",
     "@nibloft/shared": "workspace:*",
+    "@nibloft/surface": "workspace:*",
     "@simplewebauthn/server": "14.1.0",
     "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.4",

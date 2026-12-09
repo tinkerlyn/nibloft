@@ -65,6 +65,9 @@ importers:
       '@nibloft/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@nibloft/surface':
+        specifier: workspace:*
+        version: link:../../packages/surface
       '@node-rs/argon2':
         specifier: ^2.0.2
         version: 2.2.2
@@ -171,6 +174,9 @@ importers:
       '@nibloft/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@nibloft/surface':
+        specifier: workspace:*
+        version: link:../../packages/surface
       '@simplewebauthn/browser':
         specifier: 14.0.0
         version: 14.0.0
@@ -314,6 +320,15 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/surface:
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@types/node@22.20.7)(vite@8.4.0(@types/node@22.20.7)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
 
 packages:
 

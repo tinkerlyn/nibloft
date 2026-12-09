@@ -69,6 +69,9 @@ function pdfjsAssets(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), licenceAssets(), pdfjsAssets()],
+  resolve: {
+    alias: { "@nibloft/surface": fileURLToPath(new URL("../../packages/surface/src/index.ts", import.meta.url)) },
+  },
   server: {
     port: 5173,
     proxy: { "/api": "http://localhost:3000", "/collab": { target: "ws://localhost:3000", ws: true } },

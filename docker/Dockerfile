@@ -9,6 +9,7 @@ RUN npm install -g "$(node -p "require('./package.json').packageManager")"
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY packages/shared/package.json packages/shared/
+COPY packages/surface/package.json packages/surface/
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build \

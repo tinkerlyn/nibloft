@@ -1,0 +1,11 @@
+export { decodeStroke, encodeStroke, strokeBounds, validateStrokeBytes } from "./codec.ts";
+export type { DecodeStrokeResult, StrokeBoundsResult, StrokeError, StrokeErrorCode, ValidateStrokeResult } from "./codec.ts";
+export { splitStroke, strokeHitsCircle, strokeIntersectsRect } from "./edit.ts";
+export { A4_PORTRAIT, INKS, LETTER_PORTRAIT, PALETTE, STROKE_LIMITS, inkForRendering, resolveStrokeColor } from "./model.ts";
+export type { Bounds, Circle, InkPoint, KnownInk, PaletteColor, Position, Stroke, StrokeColor } from "./model.ts";
+export { outlineToSvgPath, strokeToOutline } from "./outline.ts";
+export type { StrokeOutline, StrokeOutlineOptions } from "./outline.ts";
+export { pointsToSamples, samplesToPoints } from "./samples.ts";
+export type { PencilSample } from "./samples.ts";
+export { simplifyPoints } from "./simplify.ts";
+export { base64ToBytes, bytesToBase64 } from "./transport.ts";
