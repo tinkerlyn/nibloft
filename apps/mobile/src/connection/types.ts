@@ -41,7 +41,7 @@ export function canonicalAccountTuple({ issuer, instanceId, userId }: AccountIde
 export const accountKey = (identity: AccountIdentity) => JSON.stringify(canonicalAccountTuple(identity));
 
 export type ConnectionState = "signed_out" | "connecting" | "online" | "offline" | "needs_sign_in" | "upgrade_required" | "server_identity_changed";
-export type AccountConnection = Readonly<{ identity: AccountIdentity; state: ConnectionState }>;
+export type AccountConnection = Readonly<{ identity: AccountIdentity; state: ConnectionState; displayName?: string }>;
 export type ProfileConnection = Readonly<{ profile: ServerProfile; state: ConnectionState; sharedInstanceId?: boolean }>;
 export type ConnectionSnapshot = Readonly<{
   ready: boolean;

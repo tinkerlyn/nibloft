@@ -230,7 +230,7 @@ describe("browser sign-in", () => {
     expect(browser.start).not.toHaveBeenCalled();
     flow.confirm(owner);
     expect(await result).toEqual({ kind: "signedIn", account: person });
-    expect(connection.getSnapshot().accounts).toEqual([{ identity: person, state: "online" }]);
+    expect(connection.getSnapshot().accounts).toEqual([{ identity: person, state: "online", displayName: "Member" }]);
     expect(credentials.get(accountKey(person))).toMatchObject({ refreshToken: "refresh-1" });
   });
 

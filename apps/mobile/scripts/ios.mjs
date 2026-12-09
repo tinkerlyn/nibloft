@@ -89,10 +89,12 @@ if (launch) {
     .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }))
     .flatMap(([runtime, entries]) => entries.map((device) => ({ runtime, ...device })));
   const requested = process.env.NIBLOFT_SIMULATOR_UDID;
+  const agentDevice = process.env.NIBLOFT_IOS_AGENT_DEVICE;
   const device = candidates.find(({ udid, name }) => (requested ? udid === requested : name === "iPad Air 11-inch (M4)"));
   assert(device?.name.startsWith("iPad"), "Provide an available iPadOS 26 iPad via NIBLOFT_SIMULATOR_UDID.");
+  assert(!agentDevice || requested, "Set NIBLOFT_SIMULATOR_UDID to the iPad bound to NIBLOFT_IOS_AGENT_DEVICE.");
 
-  if (device.state === "Shutdown") simctl(["boot", device.udid]);
+  if (device.state === "Shutdown" && !agentDevice) simctl(["boot", device.udid]);
   simctl(["bootstatus", device.udid]);
 
   const bundleId = run("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", join(app, "Info.plist")], { capture: true });
@@ -101,7 +103,8 @@ if (launch) {
   const appResult = join(container, "tmp", documentInput ? "nibloft-document-input.json" : "nibloft-smoke.json");
   const launchArgument = documentInput ? "--nibloft-document-input-check" : "--nibloft-smoke";
   rmSync(appResult, { force: true });
-  simctl(["launch", "--terminate-running-process", device.udid, bundleId, launchArgument]);
+  if (agentDevice) run(agentDevice, ["open", bundleId, "--relaunch", `--launch-args=${launchArgument}`]);
+  else simctl(["launch", "--terminate-running-process", device.udid, bundleId, launchArgument]);
   for (let attempt = 0; attempt < 120 && !existsSync(appResult); attempt++) {
     await setTimeout(500);
   }

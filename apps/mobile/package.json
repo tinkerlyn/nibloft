@@ -17,7 +17,8 @@
     "notices": "node scripts/notices.mjs",
     "ios:about-check": "node scripts/ios-about-check.mjs",
     "ios:connection-check": "node scripts/ios-connection-check.mjs",
-    "ios:auth-check": "node scripts/ios-auth-check.mjs"
+    "ios:auth-check": "node scripts/ios-auth-check.mjs",
+    "ios:owner-sample-check": "node scripts/ios-owner-sample-check.mjs"
   },
   "dependencies": {
     "@formatjs/intl-getcanonicallocales": "4.0.0",

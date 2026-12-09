@@ -44,6 +44,10 @@ export class FixtureDocument {
     return this.snapshot;
   }
 
+  restore(snapshot: Snapshot) {
+    this.snapshot = snapshot;
+  }
+
   private advance(...operations: Operation[]): Patch {
     const base = this.snapshot.revision;
     const patch = { base, revision: base + 1, operations };

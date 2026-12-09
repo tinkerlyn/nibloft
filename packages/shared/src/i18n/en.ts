@@ -3115,6 +3115,22 @@ export const en = {
   "automation.creationInterrupted": "The server restarted before this automation finished. Some actions may already have run.",
 
   // iPad browser sign-in
+  "mobileSample.title": "Owner sample",
+  "mobileSample.intro": "Try typing and drawing offline. Sample edits stay on this iPad.",
+  "mobileSample.note": "Sample note",
+  "mobileSample.noteText": "The river was quiet this morning. Add your own observation here.",
+  "mobileSample.pdf": "Sample PDF",
+  "mobileSample.reset": "Reset sample note and PDF",
+  "mobileSample.resetAction": "Reset",
+  "mobileSample.confirmReset": "Restore the original note and erase the drawing on the sample PDF?",
+  "mobileSample.storageError": "The sample could not be opened or saved. Try again.",
+  "mobileSample.connections": "Connections",
+  "mobileSample.noAccounts": "No accounts on this iPad yet.",
+  "mobileSample.addServer": "Add a server",
+  "mobileSample.signedIn": "Signed in",
+  "mobileSample.needsSignIn": "Needs sign-in",
+  "mobileSample.signOutAccount": "Sign out {name} on {server}",
+
   "mobileAuth.signIn": "Sign in",
   "mobileAuth.anotherServer": "Another server",
   "mobileAuth.hosted": "Continue with Nibloft",

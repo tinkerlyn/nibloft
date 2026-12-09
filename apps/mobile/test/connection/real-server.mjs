@@ -60,7 +60,7 @@ function certificate(directory) {
   };
 }
 
-export async function startConnectionServers() {
+export async function startConnectionServers({ browserConsent = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "nibloft-connection-"));
   const cleanups = [];
   const close = async () => {
@@ -97,6 +97,29 @@ export async function startConnectionServers() {
       let upgradeRequired = false;
       server.on("request", (req, res) => {
         const url = new URL(req.url, issuer);
+        if (browserConsent && url.pathname === "/oauth/authorize") {
+          if (req.method === "GET") {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+            res.end(
+              '<!doctype html><meta name="viewport" content="width=device-width"><title>Nibloft simulator consent</title><form method="post"><button>Approve iPad sample</button></form>',
+            );
+          } else if (req.method === "POST" && req.headers.origin === issuer) {
+            void approve(url.href).then(
+              (callback) => {
+                res.writeHead(303, { location: callback, "cache-control": "no-store" });
+                res.end();
+              },
+              () => {
+                res.writeHead(400);
+                res.end("Could not approve the simulator session");
+              },
+            );
+          } else {
+            res.writeHead(405);
+            res.end();
+          }
+          return;
+        }
         if (upgradeRequired && url.pathname.startsWith("/api/mobile/v1/")) {
           res.writeHead(426, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "mobile_upgrade_required" }));
@@ -199,7 +222,7 @@ export async function startConnectionServers() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const servers = await startConnectionServers();
+  const servers = await startConnectionServers({ browserConsent: process.argv.includes("--browser-consent") });
   const stop = () => {
     void servers.close().then(
       () => process.exit(0),

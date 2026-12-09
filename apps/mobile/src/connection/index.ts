@@ -1,12 +1,20 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
-import { connection, onConnectionAvailable } from "./runtime";
+import { connection, onConnectionPathChanged } from "./runtime";
 import { accountKey, type AccountIdentity, type AuthorizationOptions, type AuthorizationStart, type PendingAuthorization, type ServerProfile } from "./types";
 
 export { ConnectionError, type ConnectionErrorCode } from "./errors";
 export { dispatchLink, type LinkDispatch } from "./links";
 export { accountKey, canonicalAccountTuple, HOSTED_ISSUER, profileKey } from "./types";
-export type { AccountIdentity, AuthorizationOptions, AuthorizationStart, ConnectionState, PendingAuthorization, ServerProfile } from "./types";
+export type {
+  AccountConnection,
+  AccountIdentity,
+  AuthorizationOptions,
+  AuthorizationStart,
+  ConnectionState,
+  PendingAuthorization,
+  ServerProfile,
+} from "./types";
 export type { RequestOptions, RequestResult } from "./client";
 export { connection };
 export { partitionId } from "./runtime";
@@ -39,7 +47,9 @@ export function useConnectionSnapshot() {
     const appState = AppState.addEventListener("change", (state) => {
       if (state === "active") retry();
     });
-    const network = onConnectionAvailable(retry);
+    const network = onConnectionPathChanged((available) => {
+      if (available) retry();
+    });
     return () => {
       appState.remove();
       network.remove();

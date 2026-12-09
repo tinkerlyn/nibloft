@@ -94,7 +94,8 @@ export const createNativeConnection = () =>
   });
 
 export const connection = createNativeConnection();
-export const onConnectionAvailable = (listener: () => void) => connectionKeychain.addListener("connectionAvailable", listener);
+export const onConnectionPathChanged = (listener: (available: boolean) => void) =>
+  connectionKeychain.addListener("connectionPathChanged", ({ available }) => listener(available));
 
 /** A fixed lowercase SHA-256 key for replica directories and SQLite filenames. */
 export function partitionId(identity: AccountIdentity): Promise<string> {

@@ -147,9 +147,9 @@ export class ConnectionClient {
     const { pendingAuthorization, ...catalog } = await this.deps.vault.loadCatalog();
     this.catalog = catalog;
     if (pendingAuthorization) {
-      const { identity, id } = pendingAuthorization;
+      const { identity, id, displayName } = pendingAuthorization;
       const credentials = await this.deps.vault.read(accountKey(identity));
-      if (credentials?.authorizationId === id) this.catalog = this.catalogWithStatus(identity, "active");
+      if (credentials?.authorizationId === id) this.catalog = this.catalogWithStatus(identity, "active", displayName);
       await this.deps.vault.saveCatalog(this.catalog);
     }
     for (const { identity, status } of this.catalog.accounts) {
@@ -233,8 +233,8 @@ export class ConnectionClient {
       if (!validUserId(userId) || typeof sessionId !== "string" || !sessionId) throw new ConnectionError("malformed");
       const identity = Object.freeze({ issuer: profile.issuer, instanceId: profile.instanceId, userId });
       const key = accountKey(identity);
+      const displayName = boundedText(name, 120);
       if (flow.expectedAccount && accountKey(flow.expectedAccount) !== key) {
-        const displayName = boundedText(name, 120);
         const displayEmail = boundedText(email, 254);
         throw new ConnectionError("identity_mismatch", {
           account: { ...(displayName && { name: displayName }), ...(displayEmail && { email: displayEmail }) },
@@ -245,9 +245,9 @@ export class ConnectionClient {
           this.assertUsable(profile);
           const existing = await this.deps.vault.read(key);
           const authorizationId = this.deps.crypto.randomToken();
-          const next = this.catalogWithStatus(identity, "active");
+          const next = this.catalogWithStatus(identity, "active", displayName);
           // The atomic Keychain write commits the sign-in. A matching intent can be reconciled on launch.
-          await this.deps.vault.saveCatalog({ ...this.catalog, pendingAuthorization: { id: authorizationId, identity } });
+          await this.deps.vault.saveCatalog({ ...this.catalog, pendingAuthorization: { id: authorizationId, identity, ...(displayName && { displayName }) } });
           try {
             this.assertUsable(profile);
             await this.deps.vault.write(key, {
@@ -301,6 +301,26 @@ export class ConnectionClient {
   forAccount(identity: AccountIdentity) {
     const account = { ...identity };
     return { request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options) };
+  }
+
+  async checkAccount(identity: AccountIdentity): Promise<void> {
+    await this.initialize();
+    const key = accountKey(identity);
+    const revision = this.revisions.get(key) ?? 0;
+    const profile = this.assertRegistered(identity);
+    const result = await this.request<unknown>(identity, `/api/mobile/v${profile.contractVersion}/sessions/current`, {
+      maxResponseBytes: controlResponseLimit,
+    });
+    if (result.notModified) return;
+    const { id, name } = record(record(result.data).user);
+    const displayName = boundedText(name, 120);
+    if (id !== identity.userId || !displayName) return;
+    await this.mutate(async () => {
+      const entry = this.catalog.accounts.find((account) => accountKey(account.identity) === key);
+      if (!this.revisionIs(key, revision) || entry?.status !== "active" || entry.displayName === displayName) return;
+      await this.save(this.catalogWithStatus(identity, "active", displayName));
+      this.publish();
+    });
   }
 
   async signOut(identity: AccountIdentity): Promise<void> {
@@ -659,10 +679,15 @@ export class ConnectionClient {
     return this.save(this.catalogWithStatus(identity, status));
   }
 
-  private catalogWithStatus(identity: AccountIdentity, status: Catalog["accounts"][number]["status"]): Catalog {
+  private catalogWithStatus(identity: AccountIdentity, status: Catalog["accounts"][number]["status"], name?: string): Catalog {
     const key = accountKey(identity);
-    const others = this.catalog.accounts.filter((entry) => accountKey(entry.identity) !== key);
-    return { ...this.catalog, accounts: [...others, { identity, status }] };
+    const accounts = [...this.catalog.accounts];
+    const index = accounts.findIndex((entry) => accountKey(entry.identity) === key);
+    const displayName = name ?? accounts[index]?.displayName;
+    const entry = { identity, status, ...(displayName && { displayName }) };
+    if (index < 0) accounts.push(entry);
+    else accounts[index] = entry;
+    return { ...this.catalog, accounts };
   }
 
   private setAccountState(key: string, state: ConnectionState) {
@@ -682,11 +707,15 @@ export class ConnectionClient {
       state: retired ? ("server_identity_changed" as const) : (this.profileStates.get(profileKey(profile)) ?? ("signed_out" as const)),
     }));
     const accountProfileStates = new Map(profiles.map(({ profile, state }) => [profileKey(profile), state]));
-    const accounts = this.catalog.accounts.map(({ identity }) => {
+    const accounts = this.catalog.accounts.map(({ identity, status, displayName }) => {
       const profile = accountProfileStates.get(profileKey(identity));
       const state =
-        profile === "server_identity_changed" || profile === "upgrade_required" ? profile : (this.accountStates.get(accountKey(identity)) ?? "needs_sign_in");
-      return { identity, state };
+        status === "signed_out"
+          ? "signed_out"
+          : profile === "server_identity_changed" || profile === "upgrade_required"
+            ? profile
+            : (this.accountStates.get(accountKey(identity)) ?? "needs_sign_in");
+      return { identity, state, ...(displayName && { displayName }) };
     });
     this.snapshot = { ready: true, profiles, accounts };
     for (const listener of this.listeners) listener();

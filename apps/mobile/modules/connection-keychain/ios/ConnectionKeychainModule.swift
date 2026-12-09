@@ -11,19 +11,19 @@ public final class ConnectionKeychainModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("ConnectionKeychain")
-    Events("connectionAvailable")
-    OnStartObserving("connectionAvailable") {
+    Events("connectionPathChanged")
+    OnStartObserving("connectionPathChanged") {
       Self.queue.async {
         guard self.monitor == nil else { return }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-          if path.status == .satisfied { self?.sendEvent("connectionAvailable") }
+          self?.sendEvent("connectionPathChanged", ["available": path.status == .satisfied])
         }
         self.monitor = monitor
         monitor.start(queue: Self.queue)
       }
     }
-    OnStopObserving("connectionAvailable") { self.stopMonitor() }
+    OnStopObserving("connectionPathChanged") { self.stopMonitor() }
 
     AsyncFunction("loadCatalog") { () -> String? in try self.storage.loadCatalog() }.runOnQueue(Self.queue)
     AsyncFunction("saveCatalog") { (catalog: String) in try self.storage.saveCatalog(catalog) }.runOnQueue(Self.queue)

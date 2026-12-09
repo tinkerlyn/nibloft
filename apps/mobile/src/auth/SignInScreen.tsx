@@ -281,22 +281,25 @@ function AuthMessage({ children, scheme, danger }: { children: string; scheme: S
   );
 }
 
-function AuthButton({
+export function AuthButton({
   title,
   scheme,
   onPress,
   primary,
   disabled,
+  accessibilityLabel,
 }: {
   title: string;
   scheme: Scheme;
   onPress: () => void;
   primary?: boolean;
   disabled?: boolean;
+  accessibilityLabel?: string;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled }}
       disabled={disabled}
       onPress={onPress}

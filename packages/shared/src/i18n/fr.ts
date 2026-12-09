@@ -3148,6 +3148,22 @@ export const fr: Messages = {
   "automation.creationInterrupted": "Le serveur a redémarré avant la fin de cette automatisation. Certaines actions ont peut-être déjà été exécutées.",
 
   // iPad browser sign-in
+  "mobileSample.title": "Exemple pour le premier essai",
+  "mobileSample.intro": "Essayez d’écrire et de dessiner hors ligne. Les modifications restent sur cet iPad.",
+  "mobileSample.note": "Note d’exemple",
+  "mobileSample.noteText": "La rivière était calme ce matin. Ajoutez ici votre propre observation.",
+  "mobileSample.pdf": "PDF d’exemple",
+  "mobileSample.reset": "Réinitialiser la note et le PDF d’exemple",
+  "mobileSample.resetAction": "Réinitialiser",
+  "mobileSample.confirmReset": "Restaurer la note d’origine et effacer le dessin du PDF d’exemple ?",
+  "mobileSample.storageError": "Impossible d’ouvrir ou d’enregistrer l’exemple. Réessayez.",
+  "mobileSample.connections": "Connexions",
+  "mobileSample.noAccounts": "Aucun compte sur cet iPad pour le moment.",
+  "mobileSample.addServer": "Ajouter un serveur",
+  "mobileSample.signedIn": "Connecté",
+  "mobileSample.needsSignIn": "Connexion requise",
+  "mobileSample.signOutAccount": "Déconnecter {name} de {server}",
+
   "mobileAuth.signIn": "Se connecter",
   "mobileAuth.anotherServer": "Autre serveur",
   "mobileAuth.hosted": "Continuer avec Nibloft",

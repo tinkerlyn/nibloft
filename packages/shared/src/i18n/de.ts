@@ -3148,6 +3148,22 @@ export const de: Catalogue = {
     "Der Server wurde neu gestartet, bevor diese Automatisierung abgeschlossen war. Einige Aktionen wurden möglicherweise bereits ausgeführt.",
 
   // iPad browser sign-in
+  "mobileSample.title": "Beispiel für den ersten Test",
+  "mobileSample.intro": "Schreibe und zeichne offline. Änderungen am Beispiel bleiben auf diesem iPad.",
+  "mobileSample.note": "Beispielnotiz",
+  "mobileSample.noteText": "Der Fluss war heute Morgen ruhig. Ergänze hier deine eigene Beobachtung.",
+  "mobileSample.pdf": "Beispiel-PDF",
+  "mobileSample.reset": "Beispielnotiz und PDF zurücksetzen",
+  "mobileSample.resetAction": "Zurücksetzen",
+  "mobileSample.confirmReset": "Die ursprüngliche Notiz wiederherstellen und die Zeichnung auf dem Beispiel-PDF löschen?",
+  "mobileSample.storageError": "Das Beispiel konnte nicht geöffnet oder gespeichert werden. Versuche es erneut.",
+  "mobileSample.connections": "Verbindungen",
+  "mobileSample.noAccounts": "Auf diesem iPad gibt es noch keine Konten.",
+  "mobileSample.addServer": "Server hinzufügen",
+  "mobileSample.signedIn": "Angemeldet",
+  "mobileSample.needsSignIn": "Anmeldung erforderlich",
+  "mobileSample.signOutAccount": "{name} auf {server} abmelden",
+
   "mobileAuth.signIn": "Anmelden",
   "mobileAuth.anotherServer": "Anderer Server",
   "mobileAuth.hosted": "Weiter mit Nibloft",

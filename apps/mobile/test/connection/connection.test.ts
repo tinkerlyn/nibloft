@@ -452,6 +452,8 @@ describe("browser authorization", () => {
   it.each([false, true])("reconciles an interrupted sign-in after the Keychain commit is %s", async (committed) => {
     const f = fixture();
     const identity = { issuer, instanceId, userId: "local-user" };
+    const displayName = "Sample account";
+    f.force(({ url }) => (url.endsWith(current) ? reply(200, { user: { id: identity.userId, name: displayName }, session: { id: "session-1" } }) : undefined));
     const { authorizeUrl, handle } = await f.start();
     const writing = Promise.withResolvers<void>();
     const write = f.vault.write.bind(f.vault);
@@ -468,9 +470,9 @@ describe("browser authorization", () => {
     expect(f.vault.catalog.accounts).toEqual([]);
     const restarted = f.restart();
     await restarted.initialize();
-    expect(restarted.getSnapshot().accounts).toEqual(committed ? [{ identity, state: "offline" }] : []);
+    expect(restarted.getSnapshot().accounts).toEqual(committed ? [{ identity, state: "offline", displayName }] : []);
     expect(f.vault.catalog.pendingAuthorization).toBeUndefined();
-    expect(f.vault.catalog.accounts).toEqual(committed ? [{ identity, status: "active" }] : []);
+    expect(f.vault.catalog.accounts).toEqual(committed ? [{ identity, status: "active", displayName }] : []);
   });
 
   it("does not exchange after the installation changes while the browser is open", async () => {

@@ -20,6 +20,9 @@ export function HomeScreen() {
       <Text style={styles.title} accessibilityRole="header">
         Nibloft
       </Text>
+      <Pressable accessibilityRole="button" onPress={() => linkTo("/owner-sample")}>
+        <Text style={styles.link}>{t("mobileSample.title")}</Text>
+      </Pressable>
       {__DEV__ && (
         <>
           <Pressable accessibilityRole="button" onPress={() => navigation.navigate("InkPrototype")}>

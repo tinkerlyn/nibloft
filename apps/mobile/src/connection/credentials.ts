@@ -21,8 +21,8 @@ export type Credentials = {
 export type Catalog = {
   version?: 1;
   profiles: { profile: ServerProfile; retired: boolean }[];
-  accounts: { identity: AccountIdentity; status: "active" | "signed_out" | "needs_sign_in" }[];
-  pendingAuthorization?: { id: string; identity: AccountIdentity };
+  accounts: { identity: AccountIdentity; status: "active" | "signed_out" | "needs_sign_in"; displayName?: string }[];
+  pendingAuthorization?: { id: string; identity: AccountIdentity; displayName?: string };
 };
 
 export type OwedRevocation = {

@@ -10,6 +10,7 @@ import { DocumentInputPrototypeScreen, useDocumentInputPrototype } from "../docu
 import { HomeScreen } from "../home/HomeScreen";
 import { InkPrototypeCheckScreen, InkPrototypeScreen } from "../ink/InkPrototypeScreen";
 import { SmokeScreen } from "../smoke/SmokeScreen";
+import { OwnerSampleScreen } from "../trial/sample/OwnerSampleScreen";
 import { authLinking, authSimulatorMode, SignInRoute } from "../auth/mobileAuth";
 import { BrowserAuthCheckScreen } from "../auth/BrowserAuthCheckScreen";
 
@@ -18,6 +19,7 @@ const RootStack = createNativeStackNavigator({
   screenOptions: { headerShown: false },
   screens: {
     Home: { screen: HomeScreen, linking: "" },
+    OwnerSample: { screen: OwnerSampleScreen, linking: "owner-sample" },
     ...(__DEV__ ? { InkPrototype: { screen: InkPrototypeScreen, linking: "ink-prototype" } } : {}),
     DocumentInputPrototype: { screen: DocumentInputPrototypeScreen, if: useDocumentInputPrototype, linking: "debug/document-input" },
     DocumentProjectionPrototype: { screen: DocumentProjectionPrototypeScreen, if: useDocumentProjectionPrototype, linking: "debug/document-projection" },

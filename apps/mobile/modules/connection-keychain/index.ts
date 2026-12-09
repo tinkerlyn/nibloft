@@ -22,7 +22,7 @@ export const connectionKeychain = requireNativeModule<{
     maxResponseBytes?: number,
   ): Promise<{ status: number; headers: Record<string, string>; body: string } | { error: NativeFailure; delivery?: "unsent" | "unknown" }>;
   cancelRequest(id: string): Promise<void>;
-  addListener(event: "connectionAvailable", listener: () => void): { remove(): void };
+  addListener(event: "connectionPathChanged", listener: (event: { available: boolean }) => void): { remove(): void };
   acquireLock(key: string): Promise<string>;
   releaseLock(key: string, id: string): Promise<void>;
 }>("ConnectionKeychain");
