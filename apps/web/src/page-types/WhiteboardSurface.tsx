@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { atLeast, t } from "@nibloft/shared";
 import { useSession } from "../lib/session";
 import { useSurfaceStatus } from "../surface/store";
@@ -25,7 +24,6 @@ export default function WhiteboardSurface({ page }: SurfaceProps) {
 /** The board in the page frame, with the same save, recovery and failure states as a Notebook. */
 function WhiteboardPage({ page, store }: SurfaceProps & { store: SyncedSurfaceStore }) {
   const status = useSurfaceStatus(store);
-  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const recovery = <NotebookRecovery store={store} />;
   if (status.error === "access" || status.error === "session") return <NotebookUnavailable store={store}>{recovery}</NotebookUnavailable>;
 
@@ -49,22 +47,19 @@ function WhiteboardPage({ page, store }: SurfaceProps & { store: SyncedSurfaceSt
     <SurfaceFrame
       page={page}
       toolbar={
-        <>
-          <div ref={setToolbar} />
-          {(message || status.durable === false || !!status.recovery) && (
-            <div className="shrink-0 border-b border-neutral-200 px-3 py-1 text-xs text-neutral-500 dark:border-neutral-800">
-              {message && <p role="status">{message}</p>}
-              {status.durable === false && <p role="alert">{t("surfaceSync.volatile")}</p>}
-              {recovery}
-            </div>
-          )}
-        </>
+        (message || status.durable === false || !!status.recovery) && (
+          <div className="shrink-0 border-b border-neutral-200 px-3 py-1 text-xs text-neutral-500 dark:border-neutral-800 [[data-surface-focused]_&]:pr-12">
+            {message && <p role="status">{message}</p>}
+            {status.durable === false && <p role="alert">{t("surfaceSync.volatile")}</p>}
+            {recovery}
+          </div>
+        )
       }
     >
       {status.error === "version" ? (
         <UnsupportedSurface />
       ) : store.isReady() ? (
-        <Whiteboard pageId={page.id} store={store} canEdit={canEdit} toolbarSlot={toolbar} />
+        <Whiteboard pageId={page.id} store={store} canEdit={canEdit} />
       ) : (
         <NotebookUnavailable store={store} />
       )}

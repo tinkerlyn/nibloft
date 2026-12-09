@@ -8,13 +8,13 @@ import {
   Eraser,
   Hand,
   Highlighter,
-  Maximize,
   Minus,
   MousePointer2,
   PenLine,
   Plus,
   Printer,
   Redo2,
+  ScanSearch,
   SendToBack,
   Shapes,
   Slash,
@@ -119,6 +119,8 @@ const segment = (on: boolean) =>
       : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"
   }`;
 const divider = <span className="mx-1 h-5 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" aria-hidden />;
+const floatingBar =
+  "pointer-events-auto flex items-center gap-1 rounded-xl border border-neutral-200 bg-white/95 p-1 shadow-md backdrop-blur-sm dark:border-neutral-700 dark:bg-neutral-900/95";
 
 function moveRadioFocus(e: KeyboardEvent) {
   const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
@@ -168,7 +170,7 @@ function ToolbarPopup({
   );
 }
 
-/** The Whiteboard's one slim bar, of the Notebook's family: tools and their style, undo, zoom, and a menu with the rest. */
+/** The Whiteboard's controls, of the Notebook's family: tools and their style, undo, zoom, and a menu with the rest. */
 export function WhiteboardToolbar(props: WhiteboardToolbarProps) {
   const { editable, narrow, tool, onTool, tools, styles } = props;
   const [styleMenu, setStyleMenu] = useState<HTMLElement | null>(null);
@@ -197,16 +199,12 @@ export function WhiteboardToolbar(props: WhiteboardToolbarProps) {
 
   const zoomButtons = <ZoomButtons camera={props.camera} onZoom={props.onZoom} onFit={props.onFit} onActualSize={props.onActualSize} />;
 
+  // Two short bars floating over the board's bottom corners, so that the row at the top always belongs to the page:
+  // what to draw with on the left, how the board is shown on the right. A bar that runs out of room wraps upwards.
   return (
-    <div
-      className="flex min-h-11 min-w-0 shrink-0 flex-wrap items-center gap-1 border-b border-neutral-200 bg-white px-2 py-1 text-sm dark:border-neutral-800 dark:bg-neutral-900 print:hidden"
-      role="toolbar"
-      aria-label={t("whiteboard.toolbar")}
-      data-whiteboard-toolbar
-      onKeyDown={moveRadioFocus}
-    >
+    <div className="pointer-events-none absolute inset-x-2 bottom-2 z-20 flex flex-wrap-reverse items-end gap-2 text-sm print:hidden" data-whiteboard-toolbar>
       {editable && (
-        <>
+        <div className={`${floatingBar} min-w-0 flex-wrap`} role="toolbar" aria-label={t("whiteboard.toolbar")} onKeyDown={moveRadioFocus}>
           <div className={`${segmented} shrink-0`} role="radiogroup" aria-label={t("whiteboard.tools")}>
             {shown.map((b) => (
               <button
@@ -271,26 +269,27 @@ export function WhiteboardToolbar(props: WhiteboardToolbarProps) {
           >
             <Redo2 size={15} />
           </button>
-        </>
-      )}
-
-      <div className="min-w-0 flex-1" />
-      <SaveStatus status={props.status} compact={narrow} />
-      {!narrow && (
-        <div className="flex shrink-0 items-center" role="group" aria-label={t("whiteboard.zoom")}>
-          {zoomButtons}
         </div>
       )}
-      <button
-        type="button"
-        className={iconBtn}
-        onClick={(e) => setMore(e.currentTarget)}
-        title={t("whiteboard.more")}
-        aria-label={t("whiteboard.more")}
-        aria-haspopup="dialog"
-      >
-        <Ellipsis size={16} />
-      </button>
+
+      <div className={`${floatingBar} ml-auto shrink-0`} role="toolbar" aria-label={t("whiteboard.viewBar")}>
+        <SaveStatus status={props.status} compact={narrow} />
+        {!narrow && (
+          <div className="flex shrink-0 items-center" role="group" aria-label={t("whiteboard.zoom")}>
+            {zoomButtons}
+          </div>
+        )}
+        <button
+          type="button"
+          className={iconBtn}
+          onClick={(e) => setMore(e.currentTarget)}
+          title={t("whiteboard.more")}
+          aria-label={t("whiteboard.more")}
+          aria-haspopup="dialog"
+        >
+          <Ellipsis size={16} />
+        </button>
+      </div>
 
       {editable && styleMenu && (
         <ToolbarPopup anchor={styleMenu} onClose={() => setStyleMenu(null)} label={t("whiteboard.style")} width={300}>
@@ -381,7 +380,7 @@ function ZoomButtons({ camera, onZoom, onFit, onActualSize }: Pick<WhiteboardToo
         aria-label={t("whiteboard.zoomToFit")}
         aria-keyshortcuts="Shift+1"
       >
-        <Maximize size={14} />
+        <ScanSearch size={14} />
       </button>
     </>
   );

@@ -93,7 +93,7 @@ export function TopBar({
 
   return (
     <header
-      className="print:hidden relative z-20 flex h-11 shrink-0 items-center gap-1 border-b border-neutral-200 bg-white px-2 text-sm md:px-3 dark:border-neutral-800 dark:bg-neutral-900"
+      className="print:hidden relative z-20 flex h-11 shrink-0 items-center gap-1 border-b border-neutral-200 bg-white px-2 text-sm md:px-3 dark:border-neutral-800 dark:bg-neutral-900 [[data-surface-focused]_&]:pr-12"
       data-reader-bar
     >
       <nav className="flex min-w-0 flex-1 items-center gap-1 text-neutral-500" aria-label={t("reader.where")}>

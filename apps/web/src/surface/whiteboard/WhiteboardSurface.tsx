@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
 import { t } from "@nibloft/shared";
 import { SURFACE_LIMITS, type Position, type Stroke } from "@nibloft/surface";
 import { supportsPreciseErase } from "../bounds";
@@ -54,11 +53,6 @@ export interface WhiteboardSurfaceProps {
   store: SurfaceStore;
   /** Whether the person may write (the page's role and lock). */
   canEdit: boolean;
-  /**
-   * Where a host frame wants the toolbar, such as an element of its title bar: the toolbar is portalled into it.
-   * Absent, the surface shows its toolbar above the board; null means the host's element is not mounted yet.
-   */
-  toolbarSlot?: HTMLElement | null;
   /** A public link: read-only, pan and zoom only. */
   publicView?: boolean;
 }
@@ -160,11 +154,15 @@ const RESIZE_CURSORS: Record<Handle, string> = {
  * camera this device remembers. Everything it changes goes through the store as the sync contract's operations; it
  * holds no content of its own. Pens, highlighters and erasers are the Notebook's engine, with the same tools.
  */
-export default function WhiteboardSurface({ pageId, store, canEdit, toolbarSlot, publicView = false }: WhiteboardSurfaceProps) {
+export default function WhiteboardSurface({ pageId, store, canEdit, publicView = false }: WhiteboardSurfaceProps) {
   const scopes = useSurfaceScopes(store);
   const status = useSurfaceStatus(store);
   const board = useMemo(() => scopes.find((s) => s.kind === "board" && !s.deletedAt) ?? null, [scopes]);
-  const boardId = board?.id ?? null;
+  // The board this surface was drawing on stays its board while the store is briefly not ready (a session check, a
+  // tab taking over): dropping it would tear down the input and lose a line being drawn.
+  const lastBoardId = useRef<string | null>(null);
+  if (board || store.isReady()) lastBoardId.current = board?.id ?? null;
+  const boardId = lastBoardId.current;
   const mayEdit = canEdit && !publicView && status.canEdit !== false && status.state !== "readOnly";
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -477,7 +475,12 @@ export default function WhiteboardSurface({ pageId, store, canEdit, toolbarSlot,
 
   const canRecord = useCallback(
     (action: Action) => {
-      if (!latest.current.editable || !boardId || !action.mutations.length) return false;
+      // Not "is the board editable right now": a moment of not being ready must not throw away a finished line.
+      // The store has the last word, and a write it refuses is reported (onFailure), never dropped in silence.
+      if (!boardId || !action.mutations.length) {
+        if (action.mutations.length) setNotice({ text: t("ink.notSaved") });
+        return false;
+      }
       const problem = boardWriteProblem(action.mutations, store.getItems(boardId).length, (id) => store.getItem(id));
       if (problem) {
         setNotice({ text: t(problem === "full" ? "whiteboard.full" : problem === "large" ? "whiteboard.actionTooLarge" : "ink.notSaved") });
@@ -679,7 +682,8 @@ export default function WhiteboardSurface({ pageId, store, canEdit, toolbarSlot,
 
   useLayoutEffect(() => {
     if (editable) return;
-    inputRef.current?.cancelStroke();
+    // A line being drawn is finished and offered to the store, which refuses it out loud if editing really ended.
+    if (gesture.current?.kind !== "ink") inputRef.current?.cancelStroke();
     editingRef.current = null;
     setEditing(null);
     setSelection([]);
@@ -1108,7 +1112,13 @@ export default function WhiteboardSurface({ pageId, store, canEdit, toolbarSlot,
         setPanning(false);
         if (!g) return;
         const scopeId = latest.current.boardId;
-        if (!scopeId) return;
+        if (!scopeId) {
+          if (g.kind === "ink") {
+            setNotice({ text: t("ink.notSaved") });
+            live.release();
+          }
+          return;
+        }
         const { styles } = latest.current;
         switch (g.kind) {
           case "pan":
@@ -1643,7 +1653,6 @@ export default function WhiteboardSurface({ pageId, store, canEdit, toolbarSlot,
 
   return (
     <div ref={rootRef} className="relative flex h-full min-h-0 w-full flex-col bg-white dark:bg-zinc-900" data-whiteboard={pageId}>
-      {toolbarSlot === undefined ? toolbar : toolbarSlot ? createPortal(toolbar, toolbarSlot) : null}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <div
           ref={viewportRef}
@@ -1678,6 +1687,7 @@ export default function WhiteboardSurface({ pageId, store, canEdit, toolbarSlot,
             {t("whiteboard.empty")}
           </div>
         )}
+        {toolbar}
         {readOnlyText && (
           <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center print:hidden">
             <div className="flex w-fit max-w-[90%] items-center gap-2 rounded-full bg-white/90 px-3 py-1 text-xs text-neutral-600 shadow-sm ring-1 ring-black/5 dark:bg-neutral-900/90 dark:text-neutral-300 dark:ring-white/10">
@@ -1696,7 +1706,7 @@ export default function WhiteboardSurface({ pageId, store, canEdit, toolbarSlot,
         aria-hidden
       />
       {notice && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4 print:hidden" role="status" aria-live="polite">
+        <div className="pointer-events-none absolute inset-x-0 bottom-16 z-30 flex justify-center px-4 print:hidden" role="status" aria-live="polite">
           <div className="pointer-events-auto flex max-w-md items-center gap-3 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-sm shadow-lg dark:border-neutral-700 dark:bg-neutral-900">
             <span>{notice.text}</span>
           </div>

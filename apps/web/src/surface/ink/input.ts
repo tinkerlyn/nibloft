@@ -245,12 +245,15 @@ export function attachInkInput(element: HTMLElement, policy: InputPolicy, handle
 
   const onCancel = (e: PointerEvent) => {
     policy.up(e);
-    if (e.pointerId === drawingId) endDrawing(false);
+    // A mouse is never taken back for a gesture: its line was drawn on purpose and is kept, up to where it got.
+    if (e.pointerId === drawingId) endDrawing(e.pointerType === "mouse");
     movers.delete(e.pointerId);
     pinchDistance = spread();
   };
   const onLostCapture = (e: PointerEvent) => {
-    if (e.target === element) onCancel(e);
+    // Late news of an earlier capture (a mouse has one id for every press) is not about the line being drawn now.
+    if (e.target !== element || element.hasPointerCapture(e.pointerId)) return;
+    onCancel(e);
   };
 
   const onLeave = (e: PointerEvent) => {

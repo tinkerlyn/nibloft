@@ -19,15 +19,13 @@ declare global {
  *
  * Query: `seed` empty | demo | stress (20,000 mixed items, 5,000 of them around the origin; `items` and `dense` change
  * it), `page=<id>` (the camera is remembered per page), `readonly=1`, `public=1`, `latency=<ms>` (operations settle
- * later, as with a server), `slot=1` (toolbar in a host bar).
+ * later, as with a server).
  */
 export default function WhiteboardHarness() {
   const params = new URLSearchParams(window.location.search);
   const seedName = (params.get("seed") ?? "demo") as BoardSeedName;
   const readOnly = params.get("readonly") === "1";
   const publicView = params.get("public") === "1";
-  const [slot, setSlot] = useState<HTMLElement | null>(null);
-  const useSlot = params.get("slot") === "1";
   const [online, setOnline] = useState(true);
 
   // State, not a memo: StrictMode runs a memo twice and could keep the other store.
@@ -64,7 +62,7 @@ export default function WhiteboardHarness() {
         {link("seed=stress", "stress 20,000")}
         {link("seed=demo&readonly=1", "read-only")}
         {link("seed=demo&public=1", "public")}
-        {link("seed=demo&latency=600&slot=1", "latency + slot")}
+        {link("seed=demo&latency=600", "latency")}
         <button
           type="button"
           className="ml-2 rounded px-1.5 py-0.5 hover:bg-neutral-200 dark:hover:bg-neutral-800"
@@ -82,11 +80,10 @@ export default function WhiteboardHarness() {
         >
           theme
         </button>
-        {useSlot && <div ref={setSlot} className="ml-auto min-w-0 flex-1 basis-full" data-harness-slot />}
       </div>
       <div className="min-h-0 flex-1">
         <Suspense fallback={null}>
-          <WhiteboardSurface pageId={pageId} store={store} canEdit={!readOnly} publicView={publicView} toolbarSlot={useSlot ? slot : undefined} />
+          <WhiteboardSurface pageId={pageId} store={store} canEdit={!readOnly} publicView={publicView} />
         </Suspense>
       </div>
     </div>

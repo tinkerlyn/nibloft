@@ -225,7 +225,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
       ref={focusButton}
       type="button"
       variant="ghost"
-      className={actionClass}
+      className={focus ? `${actionClass} border border-neutral-200 bg-white/95 shadow-sm dark:border-neutral-700 dark:bg-neutral-900/95` : actionClass}
       onClick={() => changeFocus(!focus)}
       title={focusLabel}
       aria-label={focusLabel}
@@ -237,9 +237,9 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   return (
     <div className="@container relative flex h-full min-h-0 flex-col overflow-hidden" data-surface-frame data-surface-focused={focus || undefined}>
       {focus ? (
-        <div className="absolute right-2 bottom-3 z-30 rounded-md border border-neutral-200 bg-white/95 shadow-sm dark:border-neutral-700 dark:bg-neutral-900/95">
-          {focusControl}
-        </div>
+        // Exactly where the button sits in the page's bar, so that leaving is found where entering was. The bars that
+        // come first in focus mode (a Notebook's tools, a reader's) keep this corner free.
+        <div className="absolute top-1.5 right-1.5 z-30 sm:right-2">{focusControl}</div>
       ) : (
         <>
           <header
@@ -339,12 +339,12 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
             >
               <MoreHorizontal size={16} />
             </Button>
-            {focusControl}
             {!canManage && (
               <span className="hidden shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-500 @min-[570px]:inline dark:bg-neutral-800">
                 {pageRoleLabel(page.role)}
               </span>
             )}
+            {focusControl}
           </header>
           {expanded && (
             <section

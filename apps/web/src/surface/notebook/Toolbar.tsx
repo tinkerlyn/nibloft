@@ -90,7 +90,7 @@ export function NotebookToolbar(props: ToolbarProps) {
 
   return (
     <div
-      className="flex h-11 min-w-0 shrink-0 items-center gap-1 border-b border-neutral-200 bg-white px-2 text-sm dark:border-neutral-800 dark:bg-neutral-900 print:hidden"
+      className="flex h-11 min-w-0 shrink-0 items-center gap-1 border-b border-neutral-200 bg-white px-2 text-sm dark:border-neutral-800 dark:bg-neutral-900 print:hidden [[data-surface-focused]_&]:pr-12"
       role="toolbar"
       aria-label={t("notebook.toolbar")}
       data-notebook-toolbar
