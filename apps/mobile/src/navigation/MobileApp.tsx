@@ -64,7 +64,7 @@ export function MobileApp() {
 }
 
 export function MobileAppRoot({ fixtureScheme }: { fixtureScheme?: string }) {
-  if (nibloftCore.smokeRequested()) return <SmokeScreen />;
+  if (!fixtureScheme && nibloftCore.smokeRequested()) return <SmokeScreen />;
   if (studyInk.checkRequested()) return <InkPrototypeCheckScreen />;
   if (authSimulatorMode === "check") return <BrowserAuthCheckScreen />;
 

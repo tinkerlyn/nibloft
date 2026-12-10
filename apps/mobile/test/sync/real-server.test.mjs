@@ -537,6 +537,42 @@ it("offers export or discard when the person explicitly signs out of an expired 
   expect(f.calls).toEqual([]);
 }, 30_000);
 
+it("keeps this iPad's unsent edit available to export until sign-out recovery is decided", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const opened = await f.open(identity);
+  const { engine, replica } = opened;
+  const recovery = recoveryFor(f, identity, opened);
+  const page = await f.browser.createPage(await f.browser.personalWorkspace(), "Original");
+  await engine.sync();
+  const id = await rename(engine, page, "End this iPad draft");
+  const session = await f.client.forAccount(identity).request(`${mobileApiPrefix}/sessions/current`);
+
+  await f.client.endCurrentSession(identity, session.data.session.id);
+  expect(f.client.getSnapshot().accounts[0].state).toBe("signed_out");
+  expect(f.tokens.has(accountKey(identity))).toBe(false);
+  expect(await recovery.finish()).toBe(false);
+  expect(await recovery.getIntent()).toMatchObject({ reason: "sign_out", phase: "choice" });
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
+
+  await expect(recovery.discard()).rejects.toThrow("Confirm discarding unsent work first.");
+  await recovery.decideLater();
+  expect(await recovery.getIntent()).toMatchObject({ phase: "choice", deferred: true });
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
+  await recovery.decideLater(false);
+  const share = vi.fn(async () => false);
+  expect(await recovery.export(share, String)).toBe(false);
+  const payload = JSON.parse(share.mock.calls[0][0].split("\n\n")[1]);
+  expect(payload.commands).toMatchObject([{ command: { id, type: "page.rename", payload: { id: page, title: "End this iPad draft" } } }]);
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
+
+  await recovery.confirmation(true);
+  expect(await recovery.discard()).toBe(true);
+  expect(await recovery.getIntent()).toBeNull();
+  await expect(replica.read("SELECT id FROM sync_outbox")).rejects.toThrow();
+  expect(f.sqlite.prepare("SELECT title FROM pages WHERE id = ?").get(page)).toEqual({ title: "Original" });
+}, 30_000);
+
 it("uses fresh IDs for a clock-skew refusal and its blocked child, then replays those bytes after a lost reply", async () => {
   const f = await fixture();
   const identity = await f.signIn();

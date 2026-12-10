@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import UIKit
+import UniformTypeIdentifiers
 
 private let replicaFileQueue = DispatchQueue(label: "dev.nibloft.replica.files", qos: .utility, attributes: .concurrent)
 
@@ -113,6 +114,13 @@ public final class NibloftCoreModule: Module {
         "contentsMatch": try Data(contentsOf: url) == data
       ]
     }
+
+    AsyncFunction("copyAccountSecret") { (value: String) in
+      UIPasteboard.general.setItems(
+        [[UTType.utf8PlainText.identifier: value]],
+        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+      )
+    }.runOnQueue(.main)
 
     AsyncFunction("resizeSmokeWindow") { (expanded: Bool) in
       #if targetEnvironment(simulator)

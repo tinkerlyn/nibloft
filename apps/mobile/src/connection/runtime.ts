@@ -92,6 +92,11 @@ const assetTransport: AssetTransport = async (request) => {
   return base64 === undefined ? response : { ...response, asset: { base64, contentType: response.headers["content-type"] ?? "" } };
 };
 
+export const nativeConnectionCrypto = {
+  randomToken: () => base64url(btoa(String.fromCharCode(...getRandomValues(new Uint8Array(32))))),
+  pkceChallenge: async (verifier: string) => base64url(await digestStringAsync(CryptoDigestAlgorithm.SHA256, verifier, { encoding: CryptoEncoding.BASE64 })),
+};
+
 export const createNativeConnection = () =>
   new ConnectionClient({
     vault,
@@ -105,10 +110,7 @@ export const createNativeConnection = () =>
         await connectionKeychain.releaseLock(key, lease).catch(() => undefined);
       }
     },
-    crypto: {
-      randomToken: () => base64url(btoa(String.fromCharCode(...getRandomValues(new Uint8Array(32))))),
-      pkceChallenge: async (verifier) => base64url(await digestStringAsync(CryptoDigestAlgorithm.SHA256, verifier, { encoding: CryptoEncoding.BASE64 })),
-    },
+    crypto: nativeConnectionCrypto,
     clock: () => connectionKeychain.clock(),
     allowLoopbackHttp: __DEV__,
   });

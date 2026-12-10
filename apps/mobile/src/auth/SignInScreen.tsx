@@ -175,9 +175,12 @@ export function SignInScreen({
           )}
           {notice && <AuthMessage scheme={scheme}>{notice}</AuthMessage>}
           {expiredAccount && (
-            <AuthMessage scheme={scheme}>
-              {t("mobileAuth.reconnectAccount", { account: expiredAccount.label, server: expiredAccount.identity.issuer })}
-            </AuthMessage>
+            <>
+              <AuthMessage scheme={scheme}>{t("mobileSecurity.signedOut")}</AuthMessage>
+              <AuthMessage scheme={scheme}>
+                {t("mobileAuth.reconnectAccount", { account: expiredAccount.label, server: expiredAccount.identity.issuer })}
+              </AuthMessage>
+            </>
           )}
           {startup && !startup.ready && !busy ? (
             startupError ? (

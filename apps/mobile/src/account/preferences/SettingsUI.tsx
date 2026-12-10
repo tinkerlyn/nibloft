@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions, type TextInputProps } from "react-native";
+import { PlatformColor, Pressable, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions, type TextInputProps } from "react-native";
 import { colors, hitTarget, radius, space, typography } from "../../design/tokens";
 import { useAccountPresentation } from "./AccountProvider";
 
@@ -30,12 +30,29 @@ export function SettingsGroup({ title, children }: { title: string; children: Re
   );
 }
 
-export function SettingsButton({ label, onPress, disabled, checked }: { label: string; onPress: () => void; disabled?: boolean; checked?: boolean }) {
+export function SettingsButton({
+  label,
+  accessibilityLabel,
+  onPress,
+  disabled,
+  checked,
+  destructive,
+  fullWidth,
+}: {
+  label: string;
+  accessibilityLabel?: string;
+  onPress: () => void;
+  disabled?: boolean;
+  checked?: boolean;
+  destructive?: boolean;
+  fullWidth?: boolean;
+}) {
   const { scheme } = useAccountPresentation();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   return (
     <Pressable
+      accessibilityLabel={accessibilityLabel}
       accessibilityRole={checked === undefined ? "button" : "radio"}
       accessibilityState={{ disabled, checked }}
       disabled={disabled}
@@ -46,6 +63,7 @@ export function SettingsButton({ label, onPress, disabled, checked }: { label: s
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
+        fullWidth && styles.fullWidth,
         {
           borderColor: (focused || checked ? colors.focusRing : colors.separator)[scheme],
           backgroundColor: (pressed ? colors.fillPressed : hovered ? colors.fillHover : checked ? colors.fillSelected : colors.background)[scheme],
@@ -57,7 +75,7 @@ export function SettingsButton({ label, onPress, disabled, checked }: { label: s
         style={{
           fontSize: typography.button.size,
           fontWeight: checked ? typography.button.weight : typography.sidebarRow.weight,
-          color: (disabled ? colors.labelSecondary : colors.tint)[scheme],
+          color: disabled ? colors.labelSecondary[scheme] : destructive ? PlatformColor("systemRed") : colors.tint[scheme],
         }}
       >
         {label}
@@ -169,6 +187,7 @@ export const styles = StyleSheet.create({
     borderRadius: radius.control,
     borderWidth: StyleSheet.hairlineWidth,
   },
+  fullWidth: { width: "100%", alignItems: "center" },
   input: { borderWidth: 1, borderRadius: radius.control, padding: space[2], fontSize: typography.sidebarRow.size },
   toggle: { minHeight: hitTarget.min, flexDirection: "row", alignItems: "center", gap: space[3] },
   toggleLabel: { flex: 1 },

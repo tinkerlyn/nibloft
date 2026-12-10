@@ -368,10 +368,34 @@ export class ConnectionClient {
     });
   }
 
-  async signOut(identity: AccountIdentity): Promise<void> {
+  /** Delete only a verified current device. Local sign-out also works without a server response. */
+  async endCurrentSession(identity: AccountIdentity, id?: string, signal?: AbortSignal): Promise<void> {
+    await this.initialize();
+    const key = accountKey(identity);
+    const revision = this.revisions.get(key) ?? 0;
+    const path = `${mobileApiPrefix}/sessions`;
+    if (id !== undefined) {
+      const current = await this.request<{ session: { id: string } }>(identity, path + "/current", { signal }, undefined, revision).catch((error: unknown) => {
+        if (error instanceof ConnectionError && error.code === "cancelled") throw error;
+      });
+      if (current) {
+        if (current.notModified || current.data?.session?.id !== id) throw new ConnectionError("cancelled");
+        await this.request(identity, `${path}/${encodeURIComponent(id)}`, { method: "DELETE", signal }, undefined, revision).catch((error: unknown) => {
+          if (error instanceof ConnectionError && error.code === "cancelled") throw error;
+        });
+      }
+    }
+    await this.signOut(identity, { revision, signal });
+  }
+
+  async signOut(identity: AccountIdentity, expected?: { revision: number; signal?: AbortSignal }): Promise<void> {
     await this.initialize();
     const key = accountKey(identity);
     const queued = await this.mutate(async () => {
+      if (expected) {
+        assertActive(expected.signal);
+        this.assertRevision(key, expected.revision);
+      }
       if (!this.catalog.accounts.some((entry) => accountKey(entry.identity) === key)) return false;
       const credentials = await this.deps.vault.read(key);
       await this.endAccountStatus(identity, "signed_out", "sign_out");

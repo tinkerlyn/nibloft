@@ -29,6 +29,7 @@ export const nibloftCore = requireNativeModule<{
     reportedClass: string | null;
     contentsMatch: boolean;
   }>;
+  copyAccountSecret(value: string): Promise<void>;
   resizeSmokeWindow(expanded: boolean): Promise<void>;
   writeSmokeResult(json: string): Promise<void>;
 }>("NibloftCore");

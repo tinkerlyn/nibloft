@@ -1,0 +1,146 @@
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { AccessibilityInfo, Alert, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, View } from "react-native";
+import { nibloftCore } from "../../modules/nibloft-core";
+import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import { SettingsButton, SettingsText, styles as controlStyles } from "../account/preferences/SettingsUI";
+import { colors, layout, radius, space, typography } from "../design/tokens";
+import { dateTimeFormat, intlLocale, type MessageKey } from "../reuse/i18n";
+import type { useSecurityAction } from "./controls";
+
+const errorText = {
+  cancelled: "mobileSecurity.cancelled",
+  timeout: "mobileSecurity.timedOut",
+  wrongAccount: "mobileSecurity.wrongCallback",
+  failed: "mobileSecurity.failed",
+  badCode: "twoFactor.badCode",
+  noSetup: "twoFactor.noSetup",
+} as const;
+
+export function ActionStatus({ action }: { action: ReturnType<typeof useSecurityAction> }) {
+  const { t } = useAccountPresentation();
+  if (!action.error && !action.busy) return null;
+  return (
+    <View accessibilityLiveRegion="polite">
+      <SettingsText kind="detail">{t(action.error ? errorText[action.error] : "common.loading")}</SettingsText>
+    </View>
+  );
+}
+
+export function useDestructiveConfirmation() {
+  const { t } = useAccountPresentation();
+  return (title: string, message: string, confirm: () => void, actionLabel = title) =>
+    Alert.alert(title, message, [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: actionLabel, style: "destructive", onPress: confirm },
+    ]);
+}
+
+export function SectionStatus({ online, loading, failed, refresh }: { online: boolean; loading?: boolean; failed?: boolean; refresh: () => void }) {
+  const { t } = useAccountPresentation();
+  if (!online) return null;
+  if (failed) {
+    return (
+      <View style={styles.row}>
+        <SettingsText kind="detail">{t("mobileSecurity.failed")}</SettingsText>
+        <View style={controlStyles.actions}>
+          <SettingsButton label={t("mobileAuth.tryAgain")} onPress={refresh} />
+        </View>
+      </View>
+    );
+  }
+  return loading ? <SettingsText kind="detail">{t("common.loading")}</SettingsText> : null;
+}
+
+export function SecurityRow({ children }: { children: ReactNode }) {
+  const { scheme } = useAccountPresentation();
+  return <View style={[styles.row, styles.divider, { borderColor: colors.separator[scheme] }]}>{children}</View>;
+}
+
+export function SecuritySheet({
+  title,
+  children,
+  close,
+  dismiss,
+  swipe,
+  done = "mobileSecurity.done",
+}: {
+  title: string;
+  children: ReactNode;
+  close: () => void;
+  dismiss: () => void;
+  swipe: boolean;
+  done?: MessageKey;
+}) {
+  const { t, scheme } = useAccountPresentation();
+  return (
+    <Modal animationType="slide" presentationStyle="formSheet" allowSwipeDismissal={swipe} onRequestClose={dismiss}>
+      <KeyboardAvoidingView accessibilityViewIsModal behavior="padding" style={[styles.sheet, { backgroundColor: colors.background[scheme] }]}>
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetBody}>
+          <View style={styles.sheetHeader}>
+            <View style={styles.sheetTitle}>
+              <SettingsText kind="title">{title}</SettingsText>
+            </View>
+            <SettingsButton label={t(done)} onPress={close} />
+          </View>
+          {children}
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+// The signed-in simulator harness can capture the real layout without recording credentials.
+export const MaskSecurityEvidence = createContext(false);
+
+export function SecretText({ children, testID }: { children: string; testID?: string }) {
+  const { scheme } = useAccountPresentation();
+  const masked = useContext(MaskSecurityEvidence);
+  return (
+    <View style={[styles.secretBlock, { backgroundColor: colors.fillSecondary[scheme] }]}>
+      <Text testID={testID} dynamicTypeRamp={typography.propertyValue.textStyle} style={[styles.secret, { color: colors.labelPrimary[scheme] }]}>
+        {masked ? children.replace(/[a-z0-9]/gi, "•") : children}
+      </Text>
+    </View>
+  );
+}
+
+export function CopySecret({ value, label }: { value: string; label: MessageKey }) {
+  const { t } = useAccountPresentation();
+  const [copied, setCopied] = useState(false);
+  return (
+    <SettingsButton
+      label={copied ? `✓ ${t("tokens.copied")}` : t(label)}
+      accessibilityLabel={t(copied ? "tokens.copied" : label)}
+      fullWidth
+      onPress={() =>
+        void nibloftCore.copyAccountSecret(value).then(
+          () => {
+            setCopied(true);
+            AccessibilityInfo.announceForAccessibility(t("tokens.copied"));
+          },
+          () => AccessibilityInfo.announceForAccessibility(t("mobileSecurity.copyFailed")),
+        )
+      }
+    />
+  );
+}
+
+export function useSecurityDate(includeTime = false) {
+  const { locale } = useAccountPresentation();
+  const format = dateTimeFormat({ dateStyle: "medium", ...(includeTime && { timeStyle: "short" }) }, intlLocale(locale));
+  return (iso: string) => {
+    const timestamp = Date.parse(iso);
+    return Number.isFinite(timestamp) ? format.format(timestamp) : iso;
+  };
+}
+
+const styles = StyleSheet.create({
+  row: { gap: space[2] },
+  divider: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: space[3] },
+  sheet: { flex: 1 },
+  sheetHeader: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: space[2] },
+  sheetTitle: { flexGrow: 1, flexShrink: 1 },
+  secretBlock: { padding: space[3], borderRadius: radius.control },
+  secret: { fontSize: typography.propertyValue.size, fontFamily: "Menlo", flexShrink: 1 },
+  sheetBody: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[4], padding: space[5] },
+});

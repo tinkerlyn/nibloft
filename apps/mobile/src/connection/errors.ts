@@ -1,3 +1,5 @@
+import { mobileStepUpActionClass, type MobileStepUpActionClass } from "../reuse/security";
+
 const messages = {
   invalid_url: "Enter a valid server address.",
   invalid_request: "The request uses an invalid limit.",
@@ -72,6 +74,7 @@ export class ConnectionError extends Error {
       rejectedBeforeGrant?: boolean;
       delivery?: "unsent" | "unknown";
       serverCode?: string;
+      actionClass?: MobileStepUpActionClass;
       reason?: "access_denied" | CatalogReason;
       /** Bounded server text for display only. Never use these fields to identify an account. */
       account?: { name?: string; email?: string };
@@ -106,7 +109,8 @@ const apiCodes: Record<string, ConnectionErrorCode> = {
 };
 
 export function apiError(status: number, body: unknown, retryAfterMs?: number, oauth = false): ConnectionError {
-  const { error, error_reason: reason, reason: resetReason, retryAfter } = record(body);
+  const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter } = record(body);
+  const actionClass = status === 403 && error === "step_up_required" ? mobileStepUpActionClass.safeParse(requestedClass).data : undefined;
   const wireCode = oauth && error === "invalid_grant" ? reason : error;
   const known = typeof wireCode === "string" && Object.hasOwn(apiCodes, wireCode) ? apiCodes[wireCode] : undefined;
   let fallback: ConnectionErrorCode = "api_error";
@@ -121,6 +125,7 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
   const knownForStatus = status === 429 || status >= 500 ? undefined : known;
   return new ConnectionError(knownForStatus ?? fallback, {
     status,
+    ...(actionClass && { actionClass }),
     retryAfterMs:
       retryAfterMs ??
       (status === 409 &&

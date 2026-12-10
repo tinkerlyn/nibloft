@@ -9,6 +9,8 @@ import { nibloftAbout } from "../../../modules/nibloft-about";
 import { accountKey, connection, ConnectionError, type AccountIdentity } from "../../connection";
 import { record } from "../../connection/errors";
 import { colors, layout, space } from "../../design/tokens";
+import { AccountSecurity } from "../../security/AccountSecurity";
+import { supportsSecurity } from "../../security/api";
 import { ProfileSection } from "../profile/ProfileSection";
 import type { Profile } from "../profile/api";
 import { useAccountPreferences, useAccountPresentation } from "./AccountProvider";
@@ -54,6 +56,7 @@ export function AccountScreen() {
   const go = useLinkTo();
   const { t, scheme } = useAccountPresentation();
   const { ready, startupError, accounts, account, select } = useAccountPreferences();
+  const [deviceSignedOut, setDeviceSignedOut] = useState(false);
   const goBack = () => (navigation.canGoBack() ? navigation.goBack() : go("/"));
 
   return (
@@ -84,12 +87,20 @@ export function AccountScreen() {
             </SettingsGroup>
           )}
           {account ? (
-            <SignedInSettings key={accountKey(account.identity)} identity={account.identity} online={account.state === "online"} />
+            <SignedInSettings
+              key={accountKey(account.identity)}
+              identity={account.identity}
+              online={account.state === "online"}
+              onSignedOut={() => setDeviceSignedOut(true)}
+            />
           ) : (
             (ready || startupError) && (
-              <View style={controlStyles.actions}>
-                <SettingsButton label={t("mobileAuth.signIn")} onPress={() => go("/sign-in")} />
-              </View>
+              <>
+                {deviceSignedOut && <SettingsText>{t("mobileSecurity.signedOut")}</SettingsText>}
+                <View style={controlStyles.actions}>
+                  <SettingsButton label={t("mobileAuth.signIn")} onPress={() => go("/sign-in")} />
+                </View>
+              </>
             )
           )}
           <Compatibility />
@@ -99,11 +110,12 @@ export function AccountScreen() {
   );
 }
 
-function SignedInSettings({ identity, online }: { identity: AccountIdentity; online: boolean }) {
+function SignedInSettings({ identity, online, onSignedOut }: { identity: AccountIdentity; online: boolean; onSignedOut: () => void }) {
   const { t } = useAccountPresentation();
   const {
     view: { preferences, store, error, updateNeeded },
     session,
+    profile: discovered,
   } = useAccountPreferences();
   const { values, notices, unknown, reset } = preferences;
   const [profile, setProfile] = useState<Profile>();
@@ -238,19 +250,30 @@ function SignedInSettings({ identity, online }: { identity: AccountIdentity; onl
           </View>
         ))}
       </SettingsGroup>
-      <SettingsGroup title={t("account.nav.security")}>
-        <SettingsText kind="detail">{t("mobileAccount.securityWeb")}</SettingsText>
-        <View style={controlStyles.actions}>
-          <SettingsButton
-            label={t("mobileAccount.openSecurity")}
-            onPress={() => {
-              setLinkError(false);
-              void Linking.openURL(`${identity.issuer}/account/security`).catch(() => setLinkError(true));
-            }}
-          />
-        </View>
-        {linkError && <SettingsText kind="detail">{t("credits.linkError")}</SettingsText>}
-      </SettingsGroup>
+      {discovered && supportsSecurity(discovered.profile.descriptor.operations) ? (
+        <AccountSecurity
+          identity={identity}
+          profile={discovered.profile}
+          online={online}
+          member={!!profile && profile.role !== "guest"}
+          appUpdate={discovered.state === "upgrade_required"}
+          onSignedOut={onSignedOut}
+        />
+      ) : (
+        <SettingsGroup title={t("account.nav.security")}>
+          <SettingsText kind="detail">{t("mobileAccount.securityWeb")}</SettingsText>
+          <View style={controlStyles.actions}>
+            <SettingsButton
+              label={t("mobileAccount.openSecurity")}
+              onPress={() => {
+                setLinkError(false);
+                void Linking.openURL(`${identity.issuer}/account/security`).catch(() => setLinkError(true));
+              }}
+            />
+          </View>
+          {linkError && <SettingsText kind="detail">{t("credits.linkError")}</SettingsText>}
+        </SettingsGroup>
+      )}
     </>
   );
 }

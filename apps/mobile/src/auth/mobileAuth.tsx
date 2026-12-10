@@ -12,6 +12,7 @@ import {
   type AccountIdentity,
 } from "../connection";
 import { allowsCustomScheme, AuthorizationFlow } from "./authorization";
+import { receiveSecurityCallback } from "../security/browserCallback";
 import { SignInScreen } from "./SignInScreen";
 
 const scheme = "nibloft://";
@@ -75,7 +76,7 @@ export function ExpiredAccountSignIn({
 
 /** C01's link dispatcher can call this before routing general application URLs. */
 export function handleIncomingAuthCallback(url: string, coldStart = false) {
-  return flow.receiveCallback(url, coldStart);
+  return receiveSecurityCallback(url) ? Promise.resolve("handled" as const) : flow.receiveCallback(url, coldStart);
 }
 
 async function routeUrl(url: string, coldStart = false) {

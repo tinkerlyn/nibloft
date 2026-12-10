@@ -1,7 +1,7 @@
 import "../../src/runtime/install";
 import { registerRootComponent } from "expo";
 import { useEffect, useState } from "react";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { nibloftCore } from "../../modules/nibloft-core";
@@ -16,17 +16,32 @@ import {
   type ServerProfile,
 } from "../../src/connection";
 import { mobileApiPrefix } from "../../src/connection/client";
-import { createNativeConnection, partitionId } from "../../src/connection/runtime";
+import { decodeCatalog } from "../../src/connection/catalog";
+import { createNativeConnection, nativeConnectionCrypto, partitionId } from "../../src/connection/runtime";
 import { preferenceApi, preferenceCommandId } from "../../src/account/preferences/sync";
 import { MobileAppRoot } from "../../src/navigation/MobileApp";
 import { normalizeServerUrl } from "../../src/connection/urls";
+import { connectionsApi } from "../../src/connections/api";
+import { MaskSecurityEvidence } from "../../src/security/SecurityUI";
+import { withStepUp } from "../../src/security/stepUp";
+import { fileJournal } from "../../src/account/recovery/native";
+import { expoReplicaFiles, replicaStorage } from "../../src/storage/expo";
+import { child } from "../../src/storage/layout";
+import { openAccountSync } from "../../src/sync/native";
 
 const fixtureScheme = "nibloft-connection-check://";
 const current = `${mobileApiPrefix}/sessions/current`;
 const checkPath = "/__connection_check";
 
+type SecuritySettings = { phase: "security-settings"; issuer: string; expanded?: boolean };
 type Input =
-  { phase: "settings" } | { phase: "store"; issuers: readonly string[]; refusedOrigin: string } | { phase: "relaunch" } | { phase: "stale"; key: string };
+  | { phase: "settings" }
+  | { phase: "store"; issuers: readonly string[]; refusedOrigin: string }
+  | { phase: "relaunch" }
+  | { phase: "stale"; key: string }
+  | SecuritySettings
+  | { phase: "security-store" | "security-end" | "security-step-up"; issuer: string }
+  | { phase: "security-queue" | "security-locked"; issuer: string; page: string; title: string };
 
 async function checkFailure(operation: Promise<unknown>, code: string, context = code) {
   try {
@@ -49,13 +64,91 @@ async function approve(profile: ServerProfile, options?: AuthorizationOptions) {
 
 async function check(input: Input) {
   if (__DEV__ || !("HermesInternal" in globalThis)) throw new Error("Expected embedded Release Hermes");
+  if (input.phase === "security-end" || input.phase === "security-locked") {
+    const { accounts } = decodeCatalog(await connectionKeychain.loadCatalog());
+    const account = accounts.find(({ identity }) => identity.issuer === input.issuer);
+    const locked = input.phase === "security-locked";
+    if (!account || account.status !== (locked ? "needs_sign_in" : "signed_out") || (await connectionKeychain.readCredential(accountKey(account.identity))) !== null)
+      throw new Error("Ending the current device did not remove the simulator credential");
+    const partition = await partitionId(account.identity);
+    const directory = child(child(await expoReplicaFiles.root(), "accounts"), partition);
+    if (locked) {
+      if (!(await expoReplicaFiles.exists(directory)) || (await fileJournal(partition).load())?.phase !== "reauth")
+        throw new Error("Expiry did not lock and retain the replica");
+      const replica = await replicaStorage.open({ canonicalOrigin: account.identity.issuer, instanceId: account.identity.instanceId, accountId: account.identity.userId });
+      const entries = await replica.read<{ command: string }>("SELECT command FROM sync_outbox");
+      if (!entries.some(({ command }) => JSON.parse(command).payload.title === input.title)) throw new Error("Expiry removed the unsent edit");
+      return { needsSignIn: true, credentialRemoved: true, replicaRetained: true };
+    }
+    if ((await expoReplicaFiles.exists(directory)) || (await fileJournal(partition).load())) throw new Error("Sign-out recovery did not purge the replica after confirmation");
+    await connection.initialize();
+    await connection.retryPendingRevocations();
+    return { signedOut: true, credentialRemoved: true };
+  }
   if (input.phase === "relaunch") {
     await checkFailure(connection.initialize(), "catalog_corrupt");
     if (connection.getSnapshot().startupError !== "catalog_corrupt") throw new Error("Damaged catalog left startup unreported");
     await connection.recoverCatalog();
   }
   await connection.initialize();
-  if (input.phase === "settings") return { phase: input.phase };
+  if (input.phase === "security-store") {
+    const identity = await approve(await connectServer(input.issuer), { deviceName: "Simulator iPad" });
+    if (!(await connectionKeychain.readCredential(accountKey(identity)))) throw new Error("Missing simulator credential");
+    return { signedIn: true };
+  }
+  if (input.phase === "security-queue") {
+    const account = connection.getSnapshot().accounts.find(({ identity }) => identity.issuer === input.issuer);
+    if (!account) throw new Error("Simulator account missing");
+    const engine = await openAccountSync(account.identity);
+    if ((await engine.sync()).phase !== "idle") throw new Error("Could not load the fixture replica");
+    const seen = await engine.revisions(input.page);
+    await engine.enqueue(
+      { type: "page.rename", payload: { id: input.page, title: input.title }, base: { title: seen.target.fields.title!.revision }, dependsOn: [] },
+      {},
+      seen,
+    );
+    return { queued: true };
+  }
+  if (input.phase === "security-step-up") {
+    const account = connection.getSnapshot().accounts.find(({ identity }) => identity.issuer === input.issuer);
+    if (!account) throw new Error("Simulator account missing");
+    const { request } = await connection.pinAccount(account.identity);
+    const api = connectionsApi(request);
+    const signal = new AbortController().signal;
+    const scopes = await api.spaces(signal);
+    const available = scopes[0];
+    if (!available) throw new Error("Missing fixture token space");
+    const redirect = "nibloft://oauth/callback";
+    const name = "Test Entry Step-Up";
+    let confirmed = false;
+    await withStepUp(
+      {
+        issuer: input.issuer,
+        request,
+        redirect,
+        crypto: nativeConnectionCrypto,
+        elapsed: () => performance.now(),
+        withBrowser: (_signal, work) =>
+          work({
+            open: async (url) => {
+              const path = `${input.issuer}${checkPath}/step-up?${new URLSearchParams({ authorizeUrl: url })}`;
+              const reply = await connectionKeychain.request("step-up", path, "GET", {}, null, 8_000);
+              if ("error" in reply || reply.status !== 200) throw new Error("Could not approve the fixture step-up");
+              confirmed = true;
+              return JSON.parse(reply.body).callbackUrl as string;
+            },
+            beginExchange: async () => true,
+          }),
+      },
+      signal,
+      (signal) => api.create({ name, readOnly: true, workspaceIds: [available.id], expiresInDays: null }, signal),
+    );
+    const token = (await api.list(signal)).find((entry) => entry.name === name);
+    if (!confirmed || !token) throw new Error("The fixture token did not go through step-up");
+    await api.revoke(token.id, signal);
+    return { confirmed: true, createdAndRevoked: true };
+  }
+  if (input.phase === "settings" || input.phase === "security-settings") return { phase: input.phase };
   if (input.phase === "store") {
     if (normalizeServerUrl("bücher.example") !== "https://xn--bcher-kva.example") throw new Error("IDN normalization");
     const profiles = [];
@@ -210,14 +303,63 @@ async function check(input: Input) {
     if (!(await connectionKeychain.readCredential(key))) throw new Error("Sign-out touched the other account");
     return { phase: input.phase, recoveredCatalog: true, credentialsAfterRelaunch: accounts.length, deletedOnSignOut: true, untouchedAccountKey: key };
   }
+  if (input.phase !== "stale") throw new Error("Unknown connection check phase");
   if (connection.getSnapshot().accounts.length || (await connectionKeychain.readCredential(input.key)) !== null)
     throw new Error("Stale-install credential survived initialization");
   return { phase: input.phase, staleCredentialDiscarded: true };
 }
 
+function SecuritySettingsCheck({ issuer, expanded }: SecuritySettings) {
+  const [laidOut, setLaidOut] = useState(false);
+  useEffect(() => {
+    if (!laidOut || expanded === undefined) return;
+    void nibloftCore.resizeSmokeWindow(expanded).catch(() => nibloftCore.writeSmokeResult(JSON.stringify({ error: "The fixture window could not resize" })));
+  }, [laidOut, expanded]);
+  useEffect(() => {
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let previous = { offline: false, expiredSession: false };
+    const poll = async () => {
+      const result = await connectionKeychain.request("check-path", issuer + checkPath + "/security-state", "GET", {}, null, 2_000);
+      if (closed) return;
+      if (!("error" in result) && result.status === 200) {
+        const { offline, expiredSession } = JSON.parse(result.body);
+        if (previous.offline !== offline || previous.expiredSession !== expiredSession) {
+          previous = { offline, expiredSession };
+          const account = connection.getSnapshot().accounts.find(({ identity }) => identity.issuer === issuer);
+          if (account && account.state !== "signed_out") void connection.checkAccount(account.identity).catch(() => undefined);
+        }
+      }
+      timer = setTimeout(() => void poll(), 500);
+    };
+    void poll();
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+    };
+  }, [issuer]);
+
+  return (
+    <View
+      style={{ flex: 1 }}
+      onLayout={({ nativeEvent: { layout } }) => {
+        setLaidOut(true);
+        if (expanded === undefined || (expanded ? layout.width >= 840 : layout.width === 580)) {
+          void nibloftCore.writeSmokeResult(JSON.stringify({ width: layout.width }));
+        }
+      }}
+    >
+      <MaskSecurityEvidence.Provider value={true}>
+        <MobileAppRoot fixtureScheme={fixtureScheme} />
+      </MaskSecurityEvidence.Provider>
+    </View>
+  );
+}
+
 function ConnectionCheck() {
   const [message, setMessage] = useState("Checking Nibloft connections…");
   const [showSettings, setShowSettings] = useState(false);
+  const [securitySettings, setSecuritySettings] = useState<SecuritySettings>();
   useEffect(() => {
     const raw = connectionKeychain.checkInput?.();
     if (!raw) {
@@ -225,6 +367,10 @@ function ConnectionCheck() {
       return;
     }
     const input = JSON.parse(raw) as Input;
+    if (input.phase === "security-settings") {
+      setSecuritySettings(input);
+      return;
+    }
     if (input.phase === "settings") {
       setShowSettings(true);
       return;
@@ -242,7 +388,9 @@ function ConnectionCheck() {
   }, []);
   return (
     <SafeAreaProvider>
-      {showSettings ? (
+      {securitySettings ? (
+        <SecuritySettingsCheck {...securitySettings} />
+      ) : showSettings ? (
         <MobileAppRoot fixtureScheme={fixtureScheme} />
       ) : (
         <SafeAreaView>

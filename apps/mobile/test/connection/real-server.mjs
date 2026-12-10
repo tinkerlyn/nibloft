@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
@@ -13,6 +13,8 @@ import { loadConfig } from "../../../server/src/config.ts";
 import { buildApp } from "../../../server/src/app.ts";
 import { mobileApiPrefix } from "../../src/connection/client.ts";
 import { openDb } from "../../../server/src/db/index.ts";
+import { currentStep, totpCode } from "../../../server/src/auth/totp.ts";
+import { decryptSecret, secretKey } from "../../../server/src/secrets.ts";
 
 export const currentSession = `${mobileApiPrefix}/sessions/current`;
 export const checkPath = "/__connection_check";
@@ -45,7 +47,7 @@ function certificate(directory) {
   };
 }
 
-export async function startConnectionServers({ browserConsent = false } = {}) {
+export async function startConnectionServers({ browserConsent = false, securityCheck = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "nibloft-connection-"));
   const cleanups = [];
   const close = async () => {
@@ -80,22 +82,22 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
         DATA_DIR: dataDir,
         DEMO_PAGE: "false",
         UPDATE_CHECK: "false",
-        MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME: browserConsent ? "true" : "false",
+        MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME: browserConsent || securityCheck ? "true" : "false",
       });
       app = await buildApp({ db, config });
       await app.ready();
       const expireAccess = () => db.$client.prepare("UPDATE mobile_device_sessions SET access_expires_at = 0").run();
-      let deviceOffline = false;
       let approve;
       let upgradeRequired = false;
       let preferenceMode;
+      let offline = false;
+      let securityWrites = 0;
+      let browserApprovals = 0;
+      let browserPages = 0;
+      let recoveryPage;
+      let expiredSession = false;
       server.on("request", (req, res) => {
         const url = new URL(req.url, issuer);
-        if (deviceOffline && (url.pathname.startsWith(mobileApiPrefix) || url.pathname === "/api/mobile/discovery")) {
-          req.resume();
-          req.socket.destroy();
-          return;
-        }
         if (browserConsent && url.pathname === "/oauth/authorize") {
           if (req.method === "GET") {
             res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
@@ -119,6 +121,45 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
           }
           return;
         }
+        if (securityCheck && url.pathname === "/oauth/mobile-step-up") {
+          if (req.method === "GET") {
+            browserPages++;
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+            res.end(
+              '<!doctype html><meta name="viewport" content="width=device-width"><title>Nibloft simulator confirmation</title><form method="post"><button>Confirm test account</button></form>',
+            );
+          } else if (req.method === "POST" && req.headers.origin === issuer) {
+            req.resume();
+            void approveStepUp(url.href).then(
+              (callback) => {
+                browserApprovals++;
+                res.writeHead(303, { location: callback, "cache-control": "no-store" });
+                res.end();
+              },
+              () => {
+                res.writeHead(400);
+                res.end("Could not confirm the simulator account");
+              },
+            );
+          } else {
+            res.writeHead(405);
+            res.end();
+          }
+          return;
+        }
+        if (!url.pathname.startsWith(checkPath + "/")) {
+          if (
+            securityCheck &&
+            (url.pathname === "/api/tokens" || url.pathname.startsWith("/api/tokens/") || url.pathname.startsWith(`${mobileApiPrefix}/sessions/`)) &&
+            ["POST", "DELETE"].includes(req.method)
+          )
+            securityWrites++;
+          if (offline && (securityCheck || url.pathname.startsWith(mobileApiPrefix) || url.pathname === "/api/mobile/discovery")) {
+            req.resume();
+            req.socket.destroy();
+            return;
+          }
+        }
         if (upgradeRequired && url.pathname.startsWith(`${mobileApiPrefix}/`)) {
           res.writeHead(426, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "mobile_upgrade_required" }));
@@ -131,6 +172,12 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
         }
         if (preferenceMode && url.pathname === `${mobileApiPrefix}/commands` && req.method === "POST") {
           const mode = preferenceMode;
+          if (mode === "hold") {
+            req.resume();
+            res.writeHead(503, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "server_error" }));
+            return;
+          }
           if (mode === "park") {
             req.resume();
             res.writeHead(400, { "content-type": "application/json" });
@@ -179,6 +226,36 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
             (callbackUrl) => send(200, { callbackUrl }),
             () => send(400, {}),
           );
+        } else if (securityCheck && url.pathname === checkPath + "/security-state") {
+          if (req.method === "POST") {
+            if (url.searchParams.has("offline")) offline = url.searchParams.get("offline") === "true";
+            if (url.searchParams.get("expire") === "true") {
+              db.$client.prepare("UPDATE mobile_device_sessions SET expires_at = 0").run();
+              expiredSession = true;
+            }
+          }
+          const tokens = db.$client
+            .prepare("SELECT name FROM api_tokens")
+            .all()
+            .map(({ name }) => name);
+          const devices = db.$client
+            .prepare("SELECT device_name AS name FROM mobile_device_sessions WHERE revoked_at IS NULL")
+            .all()
+            .map(({ name }) => name);
+          send(200, { offline, expiredSession, recoveryPage, securityWrites, browserApprovals, browserPages, tokens, devices });
+        } else if (securityCheck && url.pathname === checkPath + "/expire-step-up" && req.method === "POST") {
+          expireStepUp();
+          send(200, {});
+        } else if (securityCheck && url.pathname === checkPath + "/totp-code") {
+          const pending = db.$client.prepare("SELECT totp_pending AS secret FROM users LIMIT 1").get()?.secret;
+          const secret = pending && decryptSecret(secretKey(config.appSecret, "nibloft-totp"), pending);
+          if (!secret) send(409, {});
+          else send(200, { code: totpCode(secret, currentStep()) }, { "cache-control": "no-store" });
+        } else if (securityCheck && url.pathname === checkPath + "/step-up" && req.method === "GET") {
+          void approveStepUp(url.searchParams.get("authorizeUrl")).then(
+            (callbackUrl) => send(200, { callbackUrl }, { "cache-control": "no-store" }),
+            () => send(400, {}),
+          );
         } else if (url.pathname === checkPath + "/large-fixed") {
           res.writeHead(200, { "content-length": "1048576", "content-type": "application/json" });
           res.write(" ");
@@ -218,14 +295,63 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
           send(200, { cookie: Boolean(req.headers.cookie) });
         }
       });
+      const credentials = { email: `admin${index}@example.test`, password: randomBytes(20).toString("hex") };
       const setup = await transport({
         url: `${issuer}/api/setup`,
         method: "POST",
         headers: { "content-type": "application/json", origin: issuer },
-        body: JSON.stringify({ email: `admin${index}@example.test`, name: `Admin ${index}`, password: randomBytes(20).toString("hex"), locale: "en" }),
+        body: JSON.stringify({ ...credentials, name: `Admin ${index}`, locale: "en" }),
       });
       assert.equal(setup.status, 200, "Set up a fresh Nibloft database");
       const cookie = setup.headers["set-cookie"].find((item) => item.startsWith("nibloft_session=")).split(";", 1)[0];
+      function browser(initialCookie) {
+        const cookies = new Map(initialCookie ? [initialCookie.split(/=(.*)/s, 2)] : []);
+        return async (method, path, body) => {
+          const response = await transport({
+            url: issuer + path,
+            method,
+            headers: {
+              origin: issuer,
+              ...(body !== undefined && { "content-type": "application/json" }),
+              cookie: Array.from(cookies, ([key, value]) => `${key}=${value}`).join("; "),
+            },
+            body: body === undefined ? undefined : JSON.stringify(body),
+          });
+          for (const header of response.headers["set-cookie"] ?? []) {
+            const [key, value] = header.split(";", 1)[0].split(/=(.*)/s, 2);
+            if (value) cookies.set(key, value);
+            else cookies.delete(key);
+          }
+          return response;
+        };
+      }
+
+      async function approveStepUp(authorizationUrl) {
+        const url = new URL(authorizationUrl);
+        assert.equal(url.origin, issuer);
+        assert.equal(url.pathname, "/oauth/mobile-step-up");
+        const flow = url.searchParams.get("flow");
+        const send = browser();
+        const path = `${mobileApiPrefix}/account/step-up/browser`;
+        assert.equal((await send("POST", path, { flow, action: "sign-in" })).status, 200);
+        assert.equal((await send("POST", "/api/auth/login", credentials)).status, 200);
+        const approved = await send("POST", path, { flow, action: "approve" });
+        assert.equal(approved.status, 200);
+        return JSON.parse(approved.body).redirectUrl;
+      }
+
+      function seedPasskey(userId) {
+        const id = randomBytes(16).toString("hex");
+        db.$client
+          .prepare("INSERT INTO passkeys (id, user_id, credential_id, public_key, name, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(id, userId, id, Buffer.alloc(1), "Fixture passkey", Date.now());
+        return id;
+      }
+
+      function expireStepUp() {
+        db.$client.prepare("UPDATE mobile_step_up_grants SET expires_at = 0").run();
+      }
+
       approve = async (authorizeUrl, browserCookie = cookie) => {
         const url = new URL(authorizeUrl);
         assert.equal(url.origin, issuer);
@@ -253,15 +379,82 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
         assert.equal(response.status, 200, "Approve a real S02 device authorization");
         return JSON.parse(response.body).redirectUrl;
       };
+      if (securityCheck && index === 0) {
+        const owner = browser(cookie);
+        const user = JSON.parse((await owner("GET", "/api/auth/me")).body).user;
+        seedPasskey(user.id);
+        const workspaces = JSON.parse((await owner("GET", "/api/workspaces")).body).workspaces;
+        const spaceIds = workspaces.map(({ id }) => id);
+        const page = await owner("POST", "/api/pages", {
+          workspaceId: workspaces.find(({ kind }) => kind === "personal").id,
+          title: "Security recovery fixture",
+          parentId: null,
+        });
+        assert.equal(page.status, 200);
+        recoveryPage = JSON.parse(page.body).page.id;
+        const appRedirect = "https://agent.example/oauth/return";
+        const verifier = randomBytes(32).toString("base64url");
+        const challenge = createHash("sha256").update(verifier).digest("base64url");
+        const registered = await owner("POST", "/api/oauth/register", { client_name: "Library agent", redirect_uris: [appRedirect] });
+        assert.equal(registered.status, 201);
+        const { client_id: clientId } = JSON.parse(registered.body);
+        const authorization = await owner("POST", "/api/oauth/authorize", {
+          clientId,
+          redirectUri: appRedirect,
+          codeChallenge: challenge,
+          workspaceIds: spaceIds,
+          readOnly: true,
+        });
+        assert.equal(authorization.status, 200);
+        const agentCode = new URL(JSON.parse(authorization.body).redirectUrl).searchParams.get("code");
+        assert.equal(
+          (
+            await owner("POST", "/api/oauth/token", {
+              grant_type: "authorization_code",
+              client_id: clientId,
+              redirect_uri: appRedirect,
+              code: agentCode,
+              code_verifier: verifier,
+            })
+          ).status,
+          200,
+        );
+
+        const redirect = "https://nibloft.com/ipad/callback";
+        const authorize = new URL("/oauth/authorize", issuer);
+        authorize.search = new URLSearchParams({
+          client_id: "nibloft-ipad",
+          redirect_uri: redirect,
+          response_type: "code",
+          code_challenge_method: "S256",
+          code_challenge: challenge,
+          state: randomBytes(32).toString("base64url"),
+          device_name: "Library iPad",
+          platform: "iPadOS",
+        }).toString();
+        const callback = new URL(await approve(authorize.href));
+        const other = await owner("POST", "/api/oauth/token", {
+          grant_type: "authorization_code",
+          client_id: "nibloft-ipad",
+          redirect_uri: redirect,
+          code: callback.searchParams.get("code"),
+          code_verifier: verifier,
+        });
+        assert.equal(other.status, 200);
+      }
       instances.push({
         issuer,
         approve,
         expireAccess,
+        approveStepUp,
+        browser: browser(cookie),
+        seedPasskey,
+        expireStepUp,
         app,
         cookie,
         dataDir,
-        setOffline: (offline) => {
-          deviceOffline = offline;
+        setOffline: (value) => {
+          offline = value;
         },
       });
     }
@@ -278,7 +471,10 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const servers = await startConnectionServers({ browserConsent: process.argv.includes("--browser-consent") });
+  const servers = await startConnectionServers({
+    browserConsent: process.argv.includes("--browser-consent"),
+    securityCheck: process.argv.includes("--security"),
+  });
   const stop = () => {
     void servers.close().then(
       () => process.exit(0),

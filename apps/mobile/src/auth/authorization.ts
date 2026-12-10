@@ -55,6 +55,12 @@ export function allowsCustomScheme(development: boolean): boolean {
   return development || process.env.EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME === "true";
 }
 
+export function browserRedirect(profile: ServerProfile, claimed: string | null, allowCustomScheme: boolean): string | undefined {
+  const redirects = profile.descriptor.oauthClient?.redirectUris ?? [];
+  if (claimed?.startsWith("https://") && redirects.includes(claimed)) return claimed;
+  if (allowCustomScheme && redirects.includes(SCHEME_CALLBACK)) return SCHEME_CALLBACK;
+}
+
 const idle = { kind: "idle" } as const;
 const available = { id: null, cancelled: false, finishing: false };
 const otherWindow = { kind: "otherWindow", cancellable: true } as const;
@@ -226,10 +232,7 @@ export class AuthorizationFlow {
       if (acceptReplacement && profile.instanceId !== acceptReplacement) return { kind: "error", code: "server_identity_changed" };
       if ("profile" in source && source.profile.instanceId !== profile.instanceId) return { kind: "error", code: "reauth_server_changed" };
 
-      const redirects = profile.descriptor.oauthClient?.redirectUris ?? [];
-      const installedRedirect = this.claimedRedirect?.startsWith("https://") && redirects.includes(this.claimedRedirect) ? this.claimedRedirect : undefined;
-      const schemeRedirect = this.build.allowCustomScheme && redirects.includes(SCHEME_CALLBACK) ? SCHEME_CALLBACK : undefined;
-      const redirect = installedRedirect ?? schemeRedirect;
+      const redirect = browserRedirect(profile, this.claimedRedirect, this.build.allowCustomScheme ?? false);
       if (!redirect) {
         return { kind: "error", code: this.build.allowCustomScheme ? "custom_scheme_unavailable" : "unsupported_callback" };
       }
