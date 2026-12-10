@@ -74,7 +74,8 @@ Collapse order when the window shrinks (each step happens only when the previous
    stacks its panes or moves the second page to a new window (section 9).
 
 Growing the window reverses the steps, restoring what the person had open (a docked sidebar they had hidden stays
-hidden).
+hidden). The medium sidebar overlay temporarily takes the inspector’s place. Closing the overlay or widening the
+window restores the inspector if it was open.
 
 ## 3. The shell
 
@@ -107,7 +108,18 @@ hidden).
   like the web. Tapping the current page's row again scrolls the page to the top. In `compact`, the sidebar is the
   root of the stack; a page pushes over it, and Back returns to the sidebar.
 - **Several windows.** Each iPadOS window is an independent Nibloft scene with its own sidebar, history, panes and
-  focus state, restored after relaunch (work item A04b). "Open in New Window" exists on every page link (section 4).
+  focus state, restored after relaunch (work item A04b). Opening in a new window is deferred to that work item.
+
+### Feature API
+
+`useShell()` exposes a memoised value with the layout class, current target, navigation history controls, sidebar and
+inspector visibility, focus mode, and pane controls. Call `open(target, { beside: true })` to open a target in the side
+pane. `back()` and `forward()` follow the window’s history. `canBack` and `canForward` report availability.
+
+A feature registers inspector tabs with `inspector.register(pageType, tabs)`. Each tab has an ID, a title, and a
+component that receives the current target. The shell saves the last tab per page type in the scene. Register a toolbar
+group with `registerToolbar({ id, placement, items })`. Each item declares its ID, title, SF Symbol, and action.
+Both registrations return a cleanup function for the feature to call on unmount.
 
 ## 4. Sidebar
 
@@ -169,7 +181,7 @@ Sync item, since both are about the local copy.
 | Part | Spec |
 | --- | --- |
 | Height | 44 pt minimum at every text size (`layout.sidebarRow.minHeight`). At accessibility text sizes the title wraps to two lines and the row grows. |
-| Indent | 16 pt per tree level (`indent`). **Deviation**: the web uses 12; iPad rows have larger text. |
+| Indent | 16 pt per tree level (`indent`). Stop increasing the indent when the title area would fall below 120 pt (`minTitleWidth`). **Deviation**: the web uses 12; iPad rows have larger text. |
 | Disclosure | Chevron 14 pt in a 28 × 44 hit area, pointing right; rotates 90° when expanded (`motion.base`). Shown only for nodes with children (system outline behaviour). **Deviation**: the web shows a dimmed chevron on leaves. Expansion state is per person, synced like the web's. |
 | Icon | 20 pt. The page's own icon (emoji or image); otherwise its type glyph (`pageTypeGlyph`, tinted `labelTertiary`) for File, Notebook, Whiteboard, database; a Document without an icon shows the document glyph. A typed page with its own icon shows the icon with a small type glyph after it, as on the web (`RowGlyph`). |
 | Title | `typography.sidebarRow`; selected row `sidebarRowSelected` on `fillSelected`, radius `radius.row`. Untitled pages read "Untitled" in `labelTertiary`. |
@@ -178,7 +190,7 @@ Sync item, since both are about the local copy.
 
 **Section headers** (Favorites, each space, Shared): `typography.sidebarSection`, `labelTertiary`, the system sidebar
 header style. The space header shows the space's icon, its name, and on hover or always on touch: `⋯` (Space settings
-for shared spaces, Export, Import a file, Keep space offline) and `+` (new page at the space's top level; opens New page,
+for shared spaces) and `+` (new page at the space's top level; opens New page,
 section 10.6). **Deviation**: headers are in sentence case as iPadOS draws them, not the web's uppercase (see open
 questions). Tapping a space header collapses or expands the section.
 
@@ -188,16 +200,24 @@ questions). Tapping a space header collapses or expands the section.
 | --- | --- |
 | Tap a row | Opens the page in the focused pane. In overlay mode the sidebar closes. |
 | Tap the disclosure | Expands or collapses without opening. |
-| Long press / secondary click | Context menu, with a preview of the page. Order: Open to the Side · Open in New Window · ─ · Add to/Remove from Favorites · Copy link · ─ · Rename · Duplicate (⌘D) · Move to… · Keep Offline · Lock/Unlock · ─ · Move to Trash (destructive). The web's page menu entries keep its order; the first two and Keep Offline are the iPad's additions. "Open in a new tab" from the web is "Open in New Window" on iPad. |
-| Swipe left (trailing) | Trash (destructive, asks to confirm if the page has subpages), More (the context menu). Favorites rows: Remove from Favorites. |
-| Swipe right (leading) | Favorite / Unfavorite. |
-| Drag a row | Lifts; drop before/after a row (2 pt `dropLine`) or onto it to nest (`dropInside` fill), as the web's tree. Onto a space header: to that space's top level (another space asks to confirm, as the web's PendingSpaceMove). Onto Favorites: stars it there. Onto the page area's trailing edge: Open to the Side. Out of the window: a new window (system). |
-| Drag a space header | Reorders spaces. |
+| Long press / secondary click | Open · Open to the Side │ Copy link · Rename · Move to… · Add subpage. A destructive group follows when commands exist for it. The web’s editing order is Copy link · Duplicate · Rename · Move to…. |
+| Swipe left (trailing) | More opens the same menu. |
+| Swipe right (leading) | Reserved for Favorite once the mobile command is available. |
+| Drag a row | Drop before or after a row (`dropLine`), onto a page to nest (`dropInside`), or onto a space header to make it a root page. Cross-space moves ask for confirmation. VoiceOver offers move up and down on sibling rows. |
 | Rename | Inline text field in the row; Return saves, Esc cancels (web). |
-| Keyboard | ↑ ↓ move, → expands / goes to the first child, ← collapses / goes to the parent, Return opens, Space opens without moving focus out of the sidebar, ⌘⌫ trash. |
+| Keyboard | ↑ ↓ move, → expands / goes to the first child, ← collapses / goes to the parent, Return opens, Space opens without moving focus out of the sidebar. Esc cancels rename, closes an overlay or inspector, then exits focus mode. |
 
-Scrolling: the destinations (items 1–11) and the footer (16–20) stay put; only the middle scrolls. When the window is
-shorter than 600 pt, the whole sidebar scrolls and the footer comes at the end of the list.
+Scrolling: the destinations (items 1–11) and footer (16–20) pin when their measured height leaves at least half the
+column for the tree. Otherwise the entire column scrolls. Selection and unsent badges update the visible cells by ID.
+Page edits and changes to tree order apply as row patches and collection view diffs. The app observes edit revisions on
+page selection, menu open, or drag start and keeps them in the account replica for offline use.
+
+R03 keeps the sidebar in `modules/shell` so the collection view and its split-column controller share the same native
+module. Compared with the web, Favorites can collapse, sign-out asks for confirmation, and shortcut labels remain
+visible on touch layouts. UIKit places its outline disclosure at the trailing edge in sidebar lists.
+Favorite, Duplicate, Trash, Import, Export, reorder spaces, and Open in New Window are
+omitted until the iPad supports them (#219). The device move command requires full page access as well as an editable
+space, so iPad disables Move for editors with narrower page access.
 
 ## 5. Toolbar
 

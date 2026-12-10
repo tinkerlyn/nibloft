@@ -5,13 +5,16 @@ import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { documentInputCheckRequested } from "../document/input/DocumentInputPrototypeScreen";
 import { AccountEntry } from "../account/profile/AccountEntry";
-import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
+import { accountKey } from "../connection";
+import { AppShell } from "../shell/AppShell";
 import { colors, hitTarget, space, typography } from "../design/tokens";
 
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<{ InkPrototype: undefined; About: undefined }>>();
   const linkTo = useLinkTo();
   const { scheme, t } = useAccountPresentation();
+  const { account, profile, view } = useAccountPreferences();
   const link = [styles.link, { color: colors.tint[scheme] }];
   useEffect(() => {
     if (!documentInputCheckRequested()) return;
@@ -19,7 +22,7 @@ export function HomeScreen() {
     return () => cancelAnimationFrame(frame);
   }, [linkTo]);
 
-  return (
+  const welcome = (
     <SafeAreaView style={[styles.content, { backgroundColor: colors.background[scheme] }]}>
       <Text style={[styles.title, { color: colors.labelPrimary[scheme] }]} accessibilityRole="header">
         Nibloft
@@ -53,6 +56,16 @@ export function HomeScreen() {
         <Text style={link}>{t("mobileAuth.signIn")}</Text>
       </Pressable>
     </SafeAreaView>
+  );
+  if (!account) return welcome;
+  return (
+    <AppShell
+      key={accountKey(account.identity)}
+      account={account}
+      server={profile?.profile}
+      hidden={view.preferences.ready ? view.preferences.values.sidebarHidden : undefined}
+      openAccount={() => linkTo("/account")}
+    />
   );
 }
 

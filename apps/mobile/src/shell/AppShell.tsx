@@ -1,0 +1,872 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { NativeShell, copyShellLink, smokeShellWidth, type NativeShellHandle, type ShellEvent } from "../../modules/shell";
+import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import { connection } from "../connection/runtime";
+import type { AccountConnection, ServerProfile } from "../connection/types";
+import {
+  breakpoints,
+  colors,
+  hitTarget,
+  layout,
+  layoutClass as measureClass,
+  pageTypeGlyph,
+  paneArrangement,
+  radius,
+  syncStatus,
+  space,
+  typography,
+} from "../design/tokens";
+import { hasDocumentBody } from "../reuse/sidebar";
+import type { PageFrame } from "../sync/types";
+import { nativePageId } from "../sync/native";
+import {
+  buildSidebar,
+  breadcrumb,
+  canOrganize,
+  dropPlacement,
+  indexCatalog,
+  insertAtEnd,
+  moveDestinations,
+  pageTitle,
+  siblingKey,
+  type Placement,
+  type SidebarModel,
+  type SidebarRow,
+  type Target,
+} from "../sidebar/model";
+import { sidebarUpdate } from "../sidebar/updates";
+import { describeNotSent } from "../sidebar/notSent";
+import { useReplicaSidebar } from "../sidebar/useReplicaSidebar";
+import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } from "./context";
+import { columnModes, escapeShell, initialHistory, sameTarget, sidebarToggle, step, visit } from "./state";
+
+export { useShell } from "./context";
+
+const smokeWidth = smokeShellWidth();
+
+type Props = {
+  account: AccountConnection;
+  server?: ServerProfile;
+  hidden?: readonly string[];
+  openAccount: () => void;
+};
+
+export function AppShell({ account, server, hidden, openAccount }: Props) {
+  const { scheme, t } = useAccountPresentation();
+  const windowSize = useWindowDimensions();
+  const replica = useReplicaSidebar(account);
+  const [size, setSize] = useState({ width: 0, pageWidth: 0, pageHeight: 0, inspectorWidth: 0, inspectorHeight: 0, compact: undefined as boolean | undefined });
+  const inferred = measureClass(size.width || windowSize.width);
+  const layoutClass = size.compact === true ? "compact" : size.compact === false && inferred === "compact" ? "medium" : inferred;
+  const [docked, setDocked] = useState(true);
+  const [overlay, setOverlay] = useState(false);
+  const [inspector, setInspector] = useState(false);
+  const [inspectorTabs, setInspectorTabs] = useState<Record<string, string>>({});
+  const [registeredInspectors, setRegisteredInspectors] = useState<ReadonlyMap<string, readonly InspectorTab[]>>(() => new Map());
+  const [toolbarGroups, setToolbarGroups] = useState<ReadonlyMap<string, ShellToolbarGroup>>(() => new Map());
+  const nativeShell = useRef<NativeShellHandle>(null);
+  const sentModel = useRef<SidebarModel | undefined>(undefined);
+  const updates = useRef(Promise.resolve());
+  const [focus, setFocus] = useState(false);
+  const [history, setHistory] = useState(initialHistory);
+  const [compact, setCompact] = useState({ page: false, version: 0 });
+  const [side, setSide] = useState<Target>();
+  const [focusedPane, setFocusedPane] = useState<Shell["focusedPane"]>("main");
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const [restored, setRestored] = useState(false);
+  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
+  const [move, setMove] = useState<PageFrame>();
+  const [newPageAt, setNewPageAt] = useState<Placement>();
+  const [query, setQuery] = useState("");
+  const [scrollVersion, setScrollVersion] = useState(0);
+  const [renameId, setRenameId] = useState<string>();
+  const catalog = useMemo(() => indexCatalog(replica.tree), [replica.tree]);
+  const main = history.entries[history.current]!;
+  const selected = focusedPane === "side" && side ? side : main;
+  const page = selected.type === "page" ? catalog.pages.get(selected.id) : undefined;
+  const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : "destination";
+  const tabs = registeredInspectors.get(inspectorType);
+  const activeTab = tabs?.find(({ id }) => id === inspectorTabs[inspectorType]) ?? tabs?.[0];
+  const tab = activeTab?.id ?? inspectorTabs[inspectorType];
+  const InspectorContent = activeTab?.Content;
+  const commands = server?.descriptor.operations.commands?.pages === true;
+  const types = useMemo(
+    () => (server?.descriptor.pageTypes.creatable ?? []).filter((id) => id === "document" || id === "notebook" || id === "whiteboard" || id === "file"),
+    [server],
+  );
+  const guest = replica.profile
+    ? replica.profile.role === "guest"
+    : Boolean(replica.tree.sidebar && !replica.tree.spaces.some(({ space }) => space.kind === "personal"));
+  const count = replica.pending.length;
+  const statusStyle = replica.held.length ? syncStatus.failed : replica.offline ? syncStatus.offline : syncStatus.syncing;
+  const status = replica.held.length
+    ? t("offline.failed", { count: replica.held.length })
+    : replica.offline
+      ? count
+        ? t("offline.pending", { count })
+        : t("offline.label")
+      : count
+        ? t("sync.pending", { count })
+        : undefined;
+  const badges = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { target } of replica.pending) counts.set(target, (counts.get(target) ?? 0) + 1);
+    return JSON.stringify(Object.fromEntries(Array.from(counts, ([id, count]) => [id, t("sync.pending", { count })])));
+  }, [replica.pending, t]);
+  const model = useMemo(
+    () =>
+      buildSidebar({
+        tree: replica.tree,
+        t,
+        open: opened,
+        closed,
+        guest,
+        admin: replica.profile?.role === "admin",
+        account: replica.profile?.name ?? account.displayName ?? t("account.title"),
+        avatar: replica.avatar,
+        brand:
+          server?.descriptor.branding && (server.descriptor.branding.name !== "Nibloft" || server.descriptor.branding.logoUrl)
+            ? server.descriptor.branding
+            : undefined,
+        version: server?.descriptor.version,
+        status,
+        commands,
+        creatable: types,
+        hidden,
+      }),
+    [replica.tree, t, opened, closed, guest, replica.profile, account.displayName, replica.avatar, server, status, commands, types, hidden],
+  );
+  const rows = useMemo(() => new Map(model.rows.map((row) => [row.id, row])), [model]);
+  useEffect(() => {
+    const view = nativeShell.current;
+    if (!view) return;
+    updates.current = updates.current.then(async () => {
+      if (view !== nativeShell.current) return;
+      const update = sidebarUpdate(sentModel.current, model);
+      if (!update) return;
+      try {
+        await view.applySidebar(JSON.stringify(update));
+        sentModel.current = model;
+      } catch {
+        sentModel.current = undefined;
+      }
+    });
+  }, [model]);
+  const modes = columnModes(layoutClass, docked, overlay, inspector, focus);
+  useEffect(() => {
+    replica.edits?.forgetMissing(catalog.pages);
+  }, [replica.edits, catalog]);
+
+  function prime(target: Target) {
+    const frame = target.type === "page" ? catalog.pages.get(target.id) : undefined;
+    if (frame && frame.role !== "viewer" && replica.canPrefetch && commands) {
+      void replica.edits?.prime(frame).catch(() => undefined);
+    }
+  }
+
+  function compactPage(value: boolean) {
+    setCompact(({ version }) => ({ page: value, version: version + 1 }));
+  }
+
+  function go(target: Target, keepFocus = false) {
+    if (target.type === "destination") {
+      if (target.id === "account") return openAccount();
+      if (target.id === "logout") {
+        Alert.alert(t("auth.logout"), t("offline.confirmSignOut"), [
+          { text: t("common.cancel"), style: "cancel" },
+          {
+            text: t("auth.logout"),
+            style: "destructive",
+            onPress: () => {
+              void connection.signOut(account.identity).catch(editError);
+            },
+          },
+        ]);
+        return;
+      }
+    }
+    if (sameTarget(target, selected)) setScrollVersion((version) => version + 1);
+    prime(target);
+    if (focusedPane === "side" && side) setSide(target);
+    else setHistory((state) => visit(state, target));
+    if (!keepFocus) {
+      setOverlay(false);
+      compactPage(true);
+    }
+  }
+
+  function back(offset: number) {
+    if (layoutClass === "compact" && offset < 0 && compact.page) {
+      compactPage(false);
+      return;
+    }
+    setHistory((state) => step(state, offset));
+    setFocusedPane("main");
+  }
+
+  function setSidebar(visible: boolean) {
+    const change = sidebarToggle(layoutClass, visible);
+    if (change.page !== undefined) compactPage(change.page);
+    if (change.overlay !== undefined) setOverlay(change.overlay);
+    if (change.docked !== undefined) setDocked(change.docked);
+    if (change.inspector !== undefined) setInspector(change.inspector);
+  }
+
+  function openBeside(target: Target) {
+    prime(target);
+    setSide(target);
+    setFocusedPane("side");
+    setOverlay(false);
+    compactPage(true);
+  }
+
+  function showInspector(name?: string) {
+    if (name) setInspectorTabs((previous) => ({ ...previous, [inspectorType]: name }));
+    setInspector(true);
+    setOverlay(false);
+  }
+
+  const handlers = useRef({ go, openBeside, back, setSidebar, showInspector, swap, focusOther });
+  function swap() {
+    if (!side) return;
+    setHistory((state) => visit(state, side));
+    setSide(main);
+  }
+  function focusOther() {
+    if (side) setFocusedPane((pane) => (pane === "main" ? "side" : "main"));
+  }
+  useLayoutEffect(() => {
+    handlers.current = { go, openBeside, back, setSidebar, showInspector, swap, focusOther };
+  });
+  const registerInspector = useCallback((type: string, tabs: readonly InspectorTab[]) => {
+    setRegisteredInspectors((previous) => new Map(previous).set(type, tabs));
+    return () =>
+      setRegisteredInspectors((previous) => {
+        if (previous.get(type) !== tabs) return previous;
+        const next = new Map(previous);
+        next.delete(type);
+        return next;
+      });
+  }, []);
+  const registerToolbar = useCallback((group: ShellToolbarGroup) => {
+    setToolbarGroups((previous) => new Map(previous).set(group.id, group));
+    return () =>
+      setToolbarGroups((previous) => {
+        if (previous.get(group.id) !== group) return previous;
+        const next = new Map(previous);
+        next.delete(group.id);
+        return next;
+      });
+  }, []);
+  const sidebarVisible = modes.sidebar === "docked" || modes.sidebar === "overlay" || (modes.sidebar === "stack" && !compact.page);
+  const inspectorVisible = modes.inspector !== "closed";
+  const canBack = layoutClass === "compact" ? compact.page : history.current > 0;
+  const canForward = history.current < history.entries.length - 1;
+  const shell: Shell = useMemo(
+    () => ({
+      layoutClass,
+      target: selected,
+      open: (target, options) => (options?.beside ? handlers.current.openBeside(target) : handlers.current.go(target)),
+      canBack,
+      canForward,
+      back: () => handlers.current.back(-1),
+      forward: () => handlers.current.back(1),
+      sidebar: { visible: sidebarVisible, show: () => handlers.current.setSidebar(true), hide: () => handlers.current.setSidebar(false) },
+      inspector: {
+        visible: inspectorVisible,
+        show: (name) => handlers.current.showInspector(name),
+        hide: () => setInspector(false),
+        tab,
+        register: registerInspector,
+      },
+      registerToolbar,
+      focus: { active: focus, enter: () => setFocus(true), exit: () => setFocus(false) },
+      panes: {
+        openBeside: (target) => handlers.current.openBeside(target),
+        close: () => {
+          setSide(undefined);
+          setFocusedPane("main");
+        },
+        swap: () => handlers.current.swap(),
+        focusOther: () => handlers.current.focusOther(),
+      },
+      focusedPane,
+    }),
+    [layoutClass, selected, canBack, canForward, sidebarVisible, inspectorVisible, tab, registerInspector, registerToolbar, focus, focusedPane],
+  );
+
+  function toggle(row: SidebarRow) {
+    const update = (current: ReadonlySet<string>) => {
+      const next = new Set(current);
+      if (next.has(row.id)) next.delete(row.id);
+      else next.add(row.id);
+      return next;
+    };
+    (row.kind === "section" ? setClosed : setOpened)(update);
+  }
+
+  function ensureExpanded(id: string) {
+    if (id.startsWith("space:")) {
+      setClosed((previous) => {
+        const next = new Set(previous);
+        next.delete(id);
+        return next;
+      });
+    } else {
+      setOpened((previous) => new Set(previous).add(id));
+    }
+  }
+
+  function editError() {
+    Alert.alert(t("mobileSidebar.editFailed"));
+  }
+
+  function moved(source: PageFrame, placement: Placement) {
+    const destination = insertAtEnd(catalog, source, placement);
+    const queue = () => {
+      void replica.edits
+        ?.move(source, destination, !replica.offline)
+        .then((result) => {
+          if (result === "needsRevision") Alert.alert(t("mobileSidebar.needsRevision"));
+          if (result !== "queued") return;
+          ensureExpanded("space:" + placement.workspaceId);
+          if (placement.parentId) ensureExpanded("page:" + placement.parentId);
+          setMove(undefined);
+          replica.send();
+        })
+        .catch(() => Alert.alert(t("mobileSidebar.moveFailed")));
+    };
+    if (source.workspaceId === placement.workspaceId) return queue();
+    const space = catalog.spaces.get(placement.workspaceId);
+    if (!space) return;
+    Alert.alert(
+      t("page.moveSpaceTitle", { space: space.name }),
+      t(space.kind === "personal" ? "page.moveSpacePrivate" : "page.moveSpaceJoins", { space: space.name }),
+      [
+        { text: t("common.cancel"), style: "cancel" },
+        { text: t("page.moveSpaceButton"), onPress: queue },
+      ],
+    );
+  }
+
+  function reorder(source: PageFrame, offset: number) {
+    const parentId = source.parentId;
+    const peers = catalog.siblings.get(siblingKey(source.workspaceId, source.tree?.parentId ?? null))?.filter((item) => item.parentId === parentId) ?? [];
+    const current = peers.findIndex(({ id }) => id === source.id);
+    const index = current + offset;
+    if (current >= 0 && index >= 0 && index < peers.length) moved(source, { workspaceId: source.workspaceId, parentId, index });
+  }
+
+  function create(placement: Placement, type: "document" | "notebook" | "whiteboard") {
+    const id = nativePageId();
+    void replica.edits
+      ?.create({ id, workspaceId: placement.workspaceId, parentId: placement.parentId, title: "", pageType: type, linkInParent: true })
+      .then(() => {
+        setNewPageAt(undefined);
+        ensureExpanded("space:" + placement.workspaceId);
+        if (placement.parentId) ensureExpanded("page:" + placement.parentId);
+        go({ type: "page", id });
+        replica.send();
+      })
+      .catch(editError);
+  }
+
+  function beginCreate(placement?: Placement) {
+    if (!placement || !commands || guest || types.length === 0) return;
+    if (types.length === 1 && types[0] === "document") create(placement, "document");
+    else setNewPageAt(placement);
+  }
+
+  function newCurrent() {
+    if (page && hasDocumentBody(page) && canOrganize(catalog.spaces.get(page.workspaceId))) {
+      beginCreate({ workspaceId: page.workspaceId, parentId: page.id });
+    } else {
+      const space = replica.tree.spaces.find(({ space }) => canOrganize(space))?.space;
+      if (space) beginCreate({ workspaceId: space.id, parentId: null });
+    }
+  }
+
+  function navigateEvent(event: ShellEvent) {
+    const { action } = event;
+    if (action === "renameCancel") return setRenameId(undefined);
+    if (action === "bounds") {
+      setSize({
+        width: event.width ?? windowSize.width,
+        pageWidth: Number(event.text) || 0,
+        pageHeight: event.height ?? 0,
+        inspectorWidth: event.inspectorWidth ?? 0,
+        inspectorHeight: event.inspectorHeight ?? 0,
+        compact: event.compact,
+      });
+      return;
+    }
+    if (action === "restoreVisibility") {
+      setDocked(event.sidebar ?? true);
+      setInspector(event.inspector ?? false);
+      setInspectorTabs(event.inspectorTabs ?? {});
+      setOpened(new Set(event.expanded));
+      setClosed(new Set(event.collapsed));
+      setRestored(true);
+      return;
+    }
+    if (action === "sidebarVisibility") {
+      if (event.sidebar === sidebarVisible || focus) return;
+      if (layoutClass === "medium") setOverlay(event.sidebar === true);
+      else if (layoutClass === "compact") compactPage(event.sidebar !== true);
+      else setDocked(event.sidebar === true);
+      return;
+    }
+    if (action.startsWith("toolbar:")) {
+      const [group, item] = JSON.parse(action.slice(8)) as [string, string];
+      toolbarGroups
+        .get(group)
+        ?.items.find(({ id }) => id === item)
+        ?.run();
+      return;
+    }
+    if (action === "prepare") {
+      const target = event.row && rows.get(event.row)?.target;
+      if (target) prime(target);
+      return;
+    }
+    if (action.startsWith("history:")) {
+      setHistory((state) => step(state, Number(action.slice(8)) - state.current));
+      return;
+    }
+    if (action.startsWith("breadcrumb:")) return go({ type: "page", id: action.slice(11) });
+    if (action.startsWith("title:")) {
+      if (!page) return;
+      const row = rows.get("page:" + page.id);
+      if (row && action === "title:rename" && !sidebarVisible) setSidebar(true);
+      if (row) navigateEvent({ action: action.slice(6), row: row.id });
+      return;
+    }
+    const row = event.row ? rows.get(event.row) : undefined;
+    if (action === "drop" && !row) return Alert.alert(t("mobileSidebar.moveFailed"));
+    if (row) {
+      if (action === "toggle") return toggle(row);
+      if (action === "open" && row.target) return go(row.target, event.keepFocus);
+      if (action === "spaceSettings") return go({ type: "destination", id: row.id });
+      if (action === "spaceNew" && row.workspaceId) return beginCreate({ workspaceId: row.workspaceId, parentId: null });
+      const source = row.target?.type === "page" ? catalog.pages.get(row.target.id) : undefined;
+      if (!source) {
+        if (action === "drop") Alert.alert(t("mobileSidebar.moveFailed"));
+        return;
+      }
+      if (action === "rename") {
+        setRenameId(source.id);
+        prime(row.target!);
+      } else if (action === "renameCommit") {
+        setRenameId(undefined);
+        void replica.edits
+          ?.rename(source, event.text ?? "", !replica.offline)
+          .then((result) => (result === "needsRevision" ? Alert.alert(t("mobileSidebar.needsRevision")) : replica.send()))
+          .catch(editError);
+      } else if (action === "side" && row.target) {
+        shell.panes.openBeside(row.target);
+      } else if (action === "copy") {
+        void copyShellLink(account.identity.issuer + "/page/" + encodeURIComponent(source.id));
+      } else if (action === "new") {
+        beginCreate({ workspaceId: source.workspaceId, parentId: source.id });
+      } else if (action === "move") {
+        setQuery("");
+        setMove(source);
+      } else if (action === "moveEarlier" || action === "moveLater") {
+        reorder(source, action === "moveEarlier" ? -1 : 1);
+      } else if (action === "drop" && event.dropTarget) {
+        const target = rows.get(event.dropTarget);
+        const zone = event.zone;
+        const placement = target && (zone === "before" || zone === "inside" || zone === "after") && dropPlacement(catalog, source.id, target, zone);
+        if (placement) moved(source, placement);
+        else Alert.alert(t("mobileSidebar.moveFailed"));
+      }
+      return;
+    }
+    switch (action) {
+      case "sidebar":
+        setSidebar(modes.sidebar === "hidden" || (modes.sidebar === "stack" && compact.page));
+        break;
+      case "inspector":
+        if (inspectorVisible) shell.inspector.hide();
+        else shell.inspector.show();
+        break;
+      case "back":
+        back(-1);
+        break;
+      case "forward":
+        back(1);
+        break;
+      case "focus":
+        if (focus) shell.focus.exit();
+        else shell.focus.enter();
+        break;
+      case "side":
+        if (side) shell.panes.close();
+        else shell.panes.openBeside(main);
+        break;
+      case "otherPane":
+        shell.panes.focusOther();
+        break;
+      case "escape":
+        switch (escapeShell({ rename: !!renameId, overlay: modes.sidebar === "overlay", inspector: inspectorVisible, focus })) {
+          case "rename":
+            setRenameId(undefined);
+            break;
+          case "overlay":
+            setOverlay(false);
+            break;
+          case "inspector":
+            shell.inspector.hide();
+            break;
+          case "focus":
+            shell.focus.exit();
+            break;
+        }
+        break;
+      case "search":
+      case "capture":
+        go({ type: "destination", id: action });
+        break;
+      case "new":
+        newCurrent();
+        break;
+    }
+  }
+
+  function targetTitle(target: Target) {
+    if (target.type === "page") {
+      const frame = catalog.pages.get(target.id);
+      return frame ? pageTitle(frame, t) : t("common.untitled");
+    }
+    const row = rows.get(target.id);
+    if (row?.kind === "section") return row.title;
+    if (target.id === "status") return t("mobileSidebar.changesNotSent");
+    const keys = {
+      home: guest ? "sidebar.shared" : "home.title",
+      search: "search.button",
+      capture: "inbox.capture",
+      trash: "trash.title",
+      reminders: "reminders.title",
+      tasks: "tasks.title",
+      library: "library.title",
+      graph: "graph.title",
+    } as const;
+    return row?.title ?? (Object.hasOwn(keys, target.id) ? t(keys[target.id as keyof typeof keys]) : t("home.title"));
+  }
+
+  const crumbs = page && breadcrumb(catalog, page, t);
+  const pageRow = page && (rows.get("page:" + page.id) ?? rows.get("favorite:" + page.id));
+  const subtitle = crumbs ? [crumbs.space, ...crumbs.ancestors.map(({ title }) => title)].join(" › ") : "";
+  const config = {
+    ...modes,
+    layoutClass,
+    sceneKey: JSON.stringify(account.identity),
+    restored,
+    dockedPreference: docked,
+    inspectorPreference: inspector,
+    expanded: [...opened],
+    collapsed: [...closed],
+    title: targetTitle(selected),
+    subtitle,
+    symbol: pageRow?.pageType ? (pageTypeGlyph[pageRow.pageType as keyof typeof pageTypeGlyph]?.sfSymbol ?? pageTypeGlyph.unknown.sfSymbol) : "",
+    icon: page?.icon,
+    compactPage: compact.page,
+    compactVersion: compact.version,
+    renameId,
+    smokeWidth,
+    canBack,
+    canForward,
+    inspectorTabs,
+    toolbarGroups: [...toolbarGroups.values()].map(({ id, placement, items }) => ({
+      placement,
+      items: items.map(({ id: item, title, symbol, disabled }) => ({ id: "toolbar:" + JSON.stringify([id, item]), title, symbol, disabled })),
+    })),
+    focus,
+    scheme,
+    titleActions: [
+      ...(crumbs?.ancestors.map(({ id, title }) => ({ id: "breadcrumb:" + id, title })) ?? []),
+      ...(pageRow?.actions.filter(({ id }) => ["rename", "copy", "move"].includes(id)).map((item) => ({ ...item, id: "title:" + item.id })) ?? []),
+    ],
+    backHistory: history.entries
+      .slice(0, history.current)
+      .map((target, index) => ({ id: "history:" + index, title: targetTitle(target) }))
+      .reverse(),
+    forwardHistory: history.entries
+      .slice(history.current + 1)
+      .map((target, index) => ({ id: "history:" + (index + history.current + 1), title: targetTitle(target) })),
+    labels: {
+      sidebar: t(modes.sidebar === "docked" || modes.sidebar === "overlay" ? "sidebar.collapse" : "sidebar.open"),
+      inspector: t("mobileSidebar.inspector"),
+      back: t("common.back"),
+      forward: t("mobileSidebar.forward"),
+      search: t("search.button"),
+      capture: t("inbox.capture"),
+      new: t("page.new"),
+      focus: t(focus ? "pageType.exitFocus" : "pageType.enterFocus"),
+      side: t("split.openToSide"),
+      otherPane: t("split.focusOther"),
+      options: t("page.options"),
+      more: t("mobileSidebar.more"),
+      newChild: t("tree.addSubpage"),
+      moveEarlier: t("mobileSidebar.moveEarlier"),
+      moveLater: t("mobileSidebar.moveLater"),
+      rename: t("common.rename"),
+      expand: t("tree.expand"),
+      collapse: t("tree.collapse"),
+      expanded: t("mobileSidebar.expanded"),
+      collapsed: t("mobileSidebar.collapsed"),
+      document: t("pageType.document"),
+      notebook: t("pageType.notebook"),
+      whiteboard: t("pageType.whiteboard"),
+      file: t("typedCreate.file"),
+      database: t("common.database"),
+      ...Object.fromEntries(Object.entries(pageTypeGlyph).map(([type, glyph]) => ["symbol:" + type, glyph.sfSymbol])),
+    },
+    colors: {
+      background: colors.background[scheme],
+      tint: colors.tint[scheme],
+      label: colors.labelPrimary[scheme],
+      secondary: colors.labelSecondary[scheme],
+      tertiary: colors.labelTertiary[scheme],
+      pressed: colors.fillPressed[scheme],
+      selected: colors.fillSelected[scheme],
+      hover: colors.fillHover[scheme],
+      dropLine: colors.dropLine[scheme],
+      dropInside: colors.dropInside[scheme],
+      statusFill: statusStyle.background[scheme],
+      statusText: statusStyle.label[scheme],
+    },
+    metrics: {
+      sidebarWidth: layout.sidebar.width,
+      sidebarMin: layout.sidebar.minWidth,
+      sidebarMax: layout.sidebar.maxWidth,
+      inspectorWidth: layout.inspector.width,
+      inspectorMin: layout.inspector.minWidth,
+      inspectorMax: layout.inspector.maxWidth,
+      contentMin: layout.contentMin,
+      mediumBreakpoint: breakpoints.medium,
+      rowHeight: layout.sidebarRow.minHeight,
+      indent: layout.sidebarRow.indent,
+      minTitleWidth: layout.sidebarRow.minTitleWidth,
+      hoverActionSize: layout.sidebarRow.hoverActionSize,
+      inset: layout.sidebarRow.horizontalInset,
+      gap: layout.sidebarRow.iconGap,
+      padding: layout.sidebarRow.horizontalPadding,
+      iconSize: layout.sidebarRow.iconSize,
+      disclosure: layout.sidebarRow.disclosureWidth,
+      radius: radius.row,
+      pillRadius: radius.capsule,
+      focusLine: layout.panes.focusLineHeight,
+      rowFont: typography.sidebarRow.size,
+      sectionFont: typography.sidebarSection.size,
+    },
+  };
+
+  const paneLayout = side && (paneArrangement(size.pageWidth, size.pageHeight) ?? "stacked");
+  const foreground = { color: colors.labelPrimary[scheme] };
+  const button = (label: string, press: () => void, disabled = false) => (
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={press} style={styles.button}>
+      <Text style={{ color: disabled ? colors.labelTertiary[scheme] : colors.tint[scheme], fontSize: typography.button.size }}>{label}</Text>
+    </Pressable>
+  );
+
+  function body(target: Target) {
+    if (target.type === "destination" && target.id === "home" && !guest) {
+      if (replica.error) return <Text style={foreground}>{t("mobileSidebar.loadFailed")}</Text>;
+      if (!replica.tree.sidebar) return <Text style={foreground}>{t("common.loading")}</Text>;
+      const homePage = replica.tree.sidebar.homePageId && catalog.pages.get(replica.tree.sidebar.homePageId);
+      return homePage ? (
+        <Text style={[styles.pageTitle, foreground]}>{pageTitle(homePage, t)}</Text>
+      ) : (
+        <Text style={[styles.pageTitle, foreground]}>{t("home.title")}</Text>
+      );
+    }
+    if (target.type === "destination" && target.id === "status") {
+      return (
+        <>
+          <Text style={[styles.pageTitle, foreground]}>{status ?? t("mobileSidebar.changesNotSent")}</Text>
+          {replica.held.map((record) => {
+            const { command } = record;
+            const { title, label, intent, current, message } = describeNotSent(record, catalog, t);
+            return (
+              <View key={command.id} style={styles.held}>
+                <Text style={[styles.title, foreground]}>{title}</Text>
+                <Text style={foreground}>{label}</Text>
+                <Text style={foreground}>{message}</Text>
+                {intent && <Text style={foreground}>{intent}</Text>}
+                {current && current !== intent && <Text style={foreground}>{current}</Text>}
+                {button(
+                  t("surfaceSync.retry"),
+                  () => {
+                    void replica.engine?.resubmitNotSent(command.id).then(replica.send).catch(editError);
+                  },
+                  replica.offline,
+                )}
+                {button(t("mobileSidebar.discard"), () =>
+                  Alert.alert(t("mobileSidebar.discard"), undefined, [
+                    { text: t("common.cancel"), style: "cancel" },
+                    {
+                      text: t("mobileSidebar.discard"),
+                      style: "destructive",
+                      onPress: () => {
+                        void replica.engine?.discardNotSent(command.id).catch(editError);
+                      },
+                    },
+                  ]),
+                )}
+              </View>
+            );
+          })}
+        </>
+      );
+    }
+    if (target.type === "destination" && target.id === "trash") {
+      return (
+        <>
+          <Text style={[styles.pageTitle, foreground]}>{t("trash.title")}</Text>
+          <Text style={[styles.message, foreground]}>{t("mobileSidebar.notAvailable")}</Text>
+        </>
+      );
+    }
+    if (target.type === "page") {
+      const frame = catalog.pages.get(target.id);
+      return (
+        <>
+          <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>
+            {targetTitle(target)}
+          </Text>
+          {frame && replica.offline ? (
+            <>
+              <Text style={[styles.title, foreground]}>{t("mobileSidebar.notDownloaded")}</Text>
+              <Text style={[styles.message, foreground]}>{t("mobileSidebar.notDownloadedMessage")}</Text>
+            </>
+          ) : (
+            <Text style={[styles.message, foreground]}>{t(frame ? "mobileSidebar.notAvailable" : "mobileSidebar.accessLost")}</Text>
+          )}
+        </>
+      );
+    }
+    return <Text style={[styles.message, foreground]}>{t("mobileSidebar.notAvailable")}</Text>;
+  }
+
+  const destinations = move ? moveDestinations(catalog, move, query, t) : [];
+
+  return (
+    <ShellContext.Provider value={shell}>
+      <NativeShell
+        ref={nativeShell}
+        style={styles.shell}
+        configuration={JSON.stringify(config)}
+        selection={selected.type === "page" ? "page:" + selected.id : selected.id}
+        badges={badges}
+        onShellEvent={({ nativeEvent }) => navigateEvent(nativeEvent)}
+      >
+        <View
+          collapsable={false}
+          style={[styles.slot, { width: size.pageWidth, height: size.pageHeight, flexDirection: paneLayout === "sideBySide" ? "row" : "column" }]}
+        >
+          <ScrollView key={"main:" + scrollVersion} style={styles.shell} contentContainerStyle={styles.content} accessibilityLabel={targetTitle(main)}>
+            {body(main)}
+          </ScrollView>
+          {side && (
+            <View style={[styles.shell, { borderColor: colors.separator[scheme], borderWidth: StyleSheet.hairlineWidth }]}>
+              <View style={styles.paneHeader}>
+                <Text style={[styles.title, foreground]}>{targetTitle(side)}</Text>
+                {button(t("split.swap"), shell.panes.swap)}
+                {button(t("split.close"), shell.panes.close)}
+              </View>
+              <ScrollView key={"side:" + scrollVersion} contentContainerStyle={styles.content} accessibilityLabel={t("split.sidePane")}>
+                {body(side)}
+              </ScrollView>
+            </View>
+          )}
+        </View>
+        <View collapsable={false} style={[styles.slot, styles.content, { width: size.inspectorWidth, height: size.inspectorHeight }]}>
+          {tabs && tabs.length > 1 && (
+            <View style={styles.paneHeader}>
+              {tabs.map(({ id, title }) => (
+                <View key={id}>{button(title, () => showInspector(id), id === tab)}</View>
+              ))}
+            </View>
+          )}
+          {InspectorContent ? (
+            <InspectorContent target={selected} />
+          ) : (
+            <>
+              <Text style={[styles.title, foreground]}>{tab ?? t("mobileSidebar.inspector")}</Text>
+              <Text style={[styles.message, foreground]}>{t("mobileSidebar.notAvailable")}</Text>
+            </>
+          )}
+        </View>
+      </NativeShell>
+      <Modal visible={!!move} onRequestClose={() => setMove(undefined)} presentationStyle="formSheet" animationType="none">
+        <SafeAreaView style={[styles.dialog, { backgroundColor: colors.background[scheme] }]}>
+          <Text accessibilityRole="header" style={[styles.title, foreground]}>
+            {t("page.moveTo")}
+          </Text>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            accessibilityLabel={t("page.moveSearch")}
+            placeholder={t("page.moveSearch")}
+            placeholderTextColor={colors.labelSecondary[scheme]}
+            style={[styles.input, foreground, { borderColor: colors.separator[scheme] }]}
+          />
+          <FlatList
+            data={destinations}
+            keyExtractor={({ id }) => id}
+            renderItem={({ item }) =>
+              button(item.title, () => {
+                if (move) moved(move, item.placement);
+              })
+            }
+            ListEmptyComponent={<Text style={foreground}>{t("page.moveNone")}</Text>}
+          />
+          {button(t("common.cancel"), () => setMove(undefined))}
+        </SafeAreaView>
+      </Modal>
+      <Modal visible={!!newPageAt} onRequestClose={() => setNewPageAt(undefined)} presentationStyle="formSheet" animationType="none">
+        <SafeAreaView style={[styles.dialog, { backgroundColor: colors.background[scheme] }]}>
+          <Text accessibilityRole="header" style={[styles.title, foreground]}>
+            {t("page.new")}
+          </Text>
+          {types.map((type) => (
+            <View key={type}>
+              {button(
+                config.labels[type],
+                () => {
+                  if (newPageAt && (type === "document" || type === "notebook" || type === "whiteboard")) create(newPageAt, type);
+                },
+                type === "file",
+              )}
+              {type === "file" && <Text style={foreground}>{t("mobileSidebar.commandUnavailable")}</Text>}
+            </View>
+          ))}
+          {button(t("common.cancel"), () => setNewPageAt(undefined))}
+        </SafeAreaView>
+      </Modal>
+    </ShellContext.Provider>
+  );
+}
+
+const styles = StyleSheet.create({
+  shell: { flex: 1 },
+  slot: { position: "absolute", top: 0, left: 0 },
+  content: { padding: layout.document.marginCompact, gap: space[2] },
+  pageTitle: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },
+  title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, flexShrink: 1 },
+  message: { fontSize: typography.stateMessage.size },
+  button: { minHeight: hitTarget.min, padding: space[2], justifyContent: "center" },
+  dialog: { flex: 1, padding: space[4], gap: space[2] },
+  input: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.control,
+    minHeight: hitTarget.min,
+    padding: space[2],
+    fontSize: typography.sidebarRow.size,
+  },
+  held: { gap: space[1], paddingVertical: space[2] },
+  paneHeader: { minHeight: layout.paneHeader.height, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[1], paddingHorizontal: space[2] },
+});

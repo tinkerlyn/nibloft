@@ -1,0 +1,383 @@
+import ExpoModulesCore
+import UIKit
+
+private final class ContentColumn: UIViewController {
+  let slot = UIView()
+  var didLayout: () -> Void = {}
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    slot.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(slot)
+    NSLayoutConstraint.activate([
+      slot.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      slot.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+      slot.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      slot.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+    ])
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    didLayout()
+  }
+}
+
+private final class WorkspaceSplit: UISplitViewController {
+  var send: (String) -> Void = { _ in }
+  var labels: [String: String] = [:]
+  override var canBecomeFirstResponder: Bool { true }
+  override var keyCommands: [UIKeyCommand]? {
+    let shortcuts: [(String, String, UIKeyModifierFlags)] = [
+      ("sidebar", "\\", .command), ("sidebar", "s", [.control, .command]),
+      ("inspector", "i", [.alternate, .command]), ("focus", "f", [.control, .command]),
+      ("side", "\\", [.shift, .command]), ("otherPane", "\\", [.alternate, .command]),
+      ("back", "[", .command), ("forward", "]", .command),
+      ("search", "k", .command), ("capture", "n", [.alternate, .command]),
+      ("new", "n", .command),
+      ("escape", UIKeyCommand.inputEscape, [])
+    ]
+    return shortcuts.map { id, input, flags in
+      let command = UIKeyCommand(title: labels[id] ?? "", action: #selector(routeKey), input: input, modifierFlags: flags, propertyList: id)
+      if id == "escape" { command.wantsPriorityOverSystemBehavior = true }
+      return command
+    }
+  }
+
+  @objc private func routeKey(_ command: UIKeyCommand) {
+    if let id = command.propertyList as? String { send(id) }
+  }
+}
+
+final class ShellView: ExpoView, UISplitViewControllerDelegate {
+  private let split = WorkspaceSplit(style: .doubleColumn)
+  let sidebar = SidebarController()
+  private let page = ContentColumn()
+  private let inspector = ContentColumn()
+  private var config: ShellConfiguration?
+  private var reactChildren: [UIView] = []
+  private var lastBounds: [CGFloat] = []
+  private var pendingBounds = false
+  private var applying = false
+  private var savedKey: String?
+  private var compactVersion: Int?
+  private var smokeSized = false
+  private var pendingSidebarVisibility = false
+  let onShellEvent = EventDispatcher()
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    // Let React Native own both content trees while UIKit owns their window positions.
+    split.delegate = self
+    split.setViewController(sidebar, for: .primary)
+    split.setViewController(page, for: .secondary)
+    split.primaryBackgroundStyle = .sidebar
+    split.displayModeButtonVisibility = .never
+    split.presentsWithGesture = true
+    split.view.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(split.view)
+    NSLayoutConstraint.activate([
+      split.view.leadingAnchor.constraint(equalTo: leadingAnchor),
+      split.view.trailingAnchor.constraint(equalTo: trailingAnchor),
+      split.view.topAnchor.constraint(equalTo: topAnchor),
+      split.view.bottomAnchor.constraint(equalTo: bottomAnchor)
+    ])
+    page.didLayout = { [weak self] in self?.reportBounds() }
+    inspector.didLayout = { [weak self] in self?.reportBounds() }
+    sidebar.send = { [weak self] in self?.onShellEvent($0) }
+    split.send = { [weak self] id in self?.route(id) }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      if split.parent != nil {
+        split.willMove(toParent: nil)
+        split.removeFromParent()
+      }
+      return
+    }
+    var responder: UIResponder? = self
+    while let next = responder?.next {
+      if let parent = next as? UIViewController {
+        if split.parent == nil {
+          parent.addChild(split)
+          split.didMove(toParent: parent)
+        }
+        break
+      }
+      responder = next
+    }
+    if let config {
+      sizeSmokeWindow(config)
+      restoreVisibility(config)
+      applyColumns(config)
+    }
+    split.becomeFirstResponder()
+    reportBounds()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    reportBounds()
+  }
+
+  public override func mountChildComponentView(_ childComponentView: UIView, index: Int) {
+    reactChildren.insert(childComponentView, at: index)
+    mountSlots()
+  }
+
+  public override func unmountChildComponentView(_ childComponentView: UIView, index: Int) {
+    reactChildren.removeAll { $0 === childComponentView }
+    childComponentView.removeFromSuperview()
+    mountSlots()
+  }
+
+  private func mountSlots() {
+    page.loadViewIfNeeded()
+    inspector.loadViewIfNeeded()
+    for (index, child) in reactChildren.enumerated() {
+      let slot = index == 0 ? page.slot : inspector.slot
+      if child.superview !== slot { slot.addSubview(child) }
+    }
+    reportBounds()
+  }
+
+  func configure(_ next: ShellConfiguration) {
+    guard config != next else { return }
+    let previous = config
+    config = next
+    sidebar.config = next
+    split.labels = next.labels
+    split.overrideUserInterfaceStyle = next.scheme == "dark" ? .dark : .light
+    split.view.tintColor = next.color("tint", fallback: .tintColor)
+    page.view.backgroundColor = next.color("background", fallback: .systemBackground)
+    inspector.view.backgroundColor = .clear
+    if next.metrics != previous?.metrics {
+      let m = next.metrics
+      split.minimumPrimaryColumnWidth = m["sidebarMin"] ?? UISplitViewController.automaticDimension
+      split.maximumPrimaryColumnWidth = m["sidebarMax"] ?? UISplitViewController.automaticDimension
+      split.preferredPrimaryColumnWidth = m["sidebarWidth"] ?? UISplitViewController.automaticDimension
+      split.minimumInspectorColumnWidth = m["inspectorMin"] ?? UISplitViewController.automaticDimension
+      split.maximumInspectorColumnWidth = m["inspectorMax"] ?? UISplitViewController.automaticDimension
+      split.preferredInspectorColumnWidth = m["inspectorWidth"] ?? UISplitViewController.automaticDimension
+      split.minimumSecondaryColumnWidth = m["contentMin"] ?? UISplitViewController.automaticDimension
+    }
+    updateToolbar(next)
+    if next.renameId != previous?.renameId {
+      if let id = next.renameId { sidebar.beginRename("page:" + id) }
+      else { _ = sidebar.cancelRename() }
+    }
+    if window != nil {
+      sizeSmokeWindow(next)
+      restoreVisibility(next)
+      if next.restored, (next.expanded != previous?.expanded || next.collapsed != previous?.collapsed ||
+                         next.dockedPreference != previous?.dockedPreference || next.inspectorPreference != previous?.inspectorPreference ||
+                         next.inspectorTabs != previous?.inspectorTabs) {
+        saveVisibility(next)
+      }
+      if previous?.sidebar != next.sidebar || previous?.inspector != next.inspector || previous?.layoutClass != next.layoutClass || previous?.compactVersion != next.compactVersion {
+        applyColumns(next)
+      }
+    }
+  }
+
+  private func applyColumns(_ config: ShellConfiguration) {
+    applying = true
+    defer { applying = false }
+    let inspectorOpen = config.inspector != "closed"
+    if !inspectorOpen && split.viewController(for: .inspector) != nil {
+      split.hide(.inspector)
+    }
+    if split.isCollapsed {
+      if compactVersion != config.compactVersion {
+        compactVersion = config.compactVersion
+        if config.compactPage { split.show(.secondary) } else { split.show(.primary) }
+      }
+    } else {
+      compactVersion = nil
+      let behavior: UISplitViewController.SplitBehavior = config.layoutClass == "medium" ? .overlay : .tile
+      let display: UISplitViewController.DisplayMode =
+        config.sidebar == "docked" ? .oneBesideSecondary : config.sidebar == "overlay" ? .oneOverSecondary : .secondaryOnly
+      let collapsingSidebar = config.sidebar != "docked" && config.sidebar != "overlay"
+      if collapsingSidebar && split.isShowing(.primary) { split.hide(.primary) }
+      if split.preferredSplitBehavior != behavior { split.preferredSplitBehavior = behavior }
+      if split.preferredDisplayMode != display { split.preferredDisplayMode = display }
+      if !collapsingSidebar && !split.isShowing(.primary) { split.show(.primary) }
+    }
+    if inspectorOpen {
+      if split.viewController(for: .inspector) == nil {
+        split.setViewController(inspector, for: .inspector)
+      }
+      if !split.isShowing(.inspector) { split.show(.inspector) }
+    }
+  }
+
+  private func restoreVisibility(_ config: ShellConfiguration) {
+    guard let session = window?.windowScene?.session, !config.sceneKey.isEmpty else { return }
+    let key = "nibloft.sidebar." + session.persistentIdentifier + "." + config.sceneKey
+    guard key != savedKey else { return }
+    savedKey = key
+    let saved = UserDefaults.standard.dictionary(forKey: key) ?? [:]
+    DispatchQueue.main.async { [weak self] in
+      self?.onShellEvent([
+        "action": "restoreVisibility", "sidebar": saved["sidebar"] as? Bool ?? true,
+        "inspector": saved["inspector"] as? Bool ?? false, "inspectorTabs": saved["inspectorTabs"] as? [String: String] ?? [:],
+        "expanded": saved["expanded"] as? [String] ?? [], "collapsed": saved["collapsed"] as? [String] ?? []
+      ])
+    }
+  }
+
+  private func saveVisibility(_ config: ShellConfiguration) {
+    guard let key = savedKey else { return }
+    UserDefaults.standard.set([
+      "sidebar": config.dockedPreference, "inspector": config.inspectorPreference, "inspectorTabs": config.inspectorTabs,
+      "expanded": config.expanded, "collapsed": config.collapsed
+    ], forKey: key)
+  }
+
+  private func updateToolbar(_ config: ShellConfiguration) {
+    let item = page.navigationItem
+    item.style = .browser
+    if let icon = config.icon, !icon.contains("/") && URL(string: icon)?.scheme == nil {
+      item.attributedTitle = AttributedString(icon + " " + config.title)
+    } else if let image = UIImage(systemName: config.symbol) {
+      let title = NSMutableAttributedString(attachment: NSTextAttachment(image: image))
+      title.append(NSAttributedString(string: " " + config.title))
+      item.attributedTitle = try? AttributedString(title, including: \.uiKit)
+    } else {
+      item.attributedTitle = nil
+      item.title = config.title
+    }
+    item.subtitle = config.subtitle.isEmpty ? nil : config.subtitle
+    if !config.titleActions.isEmpty {
+      item.titleMenuProvider = { [weak self] _ in makeMenu(config.titleActions) { self?.route($0) } }
+    } else {
+      item.titleMenuProvider = nil
+    }
+    item.largeTitleDisplayMode = .never
+    item.hidesBackButton = true
+    var leading: [UIBarButtonItem] = []
+    if config.sidebar != "docked" {
+      leading.append(button("sidebar", symbol: "sidebar.left", config: config))
+    }
+    if !config.focus {
+      let back = button("back", symbol: "chevron.left", config: config)
+      let forward = button("forward", symbol: "chevron.right", config: config)
+      back.menu = makeMenu(config.backHistory) { [weak self] in self?.route($0) }
+      forward.menu = makeMenu(config.forwardHistory) { [weak self] in self?.route($0) }
+      back.isEnabled = config.canBack
+      forward.isEnabled = config.canForward
+      leading += [back, forward]
+    }
+    let trailing = config.focus ? [] : [
+      button("inspector", symbol: "sidebar.right", config: config),
+      button("search", symbol: "magnifyingglass", config: config)
+    ]
+    let groups = config.focus ? [] : config.toolbarGroups
+    item.leadingItemGroups = (leading.isEmpty ? [] : [UIBarButtonItemGroup(barButtonItems: leading, representativeItem: nil)]) +
+      groups.filter { $0.placement == "leading" }.map(makeToolbarGroup)
+    item.trailingItemGroups = (trailing.isEmpty ? [] : [UIBarButtonItemGroup(barButtonItems: trailing, representativeItem: nil)]) +
+      groups.filter { $0.placement == "trailing" }.map(makeToolbarGroup)
+    sidebar.navigationItem.largeTitleDisplayMode = .never
+    sidebar.navigationItem.leftBarButtonItem = config.sidebar == "stack" ? nil : button("sidebar", symbol: "sidebar.left", config: config)
+    inspector.navigationItem.title = config.labels["inspector"]
+    inspector.navigationItem.rightBarButtonItem = button("inspector", symbol: "xmark", config: config)
+  }
+
+  private func makeToolbarGroup(_ group: ShellToolbarGroup) -> UIBarButtonItemGroup {
+    UIBarButtonItemGroup(barButtonItems: group.items.map { entry in
+      let item = UIBarButtonItem(title: entry.title, image: UIImage(systemName: entry.symbol),
+                                 primaryAction: UIAction { [weak self] _ in self?.route(entry.id) })
+      item.isEnabled = entry.disabled != true
+      return item
+    }, representativeItem: nil)
+  }
+
+  private func button(_ action: String, symbol: String, config: ShellConfiguration) -> UIBarButtonItem {
+    let label = config.labels[action] ?? action
+    let item = UIBarButtonItem(title: label, image: UIImage(systemName: symbol), primaryAction: UIAction { [weak self] _ in self?.route(action) })
+    item.accessibilityLabel = label
+    return item
+  }
+
+  private func route(_ action: String) {
+    if action == "escape" && sidebar.cancelRename() {
+      onShellEvent(["action": "renameCancel"])
+      return
+    }
+    onShellEvent(["action": action])
+  }
+
+  private func sizeSmokeWindow(_ config: ShellConfiguration) {
+    #if targetEnvironment(simulator)
+    guard !smokeSized, config.smokeWidth > 0, let window else { return }
+    smokeSized = true
+    let width = config.smokeWidth
+    let medium = config.metrics["mediumBreakpoint"] ?? width
+    DispatchQueue.main.async { [weak self, weak window] in
+      guard let self, let window else { return }
+      var frame = window.frame
+      frame.size.width = width
+      window.frame = frame
+      self.split.traitOverrides.horizontalSizeClass = width < medium ? .compact : .regular
+      window.layoutIfNeeded()
+      self.reportBounds()
+    }
+    #endif
+  }
+
+  private func reportBounds() {
+    guard window != nil, !pendingBounds else { return }
+    pendingBounds = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.pendingBounds = false
+      guard let window = self.window else { return }
+      let page = self.page.slot.bounds
+      let inspector = self.inspector.slot.bounds
+      let compact = self.split.isCollapsed || self.split.traitCollection.horizontalSizeClass == .compact
+      let values = [window.bounds.width, page.width, page.height, inspector.width, inspector.height, compact ? 1 : 0]
+      guard values != self.lastBounds else { return }
+      self.lastBounds = values
+      self.onShellEvent(["action": "bounds", "width": window.bounds.width, "height": page.height, "text": String(Double(page.width)), "inspectorWidth": inspector.width, "inspectorHeight": inspector.height, "compact": compact])
+    }
+  }
+
+  func splitViewController(_ svc: UISplitViewController, topColumnForCollapsingToProposedTopColumn proposed: UISplitViewController.Column) -> UISplitViewController.Column {
+    config?.compactPage == true ? .secondary : .primary
+  }
+
+  func splitViewControllerDidCollapse(_ svc: UISplitViewController) {
+    reportBounds()
+  }
+
+  func splitViewControllerDidExpand(_ svc: UISplitViewController) {
+    reportBounds()
+  }
+
+  func splitViewController(_ svc: UISplitViewController, willChangeTo displayMode: UISplitViewController.DisplayMode) {
+    reportBounds()
+  }
+
+  func splitViewController(_ svc: UISplitViewController, didShow column: UISplitViewController.Column) {
+    if column == .primary { reportSidebarVisibility() }
+  }
+
+  func splitViewController(_ svc: UISplitViewController, didHide column: UISplitViewController.Column) {
+    if column == .primary { reportSidebarVisibility() }
+  }
+
+  private func reportSidebarVisibility() {
+    guard !applying, !pendingSidebarVisibility else { return }
+    pendingSidebarVisibility = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.pendingSidebarVisibility = false
+      guard let config = self.config else { return }
+      let requested = config.sidebar == "docked" || config.sidebar == "overlay" || (config.sidebar == "stack" && !config.compactPage)
+      let showing = self.split.isShowing(.primary)
+      if requested != showing { self.onShellEvent(["action": "sidebarVisibility", "sidebar": showing]) }
+    }
+  }
+}

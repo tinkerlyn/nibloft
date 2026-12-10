@@ -1,0 +1,338 @@
+import type { MessageKey } from "../reuse/i18n";
+import { SIDEBAR_ITEMS, canOrganise, hasDocumentBody, resolvePageType, type SidebarItem } from "../reuse/sidebar";
+import type { PageNode, PageTree } from "../sync";
+import type { PageFrame } from "../sync/types";
+
+export type Translate = (key: MessageKey, variables?: Record<string, string | number>) => string;
+export type Target = { type: "page" | "destination"; id: string };
+export type RowKind = "destination" | "page" | "favorite" | "section" | "action" | "account" | "brand" | "status" | "empty";
+export type RowAction = { id: string; title: string; reason?: string; destructive?: boolean; group?: number };
+export type SidebarRow = {
+  id: string;
+  kind: RowKind;
+  depth: number;
+  title: string;
+  icon: string | null;
+  symbol?: string;
+  pageType: string | null;
+  expanded: boolean;
+  hasChildren: boolean;
+  untitled?: boolean;
+  moveEarlier?: boolean;
+  moveLater?: boolean;
+  actions: RowAction[];
+  target?: Target;
+  parentRow?: string;
+  workspaceId?: string;
+  note?: string;
+  drag?: boolean;
+  drop?: boolean;
+  nest?: boolean;
+};
+export type SidebarModel = {
+  rows: SidebarRow[];
+  bodyStart: number;
+  footerStart: number;
+};
+
+const navigation = {
+  search: ["search.button", "magnifyingglass"],
+  capture: ["inbox.capture", "tray.and.arrow.down"],
+  home: ["home.title", "house"],
+  reminders: ["reminders.title", "bell"],
+  tasks: ["tasks.title", "checklist"],
+  library: ["library.title", "books.vertical"],
+  graph: ["graph.title", "point.3.connected.trianglepath.dotted"],
+} as const satisfies Partial<Record<SidebarItem, readonly [MessageKey, string]>>;
+
+const guestHidden = new Set(["capture", "tasks", "library", "graph"]);
+
+export const emptyTree: PageTree = { spaces: [], shared: [], favorites: [], recents: [], sidebar: undefined };
+export const pageTitle = (page: PageFrame, t: Translate) => page.title.trim() || t("common.untitled");
+export const canOrganize = canOrganise;
+
+export function pageActions(options: {
+  page: PageFrame;
+  variant: "space" | "shared" | "favorite";
+  editable: boolean;
+  t: Translate;
+  commands: boolean;
+  creatable: readonly string[];
+}): RowAction[] {
+  const { page, variant, editable, t } = options;
+  const unavailable = t("mobileSidebar.commandUnavailable");
+  const noCommands = options.commands ? undefined : unavailable;
+  // The mobile command requires full page access in addition to the space role.
+  const notOrganizable = page.role === "full" ? noCommands : unavailable;
+  const actions: RowAction[] = [
+    { id: "open", title: t("mobileSidebar.open") },
+    { id: "side", title: t("split.openToSide") },
+    { id: "copy", title: t("page.copyLink"), group: 1 },
+  ];
+  if (variant !== "space" || !editable) return actions;
+  actions.push(
+    { id: "rename", title: t("common.rename"), reason: noCommands, group: 1 },
+    { id: "move", title: t("page.moveTo"), reason: notOrganizable, group: 1 },
+  );
+  if (hasDocumentBody(page) && options.creatable.length) {
+    actions.push({ id: "new", title: t("tree.addSubpage"), reason: noCommands, group: 1 });
+  }
+  return actions;
+}
+
+export type SidebarOptions = {
+  tree: PageTree;
+  t: Translate;
+  open: ReadonlySet<string>;
+  closed: ReadonlySet<string>;
+  guest: boolean;
+  admin: boolean;
+  account: string;
+  avatar?: string;
+  brand?: { name: string; logoUrl: string | null };
+  version?: string;
+  status?: string;
+  commands: boolean;
+  creatable: readonly string[];
+  hidden?: readonly string[];
+};
+
+export function buildSidebar(options: SidebarOptions): SidebarModel {
+  const { t, tree, guest } = options;
+  const hidden = new Set(options.hidden ?? tree.sidebar?.hidden);
+  const rows: SidebarRow[] = [];
+  const menus = new Map<string, RowAction[]>();
+  const append = (row: Pick<SidebarRow, "id" | "kind" | "title"> & Partial<SidebarRow>) =>
+    rows.push({
+      depth: 0,
+      icon: null,
+      pageType: null,
+      expanded: false,
+      hasChildren: false,
+      actions: [],
+      ...row,
+    });
+
+  function destination(id: string, title: string, symbol: string, kind: RowKind = "destination", note?: string) {
+    append({ id, title, symbol, kind, note, target: { type: "destination", id } });
+  }
+  function section(id: string, title: string, symbol: string, options: Partial<SidebarRow> = {}) {
+    const expanded = !closed.has(id);
+    append({ id, kind: "section", title, symbol, expanded, hasChildren: true, ...options });
+    return expanded;
+  }
+  function appendPage(
+    page: PageFrame,
+    variant: "space" | "shared" | "favorite",
+    depth: number,
+    hasChildren: boolean,
+    parentRow: string,
+    editable: boolean,
+    siblings: { earlier: boolean; later: boolean } = { earlier: false, later: false },
+  ) {
+    const kind = variant === "favorite" ? "favorite" : "page";
+    const id = variant === "favorite" ? "favorite:" + page.id : "page:" + page.id;
+    const menuKey = `${variant}:${editable}:${page.role}:${hasDocumentBody(page)}`;
+    let actions = menus.get(menuKey);
+    if (!actions) {
+      actions = pageActions({ page, variant, editable, t, commands: options.commands, creatable: options.creatable });
+      menus.set(menuKey, actions);
+    }
+    const drag = actions.some(({ id, reason }) => id === "move" && !reason);
+    append({
+      id,
+      kind,
+      depth,
+      title: pageTitle(page, t),
+      icon: page.icon,
+      pageType: page.kind === "database" ? "database" : resolvePageType(page.kind, page.pageType),
+      expanded: open.has(id),
+      hasChildren,
+      target: { type: "page", id: page.id },
+      parentRow,
+      untitled: !page.title.trim(),
+      drag,
+      moveEarlier: drag && siblings.earlier,
+      moveLater: drag && siblings.later,
+      drop: variant === "space" && editable,
+      nest: hasDocumentBody(page),
+      workspaceId: page.workspaceId,
+      actions,
+    });
+    return id;
+  }
+  function forest(roots: PageNode[], variant: "space" | "shared", sectionId: string, editable: boolean) {
+    // The engine projects the server's sort inputs, so the list can preserve the forest's order.
+    // Use a stack to handle deeply nested catalogs without depending on the JS stack size.
+    const pending: { node: PageNode; depth: number; parent: string; earlier: boolean; later: boolean }[] = [];
+    function add(nodes: PageNode[], depth: number, parent: string) {
+      for (let i = nodes.length - 1; i >= 0; i--) pending.push({ node: nodes[i]!, depth, parent, earlier: i > 0, later: i < nodes.length - 1 });
+    }
+    add(roots, 0, sectionId);
+    while (pending.length) {
+      const { node, depth, parent, earlier, later } = pending.pop()!;
+      const id = appendPage(node.page, variant, depth, node.children.length > 0, parent, editable, { earlier, later });
+      if (open.has(id)) add(node.children, depth + 1, id);
+    }
+  }
+
+  const { open, closed } = options;
+  if (options.brand) {
+    append({
+      id: "brand",
+      kind: "brand",
+      title: options.brand.name,
+      icon: options.brand.logoUrl,
+      symbol: "square.stack",
+      note: t("branding.poweredBy"),
+      target: { type: "destination", id: "home" },
+    });
+  }
+  append({
+    id: "profile",
+    kind: "account",
+    title: options.account,
+    icon: options.avatar,
+    symbol: "person.crop.circle",
+    target: { type: "destination", id: "account" },
+  });
+  if (options.status) destination("status", options.status, "arrow.trianglehead.clockwise", "status");
+  for (const id of SIDEBAR_ITEMS) {
+    if (!(id in navigation) || hidden.has(id) || (guest && guestHidden.has(id))) continue;
+    const [label, symbol] = navigation[id as keyof typeof navigation];
+    destination(
+      id,
+      t(guest && id === "home" ? "sidebar.shared" : label),
+      guest && id === "home" ? "person.2" : symbol,
+      "destination",
+      id === "search" ? "⌘K" : id === "capture" ? "⌥⌘N" : undefined,
+    );
+  }
+  const bodyStart = rows.length;
+  if (tree.favorites.length && !hidden.has("favorites") && section("favorites", t("favorites.title"), "star")) {
+    for (const page of tree.favorites) appendPage(page, "favorite", 0, false, "favorites", false);
+  }
+  for (const { space, roots } of tree.spaces) {
+    const id = "space:" + space.id;
+    const editable = canOrganize(space);
+    const actions: RowAction[] = [];
+    if (space.kind === "shared") actions.unshift({ id: "spaceSettings", title: t("workspace.settings") });
+    if (editable && options.creatable.length)
+      actions.push({ id: "spaceNew", title: t("page.new"), reason: options.commands ? undefined : t("mobileSidebar.commandUnavailable") });
+    if (!section(id, space.name, space.kind === "personal" ? "person" : "person.2", { icon: space.icon, actions, workspaceId: space.id, drop: editable }))
+      continue;
+    if (roots.length) forest(roots, "space", id, editable);
+    else append({ id: id + ":empty", kind: "empty", title: t("tree.empty"), parentRow: id });
+  }
+  if (tree.shared.length && !hidden.has("shared") && section("shared", t("sidebar.shared"), "person.2")) forest(tree.shared, "shared", "shared", false);
+  if (!guest && !hidden.has("newSpace")) destination("newSpace", t("workspace.new"), "plus", "action");
+  const footerStart = rows.length;
+  if (!guest && !hidden.has("trash")) destination("trash", t("trash.title"), "trash");
+  destination("offline", t("offline.label"), "arrow.down.to.line");
+  destination("account", t("account.title"), "person");
+  if (options.admin) destination("admin", t("admin.title"), "gearshape");
+  destination("logout", t("auth.logout"), "rectangle.portrait.and.arrow.right", "action", options.version ? "v" + options.version : undefined);
+  return { rows, bodyStart, footerStart };
+}
+
+export function indexCatalog(tree: PageTree) {
+  const pages = new Map<string, PageFrame>();
+  const spaces = new Map(tree.spaces.map(({ space }) => [space.id, space]));
+  const siblings = new Map<string, PageFrame[]>();
+  const sections = [...tree.spaces.map(({ space, roots }) => ({ id: space.id, roots })), { id: "", roots: tree.shared }];
+  for (const { id, roots } of sections) {
+    const pending = [{ nodes: roots, parent: null as string | null }];
+    while (pending.length) {
+      const { nodes, parent } = pending.pop()!;
+      siblings.set(
+        siblingKey(id, parent),
+        nodes.map(({ page }) => page),
+      );
+      for (const { page, children } of nodes) {
+        pages.set(page.id, page);
+        if (children.length) pending.push({ nodes: children, parent: page.id });
+      }
+    }
+  }
+  for (const page of [...tree.favorites, ...tree.recents]) if (!pages.has(page.id)) pages.set(page.id, page);
+  return { pages, spaces, siblings };
+}
+
+type CatalogIndex = ReturnType<typeof indexCatalog>;
+export const siblingKey = (workspaceId: string, parentId: string | null) => JSON.stringify([workspaceId, parentId]);
+
+export function breadcrumb(index: CatalogIndex, page: PageFrame, t: Translate) {
+  const crumbs: { id: string; title: string }[] = [];
+  const visited = new Set([page.id]);
+  let parent = page.parentId ? index.pages.get(page.parentId) : undefined;
+  while (parent && !visited.has(parent.id)) {
+    visited.add(parent.id);
+    crumbs.push({ id: parent.id, title: pageTitle(parent, t) });
+    parent = parent.parentId ? index.pages.get(parent.parentId) : undefined;
+  }
+  const space = index.spaces.get(page.workspaceId);
+  return { space: space?.name ?? t("sidebar.shared"), ancestors: crumbs.reverse() };
+}
+
+export function containsPage(pages: CatalogIndex["pages"], root: string, descendant: string) {
+  const visited = new Set<string>();
+  let id: string | null = descendant;
+  while (id && !visited.has(id)) {
+    if (id === root) return true;
+    visited.add(id);
+    id = pages.get(id)?.parentId ?? null;
+  }
+  return false;
+}
+
+export type Placement = { workspaceId: string; parentId: string | null; index?: number };
+export function dropPlacement(index: CatalogIndex, sourceId: string, target: SidebarRow, zone: "before" | "inside" | "after"): Placement | undefined {
+  const source = index.pages.get(sourceId);
+  const workspaceId = target.workspaceId;
+  if (!source || source.role !== "full" || !target.drop || !workspaceId || !canOrganize(index.spaces.get(workspaceId))) return;
+  if (target.kind === "section") return { workspaceId, parentId: null };
+  const page = target.target && index.pages.get(target.target.id);
+  if (!page || containsPage(index.pages, sourceId, page.id)) return;
+  if (zone === "inside") return target.nest ? { workspaceId, parentId: page.id } : undefined;
+  const parentId = page.parentId;
+  const siblings = index.siblings
+    .get(siblingKey(workspaceId, page.tree?.parentId ?? null))
+    ?.filter((item) => item.id !== sourceId && item.parentId === parentId);
+  const rank = siblings?.findIndex(({ id }) => id === page.id) ?? -1;
+  if (rank < 0) return;
+  return { workspaceId, parentId, index: rank + (zone === "after" ? 1 : 0) };
+}
+
+export function insertAtEnd(catalog: CatalogIndex, source: PageFrame, placement: Placement): Placement {
+  if (placement.index !== undefined) return placement;
+  const siblings = catalog.siblings.get(siblingKey(placement.workspaceId, placement.parentId));
+  return { ...placement, index: siblings?.filter(({ id, parentId }) => id !== source.id && parentId === placement.parentId).length ?? 0 };
+}
+
+export function moveDestinations(catalog: CatalogIndex, source: PageFrame, query: string, t: Translate) {
+  const match = (str: string) => str.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
+  return [...catalog.spaces.values()].filter(canOrganize).flatMap((space) => {
+    const root =
+      match(space.name) && (space.id !== source.workspaceId || source.parentId !== null)
+        ? [{ id: "root:" + space.id, title: space.name + " · " + t("page.moveRoot"), placement: { workspaceId: space.id, parentId: null } }]
+        : [];
+    const parents = [...catalog.pages.values()].filter(
+      (page) =>
+        page.workspaceId === space.id &&
+        page.tree?.section === "space" &&
+        page.kind === "page" &&
+        hasDocumentBody(page) &&
+        page.id !== source.parentId &&
+        !containsPage(catalog.pages, source.id, page.id) &&
+        match(pageTitle(page, t)),
+    );
+    return [
+      ...root,
+      ...parents.map((page) => ({
+        id: page.id,
+        title: space.name + " › " + pageTitle(page, t),
+        placement: { workspaceId: space.id, parentId: page.id },
+      })),
+    ];
+  });
+}

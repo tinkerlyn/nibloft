@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import { tIn } from "../reuse/i18n";
+import type { PageNode, PageTree } from "../sync";
+import type { SpaceFrame } from "../sync/types";
+import { breadcrumb, buildSidebar, dropPlacement, indexCatalog, insertAtEnd, moveDestinations, type SidebarOptions, type Translate } from "./model";
+import { projectSidebarTree } from "./projection";
+import { sidebarUpdate } from "./updates";
+
+const space: SpaceFrame = { type: "space", id: "s", order: 0, role: "owner", kind: "personal", name: "Study", icon: null };
+const t: Translate = (key, vars) => tIn("en", key, vars);
+const tree = (roots: PageNode[]): PageTree => ({ spaces: [{ space, roots }], favorites: [], recents: [], shared: [], sidebar: undefined });
+const options = (tree: PageTree, open: ReadonlySet<string> = new Set()): SidebarOptions => ({
+  tree,
+  t,
+  open,
+  closed: new Set(),
+  guest: false,
+  admin: false,
+  account: "Pat",
+  commands: true,
+  creatable: ["document"],
+});
+
+function node(id: string, parentId: string | null, children: PageNode[] = [], position = 0): PageNode {
+  return {
+    page: {
+      id,
+      parentId,
+      workspaceId: "s",
+      type: "page",
+      kind: "page",
+      pageType: null,
+      title: id,
+      icon: null,
+      role: "full",
+      position,
+      tree: { parentId, section: "space", createdAt: 0, spaceRow: null, sharedGrant: null },
+    },
+    children,
+  };
+}
+
+describe("sidebar model", () => {
+  it("flattens 5,000 expanded pages without recursion and preserves row order and ancestry", () => {
+    const total = 5_000;
+    const open = new Set<string>();
+    let root = node(String(total), String(total - 1));
+    for (let i = total - 1; i >= 1; i--) {
+      root = node(String(i), i === 1 ? null : String(i - 1), [root]);
+      open.add("page:" + i);
+    }
+    const input = tree([root]);
+    const start = performance.now();
+    const rows = buildSidebar(options(input, open)).rows.filter(({ kind }) => kind === "page");
+    const duration = performance.now() - start;
+    expect(rows).toHaveLength(total);
+    expect(rows.map(({ depth }) => depth)).toEqual(Array.from({ length: total }, (_, index) => index));
+    expect(rows[total - 1]).toMatchObject({ title: "5000", parentRow: "page:4999", expanded: false, pageType: "document" });
+    expect(duration).toBeLessThan(1_000);
+
+    const catalog = indexCatalog(input);
+    const crumbs = breadcrumb(catalog, catalog.pages.get("5000")!, t);
+    expect(crumbs.space).toBe("Study");
+    expect(crumbs.ancestors).toHaveLength(total - 1);
+    expect(crumbs.ancestors[0]).toEqual({ id: "1", title: "1" });
+    expect(buildSidebar(options(input)).rows.filter(({ kind }) => kind === "page")).toHaveLength(1);
+  });
+
+  it("computes reorder targets without the dragged row and rejects a drop into its descendants", () => {
+    const leaf = node("leaf", "parent");
+    const input = tree([node("parent", null, [leaf]), node("middle", null), node("last", null)]);
+    const catalog = indexCatalog(input);
+    const rows = buildSidebar(options(input, new Set(["page:parent"]))).rows;
+    const row = (id: string) => rows.find((row) => row.id === id)!;
+    expect(dropPlacement(catalog, "parent", row("page:leaf"), "inside")).toBeUndefined();
+    expect(dropPlacement(catalog, "parent", row("page:parent"), "after")).toBeUndefined();
+    expect(dropPlacement(catalog, "middle", row("page:last"), "after")).toEqual({ workspaceId: "s", parentId: null, index: 2 });
+    expect(dropPlacement(catalog, "last", row("page:leaf"), "inside")).toEqual({ workspaceId: "s", parentId: "leaf" });
+    expect(dropPlacement(catalog, "leaf", row("space:s"), "inside")).toEqual({ workspaceId: "s", parentId: null });
+    catalog.pages.set("last", { ...catalog.pages.get("last")!, role: "editor" });
+    expect(dropPlacement(catalog, "last", row("page:leaf"), "inside")).toBeUndefined();
+  });
+
+  it("keeps the fixed navigation, scrolling tree and fixed footer in the web's order", () => {
+    const input = tree([node("first", null)]);
+    const model = buildSidebar({ ...options(input), hidden: ["capture", "trash"], status: "Offline" });
+    expect(model.rows.slice(0, model.bodyStart).map(({ id }) => id)).toEqual(["profile", "status", "search", "home", "reminders", "tasks", "library", "graph"]);
+    expect(model.rows.slice(model.bodyStart, model.footerStart).map(({ id }) => id)).toEqual(["space:s", "page:first", "newSpace"]);
+    expect(model.rows.slice(model.footerStart).map(({ id }) => id)).toEqual(["offline", "account", "logout"]);
+  });
+
+  it("omits member destinations and New space for guests", () => {
+    const rows = buildSidebar({ ...options(tree([])), guest: true }).rows.map(({ id }) => id);
+    for (const id of ["capture", "tasks", "library", "graph", "newSpace"]) expect(rows).not.toContain(id);
+    expect(rows).toContain("home");
+  });
+
+  it("shows No pages in empty spaces and marks drop targets only in editable spaces", () => {
+    const viewer: SpaceFrame = { ...space, id: "viewer", role: "viewer" };
+    const edit: SpaceFrame = { ...space, id: "edit", role: "editor" };
+    const writablePage = node("writable", null);
+    const viewerPage = node("readable", null);
+    const sharedPage = node("shared", null);
+    const input = {
+      ...tree([]),
+      spaces: [
+        { space, roots: [writablePage] },
+        { space: viewer, roots: [viewerPage] },
+        { space: edit, roots: [] },
+      ],
+      shared: [sharedPage],
+      favorites: [writablePage.page],
+    };
+    const rows = buildSidebar(options(input)).rows;
+    expect(rows.find(({ id }) => id === "space:edit:empty")).toMatchObject({ kind: "empty", title: t("tree.empty"), parentRow: "space:edit" });
+    expect(rows.filter(({ drop }) => drop).map(({ id }) => id)).toEqual(["space:s", "page:writable", "space:edit"]);
+  });
+
+  it("filters Move to destinations and appends after the last actual sibling", () => {
+    const child = node("child", "source");
+    const source = node("source", "parent", [child]);
+    const parent = node("parent", null, [source, node("peer", "parent")]);
+    const target = node("target", null);
+    const catalog = indexCatalog(tree([parent, target]));
+    expect(moveDestinations(catalog, source.page, "", t).map(({ id }) => id)).toEqual(["root:s", "target", "peer"]);
+    expect(moveDestinations(catalog, source.page, "CHILD", t)).toEqual([]);
+    expect(insertAtEnd(catalog, source.page, { workspaceId: "s", parentId: "parent" })).toEqual({ workspaceId: "s", parentId: "parent", index: 1 });
+    expect(insertAtEnd(catalog, source.page, { workspaceId: "s", parentId: "parent", index: 0 }).index).toBe(0);
+  });
+
+  it("keeps both roots when an out-of-order cross-space projection would create a cycle", () => {
+    const a = node("a", "b");
+    const b = node("b", "a");
+    b.page = { ...b.page, workspaceId: "other" };
+    const input = {
+      ...tree([a]),
+      spaces: [
+        { space, roots: [a] },
+        { space: { ...space, id: "other" }, roots: [b] },
+      ],
+    };
+    expect(projectSidebarTree(input)).toBe(input);
+  });
+
+  it("sends a rename as one changed row and never includes selection or the unchanged order", () => {
+    const first = buildSidebar(options(tree([node("a", null), node("b", null)])));
+    const changed = node("a", null);
+    changed.page.title = "Renamed";
+    const renamed = buildSidebar(options(tree([changed, node("b", null)])));
+    expect(sidebarUpdate(first, first)).toBeUndefined();
+    expect(sidebarUpdate(first, buildSidebar(options(tree([node("a", null), node("b", null)]))))).toBeUndefined();
+    const update = sidebarUpdate(first, renamed);
+    expect(update?.order).toBeUndefined();
+    expect(update?.rows.map(({ id, title }) => [id, title])).toEqual([["page:a", "Renamed"]]);
+    expect(update?.rows[0]).not.toHaveProperty("selected");
+    const withStatus = buildSidebar({ ...options(tree([changed, node("b", null)])), status: "1 unsent" });
+    expect(sidebarUpdate(first, withStatus)?.order).toMatchObject({ ids: ["status"], start: 1, remove: 0 });
+  });
+});

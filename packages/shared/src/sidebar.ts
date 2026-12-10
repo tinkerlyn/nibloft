@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { WorkspaceSummary } from "./workspaces.js";
 
 /** Items of the sidebar a person may hide (My account › Appearance). The account and administration links always stay. */
 export const SIDEBAR_ITEMS = ["search", "capture", "home", "reminders", "tasks", "library", "graph", "favorites", "shared", "newSpace", "trash"] as const;
@@ -11,3 +12,6 @@ export const isSidebarItem = (value: string): value is SidebarItem => sidebarIte
 /** PUT /api/auth/me/sidebar: the items to hide, all others shown. */
 export const sidebarInput = z.object({ hidden: z.array(sidebarItem).max(50) }).strict();
 export type SidebarInput = z.infer<typeof sidebarInput>;
+
+/** Spaces a page can be taken out of, or put into: those where one can add pages. */
+export const canOrganise = (ws: WorkspaceSummary | undefined) => ws?.role === "owner" || ws?.role === "editor";

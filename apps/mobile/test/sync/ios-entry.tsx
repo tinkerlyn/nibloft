@@ -6,6 +6,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { beginAuthorization, completeAuthorization, connectServer } from "../../src/connection";
 import { MobileAppRoot } from "../../src/navigation/MobileApp";
+import { saveAccountSelection } from "../../src/account/preferences/runtime";
 
 const fixtureScheme = "nibloft-r02-check://";
 
@@ -21,7 +22,7 @@ async function authorize(issuer: string) {
     8_000,
   );
   if ("error" in reply || reply.status !== 200) throw new Error("Local test sign-in failed");
-  await completeAuthorization(handle, JSON.parse(reply.body).callbackUrl);
+  return completeAuthorization(handle, JSON.parse(reply.body).callbackUrl);
 }
 
 function SyncCheck() {
@@ -29,15 +30,20 @@ function SyncCheck() {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const input = connectionKeychain.checkInput?.();
-    const issuer = input && (JSON.parse(input) as { issuer?: string }).issuer;
+    const options = input ? (JSON.parse(input) as { issuer?: string; selectAccount?: boolean }) : {};
+    const { issuer, selectAccount } = options;
     if (!issuer) {
       setReady(true);
       return;
     }
-    void authorize(issuer).then(
-      () => setReady(true),
-      (error: unknown) => setMessage(error instanceof Error ? error.message : "Local fixture failed"),
-    );
+    void authorize(issuer)
+      .then(async (identity) => {
+        if (selectAccount) await saveAccountSelection(identity);
+      })
+      .then(
+        () => setReady(true),
+        (error: unknown) => setMessage(error instanceof Error ? error.message : "Local fixture failed"),
+      );
   }, []);
   return (
     <SafeAreaProvider>

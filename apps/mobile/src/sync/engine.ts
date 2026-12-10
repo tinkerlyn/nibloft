@@ -19,7 +19,17 @@ import {
   targetId,
 } from "./outbox";
 import { readLocalFields, readPageTree } from "./view";
-import type { CatalogState, ChangesRequest, CommandContext, CommandDraft, CompleteChanges, LocalEffect, SyncServices, SyncState } from "./types";
+import type {
+  CatalogState,
+  ChangesRequest,
+  CommandContext,
+  CommandDraft,
+  CompleteChanges,
+  LocalEffect,
+  RevisionObservation,
+  SyncServices,
+  SyncState,
+} from "./types";
 
 const stopping = new Set(["session_expired", "session_revoked", "needs_sign_in", "signed_out", "server_identity_changed", "identity_mismatch"]);
 
@@ -102,6 +112,38 @@ export class SyncEngine {
           return row!.count;
         });
 
+  /** The sidebar uses pending targets for badges and bases for dependent edits. */
+  readPendingPageCommands = () =>
+    this.frozen
+      ? Promise.resolve([])
+      : this.replica.readSnapshot(function* (tx) {
+          if (yield* recoveryLocked(tx)) return [];
+          return yield* tx.all<{ id: string; type: "page.create" | "page.rename" | "page.move"; target: string }>(
+            `SELECT id, json_extract(command, '$.type') AS type, json_extract(command, '$.payload.id') AS target
+             FROM sync_outbox WHERE state IN ('queued', 'sent') AND type IN ('page.create', 'page.rename', 'page.move')
+             ORDER BY sequence`,
+          );
+        });
+
+  /** Invalidate the sidebar for data changes and when the catalog becomes hidden or readable again. */
+  subscribeSidebar = (listener: () => void) => {
+    let hidden = this.frozen || this.replica.restoredFromBackup;
+    const recoveryChanged = () => {
+      const current = this.frozen || this.replica.restoredFromBackup;
+      if (hidden === current) return;
+      hidden = current;
+      listener();
+    };
+    this.listeners.add(recoveryChanged);
+    const detach = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => table === "sync_frames" || table === "sync_outbox" || table === "sync_recovery")) listener();
+    });
+    return () => {
+      this.listeners.delete(recoveryChanged);
+      detach();
+    };
+  };
+
   subscribeNotSent = (listener: () => void) =>
     this.replica.subscribe(({ changes }) => {
       if (changes.some(({ table }) => table === "sync_outbox")) listener();
@@ -171,6 +213,35 @@ export class SyncEngine {
     const session = await this.services.transport.session();
     const target = await this.services.transport.revisions(id, session);
     return { session, generation: target.incarnation, target };
+  }
+
+  readSidebarRevision = (id: string): Promise<RevisionObservation | undefined> =>
+    this.frozen || this.replica.restoredFromBackup
+      ? Promise.resolve(undefined)
+      : this.replica.readSnapshot(function* (tx) {
+          if (yield* recoveryLocked(tx)) return;
+          const [row] = yield* tx.all<{ observation: string }>(
+            `SELECT observation FROM sidebar_revisions AS revisions JOIN sync_catalog AS catalog
+               ON revisions.session = catalog.session AND revisions.generation = json_extract(catalog.watermark, '$.incarnation')
+             WHERE revisions.page_id = ? AND EXISTS (SELECT 1 FROM sync_frames WHERE key = ?)`,
+            [id, "page:" + id],
+          );
+          if (row) return JSON.parse(row.observation) as RevisionObservation;
+        });
+
+  async rememberSidebarRevision(observation: RevisionObservation): Promise<void> {
+    if (this.frozen || this.replica.restoredFromBackup) return;
+    const { session, generation, target } = observation;
+    await this.replica.write(function* (tx) {
+      if (yield* recoveryLocked(tx)) return;
+      yield* tx.run(
+        { table: "sidebar_revisions", key: target.id },
+        `INSERT OR REPLACE INTO sidebar_revisions (page_id, session, generation, observation)
+         SELECT ?, session, ?, ? FROM sync_catalog
+         WHERE session = ? AND json_extract(watermark, '$.incarnation') = ? AND EXISTS (SELECT 1 FROM sync_frames WHERE key = ?)`,
+        [target.id, generation, JSON.stringify(observation), session, generation, "page:" + target.id],
+      );
+    });
   }
 
   /** Fences the next replay and lets accepted work drain. Recovery owns the replica from here. */

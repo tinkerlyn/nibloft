@@ -68,6 +68,7 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean): Tas
       [pageId],
     );
   if (removed) {
+    yield* tx.run({ table: "sidebar_revisions", key: pageId }, "DELETE FROM sidebar_revisions WHERE page_id = ?", [pageId]);
     yield* tx.run(
       { table: "sync_outbox", key: pageId },
       `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}' WHERE

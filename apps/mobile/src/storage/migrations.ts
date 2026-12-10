@@ -1,4 +1,5 @@
 import { preferencesMigration, preferenceRecoveryMigration } from "../account/preferences/migration";
+import { sidebarRevisionMigration } from "../sidebar/migration";
 import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration } from "../sync/migrations";
 import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
@@ -33,6 +34,7 @@ export const replicaMigrations: readonly Migration[] = [
   syncMigration,
   syncRecoveryMigration,
   syncReauthorizationMigration,
+  sidebarRevisionMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

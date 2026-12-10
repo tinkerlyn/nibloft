@@ -21,7 +21,7 @@ for free. The rule:
 | Component | Build as | Why |
 | --- | --- | --- |
 | AppShell (split view, columns) | **UIKit** `UISplitViewController` with the inspector column: Expo Router `SplitView`, or a `modules/shell` wrapper if `SplitView` can't drive columns from code | Columns, overlay, glass, sizes and window controls are system behaviour |
-| Sidebar list and rows | **UIKit** `UICollectionView` list, sidebar appearance, in `modules/sidebar`; data from JS | Thousands of rows, outline disclosure, multi-select, drag and drop, swipe actions, context menu previews, keyboard navigation |
+| Sidebar list and rows | **UIKit** `UICollectionView` list, sidebar appearance and diffable data source, in `modules/shell`; data from JS | Thousands of rows, outline disclosure, multi-select, drag and drop, swipe actions, context menu previews, keyboard navigation |
 | Toolbar, toolbar groups, title and subtitle | **UIKit** navigation bar items (bar button groups, iPadOS 26 subtitle) via react-native-screens / Expo Router header items; `modules/shell` for what they lack | Liquid Glass grouping, overflow, customisation, large content viewer |
 | Menus, context menus | **UIKit** `UIMenu` / `UIContextMenuInteraction` (Expo UI or a context-menu wrapper) | Menu bar, previews, keyboard |
 | Sheet | **UIKit** sheet presentation (react-native-screens `formSheet` with detents) | Detents, grabber, glass, adaptive sizes |
@@ -52,8 +52,12 @@ sidebar toggle) uses SF Symbols.
 - **Anatomy:** sidebar column · secondary column (toolbar + one or two panes) · inspector column.
 - **States:** sidebar docked / overlay / hidden / stack root; inspector docked / overlay / sheet / closed; focus layout
   on/off; one or two panes. All per window, restored from scene state.
-- **API to features:** `useShell()` → `{ layoutClass, sidebar: show/hide, inspector: show(tab)/hide, focus: enter/exit,
-  panes: openBeside(target)/close/swap/focusOther, focusedPane }`. Features never touch columns directly.
+- **API to features:** the memoised `useShell()` value exposes `layoutClass`, `target`, `open(target, { beside? })`,
+  `back()`, `forward()`, `canBack`, `canForward`, `sidebar.visible`, `sidebar.show()/hide()`,
+  `inspector.visible`, `inspector.tab`, `inspector.show(tab)/hide()`, `focus`, `panes`, and `focusedPane`.
+  Register inspector tab components by page type with `inspector.register(pageType, tabs)`. Register native toolbar
+  groups with `registerToolbar(group)`. Both return unregister functions. The inspector remembers the last tab for
+  each page type per scene. Features use these APIs to control their content and actions.
 - **Tokens:** `layout.sidebar`, `layout.inspector`, `layout.contentMin`, `breakpoints`, `motion.slow`.
 
 ### SidebarList, SidebarRow, SidebarSectionHeader
@@ -62,12 +66,16 @@ sidebar toggle) uses SF Symbols.
   (lock, offline, unsent dot) · hover buttons (⋯, +). Full spec: shell.md § 4.
 - **Row kinds:** destination (Search, Capture, Home, Reminders, Tasks, Library, Graph, plugin items, footer items),
   page (tree node), favorite, section header (Favorites, space, Shared), action (New space), account row, brand row,
-  status (sync pill).
+  status (sync pill), and an empty space row.
 - **States:** rest, hover (`fillHover`), pressed (`fillPressed`), selected (`fillSelected` + `sidebarRowSelected`),
-  focused (system focus ring), dragging (lifted), drop before/after (`dropLine`), drop inside (`dropInside`), renaming
+  keyboard focused (focus ring), dragging (lifted), drop before/after (`dropLine`), drop inside (`dropInside`), renaming
   (inline field), unavailable offline (`labelQuaternary` + cloud-slash), disabled (guest).
-- **Data in:** a flat list of `{ id, kind, depth, title, icon, pageType, expanded, hasChildren, selected, badges }`
-  from the catalog (work item R03); events out: open, toggle, menu action, drop, rename.
+- **Data in:** flat row records and ordered IDs from the catalog, with independent selection and unsent badges. Later
+  updates send only new or changed records and include the order only when it changes. Events out include open,
+  toggle, menu action, drop, and rename.
+- **R03 location and differences:** the Swift sidebar shares `modules/shell` with its parent split controller.
+  Favorites can collapse, sign-out confirms, and shortcut labels are visible on touch. Commands awaiting iPad support
+  are omitted from menus (#219).
 - **Tokens:** `layout.sidebarRow`, `typography.sidebarRow*`, `typography.sidebarSection`, `colors.fill*`,
   `colors.label*`, `colors.drop*`, `colors.badge`, `pageTypeGlyph`.
 
@@ -260,7 +268,7 @@ sidebar toggle) uses SF Symbols.
 
 ## Ownership
 
-`modules/shell`, `modules/sidebar`, `modules/popover`, `modules/design` and the React Native components in
+`modules/shell`, `modules/popover`, `modules/design` and the React Native components in
 `src/design/components/` are built by the shell work items (R03 sidebar, A04b commands and scenes) and the app
 scaffold (F01); `modules/pencil-palette` by the ink proof (C05) and finished by R07/I02/I04. Until a component exists,
 a feature agent builds against its interface in this file and leaves a `// TODO(components.md: <Name>)` where it would

@@ -1,0 +1,423 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { catalogFixture, catalogMember, ok } from "../../../server/test/fixtures/mobile-catalog.ts";
+import { Client, makeApp, setupAdmin } from "../../../server/test/helpers.ts";
+import { bearer, signInDevice } from "../../../server/test/mobile-session-helpers.ts";
+import { buildTree } from "../../../web/src/lib/tree.ts";
+import { ConnectionError, apiError } from "../../src/connection/errors";
+import { tIn } from "../../src/reuse/i18n";
+import { hasDocumentBody } from "../../src/reuse/sidebar";
+import { mobileCommandSchema, MOBILE_CATALOG_FINGERPRINT_VERSION } from "../../src/reuse/contracts";
+import { sidebarOffline } from "../../src/sidebar/connectivity";
+import { SidebarEdits } from "../../src/sidebar/edits";
+import { buildSidebar, dropPlacement, indexCatalog } from "../../src/sidebar/model";
+import { describeNotSent } from "../../src/sidebar/notSent";
+import { projectSidebarTree } from "../../src/sidebar/projection";
+import { ReplicaManager } from "../../src/storage/manager";
+import { SyncEngine } from "../../src/sync";
+import { nodeFiles, nodeSql } from "../storage/node-driver";
+
+const stop = [];
+afterEach(async () => {
+  for (const close of stop.splice(0).reverse()) await close();
+});
+const t = (key, vars) => tIn("en", key, vars);
+
+async function fixture() {
+  const app = await makeApp();
+  stop.push(async () => {
+    await app.close();
+    app.db.$client.close();
+  });
+  const owner = await setupAdmin(app);
+  const anon = new Client(app);
+  const root = await mkdtemp(join(tmpdir(), "nibloft-sidebar-"));
+  stop.push(() => rm(root, { recursive: true, force: true }));
+  const manager = new ReplicaManager(nodeSql, nodeFiles(root));
+  let time = Date.now();
+
+  async function open(browser) {
+    const headers = bearer((await signInDevice(anon, browser)).access_token);
+    let online = true;
+    const replies = [];
+    async function request(method, path, body) {
+      if (!online) throw new ConnectionError("offline");
+      const result = await anon.request(method, "/api/mobile/v1" + path, body, headers);
+      if (result.statusCode !== 200) throw apiError(result.statusCode, result.json());
+      return result.json();
+    }
+    const identity = { canonicalOrigin: "https://localhost:3000", instanceId: "0".repeat(32), accountId: await browser.id() };
+    const storage = await manager.open(identity);
+    stop.push(() => storage.close());
+    const services = {
+      transport: {
+        session: async () => (await request("GET", "/sessions/current")).session.id,
+        snapshot: (cursor) => request("GET", "/catalog/snapshot" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : "")),
+        changes: (body) => request("POST", "/catalog/changes", { ...body, fingerprintVersion: MOBILE_CATALOG_FINGERPRINT_VERSION }),
+        commands: async (body) => {
+          const result = await request("POST", "/commands", body);
+          replies.push(...result.outcomes);
+          return result;
+        },
+        revisions: (id) => request("GET", "/commands/revisions?id=" + encodeURIComponent(id)),
+      },
+      digest: async (value) => createHash("sha256").update(value).digest(),
+      randomBytes,
+      now: () => time,
+      jitter: () => 0.5,
+    };
+    const engine = SyncEngine.open(storage, services);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    return {
+      engine,
+      storage,
+      async reopenOffline() {
+        online = false;
+        await storage.close();
+        const reopened = await manager.open(identity);
+        stop.push(() => reopened.close());
+        return { engine: SyncEngine.open(reopened, services), storage: reopened };
+      },
+      replies,
+      disconnect: () => {
+        online = false;
+      },
+      reconnect: () => {
+        online = true;
+        time += 60_000;
+      },
+    };
+  }
+  return { app, owner, open };
+}
+
+function options(tree, profile, open = new Set()) {
+  return {
+    tree,
+    t,
+    open,
+    closed: new Set(),
+    guest: profile.role === "guest",
+    admin: profile.role === "admin",
+    account: profile.name,
+    commands: true,
+    creatable: ["document", "file", "notebook", "whiteboard"],
+  };
+}
+
+it("keeps the sidebar offline while a connection probe is in flight", () => {
+  const states = ["offline", "connecting", "offline", "connecting", "online"];
+  expect(states.map((state) => sidebarOffline(state, true))).toEqual([true, true, true, true, false]);
+  expect(sidebarOffline("online", false)).toBe(true);
+});
+
+it("invalidates sidebar rows for edits and recovery but skips checks and unchanged pulls", async () => {
+  const { owner, open } = await fixture();
+  const space = await owner.personalWorkspace();
+  const id = await owner.createPage(space, "Saved page");
+  const { engine, disconnect, reconnect } = await open(owner);
+  const edits = new SidebarEdits(engine);
+  await edits.prime(id);
+  const render = async () => buildSidebar(options(await engine.readPageTree(), { role: "admin", name: "Owner" }));
+  let latest = render();
+  const invalidate = vi.fn(() => {
+    latest = render();
+  });
+  const detach = engine.subscribeSidebar(invalidate);
+  stop.push(detach);
+
+  const initial = await latest;
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  disconnect();
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "offline" });
+  expect(await latest).toBe(initial);
+  expect(invalidate).not.toHaveBeenCalled();
+
+  const page = indexCatalog(await engine.readPageTree()).pages.get(id);
+  expect(await edits.rename(page, "Offline edit", false)).toBe("queued");
+  expect((await latest).rows.find((row) => row.id === "page:" + id).title).toBe("Offline edit");
+  expect(invalidate).toHaveBeenCalledTimes(1);
+
+  reconnect();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect((await latest).rows.find((row) => row.id === "page:" + id).title).toBe("Offline edit");
+  engine.freeze();
+  expect((await latest).rows.some((row) => row.id === "page:" + id)).toBe(false);
+}, 20_000);
+
+it("keeps revisions after an offline relaunch and removes them when the session changes", async () => {
+  const { owner, open } = await fixture();
+  const space = await owner.personalWorkspace();
+  const id = await owner.createPage(space, "Reopen me");
+  const unobserved = await owner.createPage(space, "Never opened");
+  const { engine, reopenOffline } = await open(owner);
+  const edits = new SidebarEdits(engine);
+  await edits.prime(id);
+  const { engine: reopened, storage } = await reopenOffline();
+  const offline = new SidebarEdits(reopened);
+  const pages = indexCatalog(await reopened.readPageTree()).pages;
+  expect(await offline.rename(pages.get(id), "Renamed after launch", false)).toBe("queued");
+  expect(await offline.move(pages.get(id), { workspaceId: space, parentId: unobserved, index: 0 }, false)).toBe("queued");
+  expect(await offline.rename(pages.get(unobserved), "Missing observation", false)).toBe("needsRevision");
+  await storage.close();
+  const session = await open(owner);
+  expect(await session.engine.readSidebarRevision(id)).toBeUndefined();
+  expect(await session.storage.read("SELECT * FROM sidebar_revisions")).toHaveLength(0);
+});
+
+it("chains an edit to a pending same-field edit and to an offline move destination", async () => {
+  const { owner, open } = await fixture();
+  const space = await owner.personalWorkspace();
+  const id = await owner.createPage(space, "Original");
+  const { engine, storage, disconnect, reconnect } = await open(owner);
+  const edits = new SidebarEdits(engine);
+  await edits.prime(id);
+  const page = indexCatalog(await engine.readPageTree()).pages.get(id);
+  disconnect();
+  await edits.rename(page, "First", false);
+  await edits.rename(page, "Second", false);
+  const parentId = randomUUID();
+  await edits.create({ id: parentId, workspaceId: space, parentId: null, title: "Offline parent", pageType: "document", linkInParent: false });
+  await edits.move(page, { workspaceId: space, parentId, index: 0 }, false);
+  const commands = (await storage.read("SELECT command FROM sync_outbox ORDER BY sequence")).map(({ command }) => JSON.parse(command));
+  expect(commands[1]).toMatchObject({ dependsOn: [commands[0].id], base: { title: { commandId: commands[0].id } } });
+  expect(commands[3]).toMatchObject({ dependsOn: [commands[2].id], payload: { parentId } });
+  reconnect();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(ok(await owner.get(`/api/pages/${id}`)).page).toMatchObject({ title: "Second", parentId });
+});
+
+it("backs off repeated failed revision probes", async () => {
+  const revisions = vi.fn(async () => {
+    throw new ConnectionError("offline");
+  });
+  const journal = new SidebarEdits({ revisions, readSidebarRevision: async () => undefined });
+  await expect(journal.prime("page")).rejects.toMatchObject({ code: "offline" });
+  await journal.prime("page");
+  expect(revisions).toHaveBeenCalledTimes(1);
+});
+
+it("clears saved revisions when the replica observes a new generation", async () => {
+  const { owner, open } = await fixture();
+  const space = await owner.personalWorkspace();
+  const id = await owner.createPage(space, "Saved in this generation");
+  const { engine, storage } = await open(owner);
+  await new SidebarEdits(engine).prime(id);
+  expect(await engine.readSidebarRevision(id)).toBeDefined();
+  await storage.write((tx) => tx.run({ table: "sync_catalog" }, "UPDATE sync_catalog SET watermark = json_set(watermark, '$.incarnation', ?)", [randomUUID()]));
+  expect(await engine.readSidebarRevision(id)).toBeUndefined();
+  expect(await storage.read("SELECT * FROM sidebar_revisions")).toHaveLength(0);
+});
+
+it("refreshes the saved base when a revisited page changes before an offline relaunch", async () => {
+  const { owner, open } = await fixture();
+  const space = await owner.personalWorkspace();
+  const id = await owner.createPage(space, "First title");
+  const { engine, reopenOffline, reconnect } = await open(owner);
+  const edits = new SidebarEdits(engine);
+  const page = async (engine) => indexCatalog(await engine.readPageTree()).pages.get(id);
+  await edits.prime(await page(engine));
+  expect(await edits.rename(await page(engine), "Second title", true)).toBe("queued");
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect((await page(engine)).title).toBe("Second title");
+  await edits.prime(await page(engine));
+  expect((await engine.readSidebarRevision(id)).target.fields.title.value).toBe("Second title");
+
+  const { engine: reopened } = await reopenOffline();
+  expect(await new SidebarEdits(reopened).rename(await page(reopened), "Third title", false)).toBe("queued");
+  reconnect();
+  expect(await reopened.sync()).toEqual({ phase: "idle" });
+  expect(await reopened.readNotSent()).toEqual([]);
+  expect(ok(await owner.get(`/api/pages/${id}`)).page.title).toBe("Third title");
+});
+
+function references(model) {
+  return model.rows
+    .filter((row) => row.target?.type === "page")
+    .map((row) => ({
+      row: row.id,
+      id: row.target.id,
+      depth: row.depth,
+      actions: row.actions.map(({ id, group }) => [id, group ?? 0]),
+    }));
+}
+
+function webRows({ spaces, shared, favorites, hidden, expanded, collapsed }) {
+  // AppShell and PageTree use buildTree and the workspace's access role. SharedSection passes editable=false.
+  // Action names mirror the PageTree buttons, PageMenu and FavoritesSection.
+  const result = [];
+  if (!hidden.has("favorites") && !collapsed.has("favorites")) {
+    for (const page of favorites)
+      result.push({
+        row: "favorite:" + page.id,
+        id: page.id,
+        depth: 0,
+        actions: [
+          ["open", 0],
+          ["side", 0],
+          ["copy", 1],
+        ],
+      });
+  }
+  function walk(nodes, editable, depth = 0) {
+    for (const { page, children } of nodes) {
+      const row = "page:" + page.id;
+      const actions = [
+        ["open", 0],
+        ["side", 0],
+        ["copy", 1],
+      ];
+      if (editable) {
+        actions.push(["rename", 1], ["move", 1]);
+        if (hasDocumentBody(page)) actions.push(["new", 1]);
+      }
+      result.push({ id: page.id, row, depth, actions });
+      if (expanded.has(row)) walk(children, editable, depth + 1);
+    }
+  }
+  for (const { space, nodes } of spaces) {
+    if (!collapsed.has("space:" + space.id)) walk(nodes, ["owner", "editor"].includes(space.role));
+  }
+  if (!hidden.has("shared") && !collapsed.has("shared")) walk(shared, false);
+  return result;
+}
+
+it("matches the browser's visible row order and offered commands for member, editor, viewer, group member and guest", async () => {
+  const { app, owner, open } = await fixture();
+  const data = await catalogFixture(app, owner);
+  const member = await catalogMember(app, owner, "Member");
+  const memberSpace = await member.personalWorkspace();
+  await member.createPage(memberSpace, "Member page");
+  const viewer = await catalogMember(app, owner, "Viewer");
+  ok(await owner.put(`/api/workspaces/${data.team}/members`, { userId: await viewer.id(), role: "viewer" }));
+  ok(await data.editor.put("/api/auth/me/sidebar", { hidden: ["favorites", "capture"] }));
+  ok(await data.editor.put(`/api/favorites/${data.first}`, {}));
+  for (const [name, browser] of Object.entries({ member, editor: data.editor, viewer, grouped: data.grouped, guest: data.guest, owner })) {
+    const { user } = ok(await browser.get("/api/auth/me"));
+    const { workspaces } = ok(await browser.get("/api/workspaces"));
+    const spaces = [];
+    for (const space of workspaces) {
+      const { pages } = ok(await browser.get(`/api/workspaces/${space.id}/pages`));
+      spaces.push({ space, nodes: buildTree(pages) });
+    }
+    const shared = buildTree(ok(await browser.get("/api/pages/shared")).pages);
+    const favorites = ok(await browser.get("/api/favorites")).pages;
+    const { engine } = await open(browser);
+    const replica = await engine.readPageTree();
+    const hidden = new Set(user.sidebarHidden);
+    const expanded = new Set([...indexCatalog(replica).pages.keys()].map((id) => "page:" + id));
+    for (const [open, closed] of [
+      [new Set(), new Set()],
+      [expanded, new Set()],
+      [expanded, new Set(["favorites", "shared", "space:" + data.team])],
+    ]) {
+      const model = buildSidebar({ ...options(replica, user, open), closed });
+      expect(references(model), name).toEqual(webRows({ spaces, shared, favorites, hidden, expanded: open, collapsed: closed }));
+      expect(
+        model.rows.map(({ id }) => id),
+        name,
+      ).not.toContain("page:" + data.trashed);
+      expect(
+        model.rows.map(({ id }) => id),
+        name,
+      ).not.toContain("page:" + data.underTrash);
+    }
+  }
+}, 30_000);
+
+it("queues offline rename, move and reorder and keeps a refused rename in Not Sent after replay", async () => {
+  const { owner, open } = await fixture();
+  const space = await owner.personalWorkspace();
+  const parent = await owner.createPage(space, "Courses");
+  const first = await owner.createPage(space, "First", parent);
+  const second = await owner.createPage(space, "Second", parent);
+  const move = await owner.createPage(space, "Move to Courses");
+  const locked = await owner.createPage(space, "Locked later");
+  const { engine, replies, reconnect, disconnect } = await open(owner);
+  const editor = new SidebarEdits(engine);
+  await Promise.all([first, second, move, locked].map((id) => editor.prime(id)));
+  const before = indexCatalog(await engine.readPageTree());
+  const get = (id) => before.pages.get(id);
+  disconnect();
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "offline" });
+  expect(await editor.rename(get(first), "Renamed offline", false)).toBe("queued");
+  const pending = await engine.readPageTree();
+  const index = indexCatalog(pending);
+  const sidebar = buildSidebar(options(pending, { role: "admin", name: "Owner" }, new Set(["page:" + parent])));
+  const beforeFirst = sidebar.rows.find(({ id }) => id === "page:" + first);
+  const placement = dropPlacement(index, second, beforeFirst, "before");
+  expect(placement).toEqual({ workspaceId: space, parentId: parent, index: 0 });
+  expect(await editor.move(get(second), placement, false)).toBe("queued");
+  expect(await editor.move(get(move), { workspaceId: space, parentId: parent, index: 2 }, false)).toBe("queued");
+  expect(await editor.rename(get(locked), "Refused offline rename", false)).toBe("queued");
+  const local = indexCatalog(await engine.readPageTree());
+  expect(local.pages.get(first).title).toBe("Renamed offline");
+  expect(local.pages.get(move).parentId).toBe(parent);
+  expect(local.siblings.get(JSON.stringify([space, parent])).map(({ id }) => id)).toEqual([second, first, move]);
+  expect(local.pages.get(locked).title).toBe("Refused offline rename");
+  expect(await engine.readPendingPageCommands()).toHaveLength(4);
+  expect(replies).toHaveLength(0);
+  ok(await owner.patch(`/api/pages/${locked}`, { locked: true }));
+  reconnect();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(ok(await owner.get(`/api/pages/${first}`)).page.title).toBe("Renamed offline");
+  expect(ok(await owner.get(`/api/pages/${move}`)).page.parentId).toBe(parent);
+  const { pages } = ok(await owner.get(`/api/workspaces/${space}/pages`));
+  expect(pages.filter((page) => page.parentId === parent).map(({ id }) => id)).toEqual([second, first, move]);
+  const held = await engine.readNotSent();
+  expect(held).toMatchObject([{ reason: "locked", command: { payload: { id: locked, title: "Refused offline rename" } } }]);
+  const latest = indexCatalog(await engine.readPageTree());
+  expect(latest.pages.get(locked).title).toBe("Locked later");
+  expect(describeNotSent(held[0], latest, t)).toMatchObject({
+    title: "Locked later",
+    label: t("common.rename"),
+    intent: "Refused offline rename",
+    message: t("error.pageLocked"),
+  });
+  expect(await engine.readPendingPageCommands()).toHaveLength(0);
+}, 20_000);
+
+it("hides commands unavailable on iPad and refuses unsupported mutation drafts before journaling", async () => {
+  const { owner, open } = await fixture();
+  const space = await owner.personalWorkspace();
+  const id = await owner.createPage(space, "Can't mutate outside the device contract");
+  const { engine } = await open(owner);
+  const model = buildSidebar(options(await engine.readPageTree(), { role: "admin", name: "Owner" }));
+  const row = model.rows.find((row) => row.id === "page:" + id);
+  expect(row.actions.map(({ id }) => id)).toEqual(["open", "side", "copy", "rename", "move", "new"]);
+  for (const type of ["page.favorite", "page.trash", "page.restore"]) {
+    const draft = { type, payload: { id }, base: {}, dependsOn: [] };
+    expect(mobileCommandSchema.safeParse({ ...draft, id: "01956d2c-6ba0-7bc6-8abd-0d48dc0b44fb" }).success).toBe(false);
+    await expect(engine.enqueue(draft)).rejects.toThrow();
+  }
+  expect(await engine.readPendingPageCommands()).toHaveLength(0);
+});
+
+it("keeps a moved subtree together while a cross-space command is offline", async () => {
+  const { owner, open } = await fixture();
+  const originalSpace = await owner.personalWorkspace();
+  const { workspace } = ok(await owner.post("/api/workspaces", { name: "Study team" }));
+  const root = await owner.createPage(originalSpace, "Moved root");
+  const child = await owner.createPage(originalSpace, "Its child", root);
+  const grandchild = await owner.createPage(originalSpace, "Its grandchild", child);
+  const { engine, disconnect, reconnect } = await open(owner);
+  const journal = new SidebarEdits(engine);
+  await journal.prime(root);
+  const frames = indexCatalog(await engine.readPageTree()).pages;
+  disconnect();
+  expect(await journal.move(frames.get(root), { workspaceId: workspace.id, parentId: null, index: 0 }, false)).toBe("queued");
+  function check(tree) {
+    const index = indexCatalog(tree);
+    expect(index.pages.get(root).workspaceId).toBe(workspace.id);
+    expect(index.pages.get(child)).toMatchObject({ workspaceId: workspace.id, parentId: root });
+    expect(index.pages.get(grandchild)).toMatchObject({ workspaceId: workspace.id, parentId: child });
+    expect(index.siblings.get(JSON.stringify([workspace.id, root])).map(({ id }) => id)).toEqual([child]);
+  }
+  check(projectSidebarTree(await engine.readPageTree()));
+  reconnect();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  check(await engine.readPageTree());
+}, 20_000);

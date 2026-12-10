@@ -66,3 +66,7 @@ export interface UnsupportedBody {
 }
 
 export type PageBody = DocumentBody | FileBody | UnsupportedBody;
+
+/** A copy makes a new body for each typed page: rows of a type closed for creation can't be duplicated. */
+export const canDuplicateTypes = (pages: { pageType?: string | null }[], creatable: readonly string[]) =>
+  pages.every(({ pageType }) => pageType == null || pageType === "document" || creatable.includes(pageType));

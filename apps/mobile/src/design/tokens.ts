@@ -645,6 +645,9 @@ export const layout = {
     minHeight: 44,
     /** Indent per tree level. Web: apps/web/src/components/PageTree.tsx `paddingLeft: depth * 12`; iPad uses 16 for its larger rows. */
     indent: 16,
+    /** Stop indenting when the title would fall below this width. */
+    minTitleWidth: 120,
+    hoverActionSize: 28,
     /** Disclosure button: visible 14 pt chevron in a 28 × 44 hit area. Web: PageTree.tsx `h-7 w-7` button, `ChevronRight size={14}`. */
     disclosureWidth: 28,
     iconSize: 20,

@@ -963,6 +963,18 @@
     },
     {
       "kind": "pod",
+      "name": "NibloftShell",
+      "version": "0.1.0",
+      "licence": "AGPL-3.0-only",
+      "source": "https://github.com/tinkerlyn/nibloft",
+      "origin": "apps/mobile/modules/shell/ios in the app source build.",
+      "copyright": "Modifications for Nibloft: Copyright (C) 2026 the Nibloft authors.",
+      "modified": false,
+      "modifiedDate": null,
+      "noticeFiles": ["../../../LICENSE", "../../../NOTICE.md"]
+    },
+    {
+      "kind": "pod",
       "name": "RCT-Folly",
       "version": "2024.11.18.00",
       "licence": "Apache-2.0",

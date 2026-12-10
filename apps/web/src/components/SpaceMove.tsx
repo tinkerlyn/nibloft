@@ -7,8 +7,7 @@ import { pageTitle } from "../lib/tree";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { Button, CancelButton, Modal, Rich } from "./ui";
 
-/** Spaces a page can be taken out of, or put into: those where one can add pages. */
-export const canOrganise = (ws: WorkspaceSummary | undefined) => ws?.role === "owner" || ws?.role === "editor";
+export { canOrganise } from "@nibloft/shared";
 
 /** Drag data of a page of the sidebar: the space it comes from. */
 export const DRAG_SPACE_TYPE = "application/x-nibloft-page-space";

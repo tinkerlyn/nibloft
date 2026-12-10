@@ -19,6 +19,7 @@ PODS:
   - FBLazyVector (0.88.2)
   - NibloftAbout (0.1.0)
   - NibloftCore (0.1.0)
+  - NibloftShell (0.1.0)
   - RCT-Folly (2024.11.18.00)
   - RCTDeprecation (0.88.2)
   - RCTRequired (0.88.2)
