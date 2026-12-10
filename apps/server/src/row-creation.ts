@@ -8,7 +8,7 @@ import { assertUnlocked } from "./locks.js";
 import { nextPosition } from "./pages.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { requirePageRole } from "./permissions.js";
-import { checkRoleLinks, keepOneParent } from "./subitems.js";
+import { checkRoleLinks, keepOneParent, shiftDependents } from "./subitems.js";
 
 export function requireDatabase(db: DbLike, userId: string, id: string, min: PageRole, opts: { structure?: boolean } = {}) {
   const access = requirePageRole(db, userId, id, min);
@@ -115,7 +115,11 @@ export function placeRow(tx: DbLike, databaseId: string, rowId: string, after: s
   if (after !== null && at === 0) throw new HttpError(400, "unknown_row", t("error.rowNotInDatabase"));
   others.splice(at, 0, moved);
   catalogReorder(tx, (batch) => {
-    const setPosition = batch.update(pages).set({ position: sql`${placeholder("position")}` }).where(eq(pages.id, placeholder("id"))).prepare();
+    const setPosition = batch
+      .update(pages)
+      .set({ position: sql`${placeholder("position")}` })
+      .where(eq(pages.id, placeholder("id")))
+      .prepare();
     others.forEach((r, i) => {
       if (r.position !== i) setPosition.run({ id: r.id, position: i });
     });
@@ -177,4 +181,52 @@ export function finishRow(tx: DbLike, input: NewRow, properties: DatabasePropert
   afterRoleLinks(tx, input.databaseId, properties, input.id, values);
   if (input.after !== undefined) placeRow(tx, input.databaseId, input.id, input.after);
   assignUniqueIds(tx, input.databaseId);
+}
+
+export function requireRow(db: DbLike, userId: string, databaseId: string, rowId: string, min: PageRole) {
+  const access = requirePageRole(db, userId, rowId, min);
+  if (access.page.kind !== "row" || access.page.parentId !== databaseId) throw notFound();
+  return access;
+}
+
+export function prepareRowEdit(
+  db: DbLike,
+  userId: string,
+  databaseId: string,
+  rowId: string,
+  input: { values: Record<string, unknown>; title?: string },
+  idsOnly = false,
+) {
+  const properties = listProperties(db, databaseId);
+  const byId = valuesByIds(properties, input.values, idsOnly);
+  checkRelationAccess(db, userId, properties, byId);
+  const { values, title } = validateValues(db, properties, rowId, byId);
+  checkRoleLinks(db, databaseId, properties, rowId, values);
+  return { properties, values, title: title ?? input.title };
+}
+
+export function writeRowEdit(tx: DbLike, userId: string, databaseId: string, rowId: string, edit: ReturnType<typeof prepareRowEdit>) {
+  const { properties, values, title } = edit;
+  const current = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get()!;
+  const before = { ...(current.props ?? {}) } as Record<string, CellValue>;
+  const props = { ...before };
+  for (const [k, v] of Object.entries(values)) {
+    if (v === null) delete props[k];
+    else props[k] = v;
+  }
+  tx.update(pages)
+    .set({
+      props,
+      updatedAt: new Date(),
+      updatedBy: userId,
+      ...(title !== undefined ? { title } : {}),
+    })
+    .where(eq(pages.id, rowId))
+    .run();
+  for (const p of properties) {
+    if (p.type === "relation" && p.id in values) syncTwin(tx, p, rowId, (before[p.id] as string[] | null) ?? [], (props[p.id] as string[] | null) ?? []);
+  }
+  afterRoleLinks(tx, databaseId, properties, rowId, values, before);
+  // Rows waiting on this one follow its dates, when the database asks for it.
+  shiftDependents(tx, databaseId, properties, rowId, before, props);
 }

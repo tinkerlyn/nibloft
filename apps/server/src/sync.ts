@@ -439,6 +439,9 @@ function authorOf(db: Db, opts: ApplyOptions, id: string | null): string | null 
   return opts.pusher ?? knownUser(db, id);
 }
 
+/** On ties the current replica keeps its value. */
+export const newerSyncClock = (incoming: number, current = 0) => incoming > current;
+
 /** Merges the incoming fields and cells into the page as it is here. Returns the fields to write, or null if nothing changes. */
 export function mergePage(
   local: SyncPage,
@@ -454,7 +457,7 @@ export function mergePage(
   let changed = false;
   for (const f of PAGE_FIELDS) {
     const theirs = incoming.fieldClock[f] ?? 0;
-    if (theirs > (clock[f] ?? 0)) {
+    if (newerSyncClock(theirs, clock[f])) {
       clock[f] = theirs;
       changed = true;
       if (JSON.stringify(local[f]) !== JSON.stringify(incoming[f])) fields[f] = incoming[f];
@@ -469,7 +472,7 @@ export function mergePage(
   let propsChanged = false;
   for (const k of keys) {
     const theirs = incoming.fieldClock[`p:${k}`] ?? 0;
-    if (theirs <= (clock[`p:${k}`] ?? 0)) continue;
+    if (!newerSyncClock(theirs, clock[`p:${k}`])) continue;
     clock[`p:${k}`] = theirs;
     changed = true;
     const inValue = incoming.props && k in incoming.props ? incoming.props[k] : undefined;

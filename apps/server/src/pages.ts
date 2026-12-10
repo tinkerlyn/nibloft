@@ -130,7 +130,7 @@ export function listWorkspacePages(db: Db, workspaceId: string): PageMeta[] {
 }
 
 /** All live descendants of a page (not including the page itself). */
-export function listDescendants(db: Db, pageId: string, opts: { includeTrashed?: boolean } = {}): PageMeta[] {
+export function listDescendants(db: DbLike, pageId: string, opts: { includeTrashed?: boolean } = {}): PageMeta[] {
   const ids = db
     .all<{ id: string }>(sql`
       WITH RECURSIVE sub(id, depth) AS (

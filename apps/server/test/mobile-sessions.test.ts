@@ -505,6 +505,8 @@ describe("device principal and session revocation", () => {
       [`DELETE ${PATH}/:id`, 404],
       ["GET /api/capabilities", 200],
       ["GET /api/mobile/v1/catalog/snapshot", 200],
+      ["GET /api/mobile/v1/commands/revisions", 400],
+      ["POST /api/mobile/v1/commands", 400],
       ["GET /api/mobile/discovery", 200],
       [`GET ${PATH}`, 200],
       [`GET ${PATH}/current`, 200],

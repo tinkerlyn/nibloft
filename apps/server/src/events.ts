@@ -156,8 +156,18 @@ export function createLiveEvents(db: Db) {
     }
   };
 
+  let separateRowCreation = false;
+  function routeRowCreationSeparately<T>(run: () => T): T {
+    separateRowCreation = true;
+    try {
+      return run();
+    } finally {
+      separateRowCreation = false;
+    }
+  }
+
   const changed = (kind: string, id: string | null) => {
-    if (!id) return null;
+    if (!id || (kind === "row" && separateRowCreation)) return null;
     const queues: Record<string, Set<string>> = {
       space: changedSpaces,
       renamed: renamedSpaces,
@@ -297,7 +307,7 @@ export function createLiveEvents(db: Db) {
     clients.clear();
   }
 
-  return { connect, send, stop, flush };
+  return { connect, send, stop, flush, routeRowCreationSeparately, rowCreated: (id: string) => changed("row", id) };
 }
 
 export type LiveEvents = ReturnType<typeof createLiveEvents>;

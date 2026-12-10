@@ -1,0 +1,60 @@
+import { t, type movePageInput } from "@nibloft/shared";
+import { eq } from "drizzle-orm";
+import type { z } from "zod";
+import type { DbLike } from "./db/index.js";
+import { pages } from "./db/schema.js";
+import { HttpError, notFound } from "./http.js";
+import { assertMayHaveChildren } from "./page-types.js";
+import { getPageMeta, pageMeta, placeAmongSiblings, type PageMeta } from "./pages.js";
+import { CAN_CREATE_ROOT_PAGES, getWorkspaceRole, requirePageRole, requireWorkspaceRole } from "./permissions.js";
+import { isSyncedSpace, moveSubtreeToSpace, subtreeIds } from "./spaces-move.js";
+
+type Move = z.infer<typeof movePageInput>;
+
+export function writePageEdit(db: DbLike, id: string, userId: string, changes: Partial<typeof pages.$inferInsert>) {
+  return db
+    .update(pages)
+    .set({ ...changes, updatedAt: new Date(), updatedBy: userId })
+    .where(eq(pages.id, id))
+    .returning(pageMeta)
+    .get();
+}
+
+export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input: Move) {
+  if (page.kind === "row") throw new HttpError(400, "row_move", t("error.rowMove"));
+  const from = page.workspaceId;
+  const to = input.workspaceId ?? from;
+  const crossing = to !== from;
+  if (crossing) {
+    // Taking a page out of a space takes it away from its members: only those who can organise the space may,
+    // not someone it was only shared with. And it goes only into a space where they can add pages.
+    const fromRole = getWorkspaceRole(db, userId, from);
+    if (!fromRole || !CAN_CREATE_ROOT_PAGES.includes(fromRole)) {
+      throw new HttpError(403, "space_move_source", t("error.moveSpaceSource"));
+    }
+    requireWorkspaceRole(db, userId, to, CAN_CREATE_ROOT_PAGES);
+    // The desktop app's sync would delete the page from the server's old space before adding it to the new one,
+    // losing its history and shares: synced spaces are reorganised on the server, and the app follows.
+    if (isSyncedSpace(db, from) || isSyncedSpace(db, to)) throw new HttpError(409, "space_move_synced", t("error.moveSpaceSynced"));
+  }
+  if (input.parentId) {
+    const { page: parent, chain } = requirePageRole(db, userId, input.parentId, "editor");
+    if (parent.workspaceId !== to) throw notFound();
+    assertMayHaveChildren(parent);
+    if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.moveIntoDatabase"));
+    if (chain.some((c) => c.id === page.id)) {
+      throw new HttpError(400, "cycle", t("error.moveCycle"));
+    }
+  } else if (!crossing) {
+    requireWorkspaceRole(db, userId, page.workspaceId, CAN_CREATE_ROOT_PAGES);
+  }
+  const ids = crossing ? subtreeIds(db, page.id) : [];
+  return { page, from, to, crossing, ids };
+}
+
+export function writePageMove(tx: DbLike, { page, from, to, crossing, ids }: ReturnType<typeof checkPageMove>, input: Move) {
+  if (crossing) moveSubtreeToSpace(tx, ids, from, to);
+  tx.update(pages).set({ parentId: input.parentId }).where(eq(pages.id, page.id)).run();
+  const moved = getPageMeta(tx, page.id)!;
+  placeAmongSiblings(tx, moved, input.index);
+}

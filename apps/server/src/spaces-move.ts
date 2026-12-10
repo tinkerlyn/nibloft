@@ -1,5 +1,5 @@
 import { eq, sql } from "drizzle-orm";
-import type { Db, DbLike } from "./db/index.js";
+import type { DbLike } from "./db/index.js";
 import { pages, syncLinks } from "./db/schema.js";
 import { listDescendants } from "./pages.js";
 
@@ -14,12 +14,12 @@ import { listDescendants } from "./pages.js";
  */
 
 /** Ids of the page and of all its subpages, the page first. */
-export function subtreeIds(db: Db, pageId: string): string[] {
+export function subtreeIds(db: DbLike, pageId: string): string[] {
   return [pageId, ...listDescendants(db, pageId, { includeTrashed: true }).map((p) => p.id)];
 }
 
 /** A space kept in sync with a server by the desktop app (local mode). */
-export function isSyncedSpace(db: Db, workspaceId: string): boolean {
+export function isSyncedSpace(db: DbLike, workspaceId: string): boolean {
   return !!db.select({ id: syncLinks.workspaceId }).from(syncLinks).where(eq(syncLinks.workspaceId, workspaceId)).get();
 }
 

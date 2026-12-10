@@ -171,7 +171,7 @@ export function caller(app: FastifyInstance, auth: Record<string, string>): Call
 }
 
 /** Runs a button's steps in order, as the user; stops at the first step that fails, saying which. */
-export async function runButton(app: FastifyInstance, runner: Runner, ctx: ButtonContext, input: RunButtonInput): Promise<RunButtonResult> {
+export async function runButton(app: FastifyInstance, runner: Runner, ctx: ButtonContext, input: RunButtonInput, eventId?: string): Promise<RunButtonResult> {
   const { user, anonymous } = runner;
   const { db } = app;
   const { config } = ctx;
@@ -258,7 +258,7 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
     return out;
   };
 
-  const run = async (step: ButtonStep) => {
+  const run = async (step: ButtonStep, index: number) => {
     switch (step.type) {
       case "add_row": {
         const content = step.content ? fill(step.content) : "";
@@ -324,7 +324,11 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
         try {
           res = await outboundRequest(url, {
             method: "POST",
-            headers: { "content-type": "application/json", "user-agent": "Nibloft" },
+            headers: {
+              "content-type": "application/json",
+              "user-agent": "Nibloft",
+              ...(eventId ? { "idempotency-key": `${eventId}:${index}` } : {}),
+            },
             body,
             timeoutMs: WEBHOOK_TIMEOUT_MS,
             maxRedirects: 3,
@@ -344,7 +348,7 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
   for (const [i, step] of config.steps.entries()) {
     if (anonymous && !PUBLIC_STEPS.includes(step.type)) continue;
     try {
-      await run(step);
+      await run(step, i);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const status = err instanceof HttpError ? err.statusCode : 400;

@@ -365,6 +365,13 @@ Saved searches, the user's own: `GET /api/search/saved`, `POST /api/search/saved
 structure it can access. See the [catalog contract](../apps/server/src/mobile/catalog/README.md)
 for pagination, sidebar ordering and the change watermark.
 
+## iPad structured edits
+
+`POST /api/mobile/v1/commands` applies queued page and row edits for a device
+session. `GET /api/mobile/v1/commands/revisions?id=<page-or-row-id>` returns
+field values and their base revisions. See the [command contract](../apps/server/src/mobile/commands/README.md)
+for command types, receipts, dependency ordering, and reset and replay behavior.
+
 ## Desktop sync
 
 The [legacy desktop sync routes](PAGE_TYPES.md#desktop-sync) refuse a space containing File, Notebook or

@@ -1,0 +1,138 @@
+import {
+  MOBILE_COMMAND_FUTURE_MS,
+  MOBILE_COMMAND_RETENTION_MS,
+  t,
+  type MobileCommand,
+  type MobileCommandBatch,
+  type MobileCommandOutcome,
+} from "@nibloft/shared";
+import { sql } from "drizzle-orm";
+import { withoutTokenScope } from "../../api-tokens.js";
+import type { Db, DbLike } from "../../db/index.js";
+import { HttpError } from "../../http.js";
+import { canonicalPayloadHash } from "../../page-creation.js";
+import { assertCommandGeneration } from "./generation.js";
+import { applyCommand } from "./handlers.js";
+import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, type Actor } from "./revisions.js";
+
+type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
+type Receipt = { payloadHash: string; outcome: string };
+type Session = Omit<Actor, "incarnation">;
+
+function refuse(id: string, reason: Exclude<Refused["reason"], "already_created">, message: string): Refused {
+  return { id, outcome: "refused", reason, message };
+}
+
+function outcomeForError(id: string, error: unknown): MobileCommandOutcome {
+  if (error instanceof CommandAlreadyCreated) return { id, outcome: "refused", reason: "already_created", message: error.message, current: error.current };
+  if (error instanceof CommandConflict) return { id, outcome: "conflicted", current: error.current };
+  if (!(error instanceof HttpError) || error.statusCode >= 500) throw error;
+  if (error.code === "target_deleted" || error.code === "target_trashed" || error.code === "locked") return refuse(id, error.code, error.message);
+  if (error.statusCode === 403 || error.statusCode === 404) return refuse(id, "no_permission", t("error.forbidden"));
+  return refuse(id, "validation", error.message);
+}
+
+export function advanceCommandRetention(tx: DbLike, now: number) {
+  const { cutoff: saved } = tx.get<{ cutoff: number }>(sql`SELECT cutoff FROM mobile_command_retention WHERE id = 1`)!;
+  const cutoff = Math.max(saved, now - MOBILE_COMMAND_RETENTION_MS);
+  const { latest } = tx.get<{ latest: number | null }>(sql`
+    SELECT max(issued_at) AS latest FROM mobile_command_receipts WHERE issued_at <= ${cutoff}
+  `)!;
+  if (latest !== null) {
+    tx.run(sql`DELETE FROM mobile_command_receipts WHERE issued_at <= ${cutoff}`);
+    if (latest > saved) tx.run(sql`UPDATE mobile_command_retention SET cutoff = ${latest} WHERE id = 1`);
+  }
+  return cutoff;
+}
+
+function applyBatch(tx: DbLike, batch: MobileCommandBatch, actor: Actor, secret: string, hashes: Map<MobileCommand, string>, now: number) {
+  const cutoff = advanceCommandRetention(tx, now);
+  const revisions = createRevisions(actor, secret);
+  const key = sql`user_id = ${actor.userId} AND session_id = ${actor.sessionId} AND incarnation = ${actor.incarnation}`;
+  const read = (id: string) =>
+    tx.get<Receipt>(sql`
+      SELECT payload_hash AS payloadHash, outcome
+      FROM mobile_command_receipts WHERE ${key} AND command_id = ${id}
+    `);
+  const stored = (receipt: Receipt) => JSON.parse(receipt.outcome) as MobileCommandOutcome;
+  const byId = new Map<string, MobileCommand>();
+  for (const command of batch.commands) if (!byId.has(command.id)) byId.set(command.id, command);
+  const active = new Set<string>();
+  let applied = false;
+
+  function visit(command: MobileCommand): MobileCommandOutcome {
+    const { id, dependsOn } = command;
+    const issuedAt = commandTime(id);
+    if (issuedAt <= cutoff) return refuse(id, "expired", "This edit is outside the command replay window.");
+    const payloadHash = hashes.get(command)!;
+    const previous = read(id);
+    if (previous && previous.payloadHash !== payloadHash) return refuse(id, "id_reused", t("error.creationKeyReused"));
+    if (previous) {
+      const outcome = stored(previous);
+      if (outcome.outcome !== "blocked") return outcome;
+    }
+
+    if (!previous && issuedAt > now + MOBILE_COMMAND_FUTURE_MS) return refuse(id, "clock_skew", "Correct this device's clock before retrying.");
+    if (active.has(id)) return { id, outcome: "blocked", reason: "dependency_cycle", dependencyId: id };
+    active.add(id);
+    const dependencies = new Map<string, Extract<MobileCommandOutcome, { outcome: "applied" }>>();
+    let outcome: MobileCommandOutcome | undefined;
+    for (const dependencyId of dependsOn) {
+      const receipt = read(dependencyId);
+      let found = receipt && stored(receipt);
+      const pending = byId.get(dependencyId);
+      if ((!found || found.outcome === "blocked") && pending) found = visit(pending);
+      if (found?.outcome === "applied") {
+        dependencies.set(dependencyId, found);
+        continue;
+      }
+      const reason =
+        found?.outcome === "blocked" && found.reason === "dependency_cycle"
+          ? "dependency_cycle"
+          : !found || found.outcome === "blocked"
+            ? "dependency_missing"
+            : "dependency_failed";
+      outcome = { id, outcome: "blocked", reason, dependencyId };
+      break;
+    }
+    active.delete(id);
+    if (!outcome) {
+      try {
+        // Expected service errors roll their writes back to this savepoint. Unexpected errors
+        // abort the outer transaction, including all effects and receipts.
+        const target = tx.transaction((write) => applyCommand({ tx: write, actor, revisions, dependency: (id) => dependencies.get(id) }, command));
+        outcome = { id, outcome: "applied", target };
+        applied = true;
+      } catch (error) {
+        outcome = outcomeForError(id, error);
+      }
+    }
+    tx.run(sql`
+      INSERT INTO mobile_command_receipts (user_id, session_id, incarnation, command_id, payload_hash, issued_at, outcome)
+      VALUES (${actor.userId}, ${actor.sessionId}, ${actor.incarnation}, ${id}, ${payloadHash}, ${issuedAt}, ${JSON.stringify(outcome)})
+      ON CONFLICT (user_id, session_id, incarnation, command_id) DO UPDATE SET outcome = excluded.outcome
+    `);
+    return outcome;
+  }
+
+  const outcomes = batch.commands.map(visit);
+  return { result: { incarnation: actor.incarnation, outcomes }, applied };
+}
+
+export function createCommandStore(db: Db, secret: string) {
+  function execute(batch: MobileCommandBatch, authorize: (tx: DbLike) => Session, now = Date.now(), input: readonly unknown[] = batch.commands) {
+    const hashes = new Map(batch.commands.map((command, index) => [command, canonicalPayloadHash(input[index])]));
+    return withoutTokenScope(() =>
+      db.transaction(
+        (tx) => {
+          const actor = { ...authorize(tx), incarnation: batch.incarnation };
+          assertCommandGeneration(tx, actor.incarnation);
+          return applyBatch(tx, batch, actor, secret, hashes, now);
+        },
+        { behavior: "immediate" },
+      ),
+    );
+  }
+
+  return { execute, expire: (now = Date.now()) => db.transaction((tx) => advanceCommandRetention(tx, now), { behavior: "immediate" }) };
+}

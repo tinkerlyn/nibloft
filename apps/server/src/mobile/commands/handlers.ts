@@ -1,0 +1,120 @@
+import { t, type MobileCommand, type MobileCommandOutcome, type MobileCommandTarget } from "@nibloft/shared";
+import { eq } from "drizzle-orm";
+import { rowSnapshot } from "../../automations.js";
+import type { DbLike } from "../../db/index.js";
+import { pages } from "../../db/schema.js";
+import { HttpError } from "../../http.js";
+import { assertUnlocked } from "../../locks.js";
+import { assertJsonPageType, insertPage, requireNewPageDestination } from "../../page-creation.js";
+import { checkPageMove, writePageEdit, writePageMove } from "../../page-editing.js";
+import { initJsonBody } from "../../page-types.js";
+import { insertRow, prepareRow, prepareRowEdit, requireRow, writeRowEdit } from "../../row-creation.js";
+import { getChain, isTrashed, roleFromChain } from "../../permissions.js";
+import { reservedPageId } from "../../surface-creation.js";
+import { enqueueEffect, enqueueRowEffect } from "./effects.js";
+import { CommandAlreadyCreated, createRevisions, invalidCommand, type Actor } from "./revisions.js";
+
+type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
+type Context = {
+  tx: DbLike;
+  actor: Actor;
+  revisions: ReturnType<typeof createRevisions>;
+  dependency: (id: string) => Applied | undefined;
+};
+type Handlers = { [K in MobileCommand["type"]]: (ctx: Context, command: Extract<MobileCommand, { type: K }>) => MobileCommandTarget };
+
+function assertAvailable({ tx, actor, revisions }: Context, id: string, base: MobileCommand["base"], kind: "page" | "row") {
+  if (Object.keys(base).length) throw invalidCommand("A creation has no base fields.");
+  const found = tx.select({ kind: pages.kind, createdBy: pages.createdBy, template: pages.template }).from(pages).where(eq(pages.id, id)).get();
+  if (found?.kind === kind && found.createdBy === actor.userId && !found.template) {
+    const chain = getChain(tx, id);
+    if (!isTrashed(chain) && roleFromChain(tx, actor.userId, chain)) throw new CommandAlreadyCreated(revisions.snapshot(tx, id));
+  }
+  if (found || reservedPageId(tx, id)) throw invalidCommand(t("error.surfacePageIdUnavailable"));
+}
+
+const handlers: Handlers = {
+  "page.create": (ctx, { id, payload, base }) => {
+    const { tx, actor, revisions } = ctx;
+    assertAvailable(ctx, payload.id, base, "page");
+    if (payload.parentId) revisions.currentPage(tx, payload.parentId, "editor");
+    requireNewPageDestination(tx, actor.userId, payload);
+    assertJsonPageType(tx, payload.pageType, undefined, payload.workspaceId);
+    const page = insertPage(tx, payload.id, actor.userId, payload);
+    if (page.parentId && payload.linkInParent) {
+      enqueueEffect(tx, actor, id, { type: "relocate_link", pageId: page.id, previousParent: null, parentId: page.parentId, closePages: false });
+    }
+    return revisions.snapshot(tx, page.id);
+  },
+  "page.rename": ({ tx, actor, revisions, dependency }, command) => {
+    const { id, title } = command.payload;
+    const base = revisions.bases(command, dependency);
+    const page = revisions.currentPage(tx, id, "editor", base);
+    assertUnlocked(page);
+    const stamp = revisions.compare(tx, command, base, ["title"]);
+    const before = page.kind === "row" && page.parentId ? rowSnapshot(tx, page.parentId, id) : null;
+    writePageEdit(tx, id, actor.userId, { title });
+    stamp();
+    if (before && page.parentId) {
+      const after = rowSnapshot(tx, page.parentId, id);
+      if (after) enqueueRowEffect(tx, actor, command.id, { databaseId: page.parentId, rowId: id, before, after });
+    }
+    return revisions.snapshot(tx, id);
+  },
+  "page.move": ({ tx, actor, revisions, dependency }, command) => {
+    const { id, parentId } = command.payload;
+    const base = revisions.bases(command, dependency);
+    const page = revisions.currentPage(tx, id, "full", base);
+    assertUnlocked(page);
+    if (parentId) revisions.currentPage(tx, parentId, "editor");
+    const plan = checkPageMove(tx, actor.userId, page, command.payload);
+    const stamp = revisions.compare(tx, command, base, ["location"]);
+    writePageMove(tx, plan, command.payload);
+    stamp();
+    if (plan.crossing || parentId !== page.parentId) {
+      enqueueEffect(tx, actor, command.id, {
+        type: "relocate_link",
+        pageId: id,
+        previousParent: page.parentId,
+        parentId,
+        closePages: true,
+      });
+    }
+    return revisions.snapshot(tx, id);
+  },
+  "row.create": (ctx, { id, payload, base }) => {
+    const { tx, actor, revisions } = ctx;
+    assertAvailable(ctx, payload.id, base, "row");
+    const database = revisions.currentPage(tx, payload.databaseId, "editor");
+    assertJsonPageType(tx, payload.pageType, undefined, database.workspaceId);
+    const input = { ...payload, userId: actor.userId };
+    const row = insertRow(tx, input, prepareRow(tx, input));
+    initJsonBody(tx, row);
+    const after = rowSnapshot(tx, payload.databaseId, row.id);
+    if (after) enqueueRowEffect(tx, actor, id, { databaseId: payload.databaseId, rowId: row.id, before: null, after });
+    return revisions.snapshot(tx, row.id);
+  },
+  "row.setCells": ({ tx, actor, revisions, dependency }, command) => {
+    const { id, databaseId, values } = command.payload;
+    const base = revisions.bases(command, dependency);
+    revisions.currentPage(tx, id, "editor", base);
+    const { page: row } = requireRow(tx, actor.userId, databaseId, id, "editor");
+    if (row.template) throw new HttpError(400, "validation", t("error.invalidInput"));
+    assertUnlocked(row);
+    const fields = Object.keys(values).map((key) => `p:${key}`);
+    if (fields.length === 0) throw invalidCommand("Supply at least one cell to edit.");
+    const edit = prepareRowEdit(tx, actor.userId, databaseId, id, { values }, true);
+    const stamp = revisions.compare(tx, command, base, fields);
+    const before = rowSnapshot(tx, databaseId, id);
+    writeRowEdit(tx, actor.userId, databaseId, id, edit);
+    stamp();
+    const after = rowSnapshot(tx, databaseId, id);
+    if (before && after) enqueueRowEffect(tx, actor, command.id, { databaseId, rowId: id, before, after });
+    return revisions.snapshot(tx, id, fields);
+  },
+};
+
+export function applyCommand<C extends MobileCommand>(context: Context, command: C) {
+  const handler = handlers[command.type] as (ctx: Context, input: C) => MobileCommandTarget;
+  return handler(context, command);
+}

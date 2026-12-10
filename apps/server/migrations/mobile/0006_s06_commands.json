@@ -1,0 +1,4 @@
+{
+  "sha256": "08a7f6c1667d6fc82cd46dcad7d5b4bf86476bba7bfa53bf21fd59dae65474e1",
+  "dependsOn": ["0002_s02_sessions", "0004_s04_catalog"]
+}

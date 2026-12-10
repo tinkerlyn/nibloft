@@ -1,0 +1,211 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { t, type CellValue, type MobileCommand, type MobileCommandOutcome, type MobileCommandTarget, type PageRole } from "@nibloft/shared";
+import { eq, sql } from "drizzle-orm";
+import type { DbLike } from "../../db/index.js";
+import { pages } from "../../db/schema.js";
+import { getRowPage, listProperties, toRow } from "../../databases.js";
+import { HttpError, notFound } from "../../http.js";
+import { isTrashed, requirePageRole } from "../../permissions.js";
+import { canonicalPayloadHash } from "../../page-creation.js";
+import { newerSyncClock } from "../../sync.js";
+
+export type Actor = { userId: string; sessionId: string; incarnation: string };
+type Write = Pick<MobileCommand, "id" | "payload" | "base">;
+type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
+type FieldState = MobileCommandTarget["fields"][string];
+type ReadDependency = (id: string) => Applied | undefined;
+
+export class CommandConflict extends Error {
+  constructor(readonly current: MobileCommandTarget) {
+    super("A newer edit won.");
+  }
+}
+
+export class CommandAlreadyCreated extends Error {
+  constructor(readonly current: MobileCommandTarget) {
+    super("A page you created already uses this ID.");
+  }
+}
+
+export function invalidCommand(message = t("error.invalidInput")) {
+  return new HttpError(400, "validation", message);
+}
+
+export const commandTime = (id: string) => parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+
+export function createRevisions(actor: Actor, secret: string) {
+  function sign(id: string, field: string | null, body: string) {
+    return createHmac("sha256", secret)
+      .update(JSON.stringify(["mobile-command-revision-v2", actor.userId, actor.sessionId, actor.incarnation, id, field, body]))
+      .digest("hex");
+  }
+
+  function verified(id: string, field: string, revision: string) {
+    const end = revision.lastIndexOf(".");
+    return timingSafeEqual(Buffer.from(revision.slice(end + 1), "hex"), Buffer.from(sign(id, field, revision.slice(0, end)), "hex"));
+  }
+
+  function target(db: DbLike, id: string) {
+    const row = db
+      .select({
+        parentId: pages.parentId,
+        workspaceId: pages.workspaceId,
+        position: pages.position,
+        title: pages.title,
+        icon: pages.icon,
+        kind: pages.kind,
+        pageType: pages.pageType,
+        createdAt: pages.createdAt,
+        clocks: pages.fieldClock,
+        syncClock: pages.syncClock,
+      })
+      .from(pages)
+      .where(eq(pages.id, id))
+      .get();
+    if (!row || row.kind === "block") throw notFound();
+    const created = row.createdAt.getTime();
+    const syncClock = row.syncClock;
+    const clocks = row.clocks ?? {};
+    const orders = new Map(
+      db
+        .all<{ field: string; state: string; clock: number }>(
+          sql`
+      SELECT field, state, clock FROM mobile_command_field_order WHERE page_id = ${id}
+    `,
+        )
+        .map((entry) => [entry.field, entry]),
+    );
+    const cells = new Map<
+      string,
+      {
+        value: FieldState["value"];
+        hash: string;
+        orderKey: string;
+        clockKeys: string[];
+        state: string;
+        clock: number;
+      }
+    >();
+
+    function add(field: string, orderKey: string, value: FieldState["value"] | CellValue, ...clockKeys: string[]) {
+      const desktopClock = Math.max(0, ...clockKeys.map((key) => clocks[key] ?? 0));
+      const hash = canonicalPayloadHash(value);
+      const state = canonicalPayloadHash([desktopClock, hash]);
+      const order = orders.get(orderKey);
+      // A newer browser or desktop write changes the observed field's value or clock.
+      const clock = order?.state === state ? Math.max(order.clock, desktopClock) : desktopClock;
+      cells.set(field, { value: value as FieldState["value"], hash, orderKey, clockKeys, state, clock });
+    }
+
+    add("title", "title", row.title, "title");
+    add("icon", "icon", row.icon, "icon");
+    add("pageType", "pageType", row.pageType ?? (row.kind === "database" ? null : "document"), "pageType");
+    add("location", "location", { parentId: row.parentId, workspaceId: row.workspaceId, position: row.position }, "parentId", "position");
+
+    if (row.kind === "row" && row.parentId) {
+      const stored = getRowPage(db, row.parentId, id);
+      if (stored) {
+        const properties = listProperties(db, row.parentId);
+        const { values } = toRow(stored, properties);
+        for (const property of properties) {
+          const field = `p:${property.id}`;
+          const clockKey = property.type === "title" ? "title" : field;
+          add(field, clockKey, values[property.id] ?? null, clockKey);
+        }
+      }
+    }
+
+    function fieldState(field: string): FieldState {
+      const { clock, hash, value } = cells.get(field)!;
+      const body = `${clock}.${created}.${hash}`;
+      return { revision: `${body}.${sign(id, field, body)}`, value };
+    }
+
+    function snapshot(fields?: Iterable<string>): MobileCommandTarget {
+      const hash = canonicalPayloadHash([...cells].map(([field, cell]) => [field, cell.clock, cell.hash]));
+      const body = `${syncClock}.${created}.${hash}`;
+      return {
+        id,
+        revision: `${body}.${sign(id, null, body)}`,
+        fields: Object.fromEntries([...(fields ?? cells.keys())].map((field) => [field, fieldState(field)])),
+      };
+    }
+    return { cells, clocks, fieldState, snapshot, syncClock };
+  }
+
+  function snapshot(db: DbLike, id: string, fields?: string[]): MobileCommandTarget {
+    return target(db, id).snapshot(fields);
+  }
+
+  function currentPage(db: DbLike, id: string, min: PageRole, proof?: Record<string, string>) {
+    if (proof) {
+      const current = db.select({ createdAt: pages.createdAt }).from(pages).where(eq(pages.id, id)).get();
+      if (Object.entries(proof).some(([field, rev]) => verified(id, field, rev) && (!current || Number(rev.split(".")[1]) !== current.createdAt.getTime()))) {
+        throw new HttpError(404, "target_deleted", "The page no longer exists.");
+      }
+    }
+    // A grant is needed even to distinguish a trashed page from an inaccessible one.
+    const live = requirePageRole(db, actor.userId, id, min, { includeTrashed: true });
+    if (live.page.kind === "block") throw notFound();
+    if (isTrashed(live.chain)) throw new HttpError(409, "target_trashed", t("error.pageTrashed"));
+    return live.page;
+  }
+
+  function bases(command: Write, dependency: ReadDependency) {
+    return Object.fromEntries(
+      Object.entries(command.base).map(([field, reference]) => {
+        if (typeof reference === "string") return [field, reference];
+        const target = dependency(reference.commandId)?.target;
+        const revision = target?.id === command.payload.id ? target.fields[field]?.revision : undefined;
+        if (!revision) throw invalidCommand("A base dependency must supply this field on the same target.");
+        return [field, revision];
+      }),
+    );
+  }
+
+  function compare(db: DbLike, command: Write, base: Record<string, string>, fields: string[]) {
+    if (Object.keys(base).length !== fields.length) throw invalidCommand("Supply a base revision for each field being edited.");
+    const id = command.payload.id;
+    const state = target(db, id);
+    const changed = new Map<string, number>();
+    const lost: string[] = [];
+    const editedAt = commandTime(command.id);
+    for (const field of fields) {
+      const cell = state.cells.get(field);
+      const revision = base[field];
+      if (!cell || !revision || !verified(id, field, revision)) throw invalidCommand("The base revision is invalid for this field.");
+      const fresh = revision === state.fieldState(field).revision;
+      // Desktop clocks omit workspaceId. Use the page clock for a workspace-only change.
+      const current = field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, state.syncClock) : cell.clock;
+      const incoming = fresh ? Math.max(editedAt, current + 1) : editedAt;
+      if (!newerSyncClock(incoming, current)) lost.push(field);
+      else changed.set(field, incoming);
+    }
+    if (lost.length) throw new CommandConflict(state.snapshot(lost));
+
+    return () => {
+      const { clocks } = db.select({ clocks: pages.fieldClock }).from(pages).where(eq(pages.id, id)).get()!;
+      const { now } = db.get<{ now: number }>(sql`SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now`)!;
+      const next = { ...clocks };
+      for (const [field, clock] of changed) {
+        for (const key of state.cells.get(field)!.clockKeys) {
+          const previous = state.clocks[key] ?? 0;
+          next[key] = Math.min(clock, Math.max(now, previous + 1));
+        }
+      }
+      db.update(pages).set({ fieldClock: next }).where(eq(pages.id, id)).run();
+
+      const written = target(db, id);
+      for (const [field, clock] of changed) {
+        const { orderKey, state } = written.cells.get(field)!;
+        db.run(sql`
+          INSERT INTO mobile_command_field_order (page_id, field, state, clock)
+          VALUES (${id}, ${orderKey}, ${state}, ${clock})
+          ON CONFLICT (page_id, field) DO UPDATE SET state = excluded.state, clock = excluded.clock
+        `);
+      }
+    };
+  }
+
+  return { snapshot, currentPage, bases, compare };
+}

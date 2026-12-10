@@ -57,11 +57,9 @@ import {
   loadDatabase,
   syncTwin,
   toRow,
-  validateValues,
   canReadAs,
   databaseVersion,
 } from "../databases.js";
-import type { PageRole } from "@nibloft/shared";
 import type { Db, DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, safeName } from "../export.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "../import.js";
@@ -70,9 +68,7 @@ import { fromAutomation, queueRowCreation, rowSnapshot } from "../automations.js
 import { assertUnlocked } from "../locks.js";
 import { recheckActiveMobileOperation } from "../mobile/access/operations.js";
 import {
-  afterRoleLinks,
   canWriteRelation,
-  checkRelationAccess,
   findProperty,
   finishRow,
   inaccessibleRelations,
@@ -80,11 +76,14 @@ import {
   placeRow,
   prepareRow,
   requireDatabase,
+  requireRow,
+  prepareRowEdit,
+  writeRowEdit,
   valuesByIds,
   type NewRow,
 } from "../row-creation.js";
 import { assertJsonPageType, creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
-import { checkRoleLinks, roleTwin, setStructure, shiftDependents } from "../subitems.js";
+import { checkRoleLinks, roleTwin, setStructure } from "../subitems.js";
 
 /** Content-Disposition header of a download, with a non-ASCII-safe file name. */
 export function attachmentHeader(filename: string) {
@@ -105,12 +104,6 @@ function requireViewEditor(db: Db, userId: string, databaseId: string, owner: Vi
   // They belong to the page showing them: its lock counts, not the database's.
   const host = atLeast(access.role, "editor") ? requirePageRole(db, userId, owner.pageId, "viewer") : requirePageRole(db, userId, owner.pageId, "editor");
   assertUnlocked(host.page);
-  return access;
-}
-
-function requireRow(db: Db, userId: string, databaseId: string, rowId: string, min: PageRole) {
-  const access = requirePageRole(db, userId, rowId, min);
-  if (access.page.kind !== "row" || access.page.parentId !== databaseId) throw notFound();
   return access;
 }
 
@@ -652,38 +645,9 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     // A row locked on its own keeps its cells too.
     assertPageTypeUnspecified(req.body);
     assertUnlocked(row);
-    const properties = listProperties(db, req.params.id);
-    input.values = valuesByIds(properties, input.values);
-    checkRelationAccess(db, user.id, properties, input.values);
-    const { values, title } = validateValues(db, properties, req.params.rowId, input.values);
-    checkRoleLinks(db, req.params.id, properties, req.params.rowId, values);
+    const edit = prepareRowEdit(db, user.id, req.params.id, req.params.rowId, input);
     const snapshot = rowSnapshot(db, req.params.id, req.params.rowId);
-    db.transaction((tx) => {
-      const current = tx.select({ props: pages.props }).from(pages).where(eq(pages.id, req.params.rowId)).get()!;
-      const before = { ...(current.props ?? {}) } as Record<string, CellValue>;
-      const props = { ...before };
-      for (const [k, v] of Object.entries(values)) {
-        if (v === null) delete props[k];
-        else props[k] = v;
-      }
-      const newTitle = title ?? input.title;
-      tx.update(pages)
-        .set({
-          props,
-          updatedAt: new Date(),
-          updatedBy: user.id,
-          ...(newTitle !== undefined ? { title: newTitle } : {}),
-        })
-        .where(eq(pages.id, req.params.rowId))
-        .run();
-      for (const p of properties) {
-        if (p.type === "relation" && p.id in values)
-          syncTwin(tx, p, req.params.rowId, (before[p.id] as string[] | null) ?? [], (props[p.id] as string[] | null) ?? []);
-      }
-      afterRoleLinks(tx, req.params.id, properties, req.params.rowId, values, before);
-      // Rows waiting on this one follow its dates, when the database asks for it.
-      shiftDependents(tx, req.params.id, properties, req.params.rowId, before, props);
-    });
+    db.transaction((tx) => writeRowEdit(tx, user.id, req.params.id, req.params.rowId, edit));
     const after = rowSnapshot(db, req.params.id, req.params.rowId);
     if (snapshot && after && !fromAutomation(req))
       await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before: snapshot, after });

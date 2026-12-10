@@ -21,6 +21,7 @@ import { getPageRole } from "./permissions.js";
 import { actingAs, cellText, runButton } from "./buttons.js";
 import { INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
 import { withoutTokenScope } from "./api-tokens.js";
+import { canonicalPayloadHash } from "./page-creation.js";
 
 /** Marks the API calls automations make: what they change doesn't set off automations again. */
 export const AUTOMATION_HEADER = "x-nibloft-automation";
@@ -74,7 +75,7 @@ export function toAutomation(db: Db, a: AutomationRow): Automation {
 }
 
 /** A row's values by column id (title included), to compare before and after a change. */
-export function rowSnapshot(db: Db, databaseId: string, rowId: string): Record<string, unknown> | null {
+export function rowSnapshot(db: DbLike, databaseId: string, rowId: string): Record<string, unknown> | null {
   const page = getRowPage(db, databaseId, rowId);
   return page ? toRow(page, listProperties(db, databaseId)).values : null;
 }
@@ -98,6 +99,39 @@ export function queueRowCreation(tx: DbLike, databaseId: string, rowId: string) 
     .filter((a) => automationTriggerSchema.safeParse(a.trigger).data?.type === "row_added")
     .map((a) => a.id);
   if (automationIds.length) tx.insert(rowCreationEvents).values({ rowId, databaseId, automationIds }).run();
+}
+
+const enabledFor = (db: DbLike, databaseId: string) =>
+  db
+    .select()
+    .from(automations)
+    .where(and(eq(automations.databaseId, databaseId), eq(automations.enabled, true)))
+    .all();
+
+/** The automations a change sets off. */
+export function matchingRowAutomations(db: DbLike, change: RowChange): AutomationRow[] {
+  const list = enabledFor(db, change.databaseId);
+  if (!list.length) return [];
+  const properties = listProperties(db, change.databaseId);
+  return list.filter((a) => {
+    const trigger = automationTriggerSchema.safeParse(a.trigger);
+    if (!trigger.success) return false;
+    const tr: AutomationTrigger = trigger.data;
+    if (tr.type === "row_added") return change.before === null;
+    if (tr.type !== "property_changed" || change.before === null) return false;
+    const before = change.before[tr.propertyId] ?? null;
+    const after = change.after[tr.propertyId] ?? null;
+    if (JSON.stringify(before) === JSON.stringify(after)) return false;
+    if (tr.to === null) return true;
+    const prop = properties.find((p) => p.id === tr.propertyId);
+    return !!prop && cellText(prop, after, new Map()).trim().toLowerCase() === tr.to.trim().toLowerCase();
+  });
+}
+
+const automationConfiguration = (a: AutomationRow) => canonicalPayloadHash([a.createdBy, a.name, a.trigger, a.steps]);
+
+export function captureRowCommand(db: DbLike, change: RowChange) {
+  return matchingRowAutomations(db, change).map((a) => ({ id: a.id, configuration: automationConfiguration(a) }));
 }
 
 /**
@@ -130,7 +164,7 @@ export function createAutomations(app: FastifyInstance) {
           automationId: a.id,
           rowId,
           key,
-          error: key.startsWith("row-added:") ? t("automation.creationInterrupted") : null,
+          error: key.startsWith("row-added:") || key.startsWith("mobile-command:") ? t("automation.creationInterrupted") : null,
         })
         .onConflictDoNothing()
         .returning()
@@ -165,6 +199,7 @@ export function createAutomations(app: FastifyInstance) {
           row: rowId ? { databaseId: a.databaseId, id: rowId } : null,
         },
         { source: { kind: "block", pageId: rowId ?? a.databaseId, blockId: "" }, form: {}, now: localNow(new Date()) },
+        key?.startsWith("mobile-command:") ? `${key}:${a.id}` : undefined,
       );
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -187,7 +222,13 @@ export function createAutomations(app: FastifyInstance) {
       .orderBy(desc(automationRuns.createdAt))
       .all()
       .slice(KEPT_RUNS)
-      .filter((r) => !r.key || r.key.startsWith("schedule:") || (r.key.startsWith("row-added:") && !pending(r.key.slice("row-added:".length))));
+      .filter(
+        (r) =>
+          !r.key ||
+          r.key.startsWith("mobile-command:") ||
+          r.key.startsWith("schedule:") ||
+          (r.key.startsWith("row-added:") && !pending(r.key.slice("row-added:".length))),
+      );
     if (old.length)
       db.delete(automationRuns)
         .where(
@@ -199,44 +240,30 @@ export function createAutomations(app: FastifyInstance) {
         .run();
   }
 
-  const enabledFor = (databaseId: string) =>
-    db
-      .select()
-      .from(automations)
-      .where(and(eq(automations.databaseId, databaseId), eq(automations.enabled, true)))
-      .all();
-
-  /** The automations a change sets off. */
-  function matching(change: RowChange): AutomationRow[] {
-    const list = enabledFor(change.databaseId);
-    if (!list.length) return [];
-    const properties = listProperties(db, change.databaseId);
-    return list.filter((a) => {
-      const trigger = automationTriggerSchema.safeParse(a.trigger);
-      if (!trigger.success) return false;
-      const tr: AutomationTrigger = trigger.data;
-      if (tr.type === "row_added") return change.before === null;
-      if (tr.type !== "property_changed" || change.before === null) return false;
-      const before = change.before[tr.propertyId] ?? null;
-      const after = change.after[tr.propertyId] ?? null;
-      if (JSON.stringify(before) === JSON.stringify(after)) return false;
-      if (tr.to === null) return true;
-      const prop = properties.find((p) => p.id === tr.propertyId);
-      return !!prop && cellText(prop, after, new Map()).trim().toLowerCase() === tr.to.trim().toLowerCase();
-    });
-  }
-
   /**
    * Reports a row added or changed by someone (not by an automation). Resolves when the automations it set off are
    * done, or after `wait` ms: the request answers with their changes when they are quick, and doesn't hang otherwise.
    */
   async function rowChanged(change: RowChange, wait = 2000) {
-    const list = matching(change);
+    const list = matchingRowAutomations(db, change);
     if (!list.length) return;
     const done = (queue = queue.then(async () => {
       for (const a of list) await run(a, change.rowId);
     }));
     await Promise.race([done, new Promise((resolve) => setTimeout(resolve, wait).unref())]);
+  }
+
+  async function runCommandEvent(eventId: string, databaseId: string, rowId: string, subscriptions: ReturnType<typeof captureRowCommand>) {
+    const done = (queue = queue
+      .catch((err) => app.log.warn({ err }, "An automation dispatch failed"))
+      .then(async () => {
+        if (!getRowPage(db, databaseId, rowId)) return;
+        for (const { id, configuration } of subscriptions) {
+          const a = db.select().from(automations).where(eq(automations.id, id)).get();
+          if (a?.databaseId === databaseId && automationConfiguration(a) === configuration) await run(a, rowId, `mobile-command:${eventId}`);
+        }
+      }));
+    await done;
   }
 
   let draining: Promise<void> | null = null;
@@ -304,6 +331,7 @@ export function createAutomations(app: FastifyInstance) {
 
   return {
     rowChanged,
+    runCommandEvent,
     drainRowCreations,
     tick,
     /** Resolves once the runs set off so far are done (for tests). */

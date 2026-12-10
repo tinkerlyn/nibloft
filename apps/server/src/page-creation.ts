@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { and, eq, lt } from "drizzle-orm";
-import { idempotencyKeySchema, pageTypeDeclarationSchema, t, type KnownPageType } from "@nibloft/shared";
+import { idempotencyKeySchema, type CreatePageInput, pageTypeDeclarationSchema, t, type KnownPageType } from "@nibloft/shared";
 import type { FastifyRequest } from "fastify";
 import type { DbLike } from "./db/index.js";
-import { pageCreationKeys } from "./db/schema.js";
-import { HttpError } from "./http.js";
-import { assertPageTypeCreatable, pageTypeCapabilities } from "./page-types.js";
-import { requirePageRole } from "./permissions.js";
+import { pageCreationKeys, pages } from "./db/schema.js";
+import { HttpError, notFound } from "./http.js";
+import { nextPosition } from "./pages.js";
+import { assertMayHaveChildren, assertPageTypeCreatable, initJsonBody, pageTypeCapabilities } from "./page-types.js";
+import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 
 export interface CreationReceipt {
   userId: string;
@@ -35,8 +36,10 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
+export const canonicalPayloadHash = (payload: unknown) => createHash("sha256").update(canonical(payload)).digest("hex");
+
 export function creationReceipt(userId: string, key: string, payload: unknown): CreationReceipt {
-  return { userId, key, fingerprint: createHash("sha256").update(canonical(payload)).digest("hex") };
+  return { userId, key, fingerprint: canonicalPayloadHash(payload) };
 }
 
 export function getCreationKey(db: DbLike, userId: string, key: string) {
@@ -86,4 +89,40 @@ export function assertJsonPageType(db: DbLike, type: KnownPageType | undefined, 
     throw new HttpError(409, code, t("error.filePageUseUpload"), { pageType: type });
   }
   assertPageTypeCreatable(db, type, workspaceId);
+}
+
+export function requireNewPageDestination(tx: DbLike, userId: string, input: Pick<CreatePageInput, "parentId" | "workspaceId">) {
+  if (input.parentId) {
+    const { page: parent } = requirePageRole(tx, userId, input.parentId, "editor");
+    if (parent.workspaceId !== input.workspaceId) throw notFound();
+    assertMayHaveChildren(parent);
+    if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.addRowInstead"));
+  } else {
+    requireWorkspaceRole(tx, userId, input.workspaceId, CAN_CREATE_ROOT_PAGES);
+  }
+}
+
+export function insertPage(
+  tx: DbLike,
+  id: string,
+  userId: string,
+  input: Pick<CreatePageInput, "workspaceId" | "parentId" | "title" | "icon"> & { pageType?: KnownPageType },
+  initialSheetId?: string,
+) {
+  const page = tx
+    .insert(pages)
+    .values({
+      id,
+      workspaceId: input.workspaceId,
+      parentId: input.parentId,
+      title: input.title,
+      icon: input.icon ?? null,
+      position: nextPosition(tx, input.workspaceId, input.parentId),
+      pageType: input.pageType === "document" ? null : input.pageType,
+      createdBy: userId,
+    })
+    .returning()
+    .get();
+  initJsonBody(tx, page, initialSheetId);
+  return page;
 }

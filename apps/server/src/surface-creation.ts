@@ -56,7 +56,7 @@ export function offlineSurfaceCreate(req: FastifyRequest, type: string | undefin
   return { id, initialSheetId: typeof initialSheetId === "string" ? initialSheetId : undefined, incarnation, actor: userId, opId: idBytes(opId), hash };
 }
 
-function reserved(db: DbLike, id: string) {
+export function reservedPageId(db: DbLike, id: string) {
   return (
     db.select({ id: surfaceCreateKeys.pageId }).from(surfaceCreateKeys).where(eq(surfaceCreateKeys.pageId, id)).get() ??
     db.select({ id: surfaceRetiredPages.id }).from(surfaceRetiredPages).where(eq(surfaceRetiredPages.id, id)).get()
@@ -67,7 +67,7 @@ export function newUnreservedPageId(db: DbLike) {
   let id: string;
   do {
     id = randomUUID();
-  } while (reserved(db, id));
+  } while (reservedPageId(db, id));
   return id;
 }
 
@@ -83,7 +83,7 @@ export function checkOfflineCreate(db: DbLike, intent: OfflineCreate) {
     if (!previous.hash.equals(intent.hash)) throw new HttpError(409, "idempotency_key_reused", t("error.creationKeyReused"));
     return requirePageRole(db, intent.actor, previous.pageId, "viewer").page;
   }
-  if (reserved(db, intent.id) || db.select({ id: pages.id }).from(pages).where(eq(pages.id, intent.id)).get()) {
+  if (reservedPageId(db, intent.id) || db.select({ id: pages.id }).from(pages).where(eq(pages.id, intent.id)).get()) {
     throw new HttpError(409, "page_id_unavailable", t("error.surfacePageIdUnavailable"));
   }
   const count = db

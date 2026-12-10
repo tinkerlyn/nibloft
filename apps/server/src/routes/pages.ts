@@ -28,27 +28,17 @@ import { protectionInfo, protectionUpdate } from "../public-access.js";
 import { attachments, effectivePagePermissions, groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
 import { findGroup, memberCounts, requireGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import {
-  CAN_CREATE_ROOT_PAGES,
-  getChain,
-  getPageRole,
-  getWorkspaceRole,
-  isTrashed,
-  memberWorkspaceIds,
-  requirePageRole,
-  requireWorkspaceRole,
-} from "../permissions.js";
+import { getChain, CAN_CREATE_ROOT_PAGES, getPageRole, isTrashed, memberWorkspaceIds, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, placeAmongSiblings, sortPages, toSummary } from "../pages.js";
 import { t } from "@nibloft/shared";
 import type { DbLike } from "../db/index.js";
-import { assertDocumentBody, assertMayHaveChildren, assertPageTypeUnspecified, initJsonBody } from "../page-types.js";
+import { assertDocumentBody, assertPageTypeUnspecified } from "../page-types.js";
 import { assertOriginalPdfStored, getOriginalPdf } from "../file-page-assets.js";
 import { fileStore } from "../files.js";
 import { readablePageDetail } from "../page-detail.js";
 import { readFileBody } from "../file-pages.js";
 import { homePageOf, recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
-import { isSyncedSpace, moveSubtreeToSpace, subtreeIds } from "../spaces-move.js";
 import { syncReminders } from "../reminders.js";
 import { listBacklinks } from "../backlinks.js";
 import { getSnapshot, listVersions, recordAgentVersion, recordSnapshot } from "../history.js";
@@ -59,13 +49,23 @@ import { checkContent, parseMarkdown } from "../markdown-in.js";
 import { assertUnlocked, lockedError } from "../locks.js";
 import { releaseCoverFile } from "../covers.js";
 import { canReadSynced, inlineSyncedBlocks } from "../synced-blocks.js";
-import { assertJsonPageType, creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
+import {
+  assertJsonPageType,
+  creationReceipt,
+  declaredPageType,
+  findCreation,
+  insertPage,
+  readCreationKey,
+  recordCreation,
+  requireNewPageDestination,
+} from "../page-creation.js";
 import type { SurfaceBodyDescriptor } from "@nibloft/surface";
 import { newUnreservedPageId, offlineSurfaceCreate, checkOfflineCreate, recordOfflineCreate } from "../surface-creation.js";
 import { surfaceDescriptor } from "../surface-store.js";
 import { surfaceReadLimit } from "../surface-reads.js";
 import { recheckRequest } from "../request-credentials.js";
 import { audit, personTarget } from "../audit.js";
+import { checkPageMove, writePageMove, writePageEdit } from "../page-editing.js";
 
 const contentBody = z.object({ markdown: z.string().max(2_000_000).optional(), content: z.unknown().optional() }).passthrough();
 
@@ -96,14 +96,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         })
       : undefined;
     const checkDestination = (tx: DbLike) => {
-      if (input.parentId) {
-        const { page: parent } = requirePageRole(tx, user.id, input.parentId, "editor");
-        if (parent.workspaceId !== input.workspaceId) throw notFound();
-        assertMayHaveChildren(parent);
-        if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.addRowInstead"));
-      } else {
-        requireWorkspaceRole(tx, user.id, input.workspaceId, CAN_CREATE_ROOT_PAGES);
-      }
+      requireNewPageDestination(tx, user.id, input);
       assertJsonPageType(tx, type, input.templateId, input.workspaceId);
       if (type && type !== "document" && (content.content !== undefined || content.markdown !== undefined))
         throw new HttpError(400, "validation", t("error.typedCreateContent"));
@@ -170,21 +163,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
           const previous = offline ? checkOfflineCreate(tx, offline) : findCreation(tx, receipt);
           if (previous) return { page: previous, created: false, stored: null };
           checkDestination(tx);
-          const page = tx
-            .insert(pages)
-            .values({
-              id: offline?.id ?? newUnreservedPageId(tx),
-              workspaceId: input.workspaceId,
-              parentId: input.parentId,
-              title: input.title,
-              icon: input.icon ?? null,
-              position: nextPosition(tx, input.workspaceId, input.parentId),
-              pageType: type === "document" ? null : type,
-              createdBy: user.id,
-            })
-            .returning()
-            .get();
-          initJsonBody(tx, page, offline?.initialSheetId);
+          const page = insertPage(tx, offline?.id ?? newUnreservedPageId(tx), user.id, { ...input, pageType: type }, offline?.initialSheetId);
           const stored = body ? writeInitialContent(tx, page.id, body) : null;
           if (stored) recordAgentVersion(tx, page.id, stored, user.id);
           if (offline) recordOfflineCreate(tx, offline);
@@ -460,12 +439,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const rowBefore = current.kind === "row" && current.parentId && input.title !== undefined ? rowSnapshot(db, current.parentId, current.id) : null;
     // A credit goes with its cover: a cover changed without one has none.
     const set = input.cover !== undefined ? { ...input, coverCredit: input.coverCredit ?? null } : { ...input, coverCredit: undefined };
-    const page = db
-      .update(pages)
-      .set({ ...set, updatedAt: new Date(), updatedBy: user.id })
-      .where(eq(pages.id, req.params.id))
-      .returning(pageMeta)
-      .get();
+    const page = writePageEdit(db, req.params.id, user.id, set);
     // The file of a cover tried and dropped doesn't stay in the storage.
     if (input.cover !== undefined && current.cover !== page.cover) await releaseCoverFile(db, app.config.dataDir, page.id, current.cover, page.cover);
     // Open editors of the page reconnect, and open it read-only (or editable again).
@@ -484,42 +458,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string } }>("/:id/move", async (req) => {
     const user = requireUser(req);
     const input = parseBody(movePageInput, req.body);
-    const { page } = requirePageRole(db, user.id, req.params.id, "full");
+    const { page: current } = requirePageRole(db, user.id, req.params.id, "full");
     assertPageTypeUnspecified(req.body);
-    if (page.kind === "row") throw new HttpError(400, "row_move", t("error.rowMove"));
-    const from = page.workspaceId;
-    const to = input.workspaceId ?? from;
-    const crossing = to !== from;
-    if (crossing) {
-      // Taking a page out of a space takes it away from its members: only those who can organise the space may,
-      // not someone it was only shared with. And it goes only into a space where they can add pages.
-      const fromRole = getWorkspaceRole(db, user.id, from);
-      if (!fromRole || !CAN_CREATE_ROOT_PAGES.includes(fromRole)) {
-        throw new HttpError(403, "space_move_source", t("error.moveSpaceSource"));
-      }
-      requireWorkspaceRole(db, user.id, to, CAN_CREATE_ROOT_PAGES);
-      // The desktop app's sync would delete the page from the server's old space before adding it to the new one,
-      // losing its history and shares: synced spaces are reorganised on the server, and the app follows.
-      if (isSyncedSpace(db, from) || isSyncedSpace(db, to)) throw new HttpError(409, "space_move_synced", t("error.moveSpaceSynced"));
-    }
-    if (input.parentId) {
-      const { page: parent, chain } = requirePageRole(db, user.id, input.parentId, "editor");
-      if (parent.workspaceId !== to) throw notFound();
-      assertMayHaveChildren(parent);
-      if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.moveIntoDatabase"));
-      if (chain.some((c) => c.id === page.id)) {
-        throw new HttpError(400, "cycle", t("error.moveCycle"));
-      }
-    } else if (!crossing) {
-      requireWorkspaceRole(db, user.id, page.workspaceId, CAN_CREATE_ROOT_PAGES);
-    }
-    const ids = crossing ? subtreeIds(db, page.id) : [];
-    db.transaction((tx) => {
-      if (crossing) moveSubtreeToSpace(tx, ids, from, to);
-      tx.update(pages).set({ parentId: input.parentId }).where(eq(pages.id, page.id)).run();
-      const moved = getPageMeta(tx, page.id)!;
-      placeAmongSiblings(tx, moved, input.index);
-    });
+    const plan = checkPageMove(db, user.id, current, input);
+    const { page, crossing, ids } = plan;
+    db.transaction((tx) => writePageMove(tx, plan, input));
     // Its link moves from the old parent to the end of the new parent's content.
     if (input.parentId !== page.parentId) {
       if (page.parentId) await unlinkChildPage(app.collab, db, page.parentId, page.id);
