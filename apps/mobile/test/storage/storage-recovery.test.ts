@@ -567,7 +567,7 @@ describe("namespace recovery and feature hooks", () => {
     const { files } = await fixture();
     const migration: Migration = {
       owner: "R02",
-      id: 100,
+      id: 103,
       statements: ["CREATE TABLE journal_probe(id INTEGER PRIMARY KEY AUTOINCREMENT, pending INTEGER NOT NULL, payload TEXT NOT NULL)"],
     };
     let damaged = false;

@@ -1,0 +1,634 @@
+import {
+  MOBILE_COMMAND_BATCH_MAX,
+  MOBILE_COMMAND_FUTURE_MS,
+  MOBILE_COMMAND_RETENTION_MS,
+  mobileCommandSchema,
+  type MobileCatalogEntry,
+  type MobileCommand,
+  type MobileCommandOutcome,
+  type MobileCommandTarget,
+} from "../reuse/contracts";
+import { ConnectionError } from "../connection/errors";
+import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
+import { frameKey, readCatalogState, readFrames } from "./catalog";
+import { compareEdit, equalValue, fieldValues, matchesIntent, projectedFields, type FieldValues } from "./editValues";
+import type { CommandContext, CommandDraft, LocalEffect, NotSent, PageFrame, SyncServices, SyncTransport } from "./types";
+
+export type Entry = {
+  id: string;
+  sequence: number;
+  command: MobileCommand;
+  effect: LocalEffect;
+  generation: string;
+  session: string;
+  state: "queued" | "sent" | "applied" | "not_sent";
+  reason: string | null;
+  receipt: MobileCommandOutcome | null;
+  receipt_visible: number;
+  wire_command: MobileCommand | null;
+  base_values: FieldValues;
+  review_values: FieldValues;
+};
+type EntryRow = Omit<Entry, "command" | "effect" | "receipt" | "wire_command" | "base_values" | "review_values"> & {
+  command: string;
+  effect: string;
+  receipt: string | null;
+  wire_command: string | null;
+  base_values: string;
+  review_values: string;
+};
+type CommandProof = {
+  id: string;
+  wire_id: string;
+  generation: string;
+  session: string;
+  target_id: string;
+  adopted_bases: string | null;
+};
+export type Dispatch = { entry: Entry; command: MobileCommand };
+
+const pending = (entry: Entry) => entry.state === "queued" || entry.state === "sent";
+const change = { table: "sync_outbox" };
+
+export function* readOutbox(tx: ReadTransaction, recovery = false): Task<Entry[]> {
+  const sql = recovery ? "SELECT * FROM sync_outbox WHERE state <> 'applied' ORDER BY sequence" : "SELECT * FROM sync_outbox ORDER BY sequence";
+  return (yield* tx.all<EntryRow>(sql)).map((row) => ({
+    ...row,
+    command: JSON.parse(row.command),
+    effect: JSON.parse(row.effect),
+    receipt: row.receipt ? JSON.parse(row.receipt) : null,
+    wire_command: row.wire_command ? JSON.parse(row.wire_command) : null,
+    base_values: JSON.parse(row.base_values),
+    review_values: JSON.parse(row.review_values),
+  }));
+}
+
+const unsent = "state IN ('queued', 'sent') OR (state = 'not_sent' AND reason IS NOT 'conflicted')";
+export const notSentFilter = "state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')";
+
+export const pendingSyncWork = {
+  owner: "R02",
+  query: `SELECT 1 FROM sync_outbox WHERE ${unsent} UNION ALL SELECT 1 FROM sync_detached_updates LIMIT 1`,
+  salvage: [
+    { table: "sync_outbox", columns: ["command", "effect", "reason"], where: unsent },
+    { table: "sync_detached_updates", columns: ["page_id", "operation_id", "bytes"] },
+  ],
+};
+
+export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent[] {
+  return entries.flatMap((entry) => {
+    if (entry.state !== "not_sent" && !(pending(entry) && entry.reason === "clock_skew")) return [];
+    const receiptTarget = entry.receipt && "current" in entry.receipt ? entry.receipt.current : undefined;
+    const current = {
+      ...fieldValues(receiptTarget),
+      ...projectedFields(frames, targetId(entry.command)),
+      ...entry.review_values,
+    };
+    return [{ command: entry.command, reason: entry.reason!, outcome: entry.receipt, values: compareEdit(entry.command, entry.base_values, current) }];
+  });
+}
+
+export function targetId(command: MobileCommand): string {
+  if ("id" in command.payload) return command.payload.id;
+  if ("source" in command.payload) {
+    return command.payload.source.kind === "block" ? command.payload.source.pageId : command.payload.source.rowId;
+  }
+  return ("rowId" in command.payload && command.payload.rowId) || command.payload.databaseId;
+}
+
+function creation(command: MobileCommand) {
+  return command.type === "page.create" || command.type === "row.create";
+}
+
+function uuid7(bytes: Uint8Array, time: number) {
+  if (bytes.length !== 16 || !Number.isSafeInteger(time) || time < 0 || time >= 2 ** 48) throw new RangeError("Invalid command clock or random data.");
+  for (let i = 5; i >= 0; i--) {
+    bytes[i] = time % 256;
+    time = Math.floor(time / 256);
+  }
+  bytes[6] = (bytes[6]! & 15) | 112;
+  bytes[8] = (bytes[8]! & 63) | 128;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+function payloadBytes(value: string) {
+  let count = 0;
+  for (const char of value) {
+    const point = char.codePointAt(0)!;
+    count += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+  }
+  return count;
+}
+
+const maxPayload = 256 * 1024;
+const batchBytes = (incarnation: string, commands: MobileCommand[]) => payloadBytes(JSON.stringify({ incarnation, commands }));
+
+export function* recoveryLocked(tx: ReadTransaction): Task<boolean> {
+  const [recovery] = yield* tx.all("SELECT 1 FROM sync_recovery");
+  return Boolean(recovery);
+}
+
+function* assertEditable(tx: ReadTransaction): Task<void> {
+  if (yield* recoveryLocked(tx)) throw new Error("Finish account recovery before editing.");
+}
+
+export async function enqueue(
+  replica: Replica,
+  services: SyncServices,
+  draft: CommandDraft,
+  effect: LocalEffect,
+  context?: CommandContext,
+  supersedes?: string,
+): Promise<string> {
+  const command = mobileCommandSchema.parse({ ...draft, id: uuid7(services.randomBytes(16), (services.now ?? Date.now)()) });
+  const serializedEffect = JSON.stringify(effect);
+  if (effect.create && (!creation(command) || effect.create.id !== targetId(command))) throw new Error("The new frame must match its command.");
+  const bases = Object.values(command.base);
+  const dependencyIds = [...new Set(command.dependsOn)];
+  if (dependencyIds.length !== command.dependsOn.length) throw new Error("Command dependencies must be unique.");
+  for (const base of bases) {
+    if (typeof base !== "string" && !dependencyIds.includes(base.commandId)) throw new Error("A base reference must be a command dependency.");
+  }
+
+  await replica.write(function* (tx) {
+    yield* assertEditable(tx);
+    const catalog = yield* readCatalogState(tx);
+    if (!catalog || replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
+    const {
+      session,
+      watermark: { incarnation },
+    } = catalog;
+    if ((bases.some((base) => typeof base === "string") && !context) || (context && (context.session !== session || context.generation !== incarnation))) {
+      throw new Error("The edit base belongs to a different sync session.");
+    }
+    if (batchBytes(incarnation, [command]) > maxPayload) throw new RangeError("The command exceeds the server's request limit.");
+    for (const id of dependencyIds) {
+      const [dependency] = yield* tx.all(
+        `SELECT id FROM sync_outbox WHERE id = ? AND state <> 'not_sent' AND generation = ? AND session = ?
+         UNION ALL SELECT id FROM sync_command_proofs WHERE id = ? AND generation = ? AND session = ?`,
+        [id, incarnation, session, id, incarnation, session],
+      );
+      if (!dependency) throw new Error("The prerequisite must be queued or confirmed in this sync session.");
+    }
+    if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
+    const observation = context && "target" in context ? (context.target as MobileCommandTarget) : undefined;
+    const base: FieldValues = {};
+    for (const [field, reference] of Object.entries(command.base)) {
+      if (typeof reference !== "string") continue;
+      const observed = observation?.id === targetId(command) ? observation.fields[field] : undefined;
+      if (observed?.revision === reference) base[field] = observed.value;
+    }
+    yield* tx.run(
+      change,
+      "INSERT INTO sync_outbox(sequence, id, command, effect, generation, session, state, base_values) VALUES (NULL, ?, ?, ?, ?, ?, 'queued', ?)",
+      [command.id, JSON.stringify(command), serializedEffect, incarnation, session, JSON.stringify(base)],
+    );
+  });
+  return command.id;
+}
+
+export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean> {
+  const result = yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
+  return result.changes > 0;
+}
+
+function* report(tx: WriteTransaction, id: string, reason: string): Task<void> {
+  yield* tx.run(change, "UPDATE sync_outbox SET state = 'not_sent', reason = ?, receipt_visible = 0 WHERE id = ?", [reason, id]);
+}
+
+const pageWritable = (page?: PageFrame) => page?.role === "full" || page?.role === "editor";
+
+async function canReplay(
+  command: MobileCommand,
+  frames: Map<string, MobileCatalogEntry>,
+  creates: Map<string, Entry>,
+  probeRow: (id: string) => Promise<boolean>,
+): Promise<boolean> {
+  const page = (id: string) => frames.get("page:" + id) as PageFrame | undefined;
+  const local = (id: string) => {
+    const entry = creates.get(id);
+    return entry && command.dependsOn.includes(entry.id);
+  };
+  const editor = (id: string) => pageWritable(page(id)) || Boolean(local(id));
+  const workspace = (id: string) => {
+    const frame = frames.get("space:" + id);
+    return frame?.type === "space" && (frame.role === "owner" || frame.role === "editor");
+  };
+  const row = (id: string) => (page(id) || local(id) ? editor(id) : probeRow(id));
+
+  switch (command.type) {
+    case "preferences.set":
+      return true;
+    case "history.restore":
+    case "content.import":
+    case "content.export":
+      return false;
+    case "page.create": {
+      const { parentId, workspaceId } = command.payload;
+      const parent = parentId && page(parentId);
+      return parentId ? editor(parentId) && (!parent || parent.workspaceId === workspaceId) : workspace(workspaceId);
+    }
+    case "page.rename":
+      return editor(command.payload.id);
+    case "page.move": {
+      const { id, parentId, workspaceId } = command.payload;
+      const source = page(id);
+      const prerequisite = creates.get(id)?.command;
+      const sourceSpace = source?.workspaceId ?? (prerequisite?.type === "page.create" ? prerequisite.payload.workspaceId : undefined);
+      if (!sourceSpace || (source?.role !== "full" && !local(id))) return false;
+      const destination = workspaceId ?? sourceSpace;
+      if (destination !== sourceSpace && (!workspace(sourceSpace) || !workspace(destination))) return false;
+      const parent = parentId && page(parentId);
+      return parentId ? editor(parentId) && (!parent || parent.workspaceId === destination) : workspace(destination);
+    }
+    case "row.create":
+      return editor(command.payload.databaseId);
+    case "row.setCells":
+      return editor(command.payload.databaseId) && (await row(command.payload.id));
+    case "button.press":
+    case "form.submit": {
+      const { source } = command.payload;
+      return source.kind === "block" ? editor(source.pageId) : editor(source.databaseId) && (await row(source.rowId));
+    }
+    case "automation.run":
+    case "automation.pause":
+    case "automation.resume":
+      return (
+        page(command.payload.databaseId)?.role === "full" && (!("rowId" in command.payload) || !command.payload.rowId || (await row(command.payload.rowId)))
+      );
+  }
+}
+
+export class ResetRequired extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
+
+/** The revisions endpoint accepts one ID. A pass probes each uncatalogued row once. */
+export function rowAccessProbe(transport: SyncTransport, context: CommandContext) {
+  const checked = new Map<string, Promise<boolean>>();
+  return (id: string) => {
+    let probe = checked.get(id);
+    if (!probe) {
+      probe = transport
+        .revisions(id, context.session)
+        .then((target) => {
+          if (target.incarnation !== context.generation) throw new ResetRequired("generation_changed");
+          return target.id === id;
+        })
+        .catch((error: unknown) => {
+          if (error instanceof ConnectionError && (error.details.status === 404 || error.details.serverCode === "target_trashed")) return false;
+          throw error;
+        });
+      checked.set(id, probe);
+    }
+    return probe;
+  };
+}
+
+const commandTime = (id: string) => Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+
+function sameContext(proof: CommandContext, context: CommandContext) {
+  return proof.session === context.session && proof.generation === context.generation;
+}
+
+/** Preserve the authored command. A changed wire dependency requires a new wire ID. */
+function resolveCommand(
+  entry: Entry,
+  context: CommandContext,
+  selected: Map<string, Dispatch>,
+  proofs: Map<string, CommandProof>,
+  newId: () => string,
+  now: number,
+) {
+  const { command } = entry;
+  const adopted = new Map<string, Record<string, string>>();
+  const ids = new Map<string, string>();
+  for (const id of command.dependsOn) {
+    const proof = proofs.get(id);
+    if (proof?.adopted_bases) adopted.set(id, JSON.parse(proof.adopted_bases));
+    else ids.set(id, selected.get(id)?.command.id ?? proof?.wire_id ?? id);
+  }
+  const base: MobileCommand["base"] = {};
+  for (const [field, value] of Object.entries(command.base)) {
+    if (typeof value === "string") {
+      const bound = sameContext(entry, context) ? entry.wire_command?.base[field] : undefined;
+      base[field] = typeof bound === "string" ? bound : value;
+    } else if (adopted.has(value.commandId)) {
+      const proof = proofs.get(value.commandId)!;
+      const revision = adopted.get(value.commandId)?.[field];
+      if (!revision || proof.target_id !== targetId(command)) return undefined;
+      base[field] = revision;
+    } else base[field] = { commandId: ids.get(value.commandId)! };
+  }
+  const resolved = { ...command, dependsOn: [...ids.values()], base };
+  const equivalent = (candidate: MobileCommand) =>
+    JSON.stringify([resolved.dependsOn, resolved.base]) === JSON.stringify([candidate.dependsOn, candidate.base]);
+  if (
+    entry.receipt?.outcome === "refused" &&
+    entry.receipt.reason === "clock_skew" &&
+    commandTime(entry.wire_command?.id ?? command.id) > now + MOBILE_COMMAND_FUTURE_MS
+  ) {
+    return { ...resolved, id: newId() };
+  }
+  if (entry.wire_command && sameContext(entry, context)) {
+    if (equivalent(entry.wire_command)) return entry.wire_command;
+    // The server binds a blocked command to its old bytes. Rebuild only once
+    // we know that attempt was blocked and therefore made no edit.
+    if (entry.receipt?.outcome !== "blocked") return undefined;
+    return { ...resolved, id: newId() };
+  }
+  return equivalent(command) ? command : { ...resolved, id: newId() };
+}
+
+export async function planBatch(
+  replica: Replica,
+  context: CommandContext,
+  probeRow: (id: string) => Promise<boolean>,
+  deferred: Set<string>,
+  services: SyncServices,
+  observeTarget: (id: string) => Promise<MobileCommandTarget | undefined>,
+  limit = MOBILE_COMMAND_BATCH_MAX,
+): Promise<Dispatch[]> {
+  const now = (services.now ?? Date.now)();
+  const { entries, frames, proofs } = await replica.readSnapshot(function* (tx) {
+    yield* assertEditable(tx);
+    return {
+      entries: yield* readOutbox(tx),
+      frames: new Map((yield* readFrames(tx)).map((frame) => [frameKey(frame), frame])),
+      proofs: new Map(
+        (yield* tx.all<CommandProof>("SELECT * FROM sync_command_proofs WHERE generation = ? AND session = ? AND expires_at > ?", [
+          context.generation,
+          context.session,
+          now,
+        ])).map((proof) => [proof.id, proof]),
+      ),
+    };
+  });
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const batch: Dispatch[] = [];
+  const selected = new Map<string, Dispatch>();
+  const creates = new Map(
+    entries.flatMap((entry) =>
+      entry.state === "applied" && proofs.has(entry.id) && creation(entry.command) ? [[targetId(entry.command), entry] as const] : [],
+    ),
+  );
+  const rejected = new Map<string, string>();
+  const observed = new Map<string, FieldValues>();
+  const delivered = new Set<string>();
+  const newId = () => uuid7(services.randomBytes(16), now);
+
+  for (const entry of entries) {
+    if (!pending(entry) || deferred.has(entry.id)) continue;
+    const { command, id } = entry;
+    const dependencies = command.dependsOn;
+    if (
+      dependencies.some(
+        (dependency) => !proofs.has(dependency) && (!byId.has(dependency) || byId.get(dependency)?.state === "not_sent" || rejected.has(dependency)),
+      )
+    ) {
+      rejected.set(id, "dependency_failed");
+      continue;
+    }
+    if (dependencies.some((dependency) => !proofs.has(dependency) && !selected.has(dependency))) continue;
+
+    const lineageChanged = !sameContext(entry, context);
+    const knownUnapplied =
+      entry.state === "queued" || entry.receipt?.outcome === "blocked" || (entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew");
+    const safeToRebind =
+      !Object.values(command.base).some((base) => typeof base === "string") &&
+      (creation(command) ||
+        (knownUnapplied && dependencies.length > 0 && (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells")));
+    if (!(await canReplay(command, frames, creates, probeRow))) {
+      rejected.set(id, "access_changed");
+      continue;
+    }
+
+    let rebased = entry;
+    if (lineageChanged && !safeToRebind) {
+      const comparison = compareEdit(command, entry.base_values, {});
+      const fields = Object.keys(comparison);
+      const target = fields.length ? await observeTarget(targetId(command)) : undefined;
+      const values = fieldValues(target);
+      if (target) observed.set(id, values);
+      const newSession = entry.generation === context.generation && entry.session !== context.session;
+      if (newSession && target && matchesIntent(compareEdit(command, entry.base_values, values), [...frames.values()])) {
+        delivered.add(id);
+        proofs.set(id, {
+          id,
+          wire_id: id,
+          generation: context.generation,
+          session: context.session,
+          target_id: target.id,
+          adopted_bases: JSON.stringify(Object.fromEntries(Object.entries(target.fields).map(([field, value]) => [field, value.revision]))),
+        });
+        continue;
+      }
+      const previous = entry.wire_command ?? command;
+      if (
+        !newSession ||
+        !target ||
+        !fields.every((field) => {
+          const before = previous.base[field];
+          const live = target.fields[field];
+          if (typeof before !== "string" || !live) return false;
+          // The signed body includes the field clock, target birth stamp and value hash.
+          // Match it exactly when the original delivery was uncertain.
+          const body = (token: string) => token.slice(0, token.lastIndexOf("."));
+          return (
+            body(before) === body(live.revision) ||
+            (knownUnapplied &&
+              before.split(".")[1] === live.revision.split(".")[1] &&
+              Object.hasOwn(entry.base_values, field) &&
+              equalValue(entry.base_values[field], live.value))
+          );
+        })
+      ) {
+        rejected.set(id, knownUnapplied ? "edit_base_requires_review" : "delivery_unconfirmed_after_reset");
+        continue;
+      }
+      rebased = {
+        ...entry,
+        command: {
+          ...command,
+          base: {
+            ...command.base,
+            ...Object.fromEntries(fields.map((field) => [field, target.fields[field]!.revision])),
+          },
+        },
+        wire_command: null,
+      };
+    }
+    const timestamp = commandTime(entry.wire_command?.id ?? id);
+    if (timestamp <= now - MOBILE_COMMAND_RETENTION_MS) {
+      rejected.set(id, entry.state === "sent" ? "delivery_unconfirmed_after_expiry" : "expired");
+      continue;
+    }
+
+    const resolved = resolveCommand(rebased, context, selected, proofs, newId, now);
+    const wire = resolved && rebased !== entry ? { ...resolved, id: newId() } : resolved;
+    if (!wire) {
+      rejected.set(id, "edit_base_requires_review");
+      continue;
+    }
+    if (batchBytes(context.generation, [wire]) > maxPayload) {
+      rejected.set(id, "content_too_large");
+      continue;
+    }
+    if (batchBytes(context.generation, [...batch.map((next) => next.command), wire]) > maxPayload) break;
+    const dispatch = { entry, command: wire };
+    batch.push(dispatch);
+    selected.set(id, dispatch);
+    if (creation(command)) creates.set(targetId(command), entry);
+    if (batch.length === limit) break;
+  }
+
+  await replica.write(function* (tx) {
+    yield* assertEditable(tx);
+    yield* tx.run({ table: "sync_command_proofs" }, "DELETE FROM sync_command_proofs WHERE expires_at <= ?", [now]);
+    for (const id of delivered) {
+      const proof = proofs.get(id)!;
+      const command = byId.get(id)!.command;
+      yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+        id,
+        proof.wire_id,
+        proof.generation,
+        proof.session,
+        proof.target_id,
+        "databaseId" in command.payload && typeof command.payload.databaseId === "string" ? command.payload.databaseId : null,
+        proof.adopted_bases,
+        now + MOBILE_COMMAND_RETENTION_MS,
+      ]);
+      yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ? AND state IN ('queued', 'sent')", [id]);
+    }
+    for (const [id, reason] of rejected) {
+      if (reason === "access_changed")
+        yield* tx.run(change, "UPDATE sync_outbox SET receipt = NULL, base_values = '{}', review_values = '{}' WHERE id = ?", [id]);
+      if (observed.has(id)) yield* tx.run(change, "UPDATE sync_outbox SET review_values = ? WHERE id = ?", [JSON.stringify(observed.get(id)), id]);
+      yield* report(tx, id, reason);
+    }
+    for (const { entry, command } of batch) {
+      const replaced = command.id !== (entry.wire_command?.id ?? entry.id);
+      yield* tx.run(change, "UPDATE sync_outbox SET state = 'sent', generation = ?, session = ?, wire_command = ?, reason = ?, receipt = ? WHERE id = ?", [
+        context.generation,
+        context.session,
+        JSON.stringify(command),
+        replaced ? null : entry.reason,
+        replaced || !entry.receipt ? null : JSON.stringify(entry.receipt),
+        entry.id,
+      ]);
+    }
+  });
+  return batch;
+}
+
+function adoptedCreate(dispatch: Dispatch, outcome: MobileCommandOutcome) {
+  return creation(dispatch.command) &&
+    outcome.outcome === "refused" &&
+    outcome.reason === "already_created" &&
+    outcome.current.id === targetId(dispatch.command)
+    ? outcome.current
+    : undefined;
+}
+
+export async function acknowledge(
+  replica: Replica,
+  batch: Dispatch[],
+  context: CommandContext,
+  response: { incarnation: string; outcomes: MobileCommandOutcome[] },
+  deferred: Set<string>,
+): Promise<void> {
+  if (
+    response.incarnation !== context.generation ||
+    response.outcomes.length !== batch.length ||
+    response.outcomes.some((outcome, i) => outcome.id !== batch[i]!.command.id)
+  )
+    throw new ConnectionError("malformed");
+
+  await replica.write(function* (tx) {
+    const holds = new Map<string, "retry" | "adopted">();
+    for (const [index, outcome] of response.outcomes.entries()) {
+      const dispatch = batch[index]!;
+      const { id } = dispatch.entry;
+      const adopted = adoptedCreate(dispatch, outcome);
+      if (adopted) holds.set(outcome.id, "adopted");
+      let hold =
+        (outcome.outcome === "refused" && outcome.reason === "clock_skew") || (outcome.outcome === "blocked" && outcome.reason === "dependency_missing")
+          ? ("retry" as const)
+          : undefined;
+      if (outcome.outcome === "blocked" && outcome.reason === "dependency_failed") {
+        const [outsideBatch] = yield* tx.all(
+          `SELECT 1 FROM sync_outbox WHERE state IN ('queued', 'sent') AND coalesce(json_extract(wire_command, '$.id'), id) = ?
+             AND coalesce(json_extract(wire_command, '$.id'), id) NOT IN (SELECT value FROM json_each(?))`,
+          [outcome.dependencyId, JSON.stringify(batch.map(({ command }) => command.id))],
+        );
+        const prerequisite = holds.get(outcome.dependencyId);
+        hold = prerequisite === "retry" || outsideBatch ? "retry" : undefined;
+        if (prerequisite === "adopted") {
+          holds.set(outcome.id, "adopted");
+          yield* tx.run(change, "UPDATE sync_outbox SET reason = ?, receipt = ? WHERE id = ?", [outcome.reason, JSON.stringify(outcome), id]);
+          continue;
+        }
+      }
+      if (hold) {
+        holds.set(outcome.id, hold);
+        yield* tx.run(change, "UPDATE sync_outbox SET reason = ?, receipt = ? WHERE id = ?", [
+          "reason" in outcome ? outcome.reason : null,
+          JSON.stringify(outcome),
+          id,
+        ]);
+        deferred.add(id);
+        continue;
+      }
+
+      const applied = outcome.outcome === "applied" || Boolean(adopted);
+      const reason = applied ? null : outcome.outcome === "conflicted" ? "conflicted" : "reason" in outcome ? outcome.reason : null;
+      const visible = applied || outcome.outcome === "conflicted";
+      yield* tx.run(change, "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = ? WHERE id = ?", [
+        applied ? "applied" : "not_sent",
+        reason,
+        JSON.stringify(outcome),
+        visible ? 1 : 0,
+        id,
+      ]);
+      if (applied) {
+        const payload = dispatch.command.payload;
+        const scope = "databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null;
+        yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+          id,
+          outcome.id,
+          context.generation,
+          context.session,
+          targetId(dispatch.command),
+          scope,
+          adopted ? JSON.stringify(Object.fromEntries(Object.entries(adopted.fields).map(([field, value]) => [field, value.revision]))) : null,
+          commandTime(outcome.id) + MOBILE_COMMAND_RETENTION_MS,
+        ]);
+      }
+    }
+  });
+}
+
+export async function reportContentFailure(replica: Replica, { entry }: Dispatch, reason: string) {
+  await replica.write((tx) => report(tx, entry.id, reason));
+}
+
+export async function restoreRejectedDispatch(replica: Replica, batch: Dispatch[]) {
+  await replica.write(function* (tx) {
+    for (const {
+      entry: { id, session, generation, state, wire_command, reason, receipt },
+    } of batch) {
+      yield* tx.run(change, "UPDATE sync_outbox SET state = ?, generation = ?, session = ?, wire_command = ?, reason = ?, receipt = ? WHERE id = ?", [
+        state,
+        generation,
+        session,
+        wire_command ? JSON.stringify(wire_command) : null,
+        reason,
+        receipt ? JSON.stringify(receipt) : null,
+        id,
+      ]);
+    }
+  });
+}

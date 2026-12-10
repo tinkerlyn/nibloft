@@ -1,0 +1,241 @@
+import {
+  MOBILE_CATALOG_FINGERPRINT_VERSION,
+  MOBILE_CATALOG_MAX_BASELINE_FRAMES,
+  mobileCatalogFingerprintInput,
+  type MobileCatalogEntry,
+  type MobileCatalogWatermark,
+} from "../reuse/contracts";
+import { ConnectionError } from "../connection/errors";
+import { purgePageData, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
+import type { CatalogCursor, CatalogState, CompleteChanges, SyncServices } from "./types";
+
+export function frameKey(frame: MobileCatalogEntry): string {
+  switch (frame.type) {
+    case "page":
+    case "space":
+      return frame.type + ":" + frame.id;
+    case "favorite":
+    case "recent":
+      return frame.type + ":" + frame.pageId;
+    case "sidebar":
+      return frame.type;
+  }
+}
+
+export function* readCatalogState(tx: ReadTransaction): Task<CatalogState | undefined> {
+  const [row] = yield* tx.all<{ watermark: string; cursor: string | null; session: string; reset: string | null }>("SELECT * FROM sync_catalog");
+  if (row) return { ...row, watermark: JSON.parse(row.watermark), cursor: row.cursor ? JSON.parse(row.cursor) : null };
+}
+
+export function* readFrames(tx: ReadTransaction): Task<MobileCatalogEntry[]> {
+  const rows = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames ORDER BY key");
+  return rows.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry);
+}
+
+export function* markReset(tx: WriteTransaction, reason: string): Task<void> {
+  yield* tx.run({ table: "sync_catalog" }, "UPDATE sync_catalog SET reset = ?", [reason]);
+}
+
+function* saveCatalogState(tx: WriteTransaction, session: string, watermark: MobileCatalogWatermark, cursor: CatalogCursor | null): Task<void> {
+  yield* tx.run(
+    { table: "sync_catalog" },
+    `INSERT INTO sync_catalog VALUES (1, ?, ?, ?, NULL)
+     ON CONFLICT(singleton) DO UPDATE SET watermark = excluded.watermark, cursor = excluded.cursor, session = excluded.session, reset = NULL`,
+    [JSON.stringify(watermark), cursor ? JSON.stringify(cursor) : null, session],
+  );
+}
+
+function* putFrame(tx: WriteTransaction, entry: MobileCatalogEntry): Task<void> {
+  const key = frameKey(entry);
+  yield* tx.run({ table: "sync_frames", key }, "INSERT INTO sync_frames VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET frame = excluded.frame", [
+    key,
+    JSON.stringify(entry),
+  ]);
+}
+
+type FilePurge = { kind: "blob" | "stage" | "cache"; id: string };
+
+function* schedulePurge(tx: WriteTransaction, kind: FilePurge["kind"], id: string): Task<void> {
+  yield* tx.run({ table: "sync_file_purges" }, "INSERT OR IGNORE INTO sync_file_purges VALUES (?, ?)", [kind, id]);
+}
+
+function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean): Task<void> {
+  if (removed)
+    yield* tx.run(
+      { table: "sync_detached_updates", key: pageId },
+      `INSERT OR IGNORE INTO sync_detached_updates(page_id, operation_id, bytes)
+     SELECT page_id, operation_id, bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0`,
+      [pageId],
+    );
+  if (removed) {
+    yield* tx.run(
+      { table: "sync_outbox", key: pageId },
+      `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}' WHERE
+         json_extract(receipt, '$.target.id') = ? OR json_extract(receipt, '$.current.id') = ? OR
+         json_extract(command, '$.payload.id') = ? OR json_extract(command, '$.payload.databaseId') = ?`,
+      [pageId, pageId, pageId, pageId],
+    );
+    yield* tx.run({ table: "sync_command_proofs", key: pageId }, "DELETE FROM sync_command_proofs WHERE target_id = ? OR scope_id = ?", [pageId, pageId]);
+    yield* tx.run(
+      { table: "sync_outbox", key: pageId },
+      `DELETE FROM sync_outbox WHERE state = 'applied' AND (
+        json_extract(command, '$.payload.id') = ? OR json_extract(command, '$.payload.databaseId') = ?
+      )`,
+      [pageId, pageId],
+    );
+  }
+  for (const hash of yield* purgePageData(tx, pageId, !removed)) yield* schedulePurge(tx, "blob", hash);
+  const stages = yield* tx.all<{ stage_id: string }>("SELECT stage_id FROM sync_page_staging WHERE page_id = ?", [pageId]);
+  for (const { stage_id } of stages) yield* schedulePurge(tx, "stage", stage_id);
+  yield* tx.run({ table: "sync_page_staging", key: pageId }, "DELETE FROM sync_page_staging WHERE page_id = ?", [pageId]);
+  yield* schedulePurge(tx, "cache", "");
+}
+
+export async function finishFilePurges(replica: Replica) {
+  const jobs = await replica.read<FilePurge>("SELECT kind, id FROM sync_file_purges ORDER BY kind, id");
+  for (const { kind, id } of jobs) {
+    if (kind === "blob") await replica.collectBlob(id);
+    else if (kind === "stage") await replica.discardDownloadedStaging(id);
+    else await replica.removeCaches();
+    await replica.write(function* (tx) {
+      yield* tx.run({ table: "sync_file_purges" }, "DELETE FROM sync_file_purges WHERE kind = ? AND id = ?", [kind, id]);
+    });
+  }
+}
+
+export async function replaceCatalog(
+  replica: Replica,
+  session: string,
+  watermark: MobileCatalogWatermark,
+  frames: MobileCatalogEntry[],
+  reauthenticated = false,
+) {
+  const kept = new Set(frames.map(frameKey));
+  if (frames.length !== watermark.frameCount || kept.size !== frames.length || !kept.has("sidebar")) throw new ConnectionError("malformed");
+  await replica.write(function* (tx) {
+    const previous = yield* readCatalogState(tx);
+    const changedGeneration = previous && previous.watermark.incarnation !== watermark.incarnation;
+    for (const frame of yield* readFrames(tx)) {
+      if (frame.type !== "page") continue;
+      const removed = !kept.has(frameKey(frame));
+      if (removed || changedGeneration || replica.restoredFromBackup) yield* purgePage(tx, frame.id, removed);
+    }
+    yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
+    for (const frame of frames) yield* putFrame(tx, frame);
+    yield* saveCatalogState(tx, session, watermark, null);
+    yield* clearVisibleReceipts(tx);
+    if (reauthenticated) {
+      yield* tx.run({ table: "sync_recovery" }, "DELETE FROM sync_recovery WHERE reason IN ('session_expired', 'needs_sign_in')");
+    }
+  });
+}
+
+function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
+  yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state = 'applied'");
+  yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1");
+}
+
+/** Associate staging with the authorization boundary before adding bytes to it. */
+export function* linkPageStaging(tx: WriteTransaction, pageId: string, stageId: string): Task<void> {
+  if (!/^[a-f0-9]{32}$/.test(stageId)) throw new TypeError("Expected a replica stage ID.");
+  yield* tx.run({ table: "sync_page_staging", key: pageId }, "INSERT OR IGNORE INTO sync_page_staging VALUES (?, ?)", [pageId, stageId]);
+}
+
+const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+export function base64url(bytes: Uint8Array): string {
+  let bits = 0;
+  let value = 0;
+  let result = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 6) {
+      bits -= 6;
+      result += alphabet[(value >>> bits) & 63];
+    }
+  }
+  if (bits) result += alphabet[(value << (6 - bits)) & 63];
+  return result;
+}
+
+function removedPositions(mask: string, count: number): number[] {
+  const bytes = new Uint8Array(Math.ceil(count / 8));
+  let bits = 0;
+  let value = 0;
+  let index = 0;
+  for (const char of mask) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) throw new ConnectionError("malformed");
+    value = (value << 6) | digit;
+    bits += 6;
+    if (bits >= 8) {
+      if (index >= bytes.length) throw new ConnectionError("malformed");
+      bits -= 8;
+      bytes[index++] = (value >>> bits) & 255;
+    }
+  }
+  if (index !== bytes.length || base64url(bytes) !== mask || (count % 8 && bytes[index - 1]! >>> (count % 8))) {
+    throw new ConnectionError("malformed");
+  }
+  const removed: number[] = [];
+  for (let i = 0; i < count; i++) if (bytes[i >> 3]! & (1 << (i % 8))) removed.push(i);
+  return removed;
+}
+
+export async function applyChanges(replica: Replica, session: string, frames: MobileCatalogEntry[], batch: CompleteChanges): Promise<boolean> {
+  const upserts = new Map<string, MobileCatalogEntry>();
+  const removed = new Map<string, MobileCatalogEntry>();
+  for (const change of batch.changes) {
+    if (change.type === "remove") {
+      if (upserts.size || removed.size) throw new ConnectionError("malformed");
+      for (const i of removedPositions(change.mask, frames.length)) removed.set(frameKey(frames[i]!), frames[i]!);
+      if (!removed.size) throw new ConnectionError("malformed");
+    } else {
+      const key = frameKey(change.entry);
+      if (upserts.has(key)) throw new ConnectionError("malformed");
+      upserts.set(key, change.entry);
+    }
+  }
+  const keys = new Set(frames.map(frameKey));
+  for (const key of removed.keys()) keys.delete(key);
+  for (const key of upserts.keys()) keys.add(key);
+  if (keys.size !== batch.watermark.frameCount || !keys.has("sidebar")) throw new ConnectionError("malformed");
+
+  // A page replacement in the same batch is an update. A missing page or an
+  // explicit role change can signal grant loss and calls for revalidation.
+  let verifyGrants = false;
+  await replica.write(function* (tx) {
+    for (const [key, frame] of removed) {
+      const replacement = upserts.get(key);
+      if (replacement) {
+        if ((frame.type === "page" || frame.type === "space") && replacement.type === frame.type && frame.role !== replacement.role) verifyGrants = true;
+        continue;
+      }
+      yield* tx.run({ table: "sync_frames", key }, "DELETE FROM sync_frames WHERE key = ?", [key]);
+      if (frame.type === "page") yield* purgePage(tx, frame.id, true);
+      if (frame.type === "page" || frame.type === "space") verifyGrants = true;
+    }
+    for (const frame of upserts.values()) yield* putFrame(tx, frame);
+    yield* saveCatalogState(tx, session, batch.watermark, batch.cursor);
+    yield* clearVisibleReceipts(tx);
+    if (verifyGrants) yield* markReset(tx, "access_changed");
+  });
+  return verifyGrants;
+}
+
+export async function fingerprints(frames: MobileCatalogEntry[], digest: SyncServices["digest"]): Promise<string | undefined> {
+  if (frames.length > MOBILE_CATALOG_MAX_BASELINE_FRAMES) return undefined;
+  const bytes = new Uint8Array(frames.length * 32);
+  // Limit concurrent native calls while preserving the exact baseline order.
+  for (let i = 0; i < frames.length; i += 64) {
+    const digests = await Promise.all(frames.slice(i, i + 64).map((frame) => digest(mobileCatalogFingerprintInput(frame))));
+    digests.forEach((value, j) => {
+      if (value.byteLength !== 32) throw new Error("Expected a SHA-256 digest.");
+      bytes.set(value, (i + j) * 32);
+    });
+  }
+  return base64url(bytes);
+}
+
+export const fingerprintVersion = MOBILE_CATALOG_FINGERPRINT_VERSION;

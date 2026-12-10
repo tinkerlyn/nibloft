@@ -21,7 +21,7 @@ const thirdIdentity = { ...testIdentity, canonicalOrigin: "https://clone.example
 const fourthIdentity = { ...testIdentity, instanceId: "0123456789abcdef0123456789abcdee" };
 const base = replicaMigrations[0]!;
 const feature: Migration = { owner: "R05", id: 400, statements: ["CREATE TABLE search_feature(id TEXT PRIMARY KEY)"] };
-const other: Migration = { owner: "R02", id: 100, statements: ["CREATE TABLE journal_feature(id TEXT PRIMARY KEY)"] };
+const other: Migration = { owner: "R02", id: 103, statements: ["CREATE TABLE journal_feature(id TEXT PRIMARY KEY)"] };
 
 export interface StorageFixture {
   files: ReplicaFiles;
@@ -202,7 +202,7 @@ export function storageCorpus(createFixture: () => Promise<StorageFixture>) {
         withFixture(async ({ files, sql }) => {
           const migrations = [...replicaMigrations, feature, other];
           const seq: number[][] = [];
-          for (const prefix of [0, 1, 2, 3]) {
+          for (let prefix = 0; prefix < migrations.length; prefix++) {
             const identity = { ...testIdentity, accountId: `prefix-${prefix}` };
             if (prefix) {
               const earlier = new ReplicaManager(sql, files, migrations.slice(0, prefix));
@@ -222,12 +222,7 @@ export function storageCorpus(createFixture: () => Promise<StorageFixture>) {
           }
           return seq;
         }),
-      [
-        [1, 2, 1000, 1001, 400, 100],
-        [1, 2, 1000, 1001, 400, 100],
-        [1, 2, 1000, 1001, 400, 100],
-        [1, 2, 1000, 1001, 400, 100],
-      ],
+      Array.from({ length: 9 }, () => [1, 2, 1000, 1001, 100, 101, 102, 400, 103]),
     );
 
     test(

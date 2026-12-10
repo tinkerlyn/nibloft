@@ -1,0 +1,47 @@
+import { mobileCatalogChangesSchema, mobileCatalogSnapshotSchema, mobileCommandResultsSchema, mobileCommandRevisionSchema } from "../reuse/contracts";
+import type { ConnectionClient, RequestOptions } from "../connection/client";
+import { mobileApiPrefix } from "../connection/client";
+import { ConnectionError, record } from "../connection/errors";
+import type { AccountIdentity } from "../connection/types";
+import type { SyncTransport } from "./types";
+
+export function connectionTransport(connection: ConnectionClient, identity: AccountIdentity): SyncTransport {
+  type Pinned = Awaited<ReturnType<ConnectionClient["pinAccount"]>>;
+  let pin: { id: string; account: Pinned } | undefined;
+
+  function pinned(session?: string) {
+    if (!pin || (session && pin.id !== session)) throw new ConnectionError("cancelled");
+    return pin.account;
+  }
+
+  async function request(account: Pinned, path: string, options?: RequestOptions): Promise<unknown> {
+    const response = await account.request(mobileApiPrefix + path, { maxResponseBytes: 4 * 1024 * 1024, ...options });
+    if (response.notModified || response.data === undefined) throw new ConnectionError("malformed");
+    return response.data;
+  }
+  return {
+    async session() {
+      const account = await connection.pinAccount(identity);
+      const current = record(await request(account, "/sessions/current"));
+      const id = record(current.session).id;
+      if (record(current.user).id !== identity.userId || typeof id !== "string" || !id) throw new ConnectionError("identity_mismatch");
+      pin = { id, account };
+      return id;
+    },
+    async snapshot(cursor, session) {
+      return mobileCatalogSnapshotSchema.parse(await request(pinned(session), "/catalog/snapshot" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : "")));
+    },
+    async changes(input, session) {
+      return mobileCatalogChangesSchema.parse(await request(pinned(session), "/catalog/changes", { method: "POST", body: input }));
+    },
+    async commands(input, session) {
+      return mobileCommandResultsSchema.parse(await request(pinned(session), "/commands", { method: "POST", body: input }));
+    },
+    async revisions(id, session) {
+      const route = id === "preferences" ? "/account/preferences" : "/commands/revisions?id=" + encodeURIComponent(id);
+      const target = mobileCommandRevisionSchema.parse(await request(pinned(session), route));
+      if (target.id !== id) throw new ConnectionError("malformed");
+      return target;
+    },
+  };
+}

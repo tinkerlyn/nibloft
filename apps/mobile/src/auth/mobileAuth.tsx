@@ -1,7 +1,16 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { Linking } from "react-native";
 import { browserAuth } from "../../modules/browser-auth";
-import { beginAuthorization, completeAuthorization, connectServer, profileKey, retryConnectionInitialization, useConnectionSnapshot } from "../connection";
+import {
+  accountKey,
+  beginAuthorization,
+  completeAuthorization,
+  connectServer,
+  profileKey,
+  retryConnectionInitialization,
+  useConnectionSnapshot,
+  type AccountIdentity,
+} from "../connection";
 import { allowsCustomScheme, AuthorizationFlow } from "./authorization";
 import { SignInScreen } from "./SignInScreen";
 
@@ -34,6 +43,32 @@ export function SignInRoute() {
       startup={{ ready, error: startupError, retry: retryConnectionInitialization }}
       focused={focused}
       onClose={navigation.canGoBack() ? () => navigation.goBack() : undefined}
+    />
+  );
+}
+
+export function ExpiredAccountSignIn({
+  identity,
+  signOutTitle,
+  signOutDisabled,
+  onSignOut,
+}: {
+  identity: AccountIdentity;
+  signOutTitle: string;
+  signOutDisabled: boolean;
+  onSignOut: () => void;
+}) {
+  const { ready, startupError, profiles, accounts } = useConnectionSnapshot();
+  const profile = profiles.find((entry) => profileKey(entry.profile) === profileKey(identity))?.profile;
+  const label = accounts.find((entry) => accountKey(entry.identity) === accountKey(identity))?.displayName ?? identity.userId;
+  return (
+    <SignInScreen
+      flow={flow}
+      accounts={accounts.map((entry) => entry.identity)}
+      reauthenticate={profile && { profile, account: identity }}
+      expiredAccount={{ identity, label, signOutTitle, signOutDisabled, signOut: onSignOut }}
+      startup={{ ready, error: startupError, retry: retryConnectionInitialization }}
+      focused
     />
   );
 }

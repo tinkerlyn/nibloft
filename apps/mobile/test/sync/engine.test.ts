@@ -1,0 +1,1163 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { MobileCatalogEntry, MobileCatalogWatermark, MobileCommand, MobileCommandOutcome } from "../../src/reuse/contracts";
+import { afterEach, describe, expect, it } from "vitest";
+import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
+import { apiError, ConnectionError } from "../../src/connection/errors";
+import { appendDocumentUpdate, compactDocument, putCursor, putSearchEntry } from "../../src/storage";
+import type { SqlDriver } from "../../src/storage/driver";
+import { ReplicaManager } from "../../src/storage/manager";
+import { SyncEngine, linkPageStaging, type CommandDraft, type SyncTransport } from "../../src/sync";
+import { targetId } from "../../src/sync/outbox";
+import { base64url } from "../../src/sync/catalog";
+import type { PageFrame } from "../../src/sync/types";
+import { nodeFiles, nodeSql } from "../storage/node-driver";
+import { testIdentity } from "../storage/storage.corpus";
+
+const generation = "a".repeat(32);
+const workspaceId = "workspace";
+const pageId = "page";
+const revision = "0.0." + "a".repeat(64) + "." + "b".repeat(64);
+const sidebar = { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null } as const;
+const space = { type: "space", id: workspaceId, name: "Space", kind: "personal", icon: null, role: "owner", order: 0 } as const;
+const page: PageFrame = {
+  type: "page",
+  id: pageId,
+  workspaceId,
+  parentId: null,
+  title: "Original",
+  icon: null,
+  pageType: null,
+  kind: "page",
+  role: "full",
+  position: 0,
+  tree: { section: "space", parentId: null, createdAt: 0, spaceRow: null, sharedGrant: null },
+};
+const draft = (title: string, id = pageId): CommandDraft => ({ type: "page.rename", payload: { id, title }, base: { title: revision }, dependsOn: [] });
+const create = (id = randomUUID(), dependencies: string[] = [], parentId = null as string | null): CommandDraft => ({
+  type: "page.create",
+  payload: { id, title: id, workspaceId, parentId, pageType: "document", linkInParent: false },
+  base: {},
+  dependsOn: dependencies,
+});
+const cleanups: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+async function fixture(driver = nodeSql) {
+  const root = await mkdtemp(join(tmpdir(), "nibloft-sync-"));
+  const files = nodeFiles(root);
+  const manager = new ReplicaManager(driver, files);
+  const { pendingSyncWork } = await import("../../src/sync/outbox");
+  manager.registerUnsentWork(pendingSyncWork);
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  let now = Date.now();
+  let rev = generation;
+  let seq = 0;
+  let session = "session-a";
+  let frames: MobileCatalogEntry[] = [page, { ...sidebar, hidden: [] }, space];
+  const calls: string[] = [];
+  const submissions: string[] = [];
+  const receipts = new Map<string, MobileCommandOutcome>();
+  const writes = new Map<string, number>();
+  let commandFault: ((commands: MobileCommand[]) => void) | undefined;
+  let loseReply = false;
+  let nextOutcome: ((command: MobileCommand) => MobileCommandOutcome | undefined) | undefined;
+  let faultAfterSnapshot: SyncTransport["changes"] | undefined;
+  let change: SyncTransport["changes"] | undefined;
+
+  const watermark = (): MobileCatalogWatermark => ({ incarnation: rev, seq: String(seq), frameCount: frames.length, proof: "a".repeat(43) });
+  const reply = (changes: Awaited<ReturnType<SyncTransport["changes"]>>["changes"] = []) => ({
+    cursor: { stream: "catalog" as const, generation: rev, position: "done" + seq },
+    more: false,
+    watermark: watermark(),
+    fingerprintVersion: 1 as const,
+    changes,
+  });
+  const transport: SyncTransport = {
+    async session() {
+      calls.push("session");
+      return session;
+    },
+    async snapshot() {
+      calls.push("snapshot");
+      return { entries: frames, watermark: watermark(), nextCursor: null };
+    },
+    async changes(input) {
+      calls.push("changes");
+      return change ? change(input) : faultAfterSnapshot ? faultAfterSnapshot(input) : reply();
+    },
+    async revisions(id) {
+      return { incarnation: rev, id, revision, fields: { title: { revision, value: page.title } } };
+    },
+    async commands({ commands }) {
+      calls.push("commands");
+      submissions.push(JSON.stringify(commands));
+      commandFault?.(commands);
+      const outcomes = commands.map((command): MobileCommandOutcome => {
+        const previous = receipts.get(command.id);
+        if (previous) return previous;
+        const outcome = nextOutcome?.(command) ?? { id: command.id, outcome: "applied", target: { id: targetId(command), fields: {}, revision } };
+        if (outcome.outcome === "applied") writes.set(command.id, (writes.get(command.id) ?? 0) + 1);
+        if (!(outcome.outcome === "refused" && outcome.reason === "clock_skew")) receipts.set(command.id, outcome);
+        return outcome;
+      });
+      if (loseReply) {
+        loseReply = false;
+        throw new ConnectionError("timeout");
+      }
+      return { incarnation: rev, outcomes };
+    },
+  };
+  async function open(identity = testIdentity) {
+    const replica = await manager.open(identity);
+    cleanups.push(() => replica.close());
+    const engine = SyncEngine.open(replica, {
+      transport,
+      randomBytes,
+      now: () => now,
+      digest: async (value) => createHash("sha256").update(value).digest(),
+      jitter: () => 0.5,
+    });
+    return { replica, engine };
+  }
+
+  return {
+    manager,
+    files,
+    open,
+    transport,
+    calls,
+    submissions,
+    writes,
+    reply,
+    watermark,
+    now: () => now,
+    advance: (ms: number) => {
+      now += ms;
+    },
+    setSession: (id: string) => {
+      session = id;
+    },
+    restore: () => {
+      rev = "b".repeat(32);
+      seq = 0;
+    },
+    setFrames: (next: MobileCatalogEntry[]) => {
+      frames = next;
+      seq++;
+    },
+    failCommand: (fault?: typeof commandFault) => {
+      commandFault = fault;
+    },
+    loseReply: () => {
+      loseReply = true;
+    },
+    outcomes: (outcome?: typeof nextOutcome) => {
+      nextOutcome = outcome;
+    },
+    changes: (fn?: typeof change) => {
+      change = fn;
+    },
+    faultAfterSnapshot: (fn?: typeof faultAfterSnapshot) => {
+      faultAfterSnapshot = fn;
+    },
+  };
+}
+const context = { generation, session: "session-a" };
+
+describe("sync journal", () => {
+  it("persists local projection and replays identical bytes after a lost reply and two reopens", async () => {
+    const f = await fixture();
+    let { replica, engine } = await f.open();
+    await engine.sync();
+    const id = await engine.enqueue(draft("Offline"), {}, context);
+    expect((await engine.readPageTree()).spaces[0]?.roots[0]?.page.title).toBe("Offline");
+    await replica.close();
+    ({ replica, engine } = await f.open());
+    expect((await engine.readPageTree()).spaces[0]?.roots[0]?.page.title).toBe("Offline");
+    f.loseReply();
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+    await replica.close();
+    ({ engine } = await f.open());
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.submissions).toEqual([f.submissions[0], f.submissions[0]]);
+    expect(f.writes.get(id)).toBe(1);
+    expect(await engine.readNotSent()).toEqual([]);
+  });
+
+  it("applies a complete paged change with its cursor and resumes from the committed watermark", async () => {
+    const f = await fixture();
+    let { replica, engine } = await f.open();
+    await engine.sync();
+    const changed = { ...page, title: "Second client" };
+    f.setFrames([changed, { ...sidebar, hidden: [] }, space]);
+    const stagedCursor = { stream: "catalog" as const, generation, position: "partial" };
+    let fail = true;
+    f.changes(async (input) => {
+      if ("cursor" in input && input.cursor.position === "partial") {
+        if (fail) throw new ConnectionError("offline");
+        return f.reply([{ type: "upsert", entry: changed }]);
+      }
+      if ("baseline" in input) {
+        expect(input.baseline).toHaveLength(128);
+        return { ...f.reply([{ type: "remove", mask: "AQ" }]), cursor: stagedCursor, watermark: null, more: true };
+      }
+      throw apiError(409, { error: "catalog_changes_retry", reason: "baseline_required" });
+    });
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "offline" });
+    expect((await engine.readPageTree()).spaces[0]?.roots[0]?.page.title).toBe("Original");
+    expect(await replica.read("SELECT cursor FROM sync_catalog")).toEqual([{ cursor: JSON.stringify({ stream: "catalog", generation, position: "done0" }) }]);
+    await replica.close();
+    ({ replica, engine } = await f.open());
+    fail = false;
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect((await engine.readPageTree()).spaces[0]?.roots[0]?.page.title).toBe("Second client");
+    expect(await replica.read("SELECT cursor FROM sync_catalog")).toEqual([{ cursor: JSON.stringify({ stream: "catalog", generation, position: "done1" }) }]);
+  });
+
+  it.each(["short removal mask", "watermark count mismatch", "backward watermark", "duplicate upsert", "missing final watermark"])(
+    "leaves the committed catalog and queue intact after a %s",
+    async (fault) => {
+      const f = await fixture();
+      const { engine, replica } = await f.open();
+      await engine.sync();
+      const id = await engine.enqueue(draft("Pending"), {}, context);
+      const changed = { ...page, title: "Bad delta" };
+      f.changes(async () => {
+        switch (fault) {
+          case "short removal mask":
+            return f.reply([{ type: "remove", mask: "A" }]);
+          case "watermark count mismatch":
+            return f.reply([{ type: "remove", mask: "AQ" }]);
+          case "backward watermark":
+            return { ...f.reply(), watermark: { ...f.watermark(), seq: "" } };
+          case "duplicate upsert":
+            return f.reply([
+              { type: "upsert", entry: changed },
+              { type: "upsert", entry: changed },
+            ]);
+          default:
+            return { ...f.reply(), watermark: null };
+        }
+      });
+      expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "malformed" });
+      expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id, state: "queued" }]);
+      expect((await replica.read<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = 'page:page'"))[0]?.frame).toContain("Original");
+      expect(f.submissions).toEqual([]);
+    },
+  );
+
+  it("rolls back frame mutations if writing the cursor fails", async () => {
+    let fail = false;
+    const driver: SqlDriver = {
+      ...nodeSql,
+      async open(directory) {
+        const db = await nodeSql.open(directory);
+        return {
+          ...db,
+          async run(sql, args) {
+            if (fail && sql.startsWith("INSERT INTO sync_catalog")) throw new Error("Injected cursor write fault");
+            return db.run(sql, args);
+          },
+        };
+      },
+    };
+    const f = await fixture(driver);
+    const { replica, engine } = await f.open();
+    await engine.sync();
+    const changed = { ...page, title: "Next" };
+    f.setFrames([changed, { ...sidebar, hidden: [] }, space]);
+    f.changes(async () =>
+      f.reply([
+        { type: "remove", mask: "AQ" },
+        { type: "upsert", entry: changed },
+      ]),
+    );
+    fail = true;
+    expect(await engine.sync()).toMatchObject({ phase: "retry" });
+    expect((await engine.readPageTree()).spaces[0]?.roots[0]?.page.title).toBe("Original");
+    expect((await replica.read<{ cursor: string }>("SELECT cursor FROM sync_catalog"))[0]?.cursor).toContain("done0");
+    fail = false;
+    f.advance(500);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect((await engine.readPageTree()).spaces[0]?.roots[0]?.page.title).toBe("Next");
+  });
+
+  it("splits stable FIFO batches by count and UTF-8 bytes", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const ids = [];
+    for (let i = 0; i < 51; i++) ids.push(await engine.enqueue(create()));
+    await engine.sync();
+    expect(f.submissions.map((body) => JSON.parse(body).length)).toEqual([50, 1]);
+    expect(f.submissions.flatMap((body) => JSON.parse(body).map(({ id }: MobileCommand) => id))).toEqual(ids);
+    for (let i = 0; i < 3; i++)
+      await engine.enqueue({
+        type: "row.setCells",
+        payload: { id: pageId, databaseId: pageId, values: { x: "😀".repeat(36_000) } },
+        base: {},
+        dependsOn: [],
+      });
+    await engine.sync();
+    expect(f.submissions.slice(2).map((body) => JSON.parse(body).length)).toEqual([1, 1, 1]);
+  });
+
+  it("coalesces overlapping passes and rejects a tampered receipt before acknowledging any command", async () => {
+    const f = await fixture();
+    const { replica, engine } = await f.open();
+    const first = engine.sync();
+    expect(engine.sync()).toBe(first);
+    await first;
+    const id = await engine.enqueue(draft("Queue"), {}, context);
+    f.outcomes(() => ({ id: randomUUID(), outcome: "refused", reason: "locked", message: "Locked" }));
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "malformed" });
+    expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id, state: "sent" }]);
+  });
+
+  it.each(["session_expired", "session_revoked", "needs_sign_in", "signed_out"] as const)("stops on %s and preserves untouched queue state", async (code) => {
+    const f = await fixture();
+    const { replica, engine } = await f.open();
+    await engine.sync();
+    const id = await engine.enqueue(draft("Queue"), {}, context);
+    const before = await replica.read("SELECT * FROM sync_outbox ORDER BY sequence");
+    f.failCommand(() => {
+      throw new ConnectionError(code);
+    });
+    expect(await engine.sync()).toEqual({ phase: "paused", reason: code });
+    expect(await replica.read("SELECT * FROM sync_outbox ORDER BY sequence")).toEqual(before);
+    expect(f.submissions).toHaveLength(1);
+    expect(f.submissions[0]).toContain(id);
+  });
+
+  it.each(["upgrade_required", "mobile_route_not_allowed", "custom_401"])("recovers from a transient %s with the same account and queue", async (code) => {
+    const f = await fixture();
+    const { replica, engine } = await f.open();
+    await engine.sync();
+    const id = await engine.enqueue(draft("Queued"), {}, context);
+    const error = code === "upgrade_required" ? apiError(426, { error: code }) : apiError(code === "mobile_route_not_allowed" ? 403 : 401, { error: code });
+    f.failCommand(() => {
+      throw error;
+    });
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: error.code });
+    expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id, state: "queued" }]);
+    f.failCommand();
+    f.advance(1000);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.writes.get(id)).toBe(1);
+    await replica.close();
+    const { engine: reopened } = await f.open();
+    expect(await reopened.signedIn()).toEqual({ phase: "idle" });
+    expect(f.submissions).toHaveLength(2);
+  });
+
+  it("keeps retained pages editable while a removal resnapshot is pending", async () => {
+    const f = await fixture();
+    const other: PageFrame = { ...page, id: "other", title: "Removed" };
+    f.setFrames([page, other, { ...sidebar, hidden: [] }, space]);
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    f.setFrames([page, { ...sidebar, hidden: [] }, space]);
+    f.changes(async () => f.reply([{ type: "remove", mask: "AQ" }]));
+    f.transport.snapshot = async () => {
+      throw new ConnectionError("throttled", { retryAfterMs: 2000 });
+    };
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "throttled" });
+    const id = await engine.enqueue(draft("Still editable"), {}, context);
+    expect((await engine.readPageTree()).spaces[0]?.roots.map(({ page }) => page.title)).toEqual(["Still editable"]);
+    expect(await engine.readLocalFields(pageId)).toEqual({ title: "Still editable" });
+    expect(await replica.read("SELECT key FROM sync_frames WHERE key = 'page:other'")).toEqual([]);
+    expect(f.writes.has(id)).toBe(false);
+  });
+
+  it.each([
+    [400, "validation", "validation"],
+    [413, "payload_limit", "content_too_large"],
+    [422, "unprocessable", "invalid_content"],
+  ] as const)("isolates content HTTP %i, holds dependants and sends independent work", async (status, code, reason) => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const bad = await engine.enqueue(create());
+    const dependent = await engine.enqueue(create(randomUUID(), [bad]));
+    const other = await engine.enqueue(create());
+    f.failCommand((commands) => {
+      if (commands.some((command) => command.id === bad)) throw apiError(status, { error: code });
+    });
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.writes.get(other)).toBe(1);
+    expect(f.submissions.slice(1).map((body) => JSON.parse(body).map(({ id }: MobileCommand) => id))).toEqual([[bad], [other]]);
+    expect((await engine.readNotSent()).map(({ command, reason }) => [command.id, reason])).toEqual([
+      [bad, reason],
+      [dependent, "dependency_failed"],
+    ]);
+  });
+
+  it("reuses one access probe for repeated edits of an uncatalogued row during a pass", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const revisions = f.transport.revisions;
+    let probes = 0;
+    f.transport.revisions = async (...args) => {
+      probes++;
+      return revisions(...args);
+    };
+    const id = randomUUID();
+    for (let i = 0; i < 53; i++)
+      await engine.enqueue({
+        type: "row.setCells",
+        payload: { id, databaseId: pageId, values: { x: i } },
+        base: {},
+        dependsOn: [],
+      });
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(probes).toBe(1);
+    expect(f.submissions.map((body) => JSON.parse(body).length)).toEqual([50, 3]);
+    expect(await engine.readLocalFields(id)).toEqual({});
+  });
+
+  it("ends a conflicted row's receipt overlay at the next pull while preserving its review record", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const row = randomUUID();
+    await engine.enqueue({
+      type: "row.setCells",
+      payload: { id: row, databaseId: pageId, values: { status: "Draft" } },
+      base: {},
+      dependsOn: [],
+    });
+    let pullingAfterReceipt = false;
+    f.outcomes(({ id }) => {
+      pullingAfterReceipt = true;
+      return { id, outcome: "conflicted", current: { id: row, revision, fields: { "p:status": { revision, value: "Server value" } } } };
+    });
+    f.changes(async () => {
+      if (pullingAfterReceipt) throw new ConnectionError("offline");
+      return f.reply();
+    });
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "offline" });
+    expect(await engine.readLocalFields(row)).toEqual({ "p:status": "Server value" });
+    f.changes();
+    f.advance(1000);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(await engine.readLocalFields(row)).toEqual({});
+    expect(await engine.readNotSent()).toMatchObject([{ reason: "conflicted" }]);
+  });
+
+  it("holds a child until its still-pending prerequisite is eligible for selection", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    f.advance(6 * 60_000);
+    const parent = await engine.enqueue(create());
+    f.advance(-6 * 60_000);
+    const child = await engine.enqueue(create(randomUUID(), [parent]));
+    const independent = await engine.enqueue(create());
+    f.outcomes(({ id }) => (id === parent ? { id, outcome: "refused", reason: "clock_skew", message: "Future" } : undefined));
+    // Leave the prerequisite unselected on the second pass. Keep the child pending.
+    f.failCommand((commands) => {
+      if (commands.length > 1) throw apiError(413, { error: "payload_limit" });
+    });
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "receipt_deferred" });
+    expect(f.writes.get(independent)).toBe(1);
+    expect(f.writes.has(child)).toBe(false);
+    expect(await engine.readNotSent()).toMatchObject([{ command: { id: parent }, reason: "clock_skew" }]);
+  });
+
+  it("rebinds a sent creation after restore when the original request never arrived", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const id = await engine.enqueue(create());
+    f.failCommand(() => {
+      throw new ConnectionError("timeout");
+    });
+    await engine.sync();
+    f.failCommand();
+    f.restore();
+    f.advance(1000);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.submissions[1]).toBe(f.submissions[0]);
+    expect(f.writes.get(id)).toBe(1);
+    expect(await engine.readNotSent()).toEqual([]);
+  });
+
+  it("keeps writable local Documents for retained pages and evicts old projections and cursors on restore", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    await replica.write(function* (tx) {
+      // A valid empty Yjs update is sufficient to construct the derived snapshot.
+      yield* appendDocumentUpdate(tx, { pageId, operationId: "remote", origin: "remote", bytes: Uint8Array.of(0, 0) });
+      yield* compactDocument(tx, pageId);
+      yield* appendDocumentUpdate(tx, { pageId, operationId: "offline", origin: "local", bytes: Uint8Array.of(0, 0) });
+      yield* putCursor(tx, { stream: "document", scope: pageId, cursor: "old", position: 1 });
+    });
+    f.restore();
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "offline" }]);
+    expect(await replica.read("SELECT * FROM document_snapshots")).toEqual([]);
+    expect(await replica.read("SELECT * FROM replica_cursors")).toEqual([]);
+    expect(await replica.read("SELECT * FROM sync_detached_updates")).toEqual([]);
+  });
+
+  it("forces a fresh snapshot after an install marker changes even within the same generation", async () => {
+    const f = await fixture();
+    let { engine, replica } = await f.open();
+    await engine.sync();
+    await replica.close();
+    // A new manager represents a new runtime and must read the marker again.
+    const marker = (await f.files.root()) + "/install-id";
+    await f.files.remove(marker);
+    const manager = new ReplicaManager(nodeSql, f.files);
+    replica = await manager.open(testIdentity);
+    cleanups.push(() => replica.close());
+    expect(replica.restoredFromBackup).toBe(true);
+    engine = SyncEngine.open(replica, { transport: f.transport, digest: async (value) => createHash("sha256").update(value).digest(), randomBytes });
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.calls.filter((call) => call === "snapshot")).toHaveLength(2);
+    expect(replica.restoredFromBackup).toBe(false);
+  });
+
+  it.each([
+    { ...context, session: "other-session" },
+    { ...context, generation: "b".repeat(32) },
+  ])("rejects a signed base from a different authorization context", async (wrong) => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    await expect(engine.enqueue(draft("Stale"), {}, wrong)).rejects.toThrow("different sync session");
+  });
+
+  it("does not start any transport operation while the recovery row is present", async () => {
+    const f = await fixture();
+    const { replica, engine } = await f.open();
+    await engine.sync();
+    const id = await engine.enqueue(draft("Unsent"), {}, context);
+    await replica.write((tx) => tx.run({ table: "sync_recovery" }, "INSERT INTO sync_recovery VALUES (1, 'sign_out', 'choice')"));
+    f.calls.length = 0;
+    expect(await engine.sync()).toEqual({ phase: "paused", reason: "account_recovery" });
+    expect(f.calls).toEqual([]);
+    expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id, state: "queued" }]);
+  });
+
+  it.each(["session", "generation"] as const)("rejects an otherwise live prerequisite proof from another %s", async (field) => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const prerequisite = await engine.enqueue(create());
+    await engine.sync();
+    const dependent = await engine.enqueue(draft("Dependent"), {}, context);
+    const dependentCommand = await replica.read<{ command: string }>("SELECT command FROM sync_outbox WHERE id = ?", [dependent]);
+    const command = { ...JSON.parse(dependentCommand[0]!.command), dependsOn: [prerequisite] };
+    await replica.write(function* (tx) {
+      yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET command = ? WHERE id = ?", [JSON.stringify(command), dependent]);
+      if (field === "session")
+        yield* tx.run({ table: "sync_command_proofs" }, "UPDATE sync_command_proofs SET session = 'foreign' WHERE id = ?", [prerequisite]);
+      else yield* tx.run({ table: "sync_command_proofs" }, "UPDATE sync_command_proofs SET generation = 'foreign' WHERE id = ?", [prerequisite]);
+    });
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.writes.has(dependent)).toBe(false);
+    expect(await engine.readNotSent()).toMatchObject([{ reason: "dependency_failed", command: { id: dependent } }]);
+  });
+
+  it("fences enqueue for an engine that reopened while the durable recovery row exists", async () => {
+    const f = await fixture();
+    let { engine, replica } = await f.open();
+    await engine.sync();
+    await replica.write((tx) => tx.run({ table: "sync_recovery" }, "INSERT INTO sync_recovery VALUES (1, 'session_expired', 'purge')"));
+    await replica.close();
+    ({ engine, replica } = await f.open());
+    await expect(engine.enqueue(draft("Forbidden local write"), {}, context)).rejects.toThrow("Finish account recovery");
+    expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+  });
+
+  it("hides and preserves held edits when an engine reopens behind the durable recovery fence", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const id = await engine.enqueue(draft("Held title"), {}, context);
+    f.outcomes(({ id }) => ({ id, outcome: "refused", reason: "locked", message: "Locked" }));
+    await engine.sync();
+    expect(await engine.readNotSent()).toMatchObject([{ command: { id }, reason: "locked" }]);
+    expect(await engine.readNotSentCount()).toBe(1);
+    const held = await replica.read("SELECT * FROM sync_outbox");
+    const recovery = new AccountRecovery(f.manager, testIdentity, journalForRecovery());
+    engine.freeze();
+    expect(await engine.readNotSent()).toEqual([]);
+    expect(await engine.readNotSentCount()).toBe(0);
+    await recovery.begin("session_expired", replica);
+    await replica.close();
+
+    const reopened = await f.open();
+    expect(reopened.engine).not.toBe(engine);
+    const calls = [...f.calls];
+    expect(await reopened.engine.readNotSent()).toEqual([]);
+    expect(await reopened.engine.readNotSentCount()).toBe(0);
+    await expect(reopened.engine.resubmitNotSent(id, { overwrite: true })).rejects.toThrow("Finish account recovery before editing.");
+    expect(await reopened.engine.discardNotSent(id)).toBe(false);
+    expect(await reopened.replica.read("SELECT * FROM sync_outbox")).toEqual(held);
+    expect(f.calls).toEqual(calls);
+  });
+
+  it.each(["page.rename", "page.move", "row.setCells"] as const)(
+    "reports current and intended values and requires overwrite for a held %s after lost delivery",
+    async (kind) => {
+      const f = await fixture();
+      const { engine } = await f.open();
+      await engine.sync();
+      const row = randomUUID();
+      const field = kind === "page.rename" ? "title" : kind === "page.move" ? "location" : "p:status";
+      const before = kind === "page.move" ? { workspaceId, parentId: null, position: 0 } : "Original";
+      const theirs = kind === "page.move" ? { workspaceId, parentId: "another-parent", position: 0 } : "Theirs";
+      const edit: CommandDraft =
+        kind === "page.rename"
+          ? draft("Mine")
+          : kind === "page.move"
+            ? { type: kind, payload: { id: pageId, parentId: null, index: 1 }, base: { [field]: revision }, dependsOn: [] }
+            : { type: kind, payload: { id: row, databaseId: pageId, values: { status: "Mine" } }, base: { [field]: revision }, dependsOn: [] };
+      const target = kind === "row.setCells" ? row : pageId;
+      f.transport.revisions = async (id) => ({ id, incarnation: f.watermark().incarnation, revision, fields: { [field]: { revision, value: before } } });
+      const first = await engine.enqueue(edit, {}, await engine.revisions(target));
+      f.loseReply();
+      await engine.sync();
+      expect(f.writes.get(first)).toBe(1);
+      const fresh = "1" + revision.slice(1);
+      f.restore();
+      f.transport.revisions = async (id) => ({
+        id,
+        incarnation: f.watermark().incarnation,
+        revision: fresh,
+        fields: { [field]: { revision: fresh, value: theirs } },
+      });
+      f.advance(1000);
+      await engine.sync();
+      const [held] = await engine.readNotSent();
+      expect(held).toMatchObject({ reason: "delivery_unconfirmed_after_reset", values: { [field]: { base: before, current: theirs } } });
+      expect(held?.values[field]?.intent).toEqual(kind === "page.move" ? { workspaceId, parentId: null, index: 1 } : "Mine");
+      await expect(engine.resubmitNotSent(first)).rejects.toThrow("confirm overwrite");
+      expect(f.submissions).toHaveLength(1);
+      const second = await engine.resubmitNotSent(first, { overwrite: true });
+      expect(second).not.toBe(first);
+      await engine.sync();
+      const sent = JSON.parse(f.submissions.at(-1)!)[0];
+      expect(sent).toMatchObject({ id: second, base: { [field]: fresh } });
+    },
+  );
+
+  it("clears a held record without another send when the server already has its intended value", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const id = await engine.enqueue(draft("Mine"), {}, await engine.revisions(pageId));
+    f.loseReply();
+    await engine.sync();
+    f.restore();
+    f.advance(1000);
+    await engine.sync();
+    f.transport.revisions = async (id) => ({ id, incarnation: f.watermark().incarnation, revision, fields: { title: { revision, value: "Mine" } } });
+    await expect(engine.resubmitNotSent(id)).resolves.toBeNull();
+    expect(await engine.readNotSentCount()).toBe(0);
+    expect(f.submissions).toHaveLength(1);
+  });
+
+  it("shows a clock-skew refusal and rebuilds the command after the wall clock is corrected", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const day = 24 * 60 * 60_000;
+    f.advance(day);
+    const id = await engine.enqueue(draft("Future"), {}, context);
+    f.outcomes(({ id }) => ({ id, outcome: "refused", reason: "clock_skew", message: "Clock" }));
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "receipt_deferred" });
+    expect(await engine.readNotSentCount()).toBe(1);
+    expect(await engine.readNotSent()).toMatchObject([{ command: { id }, reason: "clock_skew" }]);
+    f.outcomes();
+    f.advance(-day);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    const [rebuilt] = JSON.parse(f.submissions.at(-1)!);
+    expect(rebuilt).toMatchObject({ payload: { title: "Future" } });
+    expect(rebuilt.id).not.toBe(id);
+    expect(f.writes.has(id)).toBe(false);
+    expect(f.writes.get(rebuilt.id)).toBe(1);
+    expect(await engine.readNotSent()).toEqual([]);
+  });
+
+  it("observes, resubmits and discards individual held records", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const first = await engine.enqueue(draft("Resubmit"), {}, context);
+    const second = await engine.enqueue(draft("Discard"), {}, context);
+    f.outcomes(({ id }) => ({ id, outcome: "refused", reason: "locked", message: "Locked" }));
+    const counts: number[] = [];
+    const detach = engine.subscribeNotSent(() => {
+      void engine.readNotSentCount().then((count) => counts.push(count));
+    });
+    await engine.sync();
+    expect(await engine.readNotSentCount()).toBe(2);
+    expect((await engine.readNotSent()).map(({ command }) => command.id)).toEqual([first, second]);
+    const fresh = "1" + revision.slice(1);
+    f.transport.revisions = async (id) => ({ id, incarnation: generation, revision: fresh, fields: { title: { revision: fresh, value: "Live" } } });
+    const next = (await engine.resubmitNotSent(first, { overwrite: true }))!;
+    expect(next).not.toBe(first);
+    expect(await engine.readNotSentCount()).toBe(1);
+    expect(await engine.discardNotSent(next)).toBe(false);
+    expect(await engine.discardNotSent(second)).toBe(true);
+    expect(await engine.readNotSent()).toEqual([]);
+    const [row] = await replica.read<{ command: string }>("SELECT command FROM sync_outbox");
+    expect(JSON.parse(row!.command)).toMatchObject({ id: next, payload: { title: "Resubmit" }, base: { title: fresh } });
+    expect(counts).toContain(2);
+    detach();
+  });
+
+  it("prunes applied payloads and clears a former grant's settled receipt", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const applied = await engine.enqueue(draft("Applied title"), {}, context);
+    const conflicted = await engine.enqueue(draft("Authored title"), {}, context);
+    f.outcomes(({ id }) =>
+      id === conflicted
+        ? { id, outcome: "conflicted", current: { id: pageId, revision, fields: { title: { revision, value: "Private server title" } } } }
+        : undefined,
+    );
+    await engine.sync();
+    expect(await replica.read("SELECT id FROM sync_outbox ORDER BY sequence")).toEqual([{ id: conflicted }]);
+    expect(await replica.read("SELECT id FROM sync_command_proofs")).toEqual([{ id: applied }]);
+    expect((await engine.readNotSent())[0]?.outcome).toMatchObject({ outcome: "conflicted" });
+    f.setFrames([{ ...sidebar, hidden: [] }, space]);
+    f.changes(async (input) => ("cursor" in input ? f.reply([{ type: "remove", mask: "AQ" }]) : f.reply()));
+    await engine.sync();
+    expect(await engine.readNotSent()).toMatchObject([{ command: { id: conflicted, payload: { title: "Authored title" } }, outcome: null }]);
+    expect(await replica.read("SELECT id FROM sync_command_proofs")).toEqual([]);
+  });
+
+  it("respects Retry-After and retries an unknown error without dropping the command", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    await engine.enqueue(draft("Queue"), {}, context);
+    f.failCommand(() => {
+      throw new ConnectionError("api_error", { serverCode: "unexpected_code", retryAfterMs: 20_000 });
+    });
+    expect(await engine.sync()).toEqual({ phase: "retry", reason: "api_error", retryAt: f.now() + 20_000 });
+    expect(await engine.sync()).toMatchObject({ phase: "retry" });
+    expect(f.submissions).toHaveLength(1);
+    f.advance(20_000);
+    f.failCommand();
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.submissions).toEqual([f.submissions[0], f.submissions[0]]);
+  });
+
+  it("retains a skewed command and continues with independent work", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const first = await engine.enqueue(draft("Skew"), {}, context);
+    const second = await engine.enqueue(create());
+    f.outcomes(({ id }) => (id === first ? { id, outcome: "refused", reason: "clock_skew", message: "Clock" } : undefined));
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "receipt_deferred" });
+    expect(f.writes.get(second)).toBe(1);
+    expect(f.writes.has(first)).toBe(false);
+    f.outcomes();
+    f.advance(30_000);
+    await engine.sync();
+    expect(f.writes.get(first)).toBe(1);
+    expect(await engine.readNotSent()).toEqual([]);
+  });
+
+  it("fences stale bases and unknown deliveries while carrying untouched creations through a generation reset", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await engine.sync();
+    const sent = await engine.enqueue(draft("Lost"), {}, context);
+    f.loseReply();
+    await engine.sync();
+    const queued = await engine.enqueue(draft("Stale"), {}, context);
+    const newPage = await engine.enqueue(create());
+    f.restore();
+    f.advance(500);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.calls.filter((value) => value === "snapshot")).toHaveLength(2);
+    expect(f.writes.get(newPage)).toBe(1);
+    expect((await engine.readNotSent()).map(({ command, reason }) => [command.id, reason])).toEqual([
+      [sent, "delivery_unconfirmed_after_reset"],
+      [queued, "edit_base_requires_review"],
+    ]);
+  });
+
+  it("purges revoked pages and only unlinks files no other page owns before replay", async () => {
+    const f = await fixture();
+    const { replica, engine } = await f.open();
+    await engine.sync();
+    await engine.enqueue(draft("Lost grant"), {}, context);
+    const stage = await replica.createStaging();
+    const original = Uint8Array.of(1, 2, 3);
+    const hash = createHash("sha256").update(original).digest("hex");
+    await replica.appendStaging(stage, original);
+    await replica.publishBlob(stage, { hash, size: original.length, owner: pageId, hold: { kind: "page", id: pageId, reason: "offline_pin" } });
+    const extraStage = await replica.createStaging();
+    await replica.write(function* (tx) {
+      yield* linkPageStaging(tx, pageId, extraStage);
+      yield* putSearchEntry(tx, pageId, "title", "Private title");
+      yield* appendDocumentUpdate(tx, { pageId, operationId: "pending-doc", origin: "local", bytes: Uint8Array.of(1) });
+    });
+    f.setFrames([{ ...sidebar, hidden: [] }, space]);
+    f.changes(async (input) => {
+      if ("watermark" in input) return f.reply();
+      return f.reply([{ type: "remove", mask: base64url(Uint8Array.of(1)) }]);
+    });
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.submissions).toHaveLength(0);
+    expect((await engine.readNotSent())[0]?.reason).toBe("access_changed");
+    expect(await replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
+    expect(await replica.read("SELECT * FROM document_updates")).toEqual([]);
+    expect(await replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([{ operation_id: "pending-doc" }]);
+    expect(await replica.originalPath(hash)).toBeNull();
+    await expect(replica.stagingSize(extraStage)).rejects.toThrow();
+  });
+
+  it("rejects forged bases, unknown dependencies and oversize batches without creating local effects", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    await expect(engine.enqueue(draft("Wrong lineage"))).rejects.toThrow("different sync session");
+    await expect(engine.enqueue(create(randomUUID(), [randomUUID()]))).rejects.toThrow();
+    await expect(
+      engine.enqueue({ type: "row.setCells", payload: { id: pageId, databaseId: pageId, values: { x: "😀".repeat(70_000) } }, base: {}, dependsOn: [] }),
+    ).rejects.toThrow("request limit");
+    expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+  });
+});
+
+function journalForRecovery() {
+  let saved: RecoveryIntent | null = null;
+  return {
+    load: async () => saved,
+    save: async (intent: RecoveryIntent) => {
+      saved = intent;
+    },
+    remove: async () => {
+      saved = null;
+    },
+  };
+}
+
+describe("account recovery", () => {
+  it.each(["session_expired", "session_revoked"] as const)("hides populated catalog reads from the moment the engine freezes on %s", async (reason) => {
+    const f = await fixture();
+    const shared = { ...page, id: "shared-page", tree: { ...page.tree!, section: "shared" as const, sharedGrant: "grant" } };
+    f.setFrames([
+      page,
+      shared,
+      { ...sidebar, hidden: [] },
+      space,
+      { type: "favorite", pageId, order: 0 },
+      { type: "recent", pageId, order: 0, visitedAt: "2026-01-01T00:00:00Z" },
+    ]);
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    await engine.enqueue(draft("Written offline"), {}, await engine.revisions(pageId));
+    const visible = await engine.readPageTree();
+    expect(visible.spaces[0]?.roots[0]?.page.title).toBe("Written offline");
+    expect(visible.shared.map(({ page }) => page.id)).toEqual([shared.id]);
+    expect(visible.favorites.map(({ id }) => id)).toEqual([pageId]);
+    expect(visible.recents.map(({ id }) => id)).toEqual([pageId]);
+    expect(await engine.readLocalFields(pageId)).toEqual({ title: "Written offline" });
+
+    const expectLockedViews = async () => {
+      expect(await engine.readPageTree()).toEqual({ spaces: [], shared: [], favorites: [], recents: [], sidebar: undefined });
+      expect(await engine.readLocalFields(pageId)).toEqual({});
+    };
+    const recovery = new AccountRecovery(f.manager, testIdentity, journalForRecovery());
+    engine.freeze();
+    // The native hook freezes before writing the durable marker.
+    expect(await replica.read("SELECT 1 FROM sync_recovery")).toEqual([]);
+    await expectLockedViews();
+    await expect(engine.revisions(pageId)).rejects.toThrow("Finish account recovery before loading revisions.");
+    expect(await replica.read("SELECT key FROM sync_frames")).toHaveLength(6);
+
+    await recovery.begin(reason, replica);
+    expect(await recovery.finish()).toBe(false);
+    await expectLockedViews();
+    f.setSession("session-b");
+    let active = engine;
+    if (reason === "session_expired") {
+      expect(await recovery.getIntent()).toMatchObject({ phase: "reauth" });
+      const snapshot = f.transport.snapshot;
+      f.transport.snapshot = async (...args) => {
+        await expectLockedViews();
+        return snapshot(...args);
+      };
+      expect(await recovery.resumeAfterSignIn(testIdentity, engine)).toBe(true);
+    } else {
+      expect(await recovery.getIntent()).toMatchObject({ phase: "choice", scrubbed: true });
+      expect(await recovery.resumeAfterSignIn(testIdentity, engine)).toBe(false);
+      await expectLockedViews();
+      await recovery.confirmation(true);
+      expect(await recovery.discard()).toBe(true);
+      ({ engine: active } = await f.open());
+      expect(await active.signedIn()).toEqual({ phase: "idle" });
+    }
+
+    expect(await recovery.getIntent()).toBeNull();
+    await active.enqueue(draft("Title after sign-in"), {}, await active.revisions(pageId));
+    const restored = await active.readPageTree();
+    expect(restored.spaces[0]?.roots[0]?.page.title).toBe("Title after sign-in");
+    expect(restored.shared.map(({ page }) => page.id)).toEqual([shared.id]);
+    expect(restored.favorites.map(({ id }) => id)).toEqual([pageId]);
+    expect(restored.recents.map(({ id }) => id)).toEqual([pageId]);
+    expect(restored.sidebar).toEqual(sidebar);
+    expect(await active.readLocalFields(pageId)).toEqual({ title: "Title after sign-in" });
+  });
+
+  it("keeps the original replica locked until same-account reauthorization supplies a fresh snapshot", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const observation = await engine.revisions(pageId);
+    await engine.enqueue(draft("Written offline"), {}, observation);
+    const journal = journalForRecovery();
+    const recovery = new AccountRecovery(f.manager, testIdentity, journal);
+    await recovery.begin("session_expired", replica);
+    expect(await recovery.finish()).toBe(false);
+    expect(await recovery.getIntent()).toMatchObject({ phase: "reauth", expiredSession: context.session });
+    expect((await engine.readPageTree()).spaces).toEqual([]);
+    expect(await engine.readLocalFields(pageId)).toEqual({});
+    expect(await engine.readNotSent()).toEqual([]);
+    const calls = [...f.calls];
+    for (const other of [
+      { ...testIdentity, accountId: "other-account" },
+      { ...testIdentity, canonicalOrigin: "https://another.example.test" },
+      { ...testIdentity, instanceId: "f".repeat(32) },
+    ]) {
+      expect(await recovery.resumeAfterSignIn(other, engine)).toBe(false);
+      expect(f.calls).toEqual(calls);
+    }
+    expect(await recovery.resumeAfterSignIn(testIdentity, engine)).toBe(false);
+    expect(f.submissions).toEqual([]);
+    f.setSession("session-b");
+    const snapshot = f.transport.snapshot;
+    f.transport.snapshot = async (...args) => {
+      expect((await engine.readPageTree()).spaces).toEqual([]);
+      return snapshot(...args);
+    };
+    expect(await recovery.resumeAfterSignIn(testIdentity, engine)).toBe(true);
+    expect(f.calls.filter((call) => call === "snapshot")).toHaveLength(2);
+    expect(f.submissions).toHaveLength(1);
+    expect(await recovery.getIntent()).toBeNull();
+  });
+
+  it("leaves a recovery choice pending when the person decides later", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const stage = await replica.createStaging({ authored: true });
+    await replica.appendStaging(stage, Uint8Array.of(9));
+    const journal = journalForRecovery();
+    const recovery = new AccountRecovery(f.manager, testIdentity, journal);
+    await recovery.begin("sign_out", replica);
+    expect(await recovery.finish()).toBe(false);
+    await recovery.decideLater();
+    const reopened = new AccountRecovery(f.manager, testIdentity, journal);
+    expect(await reopened.finish()).toBe(false);
+    expect(await reopened.getIntent()).toMatchObject({ phase: "choice", deferred: true });
+    expect((await engine.readPageTree()).spaces).toEqual([]);
+    expect(await replica.stagingSize(stage)).toBe(1);
+    await reopened.decideLater(false);
+    expect(await reopened.getIntent()).toMatchObject({ phase: "choice", deferred: undefined });
+  });
+
+  it("signs out immediately when the only journal entry is a settled conflict for review", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    await engine.enqueue(draft("Mine"), {}, context);
+    f.outcomes(({ id }) => ({ id, outcome: "conflicted", current: { id: pageId, revision, fields: { title: { revision, value: "Theirs" } } } }));
+    await engine.sync();
+    expect(await engine.readNotSentCount()).toBe(1);
+    const choice = new AccountRecovery(f.manager, testIdentity, journalForRecovery());
+    await choice.begin("sign_out", replica);
+    expect(await choice.finish()).toBe(true);
+    expect(await choice.getIntent()).toBeNull();
+    await expect(replica.read("SELECT id FROM sync_outbox")).rejects.toThrow();
+  });
+
+  it("exports the unsent edit and excludes a settled conflict kept for review", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const conflict = await engine.enqueue(draft("Settled title"), {}, context);
+    f.outcomes(({ id }) => ({ id, outcome: "conflicted", current: { id: pageId, revision, fields: { title: { revision, value: "Theirs" } } } }));
+    await engine.sync();
+    expect(await engine.readNotSent()).toMatchObject([{ command: { id: conflict }, reason: "conflicted" }]);
+    const pending = await engine.enqueue(draft("Unsent title"), {}, context);
+    const recovery = new AccountRecovery(f.manager, testIdentity, journalForRecovery());
+    await recovery.begin("sign_out", replica);
+    expect(await recovery.finish()).toBe(false);
+    expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+    let exported: string | undefined;
+    expect(
+      await recovery.export(async (text) => {
+        exported = text;
+        return false;
+      }, String),
+    ).toBe(false);
+    const [summary, json] = exported!.split("\n\n");
+    expect(summary).toBe("1");
+    expect(JSON.parse(json!).commands).toMatchObject([{ command: { id: pending, payload: { title: "Unsent title" } } }]);
+  });
+
+  it("scrubs revoked replica projections and downloads before presenting a choice, and keeps authored work", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const pending = await engine.enqueue(draft("Authored title"), {}, context);
+    const authoredBytes = Uint8Array.of(1, 2, 3);
+    const downloadedBytes = Uint8Array.of(4, 5, 6);
+    const authored = createHash("sha256").update(authoredBytes).digest("hex");
+    const downloaded = createHash("sha256").update(downloadedBytes).digest("hex");
+    const stage = await replica.createStaging({ authored: true });
+    const download = await replica.createStaging();
+    await replica.appendStaging(stage, authoredBytes);
+    await replica.appendStaging(download, downloadedBytes);
+    await replica.publishBlob(stage, { hash: authored, size: 3, owner: pageId, pendingUploadId: "authored-upload" });
+    await replica.publishBlob(download, { hash: downloaded, size: 3, owner: pageId });
+    const downloadedStage = await replica.createStaging();
+    await replica.appendStaging(downloadedStage, downloadedBytes);
+    const authoredStage = await replica.createStaging({ authored: true });
+    await replica.appendStaging(authoredStage, authoredBytes);
+    await replica.write(function* (tx) {
+      yield* putSearchEntry(tx, pageId, "title", "Private projection");
+      yield* appendDocumentUpdate(tx, { pageId, operationId: "remote", bytes: Uint8Array.of(0, 0), origin: "remote" });
+      yield* compactDocument(tx, pageId);
+      yield* appendDocumentUpdate(tx, { pageId, operationId: "local", bytes: Uint8Array.of(0, 0), origin: "local" });
+      yield* putCursor(tx, { stream: "document", scope: pageId, cursor: "old", position: 1 });
+    });
+    let saved: RecoveryIntent | null = null;
+    const recovery = new AccountRecovery(f.manager, testIdentity, {
+      load: async () => saved,
+      save: async (intent) => {
+        saved = intent;
+      },
+      remove: async () => {
+        saved = null;
+      },
+    });
+    expect(await replica.read("SELECT text FROM replica_search WHERE replica_search MATCH ?", ["projection"])).toEqual([{ text: "Private projection" }]);
+    await recovery.begin("session_revoked", replica);
+    expect(await recovery.finish()).toBe(false);
+    expect(await recovery.getIntent()).toMatchObject({ phase: "choice", scrubbed: true });
+    expect(await replica.read("SELECT * FROM sync_frames")).toEqual([]);
+    expect(await replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
+    expect(await replica.read("SELECT text FROM replica_search WHERE replica_search MATCH ?", ["projection"])).toEqual([]);
+    expect(await replica.read("SELECT * FROM document_snapshots")).toEqual([]);
+    expect(await replica.read("SELECT * FROM replica_cursors")).toEqual([]);
+    expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id: pending }]);
+    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "local" }]);
+    expect(await replica.originalPath(downloaded)).toBeNull();
+    expect(await replica.originalPath(authored)).toBeTruthy();
+    await expect(replica.stagingSize(downloadedStage)).rejects.toThrow();
+    await expect(replica.stagingSize(authoredStage)).resolves.toBe(3);
+    await recovery.confirmation(true);
+    expect(await recovery.discard()).toBe(true);
+    await expect(replica.read("SELECT * FROM sync_frames")).rejects.toThrow();
+  });
+
+  it("exports a readable command file and never auto-discards work outside the export", async () => {
+    const f = await fixture();
+    f.manager.registerUnsentWork({
+      owner: "A03",
+      query: "SELECT 1 FROM preference_commands LIMIT 1",
+      salvage: [{ table: "preference_commands", columns: ["command"] }],
+    });
+    const { replica, engine } = await f.open();
+    await engine.sync();
+    const id = await engine.enqueue(draft("Saved copy"), {}, context);
+    await replica.write(function* (tx) {
+      yield* tx.run({ table: "preference_commands" }, "INSERT INTO preference_commands(id, field, lineage, incarnation, command) VALUES (?, ?, ?, ?, ?)", [
+        "preference-id",
+        "locale",
+        "session-a",
+        generation,
+        "{}",
+      ]);
+    });
+    let saved: RecoveryIntent | null = null;
+    const recovery = new AccountRecovery(f.manager, testIdentity, {
+      load: async () => saved,
+      save: async (intent) => {
+        saved = intent;
+      },
+      remove: async () => {
+        saved = null;
+      },
+    });
+    await recovery.begin("sign_out", replica);
+    await recovery.finish();
+    expect(
+      await recovery.export(
+        async (text) => {
+          const [summary, json] = text.split("\n\n");
+          expect(summary).toBe("Unsynced commands: 1");
+          expect(JSON.parse(json!).commands).toMatchObject([{ command: { id, payload: { title: "Saved copy" } } }]);
+          return true;
+        },
+        (count) => "Unsynced commands: " + count,
+      ),
+    ).toBe(true);
+    expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+    expect(await replica.read("SELECT id FROM preference_commands")).toEqual([{ id: "preference-id" }]);
+  });
+
+  it("reopens discard confirmation, refuses direct discard, and deletes only the selected account", async () => {
+    const f = await fixture();
+    let saved: RecoveryIntent | null = null;
+    const journal = {
+      load: async () => saved,
+      save: async (intent: RecoveryIntent) => {
+        saved = intent;
+      },
+      remove: async () => {
+        saved = null;
+      },
+    };
+    const other = { ...testIdentity, accountId: "other-account" };
+    const { replica, engine } = await f.open();
+    const b = await f.open(other);
+    await engine.sync();
+    await b.engine.sync();
+    const id = await engine.enqueue(draft("My draft"), {}, context);
+    const otherId = await b.engine.enqueue(draft("Their draft"), {}, context);
+    let recovery = new AccountRecovery(f.manager, testIdentity, journal);
+    await recovery.begin("sign_out", replica);
+    expect(await recovery.finish()).toBe(false);
+    await expect(recovery.discard()).rejects.toThrow("Confirm");
+    expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+    const result = await recovery.export(
+      async (text) => {
+        expect(text).toContain(id);
+        expect(text).not.toContain(otherId);
+        return false;
+      },
+      (count) => "Unsynced: " + count,
+    );
+    expect(result).toBe(false);
+    await recovery.confirmation(true);
+    await replica.close();
+    const { replica: reopened } = await f.open();
+    recovery = new AccountRecovery(f.manager, testIdentity, journal);
+    expect(await recovery.getIntent()).toMatchObject({ phase: "confirm" });
+    expect(await reopened.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
+    expect(await recovery.discard()).toBe(true);
+    expect(await recovery.getIntent()).toBeNull();
+    expect(await b.replica.read("SELECT id FROM sync_outbox")).toEqual([{ id: otherId }]);
+  });
+});

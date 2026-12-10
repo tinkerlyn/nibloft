@@ -1,3 +1,4 @@
+import type { AccountRecoveryReason } from "./types";
 import { ConnectionError, record } from "./errors";
 import { controlResponseLimit, defaultTimeoutMs, exchangeHttp, json, responseError, successful, type WireResponse, type WireTransport } from "./http";
 import { MOBILE_CLIENT_ID, type AccountIdentity, type ServerProfile } from "./types";
@@ -21,7 +22,7 @@ export type Credentials = {
 export type Catalog = {
   version?: 1;
   profiles: { profile: ServerProfile; retired: boolean }[];
-  accounts: { identity: AccountIdentity; status: "active" | "signed_out" | "needs_sign_in"; displayName?: string }[];
+  accounts: { identity: AccountIdentity; status: "active" | "signed_out" | "needs_sign_in"; displayName?: string; recoveryPending?: AccountRecoveryReason }[];
   pendingAuthorization?: { id: string; identity: AccountIdentity; displayName?: string };
 };
 

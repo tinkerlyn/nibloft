@@ -1,0 +1,70 @@
+import type { MobileCatalogEntry, MobileCommand, MobileCommandTarget } from "../reuse/contracts";
+
+export type FieldValue = MobileCommandTarget["fields"][string]["value"];
+export type FieldValues = Record<string, FieldValue>;
+export type EditComparison = Record<string, { intent: FieldValue; current?: FieldValue; base?: FieldValue }>;
+
+export function equalValue(a: FieldValue | undefined, b: FieldValue | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, i) => equalValue(value, b[i]));
+  }
+  return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((key) => equalValue(a[key], b[key]));
+}
+
+export function projectedFields(frames: MobileCatalogEntry[], id: string): FieldValues {
+  const page = frames.find((entry) => entry.type === "page" && entry.id === id);
+  if (page?.type !== "page") return {};
+  return { title: page.title, location: { workspaceId: page.workspaceId, parentId: page.parentId, position: page.position } };
+}
+
+export function fieldValues(target?: MobileCommandTarget): FieldValues {
+  return Object.fromEntries(Object.entries(target?.fields ?? {}).map(([field, observation]) => [field, observation.value]));
+}
+
+export function editedValues(command: MobileCommand, base: FieldValues): FieldValues {
+  switch (command.type) {
+    case "page.rename":
+      return { title: command.payload.title };
+    case "row.setCells":
+      return Object.fromEntries(Object.entries(command.payload.values).map(([field, value]) => ["p:" + field, value as FieldValue]));
+    case "page.move": {
+      const { parentId, workspaceId, index } = command.payload;
+      const previous = base.location;
+      const workspace = workspaceId ?? (previous && typeof previous === "object" && !Array.isArray(previous) ? previous.workspaceId : undefined);
+      return { location: { parentId, ...(typeof workspace === "string" && { workspaceId: workspace }), ...(index !== undefined && { index }) } };
+    }
+    default:
+      return {};
+  }
+}
+
+export function compareEdit(command: MobileCommand, base: FieldValues, current: FieldValues): EditComparison {
+  return Object.fromEntries(
+    Object.entries(editedValues(command, base)).map(([field, intent]) => [
+      field,
+      { intent, ...(Object.hasOwn(base, field) && { base: base[field] }), ...(Object.hasOwn(current, field) && { current: current[field] }) },
+    ]),
+  );
+}
+
+export function matchesIntent(comparison: EditComparison, frames: MobileCatalogEntry[]): boolean {
+  const entries = Object.entries(comparison);
+  return (
+    entries.length > 0 &&
+    entries.every(([field, { intent, current }]) => {
+      if (field !== "location") return equalValue(intent, current);
+      if (!intent || typeof intent !== "object" || Array.isArray(intent) || !current || typeof current !== "object" || Array.isArray(current)) return false;
+      if (current.parentId !== intent.parentId || current.workspaceId !== intent.workspaceId) return false;
+      if (typeof intent.index === "number" && current.position === intent.index) return true;
+      // A space owner sees the complete live sibling list for catalog pages.
+      const ownsSpace = frames.some((frame) => frame.type === "space" && frame.id === intent.workspaceId && frame.role === "owner");
+      if (!ownsSpace) return false;
+      const siblings = frames.filter(
+        (frame) => frame.type === "page" && frame.kind !== "row" && frame.workspaceId === intent.workspaceId && frame.parentId === intent.parentId,
+      );
+      return siblings.length > 0 && Number(current.position) === Math.min(typeof intent.index === "number" ? intent.index : Infinity, siblings.length - 1);
+    })
+  );
+}

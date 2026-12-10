@@ -1,0 +1,199 @@
+import { compareMobileCatalogSiblings, type MobileCatalogEntry, type MobileCommandTarget } from "../reuse/contracts";
+import { readCatalogState, readFrames } from "./catalog";
+import { readOutbox, targetId, type Entry } from "./outbox";
+import type { Replica } from "../storage";
+import type { PageFrame, SpaceFrame } from "./types";
+
+export type PageNode = { page: PageFrame; children: PageNode[] };
+export type PageTree = {
+  spaces: { space: SpaceFrame; roots: PageNode[] }[];
+  shared: PageNode[];
+  favorites: PageFrame[];
+  recents: PageFrame[];
+  sidebar: Extract<MobileCatalogEntry, { type: "sidebar" }> | undefined;
+};
+
+type FieldValue = MobileCommandTarget["fields"][string]["value"];
+type Fields = Record<string, FieldValue>;
+
+function receiptFields(entry: Entry): Fields | undefined {
+  const receipt = entry.receipt;
+  if (!receipt || !entry.receipt_visible) return;
+  const target = receipt.outcome === "applied" ? receipt.target : "current" in receipt ? receipt.current : undefined;
+  if (target?.id !== targetId(entry.command)) return;
+  return Object.fromEntries(Object.entries(target.fields).map(([field, state]) => [field, state.value]));
+}
+
+function pendingFields(entry: Entry): Fields | undefined {
+  if (entry.state !== "queued" && entry.state !== "sent") return;
+  const { command, effect } = entry;
+  switch (command.type) {
+    case "page.rename":
+      return { title: command.payload.title, ...effect.fields };
+    case "row.setCells":
+      return { ...Object.fromEntries(Object.entries(command.payload.values).map(([id, value]) => ["p:" + id, value as FieldValue])), ...effect.fields };
+    default:
+      return effect.fields ? { ...effect.fields } : undefined;
+  }
+}
+
+function patchPage(page: PageFrame, fields?: Fields): PageFrame {
+  if (!fields) return page;
+  const { title, icon, pageType, location } = fields;
+  const tuple = location && typeof location === "object" && !Array.isArray(location) ? location : undefined;
+  return {
+    ...page,
+    ...(typeof title === "string" && { title }),
+    ...((typeof icon === "string" || icon === null) && { icon }),
+    ...((typeof pageType === "string" || pageType === null) && { pageType }),
+    ...(typeof tuple?.workspaceId === "string" && { workspaceId: tuple.workspaceId }),
+    ...(typeof tuple?.position === "number" && { position: tuple.position }),
+    ...((typeof tuple?.parentId === "string" || tuple?.parentId === null) && {
+      parentId: tuple.parentId,
+      tree: page.tree && { ...page.tree, parentId: tuple.parentId },
+    }),
+  };
+}
+
+function implicitPage(entry: Entry, frames: MobileCatalogEntry[], pages: Map<string, PageFrame>): PageFrame | undefined {
+  const { command } = entry;
+  if (command.type !== "page.create") return;
+  const { id, workspaceId, parentId, title, icon, pageType } = command.payload;
+  const parent = parentId ? pages.get(parentId) : undefined;
+  const sidebar = frames.find((entry) => entry.type === "sidebar");
+  const space = frames.find((entry) => entry.type === "space" && entry.id === workspaceId);
+  const section = parent?.tree?.section ?? "space";
+  const treeParent = parentId === sidebar?.homePageId ? null : parent?.tree ? parentId : null;
+  let rank = -1;
+  for (const page of pages.values()) {
+    if (page.workspaceId === workspaceId && page.tree?.parentId === treeParent) rank = Math.max(rank, page.position);
+  }
+  return {
+    type: "page",
+    id,
+    workspaceId,
+    parentId,
+    title,
+    icon: icon ?? null,
+    pageType: pageType === "document" ? null : (pageType ?? null),
+    kind: "page",
+    role: parent?.role ?? (space?.type === "space" && space.role === "owner" ? "full" : "editor"),
+    position: rank + 1,
+    tree:
+      parent?.kind === "row"
+        ? null
+        : {
+            section,
+            parentId: treeParent,
+            createdAt: Number.parseInt(entry.id.slice(0, 8) + entry.id.slice(9, 13), 16),
+            spaceRow: null,
+            sharedGrant: null,
+          },
+  };
+}
+
+function overlay(frames: MobileCatalogEntry[], entries: Entry[]) {
+  const pages = new Map(frames.flatMap((frame) => (frame.type === "page" ? [[frame.id, frame] as const] : [])));
+  for (const entry of entries) {
+    const { command, effect } = entry;
+    const id = targetId(command);
+    const pending = entry.state === "queued" || entry.state === "sent";
+    const receipt = receiptFields(entry);
+    const page = pages.get(id) ?? ((pending || receipt) && (effect.create ?? implicitPage(entry, frames, pages)));
+    if (!page) continue;
+    if (pending && command.type === "page.move") {
+      const { workspaceId = page.workspaceId, parentId, index } = command.payload;
+      const siblings = [...pages.values()]
+        .filter((item) => item.id !== id && item.tree && item.workspaceId === workspaceId && item.tree.parentId === parentId)
+        .sort(compareMobileCatalogSiblings);
+      const position = index === undefined ? page.position : (siblings[index]?.position ?? (siblings.at(-1)?.position ?? 0) + 1) - 0.5;
+      const parent = parentId ? pages.get(parentId) : undefined;
+      const treeParent = parentId === parent?.id && parent.tree ? parentId : null;
+      const tree = page.tree && { ...page.tree, section: parent?.tree?.section ?? page.tree.section, parentId: treeParent };
+      pages.set(id, { ...page, workspaceId, parentId, position, tree });
+    } else {
+      pages.set(id, patchPage(page, receipt ?? pendingFields(entry)));
+    }
+  }
+  return pages;
+}
+
+function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>): PageTree {
+  const spaces = frames.filter((frame): frame is SpaceFrame => frame.type === "space").sort((a, b) => a.order - b.order);
+  const sections = new Map(spaces.map((space) => [space.id, { space, roots: [] as PageNode[] }]));
+  const shared: PageNode[] = [];
+  const nodes = new Map([...pages.values()].filter((page) => page.tree).map((page) => [page.id, { page, children: [] as PageNode[] }]));
+  // Detect cycles from pending moves without recursive tree walking.
+  const visited = new Set<string>();
+  const detached = new Set<string>();
+  for (const node of nodes.values()) {
+    const path = new Set<string>();
+    let cursor: PageNode | undefined = node;
+    while (cursor && !visited.has(cursor.page.id)) {
+      if (path.has(cursor.page.id)) {
+        detached.add(cursor.page.id);
+        break;
+      }
+      path.add(cursor.page.id);
+      cursor = nodes.get(cursor.page.tree!.parentId ?? "");
+    }
+    for (const id of path) visited.add(id);
+  }
+  for (const node of nodes.values()) {
+    const info = node.page.tree!;
+    const parent = info.parentId && nodes.get(info.parentId);
+    if (
+      parent &&
+      !detached.has(node.page.id) &&
+      parent.page.tree!.section === info.section &&
+      (info.section === "shared" || parent.page.workspaceId === node.page.workspaceId)
+    ) {
+      parent.children.push(node);
+    } else {
+      const roots = info.section === "shared" ? shared : sections.get(node.page.workspaceId)?.roots;
+      roots?.push(node);
+    }
+  }
+  const compare = (a: PageNode, b: PageNode) => compareMobileCatalogSiblings(a.page, b.page);
+  for (const node of nodes.values()) node.children.sort(compare);
+  for (const section of sections.values()) section.roots.sort(compare);
+  shared.sort(compare);
+  const orderedReferences = (type: "favorite" | "recent") =>
+    frames
+      .filter((entry): entry is Extract<MobileCatalogEntry, { type: "favorite" | "recent" }> => entry.type === type)
+      .sort((a, b) => a.order - b.order)
+      .flatMap(({ pageId }) => pages.get(pageId) ?? []);
+  return {
+    spaces: [...sections.values()],
+    shared,
+    favorites: orderedReferences("favorite"),
+    recents: orderedReferences("recent"),
+    sidebar: frames.find((entry) => entry.type === "sidebar"),
+  };
+}
+
+export async function readPageTree(replica: Replica, frozen = false): Promise<PageTree> {
+  if (frozen) return tree([], new Map());
+  const { frames, commands } = await replica.readSnapshot(function* (tx) {
+    const catalog = yield* readCatalogState(tx);
+    const recovery = yield* tx.all("SELECT 1 FROM sync_recovery");
+    if (recovery.length || !catalog || replica.restoredFromBackup) return { frames: [], commands: [] };
+    return { frames: yield* readFrames(tx), commands: yield* readOutbox(tx) };
+  });
+  return tree(frames, overlay(frames, commands));
+}
+
+export async function readLocalFields(replica: Replica, target: string): Promise<Fields> {
+  return replica.readSnapshot(function* (tx) {
+    const catalog = yield* readCatalogState(tx);
+    const recovery = yield* tx.all("SELECT 1 FROM sync_recovery");
+    if (recovery.length || !catalog || replica.restoredFromBackup) return {};
+    const entries = yield* readOutbox(tx);
+    const fields: Fields = {};
+    for (const entry of entries) {
+      if (targetId(entry.command) !== target) continue;
+      Object.assign(fields, receiptFields(entry), pendingFields(entry));
+    }
+    return fields;
+  });
+}

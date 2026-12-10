@@ -1,3 +1,4 @@
+import { authoredStages } from "./recovery";
 import { holdBlob, type BlobHold } from "./base/blobs";
 import type { Binding, ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
@@ -375,6 +376,15 @@ export class Replica {
     return this.#stage(id) + ".authored";
   }
 
+  async hasAuthoredStaging(): Promise<boolean> {
+    return this.#blob(() =>
+      this.#file(async () => {
+        for await (const _stage of authoredStages(this.#files, this.#layout)) return true;
+        return false;
+      }),
+    );
+  }
+
   async createStaging({ authored = false }: { authored?: boolean } = {}): Promise<string> {
     return this.#blob(() =>
       this.#file(async () => {
@@ -408,6 +418,41 @@ export class Replica {
         await this.#files.remove(this.#authoredStage(id));
       }),
     );
+  }
+
+  async discardDownloadedStaging(id: string): Promise<void> {
+    const path = this.#stage(id);
+    return this.#blob(() =>
+      this.#file(async () => {
+        if (!(await this.#files.exists(this.#authoredStage(id)))) await this.#files.remove(path);
+      }),
+    );
+  }
+
+  /** Run after the terminal storage transaction, with account producers fenced. */
+  async removeDownloadedFiles(): Promise<void> {
+    await this.#blob(async () => {
+      const kept = new Set(
+        (await this.#enqueue(this.#writes, () => this.#writer.all<{ hash: string }>("SELECT hash FROM replica_blobs"))).map(({ hash }) => hash),
+      );
+      await this.#file(async () => {
+        for (const hash of await this.#files.list(this.#layout.originals)) {
+          if (!kept.has(hash) && !(await this.#files.exists(child(this.#layout.authored, hash)))) {
+            await this.#files.remove(child(this.#layout.originals, hash));
+          }
+        }
+        for (const file of await this.#files.list(this.#layout.staging)) {
+          if (file.endsWith(".authored")) continue;
+          if (!stagingId.test(file) || !(await this.#files.exists(this.#authoredStage(file)))) {
+            await this.#files.remove(child(this.#layout.staging, file));
+          }
+        }
+        await this.#files.remove(this.#layout.caches);
+        await this.#files.mkdir(this.#layout.caches, true);
+      });
+    });
+    const checkpoint = await this.#enqueue(this.#writes, () => this.#checkpoint("TRUNCATE"));
+    if (checkpoint.busy) throw new ReplicaError("busy", "Retry clearing the recovery journal after readers finish.");
   }
 
   #publication(id: string): Promise<{ hash: string } | undefined> {

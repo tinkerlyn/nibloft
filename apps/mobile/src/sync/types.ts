@@ -1,0 +1,74 @@
+import type { EditComparison } from "./editValues";
+import type {
+  MobileCatalogChange,
+  MobileCatalogChanges,
+  MobileCatalogEntry,
+  MobileCatalogSnapshot,
+  MobileCatalogWatermark,
+  MobileChangeCursor,
+  MobileCommand,
+  MobileCommandBatch,
+  MobileCommandOutcome,
+  MobileCommandTarget,
+} from "../reuse/contracts";
+
+export type PageFrame = Extract<MobileCatalogEntry, { type: "page" }>;
+export type SpaceFrame = Extract<MobileCatalogEntry, { type: "space" }>;
+export type CatalogCursor = MobileCatalogChanges["cursor"];
+export type ChangesRequest = {
+  fingerprintVersion: 1;
+  baseline?: string;
+} & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
+
+export type CommandDraft = MobileCommand extends infer C ? (C extends MobileCommand ? Omit<C, "id"> : never) : never;
+export type CommandContext = { session: string; generation: string };
+export type RevisionObservation = CommandContext & { target: MobileCommandTarget };
+export type LocalEffect = {
+  /** JSON field values owned by this command, using the server's target and field names. */
+  fields?: Readonly<Record<string, MobileCommandTarget["fields"][string]["value"]>>;
+  /** The temporary frame for a new page or row. Its ID must match the command. */
+  create?: PageFrame;
+};
+
+export type NotSent = {
+  command: MobileCommand;
+  reason: string;
+  outcome: MobileCommandOutcome | null;
+  values: EditComparison;
+};
+
+export type SyncState =
+  | { phase: "idle" | "checking" | "snapshot" | "pulling" | "sending" }
+  | { phase: "reset"; reason: string }
+  | { phase: "paused"; reason: string }
+  | { phase: "retry"; reason: string; retryAt: number };
+
+export interface SyncTransport {
+  /** Revalidate the authenticated account and refresh an expired access credential. */
+  session(): Promise<string>;
+  snapshot(cursor?: string, session?: string): Promise<MobileCatalogSnapshot>;
+  changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
+  commands(input: MobileCommandBatch, session?: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
+  revisions(id: string, session?: string): Promise<MobileCommandTarget & { incarnation: string }>;
+}
+
+export type SyncServices = {
+  transport: SyncTransport;
+  digest: (text: string) => Promise<Uint8Array>;
+  randomBytes: (length: number) => Uint8Array;
+  now?: () => number;
+  jitter?: () => number;
+};
+
+export type CatalogState = {
+  watermark: MobileCatalogWatermark;
+  cursor: CatalogCursor | null;
+  session: string;
+  reset: string | null;
+};
+
+export type CompleteChanges = {
+  changes: MobileCatalogChange[];
+  watermark: MobileCatalogWatermark;
+  cursor: CatalogCursor;
+};

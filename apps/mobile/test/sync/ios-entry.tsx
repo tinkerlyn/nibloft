@@ -1,0 +1,55 @@
+import "../../src/runtime/install";
+import { registerRootComponent } from "expo";
+import { useEffect, useState } from "react";
+import { Text } from "react-native";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { connectionKeychain } from "../../modules/connection-keychain";
+import { beginAuthorization, completeAuthorization, connectServer } from "../../src/connection";
+import { MobileAppRoot } from "../../src/navigation/MobileApp";
+
+const fixtureScheme = "nibloft-r02-check://";
+
+async function authorize(issuer: string) {
+  const profile = await connectServer(issuer);
+  const { handle, authorizeUrl } = await beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+  const reply = await connectionKeychain.request(
+    "r02-approve",
+    issuer + "/__connection_check/approve?" + new URLSearchParams({ authorizeUrl }),
+    "GET",
+    {},
+    null,
+    8_000,
+  );
+  if ("error" in reply || reply.status !== 200) throw new Error("Local test sign-in failed");
+  await completeAuthorization(handle, JSON.parse(reply.body).callbackUrl);
+}
+
+function SyncCheck() {
+  const [message, setMessage] = useState("Connecting to the local sync fixture");
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const input = connectionKeychain.checkInput?.();
+    const issuer = input && (JSON.parse(input) as { issuer?: string }).issuer;
+    if (!issuer) {
+      setReady(true);
+      return;
+    }
+    void authorize(issuer).then(
+      () => setReady(true),
+      (error: unknown) => setMessage(error instanceof Error ? error.message : "Local fixture failed"),
+    );
+  }, []);
+  return (
+    <SafeAreaProvider>
+      {ready ? (
+        <MobileAppRoot fixtureScheme={fixtureScheme} />
+      ) : (
+        <SafeAreaView>
+          <Text>{message}</Text>
+        </SafeAreaView>
+      )}
+    </SafeAreaProvider>
+  );
+}
+
+registerRootComponent(SyncCheck);

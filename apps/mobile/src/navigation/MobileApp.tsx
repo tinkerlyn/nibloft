@@ -1,3 +1,4 @@
+import { RecoveryPresenter } from "../account/recovery/RecoveryPresenter";
 import { ThemedStatusBar } from "./ThemedStatusBar";
 import { AccountProvider, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { AccountScreen } from "../account/preferences/AccountScreen";
@@ -70,7 +71,9 @@ export function MobileAppRoot({ fixtureScheme }: { fixtureScheme?: string }) {
   return (
     <NavigationIndependentTree>
       <AccountProvider>
-        <AccountNavigation fixtureScheme={fixtureScheme} />
+        <RecoveryPresenter>
+          <AccountNavigation fixtureScheme={fixtureScheme} />
+        </RecoveryPresenter>
       </AccountProvider>
     </NavigationIndependentTree>
   );

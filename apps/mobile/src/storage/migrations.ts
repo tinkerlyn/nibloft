@@ -1,4 +1,5 @@
 import { preferencesMigration, preferenceRecoveryMigration } from "../account/preferences/migration";
+import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration } from "../sync/migrations";
 import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
@@ -24,7 +25,15 @@ export interface Migration {
 }
 
 // Append in release order. Version is the length of the released prefix, not a feature ID.
-export const replicaMigrations: readonly Migration[] = [baseMigration, abandonedUploadsMigration, preferencesMigration, preferenceRecoveryMigration];
+export const replicaMigrations: readonly Migration[] = [
+  baseMigration,
+  abandonedUploadsMigration,
+  preferencesMigration,
+  preferenceRecoveryMigration,
+  syncMigration,
+  syncRecoveryMigration,
+  syncReauthorizationMigration,
+];
 
 export function validateMigrations(migrations: readonly Migration[]): void {
   const nextId = new Map<string, number>();

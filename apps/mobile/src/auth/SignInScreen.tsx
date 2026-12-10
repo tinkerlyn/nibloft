@@ -21,6 +21,13 @@ import type { AuthorizationFlow, SignInSource } from "./authorization";
 import { authErrorMessage, authProgressMessage } from "./messages";
 
 type Reauthentication = { profile: ServerProfile; account: AccountIdentity };
+type ExpiredAccount = {
+  identity: AccountIdentity;
+  label: string;
+  signOutTitle: string;
+  signOutDisabled: boolean;
+  signOut: () => void;
+};
 
 export type SignInScreenProps = {
   flow: AuthorizationFlow;
@@ -32,9 +39,21 @@ export type SignInScreenProps = {
   onClose?: () => void;
   onSignedIn?: (account: AccountIdentity) => void;
   onSignOut?: (account: AccountIdentity) => void;
+  expiredAccount?: ExpiredAccount;
 };
 
-export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnect = [], startup, onClose, onSignedIn, onSignOut }: SignInScreenProps) {
+export function SignInScreen({
+  flow,
+  accounts,
+  focused,
+  reauthenticate,
+  reconnect = [],
+  startup,
+  onClose,
+  onSignedIn,
+  onSignOut,
+  expiredAccount,
+}: SignInScreenProps) {
   const scheme: Scheme = useColorScheme() === "dark" ? "dark" : "light";
   const { width } = useWindowDimensions();
   const anchor = useRef<ComponentRef<typeof View>>(null);
@@ -46,14 +65,16 @@ export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnec
   const [adding, setAdding] = useState(false);
   const [localError, setLocalError] = useState<string>();
   const [selectedReconnect, setSelectedReconnect] = useState<Reauthentication>();
-  const target = adding ? undefined : (reauthenticate ?? selectedReconnect);
   const busy = state.kind === "busy" || state.kind === "ready" || state.kind === "otherWindow";
-  const account = state.kind === "signedIn" ? state.account : undefined;
+  const signedIn = state.kind === "signedIn" ? state.account : undefined;
+  const signedInElsewhere = expiredAccount && signedIn && accountKey(signedIn) !== accountKey(expiredAccount.identity);
+  const target = adding && !signedInElsewhere ? undefined : (reauthenticate ?? selectedReconnect);
+  const account = signedInElsewhere ? undefined : signedIn;
   const error = localError ?? (state.kind === "error" ? authErrorMessage(state.code) : undefined);
   const serverLabel = state.kind === "ready" ? t("mobileAuth.serverReady", { server: state.issuer }) : undefined;
   const replacementNotice = state.kind === "confirmReplacement" ? t("mobileAuth.confirmReplacement", { server: state.issuer }) : undefined;
   const notice =
-    state.kind === "identityMismatch"
+    state.kind === "identityMismatch" || signedInElsewhere
       ? t("mobileAuth.identityMismatch")
       : state.kind === "confirmRedirect"
         ? t("mobileAuth.confirmRedirect", { server: state.origin })
@@ -128,7 +149,7 @@ export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnec
     flow.clear(owner);
   }
 
-  const title = target ? t("mobileAuth.reauth") : adding ? t("mobileAuth.addAccount") : t("mobileAuth.signIn");
+  const title = target || (expiredAccount && !adding) ? t("mobileAuth.reauth") : adding ? t("mobileAuth.addAccount") : t("mobileAuth.signIn");
   const heading = account ? t("mobileAuth.signedIn", { server: account.issuer }) : title;
 
   return (
@@ -153,6 +174,11 @@ export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnec
             </AuthMessage>
           )}
           {notice && <AuthMessage scheme={scheme}>{notice}</AuthMessage>}
+          {expiredAccount && (
+            <AuthMessage scheme={scheme}>
+              {t("mobileAuth.reconnectAccount", { account: expiredAccount.label, server: expiredAccount.identity.issuer })}
+            </AuthMessage>
+          )}
           {startup && !startup.ready && !busy ? (
             startupError ? (
               <>
@@ -210,13 +236,17 @@ export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnec
             </>
           ) : target ? (
             <>
-              <AuthMessage scheme={scheme}>{t("mobileAuth.reauthServer", { server: target.profile.issuer })}</AuthMessage>
+              {!expiredAccount && <AuthMessage scheme={scheme}>{t("mobileAuth.reauthServer", { server: target.profile.issuer })}</AuthMessage>}
               <AuthButton
                 title={t("mobileAuth.reauth")}
                 scheme={scheme}
                 primary
-                onPress={() => enter({ profile: target.profile, expectedAccount: target.account })}
+                onPress={() => {
+                  setAdding(false);
+                  enter(expiredAccount ? { profile: target.profile, privateSession: true } : { profile: target.profile, expectedAccount: target.account });
+                }}
               />
+              {expiredAccount && <AuthButton title={t("mobileAuth.addAccount")} scheme={scheme} onPress={addAnother} />}
             </>
           ) : custom ? (
             <>
@@ -276,6 +306,14 @@ export function SignInScreen({ flow, accounts, focused, reauthenticate, reconnec
                 }}
               />
             </>
+          )}
+          {expiredAccount && (
+            <AuthButton
+              title={expiredAccount.signOutTitle}
+              scheme={scheme}
+              disabled={busy || expiredAccount.signOutDisabled}
+              onPress={expiredAccount.signOut}
+            />
           )}
         </View>
       </ScrollView>

@@ -45,6 +45,22 @@ const messages = {
 
 export type ConnectionErrorCode = keyof typeof messages;
 
+const catalogReasons = {
+  catalog_reset: ["grants_changed", "snapshot_unavailable"],
+  catalog_changes_retry: ["baseline_required", "batch_changed", "batch_unavailable"],
+  catalog_changes_reset: ["generation_changed", "cursor_pruned", "cursor_ahead", "change_too_large"],
+  catalog_snapshot_only: ["catalog_too_large", "projection_budget"],
+  commands_reset: ["incarnation_changed"],
+} as const;
+
+type CatalogReason = (typeof catalogReasons)[keyof typeof catalogReasons][number];
+
+function catalogReason(error: unknown, reason: unknown): CatalogReason | undefined {
+  if (typeof error !== "string" || !Object.hasOwn(catalogReasons, error) || typeof reason !== "string") return;
+  const allowed: readonly string[] = catalogReasons[error as keyof typeof catalogReasons];
+  if (allowed.includes(reason)) return reason as CatalogReason;
+}
+
 export class ConnectionError extends Error {
   constructor(
     readonly code: ConnectionErrorCode,
@@ -56,7 +72,7 @@ export class ConnectionError extends Error {
       rejectedBeforeGrant?: boolean;
       delivery?: "unsent" | "unknown";
       serverCode?: string;
-      reason?: "access_denied";
+      reason?: "access_denied" | CatalogReason;
       /** Bounded server text for display only. Never use these fields to identify an account. */
       account?: { name?: string; email?: string };
     } = {},
@@ -90,7 +106,7 @@ const apiCodes: Record<string, ConnectionErrorCode> = {
 };
 
 export function apiError(status: number, body: unknown, retryAfterMs?: number, oauth = false): ConnectionError {
-  const { error, error_reason: reason } = record(body);
+  const { error, error_reason: reason, reason: resetReason, retryAfter } = record(body);
   const wireCode = oauth && error === "invalid_grant" ? reason : error;
   const known = typeof wireCode === "string" && Object.hasOwn(apiCodes, wireCode) ? apiCodes[wireCode] : undefined;
   let fallback: ConnectionErrorCode = "api_error";
@@ -105,7 +121,17 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
   const knownForStatus = status === 429 || status >= 500 ? undefined : known;
   return new ConnectionError(knownForStatus ?? fallback, {
     status,
-    retryAfterMs,
+    retryAfterMs:
+      retryAfterMs ??
+      (status === 409 &&
+      error === "catalog_snapshot_only" &&
+      Number.isSafeInteger(retryAfter) &&
+      typeof retryAfter === "number" &&
+      retryAfter > 0 &&
+      retryAfter <= 3600
+        ? retryAfter * 1000
+        : undefined),
+    ...(status === 409 && { reason: catalogReason(error, resetReason) }),
     ...(typeof error === "string" && /^[a-z0-9_]{1,64}$/.test(error) && { serverCode: error }),
     rejectedBeforeGrant: oauth && status === 429 && error === "too_many_requests",
   });

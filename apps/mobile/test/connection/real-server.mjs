@@ -85,11 +85,17 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
       app = await buildApp({ db, config });
       await app.ready();
       const expireAccess = () => db.$client.prepare("UPDATE mobile_device_sessions SET access_expires_at = 0").run();
+      let deviceOffline = false;
       let approve;
       let upgradeRequired = false;
       let preferenceMode;
       server.on("request", (req, res) => {
         const url = new URL(req.url, issuer);
+        if (deviceOffline && (url.pathname.startsWith(mobileApiPrefix) || url.pathname === "/api/mobile/discovery")) {
+          req.resume();
+          req.socket.destroy();
+          return;
+        }
         if (browserConsent && url.pathname === "/oauth/authorize") {
           if (req.method === "GET") {
             res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
@@ -220,7 +226,7 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
       });
       assert.equal(setup.status, 200, "Set up a fresh Nibloft database");
       const cookie = setup.headers["set-cookie"].find((item) => item.startsWith("nibloft_session=")).split(";", 1)[0];
-      approve = async (authorizeUrl) => {
+      approve = async (authorizeUrl, browserCookie = cookie) => {
         const url = new URL(authorizeUrl);
         assert.equal(url.origin, issuer);
         assert.equal(url.pathname, "/oauth/authorize");
@@ -241,13 +247,23 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
         const response = await transport({
           url: `${issuer}${mobileApiPrefix}/sessions/authorize`,
           method: "POST",
-          headers: { "content-type": "application/json", origin: issuer, cookie },
+          headers: { "content-type": "application/json", origin: issuer, cookie: browserCookie },
           body: JSON.stringify({ ...body, decision: "allow" }),
         });
         assert.equal(response.status, 200, "Approve a real S02 device authorization");
         return JSON.parse(response.body).redirectUrl;
       };
-      instances.push({ issuer, approve, expireAccess });
+      instances.push({
+        issuer,
+        approve,
+        expireAccess,
+        app,
+        cookie,
+        dataDir,
+        setOffline: (offline) => {
+          deviceOffline = offline;
+        },
+      });
     }
     const unused = createServer({ cert, key });
     unused.listen(0, "127.0.0.1");

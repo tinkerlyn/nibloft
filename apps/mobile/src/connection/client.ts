@@ -19,6 +19,7 @@ import {
   profileKey,
   validUserId,
   type AccountIdentity,
+  type AccountRecoveryReason,
   type AuthorizationOptions,
   type ConnectionSnapshot,
   type ConnectionState,
@@ -34,6 +35,10 @@ const profileLifetime = 60_000;
 const profileRevalidateAfter = 45_000;
 const rotationCooldown = 30_000;
 
+function terminalReason(error: ConnectionError): AccountRecoveryReason {
+  return error.code === "session_expired" || error.code === "session_revoked" ? error.code : "needs_sign_in";
+}
+
 export type RequestOptions = {
   method?: "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
@@ -45,6 +50,9 @@ export type RequestOptions = {
 };
 
 export type RequestResult<T> = { status: 304; etag?: string; notModified: true } | { status: number; etag?: string; notModified: false; data: T | undefined };
+
+export type { AccountRecoveryReason } from "./types";
+type BeforeAccountEnds = (identity: AccountIdentity, reason: AccountRecoveryReason) => Promise<void>;
 
 export type ConnectionDependencies = {
   vault: CredentialVault;
@@ -80,6 +88,7 @@ export class ConnectionClient {
   private readonly delay: (ms: number) => Promise<void>;
   private readonly jitter: () => number;
   private initialization?: Promise<void>;
+  private beforeAccountEnds?: BeforeAccountEnds;
   private mutations = Promise.resolve();
 
   constructor(private readonly deps: ConnectionDependencies) {
@@ -113,6 +122,10 @@ export class ConnectionClient {
     this.authorizationListeners.add(listener);
     return () => this.authorizationListeners.delete(listener);
   };
+
+  configureAccountRecovery(beforeAccountEnds: BeforeAccountEnds) {
+    this.beforeAccountEnds = beforeAccountEnds;
+  }
 
   initialize(): Promise<void> {
     this.initialization ??= this.restore()
@@ -150,13 +163,20 @@ export class ConnectionClient {
       if (credentials?.authorizationId === id) this.catalog = this.catalogWithStatus(identity, "active", displayName);
       await this.deps.vault.saveCatalog(this.catalog);
     }
-    for (const { identity, status } of this.catalog.accounts) {
+    let needsRecoverySave = false;
+    for (const entry of this.catalog.accounts) {
+      const { identity, status } = entry;
       const key = accountKey(identity);
       const credentials = await this.deps.vault.read(key);
       if (status !== "active" && credentials) await this.queueRevocationAndRemove(identity, key, credentials);
       const hasCredentials = status === "active" && credentials !== null;
+      if (status === "active" && !hasCredentials && this.beforeAccountEnds) {
+        this.catalog = this.catalogWithStatus(identity, "needs_sign_in", undefined, entry.recoveryPending ?? "needs_sign_in");
+        needsRecoverySave = true;
+      }
       this.accountStates.set(key, hasCredentials ? "offline" : status === "signed_out" ? "signed_out" : "needs_sign_in");
     }
+    if (needsRecoverySave) await this.deps.vault.saveCatalog(this.catalog).catch(() => undefined);
     this.publish();
   }
 
@@ -318,6 +338,16 @@ export class ConnectionClient {
     return this.checkedProfile(identity);
   }
 
+  /** Keep a multi-request operation on one authorization, through token rotations. */
+  async pinAccount(identity: AccountIdentity) {
+    await this.initialize();
+    const account = { ...identity };
+    const revision = this.revisions.get(accountKey(account)) ?? 0;
+    return {
+      request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
+    };
+  }
+
   async checkAccount(identity: AccountIdentity): Promise<void> {
     await this.initialize();
     const key = accountKey(identity);
@@ -344,7 +374,7 @@ export class ConnectionClient {
     const queued = await this.mutate(async () => {
       if (!this.catalog.accounts.some((entry) => accountKey(entry.identity) === key)) return false;
       const credentials = await this.deps.vault.read(key);
-      await this.setAccountStatus(identity, "signed_out");
+      await this.endAccountStatus(identity, "signed_out", "sign_out");
       this.bump(key);
       this.setAccountState(key, "signed_out");
       if (!credentials) return false;
@@ -354,12 +384,18 @@ export class ConnectionClient {
     if (queued) await this.retryPendingRevocations().catch(() => undefined);
   }
 
-  private async request<T>(identity: AccountIdentity, path: string, options: RequestOptions = {}, asset?: AssetOperation): Promise<RequestResult<T>> {
+  private async request<T>(
+    identity: AccountIdentity,
+    path: string,
+    options: RequestOptions = {},
+    asset?: AssetOperation,
+    pinnedRevision?: number,
+  ): Promise<RequestResult<T>> {
     await this.initialize();
     assertActive(options.signal);
     this.assertScope(identity.issuer, requestAddress(identity.issuer, path, this.allowLoopbackHttp));
     const key = accountKey(identity);
-    const revision = this.revisions.get(key) ?? 0;
+    const revision = pinnedRevision ?? this.revisions.get(key) ?? 0;
     let credentials = await this.readActive(key, revision);
     if (this.accountStates.get(key) === "offline") this.setAccountState(key, "connecting");
     const method = options.method ?? "GET";
@@ -383,11 +419,11 @@ export class ConnectionClient {
       }
       if (response.status !== 304 && !successful(response.status)) {
         const error = responseError(response);
-        if (isTerminal(error)) await this.invalidate(identity, key, revision, credentials.accessToken);
+        if (isTerminal(error)) await this.invalidate(identity, key, revision, credentials.accessToken, terminalReason(error));
         if (error.code === "credential_rejected" && (refreshed || this.recentRotation(credentials))) {
           const rejections = (this.freshRejections.get(key) ?? 0) + 1;
           this.freshRejections.set(key, rejections);
-          if (rejections >= 3) await this.invalidate(identity, key, revision, credentials.accessToken, true);
+          if (rejections >= 3) await this.invalidate(identity, key, revision, credentials.accessToken, "needs_sign_in", true);
         }
         throw error;
       }
@@ -555,7 +591,7 @@ export class ConnectionClient {
         });
       } catch (error) {
         if (!(error instanceof ConnectionError)) throw error;
-        if (isTerminal(error)) await this.invalidate(identity, key, revision, credentials.accessToken);
+        if (isTerminal(error)) await this.invalidate(identity, key, revision, credentials.accessToken, terminalReason(error));
         const wait = this.retryDelay(error, attempt);
         const definitelyRejected = definitelyUnspent && (error.details.rejectedBeforeGrant === true || error.details.delivery === "unsent");
         definitelyUnspent = false;
@@ -669,17 +705,17 @@ export class ConnectionClient {
     return credentials;
   }
 
-  private async invalidate(identity: AccountIdentity, key: string, revision: number, rejectedAccess: string, revoke = false) {
+  private async invalidate(identity: AccountIdentity, key: string, revision: number, rejectedAccess: string, reason: AccountRecoveryReason, revoke = false) {
     await this.mutate(async () => {
       if (!this.revisionIs(key, revision)) return;
       const credentials = await this.deps.vault.read(key);
       if (credentials?.accessToken !== rejectedAccess) return;
-      await this.setAccountStatus(identity, "needs_sign_in");
+      await this.endAccountStatus(identity, "needs_sign_in", reason);
       this.bump(key);
       this.setAccountState(key, "needs_sign_in");
       if (revoke) await this.queueRevocationAndRemove(identity, key, credentials);
       else await this.deps.vault.remove(key);
-    });
+    }).catch(() => undefined);
   }
 
   private bump(key: string) {
@@ -713,16 +749,48 @@ export class ConnectionClient {
     this.catalog = catalog;
   }
 
-  private setAccountStatus(identity: AccountIdentity, status: Catalog["accounts"][number]["status"]) {
-    return this.save(this.catalogWithStatus(identity, status));
+  async acknowledgeAccountRecovery(identity: AccountIdentity, reason: AccountRecoveryReason) {
+    await this.initialize();
+    await this.mutate(async () => {
+      const key = accountKey(identity);
+      const accounts = this.catalog.accounts.map((entry) =>
+        accountKey(entry.identity) === key && entry.recoveryPending === reason ? { ...entry, recoveryPending: undefined } : entry,
+      );
+      await this.save({ ...this.catalog, accounts });
+      this.publish();
+    });
   }
 
-  private catalogWithStatus(identity: AccountIdentity, status: Catalog["accounts"][number]["status"], name?: string): Catalog {
+  private async endAccountStatus(identity: AccountIdentity, status: "signed_out" | "needs_sign_in", reason: AccountRecoveryReason) {
+    let pending: AccountRecoveryReason | undefined;
+    try {
+      await this.beforeAccountEnds?.(identity, reason);
+    } catch {
+      pending = reason;
+    }
+    const next = this.catalogWithStatus(identity, status, undefined, pending);
+    try {
+      await this.save(next);
+    } catch (error) {
+      // Consumers without replica recovery retain connection's original sign-out contract.
+      if (status === "signed_out" && !this.beforeAccountEnds) throw error;
+      // Retire the credential even when the catalog volume cannot accept a write.
+      this.catalog = next;
+    }
+  }
+
+  private catalogWithStatus(
+    identity: AccountIdentity,
+    status: Catalog["accounts"][number]["status"],
+    name?: string,
+    recoveryPending?: AccountRecoveryReason,
+  ): Catalog {
     const key = accountKey(identity);
     const accounts = [...this.catalog.accounts];
     const index = accounts.findIndex((entry) => accountKey(entry.identity) === key);
     const displayName = name ?? accounts[index]?.displayName;
-    const entry = { identity, status, ...(displayName && { displayName }) };
+    const recovery = recoveryPending ?? accounts[index]?.recoveryPending;
+    const entry = { identity, status, ...(displayName && { displayName }), ...(recovery && { recoveryPending: recovery }) };
     if (index < 0) accounts.push(entry);
     else accounts[index] = entry;
     return { ...this.catalog, accounts };
@@ -745,7 +813,7 @@ export class ConnectionClient {
       state: retired ? ("server_identity_changed" as const) : (this.profileStates.get(profileKey(profile)) ?? ("signed_out" as const)),
     }));
     const accountProfileStates = new Map(profiles.map(({ profile, state }) => [profileKey(profile), state]));
-    const accounts = this.catalog.accounts.map(({ identity, status, displayName }) => {
+    const accounts = this.catalog.accounts.map(({ identity, status, displayName, recoveryPending }) => {
       const profile = accountProfileStates.get(profileKey(identity));
       const state =
         status === "signed_out"
@@ -753,7 +821,7 @@ export class ConnectionClient {
           : profile === "server_identity_changed" || profile === "upgrade_required"
             ? profile
             : (this.accountStates.get(accountKey(identity)) ?? "needs_sign_in");
-      return { identity, state, ...(displayName && { displayName }) };
+      return { identity, state, ...(displayName && { displayName }), ...(recoveryPending && { recoveryPending }) };
     });
     this.snapshot = { ready: true, profiles, accounts };
     for (const listener of this.listeners) listener();

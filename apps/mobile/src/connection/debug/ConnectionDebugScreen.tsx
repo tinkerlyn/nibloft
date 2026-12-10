@@ -1,3 +1,4 @@
+import { SyncDebugPanel } from "../../sync/DebugPanel";
 import { useNavigation } from "@react-navigation/native";
 import { useState } from "react";
 import { Alert, Button, ScrollView, Text, TextInput, useColorScheme, View } from "react-native";
@@ -145,9 +146,12 @@ export function ConnectionDebugScreen() {
             {accounts
               .filter(({ identity }) => profileKey(identity) === profileKey(profile))
               .map(({ identity, state }) => (
-                <Text key={accountKey(identity)} style={secondary}>
-                  {identity.userId} · {labels[state]}
-                </Text>
+                <View key={accountKey(identity)}>
+                  <Text style={secondary}>
+                    {identity.userId} · {labels[state]}
+                  </Text>
+                  {(state === "online" || state === "offline" || state === "connecting") && <SyncDebugPanel identity={identity} />}
+                </View>
               ))}
           </View>
         ))}

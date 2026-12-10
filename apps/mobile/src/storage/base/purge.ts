@@ -1,0 +1,39 @@
+import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
+import { purgeSearchPage } from "./search";
+
+/** File unlinks run after commit. The caller must persist the returned hashes in the same write. */
+export function* purgePageData(tx: WriteTransaction, pageId: string, keepLocal = false): Task<string[]> {
+  const writer = storageTransaction(tx);
+  yield* purgeSearchPage(tx, pageId);
+  yield* writer.runInternal({ table: "document_snapshots", key: pageId }, "DELETE FROM document_snapshots WHERE page_id = ?", [pageId]);
+  yield* writer.runInternal({ table: "document_updates", key: pageId }, "DELETE FROM document_updates WHERE page_id = ? AND (? = 0 OR acknowledged = 1)", [
+    pageId,
+    keepLocal ? 1 : 0,
+  ]);
+  yield* writer.runInternal({ table: "replica_cursors", key: pageId }, "DELETE FROM replica_cursors WHERE scope = ?", [pageId]);
+
+  // Page files use the page ID as their owner and a page-scoped hold.
+  const hashes = yield* tx.all<{ hash: string }>(
+    "SELECT hash FROM replica_blob_owners WHERE owner = ? UNION SELECT hash FROM replica_blob_holds WHERE holder_kind = 'page' AND holder_id = ?",
+    [pageId, pageId],
+  );
+  yield* writer.runInternal({ table: "replica_blob_owners", key: pageId }, "DELETE FROM replica_blob_owners WHERE owner = ?", [pageId]);
+  yield* writer.runInternal({ table: "replica_blob_holds", key: pageId }, "DELETE FROM replica_blob_holds WHERE holder_kind = 'page' AND holder_id = ?", [
+    pageId,
+  ]);
+  return hashes.map(({ hash }) => hash);
+}
+
+/** Strip server data while the account is fenced for terminal recovery. */
+export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
+  const writer = storageTransaction(tx);
+  yield* writer.runInternal({ table: "document_snapshots" }, "DELETE FROM document_snapshots");
+  yield* writer.runInternal({ table: "document_updates" }, "DELETE FROM document_updates WHERE acknowledged = 1");
+  yield* writer.runInternal({ table: "replica_cursors" }, "DELETE FROM replica_cursors");
+  yield* writer.runInternal({ table: "replica_search_entries" }, "DELETE FROM replica_search_entries");
+  yield* writer.runInternal({ table: "replica_blob_owners" }, "DELETE FROM replica_blob_owners");
+  yield* writer.runInternal({ table: "replica_blob_holds" }, "DELETE FROM replica_blob_holds WHERE reason <> 'pending_upload'");
+  yield* writer.runInternal({ table: "replica_blob_upload_receipts" }, "DELETE FROM replica_blob_upload_receipts");
+  yield* writer.runInternal({ table: "replica_blob_upload_abandonments" }, "DELETE FROM replica_blob_upload_abandonments");
+  yield* writer.runInternal({ table: "replica_blobs" }, "DELETE FROM replica_blobs WHERE backed_up = 0 AND hash NOT IN (SELECT hash FROM replica_blob_holds)");
+}

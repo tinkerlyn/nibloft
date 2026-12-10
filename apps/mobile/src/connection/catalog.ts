@@ -2,7 +2,7 @@ import { mobileDiscoverySchema } from "../reuse/contracts";
 import { boundedText } from "./authorization";
 import type { Catalog } from "./credentials";
 import { ConnectionError, record } from "./errors";
-import { type AccountIdentity, profileKey, validInstanceId, validIssuer, validUserId } from "./types";
+import { type AccountIdentity, isAccountRecoveryReason, profileKey, validInstanceId, validIssuer, validUserId } from "./types";
 import { normalizeServerUrl } from "./urls";
 
 function decodeIdentity(value: unknown): AccountIdentity {
@@ -52,12 +52,12 @@ export function decodeCatalog(raw: string | null): Catalog {
   });
   const keys = new Set(profiles.map(({ profile }) => profileKey(profile)));
   const accounts: Catalog["accounts"] = value.accounts.map((entry: unknown) => {
-    const { identity: rawIdentity, status, displayName } = record(entry);
+    const { identity: rawIdentity, status, displayName, recoveryPending } = record(entry);
     const identity = decodeIdentity(rawIdentity);
     if ((status !== "active" && status !== "signed_out" && status !== "needs_sign_in") || !keys.has(profileKey(identity)))
       throw new ConnectionError("catalog_corrupt");
     const name = boundedText(displayName, 120);
-    return { identity, status, ...(name && { displayName: name }) };
+    return { identity, status, ...(name && { displayName: name }), ...(isAccountRecoveryReason(recoveryPending) && { recoveryPending }) };
   });
   let pendingAuthorization;
   if (value.pendingAuthorization !== undefined) {

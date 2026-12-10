@@ -1,0 +1,415 @@
+import { MOBILE_COMMAND_BATCH_MAX, type MobileCatalogEntry, type MobileCatalogWatermark } from "../reuse/contracts";
+import { ConnectionError } from "../connection/errors";
+import { compareEdit, equalValue, fieldValues, matchesIntent } from "./editValues";
+import type { Replica } from "../storage";
+import { applyChanges, fingerprintVersion, fingerprints, finishFilePurges, markReset, readCatalogState, readFrames, replaceCatalog } from "./catalog";
+import {
+  acknowledge,
+  discardNotSent,
+  enqueue,
+  notSent,
+  notSentFilter,
+  recoveryLocked,
+  planBatch,
+  readOutbox,
+  reportContentFailure,
+  ResetRequired,
+  restoreRejectedDispatch,
+  rowAccessProbe,
+  targetId,
+} from "./outbox";
+import { readLocalFields, readPageTree } from "./view";
+import type { CatalogState, ChangesRequest, CommandContext, CommandDraft, CompleteChanges, LocalEffect, SyncServices, SyncState } from "./types";
+
+const stopping = new Set(["session_expired", "session_revoked", "needs_sign_in", "signed_out", "server_identity_changed", "identity_mismatch"]);
+
+function contentFailure(error: ConnectionError): string | undefined {
+  const { status, serverCode } = error.details;
+  if (status === 413) return "content_too_large";
+  if (status === 422) return "invalid_content";
+  if (status === 400 && (serverCode === "invalid_input" || serverCode === "validation")) return serverCode;
+}
+
+function sameWatermark(a: MobileCatalogWatermark, b: MobileCatalogWatermark) {
+  return a.incarnation === b.incarnation && a.seq === b.seq && a.frameCount === b.frameCount && a.proof === b.proof;
+}
+
+function sequenceAtLeast(a: string, b: string) {
+  return a.length > b.length || (a.length === b.length && a >= b);
+}
+
+const engines = new WeakMap<Replica, SyncEngine>();
+
+export class SyncEngine {
+  static open(replica: Replica, services: SyncServices): SyncEngine {
+    let engine = engines.get(replica);
+    if (!engine) {
+      engine = new SyncEngine(replica, services);
+      engines.set(replica, engine);
+    }
+    return engine;
+  }
+
+  private state: SyncState = { phase: "idle" };
+  private readonly listeners = new Set<() => void>();
+  private running?: Promise<SyncState>;
+  private attempts = 0;
+  private retryStartedAt = 0;
+  private frozen = false;
+  private readonly now: () => number;
+  private readonly jitter: () => number;
+
+  private constructor(
+    private readonly replica: Replica,
+    private readonly services: SyncServices,
+  ) {
+    this.now = services.now ?? Date.now;
+    this.jitter = services.jitter ?? Math.random;
+  }
+
+  getSnapshot = () => this.state;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    const detach = this.replica.subscribe(listener);
+    return () => {
+      this.listeners.delete(listener);
+      detach();
+    };
+  };
+
+  private publish(state: SyncState) {
+    this.state = state;
+    if (state.phase === "retry") this.retryStartedAt = this.now();
+    for (const listener of this.listeners) listener();
+  }
+
+  readPageTree = () => readPageTree(this.replica, this.frozen);
+  readLocalFields = (target: string) => (this.frozen ? Promise.resolve({}) : readLocalFields(this.replica, target));
+  readNotSent = () =>
+    this.frozen
+      ? Promise.resolve([])
+      : this.replica.readSnapshot(function* (tx) {
+          if (yield* recoveryLocked(tx)) return [];
+          return notSent(yield* readOutbox(tx, true), yield* readFrames(tx));
+        });
+
+  readNotSentCount = () =>
+    this.frozen
+      ? Promise.resolve(0)
+      : this.replica.readSnapshot(function* (tx) {
+          if (yield* recoveryLocked(tx)) return 0;
+          const [row] = yield* tx.all<{ count: number }>(`SELECT count(*) AS count FROM sync_outbox WHERE ${notSentFilter}`);
+          return row!.count;
+        });
+
+  subscribeNotSent = (listener: () => void) =>
+    this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => table === "sync_outbox")) listener();
+    });
+
+  discardNotSent = (id: string) =>
+    this.frozen
+      ? Promise.resolve(false)
+      : this.replica.write(function* (tx) {
+          if (yield* recoveryLocked(tx)) return false;
+          return yield* discardNotSent(tx, id);
+        });
+
+  /** Return null when the live values already satisfy the held intent. */
+  async resubmitNotSent(id: string, { overwrite = false } = {}): Promise<string | null> {
+    if (this.frozen) throw new Error("Finish account recovery before editing.");
+    const { entry, frames } = await this.replica.readSnapshot(function* (tx) {
+      if (yield* recoveryLocked(tx)) throw new Error("Finish account recovery before editing.");
+      return { entry: (yield* readOutbox(tx, true)).find((candidate) => candidate.id === id && candidate.state === "not_sent"), frames: yield* readFrames(tx) };
+    });
+    if (!entry) throw new Error("The edit is no longer available for review.");
+    const { command } = entry;
+    if (command.type === "button.press" || command.type === "form.submit" || command.type.startsWith("automation.")) {
+      throw new Error("Refresh the action definition in its feature before submitting it again.");
+    }
+    const edited = Object.keys(compareEdit(command, entry.base_values, {}));
+    const fields = edited.length ? edited : Object.keys(command.base);
+    const observation = fields.length ? await this.revisions(targetId(command)) : undefined;
+    const values = fieldValues(observation?.target);
+    const comparison = compareEdit(command, entry.base_values, values);
+    if (matchesIntent(comparison, frames)) {
+      if (!(await this.discardNotSent(id))) throw new Error("The edit is no longer available for review.");
+      return null;
+    }
+    if (
+      !overwrite &&
+      edited.some((field) => {
+        const compared = comparison[field]!;
+        const current = observation?.target.fields[field];
+        // A revision match proves the old value even for a migrated edit.
+        return !current || (command.base[field] !== current.revision && (!Object.hasOwn(compared, "base") || !equalValue(compared.base, compared.current)));
+      })
+    ) {
+      await this.replica.write(function* (tx) {
+        if (yield* recoveryLocked(tx)) return;
+        yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET review_values = ? WHERE id = ? AND state = 'not_sent'", [JSON.stringify(values), id]);
+      });
+      throw new Error("The server value changed. Review it and confirm overwrite to submit this edit.");
+    }
+    const base: CommandDraft["base"] = {};
+    for (const key of fields) {
+      const field = observation?.target.fields[key];
+      if (!field) throw new Error("The server no longer supplies the edited field.");
+      base[key] = field.revision;
+    }
+    const { id: _oldId, ...draft } = command;
+    return enqueue(this.replica, this.services, { ...draft, base, dependsOn: [] }, entry.effect, observation, id);
+  }
+
+  enqueue(command: CommandDraft, effect: LocalEffect = {}, context?: CommandContext) {
+    if (this.frozen) return Promise.reject(new Error("Finish account recovery before editing."));
+    return enqueue(this.replica, this.services, command, effect, context);
+  }
+
+  async revisions(id: string) {
+    if (this.frozen) throw new Error("Finish account recovery before loading revisions.");
+    const session = await this.services.transport.session();
+    const target = await this.services.transport.revisions(id, session);
+    return { session, generation: target.incarnation, target };
+  }
+
+  /** Fences the next replay and lets accepted work drain. Recovery owns the replica from here. */
+  freeze() {
+    this.frozen = true;
+    this.publish({ phase: "paused", reason: "account_recovery" });
+  }
+
+  /** The caller has selected this account. The server must confirm a new session. */
+  async resumeExpiredSession(expiredSession: string | null): Promise<SyncState> {
+    await this.running;
+    const session = await this.services.transport.session();
+    if (session === expiredSession) return { phase: "paused", reason: "account_recovery" };
+    await this.snapshot(session, true);
+    this.frozen = false;
+    return this.signedIn();
+  }
+
+  drain() {
+    return this.running;
+  }
+
+  sync(): Promise<SyncState> {
+    if (this.running) return this.running;
+    const now = this.now();
+    const waiting = this.state.phase === "retry" && now < this.state.retryAt && (this.state.reason !== "receipt_deferred" || now >= this.retryStartedAt);
+    if (this.frozen || waiting) return Promise.resolve(this.state);
+    this.running = this.pass().finally(() => {
+      this.running = undefined;
+    });
+    return this.running;
+  }
+
+  /** Call after a completed sign-in. The pass will validate the new session before replay. */
+  signedIn() {
+    this.attempts = 0;
+    this.publish({ phase: "idle" });
+    return this.running ? this.running.then(() => this.sync()) : this.sync();
+  }
+
+  private async snapshot(session: string, reauthenticated = false): Promise<void> {
+    this.publish({ phase: "snapshot" });
+    const entries: MobileCatalogEntry[] = [];
+    const seen = new Set<string>();
+    const transport = this.services.transport;
+    let page = await transport.snapshot(undefined, session);
+    const watermark = page.watermark;
+    for (;;) {
+      if (!sameWatermark(watermark, page.watermark)) throw new ConnectionError("malformed");
+      entries.push(...page.entries);
+      if (entries.length > watermark.frameCount) throw new ConnectionError("malformed");
+      if (!page.nextCursor) break;
+      if (!page.entries.length || seen.has(page.nextCursor)) throw new ConnectionError("malformed");
+      seen.add(page.nextCursor);
+      page = await transport.snapshot(page.nextCursor, session);
+    }
+    await replaceCatalog(this.replica, session, watermark, entries, reauthenticated);
+    await finishFilePurges(this.replica);
+    if (this.replica.restoredFromBackup) await this.replica.acknowledgeRestore();
+  }
+
+  private async delta(state: CatalogState, frames: MobileCatalogEntry[], session: string): Promise<CompleteChanges> {
+    const transport = this.services.transport;
+    let input: ChangesRequest = {
+      fingerprintVersion,
+      ...(state.cursor && state.session === session ? { cursor: state.cursor } : { watermark: state.watermark }),
+    };
+    let reply;
+    try {
+      reply = await transport.changes(input, session);
+    } catch (error) {
+      if (error instanceof ConnectionError && error.details.status === 400 && "cursor" in input && error.details.serverCode === "invalid_input") {
+        input = { fingerprintVersion, watermark: state.watermark };
+        reply = await transport.changes(input, session).catch((failure: unknown) => this.withBaseline(failure, input, frames, session));
+      } else {
+        reply = await this.withBaseline(error, input, frames, session);
+      }
+    }
+
+    const seen = new Set<string>();
+    const changes: CompleteChanges["changes"] = [];
+    for (;;) {
+      if (reply.cursor.generation !== state.watermark.incarnation) throw new ResetRequired("generation_changed");
+      if (reply.more === Boolean(reply.watermark)) throw new ConnectionError("malformed");
+      changes.push(...reply.changes);
+      if (!reply.more) {
+        const { watermark, cursor } = reply;
+        if (!watermark || watermark.incarnation !== cursor.generation || !sequenceAtLeast(watermark.seq, state.watermark.seq)) {
+          throw new ConnectionError("malformed");
+        }
+        return { changes, watermark, cursor };
+      }
+
+      if (!reply.changes.length || seen.has(reply.cursor.position) || changes.length > 10_001) throw new ConnectionError("malformed");
+      seen.add(reply.cursor.position);
+      reply = await transport.changes({ fingerprintVersion, cursor: reply.cursor }, session);
+    }
+  }
+
+  private async withBaseline(error: unknown, input: ChangesRequest, frames: MobileCatalogEntry[], session: string) {
+    if (!(error instanceof ConnectionError && error.details.serverCode === "catalog_changes_retry" && error.details.reason === "baseline_required")) {
+      throw error;
+    }
+    const baseline = await fingerprints(frames, this.services.digest);
+    if (!baseline) throw new ConnectionError("api_error", { serverCode: "catalog_snapshot_only", retryAfterMs: 300_000 });
+    return this.services.transport.changes({ ...input, baseline }, session);
+  }
+
+  private async reset(reason: string) {
+    this.publish({ phase: "reset", reason });
+    await this.replica.write((tx) => markReset(tx, reason));
+  }
+
+  private async pull(session: string): Promise<number> {
+    let retryAfter = 0;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const { state, frames } = await this.replica.readSnapshot(function* (tx) {
+        return { state: yield* readCatalogState(tx), frames: yield* readFrames(tx) };
+      });
+      try {
+        const needsSnapshot = !state || state.reset || this.replica.restoredFromBackup;
+        if (needsSnapshot) await this.snapshot(session);
+        if (retryAfter) return retryAfter;
+        const current = needsSnapshot
+          ? await this.replica.readSnapshot(function* (tx) {
+              return { state: (yield* readCatalogState(tx))!, frames: yield* readFrames(tx) };
+            })
+          : { state, frames };
+        this.publish({ phase: "pulling" });
+        const batch = await this.delta(current.state, current.frames, session);
+        const verify = await applyChanges(this.replica, session, current.frames, batch);
+        await finishFilePurges(this.replica);
+        if (!verify) return 0;
+        this.publish({ phase: "reset", reason: "access_changed" });
+      } catch (error) {
+        const code = error instanceof ConnectionError ? error.details.serverCode : undefined;
+        if (error instanceof ResetRequired || code === "catalog_changes_reset" || code === "catalog_reset" || code === "catalog_snapshot_only") {
+          const reason = error instanceof ResetRequired ? error.reason : ((error as ConnectionError).details.reason ?? code!);
+          await this.reset(reason);
+          if (code === "catalog_snapshot_only") retryAfter = (error as ConnectionError).details.retryAfterMs ?? 300_000;
+          continue;
+        }
+        if (
+          code === "catalog_changes_retry" &&
+          error instanceof ConnectionError &&
+          (error.details.reason === "batch_changed" || error.details.reason === "batch_unavailable")
+        )
+          continue;
+        throw error;
+      }
+    }
+    throw new ConnectionError("api_error", { serverCode: "catalog_retry_limit", retryAfterMs: retryAfter });
+  }
+
+  private async pass(): Promise<SyncState> {
+    this.publish({ phase: "checking" });
+    try {
+      const recovery = await this.replica.read("SELECT 1 FROM sync_recovery");
+      if (recovery.length || this.frozen) {
+        this.publish({ phase: "paused", reason: "account_recovery" });
+        return this.state;
+      }
+      await finishFilePurges(this.replica);
+      const session = await this.services.transport.session();
+      const deferred = new Set<string>();
+      let delay = await this.pull(session);
+      let batches = 0;
+      let singles = false;
+      let pulledAfterSend = true;
+      let probe: ReturnType<typeof rowAccessProbe> | undefined;
+      let probeGeneration: string | undefined;
+      for (; batches < (singles ? MOBILE_COMMAND_BATCH_MAX + 4 : 4) && !this.frozen; batches++) {
+        const state = await this.replica.readSnapshot(readCatalogState);
+        const context = { session, generation: state!.watermark.incarnation };
+        if (!probe || probeGeneration !== context.generation) {
+          probe = rowAccessProbe(this.services.transport, context);
+          probeGeneration = context.generation;
+        }
+        const observeTarget = async (id: string) => {
+          try {
+            const target = await this.services.transport.revisions(id, session);
+            if (target.incarnation !== context.generation) throw new ResetRequired("generation_changed");
+            if (target.id !== id) throw new ConnectionError("malformed");
+            return target;
+          } catch (error) {
+            if (error instanceof ConnectionError && error.details.status === 404) return undefined;
+            throw error;
+          }
+        };
+        const batch = await planBatch(this.replica, context, probe, deferred, this.services, observeTarget, singles ? 1 : undefined);
+        if (!batch.length || this.frozen) break;
+        this.publish({ phase: "sending" });
+        try {
+          const response = await this.services.transport.commands({ incarnation: context.generation, commands: batch.map(({ command }) => command) }, session);
+          await acknowledge(this.replica, batch, context, response, deferred);
+          pulledAfterSend = false;
+        } catch (error) {
+          if (!(error instanceof ConnectionError)) throw error;
+          const badContent = contentFailure(error);
+          if (badContent) {
+            if (batch.length > 1) {
+              await restoreRejectedDispatch(this.replica, batch);
+              singles = true;
+            } else {
+              await reportContentFailure(this.replica, batch[0]!, badContent);
+            }
+            continue;
+          }
+          const changedGeneration = ["commands_reset", "mobile_generation_changed"].includes(error.details.serverCode ?? "");
+          if (changedGeneration || stopping.has(error.code) || ["unauthorized", "forbidden", "upgrade_required"].includes(error.code)) {
+            await restoreRejectedDispatch(this.replica, batch);
+          }
+          if (!changedGeneration) throw error;
+          await this.reset("generation_changed");
+          singles = false;
+        }
+        if (delay || this.frozen) break;
+        if (!singles) {
+          delay = await this.pull(session);
+          pulledAfterSend = true;
+        }
+      }
+      if (!pulledAfterSend && !delay && !this.frozen) delay = await this.pull(session);
+      this.attempts = 0;
+      if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });
+      else if (deferred.size) this.publish({ phase: "retry", reason: "receipt_deferred", retryAt: this.now() + 30_000 });
+      else if (batches === (singles ? MOBILE_COMMAND_BATCH_MAX + 4 : 4)) this.publish({ phase: "retry", reason: "queue_remaining", retryAt: this.now() });
+      else this.publish({ phase: "idle" });
+    } catch (error) {
+      if (error instanceof ResetRequired) await this.reset(error.reason);
+      const reason = error instanceof ConnectionError ? error.code : "sync_failed";
+      if (stopping.has(reason)) {
+        this.publish({ phase: "paused", reason });
+      } else {
+        const requested = error instanceof ConnectionError ? (error.details.retryAfterMs ?? 0) : 0;
+        const wait = Math.max(requested, Math.min(60_000, 500 * 2 ** Math.min(this.attempts++, 8)) * (0.5 + this.jitter()));
+        this.publish({ phase: "retry", reason, retryAt: this.now() + wait });
+      }
+    }
+    return this.state;
+  }
+}

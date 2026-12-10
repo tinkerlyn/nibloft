@@ -321,6 +321,9 @@ describe("migrations", () => {
       { version: 2, id: 2, owner: "R01", checksum: "05d77033acf7335f2b050e16cc206ecf9f9d0bc9f620c42f2b7cc6792269c210" },
       { version: 3, id: 1000, owner: "A03", checksum: "acb24b785a2431e2294d20b75008d8a99fb9ca29ec19761e0b348aceee9bf7af" },
       { version: 4, id: 1001, owner: "A03", checksum: "65924ad95b7022e093e196a25fe49b9d1ef6bda9237206cca1c932267f1b022a" },
+      { version: 5, id: 100, owner: "R02", checksum: "4c699e74f993fcd984d8f98e922b95030aa389c954a5c12d3ed8f6293b7801eb" },
+      { version: 6, id: 101, owner: "R02", checksum: "e384f0cbce5c563c6fe5bc7f0075199da9f6289e1b7a1c2f2b3f270f97c7d3de" },
+      { version: 7, id: 102, owner: "R02", checksum: "8f7342303602afd9b6d9dcea4df1a43f710a81864013cf7cb622e3403be187ac" },
     ]);
   });
 
@@ -661,7 +664,7 @@ describe("safe deletion, quarantine and restore", () => {
       ...replicaMigrations,
       {
         owner: "R02" as const,
-        id: 100,
+        id: 103,
         statements: ["CREATE TABLE unsent_intents(id INTEGER PRIMARY KEY)"],
       },
     ];

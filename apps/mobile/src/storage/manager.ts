@@ -553,6 +553,17 @@ export class ReplicaManager {
     }
   }
 
+  /** Recovery may finish an export only if every other feature is clear. */
+  async hasOtherUnsentWork(replica: Replica, owner: string): Promise<boolean> {
+    const checks = [...this.#work.values()].filter((entry) => entry.owner !== owner);
+    return replica.readSnapshot(function* (tx) {
+      for (const check of checks) {
+        if ((yield* tx.all(check.query)).length) return true;
+      }
+      return false;
+    });
+  }
+
   /** Refuses to delete unsent work unless the caller explicitly authorizes discard. */
   async delete(rawIdentity: AccountIdentity, { discardUnsent = false }: { discardUnsent?: boolean } = {}): Promise<void> {
     const identity = canonicalIdentity(rawIdentity);

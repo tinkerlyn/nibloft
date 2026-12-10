@@ -40,8 +40,14 @@ export function canonicalAccountTuple({ issuer, instanceId, userId }: AccountIde
 /** Credential lookup key. Use partitionId for file paths. */
 export const accountKey = (identity: AccountIdentity) => JSON.stringify(canonicalAccountTuple(identity));
 
+export type AccountRecoveryReason = "sign_out" | "session_revoked" | "session_expired" | "needs_sign_in";
+export const isAccountRecoveryReason = (value: unknown): value is AccountRecoveryReason =>
+  value === "sign_out" || value === "session_revoked" || value === "session_expired" || value === "needs_sign_in";
+
+export const isReauthentication = (reason: unknown) => reason === "session_expired" || reason === "needs_sign_in";
+
 export type ConnectionState = "signed_out" | "connecting" | "online" | "offline" | "needs_sign_in" | "upgrade_required" | "server_identity_changed";
-export type AccountConnection = Readonly<{ identity: AccountIdentity; state: ConnectionState; displayName?: string }>;
+export type AccountConnection = Readonly<{ identity: AccountIdentity; state: ConnectionState; displayName?: string; recoveryPending?: AccountRecoveryReason }>;
 export type ProfileConnection = Readonly<{ profile: ServerProfile; state: ConnectionState; sharedInstanceId?: boolean }>;
 export type ConnectionSnapshot = Readonly<{
   ready: boolean;

@@ -1,0 +1,228 @@
+import { CryptoDigestAlgorithm, digest, getRandomValues, randomUUID } from "expo-crypto";
+import { AppState } from "react-native";
+import { AccountRecovery, type RecoveryIntent } from "../account/recovery/flow";
+import { fileJournal } from "../account/recovery/native";
+import { type AccountRecoveryReason } from "../connection/client";
+import { connection, onConnectionPathChanged, partitionId } from "../connection/runtime";
+import { accountKey, isReauthentication, type AccountIdentity, type ConnectionState } from "../connection/types";
+import { expoReplicaFiles, replicaStorage } from "../storage/expo";
+import { child } from "../storage/layout";
+import { Queue } from "../storage/transaction";
+import { SyncEngine } from "./engine";
+import { pendingSyncWork } from "./outbox";
+import { connectionTransport } from "./wire";
+
+replicaStorage.registerUnsentWork(pendingSyncWork);
+
+type Slot = {
+  state?: ConnectionState;
+  engine?: SyncEngine;
+  recovery: Promise<AccountRecovery>;
+  queue: Queue;
+  timer?: ReturnType<typeof setTimeout>;
+  ending: boolean;
+};
+
+type RecoveryNotice = { identity: AccountIdentity; phase: "choice" | "confirm" | "reauth" | "deferred" };
+const slots = new Map<string, Slot>();
+const recoveryNotices = new Map<string, RecoveryNotice>();
+const listeners = new Set<() => void>();
+let notices: RecoveryNotice[] = [];
+let foreground = AppState.currentState !== "background";
+let available = true;
+
+function slotFor(identity: AccountIdentity): Slot {
+  const key = accountKey(identity);
+  let slot = slots.get(key);
+  if (!slot) {
+    slot = {
+      recovery: partitionId(identity).then((partition) => new AccountRecovery(replicaStorage, replicaIdentity(identity), fileJournal(partition))),
+      queue: new Queue(),
+      ending: false,
+    };
+    slots.set(key, slot);
+  }
+  return slot;
+}
+
+function replicaIdentity(identity: AccountIdentity) {
+  return { canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId };
+}
+
+function notice(identity: AccountIdentity, intent?: RecoveryIntent | null) {
+  const key = accountKey(identity);
+  const phase = intent?.deferred ? "deferred" : intent?.phase;
+  if (phase === "choice" || phase === "confirm" || phase === "reauth" || phase === "deferred") recoveryNotices.set(key, { identity, phase });
+  else if (!recoveryNotices.delete(key)) return;
+
+  notices = [...recoveryNotices.values()];
+  for (const listener of listeners) listener();
+}
+
+export const getRecoverySnapshot = () => notices;
+export function subscribeRecovery(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export const nativePageId = randomUUID;
+
+export async function openAccountSync(identity: AccountIdentity): Promise<SyncEngine> {
+  const slot = slotFor(identity);
+  if (
+    slot.ending ||
+    connection.getSnapshot().accounts.some((entry) => accountKey(entry.identity) === accountKey(identity) && entry.recoveryPending) ||
+    (await (await slot.recovery).getIntent())
+  )
+    throw new Error("Finish account recovery before opening sync.");
+  const engine = await accountEngine(identity, slot);
+  if (slot.ending) throw new Error("Finish account recovery before opening sync.");
+  return engine;
+}
+
+async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<SyncEngine> {
+  if (!slot.engine) {
+    const replica = await replicaStorage.open(replicaIdentity(identity));
+    slot.engine = SyncEngine.open(replica, {
+      transport: connectionTransport(connection, identity),
+      digest: async (value) => new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new TextEncoder().encode(value))),
+      randomBytes: (length) => getRandomValues(new Uint8Array(length)),
+    });
+  }
+  return slot.engine;
+}
+
+async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryReason) {
+  const slot = slotFor(identity);
+  slot.ending = true;
+  slot.engine?.freeze();
+  clearTimeout(slot.timer);
+  // Persist the intent before connection discards credentials. A request may
+  // have invoked this hook, so wait for that request only after the hook returns.
+  const recovery = await slot.recovery;
+  const replica = slot.engine || isReauthentication(reason) ? await replicaStorage.open(replicaIdentity(identity)) : undefined;
+  await recovery.begin(reason, replica);
+}
+
+connection.configureAccountRecovery(beginRecovery);
+
+export async function recoveryAction(identity: AccountIdentity, action: (recovery: AccountRecovery) => Promise<unknown>) {
+  const slot = slotFor(identity);
+  return slot.queue.add(async () => {
+    const recovery = await slot.recovery;
+    await action(recovery);
+    const intent = await recovery.getIntent();
+    if (!intent) {
+      slot.engine = undefined;
+      slot.ending = false;
+    }
+    notice(identity, intent);
+  });
+}
+
+function updateAccount(identity: AccountIdentity, state: ConnectionState, justSignedIn = false) {
+  const slot = slotFor(identity);
+  clearTimeout(slot.timer);
+  slot.state = state;
+  void slot.queue
+    .add(async () => {
+      const recovery = await slot.recovery;
+      const pending = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity))?.recoveryPending;
+      if (pending) {
+        await beginRecovery(identity, pending);
+        await connection.acknowledgeAccountRecovery(identity, pending);
+      }
+      const intent = await recovery.getIntent();
+      if (intent) {
+        slot.ending = true;
+        slot.engine?.freeze();
+        await slot.engine?.drain();
+        if (intent.phase === "reauth") {
+          notice(identity, intent);
+          if (state !== "signed_out" && state !== "needs_sign_in" && state !== "server_identity_changed" && foreground && available) {
+            const engine = await accountEngine(identity, slot);
+            engine.freeze();
+            if (await recovery.resumeAfterSignIn(replicaIdentity(identity), engine)) {
+              slot.ending = false;
+              notice(identity);
+              const result = engine.getSnapshot();
+              const wait = result.phase === "retry" ? Math.max(100, result.retryAt - Date.now()) : 30_000;
+              slot.timer = setTimeout(() => updateAccount(identity, slot.state ?? state), Math.min(2_147_483_647, wait));
+              return;
+            }
+          }
+        } else {
+          if (intent.phase === "purge" && state !== "signed_out" && state !== "needs_sign_in") {
+            // Recover a restart before the credential was retired.
+            await connection.signOut(identity);
+          }
+          if (await recovery.finish()) {
+            slot.engine = undefined;
+            slot.ending = false;
+          }
+        }
+        notice(identity, await recovery.getIntent());
+        return;
+      }
+      if (!foreground || !available || state === "signed_out" || state === "needs_sign_in" || state === "server_identity_changed") return;
+      const engine = await openAccountSync(identity);
+      const result = await (justSignedIn ? engine.signedIn() : engine.sync());
+      if (slot.ending || !foreground) return;
+      if (result.phase === "retry") {
+        const wait = Math.max(100, Math.min(2_147_483_647, result.retryAt - Date.now()));
+        slot.timer = setTimeout(() => updateAccount(identity, slot.state ?? state), wait);
+      } else if (result.phase === "idle") {
+        slot.timer = setTimeout(() => updateAccount(identity, slot.state ?? state), 30_000);
+      }
+    })
+    .catch(() => {
+      if (foreground && available) slot.timer = setTimeout(() => updateAccount(identity, slot.state ?? state), 5_000);
+    });
+}
+
+export function startAccountSync() {
+  let previous = new Map<string, ConnectionState>();
+  const check = (changedOnly: boolean) => {
+    const current = new Map<string, ConnectionState>();
+    for (const { identity, state, recoveryPending } of connection.getSnapshot().accounts) {
+      const key = accountKey(identity);
+      current.set(key, state);
+      const old = previous.get(key);
+      if (!changedOnly || old === undefined || recoveryPending || ((state === "signed_out" || state === "needs_sign_in") && old !== state)) {
+        updateAccount(identity, state);
+      }
+    }
+    previous = current;
+  };
+  const unsubscribe = connection.subscribe(() => check(true));
+  const authorize = connection.subscribeAuthorization((identity) => updateAccount(identity, "online", true));
+  const app = AppState.addEventListener("change", (state) => {
+    foreground = state === "active";
+    if (foreground) {
+      void replicaStorage.initialize().catch(() => undefined);
+      check(false);
+    }
+  });
+  const network = onConnectionPathChanged((connected) => {
+    available = connected;
+    if (connected) check(false);
+  });
+  void expoReplicaFiles
+    .root()
+    .then((root) => expoReplicaFiles.remove(child(root, "recovery-exports")))
+    .catch(() => undefined);
+  void replicaStorage.initialize().catch(() => undefined);
+  void connection
+    .initialize()
+    .then(() => check(false))
+    .catch(() => undefined);
+  return () => {
+    unsubscribe();
+    authorize();
+    app.remove();
+    network.remove();
+    for (const slot of slots.values()) clearTimeout(slot.timer);
+  };
+}

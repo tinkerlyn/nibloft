@@ -8,3 +8,4 @@ export type { AccountIdentity, Migration } from "./migrations";
 export type { BlobManifest, Commit, Replica } from "./replica";
 export type { Change, ReadTransaction, Task, WriteTransaction } from "./transaction";
 export { salvageRows, type QuarantineSalvage, type UnsentWorkRegistration, type RowidSalvageSpec, type SalvageCounts } from "./recovery";
+export { purgePageData, purgeReplicaDerivedData } from "./base/purge";
