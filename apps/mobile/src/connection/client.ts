@@ -1,3 +1,4 @@
+import { exchangeAsset, type AccountAsset, type AccountMultipart, type AssetOperation, type AssetResponse, type AssetTransport } from "./assets";
 import { Authorization, boundedText, type ConnectionCrypto } from "./authorization";
 import {
   exchangeTokens,
@@ -12,18 +13,7 @@ import {
 } from "./credentials";
 import { Discovery, oauthMetadata, requireMobileSignIn } from "./discovery";
 import { canRetry, ConnectionError, isTerminal, isUnreachable, record } from "./errors";
-import {
-  abortable,
-  assertActive,
-  controlResponseLimit,
-  defaultTimeoutMs,
-  exchangeHttp,
-  json,
-  responseError,
-  successful,
-  type WireResponse,
-  type WireTransport,
-} from "./http";
+import { abortable, assertActive, controlResponseLimit, defaultTimeoutMs, exchangeHttp, json, responseError, successful, type WireTransport } from "./http";
 import {
   accountKey,
   profileKey,
@@ -39,7 +29,7 @@ import { containsUrl, pinnedUrl, requestAddress } from "./urls";
 import { gateForVault, type WithLock } from "./gate";
 import { SessionRevocations } from "./revocations";
 
-const mobileApiPrefix = "/api/mobile/v1";
+export const mobileApiPrefix = "/api/mobile/v1";
 const profileLifetime = 60_000;
 const profileRevalidateAfter = 45_000;
 const rotationCooldown = 30_000;
@@ -59,6 +49,7 @@ export type RequestResult<T> = { status: 304; etag?: string; notModified: true }
 export type ConnectionDependencies = {
   vault: CredentialVault;
   transport: WireTransport;
+  assetTransport?: AssetTransport;
   crypto: ConnectionCrypto;
   clock: () => ClockReading;
   allowLoopbackHttp?: boolean;
@@ -73,6 +64,7 @@ export class ConnectionClient {
   private readonly profileStates = new Map<string, ConnectionState>();
   private readonly accountStates = new Map<string, ConnectionState>();
   private readonly listeners = new Set<() => void>();
+  private readonly authorizationListeners = new Set<(identity: AccountIdentity) => void>();
   private readonly checks = new Map<string, Promise<ServerProfile>>();
   private readonly cachedProfiles = new Map<string, { profile: ServerProfile; checkedAt: number }>();
   private readonly probeAfter = new Map<string, number>();
@@ -115,6 +107,11 @@ export class ConnectionClient {
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  };
+
+  subscribeAuthorization = (listener: (identity: AccountIdentity) => void) => {
+    this.authorizationListeners.add(listener);
+    return () => this.authorizationListeners.delete(listener);
   };
 
   initialize(): Promise<void> {
@@ -273,6 +270,7 @@ export class ConnectionClient {
           if (this.profileStates.get(profileKey(profile)) === "offline") this.profileStates.set(profileKey(profile), "online");
           await this.deps.vault.saveCatalog(next).catch(() => undefined);
           this.publish();
+          for (const listener of this.authorizationListeners) listener(identity);
           return existing;
         }),
       );
@@ -301,7 +299,23 @@ export class ConnectionClient {
   /** Partition-bound JSON transport. Relative paths start at the account's issuer, including its prefix. */
   forAccount(identity: AccountIdentity) {
     const account = { ...identity };
-    return { request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options) };
+    return {
+      request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options),
+      getSmallAsset: async (path: string, options?: { signal?: AbortSignal; timeoutMs?: number }) => {
+        const result = await this.request<AccountAsset>(account, path, options, { kind: "binary" });
+        if (result.notModified || !result.data) throw new ConnectionError("malformed", { status: result.status });
+        return result.data;
+      },
+      postSmallAsset: <T>(path: string, upload: AccountMultipart, options?: { signal?: AbortSignal; timeoutMs?: number }) =>
+        this.request<T>(account, path, { ...options, method: "POST" }, { kind: "multipart", upload }),
+    };
+  }
+
+  /** Refresh discovery for a registered instance, even when a feature's routes are unavailable. */
+  async checkServerProfile(identity: AccountIdentity): Promise<ServerProfile> {
+    await this.initialize();
+    this.assertRegistered(identity);
+    return this.checkedProfile(identity);
   }
 
   async checkAccount(identity: AccountIdentity): Promise<void> {
@@ -340,7 +354,7 @@ export class ConnectionClient {
     if (queued) await this.retryPendingRevocations().catch(() => undefined);
   }
 
-  private async request<T>(identity: AccountIdentity, path: string, options: RequestOptions = {}): Promise<RequestResult<T>> {
+  private async request<T>(identity: AccountIdentity, path: string, options: RequestOptions = {}, asset?: AssetOperation): Promise<RequestResult<T>> {
     await this.initialize();
     assertActive(options.signal);
     this.assertScope(identity.issuer, requestAddress(identity.issuer, path, this.allowLoopbackHttp));
@@ -349,7 +363,7 @@ export class ConnectionClient {
     let credentials = await this.readActive(key, revision);
     if (this.accountStates.get(key) === "offline") this.setAccountState(key, "connecting");
     const method = options.method ?? "GET";
-    let response: WireResponse;
+    let response: AssetResponse;
     try {
       const profile = await abortable(this.profileForRequest(identity), options.signal);
       const expiry = this.accessExpiry.get(key);
@@ -361,11 +375,11 @@ export class ConnectionClient {
         credentials = await abortable(this.refresh(identity, profile, credentials, revision), options.signal);
         refreshed = true;
       }
-      response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options);
+      response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options, asset);
       if (response.status === 401) this.revalidateInBackground(identity, true);
       if (response.status === 401 && responseError(response).code === "credential_rejected" && !refreshed && !this.recentRotation(credentials)) {
         credentials = await abortable(this.refresh(identity, profile, credentials, revision), options.signal);
-        response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options);
+        response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options, asset);
       }
       if (response.status !== 304 && !successful(response.status)) {
         const error = responseError(response);
@@ -397,15 +411,25 @@ export class ConnectionClient {
     this.setAccountState(key, "online");
     const etag = response.headers.etag;
     if (response.status === 304) return { status: 304, etag, notModified: true };
-    const data = method === "HEAD" || response.status === 204 || !response.body ? undefined : (json(response) as T);
+    const data =
+      asset?.kind === "binary" ? (response.asset as T) : method === "HEAD" || response.status === 204 || !response.body ? undefined : (json(response) as T);
     return { status: response.status, etag, data, notModified: false };
   }
 
-  private async sendWithRetry(profile: ServerProfile, key: string, revision: number, path: string, method: string, access: string, options: RequestOptions) {
+  private async sendWithRetry(
+    profile: ServerProfile,
+    key: string,
+    revision: number,
+    path: string,
+    method: string,
+    access: string,
+    options: RequestOptions,
+    asset?: AssetOperation,
+  ) {
     for (let attempt = 0; ; attempt++) {
       try {
         this.assertRevision(key, revision);
-        const response = await this.send(profile, path, method, access, options);
+        const response = await this.send(profile, path, method, access, options, asset);
         this.assertRevision(key, revision);
         if (response.status >= 500) this.revalidateInBackground(profile, true);
         if (response.status === 429 || response.status >= 500) throw responseError(response);
@@ -420,7 +444,14 @@ export class ConnectionClient {
     }
   }
 
-  private send(profile: ServerProfile, path: string, method: string, accessToken: string, options: RequestOptions) {
+  private send(
+    profile: ServerProfile,
+    path: string,
+    method: string,
+    accessToken: string,
+    options: RequestOptions,
+    asset?: AssetOperation,
+  ): Promise<AssetResponse> {
     this.assertUsable(profile);
     const url = requestAddress(profile.issuer, path, this.allowLoopbackHttp);
     this.assertScope(profile.issuer, url);
@@ -428,7 +459,7 @@ export class ConnectionClient {
     if (options.ifMatch !== undefined) headers["if-match"] = options.ifMatch;
     if (options.ifNoneMatch !== undefined) headers["if-none-match"] = options.ifNoneMatch;
     if (options.body !== undefined) headers["content-type"] = "application/json";
-    return exchangeHttp(this.deps.transport, {
+    const request = {
       url: url.href,
       method,
       headers,
@@ -436,7 +467,13 @@ export class ConnectionClient {
       timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
       maxResponseBytes: options.maxResponseBytes,
       signal: options.signal,
-    });
+    };
+    if (asset) {
+      if (!this.deps.assetTransport) throw new ConnectionError("invalid_request");
+      if (asset.kind === "binary") headers.accept = "*/*";
+      return exchangeAsset(this.deps.assetTransport, { ...request, asset });
+    }
+    return exchangeHttp(this.deps.transport, request);
   }
 
   private refresh(identity: AccountIdentity, profile: ServerProfile, rejected: Credentials, revision: number) {
@@ -703,7 +740,7 @@ export class ConnectionClient {
 
   private publish() {
     const profiles = this.catalog.profiles.map(({ profile, retired }) => ({
-      profile,
+      profile: this.cachedProfiles.get(profileKey(profile))?.profile ?? profile,
       sharedInstanceId: this.catalog.profiles.some((other) => other.profile.issuer !== profile.issuer && other.profile.instanceId === profile.instanceId),
       state: retired ? ("server_identity_changed" as const) : (this.profileStates.get(profileKey(profile)) ?? ("signed_out" as const)),
     }));

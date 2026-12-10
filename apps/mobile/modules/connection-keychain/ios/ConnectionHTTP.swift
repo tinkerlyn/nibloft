@@ -5,14 +5,16 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
   private final class Transfer {
     let id: String
     let limit: Int
+    let binary: Bool
     let complete: @Sendable ([String: Any]) -> Void
     var body = Data()
     var sent = false
     var deadline: DispatchWorkItem?
 
-    init(id: String, limit: Int, complete: @escaping @Sendable ([String: Any]) -> Void) {
+    init(id: String, limit: Int, binary: Bool, complete: @escaping @Sendable ([String: Any]) -> Void) {
       self.id = id
       self.limit = limit
+      self.binary = binary
       self.complete = complete
     }
   }
@@ -36,10 +38,10 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
   }()
 
-  func start(id: String, request: URLRequest, limit: Int, complete: @escaping @Sendable ([String: Any]) -> Void) {
+  func start(id: String, request: URLRequest, limit: Int, binary: Bool = false, complete: @escaping @Sendable ([String: Any]) -> Void) {
     queue.async {
       let task = self.session.dataTask(with: request)
-      let transfer = Transfer(id: id, limit: limit, complete: complete)
+      let transfer = Transfer(id: id, limit: limit, binary: binary, complete: complete)
       self.transfers[task.taskIdentifier] = transfer
       self.tasks[id] = task
       let deadline = DispatchWorkItem { [weak self, weak task] in
@@ -124,7 +126,14 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
       let name = String(describing: name).lowercased()
       if name != "set-cookie" && name != "set-cookie2" { headers[name] = String(describing: value) }
     }
-    finish(task, with: ["status": response.statusCode, "headers": headers, "body": String(decoding: transfer.body, as: UTF8.self)])
+    var result: [String: Any] = ["status": response.statusCode, "headers": headers]
+    if transfer.binary && (200 ..< 300).contains(response.statusCode) {
+      result["body"] = ""
+      result["base64"] = transfer.body.base64EncodedString()
+    } else {
+      result["body"] = String(decoding: transfer.body, as: UTF8.self)
+    }
+    finish(task, with: result)
   }
 
   func urlSession(
@@ -158,6 +167,34 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
       request.setValue(value, forHTTPHeaderField: name)
     }
     return request
+  }
+
+  static let accountAssetLimit = 2 * 1024 * 1024
+
+  static func multipart(_ file: [String: String], fields: [String: String]) -> (body: Data, contentType: String)? {
+    let boundary = UUID().uuidString
+    func validName(_ value: String) -> Bool {
+      !value.isEmpty && value.utf8.count <= 200 && !value.unicodeScalars.contains {
+        CharacterSet.controlCharacters.contains($0) || $0 == "\"" || $0 == "\\"
+      }
+    }
+    let limit = accountAssetLimit
+    guard let name = file["filename"], validName(name),
+      let type = file["contentType"], type.range(of: #"^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$"#, options: .regularExpression) != nil,
+      let encoded = file["base64"], encoded.utf8.count <= (limit + 2) / 3 * 4,
+      let bytes = Data(base64Encoded: encoded), !bytes.isEmpty, bytes.count <= limit,
+      fields.count <= 16 else { return nil }
+
+    var body = Data()
+    for (key, value) in fields.sorted(by: { $0.key < $1.key }) {
+      guard validName(key), value.utf8.count <= 1024 else { return nil }
+      body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8))
+    }
+    guard body.count + bytes.count <= limit else { return nil }
+    body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\nContent-Type: \(type)\r\n\r\n".utf8))
+    body.append(bytes)
+    body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+    return (body, "multipart/form-data; boundary=\(boundary)")
   }
 
   private static func allowsScheme(_ url: URL, host: String) -> Bool {

@@ -1,4 +1,8 @@
-import { createStaticNavigation, NavigationIndependentTree } from "@react-navigation/native";
+import { ThemedStatusBar } from "./ThemedStatusBar";
+import { AccountProvider, useAccountPresentation } from "../account/preferences/AccountProvider";
+import { AccountScreen } from "../account/preferences/AccountScreen";
+import { colors } from "../design/tokens";
+import { createStaticNavigation, DarkTheme, DefaultTheme, NavigationIndependentTree } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { nibloftAbout } from "../../modules/nibloft-about";
 import { nibloftCore } from "../../modules/nibloft-core";
@@ -17,6 +21,7 @@ import { BrowserAuthCheckScreen } from "../auth/BrowserAuthCheckScreen";
 const RootStack = createNativeStackNavigator({
   initialRouteName: nibloftAbout.fixtureRequested() ? "About" : "Home",
   screenOptions: { headerShown: false },
+  screenLayout: ({ children }) => <ThemedStatusBar>{children}</ThemedStatusBar>,
   screens: {
     Home: { screen: HomeScreen, linking: "" },
     OwnerSample: { screen: OwnerSampleScreen, linking: "owner-sample" },
@@ -24,6 +29,7 @@ const RootStack = createNativeStackNavigator({
     DocumentInputPrototype: { screen: DocumentInputPrototypeScreen, if: useDocumentInputPrototype, linking: "debug/document-input" },
     DocumentProjectionPrototype: { screen: DocumentProjectionPrototypeScreen, if: useDocumentProjectionPrototype, linking: "debug/document-projection" },
     About: { screen: AboutScreen, linking: "about" },
+    Account: { screen: AccountScreen, linking: "account" },
     ...(__DEV__ ? { ConnectionDebug: { screen: ConnectionDebugScreen, linking: "debug/connection" } } : {}),
     SignIn: { screen: SignInRoute, linking: "sign-in" },
   },
@@ -31,14 +37,41 @@ const RootStack = createNativeStackNavigator({
 
 const Navigation = createStaticNavigation(RootStack);
 
+function AccountNavigation({ fixtureScheme }: { fixtureScheme?: string }) {
+  const { scheme } = useAccountPresentation();
+  const base = scheme === "dark" ? DarkTheme : DefaultTheme;
+  return (
+    <Navigation
+      linking={fixtureScheme ? { ...authLinking, prefixes: [fixtureScheme] } : authLinking}
+      theme={{
+        ...base,
+        colors: {
+          ...base.colors,
+          background: colors.background[scheme],
+          card: colors.sidebarBackground[scheme],
+          border: colors.separator[scheme],
+          primary: colors.tint[scheme],
+          text: colors.labelPrimary[scheme],
+        },
+      }}
+    />
+  );
+}
+
 export function MobileApp() {
+  return <MobileAppRoot />;
+}
+
+export function MobileAppRoot({ fixtureScheme }: { fixtureScheme?: string }) {
   if (nibloftCore.smokeRequested()) return <SmokeScreen />;
   if (studyInk.checkRequested()) return <InkPrototypeCheckScreen />;
   if (authSimulatorMode === "check") return <BrowserAuthCheckScreen />;
 
   return (
     <NavigationIndependentTree>
-      <Navigation linking={authLinking} />
+      <AccountProvider>
+        <AccountNavigation fixtureScheme={fixtureScheme} />
+      </AccountProvider>
     </NavigationIndependentTree>
   );
 }

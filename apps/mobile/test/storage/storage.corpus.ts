@@ -223,10 +223,10 @@ export function storageCorpus(createFixture: () => Promise<StorageFixture>) {
           return seq;
         }),
       [
-        [1, 2, 400, 100],
-        [1, 2, 400, 100],
-        [1, 2, 400, 100],
-        [1, 2, 400, 100],
+        [1, 2, 1000, 1001, 400, 100],
+        [1, 2, 1000, 1001, 400, 100],
+        [1, 2, 1000, 1001, 400, 100],
+        [1, 2, 1000, 1001, 400, 100],
       ],
     );
 
@@ -244,9 +244,10 @@ export function storageCorpus(createFixture: () => Promise<StorageFixture>) {
           ]);
           await rejects(
             () =>
-              new ReplicaManager(sql, files, [{ ...base, statements: [...base.statements, "CREATE TABLE edited(id TEXT)"] }, replicaMigrations[1]!]).open(
-                testIdentity,
-              ),
+              new ReplicaManager(sql, files, [
+                { ...base, statements: [...base.statements, "CREATE TABLE edited(id TEXT)"] },
+                ...replicaMigrations.slice(1),
+              ]).open(testIdentity),
             "migration",
           );
           for (const invalid of [
@@ -258,7 +259,7 @@ export function storageCorpus(createFixture: () => Promise<StorageFixture>) {
           }
           return rolledBack;
         }),
-      [0, true, 2],
+      [0, true, replicaMigrations.length],
     );
 
     test(

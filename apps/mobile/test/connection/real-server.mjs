@@ -3,34 +3,19 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, request } from "node:https";
+import { createServer } from "node:https";
+import { httpsTransport } from "./fixture-transport.mjs";
+export { httpsTransport } from "./fixture-transport.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadConfig } from "../../../server/src/config.ts";
 import { buildApp } from "../../../server/src/app.ts";
+import { mobileApiPrefix } from "../../src/connection/client.ts";
 import { openDb } from "../../../server/src/db/index.ts";
 
-export const currentSession = "/api/mobile/v1/sessions/current";
+export const currentSession = `${mobileApiPrefix}/sessions/current`;
 export const checkPath = "/__connection_check";
-
-export function httpsTransport(ca) {
-  return ({ url, method, headers, body, timeoutMs = 8_000, signal }) =>
-    new Promise((resolve, reject) => {
-      const req = request(url, { method, headers, ca, signal, agent: false }, (res) => {
-        res.setEncoding("utf8");
-        let text = "";
-        res.on("data", (part) => {
-          text += part;
-        });
-        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: text }));
-        res.on("error", reject);
-      });
-      req.setTimeout(timeoutMs, () => req.destroy(new Error("Local HTTPS fixture timed out")));
-      req.on("error", reject);
-      req.end(body);
-    });
-}
 
 function certificate(directory) {
   const run = (...args) => execFileSync("openssl", args, { cwd: directory, stdio: "ignore" });
@@ -102,6 +87,7 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
       const expireAccess = () => db.$client.prepare("UPDATE mobile_device_sessions SET access_expires_at = 0").run();
       let approve;
       let upgradeRequired = false;
+      let preferenceMode;
       server.on("request", (req, res) => {
         const url = new URL(req.url, issuer);
         if (browserConsent && url.pathname === "/oauth/authorize") {
@@ -127,7 +113,7 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
           }
           return;
         }
-        if (upgradeRequired && url.pathname.startsWith("/api/mobile/v1/")) {
+        if (upgradeRequired && url.pathname.startsWith(`${mobileApiPrefix}/`)) {
           res.writeHead(426, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "mobile_upgrade_required" }));
           return;
@@ -135,6 +121,42 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
         if (upgradeRequired && url.pathname === "/api/mobile/discovery") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ contractVersion: 3, minContractVersion: 3 }));
+          return;
+        }
+        if (preferenceMode && url.pathname === `${mobileApiPrefix}/commands` && req.method === "POST") {
+          const mode = preferenceMode;
+          if (mode === "park") {
+            req.resume();
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "invalid_input" }));
+            return;
+          }
+          preferenceMode = undefined;
+          const chunks = [];
+          req.on("data", (chunk) => chunks.push(chunk));
+          req.on("end", () => {
+            const { commands } = JSON.parse(Buffer.concat(chunks).toString());
+            void transport({
+              url: `${issuer}${mobileApiPrefix}/account/preferences`,
+              method: "GET",
+              headers: { authorization: req.headers.authorization },
+            })
+              .then(({ status, body }) => {
+                assert.equal(status, 200);
+                const { incarnation, ...current } = JSON.parse(body);
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    incarnation,
+                    outcomes: commands.map(({ id }) => ({ id, outcome: "conflicted", current })),
+                  }),
+                );
+              })
+              .catch(() => {
+                res.writeHead(500);
+                res.end();
+              });
+          });
           return;
         }
         if (!url.pathname.startsWith(checkPath + "/")) {
@@ -159,6 +181,12 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
           res.writeHead(200, { "content-type": "application/json" });
           res.write(Buffer.alloc(48 * 1024, 32));
           res.end(Buffer.alloc(48 * 1024, 32));
+        } else if (url.pathname === checkPath + "/large-asset") {
+          res.writeHead(200, { "content-length": String(2 * 1024 * 1024 + 1), "content-type": "application/octet-stream" });
+          res.write(" ");
+        } else if (url.pathname === checkPath + "/slow-asset") {
+          req.resume();
+          // Keep the transfer pending until the native cancellation closes it.
         } else if (url.pathname === checkPath + "/rotations") {
           send(200, db.$client.prepare("SELECT sum(generation) AS count FROM mobile_device_sessions").get());
         } else if (url.pathname === checkPath + "/drop-response") {
@@ -167,6 +195,11 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
         } else if (url.pathname === checkPath + "/redirect") {
           const destination = instances[1 - index].issuer + checkPath + "/target";
           send(307, {}, { location: destination });
+        } else if (url.pathname === checkPath + "/preferences-state") {
+          send(200, db.$client.prepare("SELECT locale FROM users LIMIT 1").get());
+        } else if (url.pathname === checkPath + "/preferences-mode" && req.method === "POST") {
+          preferenceMode = url.searchParams.get("mode");
+          send(200, {});
         } else if (url.pathname === checkPath + "/expire-access" && req.method === "POST") {
           expireAccess();
           send(200, {});
@@ -206,7 +239,7 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
           }).flatMap(([key, param]) => (params.has(param) ? [[key, params.get(param)]] : [])),
         );
         const response = await transport({
-          url: `${issuer}/api/mobile/v1/sessions/authorize`,
+          url: `${issuer}${mobileApiPrefix}/sessions/authorize`,
           method: "POST",
           headers: { "content-type": "application/json", origin: issuer, cookie },
           body: JSON.stringify({ ...body, decision: "allow" }),

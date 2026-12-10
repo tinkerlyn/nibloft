@@ -16,6 +16,7 @@ const messages = {
   server_identity_changed: "The Nibloft installation at this address has changed.",
   tls: "The secure connection failed. Check the server certificate.",
   timeout: "The server took too long to respond.",
+  request_too_large: "The file exceeds the size limit.",
   response_too_large: "The server response exceeded the size limit.",
   offline: "The server could not be reached.",
   cancelled: "The operation was cancelled.",

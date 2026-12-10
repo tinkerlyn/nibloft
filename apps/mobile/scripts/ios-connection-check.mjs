@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkAccountScreen } from "../test/connection/account-screen.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -27,6 +28,7 @@ const derivedData = join(buildDir, "ConnectionCheck");
 const app = join(derivedData, "Build/Products/Release-iphonesimulator/Nibloft.app");
 const bundleId = "dev.nibloft.ipad.connection-check";
 const report = join(buildDir, "connection-result.json");
+const fixtureScheme = "nibloft-connection-check://";
 rmSync(report, { force: true });
 
 run(
@@ -60,6 +62,19 @@ assert.equal(run("/usr/libexec/PlistBuddy", ["-c", "Print CFBundleIdentifier", j
 const simulatedEntitlements = join(derivedData, "Build/Intermediates.noindex/Nibloft.build/Release-iphonesimulator/Nibloft.build/Nibloft.app-Simulated.xcent");
 const applicationId = run("/usr/libexec/PlistBuddy", ["-c", "Print :application-identifier", simulatedEntitlements]);
 assert(applicationId.endsWith(bundleId), "Expected Xcode's simulated Keychain entitlement.");
+
+// Keep the signed fixture's custom-scheme registration separate from the installed app.
+run("/usr/bin/plutil", [
+  "-replace",
+  "CFBundleURLTypes",
+  "-json",
+  JSON.stringify([{ CFBundleURLSchemes: [fixtureScheme.slice(0, -3)] }]),
+  join(app, "Info.plist"),
+]);
+run("/usr/bin/codesign", ["--force", "--sign", "-", "--preserve-metadata=entitlements", app]);
+assert.deepEqual(JSON.parse(run("/usr/bin/plutil", ["-extract", "CFBundleURLTypes.0.CFBundleURLSchemes", "json", "-o", "-", join(app, "Info.plist")])), [
+  fixtureScheme.slice(0, -3),
+]);
 
 if (device.state === "Shutdown" && !agentDevice) simctl("boot", device.udid);
 simctl("bootstatus", device.udid);
@@ -105,11 +120,23 @@ try {
   assert.equal(store.upgradeRequired, true);
   assert.equal(store.refreshRotated, true);
   assert.equal(store.limitedFixedAndChunkedResponses, true);
+  assert.equal(store.smallAccountAssets, true);
+  assert.equal(store.preferenceReplayAcrossTwoInstances, true);
   assert.equal(store.droppedResponseAmbiguous, true);
   assert.equal(store.preconnectFailuresUnsent, true);
   assert.equal(store.sharedNativeRefresh, true);
   assert.equal(store.partitionIdsHashed, true);
   assert.equal(store.wrongAccountSessionRevoked, true);
+  const accountScreen = agentDevice
+    ? await checkAccountScreen({
+        device: (...args) => run(agentDevice, args),
+        bundleId,
+        issuers,
+        caPath,
+        buildDir,
+        fixtureScheme,
+      })
+    : undefined;
   const damagedCatalog = "simulated damaged catalog\n";
   writeFileSync(join(connectionData, "catalog.json"), damagedCatalog);
   const { untouchedAccountKey, ...relaunch } = await runPhase({ phase: "relaunch" });
@@ -122,7 +149,7 @@ try {
   rmSync(connectionData, { recursive: true });
   const stale = await runPhase({ phase: "stale", key: untouchedAccountKey });
   assert.equal(stale.staleCredentialDiscarded, true);
-  const results = { simulator: { name: device.name, runtime: device.runtime, udid: device.udid }, store, relaunch, stale };
+  const results = { simulator: { name: device.name, runtime: device.runtime, udid: device.udid }, store, accountScreen, relaunch, stale };
   writeFileSync(report, JSON.stringify(results, null, 2) + "\n");
   console.log(JSON.stringify(results, null, 2));
 } finally {

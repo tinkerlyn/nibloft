@@ -1,11 +1,12 @@
 import { useNavigation, type NavigationProp } from "@react-navigation/native";
 import Constants from "expo-constants";
 import { useEffect, useState, type ReactNode } from "react";
-import { Linking, Pressable, ScrollView, SectionList, StyleSheet, Text, View, useColorScheme } from "react-native";
+import { Linking, Pressable, ScrollView, SectionList, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { nibloftAbout } from "../../modules/nibloft-about";
 import { colors, hitTarget, layout, radius, space, typography } from "../design/tokens";
-import { t } from "../reuse/i18n";
+import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
+import { SettingsHeader } from "../account/preferences/SettingsHeader";
 import fixture from "./fixture.json";
 import { noticeKey, noticeSections, parseNotices, sourceLinks, type ComponentNotice, type ConnectedInstance } from "./model";
 
@@ -30,6 +31,7 @@ async function readNotices() {
 }
 
 function Row({ label, detail, onPress, theme, link = false }: { label: string; detail?: string; onPress: () => void; theme: Theme; link?: boolean }) {
+  const { t } = useAccountPresentation();
   return (
     <Pressable
       accessibilityRole={link ? "link" : "button"}
@@ -62,7 +64,7 @@ function Group({ theme, children }: { theme: Theme; children: ReactNode }) {
   return <View style={[styles.group, { borderColor: colors.separator[theme], backgroundColor: colors.separator[theme] }]}>{children}</View>;
 }
 
-function groupTitle(kind: string) {
+function groupTitle(kind: string, t: ReturnType<typeof useAccountPresentation>["t"]) {
   switch (kind) {
     case "npm":
       return t("credits.jsPackages");
@@ -77,12 +79,13 @@ function groupTitle(kind: string) {
 
 export function AboutScreen({ instance }: { instance?: ConnectedInstance } = {}) {
   const navigation = useNavigation<NavigationProp<{ Home: undefined }>>();
-  const theme = useColorScheme() === "dark" ? "dark" : "light";
+  const { scheme: theme, t } = useAccountPresentation();
+  const { profile } = useAccountPreferences();
   const [page, setPage] = useState<Page>({ kind: "about" });
   const [status, setStatus] = useState<"loading" | "resource-error" | "link-error">();
   const buildNumber = nibloftAbout.buildNumber();
   const appSource = config?.extra?.appSource;
-  const { app, server } = sourceLinks(appSource?.url, isFixture ? fixture.instance : instance);
+  const { app, server } = sourceLinks(appSource?.url, isFixture ? fixture.instance : (instance ?? profile?.profile.descriptor));
   const serverAddress = server?.address;
   const serverUrl = server?.url;
   const title =
@@ -141,18 +144,7 @@ export function AboutScreen({ instance }: { instance?: ConnectedInstance } = {})
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.sidebarBackground[theme] }]}>
-      <View style={[styles.toolbar, { borderBottomColor: colors.separator[theme] }]}>
-        <Pressable onPress={goBack} accessibilityRole="button" style={styles.back} accessibilityLabel={t("common.back")}>
-          <Text style={[styles.rowTitle, { color: colors.tint[theme] }]}>{`‹  ${t("common.back")}`}</Text>
-        </Pressable>
-        <Text
-          accessibilityRole="header"
-          dynamicTypeRamp={typography.toolbarTitle.textStyle}
-          style={[styles.toolbarTitle, { color: colors.labelPrimary[theme] }]}
-        >
-          {title}
-        </Text>
-      </View>
+      <SettingsHeader title={title} goBack={goBack} />
       {status && (
         <Text accessibilityLiveRegion="polite" style={[styles.status, styles.detail, { color: colors.labelPrimary[theme] }]}>
           {status === "loading" ? t("common.loading") : status === "link-error" ? t("credits.linkError") : t("credits.offlineResourceError")}
@@ -228,7 +220,7 @@ export function AboutScreen({ instance }: { instance?: ConnectedInstance } = {})
               dynamicTypeRamp={typography.sidebarSection.textStyle}
               style={[styles.section, { color: colors.labelSecondary[theme], backgroundColor: colors.sidebarBackground[theme] }]}
             >
-              {groupTitle(section.key)}
+              {groupTitle(section.key, t)}
             </Text>
           )}
           renderItem={({ item }) => (
@@ -284,17 +276,6 @@ export function AboutScreen({ instance }: { instance?: ConnectedInstance } = {})
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  toolbar: {
-    alignItems: "center",
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: space[4],
-    minHeight: hitTarget.min,
-    paddingHorizontal: space[5],
-    borderBottomWidth: StyleSheet.hairlineWidth,
-  },
-  toolbarTitle: { flexShrink: 1, fontSize: typography.toolbarTitle.size, fontWeight: typography.toolbarTitle.weight },
-  back: { justifyContent: "center", minHeight: hitTarget.min, minWidth: hitTarget.min },
   column: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[5], paddingHorizontal: space[5], paddingVertical: space[8] },
   identity: { gap: space[1] },
   name: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },

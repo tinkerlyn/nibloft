@@ -379,12 +379,17 @@ describe("abandoned server sessions", () => {
     expect([...f.server.sessions.values()][0].revoked).toBe(true);
   });
 
-  it("revokes the previous session when the same account signs in again", async () => {
+  it("publishes each completed authorization and revokes the previous session for the same account", async () => {
     const f = setup();
-    await f.signIn();
-    await f.signIn();
+    const authorizations: AccountIdentity[] = [];
+    const unsubscribe = f.client.subscribeAuthorization((identity) => authorizations.push(identity));
+    const first = await f.signIn();
+    const second = await f.signIn();
+    unsubscribe();
     const live = [...f.server.sessions.values()].filter((s) => !s.revoked);
     expect(live).toHaveLength(1);
+    expect(first).toEqual(second);
+    expect(authorizations).toEqual([first, second]);
   });
 
   it("stores revocation owed on offline sign-out and retries after reconnect", async () => {

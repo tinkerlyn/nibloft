@@ -319,11 +319,25 @@ describe("migrations", () => {
     expect(signatures, "Keep released statement text unchanged. Add a new migration with the next owner ID and append its signature.").toEqual([
       { version: 1, id: 1, owner: "R01", checksum: "44c0598f0b055c6e70d48e9e317af065de0a38ac566838cbef0aaa698eccf697" },
       { version: 2, id: 2, owner: "R01", checksum: "05d77033acf7335f2b050e16cc206ecf9f9d0bc9f620c42f2b7cc6792269c210" },
+      { version: 3, id: 1000, owner: "A03", checksum: "acb24b785a2431e2294d20b75008d8a99fb9ca29ec19761e0b348aceee9bf7af" },
+      { version: 4, id: 1001, owner: "A03", checksum: "65924ad95b7022e093e196a25fe49b9d1ef6bda9237206cca1c932267f1b022a" },
     ]);
   });
 
   test("feature allocations reserve independent contiguous ID ranges", () => {
-    expect(migrationRanges).toEqual({ R01: 1, R02: 100, R03: 200, R04: 300, R05: 400, D02: 500, Document: 600, Surface: 700, Annotations: 800, Push: 900 });
+    expect(migrationRanges).toEqual({
+      R01: 1,
+      R02: 100,
+      R03: 200,
+      R04: 300,
+      R05: 400,
+      D02: 500,
+      Document: 600,
+      Surface: 700,
+      Annotations: 800,
+      Push: 900,
+      A03: 1000,
+    });
     const base = replicaMigrations[0]!;
     for (const [name, id] of Object.entries(migrationRanges)) {
       if (name === "R01") continue;

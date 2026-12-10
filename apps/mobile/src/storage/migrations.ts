@@ -1,3 +1,4 @@
+import { preferencesMigration, preferenceRecoveryMigration } from "../account/preferences/migration";
 import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
@@ -13,6 +14,7 @@ export const migrationRanges = {
   Surface: 700,
   Annotations: 800,
   Push: 900,
+  A03: 1000,
 } as const;
 
 export interface Migration {
@@ -22,7 +24,7 @@ export interface Migration {
 }
 
 // Append in release order. Version is the length of the released prefix, not a feature ID.
-export const replicaMigrations: readonly Migration[] = [baseMigration, abandonedUploadsMigration];
+export const replicaMigrations: readonly Migration[] = [baseMigration, abandonedUploadsMigration, preferencesMigration, preferenceRecoveryMigration];
 
 export function validateMigrations(migrations: readonly Migration[]): void {
   const nextId = new Map<string, number>();

@@ -1,10 +1,11 @@
 import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync, getRandomValues } from "expo-crypto";
 import { connectionKeychain } from "../../modules/connection-keychain";
+import type { AssetTransport } from "./assets";
 import { decodeCatalog } from "./catalog";
 import { ConnectionClient } from "./client";
 import type { Credentials, CredentialVault, OwedRevocation } from "./credentials";
 import { ConnectionError } from "./errors";
-import { assertActive, type WireTransport } from "./http";
+import { assertActive, type WireRequest, type WireResponse, type WireTransport } from "./http";
 import { accountKey, type AccountIdentity } from "./types";
 
 const base64url = (encoded: string) => encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -46,10 +47,12 @@ const vault: CredentialVault = {
 };
 
 let requestId = 0;
-const transport: WireTransport = ({ url, method, headers, body, timeoutMs, maxResponseBytes, signal }) => {
+type NativeFailure = { error: ConstructorParameters<typeof ConnectionError>[0]; delivery?: "unsent" | "unknown" };
+
+function nativeRequest<T>({ signal, timeoutMs }: WireRequest, send: (id: string) => Promise<T | NativeFailure>) {
   assertActive(signal);
   const id = String(++requestId);
-  return new Promise((resolve, reject) => {
+  return new Promise<T>((resolve, reject) => {
     const cancel = (code: "cancelled" | "timeout") => {
       reject(new ConnectionError(code, { delivery: "unknown" }));
       void connectionKeychain.cancelRequest(id).catch(() => undefined);
@@ -57,12 +60,11 @@ const transport: WireTransport = ({ url, method, headers, body, timeoutMs, maxRe
     const abort = () => cancel("cancelled");
     const timer = setTimeout(() => cancel("timeout"), timeoutMs);
     signal?.addEventListener("abort", abort, { once: true });
-    const operation = connectionKeychain.request(id, url, method, headers, body ?? null, timeoutMs, maxResponseBytes);
-    void operation
+    void send(id)
       .then(
         (result) => {
-          if ("error" in result) reject(new ConnectionError(result.error, { delivery: result.delivery }));
-          else resolve(result);
+          if (result && typeof result === "object" && "error" in result) reject(new ConnectionError(result.error, { delivery: result.delivery }));
+          else resolve(result as T);
         },
         () => reject(new ConnectionError("offline")),
       )
@@ -71,12 +73,30 @@ const transport: WireTransport = ({ url, method, headers, body, timeoutMs, maxRe
         signal?.removeEventListener("abort", abort);
       });
   });
+}
+
+const transport: WireTransport = (request) => {
+  const { url, method, headers, body, timeoutMs, maxResponseBytes } = request;
+  return nativeRequest<WireResponse>(request, (id) => connectionKeychain.request(id, url, method, headers, body ?? null, timeoutMs, maxResponseBytes));
+};
+
+const assetTransport: AssetTransport = async (request) => {
+  const { url, headers, timeoutMs, asset } = request;
+  if (asset.kind === "multipart") {
+    const { file, fields = {} } = asset.upload;
+    return nativeRequest<WireResponse>(request, (id) => connectionKeychain.requestMultipart(id, url, headers, file, fields, timeoutMs));
+  }
+  const { base64, ...response } = await nativeRequest<WireResponse & { base64?: string }>(request, (id) =>
+    connectionKeychain.requestBinary(id, url, headers, timeoutMs),
+  );
+  return base64 === undefined ? response : { ...response, asset: { base64, contentType: response.headers["content-type"] ?? "" } };
 };
 
 export const createNativeConnection = () =>
   new ConnectionClient({
     vault,
     transport,
+    assetTransport,
     withLock: async (key, operation) => {
       const lease = await stored(() => connectionKeychain.acquireLock(key));
       try {

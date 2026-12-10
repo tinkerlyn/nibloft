@@ -1,14 +1,18 @@
 import { useEffect } from "react";
-import { Pressable, StyleSheet, Text } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useLinkTo, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { documentInputCheckRequested } from "../document/input/DocumentInputPrototypeScreen";
-import { t } from "../reuse/i18n";
+import { AccountEntry } from "../account/profile/AccountEntry";
+import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import { colors, hitTarget, space, typography } from "../design/tokens";
 
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<{ InkPrototype: undefined; About: undefined }>>();
   const linkTo = useLinkTo();
+  const { scheme, t } = useAccountPresentation();
+  const link = [styles.link, { color: colors.tint[scheme] }];
   useEffect(() => {
     if (!documentInputCheckRequested()) return;
     const frame = requestAnimationFrame(() => linkTo("/debug/document-input"));
@@ -16,34 +20,37 @@ export function HomeScreen() {
   }, [linkTo]);
 
   return (
-    <SafeAreaView style={styles.content}>
-      <Text style={styles.title} accessibilityRole="header">
+    <SafeAreaView style={[styles.content, { backgroundColor: colors.background[scheme] }]}>
+      <Text style={[styles.title, { color: colors.labelPrimary[scheme] }]} accessibilityRole="header">
         Nibloft
       </Text>
       <Pressable accessibilityRole="button" onPress={() => linkTo("/owner-sample")}>
-        <Text style={styles.link}>{t("mobileSample.title")}</Text>
+        <Text style={link}>{t("mobileSample.title")}</Text>
       </Pressable>
       {__DEV__ && (
         <>
           <Pressable accessibilityRole="button" onPress={() => navigation.navigate("InkPrototype")}>
-            <Text style={styles.link}>Ink prototype</Text>
+            <Text style={link}>Ink prototype</Text>
           </Pressable>
           <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/document-input")}>
-            <Text style={styles.link}>Open Document input prototype</Text>
+            <Text style={link}>Open Document input prototype</Text>
           </Pressable>
           <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/document-projection")}>
-            <Text style={styles.link}>Open Document projection prototype</Text>
+            <Text style={link}>Open Document projection prototype</Text>
           </Pressable>
           <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/connection")}>
-            <Text style={styles.link}>Connections</Text>
+            <Text style={link}>Connections</Text>
           </Pressable>
         </>
       )}
-      <Pressable accessibilityRole="button" onPress={() => navigation.navigate("About")}>
-        <Text style={styles.link}>{t("credits.about")}</Text>
-      </Pressable>
+      <View style={styles.accountLinks}>
+        <AccountEntry open={() => linkTo("/account")} />
+        <Pressable accessibilityRole="button" onPress={() => navigation.navigate("About")}>
+          <Text style={link}>{t("credits.about")}</Text>
+        </Pressable>
+      </View>
       <Pressable accessibilityRole="button" onPress={() => linkTo("/sign-in")}>
-        <Text style={styles.link}>{t("mobileAuth.signIn")}</Text>
+        <Text style={link}>{t("mobileAuth.signIn")}</Text>
       </Pressable>
     </SafeAreaView>
   );
@@ -54,12 +61,12 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#f6f5f0",
+    paddingHorizontal: space[4],
   },
-  link: { color: "#175cd3", fontSize: 17, padding: 14 },
+  accountLinks: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", alignItems: "center" },
+  link: { fontSize: typography.button.size, padding: space[3], minHeight: hitTarget.min },
   title: {
-    color: "#22211e",
-    fontSize: 28,
-    fontWeight: "600",
+    fontSize: typography.heading2.size,
+    fontWeight: typography.heading2.weight,
   },
 });

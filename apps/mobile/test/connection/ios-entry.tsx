@@ -15,13 +15,18 @@ import {
   type AuthorizationOptions,
   type ServerProfile,
 } from "../../src/connection";
+import { mobileApiPrefix } from "../../src/connection/client";
 import { createNativeConnection, partitionId } from "../../src/connection/runtime";
+import { preferenceApi, preferenceCommandId } from "../../src/account/preferences/sync";
+import { MobileAppRoot } from "../../src/navigation/MobileApp";
 import { normalizeServerUrl } from "../../src/connection/urls";
 
-const current = "/api/mobile/v1/sessions/current";
+const fixtureScheme = "nibloft-connection-check://";
+const current = `${mobileApiPrefix}/sessions/current`;
 const checkPath = "/__connection_check";
 
-type Input = { phase: "store"; issuers: readonly string[]; refusedOrigin: string } | { phase: "relaunch" } | { phase: "stale"; key: string };
+type Input =
+  { phase: "settings" } | { phase: "store"; issuers: readonly string[]; refusedOrigin: string } | { phase: "relaunch" } | { phase: "stale"; key: string };
 
 async function checkFailure(operation: Promise<unknown>, code: string, context = code) {
   try {
@@ -50,6 +55,7 @@ async function check(input: Input) {
     await connection.recoverCatalog();
   }
   await connection.initialize();
+  if (input.phase === "settings") return { phase: input.phase };
   if (input.phase === "store") {
     if (normalizeServerUrl("bücher.example") !== "https://xn--bcher-kva.example") throw new Error("IDN normalization");
     const profiles = [];
@@ -71,10 +77,69 @@ async function check(input: Input) {
     for (const [index, key] of keys.entries()) {
       if ((await connectionKeychain.readCredential(key)) !== original[index]) throw new Error("Rejected sign-in changed a Keychain item");
     }
-    const sessions = await connection.forAccount(b).request<{ sessions: unknown[] }>("/api/mobile/v1/sessions");
+    const sessions = await connection.forAccount(b).request<{ sessions: unknown[] }>(`${mobileApiPrefix}/sessions`);
     if (sessions.notModified || sessions.data?.sessions.length !== 1) throw new Error("Rejected sign-in left an additional server session");
 
     const bound = connection.forAccount(a);
+    const file = {
+      filename: "avatar.png",
+      contentType: "image/png",
+      base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==",
+    };
+    const avatarRoute = "/api/auth/me/avatar";
+    const upload = await bound.postSmallAsset<{ user: { avatarUrl: string } }>(avatarRoute, { file, fields: { purpose: "profile" } });
+    if (upload.notModified || !upload.data?.user.avatarUrl) throw new Error("Avatar upload did not return a URL");
+    const avatar = await bound.getSmallAsset(upload.data.user.avatarUrl);
+    if (avatar.base64 !== file.base64 || avatar.contentType !== file.contentType) throw new Error("Authenticated avatar returned different bytes");
+    await checkFailure(bound.getSmallAsset(checkPath + "/large-asset"), "response_too_large", "Oversized account asset");
+    await checkFailure(bound.getSmallAsset(checkPath + "/redirect"), "redirect_blocked", "Account asset redirect");
+    await checkFailure(bound.postSmallAsset(`${b.issuer}${avatarRoute}`, { file }), "outside_issuer", "Multipart sent to a different account origin");
+    const cancelled = new AbortController();
+    const slow = bound.getSmallAsset(checkPath + "/slow-asset", { signal: cancelled.signal });
+    setTimeout(() => cancelled.abort(), 150);
+    await checkFailure(slow, "cancelled", "Account asset cancellation");
+    await checkFailure(bound.postSmallAsset(avatarRoute, { file: { ...file, base64: "cGxhaW4=" } }), "api_error", "Invalid avatar upload");
+    await bound.request(avatarRoute, { method: "DELETE" });
+    await checkFailure(bound.getSmallAsset(upload.data.user.avatarUrl), "api_error", "Deleted avatar");
+
+    const prefs = preferenceApi(bound.request);
+    const beforePrefs = await prefs.read();
+    const locale = beforePrefs.target.fields.locale;
+    if (!locale) throw new Error("Preference revision missing");
+    const command = {
+      id: preferenceCommandId(
+        Date.now(),
+        Uint8Array.from({ length: 16 }, (_, index) => index),
+      ),
+      type: "preferences.set" as const,
+      payload: { id: "preferences" as const, locale: "fr" as const },
+      dependsOn: [],
+      base: { locale: locale.revision },
+    };
+    const queued = { field: "locale" as const, command, lineage: beforePrefs.lineage, incarnation: beforePrefs.incarnation };
+    const receipt = await prefs.send(queued);
+    const replay = await prefs.send(queued);
+    if (receipt.outcome !== "applied" || JSON.stringify(receipt) !== JSON.stringify(replay))
+      throw new Error("Preference command replay did not return the same receipt");
+    if ((await prefs.read()).target.fields.locale?.value !== "fr") throw new Error("The new preference did not reach the server");
+    if ((await preferenceApi(connection.forAccount(b).request).read()).target.fields.locale?.value === "fr")
+      throw new Error("Changed another server's language");
+
+    const afterPrefs = await prefs.read();
+    const resetLocale = {
+      ...queued,
+      command: {
+        ...queued.command,
+        id: preferenceCommandId(
+          Date.now(),
+          Uint8Array.from({ length: 16 }, (_, index) => index + 16),
+        ),
+        payload: { id: "preferences" as const, locale: "en" as const },
+        base: { locale: afterPrefs.target.fields.locale!.revision },
+      },
+    };
+    if ((await prefs.send(resetLocale)).outcome !== "applied") throw new Error("Could not reset the simulator locale");
+
     const partition = await partitionId(a);
     if (!/^[a-f0-9]{64}$/.test(partition) || partition === (await partitionId(b))) throw new Error("Partition hash was invalid");
     await checkFailure(bound.request(checkPath + "/large-fixed", { maxResponseBytes: 64 * 1024, timeoutMs: 2_000 }), "response_too_large", "Fixed length");
@@ -114,6 +179,8 @@ async function check(input: Input) {
     if (account?.state !== "upgrade_required") throw new Error("Minimum contract did not update connection state");
     await changeUpgrade(false);
     return {
+      smallAccountAssets: true,
+      preferenceReplayAcrossTwoInstances: true,
       limitedFixedAndChunkedResponses: true,
       droppedResponseAmbiguous: true,
       preconnectFailuresUnsent: true,
@@ -150,13 +217,19 @@ async function check(input: Input) {
 
 function ConnectionCheck() {
   const [message, setMessage] = useState("Checking Nibloft connections…");
+  const [showSettings, setShowSettings] = useState(false);
   useEffect(() => {
     const raw = connectionKeychain.checkInput?.();
     if (!raw) {
       setMessage("Missing simulator check input");
       return;
     }
-    void check(JSON.parse(raw) as Input)
+    const input = JSON.parse(raw) as Input;
+    if (input.phase === "settings") {
+      setShowSettings(true);
+      return;
+    }
+    void check(input)
       .then(async (report) => {
         await nibloftCore.writeSmokeResult(JSON.stringify(report));
         setMessage("Nibloft connection check passed");
@@ -169,9 +242,13 @@ function ConnectionCheck() {
   }, []);
   return (
     <SafeAreaProvider>
-      <SafeAreaView>
-        <Text>{message}</Text>
-      </SafeAreaView>
+      {showSettings ? (
+        <MobileAppRoot fixtureScheme={fixtureScheme} />
+      ) : (
+        <SafeAreaView>
+          <Text>{message}</Text>
+        </SafeAreaView>
+      )}
     </SafeAreaProvider>
   );
 }

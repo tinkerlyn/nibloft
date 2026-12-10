@@ -1,0 +1,238 @@
+import { dateTimeFormat, intlLocale, type Locale } from "../../reuse/i18n";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mobileCommandBatchSchema, type MobileCommandOutcome } from "../../reuse/account";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nodeFiles, nodeSql } from "../../../test/storage/node-driver";
+import { ConnectionError } from "../../connection/errors";
+import type { Replica } from "../../storage";
+import { ReplicaManager } from "../../storage/manager";
+import { accountFormatting, defaults, fields, type ObservedPreferences, type PreferenceCommand } from "./model";
+import { SqlitePreferences } from "./queue";
+import { preferenceApi, preferenceCommandId, PreferenceSync, type AccountRequest } from "./sync";
+
+const revision = (clock = 0) => `1.${clock}.${"a".repeat(64)}.${"b".repeat(64)}`;
+const snapshot = (lineage = "device-1", incarnation = "a".repeat(32)): ObservedPreferences => ({
+  lineage,
+  incarnation,
+  target: {
+    id: "preferences",
+    revision: revision(),
+    fields: Object.fromEntries(fields.map((field) => [field, { revision: revision(), value: defaults[field] }])),
+  },
+});
+
+function fixture() {
+  const state = snapshot();
+  const receipts = new Map<string, MobileCommandOutcome>();
+  const posts: PreferenceCommand[] = [];
+  let online = true;
+  let loseReply = false;
+  let winningLocale: "it" | undefined;
+  let applied = 0;
+  const request: AccountRequest = async (path, options) => {
+    if (!online) throw new ConnectionError("offline");
+    if (path.endsWith("/sessions/current")) return { status: 200, notModified: false, data: { session: { id: state.lineage } } };
+    if (path.endsWith("/account/preferences"))
+      return { status: 200, notModified: false, data: { ...structuredClone(state.target), incarnation: state.incarnation } };
+    expect(path).toBe("/api/mobile/v1/commands");
+    expect(options?.method).toBe("POST");
+    const { commands, incarnation } = mobileCommandBatchSchema.parse(options?.body);
+    expect(incarnation).toBe(state.incarnation);
+    const [command] = commands;
+    if (command?.type !== "preferences.set") throw new Error("Unexpected command");
+    posts.push(command);
+    let outcome = receipts.get(command.id);
+    if (!outcome) {
+      expect(command.payload.locale).toBeDefined();
+      if (winningLocale) {
+        state.target.fields.locale = { value: winningLocale, revision: revision(2) };
+        outcome = { id: command.id, outcome: "conflicted", current: { ...state.target, fields: { locale: state.target.fields.locale } } };
+      } else {
+        expect(command.base.locale).toBe(state.target.fields.locale?.revision);
+        applied++;
+        state.target.fields.locale = { value: command.payload.locale!, revision: revision(applied) };
+        outcome = { id: command.id, outcome: "applied", target: { ...state.target, fields: { locale: state.target.fields.locale } } };
+      }
+      receipts.set(command.id, outcome);
+    }
+    if (loseReply) {
+      loseReply = false;
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    }
+    return { status: 200, notModified: false, data: { incarnation, outcomes: [outcome] } };
+  };
+  return {
+    api: preferenceApi(request),
+    posts,
+    state,
+    applied: () => applied,
+    disconnect: () => {
+      online = false;
+    },
+    reconnect: () => {
+      online = true;
+    },
+    dropNextReply: () => {
+      loseReply = true;
+    },
+    forceConflict: () => {
+      winningLocale = "it";
+    },
+  };
+}
+
+const sample = new Date(Date.UTC(2027, 0, 23));
+const formattedDate = (locale: Locale, order: "dmy" | "mdy") =>
+  dateTimeFormat({ timeZone: "UTC", month: "2-digit", day: "2-digit", year: "numeric" }, intlLocale(locale, order)).format(sample);
+const id = () => preferenceCommandId(Date.now(), randomBytes(16));
+
+describe("account preferences", () => {
+  let directory: string;
+  let manager: ReplicaManager;
+  let handles: Replica[];
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), "nibloft-preferences-"));
+    manager = new ReplicaManager(nodeSql, nodeFiles(directory));
+    handles = [];
+  });
+  afterEach(async () => {
+    await Promise.all(handles.map((replica) => replica.close()));
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  async function open(instanceId = "a".repeat(32), accountId = "same-user") {
+    const replica = await manager.open({ canonicalOrigin: "https://nibloft.example", instanceId, accountId });
+    handles.push(replica);
+    return { store: new SqlitePreferences(replica, id), replica };
+  }
+  async function restart(replica: Replica) {
+    await replica.close();
+    manager = new ReplicaManager(nodeSql, nodeFiles(directory));
+    return (await open()).store;
+  }
+
+  it("switches the shared catalogue and automatic date order as soon as the edit is stored", async () => {
+    const { store } = await open();
+    await store.observe(snapshot());
+    const before = accountFormatting((await store.snapshot()).values);
+    await store.enqueue(id(), { field: "locale", value: "fr" });
+    const after = accountFormatting((await store.snapshot()).values);
+    expect(before.t("account.profile")).toBe("Profile");
+    expect(after.t("account.profile")).toBe("Profil");
+    expect(before.dateOrder).toBe("mdy");
+    expect(after.dateOrder).toBe("dmy");
+    expect(formattedDate(before.locale, before.dateOrder)).toBe("01/23/2027");
+    expect(formattedDate(after.locale, after.dateOrder)).toBe("23/01/2027");
+  });
+
+  it("uses the chosen order ahead of the locale default", async () => {
+    const { store } = await open();
+    await store.observe(snapshot());
+    await store.enqueue(id(), { field: "dateOrder", value: "dmy" });
+    const { locale, dateOrder } = accountFormatting((await store.snapshot()).values);
+    expect(dateOrder).toBe("dmy");
+    expect(formattedDate(locale, dateOrder)).toBe("23/01/2027");
+  });
+
+  it("isolates pending and device-only preferences by both instance and account", async () => {
+    const { store: a } = await open();
+    const { store: b } = await open("b".repeat(32));
+    const { store: c } = await open("a".repeat(32), "different-user");
+    const server = fixture();
+    await a.observe(snapshot());
+    await a.enqueue(id(), { field: "locale", value: "es" });
+    await a.setTheme("dark");
+    await new PreferenceSync(b, server.api).run();
+    await new PreferenceSync(c, server.api).run();
+    expect((await a.snapshot()).values.locale).toBe("es");
+    expect((await b.snapshot()).values.locale).toBe("en");
+    expect((await c.snapshot()).values.locale).toBe("en");
+    expect((await b.snapshot()).theme).toBe("system");
+    expect((await c.snapshot()).theme).toBe("system");
+    expect(server.posts).toHaveLength(0);
+    expect(await a.pending()).toHaveLength(1);
+  });
+
+  it("applies an offline change locally, restores it after restart, and sends one command on reconnect", async () => {
+    const server = fixture();
+    const { store, replica } = await open();
+    await new PreferenceSync(store, server.api).run();
+    server.disconnect();
+    const commandId = id();
+    await store.enqueue(commandId, { field: "locale", value: "de" });
+    await expect(new PreferenceSync(store, server.api).run()).rejects.toMatchObject({ code: "offline" });
+    const restored = await restart(replica);
+    expect((await restored.snapshot()).values.locale).toBe("de");
+    expect(await restored.pending()).toMatchObject([{ command: { id: commandId } }]);
+    server.reconnect();
+    const sync = new PreferenceSync(restored, server.api);
+    await Promise.all([sync.run(), sync.run()]);
+    expect(server.posts).toMatchObject([{ id: commandId }]);
+    expect(await restored.pending()).toHaveLength(0);
+    expect((await restored.snapshot()).values.locale).toBe("de");
+  });
+
+  it("retries an identical command after a lost reply without applying it twice", async () => {
+    const server = fixture();
+    const { store, replica } = await open();
+    const sync = new PreferenceSync(store, server.api);
+    await sync.run();
+    await store.enqueue(id(), { field: "locale", value: "fr" });
+    server.dropNextReply();
+    await expect(sync.run()).rejects.toMatchObject({ code: "timeout" });
+    const restored = await restart(replica);
+    await new PreferenceSync(restored, server.api).run();
+    expect(server.posts).toHaveLength(2);
+    expect(server.posts[0]).toEqual(server.posts[1]);
+    expect(server.applied()).toBe(1);
+    expect(await restored.pending()).toHaveLength(0);
+  });
+
+  it("surfaces the winning server receipt even if the follow-up read fails", async () => {
+    const server = fixture();
+    const { store } = await open();
+    const api = { ...server.api, read: vi.fn(server.api.read) };
+    const sync = new PreferenceSync(store, api);
+    await sync.run();
+    await store.enqueue(id(), { field: "locale", value: "de" });
+    api.read.mockResolvedValueOnce(snapshot()).mockRejectedValueOnce(new ConnectionError("offline"));
+    server.forceConflict();
+    await expect(sync.run()).rejects.toMatchObject({ code: "offline" });
+    expect(await store.snapshot()).toMatchObject({ notices: { locale: "conflict" }, pending: 0, values: { locale: "it" } });
+  });
+
+  it("keeps theme and reader settings across a restart", async () => {
+    const { store, replica } = await open();
+    await store.setTheme("dark");
+    await store.setReader({ defaultZoom: "fit-page", colorLabels: { yellow: "Exam" } });
+    const restored = await restart(replica);
+    expect(await restored.snapshot()).toMatchObject({ theme: "dark", reader: { defaultZoom: "fit-page", colorLabels: { yellow: "Exam" } } });
+    expect(await restored.pending()).toHaveLength(0);
+  });
+
+  it("preserves both rapid changes to the sidebar's shared field", async () => {
+    const { store } = await open();
+    await store.observe(snapshot());
+    await Promise.all([store.setSidebar(id(), "graph", false), store.setSidebar(id(), "shared", false)]);
+    expect((await store.snapshot()).values.sidebarHidden).toEqual(["graph", "shared"]);
+    expect((await store.pending())[1]?.command.payload.sidebarHidden).toEqual(["graph", "shared"]);
+  });
+
+  it.each(["incarnation", "lineage"] as const)("rebuilds intent with a new command after the %s changes", async (field) => {
+    const { store } = await open();
+    const server = fixture();
+    const sync = new PreferenceSync(store, server.api);
+    await sync.run();
+    const original = id();
+    await store.enqueue(original, { field: "locale", value: "fr" });
+    server.state[field] = field === "lineage" ? "device-2" : "b".repeat(32);
+    await sync.run();
+    expect(await store.snapshot()).toMatchObject({ reset: true, pending: 0, values: { locale: "fr" } });
+    expect(server.posts).toHaveLength(1);
+    expect(server.posts[0]?.id).not.toBe(original);
+  });
+});

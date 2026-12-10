@@ -1,10 +1,13 @@
 export {
   LOCALES,
+  LOCALE_NAMES,
+  type MessageKey,
   collator,
   currentDateOrder,
   currentLocale,
   dateTimeFormat,
   intlLocale,
+  matchLocale,
   numberFormat,
   setDateOrder,
   setLocaleResolver,

@@ -1,12 +1,15 @@
 import ExpoModulesCore
 import Foundation
 import Network
+import UIKit
+import UniformTypeIdentifiers
 
 public final class ConnectionKeychainModule: Module {
   private static let queue = DispatchQueue(label: "dev.nibloft.connection.storage")
   private let storage = ConnectionKeychain()
   private let http = ConnectionHTTP()
   private let owner = UUID()
+  private var picker: AccountFilePicker?
   private var monitor: NWPathMonitor?
 
   public func definition() -> ModuleDefinition {
@@ -32,6 +35,7 @@ public final class ConnectionKeychainModule: Module {
     AsyncFunction("readCredential") { (key: String) -> String? in try self.storage.read(key) }.runOnQueue(Self.queue)
     AsyncFunction("writeCredential") { (key: String, value: String) in try self.storage.write(key, value) }.runOnQueue(Self.queue)
     AsyncFunction("removeCredential") { (key: String) in try self.storage.remove(key) }.runOnQueue(Self.queue)
+    Function("preferredLanguages") { Locale.preferredLanguages }
     Function("clock") { ConnectionClock.read() }
 #if targetEnvironment(simulator)
     Function("checkInput") { () -> String? in
@@ -65,6 +69,47 @@ public final class ConnectionKeychainModule: Module {
       self.http.start(id: id, request: request, limit: limit) { promise.resolve($0) }
     }
 
+    AsyncFunction("requestBinary") { (id: String, url: String, headers: [String: String], timeoutMs: Double, promise: Promise) in
+      guard (1 ... 120_000).contains(timeoutMs) else { promise.resolve(["error": "invalid_request"]); return }
+      guard let request = ConnectionHTTP.request(url, method: "GET", headers: headers, body: nil, timeoutMs: timeoutMs) else {
+        promise.resolve(["error": "invalid_url"])
+        return
+      }
+      self.http.start(id: id, request: request, limit: ConnectionHTTP.accountAssetLimit, binary: true) { promise.resolve($0) }
+    }
+
+    AsyncFunction("requestMultipart") { (id: String, url: String, headers: [String: String], file: [String: String],
+                                         fields: [String: String], timeoutMs: Double, promise: Promise) in
+      guard (1 ... 120_000).contains(timeoutMs) else { promise.resolve(["error": "invalid_request"]); return }
+      guard var request = ConnectionHTTP.request(url, method: "POST", headers: headers, body: nil, timeoutMs: timeoutMs) else {
+        promise.resolve(["error": "invalid_url"])
+        return
+      }
+      guard let part = ConnectionHTTP.multipart(file, fields: fields) else {
+        promise.resolve(["error": "invalid_request", "delivery": "unsent"])
+        return
+      }
+      request.setValue(part.contentType, forHTTPHeaderField: "Content-Type")
+      request.httpBody = part.body
+      self.http.start(id: id, request: request, limit: ConnectionHTTP.accountAssetLimit) { promise.resolve($0) }
+    }
+
+    AsyncFunction("pickAccountFile") { (mimeTypes: [String], promise: Promise) in
+      let types = mimeTypes.compactMap { UTType(mimeType: $0) }
+      guard !types.isEmpty, self.picker == nil, let presenter = self.appContext?.utilities?.currentViewController() else {
+        promise.resolve(["error": "invalid_request"])
+        return
+      }
+      let picker = AccountFilePicker { [weak self] result in
+        self?.picker = nil
+        promise.resolve(result)
+      }
+      self.picker = picker
+      let controller = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+      controller.delegate = picker
+      presenter.present(controller, animated: true)
+    }.runOnQueue(.main)
+
     AsyncFunction("cancelRequest") { (id: String) in self.http.cancel(id) }
   }
 
@@ -72,6 +117,43 @@ public final class ConnectionKeychainModule: Module {
     Self.queue.async {
       self.monitor?.cancel()
       self.monitor = nil
+    }
+  }
+}
+
+
+private final class AccountFilePicker: NSObject, UIDocumentPickerDelegate, @unchecked Sendable {
+  private let complete: @Sendable ([String: String]?) -> Void
+
+  init(complete: @escaping @Sendable ([String: String]?) -> Void) {
+    self.complete = complete
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { complete(nil) }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard let url = urls.first else { complete(nil); return }
+    DispatchQueue.global(qos: .userInitiated).async {
+      let scoped = url.startAccessingSecurityScopedResource()
+      defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+      var result = ["error": "invalid_request"]
+      NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: nil) { file in
+        guard let mime = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType,
+          let handle = try? FileHandle(forReadingFrom: file) else { return }
+        defer { try? handle.close() }
+        let limit = ConnectionHTTP.accountAssetLimit
+        var bytes = Data()
+        while bytes.count <= limit {
+          let chunk: Data?
+          do { chunk = try handle.read(upToCount: limit + 1 - bytes.count) } catch { return }
+          guard let chunk, !chunk.isEmpty else { break }
+          bytes.append(chunk)
+        }
+        if bytes.count > limit { result = ["error": "request_too_large"]; return }
+        // The server identifies the content independently. Only the extension is needed in the upload name.
+        result = ["filename": "avatar." + file.pathExtension.lowercased(), "contentType": mime, "base64": bytes.base64EncodedString()]
+      }
+      DispatchQueue.main.async { [result] in self.complete(result) }
     }
   }
 }
