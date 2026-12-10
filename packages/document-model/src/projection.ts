@@ -47,6 +47,30 @@ export interface DocumentProjection {
   readonly revision: number;
   readonly blocks: readonly Block[];
 }
+
+export interface BlockLocation {
+  readonly ref: BlockRef;
+  readonly parent: BlockRef | null;
+  readonly index: number;
+}
+
+/** Surviving siblings shift together from their previous indices. */
+export interface MovedBlockRange {
+  readonly parent: BlockRef | null;
+  readonly fromIndex: number;
+  readonly count: number;
+  readonly delta: number;
+}
+
+export interface ProjectionChanges {
+  readonly fromRevision: number;
+  readonly toRevision: number;
+  readonly inserted: readonly BlockLocation[];
+  readonly removed: readonly BlockLocation[];
+  readonly changed: readonly BlockLocation[];
+  readonly moved: readonly MovedBlockRange[];
+}
+
 export type Container = Y.XmlFragment | Y.XmlElement;
 
 type PieceView = Omit<Extract<Inline, { kind: "text" }>, "from" | "to"> | Omit<Extract<Inline, { kind: "opaque-inline" }>, "from" | "to">;
@@ -78,10 +102,25 @@ export interface Entry {
   readonly y: unknown;
   readonly parent: Container;
   readonly index: number;
+  readonly allowed: boolean;
   /** Present only when serializing this entire subtree would preserve everything it represents. */
   readonly clean?: ProseMirrorNode;
   readonly children: readonly Entry[];
   readonly segments: readonly Segment[];
+}
+
+export interface Inspection {
+  readonly projection: DocumentProjection;
+  readonly roots: readonly Entry[];
+  readonly entries: ReadonlyMap<BlockRef, Entry>;
+  readonly ordered: readonly Entry[];
+  readonly parents: ReadonlyMap<Container, Entry>;
+  readonly texts: ReadonlyMap<Y.XmlText, { entry: Entry; segment: Extract<Segment, { kind: "text" }> }>;
+}
+
+interface ProjectionReuse {
+  previous: Inspection;
+  dirty: ReadonlySet<unknown>;
 }
 
 const liveKeys = (type: Y.XmlElement | Y.XmlText) => [...type._map].filter(([, item]) => !item.deleted).map(([key]) => key);
@@ -99,19 +138,20 @@ function nameOf(value: unknown): string {
   return value === null ? "null" : typeof value;
 }
 
-function readChildren(container: Container): { value: unknown; ref: BlockRef }[] {
+function readChildren(container: Container, previous?: Inspection): { value: unknown; ref: BlockRef }[] {
   const children: { value: unknown; ref: BlockRef }[] = [];
   for (let item = container._start; item; item = item.right) {
     if (item.deleted || !item.countable) continue;
-    item.content.getContent().forEach((value: unknown, offset: number) => {
-      children.push({
-        value,
-        ref:
-          value instanceof Y.XmlElement
-            ? refFor(value)
-            : encodePosition(new Y.RelativePosition(null, null, Y.createID(item.id.client, item.id.clock + offset))),
-      });
-    });
+    const value = item.content instanceof Y.ContentType ? item.content.type : undefined;
+    if (value instanceof Y.XmlElement) {
+      children.push({ value, ref: previous?.parents.get(value)?.view.ref ?? refFor(value) });
+      continue;
+    }
+    const values: unknown[] = item.content.getContent();
+    for (let offset = 0; offset < values.length; offset++) {
+      const value = values[offset];
+      children.push({ value, ref: encodePosition(new Y.RelativePosition(null, null, Y.createID(item.id.client, item.id.clock + offset))) });
+    }
   }
   return children;
 }
@@ -221,29 +261,40 @@ function readBlock(
   index: number,
   permitted: (name: string) => boolean,
   depth = 0,
+  reuse?: ProjectionReuse,
 ): Entry {
   const name = nameOf(y);
+  const type = y instanceof Y.XmlElement && Object.hasOwn(schema.nodes, name) ? schema.nodes[name] : undefined;
+  const allowed = !!type && depth < 128 && name !== "doc" && name !== "text" && permitted(name);
+  const previous = reuse?.previous.entries.get(ref);
+  if (previous && previous.y === y && previous.allowed === allowed && !reuse?.dirty.has(y)) {
+    return previous.index === index ? previous : { ...previous, index };
+  }
+  const reuseView = (view: Block) => (previous && sameView(previous.view, view) ? previous.view : freezeView(view));
   const opaque = (reason: Protection): Entry => ({
-    view: { kind: "opaque-block", ref, name, reason },
+    view: reuseView({ kind: "opaque-block", ref, name, reason }),
     y,
     parent,
     index,
+    allowed,
     children: [],
     segments: [],
   });
-  if (!(y instanceof Y.XmlElement) || !Object.hasOwn(schema.nodes, name)) return opaque("unknown-node");
-  if (depth >= 128 || name === "doc" || name === "text" || !permitted(name)) return opaque("invalid-content");
-  const type = schema.nodes[name];
+  if (!(y instanceof Y.XmlElement) || !type) return opaque("unknown-node");
+  if (!allowed) return opaque("invalid-content");
   const attrs = y.getAttributes();
   const reason = attributesReason(name, attrs, type.spec.attrs ?? {}, liveKeys(y));
   if (reason) return opaque(reason);
   const node = type.create(attrs);
-  if (type.isTextblock) return forTextBlock(y, opaque("invalid-content"), node);
+  if (type.isTextblock) {
+    const entry = forTextBlock(y, opaque("invalid-content"), node);
+    return { ...entry, view: reuseView(entry.view) };
+  }
   if (type.isLeaf && y.length) return opaque("invalid-content");
 
   let match = type.contentMatch;
-  const children = readChildren(y).map((child, i) => {
-    const entry = readBlock(child, y, i, (name) => !!match.matchType(schema.nodes[name]), depth + 1);
+  const children = readChildren(y, reuse?.previous).map((child, i) => {
+    const entry = readBlock(child, y, i, (name) => !!match.matchType(schema.nodes[name]), depth + 1, reuse);
     const candidate = Object.hasOwn(schema.nodes, entry.view.name) ? schema.nodes[entry.view.name] : match.defaultType;
     const matched = candidate && match.matchType(candidate);
     if (matched) match = matched;
@@ -251,20 +302,120 @@ function readBlock(
   });
   if (!match.validEnd) return opaque("invalid-content");
   return {
-    view: { kind: "block", ref, name: name as BlockName, attrs: { ...node.attrs }, children: children.map((child) => child.view) },
+    view: reuseView({ kind: "block", ref, name: name as BlockName, attrs: { ...node.attrs }, children: children.map((child) => child.view) }),
     y,
     parent,
     index,
+    allowed,
     children,
     segments: [],
     clean: children.every((child) => child.clean) ? node.copy(Fragment.fromArray(children.map((child) => child.clean!))) : undefined,
   };
 }
 
-export function inspect(fragment: Y.XmlFragment, revision: number) {
-  const roots = readChildren(fragment).map((child, index) =>
-    readBlock(child, fragment, index, (name) => !!schema.topNodeType.contentMatch.matchType(schema.nodes[name])),
+function freezeView(view: Block): Block {
+  if (view.kind !== "opaque-block") Object.freeze(view.attrs);
+  if (view.kind === "block") Object.freeze(view.children);
+  if (view.kind === "text-block") {
+    for (const part of view.inline) {
+      if (part.kind === "inline-atom") Object.freeze(part.attrs);
+      if (part.kind === "text") {
+        for (const mark of part.marks) {
+          Object.freeze(mark.attrs);
+          Object.freeze(mark);
+        }
+        Object.freeze(part.marks);
+      }
+      Object.freeze(part);
+    }
+    Object.freeze(view.inline);
+  }
+  return Object.freeze(view);
+}
+
+function sameAttributes(a: Attributes, b: Attributes) {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && Object.is(a[key], b[key]));
+}
+
+function sameInline(a: Inline, b: Inline): boolean {
+  if (a.kind !== b.kind || a.from !== b.from || a.to !== b.to) return false;
+  if (a.kind === "text" && b.kind === "text") {
+    return (
+      a.text === b.text &&
+      a.protected === b.protected &&
+      a.marks.length === b.marks.length &&
+      a.marks.every((mark, index) => mark.type === b.marks[index].type && sameAttributes(mark.attrs, b.marks[index].attrs))
+    );
+  }
+  if (a.kind === "opaque-inline" && b.kind === "opaque-inline") return a.name === b.name && a.reason === b.reason;
+  if (a.kind === "inline-atom" && b.kind === "inline-atom") return a.name === b.name && sameAttributes(a.attrs, b.attrs);
+  return true;
+}
+
+function sameView(a: Block, b: Block): boolean {
+  if (a.kind !== b.kind || a.name !== b.name) return false;
+  if (a.kind === "opaque-block" || b.kind === "opaque-block") return a.kind === "opaque-block" && b.kind === "opaque-block" && a.reason === b.reason;
+  if (!sameAttributes(a.attrs, b.attrs)) return false;
+  if (a.kind === "block" && b.kind === "block") {
+    return a.children.length === b.children.length && a.children.every((child, index) => child === b.children[index]);
+  }
+  return (
+    a.kind === "text-block" &&
+    b.kind === "text-block" &&
+    a.length === b.length &&
+    a.inline.length === b.inline.length &&
+    a.inline.every((part, index) => sameInline(part, b.inline[index]))
   );
+}
+
+function sameEntry(a: Entry, b: Entry): boolean {
+  if (a.y !== b.y || !!a.clean !== !!b.clean) return false;
+  if (a.view.kind === "block" && b.view.kind === "block") {
+    return (
+      a.view.name === b.view.name &&
+      sameAttributes(a.view.attrs, b.view.attrs) &&
+      a.children.length === b.children.length &&
+      a.children.every((child, index) => sameEntry(child, b.children[index]))
+    );
+  }
+  return (
+    sameView(a.view, b.view) &&
+    a.segments.length === b.segments.length &&
+    a.segments.every((segment, index) => {
+      const live = b.segments[index];
+      return segment.y === live.y && segment.reason === live.reason && segment.start === live.start && segment.end === live.end;
+    })
+  );
+}
+
+/** Re-read the data a plan will use even if Yjs did not journal a change. */
+export function entryIsCurrent(entry: Entry, scope: "attributes" | "subtree"): boolean {
+  if (scope === "attributes") {
+    if (!(entry.y instanceof Y.XmlElement) || entry.view.kind === "opaque-block") return false;
+    const type = schema.nodes[entry.view.name];
+    const attrs = entry.y.getAttributes();
+    return !attributesReason(type.name, attrs, type.spec.attrs ?? {}, liveKeys(entry.y)) && sameAttributes(entry.view.attrs, type.create(attrs).attrs);
+  }
+  return sameEntry(
+    entry,
+    readBlock({ value: entry.y, ref: entry.view.ref }, entry.parent, entry.index, () => entry.allowed),
+  );
+}
+
+export function inspect(fragment: Y.XmlFragment, revision: number, reuse?: ProjectionReuse): Inspection {
+  const readRoot = (child: ReturnType<typeof readChildren>[number], index: number) => {
+    const previous = reuse?.previous.entries.get(child.ref);
+    // At the root, a sibling change cannot affect the schema permissions.
+    if (previous && previous.y === child.value && !reuse?.dirty.has(child.value)) {
+      return previous.index === index ? previous : { ...previous, index };
+    }
+    return readBlock(child, fragment, index, (name) => !!schema.topNodeType.contentMatch.matchType(schema.nodes[name]), 0, reuse);
+  };
+  const roots =
+    reuse && !reuse.dirty.has(fragment)
+      ? reuse.previous.roots.map((entry) => (reuse.dirty.has(entry.y) ? readRoot({ value: entry.y, ref: entry.view.ref }, entry.index) : entry))
+      : readChildren(fragment, reuse?.previous).map(readRoot);
   const entries = new Map<BlockRef, Entry>();
   const parents = new Map<Container, Entry>();
   const texts = new Map<Y.XmlText, { entry: Entry; segment: Extract<Segment, { kind: "text" }> }>();
@@ -277,11 +428,47 @@ export function inspect(fragment: Y.XmlFragment, revision: number) {
     entry.children.forEach(collect);
   }
   roots.forEach(collect);
-  const projection: DocumentProjection = { revision, blocks: roots.map((entry) => entry.view) };
+  const projection: DocumentProjection = Object.freeze({ revision, blocks: Object.freeze(roots.map((entry) => entry.view)) });
   return { projection, roots, entries, ordered, parents, texts };
 }
 
-export type Inspection = ReturnType<typeof inspect>;
+export function projectionChanges(before: Inspection, after: Inspection): ProjectionChanges {
+  const inserted: BlockLocation[] = [];
+  const removed: BlockLocation[] = [];
+  const changed: BlockLocation[] = [];
+  type Move = { -readonly [Key in keyof MovedBlockRange]: MovedBlockRange[Key] };
+  const moved: Move[] = [];
+  const lastMove = new Map<BlockRef | null, Move>();
+  const location = (entry: Entry, inspection: Inspection): BlockLocation => ({
+    ref: entry.view.ref,
+    parent: inspection.parents.get(entry.parent)?.view.ref ?? null,
+    index: entry.index,
+  });
+  for (const entry of after.ordered) {
+    const previous = before.entries.get(entry.view.ref);
+    if (!previous) inserted.push(location(entry, after));
+    else {
+      if (previous.view !== entry.view) changed.push(location(entry, after));
+      if (previous.index !== entry.index) {
+        // A Yjs child keeps its parent for the lifetime of its item. Edits
+        // that relocate it across parents appear as a removal and insertion.
+        const parent = before.parents.get(previous.parent)?.view.ref ?? null;
+        const delta = entry.index - previous.index;
+        const last = lastMove.get(parent);
+        if (last && last.delta === delta && last.fromIndex + last.count === previous.index) last.count++;
+        else {
+          const move = { parent, fromIndex: previous.index, count: 1, delta };
+          moved.push(move);
+          lastMove.set(parent, move);
+        }
+      }
+    }
+  }
+  for (const entry of before.ordered) {
+    if (!after.entries.has(entry.view.ref)) removed.push(location(entry, before));
+  }
+  return { fromRevision: before.projection.revision, toRevision: after.projection.revision, inserted, removed, changed, moved };
+}
 
 export function offsetIsValid(entry: Entry, offset: number): boolean {
   if (entry.view.kind !== "text-block" || !Number.isInteger(offset) || offset < 0 || offset > entry.view.length) return false;

@@ -40,6 +40,7 @@ export interface Placement {
   editedBlocks?: readonly Y.XmlElement[];
 }
 type Plan = (() => Placement | void) | RefusalReason;
+type ReadBlock = (entry: Entry, scope?: "attributes" | "subtree") => void;
 
 const caret = (y: Y.XmlElement, offset = 0): Placement => ({ anchor: { y, offset }, head: { y, offset } });
 const splitCaret = (left: Y.XmlElement, right: Y.XmlElement): Placement => ({ ...caret(right), editedBlocks: [left, right] });
@@ -217,7 +218,7 @@ function toggle(entry: Entry, from: number, to: number, name: MarkName, attrs: A
   return changes.length ? () => changes.forEach(({ y, index, length, patch }) => y.format(index, length, patch)) : noChange;
 }
 
-function rangeEdit(snapshot: Inspection, intent: Extract<EditIntent, { range: TextRange }>): Plan {
+function rangeEdit(snapshot: Inspection, intent: Extract<EditIntent, { range: TextRange }>, read: ReadBlock): Plan {
   const from = snapshot.entries.get(intent.range.from.block);
   const to = snapshot.entries.get(intent.range.to.block);
   if (!from || !to) return "missing-block";
@@ -239,6 +240,7 @@ function rangeEdit(snapshot: Inspection, intent: Extract<EditIntent, { range: Te
   }
   if (end < start) return "invalid-range";
   if (touchesProtected(from, start, end)) return "protected-content";
+  read(from);
   const y = from.y as Y.XmlElement;
   if (intent.type === "replaceText") return withCaret(replace(from, start, end, intent.text), y, start + intent.text.length);
   const plan = toggle(from, start, end, intent.mark, intent.attrs);
@@ -429,12 +431,12 @@ function writeAttributes(y: Y.XmlElement, node: ProseMirrorNode) {
   }
 }
 
-function split(snapshot: Inspection, entry: Entry, offset: number): Plan {
+function split(snapshot: Inspection, entry: Entry, offset: number, read: ReadBlock): Plan {
   if (!offsetIsValid(entry, offset) || entry.view.kind !== "text-block") return "invalid-range";
   if (!entry.clean) return "protected-content";
   const holder = snapshot.parents.get(entry.parent);
   if (holder && isItem(holder.view.name)) {
-    const plan = splitItem(snapshot, holder, entry, offset);
+    const plan = splitItem(snapshot, holder, entry, offset, read);
     if (plan !== "unsupported-structure") return plan;
   }
   const original = entry.clean;
@@ -468,7 +470,7 @@ function split(snapshot: Inspection, entry: Entry, offset: number): Plan {
   };
 }
 
-function splitItem(snapshot: Inspection, item: Entry, text: Entry, offset: number): Plan {
+function splitItem(snapshot: Inspection, item: Entry, text: Entry, offset: number, read: ReadBlock): Plan {
   if (!item.clean || !text.clean) return "protected-content";
   const original = text.clean;
   const list = snapshot.parents.get(item.parent);
@@ -480,8 +482,9 @@ function splitItem(snapshot: Inspection, item: Entry, text: Entry, offset: numbe
   if (original.content.size === 0 && text.index === item.children.length - 1) {
     const holder = snapshot.parents.get(list.parent);
     const nestedLast = holder?.view.name === item.view.name && item.index === list.children.length - 1;
-    return nestedLast ? changeIndent(snapshot, item, false, text) : liftEmptyListBlock(snapshot, list, item, text);
+    return nestedLast ? changeIndent(snapshot, item, false, read, text) : liftEmptyListBlock(snapshot, list, item, text, read);
   }
+  read(item);
   const atStart = text.index === 0 && offset === 0;
   const itemType = item.clean.type;
   const rightType = atEnd ? schema.nodes.paragraph : original.type;
@@ -534,11 +537,13 @@ function splitItem(snapshot: Inspection, item: Entry, text: Entry, offset: numbe
 }
 
 /** The base Enter key lifts just the empty block when TipTap's list-item split declines it. */
-function liftEmptyListBlock(snapshot: Inspection, list: Entry, item: Entry, text: Entry): Plan {
+function liftEmptyListBlock(snapshot: Inspection, list: Entry, item: Entry, text: Entry, read: ReadBlock): Plan {
   const following = list.children.slice(item.index + 1);
   const keepItem = text.index > 0;
   const keepPrefix = item.index > 0 || keepItem;
   if (keepPrefix && following.some((child) => !child.clean)) return "protected-content";
+  if (keepPrefix) following.forEach((child) => read(child));
+  if (!keepItem) read(item);
   const prefix = keepPrefix && list.clean ? [list.clean] : [];
   const suffix =
     following.length && list.view.kind === "block" && (keepPrefix || list.clean)
@@ -571,10 +576,12 @@ function liftEmptyListBlock(snapshot: Inspection, list: Entry, item: Entry, text
   };
 }
 
-function join(snapshot: Inspection, entry: Entry, next: Entry): Plan {
+function join(snapshot: Inspection, entry: Entry, next: Entry, read: ReadBlock): Plan {
   if (next.view.kind === "opaque-block" || !entry.clean || !next.clean) return "protected-content";
   if (entry.parent !== next.parent || entry.index + 1 !== next.index || entry.view.kind !== "text-block" || next.view.kind !== "text-block")
     return "unsupported-structure";
+  read(entry);
+  read(next);
   if (entry.clean.content.size === 0 && entry.clean.type.compatibleContent(next.clean.type) && allows(snapshot, entry, 1)) {
     return () => {
       entry.parent.delete(entry.index, 1);
@@ -647,10 +654,11 @@ function prependTextBlock(entry: Entry, previous: Entry, merged: ProseMirrorNode
   writeAttributes(y, merged);
 }
 
-function changeIndent(snapshot: Inspection, entry: Entry, indent: boolean, emptyTail?: Entry): Plan {
+function changeIndent(snapshot: Inspection, entry: Entry, indent: boolean, read: ReadBlock, emptyTail?: Entry): Plan {
   if (!entry.clean) return "protected-content";
   const list = snapshot.parents.get(entry.parent);
   if (!list || !isList(list.view.name)) return "unsupported-structure";
+  read(entry);
   const listType = schema.nodes[list.view.name];
   const source = list.y as Y.XmlElement;
   if (indent) {
@@ -676,6 +684,8 @@ function changeIndent(snapshot: Inspection, entry: Entry, indent: boolean, empty
     if (!isList(outer.view.name) || !schema.nodes[outer.view.name].contentMatch.matchType(entry.clean.type)) return "unsupported-structure";
     const holderTail = holder.children.slice(list.index + 1);
     if ([...following, ...holderTail].some((child) => !child.clean)) return "protected-content";
+    following.forEach((child) => read(child));
+    holderTail.forEach((child) => read(child));
     const holderType = schema.nodes[holder.view.name];
     const suffix = Fragment.fromArray(holderTail.map((child) => child.clean!));
     if (holderTail.length && !holderType.validContent(suffix)) return "unsupported-structure";
@@ -729,6 +739,7 @@ function changeIndent(snapshot: Inspection, entry: Entry, indent: boolean, empty
   if (following.length > entry.index && !hasShiftedSiblingAnchors(siblings, list.index)) {
     const preceding = list.children.slice(0, entry.index);
     if (preceding.some((child) => !child.clean)) return "protected-content";
+    preceding.forEach((child) => read(child));
     const attrs = list.view.kind === "block" ? list.view.attrs : null;
     const prefix = listType.createChecked(
       attrs,
@@ -745,6 +756,7 @@ function changeIndent(snapshot: Inspection, entry: Entry, indent: boolean, empty
     };
   }
   if (following.some((child) => !child.clean)) return "protected-content";
+  following.forEach((child) => read(child));
   const trailing = following.length
     ? listType.createChecked(
         list.view.kind === "block" ? list.view.attrs : null,
@@ -771,7 +783,7 @@ function firstCaret(y: Y.XmlElement): Placement | undefined {
   }
 }
 
-function insertListItem(inspection: Inspection, intent: Extract<EditIntent, { type: "insertListItem" }>): Plan {
+function insertListItem(inspection: Inspection, intent: Extract<EditIntent, { type: "insertListItem" }>, read: ReadBlock): Plan {
   const list = inspection.entries.get(intent.list);
   if (!list) return "missing-block";
   if (list.view.kind === "opaque-block") return "protected-content";
@@ -783,6 +795,7 @@ function insertListItem(inspection: Inspection, intent: Extract<EditIntent, { ty
   if (attributesReason(itemType.name, intent.attrs ?? {}, itemType.spec.attrs ?? {})) return "invalid-attribute";
   const item = newElement(itemType.createAndFill(intent.attrs)!);
   const y = list.y as Y.XmlElement;
+  read(list, "attributes");
   return () => {
     y.insert(before?.index ?? y.length, [item]);
     return firstCaret(item);
@@ -804,7 +817,7 @@ function convertToList(inspection: Inspection, entry: Entry, name: ListName): Pl
   };
 }
 
-function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Entry): Plan {
+function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Entry, read: ReadBlock): Plan {
   if (!entry.clean) return "protected-content";
   if (entry.view.name === "paragraph" && entry.parent === fragment && fragment.length === 1) {
     const empty = schema.nodes.paragraph.create();
@@ -833,6 +846,8 @@ function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Ent
     .slice(0, index)
     .reverse()
     .find((candidate) => candidate.view.kind === "text-block");
+  read(target);
+  if (!next && prior) read(prior);
   return () => {
     target.parent.delete(target.index, 1);
     if (empty) {
@@ -844,9 +859,9 @@ function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Ent
   };
 }
 
-export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent): Plan {
-  if ("range" in intent) return rangeEdit(inspection, intent);
-  if (intent.type === "insertListItem") return insertListItem(inspection, intent);
+export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock): Plan {
+  if ("range" in intent) return rangeEdit(inspection, intent, read);
+  if (intent.type === "insertListItem") return insertListItem(inspection, intent, read);
   if (intent.type === "insertBlock") {
     const before = intent.before === undefined ? undefined : inspection.entries.get(intent.before);
     if (intent.before !== undefined && !before) return "missing-block";
@@ -865,25 +880,26 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
   const entry = inspection.entries.get(intent.block);
   if (!entry) return "missing-block";
   if (entry.view.kind === "opaque-block") return "protected-content";
+  read(entry, intent.type === "setBlockAttribute" && entry.view.kind === "block" ? "attributes" : "subtree");
   switch (intent.type) {
     case "setBlockAttribute":
       return setAttribute(entry, intent.key, intent.value);
     case "setBlockType":
       return setBlockType(inspection, entry, intent.blockType, intent.level);
     case "splitBlock":
-      return split(inspection, entry, intent.offset);
+      return split(inspection, entry, intent.offset, read);
     case "insertHardBreak":
       return withCaret(hardBreak(entry, intent.offset), entry.y as Y.XmlElement, intent.offset + 1);
     case "joinBlocks": {
       const next = inspection.entries.get(intent.next);
-      return next ? join(inspection, entry, next) : "missing-block";
+      return next ? join(inspection, entry, next, read) : "missing-block";
     }
     case "deleteBlock":
-      return deleteBlock(fragment, inspection, entry);
+      return deleteBlock(fragment, inspection, entry, read);
     case "backspaceAtBlockStart": {
       if (entry.view.kind !== "text-block") return "unsupported-structure";
       const holder = inspection.parents.get(entry.parent);
-      if (holder && isItem(holder.view.name) && entry.index === 0) return changeIndent(inspection, holder, false);
+      if (holder && isItem(holder.view.name) && entry.index === 0) return changeIndent(inspection, holder, false, read);
       const siblings = holder?.children ?? inspection.roots;
       const previous = siblings[entry.index - 1];
       if (!previous) return "unsupported-structure";
@@ -894,15 +910,16 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
         if (!tail) return "unsupported-structure";
         if (!entry.clean || !tail.clean) return "protected-content";
         if (tail.view.kind !== "text-block" || !allows(inspection, entry, 1)) return "unsupported-structure";
+        read(tail);
         return appendTextBlock(tail, entry, () => entry.parent.delete(entry.index, 1));
       }
-      return join(inspection, previous, entry);
+      return join(inspection, previous, entry, read);
     }
     case "convertToList":
       return convertToList(inspection, entry, intent.listType);
     case "indentListItem":
-      return changeIndent(inspection, entry, true);
+      return changeIndent(inspection, entry, true, read);
     case "outdentListItem":
-      return changeIndent(inspection, entry, false);
+      return changeIndent(inspection, entry, false, read);
   }
 }

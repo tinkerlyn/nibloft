@@ -47,13 +47,15 @@ conversion path belongs on the native read side.
   boundary, so the shared text object's boundary is the write boundary.
 - The model resolves every intent against the current Y types, checks the
   revision and validates the whole affected range before opening a
-  local transaction. The callback checks the Yjs change journal before
-  applying the preflight plan. A conflicting listener write returns
-  `stale-projection` and the model adds no bytes. A passing journal check
-  guarantees the plan's items, positions and inputs are unchanged. The
-  sole exception is unknown attributes on strict ancestors that an
-  in-place plan leaves untouched. Edit tracking uses a separate metadata
-  transaction and skips stamping if a listener changes the fragment.
+  local transaction. The callback checks the Yjs change journal to validate
+  item identities and positions. It then re-reads the live blocks whose
+  content the plan reads, moves or recreates. This catches changes Yjs can
+  make without recording a changed type, such as splitting a surrogate pair
+  during no-op formatting. A conflict returns `stale-projection`, adds no
+  bytes and refreshes the affected projection. The journal allows unknown
+  attributes on strict ancestors that an in-place plan leaves untouched.
+  Edit tracking uses a separate metadata transaction and skips stamping
+  if a listener changes the fragment.
   Structural changes operate on a small validated region.
   ProseMirror supplies content expressions, attribute defaults, mark rules
   and pure fragment operations. There is no ProseMirror document-to-Y
@@ -98,10 +100,10 @@ if (first?.kind === "text-block") {
 Create or materialize the typed fragment before loading remote updates. Yjs
 can create an empty internal transaction when it first upgrades an untyped
 root from an update to a typed XML fragment. The binding takes an integrated
-fragment and never performs that upgrade. Reproject after local or remote
-transactions. Use a projection's revision and refs together. A block ref
-identifies a live Y item and survives edits to its contents. Call
-`binding.destroy()` to remove its observer. The caller owns the Y.Doc.
+fragment and never performs that upgrade. Use a projection's revision and
+refs together. A block ref identifies a live Y item and survives edits to
+its contents. Call `binding.destroy()` to remove its observer and
+subscriptions. The caller owns the Y.Doc.
 
 - `project()` returns `DocumentProjection` with `blocks` and a `revision`.
   Blocks distinguish text, structured and opaque content. Every inline atom,
@@ -109,7 +111,28 @@ identifies a live Y item and survives edits to its contents. Call
   A recognized atom reports its web node name and attributes as `inline-atom`.
   Text has its original UTF-16
   length, recognized marks and optional protection. Unknown payloads stay
-  in their Y types.
+  in their Y types. The binding projects Yjs changes incrementally. Frozen
+  block objects and their refs are reused whenever a block's projected
+  value is unchanged, including when a sibling insertion shifts its index.
+  Each document transaction still rebuilds the lookup maps and document
+  order over the projected blocks and text runs. With a subscriber, the
+  binding also scans those indexes to produce the change set.
+- `subscribe((projection, changes) => { … })` publishes local and remote
+  document revisions and returns an unsubscribe function. Each published
+  snapshot includes the live writes queued by earlier observers. The
+  change set has `inserted`, `removed` and `changed` block locations.
+  `changed` includes the projected ancestors of a changed block because
+  their child objects have changed. `moved` reports ranges of surviving
+  siblings. Add `delta` to each previous index in the `count` siblings
+  starting at `fromIndex`. Indices are zero-based. A null parent means the root. Relocating a
+  block to another parent recreates its Yjs item and reports its old ref
+  in `removed` and its new ref in `inserted`.
+  Start from `project()`, then apply a change set when `fromRevision`
+  matches the last revision applied. On a gap, rebuild from `project()`.
+  The binding calls every subscriber and rethrows the first subscriber
+  error after Yjs finishes cleanup, including undo bookkeeping. Subscribers
+  run during Yjs notification, where applying an edit returns
+  `active-transaction`.
 - `apply(intent, revision)` returns a typed refusal or a success with
   `inserted`, `changed` and `removed` block refs in document order.
   `selection` contains Base64 Yjs relative anchor and head positions when an
@@ -167,6 +190,28 @@ identifies a live Y item and survives edits to its contents. Call
   quote?)` resolves a live passage, searches for a unique visible occurrence
   of the optional quote, or returns null. Multi-block and whole-node
   comments are reserved for the broader comments feature.
+
+### Projection cost
+
+The review benchmark runs 15 warmup and 40 measured transactions per
+workload. Timing includes updating Yjs, the subscriber notification, and
+reading the updated projection. The remote workload applies a precomputed
+peer update touching 500 of the 5,000 paragraphs. The atom-free list-item
+workload splits an item with a nested list in a document with 5,000 roots.
+
+| Workload | Node p50 / p95 before review | Node p50 / p95 after rebase | Release Hermes p50 / p95 before review | Release Hermes p50 / p95 after rebase |
+| --- | ---: | ---: | ---: | ---: |
+| Enter near the start of 5,000 paragraphs | 4.16 / 5.64 ms | 2.39 / 3.60 ms | 25.84 / 27.55 ms | 8.22 / 10.32 ms |
+| Enter near the middle | 4.11 / 4.72 ms | 2.50 / 3.62 ms | 28.32 / 29.91 ms | 8.15 / 13.36 ms |
+| Enter near the end | 3.78 / 4.46 ms | 2.07 / 3.44 ms | 27.33 / 29.85 ms | 7.14 / 7.68 ms |
+| Enter in an atom-free list item in 5,000 root blocks | — | 1.42 / 1.82 ms | — | 4.79 / 6.13 ms |
+| Keystroke in one 5,000-item list | 5.52 / 6.56 ms | 4.60 / 6.04 ms | 31.45 / 34.41 ms | 16.02 / 17.97 ms |
+| Remote update to 500 paragraphs | 7.66 / 9.93 ms | 4.98 / 8.40 ms | 213.47 / 217.04 ms | 18.05 / 19.81 ms |
+
+Measurements use Node 26.14.0 and embedded Release Hermes 260318099.0.5
+on the iPad Air 11-inch (M4) simulator. Enter near the start reports one
+`moved` range per transaction, down from 4,962 individual locations on
+average. Native list rendering is outside these measurements.
 
 ## Concurrency
 
@@ -226,9 +271,7 @@ document in each case.
 
 The model matches the web in both update and client-ID orders in these
 fixtures. Both also lose a peer's newly added unknown attribute, mark or
-child when its original XML parent is recreated. Improving how offline
-typing is recovered after these lifts is tracked in
-[issue #105](https://github.com/tinkerlyn/nibloft/issues/105).
+child when its original XML parent is recreated.
 
 ## Coverage and extending the model
 
@@ -243,9 +286,9 @@ unsupported attributes, incompatible positions or unknown content they
 would have to move remain protected. Tables, columns, tabs, synced blocks,
 embedded databases and other block families remain opaque. The package
 provides no native view, rich clipboard, transport, persistence, presence or
-undo stack. Incremental projection is tracked in issue #105. A split or join
-involving a paragraph with an opaque inline atom refuses. A supported atom
-with unknown attributes or children is treated as opaque.
+undo stack. A split or join involving a paragraph with an opaque inline
+atom refuses. A supported atom with unknown attributes or children is
+treated as opaque.
 
 1. Add the family to the web-side schema comparison and generate an authentic
    fixture with the actual extension. Refresh fixtures with
@@ -262,7 +305,9 @@ with unknown attributes or children is treated as opaque.
    release Hermes before shipping the family.
 
 Test the package with `pnpm --filter @nibloft/document-model test`. The
-portable corpus consumes checked-in JSON fixtures and uses no Node APIs.
+incremental fuzzer defaults to 10 seeds and 80 steps. Set `FUZZ_SEEDS` and
+`FUZZ_STEPS` to run a larger sample. The portable corpus consumes checked-in
+JSON fixtures and uses no Node APIs.
 The web test generates and checks those fixtures against `baseExtensions`
 and y-tiptap, with browser globals stubbed and no editor DOM. The iPad's
 Release Hermes corpus runs the model against the same fixtures through

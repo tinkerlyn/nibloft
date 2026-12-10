@@ -75,6 +75,33 @@ model and portable lib0 SHA-256. The app graph reaches the model through the
 read-only Document projection prototype, whose route and home row are
 available in debug builds.
 
+### Incremental projection and typing cost
+
+The follow-up run matched Node 26.14.0 and embedded Release Hermes
+260318099.0.5 on all 917 Document-model cases and 605,092 protected-item
+checks per runtime. The portable incremental tests compare with a fresh
+projection after 1,440 generated steps, check object identity and replay
+list change sets. The focused cases cover web-kept atom and text identities, later headings in
+list items, observer writes queued during
+transaction cleanup, stale edit plans, subscriber exceptions, and sibling
+permission and text protection changes.
+
+The benchmark times a single-character insertion in the middle of a
+5,000-paragraph Yjs document through `apply()` and the following `project()`.
+Each run uses 15 warmup keystrokes and 40 measured keystrokes. The comparison
+uses the original model measured from `49c5836` and the final incremental
+model measured on the iPad Air 11-inch (M4) simulator.
+
+| Runtime | Before p50 | After p50 | Before p95 | After p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Node 26.14.0 | 46.14 ms | 1.55 ms | 55.37 ms | 4.60 ms |
+| Release Hermes | 247.47 ms | 3.44 ms | 261.53 ms | 5.73 ms |
+
+The [subscriber workloads](../../../packages/document-model/README.md#projection-cost)
+also cover Enter at three root locations, an atom-free list-item split
+inside a 5,000-root document, a keystroke in one 5,000-item list, and a
+peer update touching 500 paragraphs.
+
 ## Run the corpus
 
 ```sh

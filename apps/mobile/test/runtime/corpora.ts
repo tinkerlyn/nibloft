@@ -4,6 +4,7 @@ import { databaseEvaluationCorpus } from "./database-evaluation.corpus";
 import { databaseCorpus } from "./database.corpus";
 import { datesCorpus } from "./dates.corpus";
 import { documentCorpus } from "./document.corpus";
+import { documentProjectionBenchmarkCases } from "./documentProjectionBenchmark.corpus";
 import { engineCorpus } from "./engine.corpus";
 import { intlCorpus } from "./intl.corpus";
 import { yjsCorpus } from "./yjs.corpus";
@@ -18,6 +19,7 @@ export const corpora = [
   ...contentCorpus,
   ...yjsCorpus,
   ...documentCorpus,
+  ...documentProjectionBenchmarkCases,
 ];
 
 if (new Set(corpora.map(({ name }) => name)).size !== corpora.length) {

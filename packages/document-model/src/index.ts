@@ -1,12 +1,34 @@
 import * as Y from "yjs";
 import { createAnchor, encodeSelection, resolveAnchor, resolveSelection, type PassageAnchor, type RelativeSelection } from "./anchors";
 import { noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
-import { inspect, type BlockRef, type Entry, type Inspection, type TextRange } from "./projection";
+import {
+  entryIsCurrent,
+  inspect,
+  projectionChanges,
+  type BlockRef,
+  type DocumentProjection,
+  type Entry,
+  type Inspection,
+  type ProjectionChanges,
+  type TextRange,
+} from "./projection";
 import { documentSchema, validUnicode } from "./schema";
 
 export type { AnchoredPassage, PassageAnchor, RelativeSelection, ResolvedPassage } from "./anchors";
 export type { EditIntent, RefusalReason } from "./edits";
-export type { Block, BlockRef, DocumentProjection, Inline, ProjectedMark, Protection, TextPoint, TextRange } from "./projection";
+export type {
+  Block,
+  BlockLocation,
+  BlockRef,
+  DocumentProjection,
+  Inline,
+  ProjectedMark,
+  MovedBlockRange,
+  ProjectionChanges,
+  Protection,
+  TextPoint,
+  TextRange,
+} from "./projection";
 export type { Attribute, Attributes, BlockName, InlineAtomName, MarkName } from "./schema";
 
 export const DOCUMENT_FIELD = "default";
@@ -19,6 +41,8 @@ export interface DocumentEditTracking {
   now: () => number;
 }
 
+export type ProjectionListener = (projection: DocumentProjection, changes: ProjectionChanges) => void;
+
 export type EditResult =
   | {
       ok: true;
@@ -29,15 +53,47 @@ export type EditResult =
     }
   | { ok: false; reason: RefusalReason };
 
+type YNode = Pick<Y.AbstractType<unknown>, "parent">;
+
+function belongsTo(fragment: Y.XmlFragment, type: YNode) {
+  for (let ancestor: YNode | null = type; ancestor; ancestor = ancestor.parent) {
+    if (ancestor === (fragment as unknown)) return true;
+  }
+  return false;
+}
+
 function* documentChanges(fragment: Y.XmlFragment, transaction: Y.Transaction) {
   for (const [type, keys] of transaction.changed) {
-    for (let ancestor: typeof type | null = type; ancestor; ancestor = ancestor.parent) {
-      if (ancestor === (fragment as unknown)) {
-        yield { type, keys };
-        break;
-      }
+    if (belongsTo(fragment, type)) yield { type, keys };
+  }
+}
+
+function markDirty(fragment: Y.XmlFragment, dirty: Set<unknown>, type: YNode) {
+  for (let ancestor: YNode | null = type; ancestor; ancestor = ancestor.parent) {
+    if (ancestor === (fragment as unknown) && ancestor !== type) break;
+    dirty.add(ancestor);
+  }
+}
+
+function markSubtreeDirty(entry: Entry, dirty: Set<unknown>) {
+  dirty.add(entry.y);
+  for (const child of entry.children) markSubtreeDirty(child, dirty);
+}
+
+function dirtyProjectionTypes(fragment: Y.XmlFragment, transactions: readonly Y.Transaction[], dirty: Set<unknown>) {
+  for (const transaction of transactions) {
+    for (const { type } of documentChanges(fragment, transaction)) {
+      markDirty(fragment, dirty, type);
+    }
+    // Yjs queues string splits for merging even when a formatting operation
+    // changes no marks. Splitting a surrogate pair can still change its text.
+    for (const item of transaction._mergeStructs) {
+      if (!(item instanceof Y.Item) || item.deleted || !(item.content instanceof Y.ContentString)) continue;
+      const { parent } = item;
+      if (parent instanceof Y.XmlText && !dirty.has(parent) && belongsTo(fragment, parent)) markDirty(fragment, dirty, parent);
     }
   }
+  return dirty;
 }
 
 /**
@@ -114,19 +170,89 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
   const doc = fragment.doc;
   if (!doc) throw new TypeError("Bind an integrated Y.XmlFragment");
   let revision = 0;
+  let current = inspect(fragment, revision);
   let destroyed = false;
-  const observe = () => {
-    revision++;
+  const observed = new WeakSet<Y.Transaction>();
+  const listeners = new Set<ProjectionListener>();
+  const invalidated = new Set<unknown>();
+  let notifying = false;
+  let subscriberError: { error: unknown } | undefined;
+  const pendingDirty = () =>
+    dirtyProjectionTypes(
+      fragment,
+      doc._transactionCleanups.filter((transaction) => !observed.has(transaction)),
+      new Set(invalidated),
+    );
+  const publish = (dirty: ReadonlySet<unknown>) => {
+    invalidated.clear();
+    if (!dirty.size) return;
+    const previous = current;
+    const snapshot = inspect(fragment, ++revision, { previous, dirty });
+    current = snapshot;
+    if (listeners.size) {
+      const changes = projectionChanges(previous, snapshot);
+      notifying = true;
+      try {
+        for (const listener of [...listeners]) {
+          try {
+            listener(snapshot.projection, changes);
+          } catch (error) {
+            subscriberError ??= { error };
+          }
+        }
+      } finally {
+        notifying = false;
+      }
+    }
   };
-  fragment.observeDeep(observe);
-  const read = () => inspect(fragment, revision);
+  const observe = (transaction: Y.Transaction) => {
+    if (destroyed) return;
+    // Earlier observers can queue writes during cleanup. All those writes
+    // are already live, including ones whose events have yet to run.
+    const dirty = pendingDirty();
+    observed.add(transaction);
+    publish(dirty);
+  };
+  const finish = (_doc: Y.Doc, transactions: Y.Transaction[]) => {
+    // A throwing afterTransaction listener can prevent this binding's
+    // observer from running. Recover any missed writes before returning.
+    if (destroyed) doc.off("afterAllTransactions", finish);
+    else {
+      const missed = transactions.filter((transaction) => !observed.has(transaction));
+      if (missed.length) publish(dirtyProjectionTypes(fragment, missed, new Set(invalidated)));
+    }
+    // Let Yjs finish its observers (including UndoManager) before throwing.
+    const error = subscriberError;
+    subscriberError = undefined;
+    if (error) throw error.error;
+  };
+  // Yjs continues to afterTransaction even if a type observer throws.
+  doc.on("afterTransaction", observe);
+  doc.on("afterAllTransactions", finish);
+  const read = () => {
+    if (destroyed) return inspect(fragment, revision);
+    if (!doc._transactionCleanups.length) return current;
+    // An earlier observer can read after a write but before the binding
+    // sees it. Project the live transaction without publishing its revision.
+    const dirty = pendingDirty();
+    return dirty.size ? inspect(fragment, revision, { previous: current, dirty }) : current;
+  };
   return {
     project: () => read().projection,
+    subscribe(listener: ProjectionListener) {
+      if (!destroyed) listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     apply(intent: EditIntent, expectedRevision: number): EditResult {
       if (destroyed || expectedRevision !== revision) return { ok: false, reason: "stale-projection" };
-      if (doc._transaction || doc._transactionCleanups.length) return { ok: false, reason: "active-transaction" };
+      if (notifying || doc._transaction || doc._transactionCleanups.length) return { ok: false, reason: "active-transaction" };
       const before = read();
-      const plan = planEdit(fragment, before, intent);
+      const inputs = new Map<Entry, "attributes" | "subtree">();
+      const plan = planEdit(fragment, before, intent, (entry, scope = "subtree") => {
+        if (scope === "subtree" || !inputs.has(entry)) inputs.set(entry, scope);
+      });
       if (typeof plan === "string") return { ok: false, reason: plan };
       if (plan === noChange)
         return {
@@ -142,6 +268,14 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
       const placement = doc.transact((transaction) => {
         if (destroyed) return "stale-projection" as const;
         if (!validateTransactionStart(fragment, transaction, before, intent)) return "stale-projection" as const;
+        // The journal checks positions and identities. Validate the plan's
+        // content as well, since Yjs can split strings outside that journal.
+        for (const [entry, scope] of inputs) {
+          if (entryIsCurrent(entry, scope) || !(entry.y instanceof Y.XmlElement)) continue;
+          markDirty(fragment, invalidated, entry.y);
+          if (scope === "subtree") markSubtreeDirty(entry, invalidated);
+        }
+        if (invalidated.size) return "stale-projection" as const;
         const result = plan();
         for (const type of transaction.changed.keys()) {
           for (let ancestor: typeof type | null = type; ancestor; ancestor = ancestor.parent) {
@@ -180,7 +314,11 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
     createAnchor: (range: TextRange) => createAnchor(read(), range),
     resolveAnchor: (anchor: PassageAnchor, quote?: string) => resolveAnchor(doc, read(), anchor, quote),
     destroy() {
-      if (!destroyed) fragment.unobserveDeep(observe);
+      if (!destroyed) {
+        doc.off("afterTransaction", observe);
+        if (!notifying && !subscriberError) doc.off("afterAllTransactions", finish);
+      }
+      listeners.clear();
       destroyed = true;
     },
   };
