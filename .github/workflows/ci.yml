@@ -69,6 +69,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      # The server bundle that goes into the image. The tests run the sources, so only this catches an import the
+      # bundler can't resolve, and the image itself is built only after a merge.
+      - run: pnpm --filter @nibloft/server build
       # Translations: missing texts are a warning (they show in English), wrong placeholders fail.
       - run: pnpm i18n:check
       # Known vulnerabilities in what ships in the image. Development tools are left out.

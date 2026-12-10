@@ -10,8 +10,10 @@ await build({
   outdir: "dist",
   // Native modules and fastify plugins stay in node_modules.
   packages: "external",
-  // Workspace packages are TypeScript sources: bundle them.
+  // Workspace packages are TypeScript sources: bundle them. Each entry point a package exports needs its own line,
+  // because an alias replaces the package name and keeps whatever follows it.
   alias: {
+    "@nibloft/shared/server/database-evaluation": "../../packages/shared/src/database-evaluation-server.ts",
     "@nibloft/shared": "../../packages/shared/src/index.ts",
     "@nibloft/surface": "../../packages/surface/src/index.ts",
   },
