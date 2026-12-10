@@ -10,12 +10,14 @@ import { hashToken, newToken } from "../src/auth/tokens.js";
 import { loadConfig } from "../src/config.js";
 import { CODE_MS, RECOVERY_MS } from "../src/mobile/sessions/grants.js";
 import { ABSOLUTE_MS, ACCESS_SECONDS, deviceRevocationRecorded, DEVICE_TOMBSTONE_RETENTION_MS, IDLE_MS } from "../src/mobile/sessions/store.js";
+import { sharingPublicRoutes } from "../src/mobile/parity/sharing/inventory.js";
 import { s256 } from "../src/oauth.js";
 import { getPageRole, getWorkspaceRole } from "../src/permissions.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 import { approval, approveDevice, bearer, exchangeDevice, ORIGIN, PATH, REDIRECT, signInDevice, VERIFIER, type TokenPair } from "./mobile-session-helpers.js";
 import { startFakeOidc } from "./oidc-fake.js";
+import { admittedSharing } from "./mobile-sharing-inventory.js";
 
 const registeredRoutes = vi.hoisted(() => [] as { method: string; url: string }[]);
 vi.mock("fastify", async (importOriginal) => {
@@ -609,7 +611,7 @@ describe("device principal and session revocation", () => {
       ["POST /api/mobile/v1/catalog/changes", 400],
     ]);
     for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? 404 : 400);
-    const admitted = new Set([...admittedAccountAdmin.map(({ key }) => key), ...admittedContent]);
+    const admitted = new Set([...admittedAccountAdmin.map(({ key }) => key), ...admittedSharing.map(({ key }) => key), ...admittedContent]);
     const routes = new Map(registeredRoutes.map((entry) => [`${entry.method} ${entry.url}`, entry]));
     expect(routes.size).toBeGreaterThan(200);
     expect([...app.mobileScopes].flatMap(([route, definition]) => (definition.credentials !== "legacy" || definition.device ? [route] : [])).sort()).toEqual(
@@ -620,10 +622,17 @@ describe("device principal and session revocation", () => {
     for (const [route, { method, url }] of routes) {
       if (url.startsWith("/api/mobile/")) expect(app.mobileScopes.has(route), route).toBe(true);
       if (requests++ % limit === 0 && requests > 1) tokens = await signIn();
-      const response = await mobile(tokens.access_token, url.replace(/:[\w]+/g, "route-check").replace(/\*$/, "route-check"), method);
+      const target = url.replace(/:[\w]+/g, "route-check").replace(/\*$/, "route-check");
+      const response = await mobile(tokens.access_token, target, method);
+      if (sharingPublicRoutes.has(route)) {
+        const anonymous = await anon.request(method, target);
+        expect(response.statusCode, route).toBe(anonymous.statusCode);
+        expect(response.body, route).toBe(anonymous.body);
+        continue;
+      }
       const expected = allowed.get(route);
       if (expected === undefined && admitted.has(route)) {
-        // The account administration matrix runs the actual handlers with role-specific fixtures.
+        // The account and sharing matrices run the actual handlers with role-specific fixtures.
         expect(response.headers["cache-control"], route).toBeDefined();
         if (sensitiveAccountAdmin.has(route) && response.statusCode !== 400) {
           expect(response.json().error, route).toBe("step_up_required");

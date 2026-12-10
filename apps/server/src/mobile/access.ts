@@ -47,7 +47,7 @@ function mobileBearer(req: FastifyRequest) {
   return bearer?.startsWith(MOBILE_ACCESS_PREFIX) ? bearer : "";
 }
 
-/** True when this request is public discovery or has taken the mobile credential path. */
+/** True when legacy authentication should be skipped. */
 export function admitMobileRequest(req: FastifyRequest, reply: FastifyReply, consumeBudget: (sessionId: string) => boolean, badOrigin: boolean): boolean {
   // Some legacy endpoints serialize their own errors (for example SCIM). Keep the mobile envelope on those routes too.
   const reject = (build: () => HttpError) => {
@@ -62,6 +62,11 @@ export function admitMobileRequest(req: FastifyRequest, reply: FastifyReply, con
     if (req.routeOptions.url && inMobileApi(req.routeOptions.url) && !scope) return reject(refused);
     if (scope?.credentials === "device") return reject(unauthorized);
     return false;
+  }
+
+  if (scope?.credentials === "legacy" && scope.ignoreDeviceBearer) {
+    if (badOrigin) return reject(() => accessError("bad_origin", t("error.badOrigin")));
+    return true;
   }
 
   reply.header("cache-control", "no-store");

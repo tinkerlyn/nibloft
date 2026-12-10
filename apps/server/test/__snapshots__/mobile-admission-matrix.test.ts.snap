@@ -644,6 +644,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "DELETE /api/buttons/public-link": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/buttons/public-link",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "editor",
+      "target": "self",
+    },
+  },
   "DELETE /api/mobile/v1/account": {
     "credentials": "device",
     "guests": {
@@ -680,6 +696,54 @@ exports[`snapshots device admission and every registered declaration > declared 
       },
     },
   },
+  "DELETE /api/pages/:id/group-shares/:groupId": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/pages/:id/group-shares/:groupId",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "DELETE /api/pages/:id/guests/:invitationId": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/pages/:id/guests/:invitationId",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "DELETE /api/pages/:id/public-link": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/pages/:id/public-link",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "DELETE /api/pages/:id/recurrence": {
     "credentials": "legacy",
     "device": {
@@ -687,6 +751,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "DELETE",
         "route": "/api/pages/:id/recurrence",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "DELETE /api/pages/:id/shares/:userId": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/pages/:id/shares/:userId",
       },
       "kind": "account",
       "methods": [
@@ -1050,6 +1130,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "minimum": "viewer",
     },
   },
+  "GET /api/buttons/public-link": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/buttons/public-link",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "editor",
+      "target": "self",
+    },
+  },
   "GET /api/capabilities": {
     "credentials": "legacy",
     "device": {
@@ -1072,6 +1168,26 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "GET",
         "route": "/api/databases/:id/export",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
+  "GET /api/forms/:token": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "GET /api/groups": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/groups",
       },
       "kind": "account",
       "methods": [
@@ -1296,6 +1412,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/pages/:id/public-link": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/pages/:id/public-link",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "GET /api/pages/:id/recurrence": {
     "credentials": "legacy",
     "device": {
@@ -1303,6 +1435,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "GET",
         "route": "/api/pages/:id/recurrence",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
+  "GET /api/pages/:id/shares": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/pages/:id/shares",
       },
       "kind": "account",
       "methods": [
@@ -1328,6 +1476,34 @@ exports[`snapshots device admission and every registered declaration > declared 
       "minimum": "viewer",
       "target": "self",
     },
+  },
+  "GET /api/public/:token": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "GET /api/public/:token/attachments/:id": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "GET /api/public/:token/databases/:id": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "GET /api/public/:token/pages/:pageId": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "GET /api/public/:token/pages/:pageId/file": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "GET /api/public/:token/pages/:pageId/surface": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "GET /api/public/:token/pages/:pageId/surface/scopes/:scopeId/items": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
   },
   "GET /api/tokens": {
     "accountAdmin": {},
@@ -1398,6 +1574,10 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "HEAD /api/forms/:token": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
   "HEAD /api/mobile/discovery": {
     "credentials": "public",
     "methods": [
@@ -1410,6 +1590,34 @@ exports[`snapshots device admission and every registered declaration > declared 
   },
   "HEAD /api/mobile/v1/sessions/current": {
     "credentials": "legacy",
+  },
+  "HEAD /api/public/:token": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "HEAD /api/public/:token/attachments/:id": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "HEAD /api/public/:token/databases/:id": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "HEAD /api/public/:token/pages/:pageId": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "HEAD /api/public/:token/pages/:pageId/file": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "HEAD /api/public/:token/pages/:pageId/surface": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "HEAD /api/public/:token/pages/:pageId/surface/scopes/:scopeId/items": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
   },
   "PATCH /api/admin/plugins/:id": {
     "accountAdmin": {
@@ -1762,6 +1970,14 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/forms/:token": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
+  "POST /api/forms/:token/unlock": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
   "POST /api/import/files": {
     "credentials": "legacy",
     "device": {
@@ -1962,6 +2178,26 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/pages/:id/guests": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/pages/:id/guests",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "POST /api/public/:token/unlock": {
+    "credentials": "legacy",
+    "ignoreDeviceBearer": true,
+  },
   "POST /api/tokens": {
     "accountAdmin": {
       "stepUp": "account-security",
@@ -2034,6 +2270,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "PUT /api/buttons/public-link": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/buttons/public-link",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "editor",
+      "target": "self",
+    },
+  },
   "PUT /api/databases/:id/default-template": {
     "credentials": "legacy",
     "device": {
@@ -2050,6 +2302,38 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "PUT /api/pages/:id/group-shares": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/pages/:id/group-shares",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "PUT /api/pages/:id/public-link": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/pages/:id/public-link",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "PUT /api/pages/:id/recurrence": {
     "credentials": "legacy",
     "device": {
@@ -2057,6 +2341,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "PUT",
         "route": "/api/pages/:id/recurrence",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "PUT /api/pages/:id/shares": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/pages/:id/shares",
       },
       "kind": "account",
       "methods": [
@@ -2135,7 +2435,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "HEAD /api/events",
     "HEAD /api/favorites",
     "HEAD /api/favorites/",
-    "HEAD /api/forms/:token",
     "HEAD /api/groups",
     "HEAD /api/groups/",
     "HEAD /api/health",
@@ -2180,13 +2479,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "HEAD /api/plugins/:id/assets/*",
     "HEAD /api/plugins/:id/client.js",
     "HEAD /api/plugins/accounts",
-    "HEAD /api/public/:token",
-    "HEAD /api/public/:token/attachments/:id",
-    "HEAD /api/public/:token/databases/:id",
-    "HEAD /api/public/:token/pages/:pageId",
-    "HEAD /api/public/:token/pages/:pageId/file",
-    "HEAD /api/public/:token/pages/:pageId/surface",
-    "HEAD /api/public/:token/pages/:pageId/surface/scopes/:scopeId/items",
     "HEAD /api/recent",
     "HEAD /api/reminders",
     "HEAD /api/reminders/",
@@ -2232,7 +2524,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "DELETE /api/attachments/:id/annotations/:annotationId",
     "DELETE /api/auth/me",
     "DELETE /api/automations/:id",
-    "DELETE /api/buttons/public-link",
     "DELETE /api/calendar-feeds/:pageId/:blockId",
     "DELETE /api/comments/:id",
     "DELETE /api/databases/:id/properties/:propId",
@@ -2242,11 +2533,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "DELETE /api/icons/:id",
     "DELETE /api/import/notion/connection",
     "DELETE /api/pages/:id",
-    "DELETE /api/pages/:id/group-shares/:groupId",
-    "DELETE /api/pages/:id/guests/:invitationId",
     "DELETE /api/pages/:id/permanent",
-    "DELETE /api/pages/:id/public-link",
-    "DELETE /api/pages/:id/shares/:userId",
     "DELETE /api/plugins/:id/*",
     "DELETE /api/reminders/push-subscriptions",
     "DELETE /api/scim/v2/Groups/:id",
@@ -2276,7 +2563,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/auth/reset/:token",
     "GET /api/auth/sso/callback",
     "GET /api/auth/sso/start",
-    "GET /api/buttons/public-link",
     "GET /api/buttons/webhook-policy",
     "GET /api/calendar-feeds/:pageId/:blockId",
     "GET /api/comments/notifications",
@@ -2293,8 +2579,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/desktop/sync/callback",
     "GET /api/events",
     "GET /api/favorites",
-    "GET /api/forms/:token",
-    "GET /api/groups",
     "GET /api/health",
     "GET /api/home",
     "GET /api/ical/:file",
@@ -2314,8 +2598,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/pages/:id/content",
     "GET /api/pages/:id/history",
     "GET /api/pages/:id/history/:versionId",
-    "GET /api/pages/:id/public-link",
-    "GET /api/pages/:id/shares",
     "GET /api/pages/:id/surface",
     "GET /api/pages/:id/surface/scopes/:scopeId/items",
     "GET /api/pages/:pageId/comments",
@@ -2327,13 +2609,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/plugins/:id/*",
     "GET /api/plugins/:id/assets/*",
     "GET /api/plugins/:id/client.js",
-    "GET /api/public/:token",
-    "GET /api/public/:token/attachments/:id",
-    "GET /api/public/:token/databases/:id",
-    "GET /api/public/:token/pages/:pageId",
-    "GET /api/public/:token/pages/:pageId/file",
-    "GET /api/public/:token/pages/:pageId/surface",
-    "GET /api/public/:token/pages/:pageId/surface/scopes/:scopeId/items",
     "GET /api/recent",
     "GET /api/reminders",
     "GET /api/reminders/push-key",
@@ -2412,8 +2687,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/desktop/ticket",
     "POST /api/favorites/order",
     "POST /api/file-pages",
-    "POST /api/forms/:token",
-    "POST /api/forms/:token/unlock",
     "POST /api/icons",
     "POST /api/import/notion",
     "POST /api/import/surface",
@@ -2432,7 +2705,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/pages/:id/cover/import",
     "POST /api/pages/:id/cover/photo",
     "POST /api/pages/:id/duplicate",
-    "POST /api/pages/:id/guests",
     "POST /api/pages/:id/history/:versionId/restore",
     "POST /api/pages/:id/move",
     "POST /api/pages/:id/restore",
@@ -2440,7 +2712,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/pages/:pageId/comments",
     "POST /api/pages/:pageId/synced-blocks",
     "POST /api/plugins/:id/*",
-    "POST /api/public/:token/unlock",
     "POST /api/reminders/:id/dismiss",
     "POST /api/reminders/push-subscriptions",
     "POST /api/scim/v2/Groups",
@@ -2461,15 +2732,11 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/attachments/:id/annotations/:annotationId",
     "PUT /api/attachments/:id/reading-state",
     "PUT /api/automations/:id",
-    "PUT /api/buttons/public-link",
     "PUT /api/databases/:id/structure",
     "PUT /api/favorites/:pageId",
     "PUT /api/inbox/target",
     "PUT /api/me/reader-settings",
     "PUT /api/pages/:id/content",
-    "PUT /api/pages/:id/group-shares",
-    "PUT /api/pages/:id/public-link",
-    "PUT /api/pages/:id/shares",
     "PUT /api/plugins/:id/*",
     "PUT /api/scim/v2/Groups/:id",
     "PUT /api/scim/v2/Users/:id",
@@ -2516,12 +2783,36 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/surfaces/:id/ops",
   ],
   "device=anonymous deviceCookie=anonymous": [
+    "GET /api/forms/:token",
     "GET /api/mobile/discovery",
+    "GET /api/public/:token",
+    "GET /api/public/:token/attachments/:id",
+    "GET /api/public/:token/databases/:id",
+    "GET /api/public/:token/pages/:pageId",
+    "GET /api/public/:token/pages/:pageId/file",
+    "GET /api/public/:token/pages/:pageId/surface",
+    "GET /api/public/:token/pages/:pageId/surface/scopes/:scopeId/items",
+    "HEAD /api/forms/:token",
     "HEAD /api/mobile/discovery",
+    "HEAD /api/public/:token",
+    "HEAD /api/public/:token/attachments/:id",
+    "HEAD /api/public/:token/databases/:id",
+    "HEAD /api/public/:token/pages/:pageId",
+    "HEAD /api/public/:token/pages/:pageId/file",
+    "HEAD /api/public/:token/pages/:pageId/surface",
+    "HEAD /api/public/:token/pages/:pageId/surface/scopes/:scopeId/items",
+    "POST /api/forms/:token",
+    "POST /api/forms/:token/unlock",
+    "POST /api/public/:token/unlock",
   ],
   "device=device deviceCookie=device": [
     "DELETE /api/auth/me/avatar",
+    "DELETE /api/buttons/public-link",
+    "DELETE /api/pages/:id/group-shares/:groupId",
+    "DELETE /api/pages/:id/guests/:invitationId",
+    "DELETE /api/pages/:id/public-link",
     "DELETE /api/pages/:id/recurrence",
+    "DELETE /api/pages/:id/shares/:userId",
     "GET /api/account/email",
     "GET /api/admin/audit",
     "GET /api/admin/audit/actors",
@@ -2540,8 +2831,10 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/auth/passkeys",
     "GET /api/branding",
     "GET /api/branding/logo",
+    "GET /api/buttons/public-link",
     "GET /api/capabilities",
     "GET /api/databases/:id/export",
+    "GET /api/groups",
     "GET /api/import/files",
     "GET /api/mobile/v1/account/preferences",
     "GET /api/mobile/v1/actions/revisions",
@@ -2554,7 +2847,9 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/sessions",
     "GET /api/mobile/v1/sessions/current",
     "GET /api/pages/:id/export",
+    "GET /api/pages/:id/public-link",
     "GET /api/pages/:id/recurrence",
+    "GET /api/pages/:id/shares",
     "GET /api/plugins/accounts",
     "GET /api/tokens",
     "GET /api/tokens/activity",
@@ -2575,10 +2870,15 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/content/templates/rows",
     "POST /api/mobile/v1/surfaces/pages",
     "POST /api/mobile/v1/surfaces/rows",
+    "POST /api/pages/:id/guests",
     "PUT /api/account/email",
     "PUT /api/auth/me/sidebar",
+    "PUT /api/buttons/public-link",
     "PUT /api/databases/:id/default-template",
+    "PUT /api/pages/:id/group-shares",
+    "PUT /api/pages/:id/public-link",
     "PUT /api/pages/:id/recurrence",
+    "PUT /api/pages/:id/shares",
   ],
 }
 `;

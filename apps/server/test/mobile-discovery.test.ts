@@ -96,6 +96,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
       operations: {
         access: { scopedRequests: true },
         accountAdmin: { preferences: true, deletion: true, security: true, administration: true },
+        sharing: { grants: true, publicLinks: true, forms: true },
         sessions: { signIn: true, refresh: true, revoke: true },
         catalog: { snapshot: true },
         changes: { deltas: true },

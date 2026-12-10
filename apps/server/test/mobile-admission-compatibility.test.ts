@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { s256 } from "../src/oauth.js";
 import { ADMIN, Client, makeApp } from "./helpers.js";
 import { bearer, signInDevice, VERIFIER } from "./mobile-session-helpers.js";
+import { sharingCompatibility, sharingPublicRoutes } from "../src/mobile/parity/sharing/inventory.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 
 const routes = vi.hoisted(() => new Map<string, { method: HTTPMethods; url: string }>());
@@ -136,6 +137,7 @@ it("checks device admission alongside the legacy compatibility table", async () 
     if (!allowed.has(key)) allowed.set(key, sensitiveAccountAdmin.has(key) ? "403:step_up_required" : "device");
   }
   for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? "404:not_found" : "device");
+  for (const key of sharingCompatibility.keys()) allowed.set(key, sharingPublicRoutes.has(key) ? "anonymous" : "device");
   for (const key of admittedContent) allowed.set(key, "device");
   for (const [label, columns] of Object.entries(table)) {
     const expected = allowed.get(label) ?? (label.startsWith("HEAD ") ? "403" : "403:mobile_route_not_allowed");

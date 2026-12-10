@@ -5,12 +5,12 @@ import { z } from "zod";
 import { buttonConfigSchema, publicLinkProtectionInput, publicLinkUnlockInput, runButtonInput, t, type ButtonConfig } from "@nibloft/shared";
 import { forbidden, HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { actingAs, findButtonBlock, requestRunner, resolveButton, runButton } from "../buttons.js";
-import type { Db } from "../db/index.js";
+import type { DbLike } from "../db/index.js";
 import { pages, publicForms, users } from "../db/schema.js";
 import { listProperties } from "../databases.js";
 import { getChain, isTrashed, requirePageRole } from "../permissions.js";
 import { guestsAllowed, isGuest } from "../guests.js";
-import { audit } from "../audit.js";
+import { sharingAudit, sharingWrite } from "../mobile/parity/sharing/write.js";
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, protectionInfo, protectionUpdate, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { secretKey } from "../secrets.js";
@@ -36,7 +36,7 @@ function configHash(config: ButtonConfig) {
 const formChanged = () => new HttpError(409, "form_changed", t("publicForm.changed"));
 
 /** Check all write destinations before the first step, including databases updated through two-way relations. */
-function requireFormTargets(db: Db, userId: string, config: ButtonConfig) {
+function requireFormTargets(db: DbLike, userId: string, config: ButtonConfig) {
   for (const step of config.steps) {
     if (step.type !== "add_row") continue;
     const { page: database } = requirePageRole(db, userId, step.databaseId, "editor");
@@ -73,13 +73,13 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
     return runButton(app, requestRunner(req), resolveButton(app, user, input.source), input);
   });
 
-  const findLink = (pageId: string, blockId: string) =>
+  const findLink = (db: DbLike, pageId: string, blockId: string) =>
     db
       .select()
       .from(publicForms)
       .where(and(eq(publicForms.pageId, pageId), eq(publicForms.blockId, blockId)))
       .get();
-  const linkInfo = (link: typeof publicForms.$inferSelect | undefined, userId: string) => {
+  const linkInfo = (db: DbLike, link: typeof publicForms.$inferSelect | undefined, userId: string) => {
     if (!link) return { link: null };
     const config = findButtonBlock(app.collab, db, link.pageId, link.blockId);
     return {
@@ -98,7 +98,7 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const { pageId, blockId } = parseBody(blockInput, req.query);
     requirePageRole(db, user.id, pageId, "editor");
-    return linkInfo(findLink(pageId, blockId), user.id);
+    return linkInfo(db, findLink(db, pageId, blockId), user.id);
   });
 
   // Publishes reviewed settings, or changes protection without publishing any changes to the button.
@@ -107,56 +107,60 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
     const { pageId, blockId, publish, ...input } = parseBody(publishInput, req.body);
     requirePageRole(db, user.id, pageId, "editor");
     const protection = await protectionUpdate(input);
-    const { page } = requirePageRole(db, user.id, pageId, "editor");
-    const existing = findLink(pageId, blockId);
-    let hash: string | undefined;
-    if (publish || !existing) {
-      if (existing && existing.userId !== user.id) throw forbidden();
-      const config = findButtonBlock(app.collab, db, pageId, blockId);
-      if (!config) throw notFound();
-      if (!config.form) throw new HttpError(400, "no_form", t("button.publicNeedsForm"));
-      hash = configHash(config);
-      if (!publish || configHash(publish) !== hash) throw new HttpError(409, "form_review_required", t("button.publicReview"));
-      requireFormTargets(db, user.id, config);
-    }
-    const target = { type: "form" as const, id: pageId, label: page.title };
-    const facts = (l: typeof publicForms.$inferSelect) => ({
-      blockId,
-      password: !!l.passwordHash,
-      expiresAt: l.expiresAt?.toISOString() ?? null,
-      ...(hash ? { published: true } : {}),
-    });
-    if (existing) {
-      if (!Object.keys(protection).length && (!hash || hash === existing.configHash)) return linkInfo(existing, user.id);
-      const changed = db
-        .update(publicForms)
-        .set({ ...protection, configHash: hash })
-        .where(eq(publicForms.token, existing.token))
+    return sharingWrite(req, (db) => {
+      const { page } = requirePageRole(db, user.id, pageId, "editor");
+      const existing = findLink(db, pageId, blockId);
+      let hash: string | undefined;
+      if (publish || !existing) {
+        if (existing && existing.userId !== user.id) throw forbidden();
+        const config = findButtonBlock(app.collab, db, pageId, blockId);
+        if (!config) throw notFound();
+        if (!config.form) throw new HttpError(400, "no_form", t("button.publicNeedsForm"));
+        hash = configHash(config);
+        if (!publish || configHash(publish) !== hash) throw new HttpError(409, "form_review_required", t("button.publicReview"));
+        requireFormTargets(db, user.id, config);
+      }
+      const target = { type: "form" as const, id: pageId, label: page.title };
+      const facts = (l: typeof publicForms.$inferSelect) => ({
+        blockId,
+        password: !!l.passwordHash,
+        expiresAt: l.expiresAt?.toISOString() ?? null,
+        ...(hash ? { published: true } : {}),
+      });
+      if (existing) {
+        if (!Object.keys(protection).length && (!hash || hash === existing.configHash)) return linkInfo(db, existing, user.id);
+        const changed = db
+          .update(publicForms)
+          .set({ ...protection, configHash: hash })
+          .where(eq(publicForms.token, existing.token))
+          .returning()
+          .get();
+        sharingAudit(db, req, { action: "form.public_link_changed", target, details: facts(changed) });
+        return linkInfo(db, changed, user.id);
+      }
+      const link = db
+        .insert(publicForms)
+        .values({ token: randomBytes(18).toString("base64url"), pageId, blockId, userId: user.id, configHash: hash, ...protection })
         .returning()
         .get();
-      audit(db, req, { action: "form.public_link_changed", target, details: facts(changed) });
-      return linkInfo(changed, user.id);
-    }
-    const link = db
-      .insert(publicForms)
-      .values({ token: randomBytes(18).toString("base64url"), pageId, blockId, userId: user.id, configHash: hash, ...protection })
-      .returning()
-      .get();
-    audit(db, req, { action: "form.public_link_created", target, details: facts(link) });
-    return linkInfo(link, user.id);
+      sharingAudit(db, req, { action: "form.public_link_created", target, details: facts(link) });
+      return linkInfo(db, link, user.id);
+    });
   });
 
-  app.delete("/public-link", async (req) => {
-    const user = requireUser(req);
-    const { pageId, blockId } = parseBody(blockInput, req.body);
-    const { page } = requirePageRole(db, user.id, pageId, "editor");
-    const removed = db
-      .delete(publicForms)
-      .where(and(eq(publicForms.pageId, pageId), eq(publicForms.blockId, blockId)))
-      .run().changes;
-    if (removed) audit(db, req, { action: "form.public_link_removed", target: { type: "form", id: pageId, label: page.title }, details: { blockId } });
-    return { ok: true };
-  });
+  app.delete("/public-link", async (req) =>
+    sharingWrite(req, (db) => {
+      const user = requireUser(req);
+      const { pageId, blockId } = parseBody(blockInput, req.body);
+      const { page } = requirePageRole(db, user.id, pageId, "editor");
+      const removed = db
+        .delete(publicForms)
+        .where(and(eq(publicForms.pageId, pageId), eq(publicForms.blockId, blockId)))
+        .run().changes;
+      if (removed) sharingAudit(db, req, { action: "form.public_link_removed", target: { type: "form", id: pageId, label: page.title }, details: { blockId } });
+      return { ok: true };
+    }),
+  );
 };
 
 /** Public forms, reached by their link without an account. */

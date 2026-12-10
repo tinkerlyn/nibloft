@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { t } from "@nibloft/shared";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db, DbLike } from "./db/index.js";
-import { invitations, pagePermissions, workspaceMembers, workspaces } from "./db/schema.js";
+import { invitations, pagePermissions, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { HttpError } from "./http.js";
-import { getChain, isTrashed } from "./permissions.js";
+import { getChain, isTrashed, roleFromChain } from "./permissions.js";
 import { getInstanceSettings } from "./settings.js";
 import type { UserRow } from "./users.js";
 
@@ -93,16 +93,18 @@ export function ensurePersonalWorkspace(db: DbLike, userId: string) {
 
 type Invitation = typeof invitations.$inferSelect;
 
-/** Whether a guest's invitation can still be used: guests allowed, and its page still there (not in the trash). */
-export function guestInvitationUsable(db: Db, inv: Invitation): boolean {
-  if (inv.role !== "guest") return true;
-  if (!guestsAllowed(db) || !inv.pageId) return false;
+export function guestInvitationStatus(db: DbLike, inv: Invitation): "usable" | "inviter_lost_access" | "unavailable" {
+  if (inv.role !== "guest") return "usable";
+  if (!inv.pageId) return "unavailable";
   const chain = getChain(db, inv.pageId);
-  return chain.length > 0 && !isTrashed(chain);
+  if (!chain.length) return "unavailable";
+  const inviter = db.select({ role: users.role, disabled: users.disabled }).from(users).where(eq(users.id, inv.createdBy)).get();
+  if (!inviter || inviter.disabled || isGuest(inviter) || roleFromChain(db, inv.createdBy, chain) !== "full") return "inviter_lost_access";
+  return guestsAllowed(db) && !isTrashed(chain) ? "usable" : "unavailable";
 }
 
 /** Once the guest's account exists: the page they were invited on is shared with them. */
-export function grantInvitedPage(db: Db, inv: Invitation, userId: string) {
+export function grantInvitedPage(db: DbLike, inv: Invitation, userId: string) {
   if (inv.role !== "guest" || !inv.pageId) return;
   const role = inv.pageRole ?? "viewer";
   db.insert(pagePermissions)

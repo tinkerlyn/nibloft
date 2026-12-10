@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { accountAdminCompatibility, type AccountAdminPolicy } from "../parity/account-admin/inventory.js";
 import { contentAdminCompatibility } from "../parity/content-admin/inventory.js";
+import { sharingCompatibility } from "../parity/sharing/inventory.js";
 import { mobileActionBrowserRoutes, mobileOperationHandler, mobileOperations, type MobileOperation } from "./operations.js";
 
 const method = z.enum(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
@@ -30,7 +31,7 @@ const deviceScope = z.discriminatedUnion("kind", [
   z.strictObject({
     ...shared,
     kind: z.literal("account"),
-    minimum: z.enum(["viewer", "full"]),
+    minimum: z.enum(["viewer", "editor", "full"]),
     stepUp: mobileStepUpActionClass.optional(),
     target: z.union([z.literal("self"), z.strictObject({ userParam: name }), z.strictObject({ deviceParam: name })]),
   }),
@@ -46,7 +47,12 @@ const mobileScope = z.union([publicScope, deviceScope]);
 
 export type DeviceRouteScope = z.infer<typeof deviceScope>;
 export type MobileRouteScope = z.infer<typeof mobileScope>;
-export type RegisteredMobileScope = MobileRouteScope | { credentials: "legacy"; device?: DeviceRouteScope; accountAdmin?: AccountAdminPolicy };
+export type RegisteredMobileScope = MobileRouteScope | {
+  credentials: "legacy";
+  device?: DeviceRouteScope;
+  accountAdmin?: AccountAdminPolicy;
+  ignoreDeviceBearer?: true;
+};
 
 export const mobileRouteKey = (method: string, url: string) => `${method} ${url}`;
 export const inMobileApi = (url: string) => url === "/api/mobile" || url.startsWith("/api/mobile/");
@@ -64,6 +70,7 @@ const self = {
 } as const;
 // S02 browser handlers keep their original authentication and ownership checks. Only these exact routes can share admission.
 const compatibility = new Map<string, RegisteredMobileScope>([
+  ...sharingCompatibility,
   ...contentAdminCompatibility,
   ...accountAdminCompatibility,
   ["POST /api/mobile/v1/account/step-up/browser", { credentials: "legacy" }],
@@ -259,6 +266,9 @@ export function registerMobileScopeRegistry(app: FastifyInstance) {
     }
     for (const key of accountAdminCompatibility.keys()) {
       if (!scopes.has(key)) throw new Error(`Account and administration policy names an unknown route: ${key}`);
+    }
+    for (const key of sharingCompatibility.keys()) {
+      if (!scopes.has(key)) throw new Error(`Sharing policy names an unknown route: ${key}`);
     }
     for (const [key, entry] of scopes) {
       const scope = devicePolicy(entry);

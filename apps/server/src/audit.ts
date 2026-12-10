@@ -84,7 +84,7 @@ export function audit(db: DbLike, req: FastifyRequest | null, entry: AuditEntry,
 }
 
 /** A person, as the log names them: looked up by id. */
-export function personTarget(db: Db, userId: string): { type: "user"; id: string; label: string | null } {
+export function personTarget(db: DbLike, userId: string): { type: "user"; id: string; label: string | null } {
   const u = db.select({ name: users.name, email: users.email }).from(users).where(eq(users.id, userId)).get();
   return { type: "user", id: userId, label: u ? `${u.name} <${u.email}>` : null };
 }

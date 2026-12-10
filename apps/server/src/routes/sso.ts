@@ -1,13 +1,15 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, eq, or, sql } from "drizzle-orm";
 import { ssoSettingsInput, t } from "@nibloft/shared";
 import { hashToken } from "../auth/tokens.js";
+import { hashPassword } from "../auth/password.js";
 import { invitations, users } from "../db/schema.js";
 import { parseBody, requireAdmin } from "../http.js";
 import { requestLocale } from "../i18n.js";
 import type { SsoIdentity } from "../sso.js";
-import { grantInvitedPage, guestInvitationUsable, guestsAllowed, isGuest } from "../guests.js";
+import { guestsAllowed, isGuest } from "../guests.js";
+import { invitationAcceptanceStatus, openInvitation, redeemInvitation } from "../invitations.js";
 import { createUser, type UserRow } from "../users.js";
 import { stepUpSsoStart } from "../mobile/parity/account-admin/step-up.js";
 import { startSession } from "./session-cookie.js";
@@ -162,11 +164,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
     }
 
     // An invitation: the link followed, or one sent to this address.
-    const now = new Date();
-    const open = and(
-      isNull(invitations.usedAt),
-      gt(invitations.expiresAt, now),
-    );
+    const open = openInvitation();
     const inviteHash = inviteToken && hashToken(inviteToken);
     const inv =
       (inviteHash &&
@@ -180,12 +178,9 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
         .from(invitations)
         .where(and(sql`lower(${invitations.email}) = ${who.email}`, open))
         .get();
-    const usable =
-      inv &&
-      (!inv.email || inv.email.toLowerCase() === who.email) &&
-      guestInvitationUsable(db, inv)
-        ? inv
-        : undefined;
+    const matching = inv && (!inv.email || inv.email.toLowerCase() === who.email) ? inv : undefined;
+    const status = matching && db.transaction((tx) => invitationAcceptanceStatus(tx, matching), { behavior: "immediate" });
+    const usable = status === "usable" ? matching : undefined;
     const domain = who.email.split("@")[1]!;
     const allowed =
       !!usable ||
@@ -195,31 +190,20 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
     // Without an invitation, people arrive as the administrator chose: members, or guests who see nothing yet.
     const role = usable?.role ?? c.signupRole;
     if (role === "guest" && !guestsAllowed(db)) return "no_account";
-    if (usable) {
-      const claimed = db
-        .update(invitations)
-        .set({ usedAt: now })
-        .where(and(eq(invitations.id, usable.id), isNull(invitations.usedAt)))
-        .run();
-      if (claimed.changes === 0) return "no_account";
-    }
     // No password anyone knows: this account signs in through the provider.
-    const created = await createUser(db, {
+    const password = randomBytes(32).toString("hex");
+    const input = {
       name: who.name ?? who.email.split("@")[0]!,
       email: who.email,
       emailVerified: true,
-      password: randomBytes(32).toString("hex"),
       role,
       locale,
       ssoSubject: who.subject,
-    });
-    if (usable) {
-      db.update(invitations)
-        .set({ usedBy: created.id })
-        .where(eq(invitations.id, usable.id))
-        .run();
-      grantInvitedPage(db, usable, created.id);
-    }
+    };
+    const created = usable
+      ? redeemInvitation(db, usable.id, { ...input, passwordHash: await hashPassword(password) })
+      : await createUser(db, { ...input, password });
+    if (!created) return "no_account";
     audit(db, req, { action: "account.created", actor: created, details: { via: "sso", role, invited: !!usable } });
     return created;
   }

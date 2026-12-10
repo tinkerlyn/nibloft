@@ -1,6 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { eq } from "drizzle-orm";
+import * as passwords from "../src/auth/password.js";
+import { invitations, pagePermissions, users } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { pauseAfter } from "./mobile-sharing-fixtures.js";
 import { startFakeOidc, type FakeOidc } from "./oidc-fake.js";
 
 let app: FastifyInstance;
@@ -56,6 +60,7 @@ beforeEach(async () => {
   expect((await boris.patch(`/api/admin/users/${await alice.id()}`, { email: "alice@example.com" })).statusCode).toBe(200);
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await app.close();
   await idp.close();
 });
@@ -296,6 +301,96 @@ describe("single sign-on", () => {
     await boris.put("/api/admin/settings", { ...current, allowGuests: false });
     expect((await ssoLogin({ sub: "s-gina" })).location).toBe("/login?sso_error=disabled");
     expect((await ssoLogin({ sub: "s-ines", email: "ines@example.com", email_verified: true })).location).toBe("/login?sso_error=no_account");
+  });
+
+  it.each([
+    { domain: "example.com", allowed: true },
+    { domain: "outside.example", allowed: false },
+  ])("applies the SSO domain policy for $domain after withdrawing a stale guest invitation", async ({ domain, allowed }) => {
+    const saved = await boris.put("/api/admin/sso", settings({ signup: "domains", domains: ["example.com"], signupRole: "member" }));
+    expect(saved.statusCode).toBe(200);
+    const page = await boris.createPage(await boris.personalWorkspace(), "Invitation");
+    const inviterId = await alice.id();
+    expect((await boris.put(`/api/pages/${page}/shares`, { userId: inviterId, role: "full" })).statusCode).toBe(200);
+    const email = `late@${domain}`;
+    const issued = await alice.post(`/api/pages/${page}/guests`, { email, role: "editor" });
+    expect(issued.statusCode).toBe(200);
+    const { invitation, url } = issued.json();
+    const link = url.split("/invite/")[1];
+    expect((await boris.delete(`/api/pages/${page}/shares/${inviterId}`)).statusCode).toBe(200);
+    const result = await ssoLogin({ sub: "late-guest", email, email_verified: true }, `?invite=${link}`);
+    expect(result.location).toBe(allowed ? "/" : "/login?sso_error=no_account");
+    expect(app.db.select().from(invitations).where(eq(invitations.id, invitation.id)).get()).toBeUndefined();
+    expect(app.db.select().from(pagePermissions).where(eq(pagePermissions.pageId, page)).all()).toEqual([]);
+    const created = app.db.select().from(users).where(eq(users.email, email)).get();
+    if (allowed) {
+      expect(result.session).toBeDefined();
+      expect(created).toMatchObject({ role: "member", ssoSubject: "late-guest" });
+      expect((await result.client.get("/api/auth/me")).json().user).toMatchObject({ email, role: "member" });
+      expect((await result.client.get(`/api/pages/${page}`)).statusCode).toBe(404);
+    } else {
+      expect(result.session).toBeUndefined();
+      expect(created).toBeUndefined();
+    }
+  });
+
+  it("redeems a guest invitation only once when two SSO accepts finish hashing together", async () => {
+    expect((await boris.put("/api/admin/sso", settings({ signup: "invited" }))).statusCode).toBe(200);
+    const page = await boris.createPage(await boris.personalWorkspace(), "Invitation");
+    const email = "concurrent-guest@example.com";
+    const issued = await boris.post(`/api/pages/${page}/guests`, { email, role: "editor" });
+    expect(issued.statusCode).toBe(200);
+    const { invitation, url } = issued.json();
+    const link = url.split("/invite/")[1];
+    const stage = pauseAfter(passwords.hashPassword, 2);
+    vi.spyOn(passwords, "hashPassword").mockImplementationOnce(stage.run).mockImplementationOnce(stage.run);
+    const accept = () => ssoLogin({ sub: "concurrent-guest", email, email_verified: true }, `?invite=${link}`);
+    const first = accept();
+    const second = accept();
+    const invited = () => app.db.select().from(invitations).where(eq(invitations.id, invitation.id)).get();
+    const accounts = () => app.db.select().from(users).where(eq(users.email, email)).all();
+    try {
+      expect(await Promise.race([stage.started.then(() => "hashed"), first.then(() => "first returned"), second.then(() => "second returned")])).toBe(
+        "hashed",
+      );
+      expect(invited()?.usedAt).toBeNull();
+      expect(accounts()).toEqual([]);
+    } finally {
+      stage.resume();
+    }
+    const results = await Promise.all([first, second]);
+    expect(results.map(({ location }) => location).sort()).toEqual(["/", "/login?sso_error=no_account"]);
+    expect(results.filter(({ session }) => session)).toHaveLength(1);
+    const enrolled = accounts();
+    expect(enrolled).toMatchObject([{ role: "guest", ssoSubject: "concurrent-guest" }]);
+    const [guest] = enrolled;
+    expect(invited()).toMatchObject({ usedBy: guest!.id });
+    expect(app.db.select().from(pagePermissions).where(eq(pagePermissions.pageId, page)).all()).toMatchObject([{ userId: guest!.id, role: "editor" }]);
+  });
+
+  it("refuses SSO redemption when an invitation expires after lookup", async () => {
+    expect((await boris.put("/api/admin/sso", settings({ signup: "invited" }))).statusCode).toBe(200);
+    const page = await boris.createPage(await boris.personalWorkspace(), "Invitation");
+    const email = "expired-guest@example.com";
+    const issued = await boris.post(`/api/pages/${page}/guests`, { email, role: "editor" });
+    expect(issued.statusCode).toBe(200);
+    const { invitation, url } = issued.json();
+    const link = url.split("/invite/")[1];
+    const stage = pauseAfter(passwords.hashPassword);
+    vi.spyOn(passwords, "hashPassword").mockImplementationOnce(stage.run);
+    const pending = ssoLogin({ sub: "expired-guest", email, email_verified: true }, `?invite=${link}`);
+    await stage.started;
+    try {
+      app.db.update(invitations).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(invitations.id, invitation.id)).run();
+    } finally {
+      stage.resume();
+    }
+    const result = await pending;
+    expect(result.location).toBe("/login?sso_error=no_account");
+    expect(result.session).toBeUndefined();
+    expect(app.db.select().from(invitations).where(eq(invitations.id, invitation.id)).get()).toMatchObject({ usedAt: null, usedBy: null });
+    expect(app.db.select().from(users).where(eq(users.email, email)).get()).toBeUndefined();
+    expect(app.db.select().from(pagePermissions).where(eq(pagePermissions.pageId, page)).all()).toEqual([]);
   });
 
   it("refuses disabled accounts, a wrong state and a cancelled sign-in", async () => {

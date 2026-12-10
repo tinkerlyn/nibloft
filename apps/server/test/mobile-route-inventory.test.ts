@@ -7,6 +7,7 @@ import { guestRefused } from "../src/guests.js";
 import { admittedAccountAdmin, inventory, supplementalInventory } from "./account-admin-inventory.js";
 import { admittedContent, contentInventory } from "./content-admin-inventory.js";
 import { makeApp } from "./helpers.js";
+import { sharingInventory } from "./mobile-sharing-inventory.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 
 const routes = vi.hoisted(() => new Set<string>());
@@ -102,6 +103,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
     for (const key of ["GET /api/desktop/ready", "POST /api/desktop/ticket", "GET /api/desktop/session"]) expect(routes.has(key), key).toBe(true);
     const supplemental = new Map(supplementalInventory.map((row) => [row.key, row]));
     const surfaces = new Set(newSurfaceRoutes.map(({ key }) => key));
+    const sharing = new Map(sharingInventory.map((row) => [row.key, row]));
     const exact = new Map(inventory.filter((row) => row.method !== "ALL").map((row) => [row.key, row]));
     const anyMethod = new Map(inventory.filter((row) => row.method === "ALL").map((row) => [row.url, row]));
     expect(exact.size + anyMethod.size).toBe(inventory.length);
@@ -125,6 +127,8 @@ it("accounts for every registered route with a device owner or a legacy reason",
       } else if (account) {
         expect(other, key).toBeUndefined();
         assertAccountRow(account, entry);
+      } else if (sharing.get(key)?.admitted) {
+        expect(devicePolicy(entry), key).toBeDefined();
       } else if (generated.has(key)) {
         expect(entry, key).toBeUndefined();
       } else if (surfaces.has(key)) {

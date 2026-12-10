@@ -4,6 +4,7 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { Db } from "../src/db/index.js";
 import { devicePolicy } from "../src/mobile/access/registry.js";
+import { sharingPublicRoutes } from "../src/mobile/parity/sharing/inventory.js";
 import { ADMIN, Client, inviteUser, makeApp } from "./helpers.js";
 import { PATH } from "./mobile-session-helpers.js";
 import { createHeaders, incarnation, json, mobileSurfaces as root, surfaceDevice, surfaceInventory } from "./fixtures/mobile-surfaces.js";
@@ -196,7 +197,11 @@ it.each(actors)("matches the browser inventory for %s", async (name) => {
                 ? 200
                 : 404;
     expect(web.statusCode, context + " " + web.body).toBe(expectedWeb);
-    if (revoked) {
+    if (sharingPublicRoutes.has(row.key)) {
+      const anonymous = await anon.request(row.method, address(row.url));
+      expect(device.statusCode, context).toBe(anonymous.statusCode);
+      expect(device.body, context).toBe(anonymous.body);
+    } else if (revoked) {
       expect(device.statusCode, context).toBe(401);
       if (row.method !== "HEAD") expect(errors(device), context).toBe("session_revoked");
     } else if (!row.admitted) {

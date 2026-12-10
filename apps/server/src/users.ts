@@ -32,33 +32,22 @@ export function toPublicUser(u: UserRow): PublicUser {
   };
 }
 
-/** Creates a user together with their private personal workspace (a guest has none: see guests.ts). */
-export async function createUser(
-  db: Db,
-  input: { name: string; email: string; password: string; role: UserRole; locale: Locale; emailVerified?: boolean; ssoSubject?: string },
-): Promise<UserRow> {
+type NewUser = { name: string; email: string; role: UserRole; locale: Locale; emailVerified?: boolean; ssoSubject?: string };
+
+export async function createUser(db: Db, input: NewUser & { password: string }): Promise<UserRow> {
   const passwordHash = await hashPassword(input.password);
-  return db.transaction((tx) => {
-    const user = tx
-      .insert(users)
-      .values({
-        id: randomUUID(),
-        name: input.name,
-        email: input.email,
-        emailVerified: input.emailVerified,
-        passwordHash,
-        role: input.role,
-        locale: input.locale,
-        ssoSubject: input.ssoSubject,
-      })
-      .returning()
-      .get();
-    if (input.role === "guest") return user;
-    const workspaceId = randomUUID();
-    tx.insert(workspaces).values({ id: workspaceId, name: t("workspace.personal"), kind: "personal", createdBy: user.id }).run();
-    tx.insert(workspaceMembers).values({ workspaceId, userId: user.id, role: "owner" }).run();
-    return user;
-  });
+  return db.transaction((tx) => insertUser(tx, { ...input, passwordHash }));
+}
+
+/** Call inside a transaction so the user and their personal workspace commit together. */
+export function insertUser(db: DbLike, input: NewUser & { passwordHash: string }): UserRow {
+  const { name, email, emailVerified, passwordHash, role, locale, ssoSubject } = input;
+  const user = db.insert(users).values({ id: randomUUID(), name, email, emailVerified, passwordHash, role, locale, ssoSubject }).returning().get();
+  if (role === "guest") return user;
+  const workspaceId = randomUUID();
+  db.insert(workspaces).values({ id: workspaceId, name: t("workspace.personal"), kind: "personal", createdBy: user.id }).run();
+  db.insert(workspaceMembers).values({ workspaceId, userId: user.id, role: "owner" }).run();
+  return user;
 }
 
 /** An address or password change supersedes links issued for the old account details. */

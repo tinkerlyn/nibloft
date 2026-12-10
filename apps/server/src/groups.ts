@@ -16,11 +16,11 @@ export type GroupRow = typeof groups.$inferSelect;
 
 export const groupNotFound = () => new HttpError(404, "group_not_found", t("error.groupNotFound"));
 
-export function findGroup(db: Db, id: string): GroupRow | undefined {
+export function findGroup(db: DbLike, id: string): GroupRow | undefined {
   return db.select().from(groups).where(eq(groups.id, id)).get();
 }
 
-export function requireGroup(db: Db, id: string): GroupRow {
+export function requireGroup(db: DbLike, id: string): GroupRow {
   const g = findGroup(db, id);
   if (!g) throw groupNotFound();
   return g;

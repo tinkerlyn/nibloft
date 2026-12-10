@@ -198,6 +198,17 @@ const legacyAccountParams = new Set([
   "DELETE /api/auth/passkeys/:id",
   "DELETE /api/tokens/:id",
   "DELETE /api/plugins/accounts/:id",
+  // The sharing handlers authorize the page and bind any recipient or invitation to it.
+  "DELETE /api/pages/:id/group-shares/:groupId",
+  "PUT /api/pages/:id/group-shares",
+  "DELETE /api/pages/:id/guests/:invitationId",
+  "POST /api/pages/:id/guests",
+  "DELETE /api/pages/:id/shares/:userId",
+  "GET /api/pages/:id/shares",
+  "PUT /api/pages/:id/shares",
+  "DELETE /api/pages/:id/public-link",
+  "GET /api/pages/:id/public-link",
+  "PUT /api/pages/:id/public-link",
 ]);
 
 it("validates all registered declarations and rejects an unknown guest parity route at startup", async () => {
@@ -207,8 +218,10 @@ it("validates all registered declarations and rejects an unknown guest parity ro
     // These fixed legacy routes run the handler checks documented at accountAdminCompatibility.
     const legacyInstance = policy?.kind === "instance" && (key === "GET /api/capabilities" || accountAdminCompatibility.has(key));
     const contentResource = contentAdminCompatibility.has(key) && url.includes(":");
-    if (policy && !legacyInstance && !legacyAccountParams.has(key) && !contentResource) {
-      const checked = validateMobileScope(url, policy);
+    if (policy && !legacyInstance && !contentResource) {
+      // Check the remaining declaration even for the fixed handlers that bind their own path parameters.
+      const path = legacyAccountParams.has(key) ? url.replace(/\/:[\w]+/g, "") : url;
+      const checked = validateMobileScope(path, policy);
       expect(checked).toEqual(policy);
       expect(checked.methods).toContain(method);
     } else if (registered.credentials === "public") {
