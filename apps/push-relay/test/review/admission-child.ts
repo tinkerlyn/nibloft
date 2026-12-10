@@ -1,0 +1,31 @@
+// Child process for the cross-process admission test. Reads a JSON job from argv[2].
+import { setTimeout as wait } from "node:timers/promises";
+import { readFileSync } from "node:fs";
+import { Delivery, RelayStore } from "../../src/delivery/index.js";
+import { MemoryEnrollment, testRoute } from "../support.js";
+
+const job = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const store = new RelayStore(job.path);
+const enrollment = new MemoryEnrollment();
+for (const capability of job.capabilities) enrollment.setCapability(capability);
+const delivery = new Delivery({
+  store,
+  enrollment,
+  role: "admission",
+  routes: [testRoute],
+  collapseKey: Buffer.from(job.collapseKey, "base64url"),
+  budgetKey: Buffer.from(job.budgetKey, "base64url"),
+  now: () => job.now,
+});
+await wait(Math.max(0, job.startAt - Date.now()));
+const results: string[] = [];
+for (const { body, proof } of job.sends) {
+  try {
+    const result = delivery.submitSend(body, proof);
+    results.push(result.status === "accepted" || result.status === "deduplicated" ? `${result.status}:${result.eventHandle}` : result.status);
+  } catch (error) {
+    results.push(`error:${(error as Error).message}`);
+  }
+}
+process.stdout.write(JSON.stringify(results));
+store.close();
