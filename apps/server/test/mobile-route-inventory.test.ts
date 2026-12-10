@@ -152,13 +152,15 @@ it("accounts for every registered route with a device owner or a legacy reason",
                 ? "Catalog"
                 : url.startsWith("/api/mobile/v1/commands")
                   ? "Commands"
-                  : url === "/api/mobile/v1/actions/revisions"
-                    ? "Actions"
-                    : undefined;
+                  : url.startsWith("/api/mobile/v1/documents/")
+                    ? "Documents"
+                    : url === "/api/mobile/v1/actions/revisions"
+                      ? "Actions"
+                      : undefined;
         expect(entry?.credentials === "public" || devicePolicy(entry) !== undefined, key).toBe(true);
         expect(other.owner, key).toBe(owner);
         expect(other.role, key).toBe(owner === "Discovery" ? "Public" : owner === "Access" ? "Account" : "Device");
-        expect(other.online, key).toBe(key === "POST /api/mobile/v1/commands" ? "No" : "Yes");
+        expect(other.online, key).toBe(["POST /api/mobile/v1/commands", "POST /api/mobile/v1/documents/updates"].includes(key) ? "No" : "Yes");
       }
     }
     expect(missing.sort()).toEqual([]);

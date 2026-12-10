@@ -6,15 +6,22 @@ import type { MobileCatalogClock } from "@nibloft/shared";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
 
-const checkpointSchema = z.looseObject({ incarnation: z.string().regex(/^[a-f0-9]{32}$/), seq: z.string().regex(/^(0|[1-9]\d{0,18})$/) });
+const sequence = z.string().regex(/^(0|[1-9]\d{0,18})$/);
+const checkpointSchema = z.looseObject({
+  incarnation: z.string().regex(/^[a-f0-9]{32}$/),
+  seq: sequence,
+  documentSeq: sequence.optional(),
+});
 
 export interface CatalogClock extends MobileCatalogClock {
   floor: string;
 }
 
 export const catalogClockQuery = "SELECT incarnation, seq, floor FROM mobile_catalog_clock";
+export const documentClockQuery = "SELECT CAST(seq AS TEXT) AS seq FROM mobile_document_clock WHERE id = 1";
 
-const observers = new WeakMap<Database.Database, (watermark: MobileCatalogClock) => void>();
+type Counter = "seq" | "documentSeq";
+const observers = new WeakMap<Database.Database, (watermark: MobileCatalogClock, counter: Counter) => void>();
 let warnedDirectorySync = false;
 
 class SidecarDirectoryError extends Error {
@@ -56,7 +63,7 @@ function syncDirectory(directory: string) {
   }
 }
 
-function writeCheckpoint(file: string, watermark: MobileCatalogClock) {
+function writeCheckpoint(file: string, watermark: z.infer<typeof checkpointSchema>) {
   const temp = `${file}.${randomBytes(8).toString("hex")}.part`;
   try {
     fs.writeFileSync(temp, JSON.stringify(watermark), { flag: "wx", mode: 0o600, flush: true });
@@ -71,51 +78,65 @@ function writeCheckpoint(file: string, watermark: MobileCatalogClock) {
 export function startMobileGeneration(sqlite: Database.Database, dbFile: string) {
   const file = dbFile === ":memory:" ? null : `${dbFile}.mobile-generation`;
   const clock = sqlite.prepare<[], CatalogClock>(catalogClockQuery);
+  const documentClock = sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'mobile_document_clock'").get()
+    ? sqlite.prepare<[], { seq: string }>(documentClockQuery)
+    : undefined;
+  const currentClocks = () => ({ ...clock.get()!, documentSeq: documentClock?.get()?.seq });
   type Checkpoint = z.infer<typeof checkpointSchema>;
-  const save = ({ incarnation, seq }: MobileCatalogClock, previous?: Checkpoint) => {
-    const next = { ...(previous?.incarnation === incarnation ? previous : {}), incarnation, seq };
-    if (file) writeCheckpoint(file, next);
-    return next;
+  const save = ({ documentSeq, ...next }: Checkpoint): Checkpoint => {
+    const checkpoint = documentSeq && documentSeq !== "0" ? { ...next, documentSeq } : next;
+    if (file) writeCheckpoint(file, checkpoint);
+    return checkpoint;
   };
   let checkpoint = sqlite
     .transaction(() => {
       const previous = file ? readCheckpoint(file) : null;
-      const current = clock.get()!;
+      const { floor: _floor, ...current } = currentClocks();
       const seen = file && sqlite.prepare("SELECT mobile_checkpoint_seen FROM sync_instance WHERE id = 1").pluck().get();
       if (previous === "unreadable") console.warn("Mobile generation sidecar is unreadable. Rotating the sync incarnation and rewriting the checkpoint.");
       const rollback =
         previous === "unreadable" ||
         (previous === null && !!seen) ||
-        (previous !== null && (previous.incarnation !== current.incarnation || BigInt(previous.seq) > BigInt(current.seq)));
+        (previous !== null &&
+          (previous.incarnation !== current.incarnation ||
+            BigInt(previous.seq) > BigInt(current.seq) ||
+            (current.documentSeq !== undefined && BigInt(previous.documentSeq ?? "0") > BigInt(current.documentSeq))));
       const { changes } = sqlite
         .prepare("UPDATE sync_instance SET incarnation = ?, rotated_at = ?, rotate_on_start = 0 WHERE id = 1 AND (rotate_on_start = 1 OR ? = 1)")
         .run(randomBytes(16).toString("hex"), Date.now(), Number(rollback || process.env.NIBLOFT_ROTATE_SYNC_INCARNATION === "1"));
       if (file && !seen) sqlite.prepare("UPDATE sync_instance SET mobile_checkpoint_seen = 1 WHERE id = 1").run();
-      if (!changes && previous !== "unreadable" && previous?.incarnation === current.incarnation && previous.seq === current.seq) return previous;
-      return save(changes ? clock.get()! : current, previous && previous !== "unreadable" ? previous : undefined);
+      if (changes) return save({ ...current, incarnation: clock.get()!.incarnation });
+      if (previous && previous !== "unreadable") {
+        if (previous.seq === current.seq && (current.documentSeq === undefined || (previous.documentSeq ?? "0") === current.documentSeq)) return previous;
+        return save({ ...previous, ...current, documentSeq: current.documentSeq ?? previous.documentSeq });
+      }
+      return save(current);
     })
     .immediate();
   if (!file) return;
 
   // Serialize publishers sharing the SQLite file. Another connection may already have published a higher mark.
-  const advance = sqlite.transaction((next: MobileCatalogClock) => {
-    const current = clock.get()!;
-    if (current.incarnation !== next.incarnation || BigInt(current.seq) < BigInt(next.seq)) {
-      throw new Error("Cannot publish a catalog watermark from an obsolete database.");
+  const covers = (checkpoint: Checkpoint, next: MobileCatalogClock, counter: Counter) =>
+    checkpoint.incarnation === next.incarnation && BigInt(checkpoint[counter] ?? "0") >= BigInt(next.seq);
+  const advance = sqlite.transaction((next: MobileCatalogClock, counter: Counter) => {
+    const { floor: _floor, ...current } = currentClocks();
+    if (!covers(current, next, counter)) {
+      throw new Error("Cannot publish a mobile watermark from an obsolete database.");
     }
     const previous = readCheckpoint(file);
-    if (previous !== "unreadable" && previous?.incarnation === next.incarnation && BigInt(previous.seq) >= BigInt(next.seq)) return previous;
+    if (previous && previous !== "unreadable" && covers(previous, next, counter)) return previous;
     try {
-      return save(next, previous && previous !== "unreadable" ? previous : undefined);
+      const base = previous && previous !== "unreadable" && previous.incarnation === next.incarnation ? previous : current;
+      return save({ ...base, [counter]: next.seq });
     } catch (error) {
       throw new CatalogCheckpointUnavailable(error);
     }
   });
   let warnedPublication = false;
-  const observe = (next: MobileCatalogClock) => {
-    if (checkpoint.incarnation === next.incarnation && BigInt(checkpoint.seq) >= BigInt(next.seq)) return;
+  const observe = (next: MobileCatalogClock, counter: Counter) => {
+    if (covers(checkpoint, next, counter)) return;
     try {
-      checkpoint = advance.immediate(next);
+      checkpoint = advance.immediate(next, counter);
       warnedPublication = false;
     } catch (error) {
       if (error instanceof CatalogCheckpointUnavailable && !warnedPublication) {
@@ -129,7 +150,11 @@ export function startMobileGeneration(sqlite: Database.Database, dbFile: string)
 }
 
 export function observeMobileWatermark(db: Db, watermark: MobileCatalogClock): void {
-  observers.get(db.$client)?.(watermark);
+  observers.get(db.$client)?.(watermark, "seq");
+}
+
+export function observeMobileDocumentWatermark(db: Db, watermark: MobileCatalogClock): void {
+  observers.get(db.$client)?.(watermark, "documentSeq");
 }
 
 /** Set on the exported copy so even a restore onto a new machine rotates before opening requests. */

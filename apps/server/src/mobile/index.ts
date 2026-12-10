@@ -12,6 +12,7 @@ export const mobileRoutes: FastifyPluginAsync = async (app) => {
     (await import("./catalog/index.js")).mobileArea,
     (await import("./changes/index.js")).mobileArea,
     (await import("./commands/index.js")).mobileArea,
+    (await import("./documents/index.js")).mobileArea,
     (await import("./surfaces/index.js")).mobileArea,
     (await import("./parity/sharing/index.js")).mobileArea,
     (await import("./parity/content-admin/index.js")).mobileArea,

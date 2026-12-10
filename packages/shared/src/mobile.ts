@@ -12,7 +12,7 @@ export const mobileOperationsSchema = z.object({
   catalog: z.object({ snapshot: flag }).optional(),
   changes: z.object({ deltas: flag }).optional(),
   commands: z.object({ pages: flag, rows: flag }).optional(),
-  documents: z.object({ snapshot: flag, updates: flag, liveRead: flag, presence: flag }).optional(),
+  documents: z.object({ snapshot: flag, updates: flag, changes: flag, liveRead: flag, presence: flag }).optional(),
   assets: z.object({ manifest: flag, resumableUpload: flag }).optional(),
   annotations: z.object({ reconcile: flag }).optional(),
   database: z.object({ projection: flag }).optional(),

@@ -101,6 +101,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         catalog: { snapshot: true },
         changes: { deltas: true },
         commands: { pages: true, rows: true },
+        documents: { snapshot: true, updates: true, changes: true },
         surfaces: { read: true, commands: true },
         contentAdmin: { history: true, templates: true, import: true, export: true },
         actions: {

@@ -6,7 +6,7 @@ import { eq } from "drizzle-orm";
 import * as Y from "yjs";
 import { atLeast, drawingText, linkCards } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
-import { pages } from "./db/schema.js";
+import { pages, pageSnapshots } from "./db/schema.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { getPageRole } from "./permissions.js";
@@ -151,19 +151,66 @@ export function saveDocumentContent(
   });
 }
 
+function saveProjectedBody(db: DbLike, pageId: string, encoded: ReturnType<typeof encodeContent>, stamp?: Parameters<typeof saveDocumentContent>[3]) {
+  saveDocumentContent(db, pageId, encoded, stamp);
+  syncReminders(db, pageId, encoded.json);
+}
+
 /**
  * Real-time editing server. Each page is one Yjs document named after the page id.
  * Access is checked against the same permission rules as the REST API, per document.
  */
 export function createCollab(db: Db) {
   // Every live socket, with the person and the session (its cookie) it was opened with.
-  const sockets = new Map<WebSocketLike & { close(code?: number, reason?: string): void }, { userId: string; session: string }>();
-  // Who edited each open page since its last version.
+  const sockets = new Map<WebSocketLike, { userId: string; session: string }>();
+  // Who edited each page since its last version.
   const editors = new Map<string, Set<string>>();
   // Who changed each document last since it was stored, for "Last edited by".
   const lastEditors = new Map<string, string>();
   // Set by the app: what else to do once a page's content is saved.
   const storeHooks: { onStored?: (pageId: string, json: ProseMirrorNode) => void } = {};
+  const committedRooms = new WeakSet<Y.Doc>();
+  const discardedRooms = new WeakSet<Y.Doc>();
+  const roomSizes = new WeakMap<Y.Doc, number>();
+  const dirtyRooms = new WeakSet<Y.Doc>();
+
+  function noteEditor(pageId: string, userId: string) {
+    let set = editors.get(pageId);
+    if (!set) editors.set(pageId, (set = new Set()));
+    set.add(userId);
+  }
+
+  function recordStoredVersion(tx: DbLike, pageId: string, json: unknown, options?: { now?: Date; authors?: Iterable<string> }) {
+    return !!json && recordSnapshot(tx, pageId, { content: json as ProseMirrorNode, ...options });
+  }
+
+  function storeDocument(
+    tx: DbLike,
+    documentName: string,
+    encoded: ReturnType<typeof encodeContent>,
+    now: Date,
+    author?: string,
+  ) {
+    const authors = new Set(editors.get(documentName));
+    if (author) authors.add(author);
+    if (
+      author &&
+      !hocuspocus.documents.has(documentName) &&
+      !tx.select({ id: pageSnapshots.id }).from(pageSnapshots).where(eq(pageSnapshots.pageId, documentName)).limit(1).get()
+    ) {
+      // A device can be the first editor to open a stored body. Keep the same baseline as a room load.
+      const previous = tx.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, documentName)).get();
+      recordStoredVersion(tx, documentName, previous?.json, { now: new Date(now.getTime() - 1) });
+    }
+    saveProjectedBody(tx, documentName, encoded, { updatedAt: now, updatedBy: author ?? lastEditors.get(documentName) });
+    return recordSnapshot(tx, documentName, { content: encoded.json, authors, now });
+  }
+
+  function didStore(documentName: string, version: boolean) {
+    lastEditors.delete(documentName);
+    if (version) editors.delete(documentName);
+  }
+
   function requireDocumentRoom(id: string) {
     const page = db.select({ id: pages.id, kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, id)).get();
     if (page) assertDocumentBody(page);
@@ -185,21 +232,26 @@ export function createCollab(db: Db) {
       requireDocumentRoom(documentName);
       const row = db.select({ state: pages.contentState, json: pages.contentJson }).from(pages).where(eq(pages.id, documentName)).get();
       if (row?.state) Y.applyUpdate(document, new Uint8Array(row.state));
+      roomSizes.set(document, row?.state?.byteLength ?? 2);
+      document.on("update", (update: Uint8Array) => {
+        dirtyRooms.add(document);
+        roomSizes.set(document, roomSizes.get(document)! + update.byteLength);
+      });
       // The content as it was before anyone edits it, if the history doesn't have it yet.
-      if (row?.json) recordSnapshot(db, documentName, { content: row.json as ProseMirrorNode });
+      if (recordStoredVersion(db, documentName, row?.json, { authors: editors.get(documentName) })) editors.delete(documentName);
       return document;
     },
 
-    async onChange({ documentName, context }) {
+    async onChange({ document, documentName, context }) {
       const userId = (context as CollabContext | undefined)?.userId;
-      if (!userId) return;
-      let set = editors.get(documentName);
-      if (!set) editors.set(documentName, (set = new Set()));
-      set.add(userId);
+      if (!userId || discardedRooms.has(document)) return;
+      noteEditor(documentName, userId);
       lastEditors.set(documentName, userId);
     },
 
     async onStoreDocument({ document, documentName }) {
+      if (discardedRooms.has(document)) return;
+      if (committedRooms.has(document) && !dirtyRooms.has(document)) return;
       const row = db.select({ kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, documentName)).get();
       if (!row || isTypedPage(row)) {
         editors.delete(documentName);
@@ -207,24 +259,68 @@ export function createCollab(db: Db) {
         return;
       }
       const encoded = encodeContent(document);
-      const { json } = encoded;
-      saveDocumentContent(db, documentName, encoded, { updatedAt: new Date(), updatedBy: lastEditors.get(documentName) });
-      lastEditors.delete(documentName);
-      syncReminders(db, documentName, json);
-      storeHooks.onStored?.(documentName, json);
+      committedRooms.delete(document);
       // A version every few minutes while people edit.
-      if (recordSnapshot(db, documentName, { content: json, authors: editors.get(documentName) })) editors.delete(documentName);
+      const version = storeDocument(db, documentName, encoded, new Date());
+      roomSizes.set(document, encoded.state.byteLength);
+      dirtyRooms.delete(document);
+      didStore(documentName, version);
+      storeHooks.onStored?.(documentName, encoded.json);
     },
 
     // And one when the last of them leaves.
     async beforeUnloadDocument({ document, documentName }) {
+      if (discardedRooms.has(document)) return;
       recordSnapshot(db, documentName, { content: encodeContent(document).json, authors: editors.get(documentName), force: true });
       editors.delete(documentName);
     },
   });
+  const scheduleStore = hocuspocus.storeDocumentHooks.bind(hocuspocus);
+  hocuspocus.storeDocumentHooks = (document, payload, immediately) => {
+    // The debounce key is shared by rooms with the same page ID.
+    if (discardedRooms.has(document)) return Promise.resolve();
+    return scheduleStore(document, payload, immediately);
+  };
   return Object.assign(hocuspocus, {
     sockets,
     storeHooks,
+    storeDocument,
+    documentRoomState(pageId: string) {
+      const room = hocuspocus.documents.get(pageId);
+      if (!room) return;
+      return { room, size: roomSizes.get(room) ?? 0 };
+    },
+    /** Publish only after SQLite commits. Hocuspocus broadcasts this update without scheduling another save. */
+    publishStoredDocument(pageId: string, update: Uint8Array | undefined, size: number, version: boolean, author: string) {
+      didStore(pageId, version);
+      if (!version) noteEditor(pageId, author);
+      const room = hocuspocus.documents.get(pageId);
+      if (!room) return;
+      if (update) Y.applyUpdate(room, update, { source: "local", skipStoreHooks: true });
+      committedRooms.add(room);
+      dirtyRooms.delete(room);
+      roomSizes.set(room, size);
+      room.flush();
+    },
+    discardDocumentRoom(pageId: string) {
+      const room = hocuspocus.documents.get(pageId);
+      if (!room) return;
+      hocuspocus.documents.delete(pageId);
+      discardedRooms.add(room);
+      lastEditors.delete(pageId);
+      try {
+        // Old sockets and queued saves can still finish without storing this room again.
+        void hocuspocus.debouncer.executeNow(`onStoreDocument-${pageId}`);
+      } finally {
+        try {
+          // A per-page CLOSE leaves the provider's WebSocket open. Reset the transport so it attaches again.
+          const roomSockets = new Set(room.getConnections().map((connection) => connection.webSocket));
+          for (const socket of roomSockets) if (sockets.has(socket)) socket.close(4000, "revalidate");
+        } finally {
+          room.destroy();
+        }
+      }
+    },
     /**
      * Drops every live socket. Clients reconnect within a second and are authenticated again,
      * so anyone who just lost access is cut off while everybody else keeps editing.
@@ -308,10 +404,8 @@ function editStoredContent(db: DbLike, pageId: string, previous: Buffer | null, 
     if (previous) Y.applyUpdate(y, new Uint8Array(previous));
     change(y);
     const encoded = encodeContent(y);
-    const { json } = encoded;
-    saveDocumentContent(db, pageId, encoded);
-    syncReminders(db, pageId, json);
-    return json;
+    saveProjectedBody(db, pageId, encoded);
+    return encoded.json;
   } finally {
     y.destroy();
   }

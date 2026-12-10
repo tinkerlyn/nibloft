@@ -35,6 +35,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/content/history/version",
     "GET /api/mobile/v1/content/templates",
     "GET /api/mobile/v1/content/templates/rows",
+    "GET /api/mobile/v1/documents/snapshot",
     "GET /api/mobile/v1/surfaces/:id/body",
     "GET /api/mobile/v1/surfaces/:id/manifest",
     "GET /api/mobile/v1/surfaces/:id/scopes/:scopeId/items",
@@ -46,6 +47,8 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/content/templates/apply",
     "POST /api/mobile/v1/content/templates/pages",
     "POST /api/mobile/v1/content/templates/rows",
+    "POST /api/mobile/v1/documents/changes",
+    "POST /api/mobile/v1/documents/updates",
     "POST /api/mobile/v1/surfaces/:id/ops",
     "POST /api/mobile/v1/surfaces/pages",
     "POST /api/mobile/v1/surfaces/rows",
@@ -1324,6 +1327,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "viewer",
     "target": "self",
   },
+  "GET /api/mobile/v1/documents/snapshot": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/:id/content",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
   "GET /api/mobile/v1/sessions": {
     "credentials": "legacy",
     "device": {
@@ -2117,6 +2133,32 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "POST /api/mobile/v1/documents/changes": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/databases/:id/query",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/documents/updates": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages/:id/content",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
   "POST /api/mobile/v1/sessions/authorize": {
     "credentials": "legacy",
   },
@@ -2844,6 +2886,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/content/history/version",
     "GET /api/mobile/v1/content/templates",
     "GET /api/mobile/v1/content/templates/rows",
+    "GET /api/mobile/v1/documents/snapshot",
     "GET /api/mobile/v1/sessions",
     "GET /api/mobile/v1/sessions/current",
     "GET /api/pages/:id/export",
@@ -2868,6 +2911,8 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/content/templates/apply",
     "POST /api/mobile/v1/content/templates/pages",
     "POST /api/mobile/v1/content/templates/rows",
+    "POST /api/mobile/v1/documents/changes",
+    "POST /api/mobile/v1/documents/updates",
     "POST /api/mobile/v1/surfaces/pages",
     "POST /api/mobile/v1/surfaces/rows",
     "POST /api/pages/:id/guests",

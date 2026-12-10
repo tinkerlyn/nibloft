@@ -64,7 +64,7 @@ sequence for each item. An item without a schema change leaves its slots unused.
 | S04 | `catalog` · `snapshot` | `0004_s04_catalog` |
 | S05 | `changes` · `deltas` | `0005_s05_changes` |
 | S06 | `commands` · `pages`, `rows` | `0006_s06_commands` |
-| S07 | `documents` · `snapshot`, `updates` | `0007_s07_documents` |
+| S07 | `documents` · `snapshot`, `updates`, `changes` | `0007_s07_documents` |
 | S07a | `documents` · `liveRead`, `presence` | `0008_s07a_live_documents` |
 | S08 | `assets` · `manifest`, `resumableUpload` | `0009_s08_assets` |
 | S08a | `annotations` · `reconcile` | `0010_s08a_annotations` |
