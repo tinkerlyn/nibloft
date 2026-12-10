@@ -14,6 +14,7 @@ import {
   type MobileCommand,
   type MobileCommandOutcome,
   type MobileCommandTarget,
+  type MobileStructuredCommand,
 } from "@nibloft/shared";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -509,7 +510,7 @@ it.each(replaySeeds)("matches a two-device replay model (seed %i)", async (seed)
       blocked.dependsOn = [refuse.id];
       const expired = { ...createPage("Expired"), id: uuidAt(expiredAt) };
       const competing = cells(await revise(sharedRow, device), database, left, `Device ${index}`, uuidAt(competingAt));
-      return [parent, child, move, rename, createRow, set, refuse, blocked, expired, competing] as MobileCommand[];
+      return [parent, child, move, rename, createRow, set, refuse, blocked, expired, competing] as MobileStructuredCommand[];
     }),
   );
 

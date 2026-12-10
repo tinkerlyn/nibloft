@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { localDay, type Locale } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users, workspaceMembers, workspaces } from "./db/schema.js";
-import { encodeContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
+import { encodeContent, saveDocumentContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { fileStore, holdFiles } from "./files.js";
 import { nextPosition } from "./pages.js";
 
@@ -467,8 +467,7 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
       };
       const doc = new Y.Doc();
       setProsemirrorJSON(doc, content);
-      const { state, json, text: plain } = encodeContent(doc);
-      tx.update(pages).set({ contentState: state, contentJson: json, contentText: plain }).where(eq(pages.id, demoId)).run();
+      saveDocumentContent(tx, demoId, encodeContent(doc));
       return demoId;
     });
   };

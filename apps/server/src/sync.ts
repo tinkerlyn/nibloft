@@ -32,7 +32,7 @@ import { fileStore, keepFiles, isAttachmentId } from "./files.js";
 import { cleanPdfPageCache } from "./pdf.js";
 import { hashPassword } from "./auth/password.js";
 import type { Collab } from "./collab.js";
-import { editContent, encodeContent } from "./collab.js";
+import { editContent, encodeContent, saveDocumentContent } from "./collab.js";
 import { assertDocumentBody, assertLegacySyncSpace, syncPageTypesUnsupported } from "./page-types.js";
 import type { Db, DbLike } from "./db/index.js";
 import { getChain, getPageRole, isTrashed } from "./permissions.js";
@@ -994,8 +994,7 @@ export async function applyChanges(
     if (row) assertDocumentBody(row);
     if (row?.state) Y.applyUpdate(y, new Uint8Array(row.state));
     Y.applyUpdate(y, update);
-    const { state, json, text } = encodeContent(y);
-    db.update(pages).set({ contentState: state, contentJson: json, contentText: text }).where(eq(pages.id, id)).run();
+    saveDocumentContent(db, id, encodeContent(y));
   }
   return applied;
 }

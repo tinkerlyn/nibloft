@@ -26,6 +26,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "PUT /api/scim/v2/Users/:id",
   ],
   "browser=401:unauthorized desktop=401:unauthorized apiRead=401:unauthorized apiWrite=401:unauthorized oauthRead=401:unauthorized oauthWrite=401:unauthorized mcp=401:unauthorized deviceQuery=401:unauthorized deviceCookieOnly=401:unauthorized": [
+    "GET /api/mobile/v1/actions/revisions",
     "GET /api/mobile/v1/catalog/snapshot",
     "GET /api/mobile/v1/commands/revisions",
     "POST /api/mobile/v1/commands",
@@ -303,6 +304,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/auth/passkeys",
     "POST /api/auth/passkeys/options",
     "POST /api/auth/reset",
+    "POST /api/automations/:id/run",
     "POST /api/buttons/run",
     "POST /api/calendar-feeds/:pageId/:blockId",
     "POST /api/comments/notifications/read",
@@ -549,6 +551,19 @@ exports[`snapshots device admission and every registered declaration > declared 
       "GET",
       "HEAD",
     ],
+  },
+  "GET /api/mobile/v1/actions/revisions": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
   },
   "GET /api/mobile/v1/catalog/snapshot": {
     "credentials": "device",
@@ -1014,6 +1029,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/auth/passkeys/options",
     "POST /api/auth/reset",
     "POST /api/automations/:id/enabled",
+    "POST /api/automations/:id/run",
     "POST /api/buttons/run",
     "POST /api/calendar-feeds/:pageId/:blockId",
     "POST /api/comments/notifications/read",
@@ -1121,6 +1137,7 @@ exports[`snapshots device admission and every registered declaration > device ad
   ],
   "device=device deviceCookie=device": [
     "GET /api/capabilities",
+    "GET /api/mobile/v1/actions/revisions",
     "GET /api/mobile/v1/catalog/snapshot",
     "GET /api/mobile/v1/commands/revisions",
     "GET /api/mobile/v1/sessions",

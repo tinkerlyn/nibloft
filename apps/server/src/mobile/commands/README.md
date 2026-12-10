@@ -37,6 +37,8 @@ Generate each lowercase UUIDv7 at the moment the edit is queued. Retain the enti
 | `row.create` | `id`, `databaseId`, optional `title`, `pageType`, initial `values`, `links` and `after` | `{}` |
 | `row.setCells` | `id`, `databaseId`, nonempty `values` by column ID | One `p:<columnId>` for each supplied value |
 
+Buttons, signed-in forms and automation controls use the same batch endpoint. See the [actions contract](../parity/actions/README.md) for definitions, payloads and queueing.
+
 Creates start with a blank body. Rows start blank when values are absent, even on a database with a default template. Templates, document body edits and File uploads have separate contracts. A database's lock protects its structure and leaves its rows fillable. A row's own lock protects its cells. Move requires full access to the page and the normal grant to the destination. A move of a locked page is refused.
 
 ## Apply outcomes

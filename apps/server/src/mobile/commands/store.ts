@@ -12,7 +12,7 @@ import type { Db, DbLike } from "../../db/index.js";
 import { HttpError } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { assertCommandGeneration } from "./generation.js";
-import { applyCommand } from "./handlers.js";
+import { applyCommand, type ActionHandler } from "./handlers.js";
 import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, type Actor } from "./revisions.js";
 
 type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
@@ -27,7 +27,15 @@ function outcomeForError(id: string, error: unknown): MobileCommandOutcome {
   if (error instanceof CommandAlreadyCreated) return { id, outcome: "refused", reason: "already_created", message: error.message, current: error.current };
   if (error instanceof CommandConflict) return { id, outcome: "conflicted", current: error.current };
   if (!(error instanceof HttpError) || error.statusCode >= 500) throw error;
-  if (error.code === "target_deleted" || error.code === "target_trashed" || error.code === "locked") return refuse(id, error.code, error.message);
+  if (
+    error.code === "target_deleted" ||
+    error.code === "target_trashed" ||
+    error.code === "locked" ||
+    error.code === "definition_edited" ||
+    error.code === "definition_deleted" ||
+    error.code === "online_only"
+  )
+    return refuse(id, error.code, error.message);
   if (error.statusCode === 403 || error.statusCode === 404) return refuse(id, "no_permission", t("error.forbidden"));
   return refuse(id, "validation", error.message);
 }
@@ -45,7 +53,15 @@ export function advanceCommandRetention(tx: DbLike, now: number) {
   return cutoff;
 }
 
-function applyBatch(tx: DbLike, batch: MobileCommandBatch, actor: Actor, secret: string, hashes: Map<MobileCommand, string>, now: number) {
+function applyBatch(
+  tx: DbLike,
+  batch: MobileCommandBatch,
+  actor: Actor,
+  secret: string,
+  hashes: Map<MobileCommand, string>,
+  now: number,
+  action?: ActionHandler,
+) {
   const cutoff = advanceCommandRetention(tx, now);
   const revisions = createRevisions(actor, secret);
   const key = sql`user_id = ${actor.userId} AND session_id = ${actor.sessionId} AND incarnation = ${actor.incarnation}`;
@@ -100,8 +116,10 @@ function applyBatch(tx: DbLike, batch: MobileCommandBatch, actor: Actor, secret:
       try {
         // Expected service errors roll their writes back to this savepoint. Unexpected errors
         // abort the outer transaction, including all effects and receipts.
-        const target = tx.transaction((write) => applyCommand({ tx: write, actor, revisions, dependency: (id) => dependencies.get(id) }, command));
-        outcome = { id, outcome: "applied", target };
+        const result = tx.transaction((write) =>
+          applyCommand({ tx: write, actor, now, revisions, dependency: (id) => dependencies.get(id) }, command, action),
+        );
+        outcome = { id, outcome: "applied", ...result };
         applied = true;
       } catch (error) {
         outcome = outcomeForError(id, error);
@@ -119,7 +137,7 @@ function applyBatch(tx: DbLike, batch: MobileCommandBatch, actor: Actor, secret:
   return { result: { incarnation: actor.incarnation, outcomes }, applied };
 }
 
-export function createCommandStore(db: Db, secret: string) {
+export function createCommandStore(db: Db, secret: string, action?: ActionHandler) {
   function execute(batch: MobileCommandBatch, authorize: (tx: DbLike) => Session, now = Date.now(), input: readonly unknown[] = batch.commands) {
     const hashes = new Map(batch.commands.map((command, index) => [command, canonicalPayloadHash(input[index])]));
     return withoutTokenScope(() =>
@@ -127,7 +145,7 @@ export function createCommandStore(db: Db, secret: string) {
         (tx) => {
           const actor = { ...authorize(tx), incarnation: batch.incarnation };
           assertCommandGeneration(tx, actor.incarnation);
-          return applyBatch(tx, batch, actor, secret, hashes, now);
+          return applyBatch(tx, batch, actor, secret, hashes, now, action);
         },
         { behavior: "immediate" },
       ),

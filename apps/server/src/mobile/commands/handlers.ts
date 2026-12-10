@@ -1,4 +1,12 @@
-import { t, type MobileCommand, type MobileCommandOutcome, type MobileCommandTarget } from "@nibloft/shared";
+import {
+  t,
+  type MobileActionCommand,
+  type MobileActionResult,
+  type MobileCommand,
+  type MobileCommandOutcome,
+  type MobileCommandTarget,
+  type MobileStructuredCommand,
+} from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import { rowSnapshot } from "../../automations.js";
 import type { DbLike } from "../../db/index.js";
@@ -15,15 +23,19 @@ import { enqueueEffect, enqueueRowEffect } from "./effects.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, type Actor } from "./revisions.js";
 
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
-type Context = {
+export type CommandContext = {
   tx: DbLike;
   actor: Actor;
+  now: number;
   revisions: ReturnType<typeof createRevisions>;
   dependency: (id: string) => Applied | undefined;
 };
-type Handlers = { [K in MobileCommand["type"]]: (ctx: Context, command: Extract<MobileCommand, { type: K }>) => MobileCommandTarget };
+type CoreCommand = MobileStructuredCommand;
+type Handlers = { [K in CoreCommand["type"]]: (ctx: CommandContext, command: Extract<CoreCommand, { type: K }>) => MobileCommandTarget };
+export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult };
+export type ActionHandler = (ctx: CommandContext, command: MobileActionCommand) => CommandApplication;
 
-function assertAvailable({ tx, actor, revisions }: Context, id: string, base: MobileCommand["base"], kind: "page" | "row") {
+function assertAvailable({ tx, actor, revisions }: CommandContext, id: string, base: MobileCommand["base"], kind: "page" | "row") {
   if (Object.keys(base).length) throw invalidCommand("A creation has no base fields.");
   const found = tx.select({ kind: pages.kind, createdBy: pages.createdBy, template: pages.template }).from(pages).where(eq(pages.id, id)).get();
   if (found?.kind === kind && found.createdBy === actor.userId && !found.template) {
@@ -114,7 +126,9 @@ const handlers: Handlers = {
   },
 };
 
-export function applyCommand<C extends MobileCommand>(context: Context, command: C) {
-  const handler = handlers[command.type] as (ctx: Context, input: C) => MobileCommandTarget;
-  return handler(context, command);
+export function applyCommand(context: CommandContext, command: MobileCommand, action?: ActionHandler): CommandApplication {
+  const handler = handlers[command.type as CoreCommand["type"]] as ((ctx: CommandContext, input: MobileCommand) => MobileCommandTarget) | undefined;
+  if (handler) return { target: handler(context, command) };
+  if (!action) throw new Error("Mobile command actions are not registered.");
+  return action(context, command as MobileActionCommand);
 }

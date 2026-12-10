@@ -10,7 +10,6 @@ import {
   nextScheduledRun,
   t,
   type Automation,
-  type AutomationTrigger,
   type ButtonStep,
 } from "@nibloft/shared";
 import { z } from "zod";
@@ -18,10 +17,12 @@ import type { Db, DbLike } from "./db/index.js";
 import { automationRuns, automations, pages, rowCreationEvents, users } from "./db/schema.js";
 import { listProperties, getRowPage, listRowPages, toRow } from "./databases.js";
 import { getPageRole } from "./permissions.js";
-import { actingAs, cellText, runButton } from "./buttons.js";
+import { actingAs, cellText, runButton, type ButtonContext } from "./buttons.js";
 import { INTERNAL_HEADER, INTERNAL_SECRET } from "./internal.js";
 import { withoutTokenScope } from "./api-tokens.js";
 import { canonicalPayloadHash } from "./page-creation.js";
+import { requireRow } from "./row-creation.js";
+import { HttpError } from "./http.js";
 
 /** Marks the API calls automations make: what they change doesn't set off automations again. */
 export const AUTOMATION_HEADER = "x-nibloft-automation";
@@ -35,11 +36,55 @@ const KEPT_RUNS = 20;
 /** A date that arrived longer ago than this (the server was off) doesn't set anything off any more. */
 const TOO_LATE = 24 * 3600_000;
 
-type AutomationRow = typeof automations.$inferSelect;
+export type AutomationRow = typeof automations.$inferSelect;
 
 const pad = (n: number) => String(n).padStart(2, "0");
 /** Now, in the server's time zone: "2026-11-02T08:30". */
-const localNow = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+export const localNow = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+export function readAutomation(db: DbLike, id: string) {
+  return db.select().from(automations).where(eq(automations.id, id)).get();
+}
+
+export function setAutomationEnabled(db: DbLike, current: AutomationRow, userId: string, enabled: boolean) {
+  if (enabled === current.enabled) return current;
+  return db.update(automations).set({ enabled, createdBy: enabled ? userId : current.createdBy }).where(eq(automations.id, current.id)).returning().get()!;
+}
+
+export function automationButton(a: AutomationRow, rowId: string | null): ButtonContext {
+  return {
+    config: { label: a.name, color: "default", steps: z.array(buttonStepSchema).parse(a.steps).filter((s: ButtonStep) => s.type !== "open"), form: null },
+    pageId: rowId ?? a.databaseId,
+    row: rowId ? { databaseId: a.databaseId, id: rowId } : null,
+  };
+}
+
+export function manualAutomationButton(db: DbLike, userId: string, a: AutomationRow, rowId: string | null) {
+  if (rowId) {
+    if (automationTriggerSchema.parse(a.trigger).type === "schedule") throw new HttpError(400, "validation", t("automation.scheduleNoRow"));
+    requireRow(db, userId, a.databaseId, rowId, "editor");
+  }
+  return automationButton(a, rowId);
+}
+
+export function automationRunAccount(db: DbLike, a: AutomationRow) {
+  const author = db.select().from(users).where(eq(users.id, a.createdBy)).get();
+  if (!author || author.disabled) return { error: t("automation.pausedAccount") };
+  if (!withoutTokenScope(() => atLeast(getPageRole(db, author.id, a.databaseId), "editor"))) {
+    return { error: t("automation.pausedPermission", { name: author.name }) };
+  }
+  return { author };
+}
+
+export function pruneAutomationRuns(db: DbLike, automationId: string) {
+  // Keep the latest runs, date milestones and runs for pending row events.
+  const pending = (rowId: string) => !!db.select({ id: rowCreationEvents.rowId }).from(rowCreationEvents).where(eq(rowCreationEvents.rowId, rowId)).get();
+  const old = db.select({ id: automationRuns.id, key: automationRuns.key }).from(automationRuns)
+    .where(eq(automationRuns.automationId, automationId)).orderBy(desc(automationRuns.createdAt)).all().slice(KEPT_RUNS)
+    .filter(({ key }) => !key || key.startsWith("mobile-command:") || key.startsWith("schedule:") ||
+      (key.startsWith("row-added:") && !pending(key.slice("row-added:".length))));
+  if (old.length) db.delete(automationRuns).where(inArray(automationRuns.id, old.map(({ id }) => id))).run();
+}
 
 /** When a date sets off "date reached": at its time, or at 9:00 for a day without one. */
 function dateMoment(date: string): Date {
@@ -108,21 +153,24 @@ const enabledFor = (db: DbLike, databaseId: string) =>
     .where(and(eq(automations.databaseId, databaseId), eq(automations.enabled, true)))
     .all();
 
-/** The automations a change sets off. */
-export function matchingRowAutomations(db: DbLike, change: RowChange): AutomationRow[] {
+/** With an event alone, return the candidates before a row's new values are known. */
+export function matchingRowAutomations(
+  db: DbLike,
+  change: RowChange | { databaseId: string; event: "row_added" | "property_changed" },
+): AutomationRow[] {
   const list = enabledFor(db, change.databaseId);
   if (!list.length) return [];
-  const properties = listProperties(db, change.databaseId);
+  const event = "event" in change ? change.event : change.before === null ? "row_added" : "property_changed";
+  let properties: ReturnType<typeof listProperties> | undefined;
   return list.filter((a) => {
-    const trigger = automationTriggerSchema.safeParse(a.trigger);
-    if (!trigger.success) return false;
-    const tr: AutomationTrigger = trigger.data;
-    if (tr.type === "row_added") return change.before === null;
-    if (tr.type !== "property_changed" || change.before === null) return false;
+    const tr = automationTriggerSchema.safeParse(a.trigger).data;
+    if (tr?.type !== event) return false;
+    if ("event" in change || tr.type === "row_added" || change.before === null) return true;
     const before = change.before[tr.propertyId] ?? null;
     const after = change.after[tr.propertyId] ?? null;
     if (JSON.stringify(before) === JSON.stringify(after)) return false;
     if (tr.to === null) return true;
+    properties ??= listProperties(db, change.databaseId);
     const prop = properties.find((p) => p.id === tr.propertyId);
     return !!prop && cellText(prop, after, new Map()).trim().toLowerCase() === tr.to.trim().toLowerCase();
   });
@@ -174,30 +222,18 @@ export function createAutomations(app: FastifyInstance) {
     let error: string | null = null;
     let pause = false;
     try {
-      const author = db.select().from(users).where(eq(users.id, a.createdBy)).get();
-      if (!author || author.disabled) {
+      const { author, error: accountError } = automationRunAccount(db, a);
+      if (!author) {
         pause = true;
-        throw new Error(t("automation.pausedAccount"));
-      }
-      if (!withoutTokenScope(() => atLeast(getPageRole(db, author.id, a.databaseId), "editor"))) {
-        pause = true;
-        throw new Error(t("automation.pausedPermission", { name: author.name }));
+        throw new Error(accountError);
       }
       const runner = actingAs(author, author.locale);
       runner.anonymous = false;
       runner.headers[AUTOMATION_HEADER] = "1";
-      const steps = z
-        .array(buttonStepSchema)
-        .parse(a.steps)
-        .filter((s: ButtonStep) => s.type !== "open");
       await runButton(
         app,
         runner,
-        {
-          config: { label: a.name, color: "default", steps, form: null },
-          pageId: rowId ?? a.databaseId,
-          row: rowId ? { databaseId: a.databaseId, id: rowId } : null,
-        },
+        automationButton(a, rowId),
         { source: { kind: "block", pageId: rowId ?? a.databaseId, blockId: "" }, form: {}, now: localNow(new Date()) },
         key?.startsWith("mobile-command:") ? `${key}:${a.id}` : undefined,
       );
@@ -212,32 +248,7 @@ export function createAutomations(app: FastifyInstance) {
       if (key) tx.update(automationRuns).set({ error }).where(eq(automationRuns.id, runId)).run();
       else tx.insert(automationRuns).values({ id: runId, automationId: a.id, rowId, error }).run();
     });
-    // Only the latest runs are kept (dates reached stay, so they don't go off again; a schedule only needs its last one).
-    // A row-added run's key only keeps a restart from running it again while its row's creation event is pending.
-    const pending = (rowId: string) => !!db.select({ id: rowCreationEvents.rowId }).from(rowCreationEvents).where(eq(rowCreationEvents.rowId, rowId)).get();
-    const old = db
-      .select({ id: automationRuns.id, key: automationRuns.key })
-      .from(automationRuns)
-      .where(eq(automationRuns.automationId, a.id))
-      .orderBy(desc(automationRuns.createdAt))
-      .all()
-      .slice(KEPT_RUNS)
-      .filter(
-        (r) =>
-          !r.key ||
-          r.key.startsWith("mobile-command:") ||
-          r.key.startsWith("schedule:") ||
-          (r.key.startsWith("row-added:") && !pending(r.key.slice("row-added:".length))),
-      );
-    if (old.length)
-      db.delete(automationRuns)
-        .where(
-          inArray(
-            automationRuns.id,
-            old.map((r) => r.id),
-          ),
-        )
-        .run();
+    pruneAutomationRuns(db, a.id);
   }
 
   /**

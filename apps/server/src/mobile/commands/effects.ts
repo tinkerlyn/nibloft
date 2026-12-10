@@ -6,8 +6,10 @@ import { captureRowCommand, type RowChange } from "../../automations.js";
 import { hasLinkLine, linkChildPage, unlinkChildPage } from "../../collab.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import type { Actor } from "./revisions.js";
+import { deliverAction, type ActionEffect } from "../parity/actions/effects.js";
 
 type Effect =
+  | ActionEffect
   | { type: "row_created" | "row_edited"; databaseId: string; rowId: string; subscriptions: ReturnType<typeof captureRowCommand> }
   | { type: "relocate_link"; pageId: string; previousParent: string | null; parentId: string | null; closePages: boolean };
 
@@ -36,6 +38,7 @@ export function commandEffects(app: FastifyInstance) {
   `);
 
   async function deliver(id: string, effect: Effect) {
+    if (effect.type === "action") return deliverAction(app, id, effect);
     if (effect.type !== "relocate_link") {
       if (effect.type === "row_created") app.liveEvents.rowCreated(effect.rowId);
       await automations.runCommandEvent(id, effect.databaseId, effect.rowId, effect.subscriptions);

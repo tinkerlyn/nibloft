@@ -19,7 +19,7 @@ import {
   type RunButtonInput,
   type RunButtonResult,
 } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { readContent, type Collab, type ProseMirrorNode } from "./collab.js";
 import { canReadAs, evaluateExpression, listProperties, getRowPage, toRow } from "./databases.js";
@@ -35,7 +35,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WEBHOOK_TIMEOUT_MS = 10_000;
 
 /** A button block's settings, found in its page's content by id. */
-export function findButtonBlock(collab: Collab, db: Db, pageId: string, blockId: string): ButtonConfig | null {
+export function findButtonBlock(collab: Collab | null, db: DbLike, pageId: string, blockId: string): ButtonConfig | null {
   let found: unknown = null;
   const walk = (n: ProseMirrorNode) => {
     if (found) return;
@@ -49,26 +49,34 @@ export function findButtonBlock(collab: Collab, db: Db, pageId: string, blockId:
 }
 
 /** Where a button was clicked: its page (or row), and the row when there is one. */
-interface ButtonContext {
+export interface ButtonContext {
   config: ButtonConfig;
   pageId: string;
   row: { databaseId: string; id: string } | null;
 }
 
+export function requireButtonSource(db: DbLike, userId: string, source: RunButtonInput["source"], includeTrashed = false) {
+  const access = requirePageRole(db, userId, source.kind === "block" ? source.pageId : source.rowId, "viewer", { includeTrashed });
+  if (source.kind === "column" && (access.page.kind !== "row" || access.page.parentId !== source.databaseId)) throw notFound();
+  return access;
+}
+
+export function readButton(db: DbLike, collab: Collab | null, page: ReturnType<typeof requireButtonSource>["page"], source: RunButtonInput["source"]): ButtonContext | null {
+  if (source.kind === "block") {
+    const config = findButtonBlock(collab, db, page.id, source.blockId);
+    return config && { config, pageId: page.id, row: page.kind === "row" && page.parentId ? { databaseId: page.parentId, id: page.id } : null };
+  }
+  const prop = listProperties(db, source.databaseId).find((p) => p.id === source.propertyId);
+  if (prop?.type !== "button") return null;
+  return { config: buttonConfigSchema.parse(prop.config.button ?? {}), pageId: page.id, row: { databaseId: source.databaseId, id: page.id } };
+}
+
 /** Finds the button clicked and checks the user may see it. */
 export function resolveButton(app: FastifyInstance, user: UserRow, source: RunButtonInput["source"]): ButtonContext {
-  const { db } = app;
-  if (source.kind === "block") {
-    const { page } = requirePageRole(db, user.id, source.pageId, "viewer");
-    const config = findButtonBlock(app.collab, db, page.id, source.blockId);
-    if (!config) throw notFound();
-    return { config, pageId: page.id, row: page.kind === "row" && page.parentId ? { databaseId: page.parentId, id: page.id } : null };
-  }
-  const { page } = requirePageRole(db, user.id, source.rowId, "viewer");
-  if (page.kind !== "row" || page.parentId !== source.databaseId) throw notFound();
-  const prop = listProperties(db, source.databaseId).find((p) => p.id === source.propertyId);
-  if (prop?.type !== "button") throw notFound();
-  return { config: buttonConfigSchema.parse(prop.config.button ?? {}), pageId: page.id, row: { databaseId: source.databaseId, id: page.id } };
+  const { page } = requireButtonSource(app.db, user.id, source);
+  const button = readButton(app.db, app.collab, page, source);
+  if (!button) throw notFound();
+  return button;
 }
 
 /** A form answer as text, checked against its field. */
@@ -170,13 +178,24 @@ export function caller(app: FastifyInstance, auth: Record<string, string>): Call
   };
 }
 
-/** Runs a button's steps in order, as the user; stops at the first step that fails, saying which. */
-export async function runButton(app: FastifyInstance, runner: Runner, ctx: ButtonContext, input: RunButtonInput, eventId?: string): Promise<RunButtonResult> {
-  const { user, anonymous } = runner;
-  const { db } = app;
+export type ButtonOperation =
+  | { type: "add_row"; databaseId: string; values: Record<string, unknown>; markdown?: string }
+  | { type: "update_row"; databaseId: string; rowId: string; values: Record<string, unknown> }
+  | { type: "create_page"; workspaceId: string; parentId: string; title: string; templateId?: string }
+  | { type: "write_content"; pageId: string; markdown: string }
+  | { type: "webhook"; url: string; body: string; index: number };
+type Created = RunButtonResult["created"][number];
+
+/** Evaluates one step at a time so each step can refer to the result of earlier steps. */
+export function* buttonExecution(
+  db: DbLike,
+  base: string,
+  { user, anonymous }: Pick<Runner, "user" | "anonymous">,
+  ctx: ButtonContext,
+  input: Pick<RunButtonInput, "now" | "form">,
+  formulaNow?: () => number,
+): Generator<ButtonOperation, RunButtonResult, Created | undefined> {
   const { config } = ctx;
-  const call = caller(app, runner.headers);
-  const base = app.config.appUrl;
   const now = new Date(`${input.now}:00`);
 
   // Variables offered to the steps.
@@ -229,7 +248,7 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
     text.replace(FORMULA_TEMPLATE, (_, expression: string) => {
       if (anonymous) return "";
       try {
-        return escape(formulaText(evaluateExpression(db, expression, ctx.row ?? null, canReadAs(db, user.id))));
+        return escape(formulaText(evaluateExpression(db, expression, ctx.row ?? null, canReadAs(db, user.id), formulaNow)));
       } catch (err) {
         if (err instanceof FormulaError) throw new HttpError(400, "bad_formula", t("button.formulaFailed", { expression: expression.trim(), message: err.message }));
         throw err;
@@ -258,21 +277,23 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
     return out;
   };
 
-  const run = async (step: ButtonStep, index: number) => {
+  function* run(step: ButtonStep, index: number): Generator<ButtonOperation, void, Created | undefined> {
     switch (step.type) {
       case "add_row": {
         const content = step.content ? fill(step.content) : "";
-        const { row } = await call<{ row: { id: string; title: string } }>("POST", `/databases/${encodeURIComponent(step.databaseId)}/rows`, {
+        const row = (yield {
+          type: "add_row",
+          databaseId: step.databaseId,
           values: cells(step.databaseId, step.values),
           ...(content.trim() ? { markdown: content } : {}),
-        });
+        })!;
         created(row.id, row.title);
         if (step.open) result.open = `/page/${row.id}`;
         return;
       }
       case "update_row": {
         if (!ctx.row) throw new HttpError(400, "no_row", t("button.noRow"));
-        await call("PATCH", `/databases/${ctx.row.databaseId}/rows/${ctx.row.id}`, { values: cells(ctx.row.databaseId, step.values) });
+        yield { type: "update_row", databaseId: ctx.row.databaseId, rowId: ctx.row.id, values: cells(ctx.row.databaseId, step.values) };
         loadRow();
         return;
       }
@@ -281,14 +302,15 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
         const parent = getPageMeta(db, parentId);
         if (!parent) throw notFound();
         const title = fill(step.title).trim().slice(0, 500);
-        const { page: made } = await call<{ page: { id: string } }>("POST", "/pages", {
+        const made = (yield {
+          type: "create_page",
           workspaceId: parent.workspaceId,
           parentId,
           title,
           templateId: step.templateId ?? undefined,
-        });
+        })!;
         const content = step.content ? fill(step.content) : "";
-        if (content.trim()) await call("POST", `/pages/${made.id}/content`, { markdown: content });
+        if (content.trim()) yield { type: "write_content", pageId: made.id, markdown: content };
         const final = db.select({ title: pages.title }).from(pages).where(eq(pages.id, made.id)).get();
         created(made.id, final?.title ?? title);
         if (step.open) result.open = `/page/${made.id}`;
@@ -319,36 +341,16 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
               form,
               created: result.created,
             });
-        // The address may hold what a stranger typed in a public form: it only leads to the internet, unless administrators allow the local network.
-        let res: OutboundResponse;
-        try {
-          res = await outboundRequest(url, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "user-agent": "Nibloft",
-              ...(eventId ? { "idempotency-key": `${eventId}:${index}` } : {}),
-            },
-            body,
-            timeoutMs: WEBHOOK_TIMEOUT_MS,
-            maxRedirects: 3,
-            allowPrivate: getInstanceSettings(db).webhookPrivateNetworks,
-          });
-        } catch (err) {
-          if (err instanceof PrivateAddressError) throw new HttpError(400, "webhook_private", t("button.webhookPrivate"));
-          // People without an account aren't told why: the reason would describe the server's network.
-          throw new HttpError(502, "webhook_failed", t("button.webhookFailed", { reason: anonymous ? "…" : (err as Error).message }));
-        }
-        if (!res.ok) throw new HttpError(502, "webhook_failed", t("button.webhookFailed", { reason: `HTTP ${res.status}` }));
+        yield { type: "webhook", url, body, index };
         return;
       }
     }
-  };
+  }
 
   for (const [i, step] of config.steps.entries()) {
     if (anonymous && !PUBLIC_STEPS.includes(step.type)) continue;
     try {
-      await run(step, i);
+      yield* run(step, i);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const status = err instanceof HttpError ? err.statusCode : 400;
@@ -356,6 +358,71 @@ export async function runButton(app: FastifyInstance, runner: Runner, ctx: Butto
     }
   }
   return result;
+}
+
+export async function deliverButtonWebhook(db: DbLike, operation: Extract<ButtonOperation, { type: "webhook" }>, anonymous = false, eventId?: string) {
+  const { url, body, index } = operation;
+  let res: OutboundResponse;
+  try {
+    res = await outboundRequest(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "user-agent": "Nibloft",
+        ...(eventId ? { "idempotency-key": `${eventId}:${index}` } : {}),
+      },
+      body,
+      timeoutMs: WEBHOOK_TIMEOUT_MS,
+      maxRedirects: 3,
+      allowPrivate: getInstanceSettings(db).webhookPrivateNetworks,
+    });
+  } catch (err) {
+    if (err instanceof PrivateAddressError) throw new HttpError(400, "webhook_private", t("button.webhookPrivate"));
+    // Hide server network details from a public form.
+    throw new HttpError(502, "webhook_failed", t("button.webhookFailed", { reason: anonymous ? "…" : (err as Error).message }));
+  }
+  if (!res.ok) throw new HttpError(502, "webhook_failed", t("button.webhookFailed", { reason: `HTTP ${res.status}` }));
+}
+
+/** Runs web steps through the same HTTP handlers as a request from the user. */
+export async function runButton(app: FastifyInstance, runner: Runner, ctx: ButtonContext, input: RunButtonInput, eventId?: string): Promise<RunButtonResult> {
+  const call = caller(app, runner.headers);
+  const execution = buttonExecution(app.db, app.config.appUrl, runner, ctx, input);
+  const perform = async (operation: ButtonOperation): Promise<Created | undefined> => {
+    switch (operation.type) {
+      case "add_row": {
+        const { databaseId, values, markdown } = operation;
+        const { row } = await call<{ row: Created }>("POST", `/databases/${encodeURIComponent(databaseId)}/rows`, { values, markdown });
+        return row;
+      }
+      case "update_row":
+        await call("PATCH", `/databases/${operation.databaseId}/rows/${operation.rowId}`, { values: operation.values });
+        return;
+      case "create_page": {
+        const { workspaceId, parentId, title, templateId } = operation;
+        const { page } = await call<{ page: Created }>("POST", "/pages", { workspaceId, parentId, title, templateId });
+        return page;
+      }
+      case "write_content":
+        await call("POST", `/pages/${operation.pageId}/content`, { markdown: operation.markdown });
+        return;
+      case "webhook":
+        await deliverButtonWebhook(app.db, operation, runner.anonymous, eventId);
+        return;
+    }
+  };
+  let next = execution.next();
+  while (!next.done) {
+    let result: Created | undefined;
+    try {
+      result = await perform(next.value);
+    } catch (error) {
+      execution.throw(error);
+      throw error;
+    }
+    next = execution.next(result);
+  }
+  return next.value;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -388,7 +455,7 @@ function hostOf(url: string): string | null {
 }
 
 /** A user named by email or name, for person columns. */
-export function findUser(db: Db, nameOrEmail: string): string {
+export function findUser(db: DbLike, nameOrEmail: string): string {
   const key = nameOrEmail.trim().toLowerCase();
   const found = db
     .select({ id: users.id, name: users.name, email: users.email })

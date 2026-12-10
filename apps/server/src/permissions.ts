@@ -117,7 +117,7 @@ export function isTrashed(chain: ChainEntry[]): boolean {
   return chain.some((c) => c.deletedAt !== null);
 }
 
-export function getPageRole(db: Db, userId: string, pageId: string, opts: { includeTrashed?: boolean } = {}): PageRole | null {
+export function getPageRole(db: DbLike, userId: string, pageId: string, opts: { includeTrashed?: boolean } = {}): PageRole | null {
   const chain = getChain(db, pageId);
   if (chain.length === 0) return null;
   if (!opts.includeTrashed && isTrashed(chain)) return null;

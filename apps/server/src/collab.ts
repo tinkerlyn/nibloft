@@ -14,6 +14,7 @@ import { recordSnapshot } from "./history.js";
 import { syncReminders } from "./reminders.js";
 import { isLocked } from "./locks.js";
 import { listDescendants } from "./pages.js";
+import { writeWithButtonVersions } from "./mobile/parity/actions/block-versions.js";
 
 /** Name of the Y.XmlFragment holding the page body (TipTap's default). */
 export const CONTENT_FIELD = "default";
@@ -138,6 +139,18 @@ export function encodeContent(doc: Y.Doc) {
   return { state: Buffer.from(Y.encodeStateAsUpdate(doc)), json, text: prosemirrorToText(json).trim() };
 }
 
+/** The shared write path for an existing document, including direct edits and desktop sync. */
+export function saveDocumentContent(
+  db: DbLike,
+  pageId: string,
+  { state, json, text }: ReturnType<typeof encodeContent>,
+  stamp: Pick<Partial<typeof pages.$inferInsert>, "updatedAt" | "updatedBy"> = {},
+) {
+  writeWithButtonVersions(db, pageId, json, (tx) => {
+    tx.update(pages).set({ contentState: state, contentJson: json, contentText: text, ...stamp }).where(eq(pages.id, pageId)).run();
+  });
+}
+
 /**
  * Real-time editing server. Each page is one Yjs document named after the page id.
  * Access is checked against the same permission rules as the REST API, per document.
@@ -193,11 +206,9 @@ export function createCollab(db: Db) {
         lastEditors.delete(documentName);
         return;
       }
-      const { state, json, text } = encodeContent(document);
-      db.update(pages)
-        .set({ contentState: state, contentJson: json, contentText: text, updatedAt: new Date(), ...(lastEditors.has(documentName) ? { updatedBy: lastEditors.get(documentName) } : {}) })
-        .where(eq(pages.id, documentName))
-        .run();
+      const encoded = encodeContent(document);
+      const { json } = encoded;
+      saveDocumentContent(db, documentName, encoded, { updatedAt: new Date(), updatedBy: lastEditors.get(documentName) });
       lastEditors.delete(documentName);
       syncReminders(db, documentName, json);
       storeHooks.onStored?.(documentName, json);
@@ -296,8 +307,9 @@ function editStoredContent(db: DbLike, pageId: string, previous: Buffer | null, 
   try {
     if (previous) Y.applyUpdate(y, new Uint8Array(previous));
     change(y);
-    const { state, json, text } = encodeContent(y);
-    db.update(pages).set({ contentState: state, contentJson: json, contentText: text }).where(eq(pages.id, pageId)).run();
+    const encoded = encodeContent(y);
+    const { json } = encoded;
+    saveDocumentContent(db, pageId, encoded);
     syncReminders(db, pageId, json);
     return json;
   } finally {
@@ -368,8 +380,8 @@ export async function unlinkChildPage(collab: Collab, db: Db, parentId: string, 
 }
 
 /** A page's content as it is now, with what people are typing included. */
-export function readContent(collab: Collab, db: Db, pageId: string): ProseMirrorNode {
-  const live = collab.documents.get(pageId);
+export function readContent(collab: Pick<Collab, "documents"> | null, db: DbLike, pageId: string): ProseMirrorNode {
+  const live = collab?.documents.get(pageId);
   if (live) return yDocToProsemirrorJSON(live);
   const row = db.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
   return (row?.json as ProseMirrorNode | null) ?? { type: "doc", content: [] };

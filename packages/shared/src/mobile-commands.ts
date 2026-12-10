@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createRowInput, rowInput } from "./databases.js";
 import { mobileCatalogWatermarkSchema } from "./mobile-catalog.js";
+import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
 import { createPageInput, movePageInput, updatePageInput } from "./pages.js";
 
 export const MOBILE_COMMAND_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -27,6 +28,11 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("page.move", movePageInput.strict().extend({ id })),
   command("row.create", createRowInput.omit({ templateId: true }).strict().extend({ id: targetId, databaseId: id })),
   command("row.setCells", z.strictObject({ id, databaseId: id, values: rowInput.shape.values.unwrap() })),
+  command("button.press", mobileActionPayloads["button.press"]),
+  command("form.submit", mobileActionPayloads["form.submit"]),
+  command("automation.run", mobileActionPayloads["automation.run"]),
+  command("automation.pause", mobileActionPayloads["automation.pause"]),
+  command("automation.resume", mobileActionPayloads["automation.resume"]),
 ]);
 
 const incarnation = mobileCatalogWatermarkSchema.shape.incarnation;
@@ -44,12 +50,24 @@ export const mobileCommandTargetSchema = z.strictObject({
 });
 export const mobileCommandRevisionSchema = mobileCommandTargetSchema.extend({ incarnation });
 export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
-  z.strictObject({ id: commandId, outcome: z.literal("applied"), target: mobileCommandTargetSchema }),
+  z.strictObject({ id: commandId, outcome: z.literal("applied"), target: mobileCommandTargetSchema, action: mobileActionResultSchema.optional() }),
   z.discriminatedUnion("reason", [
     z.strictObject({
       id: commandId,
       outcome: z.literal("refused"),
-      reason: z.enum(["no_permission", "target_trashed", "target_deleted", "locked", "validation", "id_reused", "expired", "clock_skew"]),
+      reason: z.enum([
+        "no_permission",
+        "target_trashed",
+        "target_deleted",
+        "locked",
+        "validation",
+        "id_reused",
+        "expired",
+        "clock_skew",
+        "definition_edited",
+        "definition_deleted",
+        "online_only",
+      ]),
       message: z.string(),
     }),
     z.strictObject({
@@ -77,6 +95,8 @@ export const mobileCommandResetSchema = z.strictObject({
 });
 
 export type MobileCommand = z.infer<typeof mobileCommandSchema>;
+export type MobileActionCommand = Extract<MobileCommand, { type: MobileActionType }>;
+export type MobileStructuredCommand = Exclude<MobileCommand, MobileActionCommand>;
 export type MobileCommandBatch = z.infer<typeof mobileCommandBatchSchema>;
 export type MobileCommandOutcome = z.infer<typeof mobileCommandOutcomeSchema>;
 export type MobileCommandTarget = z.infer<typeof mobileCommandTargetSchema>;

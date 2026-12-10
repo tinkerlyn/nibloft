@@ -62,6 +62,7 @@ export * from "./page-types.js";
 export * from "./mobile.js";
 export * from "./mobile-catalog.js";
 export * from "./mobile-commands.js";
+export * from "./mobile-actions.js";
 
 export {
   DATABASE_EVALUATOR_REVISION,

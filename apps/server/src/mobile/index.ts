@@ -11,6 +11,7 @@ export const mobileRoutes: FastifyPluginAsync = async (app) => {
     (await import("./sessions/index.js")).mobileArea,
     (await import("./catalog/index.js")).mobileArea,
     (await import("./commands/index.js")).mobileArea,
+    (await import("./parity/actions/index.js")).mobileArea,
   ];
   for (const { routes } of areas) await app.register(routes);
 

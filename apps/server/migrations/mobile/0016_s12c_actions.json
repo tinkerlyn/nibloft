@@ -1,0 +1,4 @@
+{
+  "sha256": "2a44c575598a8a824735b19ca53594257f7601be3fbe146c9ee4550bc5040a63",
+  "dependsOn": ["0006_s06_commands"]
+}

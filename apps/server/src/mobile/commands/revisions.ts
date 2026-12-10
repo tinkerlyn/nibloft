@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { t, type CellValue, type MobileCommand, type MobileCommandOutcome, type MobileCommandTarget, type PageRole } from "@nibloft/shared";
+import { t, type CellValue, type MobileStructuredCommand, type MobileCommandOutcome, type MobileCommandTarget, type PageRole } from "@nibloft/shared";
 import { eq, sql } from "drizzle-orm";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
@@ -10,7 +10,7 @@ import { canonicalPayloadHash } from "../../page-creation.js";
 import { newerSyncClock } from "../../sync.js";
 
 export type Actor = { userId: string; sessionId: string; incarnation: string };
-type Write = Pick<MobileCommand, "id" | "payload" | "base">;
+type Write = Pick<MobileStructuredCommand, "id" | "payload" | "base">;
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
 type FieldState = MobileCommandTarget["fields"][string];
 type ReadDependency = (id: string) => Applied | undefined;

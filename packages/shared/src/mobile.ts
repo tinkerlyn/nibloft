@@ -20,7 +20,25 @@ export const mobileOperationsSchema = z.object({
   personal: z.object({ tasks: flag, reminders: flag, comments: flag, timer: flag }).optional(),
   sharing: z.object({ grants: flag, publicLinks: flag, forms: flag }).optional(),
   contentAdmin: z.object({ history: flag, templates: flag, import: flag, export: flag }).optional(),
-  actions: z.object({ buttons: flag, automations: flag }).optional(),
+  actions: z
+    .object({
+      buttons: flag,
+      forms: flag,
+      automations: flag,
+      revisions: flag,
+      queueing: z
+        .object({
+          press: z.literal("definition"),
+          submit: z.literal("definition"),
+          run: z.literal("definition"),
+          pause: z.literal("queueable"),
+          resume: z.literal("queueable"),
+          templateCopies: z.literal("online_only"),
+          stepsAfterWebhooks: z.literal("online_only"),
+        })
+        .optional(),
+    })
+    .optional(),
   accountAdmin: z.object({ preferences: flag, deletion: flag, security: flag, administration: flag }).optional(),
   push: z.object({ registration: flag }).optional(),
 });

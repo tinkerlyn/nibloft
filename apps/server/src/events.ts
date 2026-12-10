@@ -157,6 +157,7 @@ export function createLiveEvents(db: Db) {
   };
 
   let separateRowCreation = false;
+  let separatePageCreation = false;
   function routeRowCreationSeparately<T>(run: () => T): T {
     separateRowCreation = true;
     try {
@@ -166,10 +167,20 @@ export function createLiveEvents(db: Db) {
     }
   }
 
+  function routePageCreationSeparately<T>(run: () => T): T {
+    separatePageCreation = true;
+    try {
+      return run();
+    } finally {
+      separatePageCreation = false;
+    }
+  }
+
   const changed = (kind: string, id: string | null) => {
-    if (!id || (kind === "row" && separateRowCreation)) return null;
+    if (!id || (kind === "row" && separateRowCreation) || (kind === "new-page" && separatePageCreation)) return null;
     const queues: Record<string, Set<string>> = {
       space: changedSpaces,
+      "new-page": changedSpaces,
       renamed: renamedSpaces,
       page: changedPages,
       row: createdRows,
@@ -190,7 +201,7 @@ export function createLiveEvents(db: Db) {
   sqlite.exec(`
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_insert AFTER INSERT ON main.pages WHEN NEW.kind NOT IN ('row', 'block')
       BEGIN SELECT nibloft_changed(
-        CASE WHEN NEW.page_type IS NOT NULL AND NEW.page_type <> 'document' THEN 'file-page' ELSE 'space' END,
+        CASE WHEN NEW.page_type IS NOT NULL AND NEW.page_type <> 'document' THEN 'file-page' ELSE 'new-page' END,
         CASE WHEN NEW.page_type IS NOT NULL AND NEW.page_type <> 'document' THEN NEW.id ELSE NEW.workspace_id END); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_typed_row_insert AFTER INSERT ON main.pages
       WHEN NEW.kind = 'row' AND NEW.page_type IS NOT NULL AND NEW.page_type <> 'document'
@@ -307,7 +318,11 @@ export function createLiveEvents(db: Db) {
     clients.clear();
   }
 
-  return { connect, send, stop, flush, routeRowCreationSeparately, rowCreated: (id: string) => changed("row", id) };
+  return {
+    connect, send, stop, flush, routeRowCreationSeparately, routePageCreationSeparately,
+    rowCreated: (id: string) => changed("row", id),
+    pageCreated: (workspaceId: string) => changed("space", workspaceId),
+  };
 }
 
 export type LiveEvents = ReturnType<typeof createLiveEvents>;

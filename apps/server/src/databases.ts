@@ -352,7 +352,7 @@ function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
  * Fills relation and rollup cells. Relations keep only live rows of databases the reader can see;
  * rollups follow a relation and compute a property of the related rows.
  */
-export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead, project?: ProjectRow) {
+export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead, project?: ProjectRow, now?: () => number) {
   if (project) for (const row of rows) project(row, properties);
   const related: Record<string, RelatedRow> = {};
   const rollupTargets: Record<string, DatabaseProperty | null> = {};
@@ -373,7 +373,7 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
       const props = listProperties(db, databaseId);
       const targetRows = listRowPages(db, databaseId).map((r) => toRow(r, props));
       if (project) for (const row of targetRows) project(row, props);
-      evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone), properties: props, rows: targetRows });
+      evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone, now), properties: props, rows: targetRows });
       const byId = new Map<string, TargetRow>(targetRows.map((row) => [row.id, { row }]));
       result = {
         kind: "available",
@@ -421,18 +421,18 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
   };
 
   const targets = evaluateServerDatabaseRows(
-    { ...evaluationEnvironment(db, timeZone), databaseId: "", properties, rows, relatedDatabase },
+    { ...evaluationEnvironment(db, timeZone, now), databaseId: "", properties, rows, relatedDatabase },
     (id) => related[id]?.title,
   );
   return { related, rollupTargets: targets };
 }
 
-function evaluationEnvironment(db: DbLike, timeZone: string): ServerEvaluationEnvironment {
+function evaluationEnvironment(db: DbLike, timeZone: string, now = Date.now): ServerEvaluationEnvironment {
   let names: Map<string, string> | undefined;
   return {
     locale: currentLocale(),
     timeZone,
-    now: Date.now,
+    now,
     personName: (id) => {
       names ??= new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
       return names.get(id) ?? "";
@@ -730,7 +730,7 @@ export function syncTwin(db: DbLike, prop: DatabaseProperty, rowId: string, befo
 
 /** Relations and rollups only read databases the user can see. */
 export const canReadAs =
-  (db: Db, userId: string): CanRead =>
+  (db: DbLike, userId: string): CanRead =>
   (databaseId) =>
     atLeast(getPageRole(db, userId, databaseId), "viewer");
 
@@ -738,13 +738,13 @@ export const canReadAs =
  * Computes an expression as a formula column of a row would (its columns, relations and rollups included), or with no
  * columns at all when there is no row. Throws FormulaError when the expression is wrong or fails.
  */
-export function evaluateExpression(db: Db, expression: string, row: { databaseId: string; id: string } | null, canRead: CanRead): FormulaResult | null {
+export function evaluateExpression(db: DbLike, expression: string, row: { databaseId: string; id: string } | null, canRead: CanRead, now?: () => number): FormulaResult | null {
   const node = parseCached(expression);
   if (!row) {
     return toFormulaResult(
       evaluateFormula(node, (name) => {
         throw new FormulaError(t("formula.error.unknownColumn", { name }));
-      }),
+      }, { now }),
     );
   }
   const properties = listProperties(db, row.databaseId);
@@ -754,7 +754,7 @@ export function evaluateExpression(db: Db, expression: string, row: { databaseId
   const id = `expression-${randomUUID()}`;
   const temporary: DatabaseProperty = { id, name: id, type: "formula", config: { expression }, position: properties.length };
   const rows = [toRow(page, properties)];
-  enrichRows(db, [...properties, temporary], rows, canRead);
+  enrichRows(db, [...properties, temporary], rows, canRead, undefined, now);
   const result = (rows[0]!.values[id] as FormulaResult | null) ?? null;
   if (result?.kind === "error") throw new FormulaError(result.value);
   return result;

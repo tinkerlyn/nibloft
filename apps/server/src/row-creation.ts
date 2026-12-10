@@ -10,8 +10,8 @@ import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { requirePageRole } from "./permissions.js";
 import { checkRoleLinks, keepOneParent, shiftDependents } from "./subitems.js";
 
-export function requireDatabase(db: DbLike, userId: string, id: string, min: PageRole, opts: { structure?: boolean } = {}) {
-  const access = requirePageRole(db, userId, id, min);
+export function requireDatabase(db: DbLike, userId: string, id: string, min: PageRole, opts: { structure?: boolean; includeTrashed?: boolean } = {}) {
+  const access = requirePageRole(db, userId, id, min, opts);
   if (access.page.kind !== "database") throw notFound();
   // Columns, views and row templates of a locked database stay as they are (its rows can still be filled in).
   if (opts.structure) assertUnlocked(access.page);

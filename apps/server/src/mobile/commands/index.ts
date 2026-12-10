@@ -2,6 +2,7 @@ import { mobileCommandBatchSchema, mobileCommandRevisionQuery } from "@nibloft/s
 import { parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
+import { actionHandler } from "../parity/actions/execute.js";
 import { commandEffects } from "./effects.js";
 import { mobileGeneration } from "./generation.js";
 import { createRevisions } from "./revisions.js";
@@ -11,7 +12,7 @@ export const mobileArea: MobileArea = {
   describe: () => ({ operations: { commands: { pages: true, rows: true } } }),
   routes: async (app) => {
     const { db } = app;
-    const store = createCommandStore(db, app.config.appSecret);
+    const store = createCommandStore(db, app.config.appSecret, actionHandler(app));
     const effects = commandEffects(app);
     const cleanup = setInterval(() => {
       try {

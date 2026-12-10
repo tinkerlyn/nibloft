@@ -579,6 +579,7 @@ describe("device principal and session revocation", () => {
     const allowed = new Map([
       [`DELETE ${PATH}/:id`, 404],
       ["GET /api/capabilities", 200],
+      ["GET /api/mobile/v1/actions/revisions", 400],
       ["GET /api/mobile/v1/catalog/snapshot", 200],
       ["GET /api/mobile/v1/commands/revisions", 400],
       ["POST /api/mobile/v1/commands", 400],

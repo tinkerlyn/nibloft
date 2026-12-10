@@ -1,7 +1,7 @@
 import { PAGE_ROLES, atLeast } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { mobileOperationHandler, mobileOperations, type MobileOperation } from "./operations.js";
+import { mobileActionBrowserRoutes, mobileOperationHandler, mobileOperations, type MobileOperation } from "./operations.js";
 
 const method = z.enum(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
 const methods = z.array(method).min(1).readonly();
@@ -236,6 +236,9 @@ export function registerMobileScopeRegistry(app: FastifyInstance) {
     }
   });
   app.addHook("onReady", async () => {
+    for (const route of Object.values(mobileActionBrowserRoutes)) {
+      if (!routes.has(mobileRouteKey("POST", route))) throw new Error(`Mobile command names an unknown browser action route: ${route}`);
+    }
     for (const [key, policies] of declared) {
       if (policies.size !== 1 || !policies.has(JSON.stringify(scopes.get(key)))) throw new Error(`Mobile scope without a matching registered route: ${key}`);
     }

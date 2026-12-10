@@ -98,6 +98,13 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         sessions: { signIn: true, refresh: true, revoke: true },
         catalog: { snapshot: true },
         commands: { pages: true, rows: true },
+        actions: {
+          buttons: true,
+          forms: true,
+          automations: true,
+          revisions: true,
+          queueing: { press: "definition", submit: "definition", run: "definition", pause: "queueable", resume: "queueable", templateCopies: "online_only", stepsAfterWebhooks: "online_only" },
+        },
       },
       pageTypes: { supported: ["document", "file", "notebook", "whiteboard"], creatable: ["document"] },
     });

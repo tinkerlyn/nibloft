@@ -2,21 +2,19 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { asc, eq } from "drizzle-orm";
 import { automationInput, t } from "@nibloft/shared";
-import { automations } from "../db/schema.js";
+import { z } from "zod";
+import { automationRuns, automations } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getPageRole, requirePageRole } from "../permissions.js";
+import { getPageRole } from "../permissions.js";
 import { listProperties } from "../databases.js";
-import { toAutomation } from "../automations.js";
+import { AUTOMATION_HEADER, localNow, manualAutomationButton, pruneAutomationRuns, readAutomation, setAutomationEnabled, toAutomation } from "../automations.js";
+import { requestRunner, runButton } from "../buttons.js";
+import { INTERNAL_HEADER, INTERNAL_SECRET } from "../internal.js";
+import { requireDatabase } from "../row-creation.js";
 
 /** A database's automations, set up by the people who may edit it. */
 export const automationRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
-
-  function requireDatabase(userId: string, databaseId: string) {
-    const { page } = requirePageRole(db, userId, databaseId, "editor");
-    if (page.kind !== "database") throw notFound();
-    return page;
-  }
 
   /** The trigger's column must exist, with the right type. */
   function checkTrigger(databaseId: string, input: ReturnType<typeof automationInput.parse>) {
@@ -52,14 +50,14 @@ export const automationRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { id: string } }>("/databases/:id/automations", async (req) => {
     const user = requireUser(req);
-    const database = requireDatabase(user.id, req.params.id);
+    const { page: database } = requireDatabase(db, user.id, req.params.id, "editor");
     const list = db.select().from(automations).where(eq(automations.databaseId, database.id)).orderBy(asc(automations.createdAt)).all();
     return { automations: list.map((a) => toAutomation(db, a)) };
   });
 
   app.post<{ Params: { id: string } }>("/databases/:id/automations", async (req) => {
     const user = requireUser(req);
-    const database = requireDatabase(user.id, req.params.id);
+    const { page: database } = requireDatabase(db, user.id, req.params.id, "editor");
     const input = parseBody(automationInput, req.body);
     checkTrigger(database.id, input);
     checkTargets(req, user.id, input.steps);
@@ -80,9 +78,9 @@ export const automationRoutes: FastifyPluginAsync = async (app) => {
   });
 
   function own(userId: string, id: string) {
-    const row = db.select().from(automations).where(eq(automations.id, id)).get();
+    const row = readAutomation(db, id);
     if (!row) throw notFound();
-    requireDatabase(userId, row.databaseId);
+    requireDatabase(db, userId, row.databaseId, "editor");
     return row;
   }
 
@@ -109,13 +107,28 @@ export const automationRoutes: FastifyPluginAsync = async (app) => {
     const { enabled } = parseBody(automationInput.pick({ enabled: true }).required(), req.body);
     if (enabled === current.enabled) return { automation: toAutomation(db, current) };
     if (enabled) checkTargets(req, user.id, current.steps);
-    const row = db
-      .update(automations)
-      .set({ enabled, createdBy: enabled ? user.id : current.createdBy })
-      .where(eq(automations.id, current.id))
-      .returning()
-      .get();
-    return { automation: toAutomation(db, row!) };
+    const row = setAutomationEnabled(db, current, user.id, enabled);
+    return { automation: toAutomation(db, row) };
+  });
+
+  app.post<{ Params: { id: string } }>("/automations/:id/run", { config: { rateLimit: { max: 60, timeWindow: "1 minute" } } }, async (req) => {
+    const user = requireUser(req);
+    const current = own(user.id, req.params.id);
+    const { rowId = null } = parseBody(z.strictObject({ rowId: z.string().min(1).max(128).optional() }), req.body ?? {});
+    const context = manualAutomationButton(db, user.id, current, rowId);
+    const runner = requestRunner(req);
+    runner.headers[AUTOMATION_HEADER] = "1";
+    runner.headers[INTERNAL_HEADER] = INTERNAL_SECRET;
+    const result = await runButton(app, runner, context, {
+      source: { kind: "block", pageId: context.pageId, blockId: "" },
+      form: {},
+      now: localNow(new Date()),
+    });
+    if (readAutomation(db, current.id)) {
+      db.insert(automationRuns).values({ id: randomUUID(), automationId: current.id, rowId, error: null }).run();
+      pruneAutomationRuns(db, current.id);
+    }
+    return result;
   });
 
   app.delete<{ Params: { id: string } }>("/automations/:id", async (req) => {

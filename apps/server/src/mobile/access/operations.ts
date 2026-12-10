@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { createThreadInput } from "@nibloft/shared";
+import { createThreadInput, type MobileActionType } from "@nibloft/shared";
 import { z } from "zod";
 import { parseBody, unauthorized } from "../../http.js";
 import { ACT_AS_HEADER, INTERNAL_HEADER, INTERNAL_SECRET } from "../../internal.js";
@@ -26,6 +26,16 @@ export const mobileOperations = {
 } as const;
 
 export type MobileOperation = keyof typeof mobileOperations;
+
+// Batch commands authorize each action inside the write transaction.
+export const mobileActionBrowserRoutes = Object.freeze({
+  "button.press": "/api/buttons/run",
+  "form.submit": "/api/buttons/run",
+  "automation.run": "/api/automations/:id/run",
+  "automation.pause": "/api/automations/:id/enabled",
+  "automation.resume": "/api/automations/:id/enabled",
+} satisfies Record<MobileActionType, string>);
+
 for (const spec of Object.values(mobileOperations)) {
   Object.freeze(spec.kinds);
   Object.freeze(spec);
