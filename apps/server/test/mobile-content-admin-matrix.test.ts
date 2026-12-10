@@ -1,0 +1,195 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, expect, it } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { timeOrderedId } from "../src/audit.js";
+import { groupMembers, groups, pageGroupPermissions, pagePermissions, pages, workspaceMembers, workspaces } from "../src/db/schema.js";
+import { recordSnapshot } from "../src/history.js";
+import { mobileGeneration } from "../src/mobile/commands/generation.js";
+import { createUser } from "../src/users.js";
+import { admittedContent, contentInventory } from "./content-admin-inventory.js";
+import { Client, makeApp, setupAdmin } from "./helpers.js";
+import { upload } from "./mobile-content-admin-fixtures.js";
+import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
+
+const content = "/api/mobile/v1/content";
+const roles = ["owner", "administrator", "member", "guest direct", "guest group", "viewer", "commenter", "editor"] as const;
+let app: FastifyInstance;
+
+afterEach(async () => {
+  await app.close();
+  app.db.$client.close();
+});
+
+it("matches the route inventory to the registry and records each online policy", async () => {
+  app = await makeApp();
+  await app.ready();
+  expect(contentInventory).toHaveLength(26);
+  expect(admittedContent.size).toBe(20);
+  expect(contentInventory.filter(({ deviceBehavior }) => deviceBehavior !== "—").map(({ browser }) => browser)).toEqual([
+    "POST /api/databases/:id/rows",
+    "GET /api/databases/:id/export",
+    "POST /api/import/files/:id/undo",
+  ]);
+  for (const route of contentInventory) {
+    expect(route.online, route.browser).toBe(route.device !== null);
+    expect(route.role, route.browser).toBeTruthy();
+    expect(route.body, route.browser).toBeTruthy();
+    if (route.device) expect(app.mobileScopes.has(route.device), route.device).toBe(true);
+    if (route.device !== route.browser) expect(app.mobileScopes.has(route.browser), route.browser).toBe(false);
+  }
+});
+
+it.each(roles)(
+  "matches the browser for %s and rejects a revoked device on every inventoried route",
+  async (role) => {
+    app = await makeApp();
+    const admin = await setupAdmin(app);
+    const credentials = { name: role, email: "fixture@example.test", password: "fixture-user-password", locale: "en" as const };
+    const browser = role === "administrator" ? admin : new Client(app);
+    const guest = role.startsWith("guest");
+    if (browser !== admin) {
+      await createUser(app.db, { ...credentials, role: guest ? "guest" : "member" });
+      expect((await browser.post("/api/auth/login", credentials)).statusCode).toBe(200);
+    }
+    const userId = await browser.id();
+    const workspaceId = randomUUID();
+    app.db.insert(workspaces).values({ id: workspaceId, name: "Team", kind: "shared" }).run();
+    if (role === "owner" || role === "administrator" || role === "member") {
+      app.db
+        .insert(workspaceMembers)
+        .values({ workspaceId, userId, role: role === "owner" ? "owner" : "editor" })
+        .run();
+    }
+    const id = randomUUID();
+    const templateId = randomUUID();
+    const databaseId = randomUUID();
+    const rowTemplateId = randomUUID();
+    app.db
+      .insert(pages)
+      .values([
+        { id, workspaceId, title: "Destination" },
+        { id: templateId, workspaceId, title: "Template", template: true },
+        { id: databaseId, workspaceId, title: "Database", kind: "database", parentId: id, defaultTemplateId: rowTemplateId },
+        { id: rowTemplateId, workspaceId, title: "Row template", kind: "row", parentId: databaseId, template: true },
+      ])
+      .run();
+    recordSnapshot(app.db, id, { content: { type: "doc", content: [{ type: "paragraph" }] }, force: true });
+    const versionId = app.db.$client.prepare("SELECT id FROM page_snapshots WHERE page_id = ?").pluck().get(id) as string;
+    if (role === "guest group") {
+      app.db.insert(groups).values({ id: "fixture-group", name: "Editors" }).run();
+      app.db.insert(groupMembers).values({ groupId: "fixture-group", userId }).run();
+      app.db
+        .insert(pageGroupPermissions)
+        .values([id, templateId].map((pageId) => ({ pageId, groupId: "fixture-group", role: "editor" as const })))
+        .run();
+    } else if (role === "guest direct" || role === "viewer" || role === "commenter" || role === "editor") {
+      const pageRole = role === "guest direct" ? "editor" : role;
+      app.db
+        .insert(pagePermissions)
+        .values([id, templateId].map((pageId) => ({ pageId, userId, role: pageRole })))
+        .run();
+    }
+    const anon = new Client(app);
+    const token = bearer((await signInDevice(anon, browser)).access_token);
+    const revoked = bearer((await signInDevice(anon, browser)).access_token);
+    const revokedId = (await anon.request("GET", PATH + "/current", undefined, revoked)).json().session.id as string;
+    expect((await browser.delete(PATH + "/" + revokedId)).statusCode).toBe(204);
+    const uploads = upload(workspaceId, "# Matrix upload", id);
+    const before = await browser.request("POST", "/api/import/files", uploads.body, uploads.headers);
+    const importId = before.statusCode === 200 ? (before.json().job.id as string) : "missing-job";
+    if (before.statusCode === 200) {
+      await expect.poll(async () => (await browser.get(`/api/import/files?workspaceId=${workspaceId}`)).json().job.status).toBe("done");
+    }
+    const schedule = { frequency: "daily", timeZone: "UTC", startDate: "2099-01-01", parentId: id };
+    const routes = [...contentInventory].sort((a, b) => Number(a.browser === "POST /api/import/files") - Number(b.browser === "POST /api/import/files"));
+    for (const row of routes) {
+      const label = `${role} ${row.browser}`;
+      const renderedBrowser = row.browserUrl
+        .replace(":versionId", versionId)
+        .replace(
+          ":id",
+          row.browserUrl.includes("/databases/")
+            ? databaseId
+            : row.browserUrl.endsWith("/recurrence")
+              ? templateId
+              : row.browserUrl.startsWith("/api/workspaces/")
+                ? workspaceId
+                : row.browserUrl.endsWith("/undo")
+                  ? importId
+                  : id,
+        );
+      if (!row.device) {
+        const denied = await anon.request(row.method, renderedBrowser, undefined, token);
+        expect(denied.statusCode, label).toBe(403);
+        expect(denied.json().error, label).toBe("mobile_route_not_allowed");
+        continue;
+      }
+      const mobileUrl = row.device === row.browser ? renderedBrowser : row.device.split(" ")[1]!;
+      let suffix = "";
+      let legacyBody: unknown;
+      let deviceBody: unknown;
+      let extra: Record<string, string> = {};
+      switch (row.browser) {
+        case "GET /api/pages/:id/history":
+          suffix = "?id=" + id;
+          break;
+        case "GET /api/pages/:id/history/:versionId":
+          suffix = `?id=${id}&versionId=${versionId}`;
+          break;
+        case "POST /api/pages/:id/history/:versionId/restore": {
+          const base = (await anon.request("GET", `${content}/history?id=${id}`, undefined, token)).json().revision;
+          deviceBody = { id, versionId, revision: base ?? "0".repeat(43) };
+          break;
+        }
+        case "POST /api/pages":
+          legacyBody = deviceBody = { workspaceId, title: "Copied", parentId: id, templateId, linkInParent: false };
+          break;
+        case "POST /api/pages/:id/apply-template":
+          legacyBody = { templateId };
+          deviceBody = { id, templateId };
+          break;
+        case "PUT /api/pages/:id/recurrence":
+          legacyBody = deviceBody = schedule;
+          break;
+        case "GET /api/databases/:id":
+        case "POST /api/databases/:id/rows":
+          suffix = "?databaseId=" + databaseId;
+          if (row.method === "POST") legacyBody = deviceBody = { templateId: rowTemplateId };
+          break;
+        case "PUT /api/databases/:id/default-template":
+          legacyBody = deviceBody = { templateId: rowTemplateId };
+          break;
+        case "POST /api/databases/:id/import":
+          legacyBody = deviceBody = { csv: "Name\nValue" };
+          break;
+        case "GET /api/import/files":
+          suffix = "?workspaceId=" + workspaceId;
+          break;
+        case "POST /api/import/files":
+          legacyBody = deviceBody = uploads.body;
+          extra = uploads.headers;
+          break;
+      }
+      const onlineHeaders = { "idempotency-key": timeOrderedId(), "x-nibloft-generation": mobileGeneration(app.db) };
+      const dead = await anon.request(row.method, mobileUrl + suffix, deviceBody, { ...revoked, ...extra, ...onlineHeaders });
+      expect(dead.statusCode, label).toBe(401);
+      expect(dead.json().error, label).toBe("session_revoked");
+
+      const mobile = await anon.request(row.method, mobileUrl + suffix, deviceBody, { ...token, ...extra, ...onlineHeaders });
+      if (row.browser === "POST /api/import/files" && mobile.statusCode === 200) {
+        await expect.poll(async () => (await browser.get(`/api/import/files?workspaceId=${workspaceId}`)).json().job.status).toBe("done");
+      }
+      const web = await browser.request(row.method, renderedBrowser + (mobileUrl === renderedBrowser ? suffix : ""), legacyBody, extra);
+      expect(mobile.statusCode, `${label}: ${mobile.body}`).toBe(web.statusCode);
+      if (row.browser === "POST /api/import/files" && web.statusCode === 200) {
+        await expect.poll(async () => (await browser.get(`/api/import/files?workspaceId=${workspaceId}`)).json().job.status).toBe("done");
+      }
+      if (web.statusCode >= 400) {
+        expect(mobile.json().error, label).toBe(web.json().error);
+      } else if (row.browser === "GET /api/pages/:id/history/:versionId") {
+        expect(mobile.json(), label).toEqual(web.json());
+      }
+    }
+  },
+  30_000,
+);

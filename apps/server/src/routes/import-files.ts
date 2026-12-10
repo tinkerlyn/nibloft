@@ -11,6 +11,10 @@ import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "..
 import { requestLocale, withLocale } from "../i18n.js";
 import { ImportLimitError, runFileImport, undoFileImport, type FileImportServerJob } from "../import-files.js";
 
+import type { DbLike } from "../db/index.js";
+import { acceptMobileImport, importUploadDigest } from "../mobile/parity/content-admin/interchange.js";
+import { contentBudget, contentHeaders, contentWrite } from "../mobile/parity/content-admin/requests.js";
+
 const MAX_UPLOADS = 1000;
 
 /** Import of files (Markdown, HTML, Word, text, CSV, or a zip of them) into a space, run in the background. */
@@ -27,7 +31,7 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
     return rest;
   };
 
-  const checkTarget = (userId: string, workspaceId: string, parentId: string | null) => {
+  const checkTarget = (db: DbLike, userId: string, workspaceId: string, parentId: string | null) => {
     if (!parentId) requireWorkspaceRole(db, userId, workspaceId, CAN_CREATE_ROOT_PAGES);
     else {
       const { page } = requirePageRole(db, userId, parentId, "editor");
@@ -37,7 +41,8 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
     }
   };
 
-  app.get<{ Querystring: { workspaceId?: string } }>("/", async (req): Promise<FileImportStatus> => {
+  app.get<{ Querystring: { workspaceId?: string } }>("/", async (req, reply): Promise<FileImportStatus> => {
+    contentBudget(req, reply);
     const user = requireUser(req);
     const workspaceId = req.query.workspaceId ?? "";
     if (!scopeAllows(workspaceId)) throw notFound();
@@ -46,13 +51,18 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // The files come as a form: "workspaceId" and "parentId" first, then the files.
-  app.post("/", async (req) => {
+  app.post("/", async (req, reply) => {
     const user = requireUser(req);
+    const mobile = !!req.mobilePrincipal;
+    if (mobile) {
+      contentBudget(req, reply, true);
+      contentHeaders(req);
+    }
     if (!req.isMultipart()) throw new HttpError(400, "no_file", t("fileImport.error.noFiles"));
     const id = randomUUID();
     const workDir = path.join(app.config.dataDir, "tmp", `import-${id}`);
     fs.mkdirSync(workDir, { recursive: true });
-    const uploads: { name: string; disk: string; size: number }[] = [];
+    const uploads: { name: string; disk: string; size: number; digest?: string }[] = [];
     let workspaceId = "";
     let parentId: string | null = null;
     let pageType: string | undefined;
@@ -70,22 +80,27 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
         }
         if (!uploads.length) {
           // Check before staging any files.
-          checkTarget(user.id, workspaceId, parentId);
+          checkTarget(db, user.id, workspaceId, parentId);
         }
         const disk = path.join(workDir, `u${uploads.length}`);
-        await pipeline(part.file, fs.createWriteStream(disk));
+        const fingerprint = mobile ? importUploadDigest() : undefined;
+        if (fingerprint) await pipeline(part.file, fingerprint.stream, fs.createWriteStream(disk));
+        else await pipeline(part.file, fs.createWriteStream(disk));
         const size = fs.statSync(disk).size;
         total += size;
         if (part.file.truncated || total > maxBytes)
           throw new HttpError(413, "too_large", t("fileImport.error.uploadTooLarge", { max: app.config.importMaxMb }));
-        uploads.push({ name: (part.filename || "file").slice(0, 255), disk, size });
+        uploads.push({ name: (part.filename || "file").slice(0, 255), disk, size, digest: fingerprint?.digest() });
       }
       if (!uploads.length) throw new HttpError(400, "no_file", t("fileImport.error.noFiles"));
-      // The target or the user's permissions could have changed while the files were being uploaded.
-      checkTarget(user.id, workspaceId, parentId);
-      assertDocumentCreation(db, { pageType });
-      if ([...jobs.values()].some((j) => j.workspaceId === workspaceId && j.status === "running"))
-        throw new HttpError(409, "import_running", t("error.importRunning"));
+      const checkDestination = (tx: DbLike) => {
+        checkTarget(tx, user.id, workspaceId, parentId);
+        assertDocumentCreation(tx, { pageType });
+      };
+      const checkRunning = () => {
+        if ([...jobs.values()].some((j) => j.workspaceId === workspaceId && j.status === "running"))
+          throw new HttpError(409, "import_running", t("error.importRunning"));
+      };
 
       const job: FileImportServerJob = {
         id,
@@ -104,6 +119,27 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
         undone: false,
         sources: uploads.map((u) => u.name).slice(0, 50),
       };
+      const answer = { job: publicJob(job)! };
+      const deviceAnswer = mobile && { job: structuredClone(answer.job) };
+      const accepted = deviceAnswer
+        ? acceptMobileImport(
+            req,
+            {
+              workspaceId,
+              parentId,
+              pageType,
+              uploads: uploads.map(({ name, digest }) => ({ name, digest })),
+            },
+            deviceAnswer,
+            checkDestination,
+            checkRunning,
+          )
+        : undefined;
+      if (accepted?.previous) return accepted.previous;
+      if (!accepted) {
+        checkDestination(db);
+        checkRunning();
+      }
       jobs.set(jobKey(workspaceId, user.id), job);
       started = true;
       // Pages get their default names in the language of the person importing.
@@ -119,6 +155,8 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
           parentId,
           userId: user.id,
           job,
+          authorize: accepted?.authorize,
+          writeDocument: accepted?.writeDocument,
           log: (message, data) => req.log.info({ workspaceId, ...data }, message),
         }),
       )
@@ -136,21 +174,30 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
           fs.rmSync(workDir, { recursive: true, force: true });
           app.extractor.wake();
         });
-      return { job: publicJob(job) };
+      return deviceAnswer || { job: publicJob(job) };
     } finally {
       if (!started) fs.rmSync(workDir, { recursive: true, force: true });
     }
   });
 
   // Undoes the import: everything it made goes to the trash.
-  app.post<{ Params: { id: string } }>("/:id/undo", async (req) => {
+  app.post<{ Params: { id: string } }>("/:id/undo", async (req, reply) => {
     const user = requireUser(req);
-    const job = [...jobs.values()].find((j) => j.id === req.params.id && j.userId === user.id);
-    if (!job) throw notFound();
-    if (job.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
-    const trashed = undoFileImport(db, job, user.id);
-    // The imported pages are in the trash: their open editors are cut off.
-    app.collab.closePages(job.created);
-    return { job: publicJob(job), trashed };
+    const mobile = !!req.mobilePrincipal;
+    let committedJob: FileImportServerJob | undefined;
+    const result = contentWrite(req, reply, (tx) => {
+      const job = [...jobs.values()].find((j) => j.id === req.params.id && j.userId === user.id);
+      if (!job) throw notFound();
+      if (job.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
+      if (mobile) checkTarget(tx, user.id, job.workspaceId, job.parentId);
+      const trashed = undoFileImport(tx, job, user.id, mobile);
+      committedJob = job;
+      return { job: publicJob({ ...job, undone: true }), trashed };
+    });
+    if (committedJob) {
+      committedJob.undone = true;
+      app.collab.closePages(committedJob.created);
+    }
+    return result;
   });
 };

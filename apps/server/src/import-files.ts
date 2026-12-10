@@ -6,7 +6,7 @@ import yauzl from "yauzl";
 import mammoth from "mammoth";
 import { parse as parseHtmlDom } from "node-html-parser";
 import { FILE_IMPORT_DETAILS_MAX, t, type CellValue, type FileImportJob, type NotionImportDetail } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore } from "./files.js";
 import { appendContent, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
@@ -56,6 +56,8 @@ export interface FileImportOptions {
   userId: string;
   job: FileImportServerJob;
   log?: (message: string, data?: Record<string, unknown>) => void;
+  authorize?: (tx: DbLike) => void;
+  writeDocument?: (id: string, doc: ProseMirrorNode, append: boolean) => void;
 }
 
 const PAGE_EXT = new Set([".md", ".markdown", ".txt", ".html", ".htm", ".docx"]);
@@ -682,7 +684,19 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     job.done++;
     createChildren(n);
   };
-  for (const n of top) create(n, o.parentId);
+  const publishPages = () => {
+    for (const n of top) create(n, o.parentId);
+  };
+  if (o.authorize) {
+    db.transaction(
+      (tx) => {
+        o.authorize?.(tx);
+        // The shared importer uses the same synchronous SQLite connection throughout this phase.
+        publishPages();
+      },
+      { behavior: "immediate" },
+    );
+  } else publishPages();
 
   // --- 3. Contents, with the links between files resolved -------------------------------------------------
   const withContent: ImportNode[] = [];
@@ -722,7 +736,17 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     toStore.push({ id, data, disk, mimeType });
     const size = disk ? fs.statSync(disk).size : data!.length;
     const filename = name.replace(/[\\/\r\n]/g, "_").slice(0, 255) || "file";
-    db.insert(attachments).values({ id, pageId, filename, mimeType, size, createdBy: o.userId }).run();
+    const insert = (tx: DbLike) => tx.insert(attachments).values({ id, pageId, filename, mimeType, size, createdBy: o.userId }).run();
+    if (o.authorize) {
+      db.transaction(
+        (tx) => {
+          o.authorize?.(tx);
+          requirePageRole(tx, o.userId, pageId, "editor");
+          insert(tx);
+        },
+        { behavior: "immediate" },
+      );
+    } else insert(db);
     report.files++;
     const file = { url: `/api/attachments/${id}`, name: filename, size, mimeType };
     if (ck) copies.set(ck, file);
@@ -819,14 +843,13 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         }
       }
       await storeFiles();
-      if (n.file)
-        await writeContent(
-          o.collab,
-          db,
-          n.pageId!,
-          safeDoc(doc, o.userId, () => note("truncated", { where: n.file?.path ?? n.dir ?? n.name })),
-        );
+      if (n.file) {
+        const content = safeDoc(doc, o.userId, () => note("truncated", { where: n.file?.path ?? n.dir ?? n.name }));
+        if (o.writeDocument) o.writeDocument(n.pageId!, content, false);
+        else await writeContent(o.collab, db, n.pageId!, content);
+      }
     } catch (e) {
+      o.authorize?.(db);
       log("File import: a file couldn't be read", { file: n.file?.path, error: e instanceof Error ? e.message : String(e) });
       note("unreadable", { where: n.file?.path ?? n.name, info: e instanceof Error ? e.message.slice(0, 200) : undefined });
     }
@@ -853,7 +876,10 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
       );
     }
     await storeFiles();
-    if (blocks.length) await appendContent(o.collab, db, n.pageId!, blocks);
+    if (blocks.length) {
+      if (o.writeDocument) o.writeDocument(n.pageId!, { type: "doc", content: blocks }, true);
+      else await appendContent(o.collab, db, n.pageId!, blocks);
+    }
   }
   for (const f of allFiles) if (!used.has(f.path) && !byPath.get(key(f.path))?.node) note("fileUnused", { where: f.path });
 }
@@ -906,15 +932,22 @@ function safeDoc(doc: ProseMirrorNode, userId: string, truncated: () => void): P
 }
 
 /** Moves what an import made to the trash. Pages moved elsewhere or already deleted since are left as they are. */
-export function undoFileImport(db: Db, job: FileImportServerJob, userId: string): number {
+export function undoFileImport(db: DbLike, job: FileImportServerJob, userId: string, requireLiveTarget = false): number {
   let count = 0;
   const now = new Date();
   for (const id of job.created) {
-    const page = db.select({ id: pages.id, deletedAt: pages.deletedAt, workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, id)).get();
+    const page = db
+      .select({ id: pages.id, deletedAt: pages.deletedAt, workspaceId: pages.workspaceId, parentId: pages.parentId })
+      .from(pages)
+      .where(eq(pages.id, id))
+      .get();
     if (!page || page.deletedAt) continue;
+    if (requireLiveTarget) {
+      if (page.workspaceId !== job.workspaceId || page.parentId !== job.parentId) continue;
+      requirePageRole(db, userId, id, "editor");
+    }
     db.update(pages).set({ deletedAt: now, deletedBy: userId }).where(eq(pages.id, id)).run();
     count++;
   }
-  job.undone = true;
   return count;
 }

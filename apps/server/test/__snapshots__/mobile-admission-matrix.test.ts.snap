@@ -31,6 +31,10 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/actions/revisions",
     "GET /api/mobile/v1/catalog/snapshot",
     "GET /api/mobile/v1/commands/revisions",
+    "GET /api/mobile/v1/content/history",
+    "GET /api/mobile/v1/content/history/version",
+    "GET /api/mobile/v1/content/templates",
+    "GET /api/mobile/v1/content/templates/rows",
     "GET /api/mobile/v1/surfaces/:id/body",
     "GET /api/mobile/v1/surfaces/:id/manifest",
     "GET /api/mobile/v1/surfaces/:id/scopes/:scopeId/items",
@@ -38,6 +42,10 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/account/step-up/start",
     "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/commands",
+    "POST /api/mobile/v1/content/history/restore",
+    "POST /api/mobile/v1/content/templates/apply",
+    "POST /api/mobile/v1/content/templates/pages",
+    "POST /api/mobile/v1/content/templates/rows",
     "POST /api/mobile/v1/surfaces/:id/ops",
     "POST /api/mobile/v1/surfaces/pages",
     "POST /api/mobile/v1/surfaces/rows",
@@ -672,6 +680,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       },
     },
   },
+  "DELETE /api/pages/:id/recurrence": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/pages/:id/recurrence",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "DELETE /api/plugins/accounts/:id": {
     "accountAdmin": {
       "stepUp": "account-security",
@@ -1041,6 +1065,38 @@ exports[`snapshots device admission and every registered declaration > declared 
       "minimum": "viewer",
     },
   },
+  "GET /api/databases/:id/export": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/databases/:id/export",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
+  "GET /api/import/files": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/import/files",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/mobile/discovery": {
     "credentials": "public",
     "methods": [
@@ -1092,6 +1148,58 @@ exports[`snapshots device admission and every registered declaration > declared 
     "guests": {
       "method": "GET",
       "route": "/api/pages/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/content/history": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/:id/history",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/content/history/version": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/:id/history/:versionId",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/content/templates": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/templates",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/content/templates/rows": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/databases/:id",
     },
     "kind": "account",
     "methods": [
@@ -1172,6 +1280,38 @@ exports[`snapshots device admission and every registered declaration > declared 
     "param": "id",
     "scopeParam": "scopeId",
   },
+  "GET /api/pages/:id/export": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/pages/:id/export",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
+  "GET /api/pages/:id/recurrence": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/pages/:id/recurrence",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/plugins/accounts": {
     "accountAdmin": {},
     "credentials": "legacy",
@@ -1240,6 +1380,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": {
         "userParam": "id",
       },
+    },
+  },
+  "GET /api/workspaces/:id/export": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/workspaces/:id/export",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
     },
   },
   "HEAD /api/mobile/discovery": {
@@ -1574,6 +1730,70 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/databases/:id/import": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/databases/:id/import",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "POST /api/databases/:id/templates": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/databases/:id/templates",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "POST /api/import/files": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/import/files",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "POST /api/import/files/:id/undo": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/import/files/:id/undo",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "POST /api/mobile/v1/account/step-up/browser": {
     "credentials": "legacy",
   },
@@ -1621,6 +1841,58 @@ exports[`snapshots device admission and every registered declaration > declared 
     "guests": {
       "method": "POST",
       "route": "/api/pages",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/content/history/restore": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages/:id/history/:versionId/restore",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/content/templates/apply": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages/:id/apply-template",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/content/templates/pages": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/content/templates/rows": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/databases/:id/rows",
     },
     "kind": "account",
     "methods": [
@@ -1753,6 +2025,38 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "PUT",
         "route": "/api/auth/me/sidebar",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "PUT /api/databases/:id/default-template": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/databases/:id/default-template",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "PUT /api/pages/:id/recurrence": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/pages/:id/recurrence",
       },
       "kind": "account",
       "methods": [
@@ -1942,7 +2246,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "DELETE /api/pages/:id/guests/:invitationId",
     "DELETE /api/pages/:id/permanent",
     "DELETE /api/pages/:id/public-link",
-    "DELETE /api/pages/:id/recurrence",
     "DELETE /api/pages/:id/shares/:userId",
     "DELETE /api/plugins/:id/*",
     "DELETE /api/reminders/push-subscriptions",
@@ -1982,7 +2285,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/databases",
     "GET /api/databases/:id",
     "GET /api/databases/:id/automations",
-    "GET /api/databases/:id/export",
     "GET /api/databases/:id/properties",
     "GET /api/databases/:id/rows/:rowId",
     "GET /api/desktop/ready",
@@ -1998,7 +2300,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/ical/:file",
     "GET /api/icons",
     "GET /api/icons/:id/image",
-    "GET /api/import/files",
     "GET /api/import/notion",
     "GET /api/inbox",
     "GET /api/inbox/target",
@@ -2011,11 +2312,9 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/pages/:id/backlinks",
     "GET /api/pages/:id/body",
     "GET /api/pages/:id/content",
-    "GET /api/pages/:id/export",
     "GET /api/pages/:id/history",
     "GET /api/pages/:id/history/:versionId",
     "GET /api/pages/:id/public-link",
-    "GET /api/pages/:id/recurrence",
     "GET /api/pages/:id/shares",
     "GET /api/pages/:id/surface",
     "GET /api/pages/:id/surface/scopes/:scopeId/items",
@@ -2055,7 +2354,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/users/lookup",
     "GET /api/whats-new",
     "GET /api/workspaces",
-    "GET /api/workspaces/:id/export",
     "GET /api/workspaces/:id/members",
     "GET /api/workspaces/:id/pages",
     "GET /api/workspaces/:id/trash",
@@ -2100,14 +2398,12 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/comments/threads/:threadId/resolve",
     "POST /api/databases",
     "POST /api/databases/:id/automations",
-    "POST /api/databases/:id/import",
     "POST /api/databases/:id/properties",
     "POST /api/databases/:id/query",
     "POST /api/databases/:id/rows",
     "POST /api/databases/:id/rows/:rowId/duplicate",
     "POST /api/databases/:id/rows/:rowId/move",
     "POST /api/databases/:id/rows/delete",
-    "POST /api/databases/:id/templates",
     "POST /api/databases/:id/views",
     "POST /api/demo",
     "POST /api/desktop/quit",
@@ -2119,8 +2415,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/forms/:token",
     "POST /api/forms/:token/unlock",
     "POST /api/icons",
-    "POST /api/import/files",
-    "POST /api/import/files/:id/undo",
     "POST /api/import/notion",
     "POST /api/import/surface",
     "POST /api/inbox",
@@ -2168,7 +2462,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/attachments/:id/reading-state",
     "PUT /api/automations/:id",
     "PUT /api/buttons/public-link",
-    "PUT /api/databases/:id/default-template",
     "PUT /api/databases/:id/structure",
     "PUT /api/favorites/:pageId",
     "PUT /api/inbox/target",
@@ -2176,7 +2469,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/pages/:id/content",
     "PUT /api/pages/:id/group-shares",
     "PUT /api/pages/:id/public-link",
-    "PUT /api/pages/:id/recurrence",
     "PUT /api/pages/:id/shares",
     "PUT /api/plugins/:id/*",
     "PUT /api/scim/v2/Groups/:id",
@@ -2229,6 +2521,7 @@ exports[`snapshots device admission and every registered declaration > device ad
   ],
   "device=device deviceCookie=device": [
     "DELETE /api/auth/me/avatar",
+    "DELETE /api/pages/:id/recurrence",
     "GET /api/account/email",
     "GET /api/admin/audit",
     "GET /api/admin/audit/actors",
@@ -2248,25 +2541,44 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/branding",
     "GET /api/branding/logo",
     "GET /api/capabilities",
+    "GET /api/databases/:id/export",
+    "GET /api/import/files",
     "GET /api/mobile/v1/account/preferences",
     "GET /api/mobile/v1/actions/revisions",
     "GET /api/mobile/v1/catalog/snapshot",
     "GET /api/mobile/v1/commands/revisions",
+    "GET /api/mobile/v1/content/history",
+    "GET /api/mobile/v1/content/history/version",
+    "GET /api/mobile/v1/content/templates",
+    "GET /api/mobile/v1/content/templates/rows",
     "GET /api/mobile/v1/sessions",
     "GET /api/mobile/v1/sessions/current",
+    "GET /api/pages/:id/export",
+    "GET /api/pages/:id/recurrence",
     "GET /api/plugins/accounts",
     "GET /api/tokens",
     "GET /api/tokens/activity",
+    "GET /api/workspaces/:id/export",
     "PATCH /api/auth/me",
     "POST /api/auth/me/avatar",
+    "POST /api/databases/:id/import",
+    "POST /api/databases/:id/templates",
+    "POST /api/import/files",
+    "POST /api/import/files/:id/undo",
     "POST /api/mobile/v1/account/step-up/exchange",
     "POST /api/mobile/v1/account/step-up/start",
     "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/commands",
+    "POST /api/mobile/v1/content/history/restore",
+    "POST /api/mobile/v1/content/templates/apply",
+    "POST /api/mobile/v1/content/templates/pages",
+    "POST /api/mobile/v1/content/templates/rows",
     "POST /api/mobile/v1/surfaces/pages",
     "POST /api/mobile/v1/surfaces/rows",
     "PUT /api/account/email",
     "PUT /api/auth/me/sidebar",
+    "PUT /api/databases/:id/default-template",
+    "PUT /api/pages/:id/recurrence",
   ],
 }
 `;

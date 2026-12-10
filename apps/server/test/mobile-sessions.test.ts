@@ -1,4 +1,5 @@
 import { admittedAccountAdmin, sensitiveAccountAdmin } from "./account-admin-inventory.js";
+import { admittedContent } from "./content-admin-inventory.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { MOBILE_CLIENT_ID } from "@nibloft/shared";
@@ -608,7 +609,7 @@ describe("device principal and session revocation", () => {
       ["POST /api/mobile/v1/catalog/changes", 400],
     ]);
     for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? 404 : 400);
-    const admitted = new Set(admittedAccountAdmin.map(({ key }) => key));
+    const admitted = new Set([...admittedAccountAdmin.map(({ key }) => key), ...admittedContent]);
     const routes = new Map(registeredRoutes.map((entry) => [`${entry.method} ${entry.url}`, entry]));
     expect(routes.size).toBeGreaterThan(200);
     expect([...app.mobileScopes].flatMap(([route, definition]) => (definition.credentials !== "legacy" || definition.device ? [route] : [])).sort()).toEqual(

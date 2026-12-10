@@ -26,6 +26,9 @@ export interface CopyTarget {
   icon?: string | null;
   onFilesCopied?: () => void;
   /** Finalize creation at the same commit as the copied pages and attachments. */
+  beforeCommit?: (tx: DbLike) => void;
+  afterCommit?: () => void;
+  applyContent?: (tx: DbLike, id: string, content: ProseMirrorNode) => void;
   onCreate?: (tx: DbLike, id: string) => void;
 }
 
@@ -179,6 +182,7 @@ export async function copyTree(
   const newFileIds = files.map((f) => ids.get(f.id)!);
   const writeRows = () => {
     const write = (tx: DbLike) => {
+      target.beforeCommit?.(tx);
       if (target.parentId) {
         const { page: liveParent } = requirePageRole(tx, target.userId, target.parentId, "editor");
         if (liveParent.workspaceId !== target.workspaceId || (root.kind === "row" && liveParent.kind !== "database")) throw notFound();
@@ -196,7 +200,8 @@ export async function copyTree(
         const id = ids.get(p.id)!;
         const content = !isTypedPage(p) && p.contentJson ? renewBlockIds(remap(p.contentJson as ProseMirrorNode)) : null;
         if (p.id === sourceId && into) {
-          if (content) contents.set(id, content);
+          if (content && target.applyContent) target.applyContent(tx, id, content);
+          else if (content) contents.set(id, content);
           continue;
         }
         let encoded: ReturnType<typeof encodeContent> | null = null;
@@ -297,7 +302,7 @@ export async function copyTree(
       }
       target.onCreate?.(tx, ids.get(sourceId)!);
     };
-    db.transaction(write, target.onCreate || typedSources.length ? { behavior: "immediate" } : undefined);
+    db.transaction(write, target.beforeCommit || target.onCreate || typedSources.length ? { behavior: "immediate" } : undefined);
   };
 
   await holdFiles(newFileIds, async () => {
@@ -317,6 +322,7 @@ export async function copyTree(
       await Promise.allSettled([...attempted].map((id) => store.remove(id)));
       throw error;
     }
+    target.afterCommit?.();
   });
 
   if (owned.size || copied.size) target.onFilesCopied?.();

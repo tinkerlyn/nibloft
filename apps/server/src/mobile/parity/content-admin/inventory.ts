@@ -1,0 +1,30 @@
+import type { DeviceRouteScope, RegisteredMobileScope } from "../../access/registry.js";
+
+const browserAdmission = [
+  ["GET", "/api/pages/:id/recurrence"],
+  ["PUT", "/api/pages/:id/recurrence"],
+  ["DELETE", "/api/pages/:id/recurrence"],
+  ["POST", "/api/databases/:id/templates"],
+  ["PUT", "/api/databases/:id/default-template"],
+  ["GET", "/api/pages/:id/export"],
+  ["GET", "/api/workspaces/:id/export"],
+  ["GET", "/api/databases/:id/export"],
+  ["POST", "/api/databases/:id/import"],
+  ["GET", "/api/import/files"],
+  ["POST", "/api/import/files"],
+  ["POST", "/api/import/files/:id/undo"],
+] as const;
+
+export const contentAdminCompatibility = new Map<string, RegisteredMobileScope>(
+  browserAdmission.map(([method, route]) => {
+    const device: DeviceRouteScope = {
+      credentials: "device",
+      kind: "account",
+      target: "self",
+      minimum: method === "GET" ? "viewer" : "full",
+      methods: [method],
+      guests: { method, route },
+    };
+    return [`${method} ${route}`, { credentials: "legacy", device }];
+  }),
+);

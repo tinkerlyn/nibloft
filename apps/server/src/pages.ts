@@ -130,17 +130,20 @@ export function listWorkspacePages(db: Db, workspaceId: string): PageMeta[] {
 }
 
 /** All live descendants of a page (not including the page itself). */
-export function listDescendants(db: DbLike, pageId: string, opts: { includeTrashed?: boolean } = {}): PageMeta[] {
+export function listDescendants(db: DbLike, pageId: string, opts: { includeTrashed?: boolean; scanLimit?: number; onLimit?: () => never } = {}): PageMeta[] {
   const ids = db
-    .all<{ id: string }>(sql`
+    .all<{ id: string }>(
+      sql`
       WITH RECURSIVE sub(id, depth) AS (
         SELECT id, 0 FROM pages WHERE parent_id = ${pageId}
         UNION ALL
         SELECT p.id, sub.depth + 1 FROM pages p JOIN sub ON p.parent_id = sub.id WHERE sub.depth < 1000
       )
-      SELECT id FROM sub
-    `)
+      SELECT id FROM sub ${opts.scanLimit === undefined ? sql`` : sql`LIMIT ${opts.scanLimit + 1}`}
+    `,
+    )
     .map((r) => r.id);
+  if (opts.scanLimit !== undefined && ids.length > opts.scanLimit) opts.onLimit?.();
   if (ids.length === 0) return [];
   const rows = db
     .select(pageMeta)

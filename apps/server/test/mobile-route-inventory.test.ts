@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { devicePolicy, type RegisteredMobileScope } from "../src/mobile/access/registry.js";
 import { guestRefused } from "../src/guests.js";
 import { admittedAccountAdmin, inventory, supplementalInventory } from "./account-admin-inventory.js";
+import { admittedContent, contentInventory } from "./content-admin-inventory.js";
 import { makeApp } from "./helpers.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 
@@ -110,13 +111,18 @@ it("accounts for every registered route with a device owner or a legacy reason",
     expect([...anyMethod.keys()].filter((url) => ![...routes].some((key) => key.slice(key.indexOf(" ") + 1) === url))).toEqual([]);
     const generated = new Set(["GET /assets/inventory-fixture.js", "HEAD /assets/inventory-fixture.js"]);
     expect([...generated].filter((key) => !routes.has(key))).toEqual([]);
+    for (const row of contentInventory) expect(routes.has(row.browser), row.browser).toBe(true);
+    for (const key of admittedContent) expect(routes.has(key), key).toBe(true);
     const missing: string[] = [];
     for (const key of routes) {
       const url = key.slice(key.indexOf(" ") + 1);
       const entry = app.mobileScopes.get(key);
       const account = exact.get(key) ?? anyMethod.get(url);
       const other = supplemental.get(key);
-      if (account) {
+      if (admittedContent.has(key)) {
+        expect(account, key).toBeUndefined();
+        expect(devicePolicy(entry), key).toBeDefined();
+      } else if (account) {
         expect(other, key).toBeUndefined();
         assertAccountRow(account, entry);
       } else if (generated.has(key)) {

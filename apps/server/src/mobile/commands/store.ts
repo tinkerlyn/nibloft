@@ -53,6 +53,25 @@ export function advanceCommandRetention(tx: DbLike, now: number) {
   return cutoff;
 }
 
+export function commandReceipts(tx: DbLike, actor: Actor) {
+  const key = sql`user_id = ${actor.userId} AND session_id = ${actor.sessionId} AND incarnation = ${actor.incarnation}`;
+  function read(id: string) {
+    return tx.get<Receipt>(sql`
+      SELECT payload_hash AS payloadHash, outcome
+      FROM mobile_command_receipts WHERE ${key} AND command_id = ${id}
+    `);
+  }
+  function save(id: string, issuedAt: number, payloadHash: string, outcome: unknown, replace = true) {
+    tx.run(sql`
+      INSERT INTO mobile_command_receipts (user_id, session_id, incarnation, command_id, payload_hash, issued_at, outcome)
+      VALUES (${actor.userId}, ${actor.sessionId}, ${actor.incarnation}, ${id}, ${payloadHash}, ${issuedAt}, ${JSON.stringify(outcome)})
+      ${replace ? sql`ON CONFLICT (user_id, session_id, incarnation, command_id) DO UPDATE SET outcome = excluded.outcome` : sql``}
+    `);
+  }
+  const insert = (id: string, issuedAt: number, payloadHash: string, outcome: unknown) => save(id, issuedAt, payloadHash, outcome, false);
+  return { read, save, insert };
+}
+
 function applyBatch(
   tx: DbLike,
   batch: MobileCommandBatch,
@@ -64,12 +83,7 @@ function applyBatch(
 ) {
   const cutoff = advanceCommandRetention(tx, now);
   const revisions = createRevisions(actor, secret);
-  const key = sql`user_id = ${actor.userId} AND session_id = ${actor.sessionId} AND incarnation = ${actor.incarnation}`;
-  const read = (id: string) =>
-    tx.get<Receipt>(sql`
-      SELECT payload_hash AS payloadHash, outcome
-      FROM mobile_command_receipts WHERE ${key} AND command_id = ${id}
-    `);
+  const { read, save } = commandReceipts(tx, actor);
   const stored = (receipt: Receipt) => JSON.parse(receipt.outcome) as MobileCommandOutcome;
   const byId = new Map<string, MobileCommand>();
   for (const command of batch.commands) if (!byId.has(command.id)) byId.set(command.id, command);
@@ -116,20 +130,14 @@ function applyBatch(
       try {
         // Expected service errors roll their writes back to this savepoint. Unexpected errors
         // abort the outer transaction, including all effects and receipts.
-        const result = tx.transaction((write) =>
-          applyCommand({ tx: write, actor, now, revisions, dependency: (id) => dependencies.get(id) }, command, action),
-        );
+        const result = tx.transaction((write) => applyCommand({ tx: write, actor, now, revisions, dependency: (id) => dependencies.get(id) }, command, action));
         outcome = { id, outcome: "applied", ...result };
         applied = true;
       } catch (error) {
         outcome = outcomeForError(id, error);
       }
     }
-    tx.run(sql`
-      INSERT INTO mobile_command_receipts (user_id, session_id, incarnation, command_id, payload_hash, issued_at, outcome)
-      VALUES (${actor.userId}, ${actor.sessionId}, ${actor.incarnation}, ${id}, ${payloadHash}, ${issuedAt}, ${JSON.stringify(outcome)})
-      ON CONFLICT (user_id, session_id, incarnation, command_id) DO UPDATE SET outcome = excluded.outcome
-    `);
+    save(id, issuedAt, payloadHash, outcome);
     return outcome;
   }
 

@@ -18,7 +18,7 @@ interface ArchiveRow {
   createdAt: number;
 }
 
-export function stageSurfaceArchive(db: Db, userId: string, pageId: string, destination: string) {
+export function stageSurfaceArchive(db: Db, userId: string, pageId: string, destination: string, chargeBytes?: (n: number) => void) {
   const fd = openSync(destination, "wx", 0o600);
   try {
     db.transaction((tx) => {
@@ -43,6 +43,7 @@ export function stageSurfaceArchive(db: Db, userId: string, pageId: string, dest
       });
       const write = (value: string) => {
         const bytes = Buffer.from(value);
+        chargeBytes?.(bytes.length);
         let offset = 0;
         while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
       };

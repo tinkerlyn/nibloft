@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import {
   createPageInput,
   resolvePageType,
@@ -19,7 +19,7 @@ import {
   type PublicLinkInfo,
   tIn,
 } from "@nibloft/shared";
-import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
@@ -41,7 +41,7 @@ import { homePageOf, recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
 import { syncReminders } from "../reminders.js";
 import { listBacklinks } from "../backlinks.js";
-import { getSnapshot, listVersions, recordAgentVersion, recordSnapshot } from "../history.js";
+import { finishHistoryRestore, getSnapshot, listVersions, prepareHistoryRestore, recordAgentVersion, recordSnapshot, requireHistoryPage } from "../history.js";
 import { appendContent, hasLinkLine, linkChildPage, unlinkChildPage, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { toMarkdown } from "../markdown.js";
 import { fromAutomation, rowSnapshot } from "../automations.js";
@@ -66,6 +66,7 @@ import { surfaceReadLimit } from "../surface-reads.js";
 import { recheckRequest } from "../request-credentials.js";
 import { audit, personTarget } from "../audit.js";
 import { checkPageMove, writePageMove, writePageEdit } from "../page-editing.js";
+import { mobilePageTemplateReceipt, mobileTemplateApplication } from "../mobile/parity/content-admin/templates.js";
 
 const contentBody = z.object({ markdown: z.string().max(2_000_000).optional(), content: z.unknown().optional() }).passthrough();
 
@@ -76,127 +77,7 @@ const personLabel = (u: { name: string; email: string }) => `${u.name} <${u.emai
 export const pageRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
 
-  app.post("/", async (req, reply) => {
-    const user = requireUser(req);
-    const raw = req.body as { pageType?: unknown } | null;
-    const type = declaredPageType(raw);
-    // Keep File requests out of the JSON schema while returning the specific route error.
-    const offline = offlineSurfaceCreate(req, type, user.id);
-    const input = parseBody(createPageInput, offline ? { ...raw, linkInParent: false } : type === "file" ? { ...raw, pageType: undefined } : raw);
-    if (offline) {
-      const { page, replayed } = db.transaction((tx) => recheckRequest(tx, req, () => createOfflineSurfacePage(tx, offline, input)), {
-        behavior: "immediate",
-      });
-      req.creationReplay = replayed;
-      return { page: toSummary(page) };
-    }
-    const content = parseBody(contentBody, raw ?? {});
-    const body = contentInput(content, user.id, true);
-    const key = readCreationKey(req);
-    const receipt = key
-      ? creationReceipt(user.id, key, {
-          route: "page",
-          ...input,
-          pageType: type,
-          markdown: content.markdown,
-          content: content.content,
-        })
-      : undefined;
-    const checkDestination = (tx: DbLike) => {
-      requireNewPageDestination(tx, user.id, input);
-      assertJsonPageType(tx, type, input.templateId, input.workspaceId);
-      if (type && type !== "document" && (content.content !== undefined || content.markdown !== undefined))
-        throw new HttpError(400, "validation", t("error.typedCreateContent"));
-    };
-    const finish = async (page: { id: string; parentId: string | null; title: string }, stored: ProseMirrorNode | null) => {
-      if (stored) app.collab.storeHooks.onStored?.(page.id, stored);
-      if (page.parentId && input.linkInParent) await linkChildPage(app.collab, db, page.parentId, page);
-      if (key) reply.code(201);
-    };
-
-    if (input.templateId) {
-      // A template can include files: they are copied first, and the receipt is rechecked in the copy's commit.
-      const previous = findCreation(db, receipt);
-      if (previous) {
-        req.creationReplay = true;
-        return { page: toSummary(previous) };
-      }
-      checkDestination(db);
-      const { page: template } = requirePageRole(db, user.id, input.templateId, "viewer");
-      assertDocumentBody(template);
-      if (!template.template || template.kind !== "page") throw new HttpError(400, "bad_template", t("error.badTemplate"));
-      if (input.parentId && getChain(db, input.parentId).some((ancestor) => ancestor.id === template.id)) {
-        throw new HttpError(400, "bad_template", t("error.badTemplate"));
-      }
-      class TemplateReplay extends Error {
-        constructor(readonly page: NonNullable<ReturnType<typeof findCreation>>) {
-          super();
-        }
-      }
-      let stored: ProseMirrorNode | null = null;
-      let id: string;
-      try {
-        id = await copyTree(db, app.collab, app.config.dataDir, template.id, {
-          workspaceId: input.workspaceId,
-          parentId: input.parentId,
-          userId: user.id,
-          position: nextPosition(db, input.workspaceId, input.parentId),
-          title: input.title,
-          icon: input.icon,
-          onFilesCopied: app.extractor.wake,
-          onCreate(tx, copiedId) {
-            const previous = findCreation(tx, receipt);
-            if (previous) throw new TemplateReplay(previous);
-            if (body) {
-              stored = writeInitialContent(tx, copiedId, body);
-              recordAgentVersion(tx, copiedId, stored, user.id);
-            }
-            recordCreation(tx, receipt, copiedId);
-          },
-        });
-      } catch (err) {
-        if (!(err instanceof TemplateReplay)) throw err;
-        req.creationReplay = true;
-        return { page: toSummary(err.page) };
-      }
-      const page = getPageMeta(db, id)!;
-      await finish(page, stored);
-      return { page: toSummary(page) };
-    }
-
-    const { page, created, stored } = db.transaction(
-      (tx) =>
-        recheckRequest(tx, req, () => {
-          const previous = findCreation(tx, receipt);
-          if (previous) return { page: previous, created: false, stored: null };
-          checkDestination(tx);
-          const page = insertPage(tx, newUnreservedPageId(tx), user.id, { ...input, pageType: type });
-          const stored = body ? writeInitialContent(tx, page.id, body) : null;
-          if (stored) recordAgentVersion(tx, page.id, stored, user.id);
-          recordCreation(tx, receipt, page.id);
-          return { page, created: true, stored };
-        }),
-      { behavior: "immediate" },
-    );
-    req.creationReplay = !created;
-    if (created) await finish(page, stored);
-    return { page: toSummary(page) };
-  });
-
-  /** Content sent through the API: `markdown`, or `content` as the editor's JSON. Null when neither is given. */
-  const contentInput = (raw: unknown, userId: string, optional = false): ProseMirrorNode | null => {
-    const input = parseBody(contentBody, raw ?? {});
-    if (input.markdown !== undefined) return parseMarkdown(input.markdown);
-    if (input.content !== undefined) {
-      try {
-        return checkContent(input.content, userId);
-      } catch (e) {
-        throw new HttpError(400, "bad_content", t("error.badContent", { reason: (e as Error).message }));
-      }
-    }
-    if (optional) return null;
-    throw new HttpError(400, "invalid_input", t("error.contentMissing"));
-  };
+  app.post("/", createPage);
 
   app.get<{ Params: { id: string } }>("/:id/body", async (req, reply): Promise<PageBody | SurfaceBodyDescriptor> => {
     const user = requireUser(req);
@@ -301,37 +182,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   // Page templates the user can read, in all their spaces.
   app.get("/templates", async (req) => {
     const user = requireUser(req);
-    const rows = db
-      .select(pageMeta)
-      .from(pages)
-      .where(and(eq(pages.template, true), eq(pages.kind, "page"), isNull(pages.deletedAt)))
-      .all();
-    return { pages: sortPages(rows.filter((p) => getPageRole(db, user.id, p.id))).map(toSummary) };
+    return { pages: listPageTemplates(db, user.id) };
   });
 
   // Fills a page with a copy of a template: its content, cover and icon, and its subpages and databases.
-  app.post<{ Params: { id: string } }>("/:id/apply-template", async (req) => {
-    const user = requireUser(req);
-    const { templateId } = parseBody(z.object({ templateId: z.string().min(1) }), req.body);
-    const { page, chain } = requirePageRole(db, user.id, req.params.id, "editor");
-    const { page: template } = requirePageRole(db, user.id, templateId, "viewer");
-    assertDocumentBody(page);
-    assertDocumentBody(template);
-    assertPageTypeUnspecified(req.body);
-    if (page.kind !== "page" || !template.template || template.kind !== "page" || chain.some((c) => c.id === template.id)) {
-      throw new HttpError(400, "bad_template", t("error.badTemplate"));
-    }
-    assertUnlocked(page);
-    await copyTree(
-      db,
-      app.collab,
-      app.config.dataDir,
-      template.id,
-      { workspaceId: page.workspaceId, parentId: page.id, position: 0, userId: user.id, onFilesCopied: app.extractor.wake },
-      { pageId: page.id, title: page.title, icon: page.icon, cover: page.cover },
-    );
-    return { ok: true };
-  });
+  app.post<{ Params: { id: string } }>("/:id/apply-template", applyPageTemplate);
 
   // Copies a page with its subpages, right after it.
   app.post<{ Params: { id: string } }>("/:id/duplicate", async (req) => {
@@ -380,15 +235,13 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { id: string } }>("/:id/history", async (req) => {
     const user = requireUser(req);
-    const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
-    assertDocumentBody(page);
+    requireHistoryPage(db, user.id, req.params.id, "viewer");
     return { versions: listVersions(db, req.params.id) };
   });
 
   app.get<{ Params: { id: string; versionId: string } }>("/:id/history/:versionId", async (req) => {
     const user = requireUser(req);
-    const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
-    assertDocumentBody(page);
+    requireHistoryPage(db, user.id, req.params.id, "viewer");
     const snapshot = getSnapshot(db, req.params.id, req.params.versionId);
     if (!snapshot) throw notFound();
     return { content: snapshot.content, title: snapshot.title };
@@ -397,18 +250,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   // Puts an older version back. The current content is saved as a version first, so nothing is lost.
   app.post<{ Params: { id: string; versionId: string } }>("/:id/history/:versionId/restore", async (req) => {
     const user = requireUser(req);
-    const { page } = requirePageRole(db, user.id, req.params.id, "editor");
-    assertDocumentBody(page);
-    assertPageTypeUnspecified(req.body);
-    if (page.kind === "database") throw notFound();
-    assertUnlocked(page);
-    const snapshot = getSnapshot(db, req.params.id, req.params.versionId);
-    if (!snapshot) throw notFound();
+    const { page, snapshot } = prepareHistoryRestore(db, user.id, req.params.id, req.params.versionId, req.body);
     const current = db.select({ content: pages.contentJson }).from(pages).where(eq(pages.id, page.id)).get();
     if (current?.content) recordSnapshot(db, page.id, { content: current.content as ProseMirrorNode, force: true });
     await writeContent(app.collab, db, page.id, snapshot.content as ProseMirrorNode);
-    db.update(pages).set({ title: snapshot.title, updatedAt: new Date(), updatedBy: user.id }).where(eq(pages.id, page.id)).run();
-    recordSnapshot(db, page.id, { content: snapshot.content as ProseMirrorNode, authors: [user.id], force: true, restoredFrom: snapshot.createdAt });
+    finishHistoryRestore(db, page.id, user.id, snapshot);
     return { ok: true };
   });
 
@@ -805,3 +651,190 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true };
   });
 };
+
+export function listPageTemplates(db: DbLike, userId: string): PageSummary[];
+export function listPageTemplates(db: DbLike, userId: string, paging: { offset: number; limit: number }): { pages: PageSummary[]; nextOffset: number | null };
+export function listPageTemplates(db: DbLike, userId: string, paging?: { offset: number; limit: number }) {
+  const candidates = db
+    .select(pageMeta)
+    .from(pages)
+    .where(and(eq(pages.template, true), eq(pages.kind, "page"), isNull(pages.deletedAt)));
+  if (!paging) return sortPages(candidates.all().filter((p) => getPageRole(db, userId, p.id))).map(toSummary);
+  const rows = candidates.orderBy(asc(pages.position), asc(pages.createdAt), asc(pages.id)).offset(paging.offset).limit(1001).all();
+  const result: PageSummary[] = [];
+  let scanned = 0;
+  for (const page of rows.slice(0, 1000)) {
+    scanned++;
+    if (getPageRole(db, userId, page.id)) result.push(toSummary(page));
+    if (result.length === paging.limit) break;
+  }
+  return { pages: result, nextOffset: scanned < rows.length ? paging.offset + scanned : null };
+}
+
+export async function createPage(req: FastifyRequest, reply: FastifyReply, contentAdmin = false) {
+  const app = req.server;
+  const db = app.db;
+  const user = requireUser(req);
+  const raw = req.body as { pageType?: unknown } | null;
+  const type = declaredPageType(raw);
+  // Keep File requests out of the JSON schema while returning the specific route error.
+  const offline = offlineSurfaceCreate(req, type, user.id);
+  const input = parseBody(createPageInput, offline ? { ...raw, linkInParent: false } : type === "file" ? { ...raw, pageType: undefined } : raw);
+  const mobile = contentAdmin ? mobilePageTemplateReceipt(req, reply, input.templateId) : undefined;
+  if (offline) {
+    const { page, replayed } = db.transaction((tx) => recheckRequest(tx, req, () => createOfflineSurfacePage(tx, offline, input)), {
+      behavior: "immediate",
+    });
+    req.creationReplay = replayed;
+    return { page: toSummary(page) };
+  }
+  const content = parseBody(contentBody, raw ?? {});
+  const body = contentInput(content, user.id, true);
+  const key = mobile ? undefined : readCreationKey(req);
+  const receipt = key
+    ? creationReceipt(user.id, key, {
+        route: "page",
+        ...input,
+        pageType: type,
+        markdown: content.markdown,
+        content: content.content,
+      })
+    : undefined;
+  const checkDestination = (tx: DbLike) => {
+    requireNewPageDestination(tx, user.id, input);
+    assertJsonPageType(tx, type, input.templateId, input.workspaceId);
+    if (type && type !== "document" && (content.content !== undefined || content.markdown !== undefined))
+      throw new HttpError(400, "validation", t("error.typedCreateContent"));
+  };
+  const finish = async (page: { id: string; parentId: string | null; title: string }, stored: ProseMirrorNode | null) => {
+    if (stored) app.collab.storeHooks.onStored?.(page.id, stored);
+    if (!mobile && page.parentId && input.linkInParent) await linkChildPage(app.collab, db, page.parentId, page);
+    if (key) reply.code(201);
+  };
+
+  if (input.templateId) {
+    const replay = mobile?.readCommitted(db);
+    if (replay) return replay;
+    // A template can include files: they are copied first, and the receipt is rechecked in the copy's commit.
+    const previous = findCreation(db, receipt);
+    if (previous) {
+      req.creationReplay = true;
+      return { page: toSummary(previous) };
+    }
+    checkDestination(db);
+    const { page: template } = requirePageRole(db, user.id, input.templateId, "viewer");
+    assertDocumentBody(template);
+    if (!template.template || template.kind !== "page") throw new HttpError(400, "bad_template", t("error.badTemplate"));
+    if (input.parentId && getChain(db, input.parentId).some((ancestor) => ancestor.id === template.id)) {
+      throw new HttpError(400, "bad_template", t("error.badTemplate"));
+    }
+    class TemplateReplay extends Error {
+      constructor(readonly page: NonNullable<ReturnType<typeof findCreation>>) {
+        super();
+      }
+    }
+    let stored: ProseMirrorNode | null = null;
+    let id: string;
+    try {
+      id = await copyTree(db, app.collab, app.config.dataDir, template.id, {
+        workspaceId: input.workspaceId,
+        parentId: input.parentId,
+        userId: user.id,
+        position: nextPosition(db, input.workspaceId, input.parentId),
+        title: input.title,
+        icon: input.icon,
+        onFilesCopied: app.extractor.wake,
+        beforeCommit: mobile?.beforeCommit,
+        onCreate(tx, copiedId) {
+          const previous = findCreation(tx, receipt);
+          if (previous) throw new TemplateReplay(previous);
+          if (body) {
+            stored = writeInitialContent(tx, copiedId, body);
+            recordAgentVersion(tx, copiedId, stored, user.id);
+          }
+          recordCreation(tx, receipt, copiedId);
+          mobile?.savePage(tx, copiedId, input.linkInParent);
+        },
+      });
+    } catch (err) {
+      const replay = mobile?.replay(err);
+      if (replay) return replay;
+      if (!(err instanceof TemplateReplay)) throw err;
+      req.creationReplay = true;
+      return { page: toSummary(err.page) };
+    }
+    const page = getPageMeta(db, id)!;
+    await finish(page, stored);
+    if (mobile && input.linkInParent && page.parentId) void mobile.wakeLinks();
+    return mobile?.readCommitted(db) ?? { page: toSummary(page) };
+  }
+
+  const { page, created, stored } = db.transaction(
+    (tx) =>
+      recheckRequest(tx, req, () => {
+        const previous = findCreation(tx, receipt);
+        if (previous) return { page: previous, created: false, stored: null };
+        checkDestination(tx);
+        const page = insertPage(tx, newUnreservedPageId(tx), user.id, { ...input, pageType: type });
+        const stored = body ? writeInitialContent(tx, page.id, body) : null;
+        if (stored) recordAgentVersion(tx, page.id, stored, user.id);
+        recordCreation(tx, receipt, page.id);
+        return { page, created: true, stored };
+      }),
+    { behavior: "immediate" },
+  );
+  req.creationReplay = !created;
+  if (created) await finish(page, stored);
+  return { page: toSummary(page) };
+}
+
+/** Content sent through the API: `markdown`, or `content` as the editor's JSON. Null when neither is given. */
+const contentInput = (raw: unknown, userId: string, optional = false): ProseMirrorNode | null => {
+  const input = parseBody(contentBody, raw ?? {});
+  if (input.markdown !== undefined) return parseMarkdown(input.markdown);
+  if (input.content !== undefined) {
+    try {
+      return checkContent(input.content, userId);
+    } catch (e) {
+      throw new HttpError(400, "bad_content", t("error.badContent", { reason: (e as Error).message }));
+    }
+  }
+  if (optional) return null;
+  throw new HttpError(400, "invalid_input", t("error.contentMissing"));
+};
+
+export async function applyPageTemplate(req: FastifyRequest, reply: FastifyReply, contentAdmin = false) {
+  const app = req.server;
+  const db = app.db;
+  const user = requireUser(req);
+  const { templateId } = parseBody(z.object({ templateId: z.string().min(1) }), req.body);
+  const id = (req.params as { id?: string }).id ?? parseBody(z.object({ id: z.string().min(1).max(200) }), req.body).id;
+  const mobile = contentAdmin ? mobileTemplateApplication(req, reply, id) : undefined;
+  const previous = mobile?.readCommitted(db);
+  if (previous) return previous;
+  const { page, chain } = requirePageRole(db, user.id, id, "editor");
+  const { page: template } = requirePageRole(db, user.id, templateId, "viewer");
+  assertDocumentBody(page);
+  assertDocumentBody(template);
+  assertPageTypeUnspecified(req.body);
+  if (page.kind !== "page" || !template.template || template.kind !== "page" || chain.some((c) => c.id === template.id)) {
+    throw new HttpError(400, "bad_template", t("error.badTemplate"));
+  }
+  assertUnlocked(page);
+  if (mobile) await app.collab.loadingDocuments.get(page.id);
+  try {
+    await copyTree(
+      db,
+      app.collab,
+      app.config.dataDir,
+      template.id,
+      { workspaceId: page.workspaceId, parentId: page.id, position: 0, userId: user.id, onFilesCopied: app.extractor.wake, ...mobile?.copyOptions },
+      { pageId: page.id, title: page.title, icon: page.icon, cover: page.cover },
+    );
+  } catch (error) {
+    const replay = mobile?.replay(error);
+    if (replay) return replay;
+    throw error;
+  }
+  return { ok: true };
+}

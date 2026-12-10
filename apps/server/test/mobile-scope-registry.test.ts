@@ -4,6 +4,7 @@ import { MOBILE_CLIENT_ID } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { pages } from "../src/db/schema.js";
 import { devicePolicy, validateMobileScope, type MobileRouteScope } from "../src/mobile/access/registry.js";
+import { contentAdminCompatibility } from "../src/mobile/parity/content-admin/inventory.js";
 import { accountAdminCompatibility } from "../src/mobile/parity/account-admin/inventory.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
@@ -205,7 +206,8 @@ it("validates all registered declarations and rejects an unknown guest parity ro
     const policy = devicePolicy(registered);
     // These fixed legacy routes run the handler checks documented at accountAdminCompatibility.
     const legacyInstance = policy?.kind === "instance" && (key === "GET /api/capabilities" || accountAdminCompatibility.has(key));
-    if (policy && !legacyInstance && !legacyAccountParams.has(key)) {
+    const contentResource = contentAdminCompatibility.has(key) && url.includes(":");
+    if (policy && !legacyInstance && !legacyAccountParams.has(key) && !contentResource) {
       const checked = validateMobileScope(url, policy);
       expect(checked).toEqual(policy);
       expect(checked.methods).toContain(method);

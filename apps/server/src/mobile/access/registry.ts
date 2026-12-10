@@ -2,6 +2,7 @@ import { PAGE_ROLES, atLeast, mobileStepUpActionClass } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { accountAdminCompatibility, type AccountAdminPolicy } from "../parity/account-admin/inventory.js";
+import { contentAdminCompatibility } from "../parity/content-admin/inventory.js";
 import { mobileActionBrowserRoutes, mobileOperationHandler, mobileOperations, type MobileOperation } from "./operations.js";
 
 const method = z.enum(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
@@ -63,6 +64,7 @@ const self = {
 } as const;
 // S02 browser handlers keep their original authentication and ownership checks. Only these exact routes can share admission.
 const compatibility = new Map<string, RegisteredMobileScope>([
+  ...contentAdminCompatibility,
   ...accountAdminCompatibility,
   ["POST /api/mobile/v1/account/step-up/browser", { credentials: "legacy" }],
   [
@@ -251,6 +253,9 @@ export function registerMobileScopeRegistry(app: FastifyInstance) {
     }
     for (const [key, policies] of declared) {
       if (policies.size !== 1 || !policies.has(JSON.stringify(scopes.get(key)))) throw new Error(`Mobile scope without a matching registered route: ${key}`);
+    }
+    for (const key of contentAdminCompatibility.keys()) {
+      if (!scopes.has(key)) throw new Error(`Content administration policy names an unknown route: ${key}`);
     }
     for (const key of accountAdminCompatibility.keys()) {
       if (!scopes.has(key)) throw new Error(`Account and administration policy names an unknown route: ${key}`);

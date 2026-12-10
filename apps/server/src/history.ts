@@ -1,10 +1,13 @@
-import { isTypedPage } from "./page-types.js";
+import { assertDocumentBody, assertPageTypeUnspecified, isTypedPage } from "./page-types.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import type { PageVersion } from "@nibloft/shared";
-import type { Db, DbLike } from "./db/index.js";
+import type { DbLike } from "./db/index.js";
 import { pages, pageSnapshots, users } from "./db/schema.js";
 import type { ProseMirrorNode } from "./collab.js";
+import { notFound } from "./http.js";
+import { assertUnlocked } from "./locks.js";
+import { requirePageRole } from "./permissions.js";
 import { currentTokenScope } from "./api-tokens.js";
 
 /** Minimum time between two versions made while editing. */
@@ -69,8 +72,8 @@ export function pruneSnapshots(db: DbLike, pageId: string, now = new Date()) {
       .run();
 }
 
-export function listVersions(db: Db, pageId: string): PageVersion[] {
-  const rows = db
+export function listVersions(db: DbLike, pageId: string, page?: { offset: number; limit: number }): PageVersion[] {
+  const query = db
     .select({
       id: pageSnapshots.id,
       createdAt: pageSnapshots.createdAt,
@@ -81,8 +84,8 @@ export function listVersions(db: Db, pageId: string): PageVersion[] {
     })
     .from(pageSnapshots)
     .where(eq(pageSnapshots.pageId, pageId))
-    .orderBy(desc(pageSnapshots.createdAt))
-    .all();
+    .orderBy(...(page ? [desc(pageSnapshots.createdAt), desc(pageSnapshots.id)] : [desc(pageSnapshots.createdAt)]));
+  const rows = page ? query.limit(page.limit).offset(page.offset).all() : query.all();
   const ids = [...new Set(rows.flatMap((r) => r.authors))];
   const names = new Map(
     ids.length
@@ -110,10 +113,31 @@ export function recordAgentVersion(db: DbLike, pageId: string, content: ProseMir
   if (scope) recordSnapshot(db, pageId, { content, authors: [userId], agent: scope.name, force: true });
 }
 
-export function getSnapshot(db: Db, pageId: string, id: string) {
+export function getSnapshot(db: DbLike, pageId: string, id: string) {
   return db
     .select()
     .from(pageSnapshots)
     .where(and(eq(pageSnapshots.pageId, pageId), eq(pageSnapshots.id, id)))
     .get();
+}
+
+export function requireHistoryPage(db: DbLike, userId: string, id: string, minimum: "viewer" | "editor") {
+  const { page } = requirePageRole(db, userId, id, minimum);
+  assertDocumentBody(page);
+  return page;
+}
+
+export function prepareHistoryRestore(db: DbLike, userId: string, id: string, versionId: string, body: unknown) {
+  const page = requireHistoryPage(db, userId, id, "editor");
+  assertPageTypeUnspecified(body);
+  if (page.kind === "database") throw notFound();
+  assertUnlocked(page);
+  const snapshot = getSnapshot(db, id, versionId);
+  if (!snapshot) throw notFound();
+  return { page, snapshot };
+}
+
+export function finishHistoryRestore(db: DbLike, id: string, userId: string, snapshot: NonNullable<ReturnType<typeof getSnapshot>>) {
+  db.update(pages).set({ title: snapshot.title, updatedAt: new Date(), updatedBy: userId }).where(eq(pages.id, id)).run();
+  recordSnapshot(db, id, { content: snapshot.content as ProseMirrorNode, authors: [userId], force: true, restoredFrom: snapshot.createdAt });
 }

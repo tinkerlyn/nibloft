@@ -1,3 +1,4 @@
+import { admittedContent } from "./content-admin-inventory.js";
 import { admittedAccountAdmin, sensitiveAccountAdmin } from "./account-admin-inventory.js";
 import { writeFileSync } from "node:fs";
 import type { FastifyInstance, HTTPMethods } from "fastify";
@@ -135,6 +136,7 @@ it("checks device admission alongside the legacy compatibility table", async () 
     if (!allowed.has(key)) allowed.set(key, sensitiveAccountAdmin.has(key) ? "403:step_up_required" : "device");
   }
   for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? "404:not_found" : "device");
+  for (const key of admittedContent) allowed.set(key, "device");
   for (const [label, columns] of Object.entries(table)) {
     const expected = allowed.get(label) ?? (label.startsWith("HEAD ") ? "403" : "403:mobile_route_not_allowed");
     for (const credential of ["device", "deviceCookie"]) expect(columns.split(" ")).toContain(`${credential}=${expected}`);

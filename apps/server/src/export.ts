@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import { Readable } from "node:stream";
 import path from "node:path";
-import { inArray } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import yazl from "yazl";
 import {
   applyView,
@@ -35,6 +35,7 @@ import { attachments, pages } from "./db/schema.js";
 import { frontMatter, toMarkdown } from "./markdown.js";
 import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
 import { listDescendants, type PageMeta } from "./pages.js";
+import { checkDatabaseExport, type mobileExport } from "./mobile/parity/content-admin/interchange.js";
 import { getPageRole, requirePageRole } from "./permissions.js";
 
 // --- Cell values ------------------------------------------------------------------------------
@@ -193,11 +194,28 @@ function portableCell(prop: DatabaseProperty, value: CellValue): unknown {
  * databases are "Titre.csv" (+ .json) with their rows as pages, attached files go in "fichiers/".
  * Only pages the user can read are included.
  */
-export async function exportPagesZip(db: Db, dataDir: string, userId: string, roots: PageMeta[]) {
+export async function exportPagesZip(
+  db: Db,
+  dataDir: string,
+  userId: string,
+  roots: PageMeta[],
+  mobile?: ReturnType<typeof mobileExport>,
+  scope: "page" | "workspace" = "page",
+) {
+  const referenced = new Set<string>();
+  const track = (canRead: (id: string) => boolean) => (id: string) => {
+    if (!canRead(id)) return false;
+    if (mobile) {
+      referenced.add(id);
+      if (referenced.size > mobile.pages) mobile.tooLarge();
+    }
+    return true;
+  };
   const all = new Map<string, PageMeta>();
   for (const root of roots) {
     all.set(root.id, root);
-    for (const p of listDescendants(db, root.id)) all.set(p.id, p);
+    const scan = mobile && scope === "page" ? { scanLimit: mobile.pages - all.size, onLimit: mobile.tooLarge } : undefined;
+    for (const p of listDescendants(db, root.id, scan)) all.set(p.id, p);
   }
   // A page shared alone can sit under a page the user can't open: its subtree is cut there.
   // The content of synced blocks is written in the pages that show them, not as pages of its own.
@@ -227,6 +245,8 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
       for (let i = 2; names(name).some((entry) => used.has(pathKey(entry))); i++) name = `${base} (${i})`;
       for (const entry of names(name)) used.add(pathKey(entry));
       const dir = parentDir ? `${parentDir}/${name}` : name;
+      // Count only entries connected to a readable root, before loading their contents.
+      if (mobile && paths.size >= mobile.pages) mobile.tooLarge();
       paths.set(p.id, dir);
       place(dir, children.get(p.id) ?? []);
     }
@@ -234,14 +254,18 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
   place("", children.get(null) ?? []);
 
   const ids = [...paths.keys()];
-  const files = ids.length
-    ? db
-        .select()
-        .from(attachments)
-        .where(inArray(attachments.pageId, ids))
-        .all()
-        .filter((file) => !isTypedPage(readable.get(file.pageId)!))
-    : [];
+  if (mobile && ids.length) {
+    const size = db.get<{ bytes: number }>(sql`
+      SELECT coalesce(sum(coalesce(length(cast(content_json AS blob)), 0) + coalesce(length(cast(props AS blob)), 0)), 0) AS bytes
+      FROM pages WHERE ${inArray(pages.id, ids)}
+    `)!;
+    if (size.bytes > 32 * 1024 * 1024) mobile.tooLarge();
+  }
+  const filePageIds = ids.filter((id) => !isTypedPage(readable.get(id)!));
+  const fileQuery = db.select().from(attachments).where(inArray(attachments.pageId, filePageIds));
+  const files = !filePageIds.length ? [] : mobile ? fileQuery.limit(mobile.attachments + 1).all() : fileQuery.all();
+  if (mobile && files.length > mobile.attachments) mobile.tooLarge();
+  for (const f of files) mobile?.countBytes(f.size);
   const filePaths = new Map(
     files.map((f) => [f.id, `${attachmentFolder}/${containsFilePages ? f.id : f.id.slice(0, 8)}-${safeName(f.filename, t("export.file"))}`]),
   );
@@ -254,6 +278,13 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
 
   const zip = new yazl.ZipFile();
   const stream = zip.outputStream as Readable;
+  const addText = (content: string, name: string) => {
+    const bytes = Buffer.from(content);
+    mobile?.countBytes(bytes.length, true);
+    zip.addBuffer(bytes, name);
+  };
+  const canReadDatabase = track(canReadAs(db, userId));
+  const canReadBlock = track(canReadSynced(db, userId));
   const originals: { entry: FileInterchangeEntry; original: ReturnType<typeof getOriginalPdf> }[] = [];
   const fileOf = (p: PageMeta) => `${paths.get(p.id)}.${p.kind === "database" ? "csv" : "md"}`;
   const relative = (from: string, to: string) => path.posix.relative(path.posix.dirname(from), to);
@@ -262,7 +293,8 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
     let data = databases.get(id);
     if (!data) {
       const page = readable.get(id)!;
-      databases.set(id, (data = loadDatabase(db, page, getPageRole(db, userId, id)!, canReadAs(db, userId))));
+      if (mobile) checkDatabaseExport(db, id);
+      databases.set(id, (data = loadDatabase(db, page, getPageRole(db, userId, id)!, canReadDatabase)));
     }
     return data;
   };
@@ -272,8 +304,8 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
     const file = fileOf(p);
     if (p.kind === "database") {
       const data = databaseOf(p.id);
-      zip.addBuffer(Buffer.from(databaseCsv(data)), file);
-      zip.addBuffer(Buffer.from(JSON.stringify(databaseJson(data), null, 2)), `${paths.get(p.id)}.json`);
+      addText(databaseCsv(data), file);
+      addText(JSON.stringify(databaseJson(data), null, 2), `${paths.get(p.id)}.json`);
       continue;
     }
     const links = {
@@ -312,7 +344,7 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
       if (source) {
         const properties = listProperties(db, p.parentId);
         const row = toRow(source, properties);
-        const { related, rollupTargets } = enrichRows(db, properties, [row], canReadAs(db, userId));
+        const { related, rollupTargets } = enrichRows(db, properties, [row], canReadDatabase);
         const people = collectPeople(db, properties, [row], rollupTargets);
         rowMeta(row, { properties, related, rollupTargets, people });
       }
@@ -320,6 +352,7 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
     let originalPath: string | undefined;
     if (p.pageType === "file") {
       const original = getOriginalPdf(db, p.id);
+      mobile?.countBytes(original.size);
       originalPath = `${primaryFolder}/${original.id}-${safeName(path.win32.basename(original.filename).replace(/\.pdf$/i, ""), "original")}.pdf`;
       originals.push({
         original,
@@ -336,12 +369,12 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
     }
     const json = content.get(p.id)?.json as ProseMirrorNode | null;
     if (Object.keys(overlapping).length) meta.rowProperties = overlapping;
-    let body = typed ? t("export.typedPageStub") : toMarkdown(json ? inlineSyncedBlocks(db, json, canReadSynced(db, userId)) : null, links);
+    let body = typed ? t("export.typedPageStub") : toMarkdown(json ? inlineSyncedBlocks(db, json, canReadBlock) : null, links);
     if (originalPath) {
       const url = relative(file, originalPath).split("/").map(encodeURIComponent).join("/");
       body = `[${t("export.fileOriginal")}](<${url}>)`;
     }
-    zip.addBuffer(Buffer.from(`${frontMatter(meta)}\n# ${p.title || t("common.untitled")}\n\n${body}\n`), file);
+    addText(`${frontMatter(meta)}\n# ${p.title || t("common.untitled")}\n\n${body}\n`, file);
   }
   // Read one after the other while the zip is written, from the data folder or the bucket. A file gone missing is
   // left empty.
@@ -373,13 +406,18 @@ export async function exportPagesZip(db: Db, dataDir: string, userId: string, ro
       for (const { original } of originals) await verifyOriginalPdf(store, original, path.join(staging, original.id));
       for (const [index, id] of surfaces.entries()) {
         const staged = path.join(staging, "surface-" + index + ".json");
-        stageSurfaceArchive(db, userId, id, staged);
+        stageSurfaceArchive(db, userId, id, staged, mobile?.countBytes);
         zip.addFile(staged, paths.get(id)! + SURFACE_ARCHIVE_SUFFIX);
       }
       // Permissions are checked again after the asynchronous staging, immediately before sending the archive.
+      mobile?.authorize();
       for (const id of ids) requirePageRole(db, userId, id, "viewer");
+      for (const id of referenced) requirePageRole(db, userId, id, "viewer");
       for (const { entry, original } of originals) zip.addFile(path.join(staging, original.id), entry.path, { compress: false });
-      if (originals.length) zip.addBuffer(manifest, FILE_INTERCHANGE_MANIFEST);
+      if (originals.length) {
+        mobile?.countBytes(manifest.length, true);
+        zip.addBuffer(manifest, FILE_INTERCHANGE_MANIFEST);
+      }
     } catch (error) {
       cleanup();
       throw error;

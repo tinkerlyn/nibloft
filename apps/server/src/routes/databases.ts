@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   createDatabaseInput,
@@ -54,7 +54,7 @@ import {
   rowResponse,
   findView,
   viewScope,
-  listRowTemplates,
+  findRowTemplate,
   loadDatabase,
   syncTwin,
   toRow,
@@ -85,6 +85,9 @@ import {
 } from "../row-creation.js";
 import { assertJsonPageType, creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { checkRoleLinks, roleTwin, setStructure } from "../subitems.js";
+import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
+import { contentWrite } from "../mobile/parity/content-admin/requests.js";
+import { checkDatabaseExport, mobileExport } from "../mobile/parity/content-admin/interchange.js";
 
 /** Content-Disposition header of a download, with a non-ASCII-safe file name. */
 export function attachmentHeader(filename: string) {
@@ -454,143 +457,45 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   // --- Rows ---
 
-  app.post<{ Params: { id: string } }>("/:id/rows", async (req, reply) => {
-    const user = requireUser(req);
-    const raw = req.body as { pageType?: unknown; markdown?: unknown; content?: unknown } | null;
-    const type = declaredPageType(raw);
-    const input = parseBody(createRowInput, type === "file" ? { ...raw, pageType: undefined } : raw);
-    const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown.slice(0, 2_000_000) : undefined;
-    const databaseId = req.params.id;
-    const offline = offlineSurfaceCreate(req, type, user.id, databaseId);
-    const key = offline ? undefined : readCreationKey(req);
-    const receipt = key ? creationReceipt(user.id, key, { route: "row", databaseId, ...input, pageType: type, markdown }) : undefined;
-    const replay = (page: { id: string; parentId: string | null }) => {
-      req.creationReplay = true;
-      return rowResponse(db, user.id, page.parentId ?? databaseId, page.id);
-    };
-
-    if (offline) {
-      const notify = !fromAutomation(req);
-      const response = db.transaction((tx) => recheckRequest(tx, req, () => createOfflineSurfaceRow(tx, offline, databaseId, input, notify)), {
-        behavior: "immediate",
-      });
-      req.creationReplay = response.replayed;
-      if (!response.replayed && notify) await dispatchSurfaceRowCreation(app, req);
-      return rowResponse(db, user.id, databaseId, response.id);
-    }
-
-    const previous = findCreation(db, receipt);
-    if (previous) return replay(previous);
-    let id: string = newUnreservedPageId(db);
-    let stored: ProseMirrorNode | null = null;
-    const newRow: NewRow = { ...input, pageType: type, databaseId, userId: user.id, id };
-    const { page: database } = requireDatabase(db, user.id, databaseId, "editor");
-    assertJsonPageType(db, type, input.templateId, database.workspaceId);
-    if (type && type !== "document" && (raw?.markdown !== undefined || raw?.content !== undefined))
-      throw new HttpError(400, "validation", t("error.typedCreateContent"));
-    const templateId = input.templateId === undefined && !type ? database.defaultTemplateId : input.templateId;
-    const template = templateId ? listRowTemplates(db, databaseId).find((tpl) => tpl.id === templateId) : undefined;
-    if (input.templateId && !template) throw notFound();
-    const body = markdown ? parseMarkdown(markdown) : null;
-    const finish = (tx: DbLike, pageId: string) => {
-      if (body) {
-        stored = writeInitialContent(tx, pageId, body);
-        recordAgentVersion(tx, pageId, stored, user.id);
-      }
-      recordCreation(tx, receipt, pageId);
-      if (!fromAutomation(req)) queueRowCreation(tx, databaseId, pageId);
-    };
-
-    if (template) {
-      // A template can include files: recheck the receipt and row inputs after copying them, in its commit.
-      prepareRow(db, newRow);
-      class TemplateReplay extends Error {
-        constructor(readonly page: { id: string; parentId: string | null }) {
-          super();
-        }
-      }
-      try {
-        id = await copyTree(db, app.collab, app.config.dataDir, template.id, {
-          workspaceId: database.workspaceId,
-          parentId: databaseId,
-          position: nextPosition(db, database.workspaceId, databaseId),
-          userId: user.id,
-          onFilesCopied: app.extractor.wake,
-          onCreate(tx, copiedId) {
-            recheckActiveMobileOperation(tx, req);
-            const previous = findCreation(tx, receipt);
-            if (previous) throw new TemplateReplay(previous);
-            if (!listRowTemplates(tx, databaseId).some((tpl) => tpl.id === template.id)) throw notFound();
-            const row = { ...newRow, id: copiedId };
-            const { properties, values, title } = prepareRow(tx, row);
-            const copy = tx.select({ props: pages.props, title: pages.title }).from(pages).where(eq(pages.id, copiedId)).get()!;
-            const props = { ...(copy.props ?? {}) } as Record<string, CellValue>;
-            for (const [k, v] of Object.entries(values)) {
-              if (v === null) delete props[k];
-              else props[k] = v;
-            }
-            for (const p of inaccessibleRelations(tx, user.id, properties, props)) delete props[p.id];
-            checkRoleLinks(tx, databaseId, properties, copiedId, props);
-            tx.update(pages)
-              .set({ props, title: title ?? input.title ?? copy.title })
-              .where(eq(pages.id, copiedId))
-              .run();
-            finishRow(tx, row, properties, props);
-            finish(tx, copiedId);
-          },
-        });
-      } catch (err) {
-        if (err instanceof TemplateReplay) return replay(err.page);
-        throw err;
-      }
-    } else {
-      const previous = db.transaction(
-        (tx) =>
-          recheckRequest(tx, req, () => {
-            const previous = findCreation(tx, receipt);
-            if (previous) return previous;
-            const { page: liveDatabase } = requireDatabase(tx, user.id, databaseId, "editor");
-            assertJsonPageType(tx, type, input.templateId, liveDatabase.workspaceId);
-            id = newUnreservedPageId(tx);
-            const page = insertRow(tx, { ...newRow, id });
-            initJsonBody(tx, page);
-            finish(tx, id);
-            return undefined;
-          }),
-        { behavior: "immediate" },
-      );
-      if (previous) return replay(previous);
-    }
-    if (stored) app.collab.storeHooks.onStored?.(id, stored);
-    if (!fromAutomation(req)) {
-      const dispatch = app.automations.drainRowCreations().catch((err) => req.log.warn({ err }, "Couldn't dispatch a row creation"));
-      await Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
-    }
-    if (key) reply.code(201);
-    return rowResponse(db, user.id, databaseId, id);
-  });
+  app.post<{ Params: { id: string } }>("/:id/rows", createDatabaseRow);
 
   // --- Row templates ---
 
   // A new, empty template; it is then edited like a row.
-  app.post<{ Params: { id: string } }>("/:id/templates", async (req) => {
+  app.post<{ Params: { id: string } }>("/:id/templates", async (req, reply) => {
     const user = requireUser(req);
-    const { page: database } = requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
-    assertDocumentCreation(db, req.body);
-    const id = randomUUID();
-    db.insert(pages)
-      .values({ id, kind: "row", template: true, workspaceId: database.workspaceId, parentId: database.id, title: "", props: {}, createdBy: user.id })
-      .run();
-    return { template: { id, title: "", icon: null } };
+    const guard = (tx: DbLike) => requireDatabase(tx, user.id, req.params.id, "editor", { structure: true });
+    return contentWrite(
+      req,
+      reply,
+      (tx) => {
+        const { page: database } = guard(tx);
+        assertDocumentCreation(tx, req.body);
+        const id = randomUUID();
+        tx.insert(pages)
+          .values({ id, kind: "row", template: true, workspaceId: database.workspaceId, parentId: database.id, title: "", props: {}, createdBy: user.id })
+          .run();
+        return { template: { id, title: "", icon: null } };
+      },
+      guard,
+    );
   });
 
-  app.put<{ Params: { id: string } }>("/:id/default-template", async (req) => {
+  app.put<{ Params: { id: string } }>("/:id/default-template", async (req, reply) => {
     const user = requireUser(req);
     const { templateId } = parseBody(z.object({ templateId: z.string().min(1).nullable() }), req.body);
-    requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
-    if (templateId && !listRowTemplates(db, req.params.id).some((tpl) => tpl.id === templateId)) throw notFound();
-    db.update(pages).set({ defaultTemplateId: templateId }).where(eq(pages.id, req.params.id)).run();
-    return { ok: true };
+    const guard = (tx: DbLike) => requireDatabase(tx, user.id, req.params.id, "editor", { structure: true });
+    return contentWrite(
+      req,
+      reply,
+      (tx) => {
+        guard(tx);
+        if (templateId && !findRowTemplate(tx, req.params.id, templateId)) throw notFound();
+        tx.update(pages).set({ defaultTemplateId: templateId }).where(eq(pages.id, req.params.id)).run();
+        return { ok: true };
+      },
+      guard,
+    );
   });
 
   app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) => {
@@ -759,78 +664,224 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { id: string }; Querystring: { viewId?: string; format?: string; sep?: string } }>("/:id/export", async (req, reply) => {
     const user = requireUser(req);
+    const mobile = mobileExport(req, reply);
     const { page, role } = requireDatabase(db, user.id, req.params.id, "viewer");
+    if (mobile) checkDatabaseExport(db, page.id);
     const data = loadDatabase(db, page, role, canReadAs(db, user.id));
     // A linked view's view is exported as well.
     const extra = req.query.viewId && !data.views.some((v) => v.id === req.query.viewId) ? findView(db, page.id, req.query.viewId) : undefined;
-    if (extra) data.views.push(extra);
+    if (extra) {
+      if (mobile) {
+        const owner = db.select({ id: databaseViews.ownerPageId }).from(databaseViews).where(eq(databaseViews.id, extra.id)).get()?.id;
+        if (owner) requirePageRole(db, user.id, owner, "viewer");
+      }
+      data.views.push(extra);
+    }
     const name = safeName(page.title);
     if (req.query.format === "json") {
+      const body = JSON.stringify(databaseJson(data, req.query.viewId), null, 2);
+      mobile?.countBytes(Buffer.byteLength(body), true);
       return reply
         .header("content-type", "application/json; charset=utf-8")
         .header("content-disposition", attachmentHeader(`${name}.json`))
-        .send(JSON.stringify(databaseJson(data, req.query.viewId), null, 2));
+        .send(body);
     }
+    const csv = databaseCsv(data, req.query.viewId, req.query.sep === "semicolon" ? ";" : ",");
+    mobile?.countBytes(Buffer.byteLength(csv), true);
     return reply
       .header("content-type", "text/csv; charset=utf-8")
       .header("content-disposition", attachmentHeader(`${name}.csv`))
-      .send(databaseCsv(data, req.query.viewId, req.query.sep === "semicolon" ? ";" : ","));
+      .send(csv);
   });
 
-  app.post<{ Params: { id: string } }>("/:id/import", async (req) => {
+  app.post<{ Params: { id: string } }>("/:id/import", async (req, reply) => {
     const user = requireUser(req);
     const input = parseBody(z.object({ csv: z.string().min(1), createColumns: z.boolean().default(true) }), req.body);
     // An import may add columns and options: not into a locked database.
-    const { page: database } = requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
-    assertDocumentCreation(db, req.body);
-    const csv = parseCsv(input.csv);
-    if (csv.length < 2) throw new HttpError(400, "empty_csv", t("error.emptyCsv"));
-    if (csv.length - 1 > IMPORT_MAX_ROWS) throw new HttpError(400, "too_many_rows", t("error.tooManyRows", { max: IMPORT_MAX_ROWS }));
-    const properties = listProperties(db, database.id);
-    const plan = planImport(db, properties, csv, {
-      createColumns: input.createColumns,
-      canLink: (p) => canWriteRelation(db, user.id, p),
-    });
-    db.transaction((tx) => {
-      let position =
-        (tx
-          .select({ max: max(databaseProperties.position) })
-          .from(databaseProperties)
-          .where(eq(databaseProperties.databaseId, database.id))
-          .get()?.max ?? -1) + 1;
-      const newIds = new Map<string, string>();
-      for (const c of plan.newColumns) {
-        const id = randomUUID();
-        newIds.set(`new:${c.index}`, id);
-        tx.insert(databaseProperties).values({ id, databaseId: database.id, name: c.name, type: c.type, config: c.config, position: position++ }).run();
-      }
-      for (const [propId, options] of plan.options) {
-        const prop = properties.find((p) => p.id === propId)!;
-        tx.update(databaseProperties)
-          .set({ config: { ...prop.config, options } })
-          .where(eq(databaseProperties.id, propId))
-          .run();
-      }
-      let rowPosition = nextPosition(db, database.workspaceId, database.id);
-      for (const row of plan.rows) {
-        const values = Object.fromEntries(Object.entries(row.values).map(([k, v]) => [newIds.get(k) ?? k, v]));
-        const id = randomUUID();
-        tx.insert(pages)
-          .values({
-            id,
-            kind: "row",
-            workspaceId: database.workspaceId,
-            parentId: database.id,
-            title: row.title,
-            props: values,
-            position: rowPosition++,
-            createdBy: user.id,
-          })
-          .run();
-        for (const p of properties) if (p.type === "relation" && values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);
-      }
-    });
-    assignUniqueIds(db, database.id);
-    return { imported: plan.rows.length, createdColumns: plan.newColumns.map((c) => c.name), ignoredColumns: plan.ignored };
+    const guard = (tx: DbLike) => requireDatabase(tx, user.id, req.params.id, "editor", { structure: true });
+    return contentWrite(
+      req,
+      reply,
+      (connection) => {
+        const { page: database } = guard(connection);
+        assertDocumentCreation(connection, req.body);
+        const csv = parseCsv(input.csv);
+        if (csv.length < 2) throw new HttpError(400, "empty_csv", t("error.emptyCsv"));
+        if (csv.length - 1 > IMPORT_MAX_ROWS) throw new HttpError(400, "too_many_rows", t("error.tooManyRows", { max: IMPORT_MAX_ROWS }));
+        const properties = listProperties(connection, database.id);
+        const plan = planImport(connection, properties, csv, {
+          createColumns: input.createColumns,
+          canLink: (p) => canWriteRelation(connection, user.id, p),
+        });
+        connection.transaction((tx) => {
+          let position =
+            (tx
+              .select({ max: max(databaseProperties.position) })
+              .from(databaseProperties)
+              .where(eq(databaseProperties.databaseId, database.id))
+              .get()?.max ?? -1) + 1;
+          const newIds = new Map<string, string>();
+          for (const c of plan.newColumns) {
+            const id = randomUUID();
+            newIds.set(`new:${c.index}`, id);
+            tx.insert(databaseProperties).values({ id, databaseId: database.id, name: c.name, type: c.type, config: c.config, position: position++ }).run();
+          }
+          for (const [propId, options] of plan.options) {
+            const prop = properties.find((p) => p.id === propId)!;
+            tx.update(databaseProperties)
+              .set({ config: { ...prop.config, options } })
+              .where(eq(databaseProperties.id, propId))
+              .run();
+          }
+          let rowPosition = nextPosition(tx, database.workspaceId, database.id);
+          for (const row of plan.rows) {
+            const values = Object.fromEntries(Object.entries(row.values).map(([k, v]) => [newIds.get(k) ?? k, v]));
+            const id = randomUUID();
+            tx.insert(pages)
+              .values({
+                id,
+                kind: "row",
+                workspaceId: database.workspaceId,
+                parentId: database.id,
+                title: row.title,
+                props: values,
+                position: rowPosition++,
+                createdBy: user.id,
+              })
+              .run();
+            for (const p of properties) if (p.type === "relation" && values[p.id]) syncTwin(tx, p, id, [], values[p.id] as string[]);
+          }
+        });
+        assignUniqueIds(connection, database.id);
+        return { imported: plan.rows.length, createdColumns: plan.newColumns.map((c) => c.name), ignoredColumns: plan.ignored };
+      },
+      guard,
+    );
   });
 };
+
+export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply, contentAdmin = false) {
+  const app = req.server;
+  const db = app.db;
+  const user = requireUser(req);
+  const raw = req.body as { pageType?: unknown; markdown?: unknown; content?: unknown } | null;
+  const type = declaredPageType(raw);
+  const input = parseBody(createRowInput, type === "file" ? { ...raw, pageType: undefined } : raw);
+  const markdown = typeof raw?.markdown === "string" && raw.markdown.trim() ? raw.markdown.slice(0, 2_000_000) : undefined;
+  const databaseId = (req.params as { id?: string }).id ?? parseBody(z.object({ databaseId: z.string().min(1).max(200) }), req.query).databaseId;
+  const offline = offlineSurfaceCreate(req, type, user.id, databaseId);
+  const mobile = contentAdmin ? mobileRowTemplateReceipt(req, reply, databaseId) : undefined;
+  if (mobile && offline) throw new HttpError(400, "bad_template", t("error.badTemplate"));
+  const key = offline || mobile ? undefined : readCreationKey(req);
+  const receipt = key ? creationReceipt(user.id, key, { route: "row", databaseId, ...input, pageType: type, markdown }) : undefined;
+  const replay = (page: { id: string; parentId: string | null }) => {
+    req.creationReplay = true;
+    return rowResponse(db, user.id, page.parentId ?? databaseId, page.id);
+  };
+
+  if (offline) {
+    const notify = !fromAutomation(req);
+    const response = db.transaction((tx) => recheckRequest(tx, req, () => createOfflineSurfaceRow(tx, offline, databaseId, input, notify)), {
+      behavior: "immediate",
+    });
+    req.creationReplay = response.replayed;
+    if (!response.replayed && notify) await dispatchSurfaceRowCreation(app, req);
+    return rowResponse(db, user.id, databaseId, response.id);
+  }
+
+  const saved = mobile?.readCommitted(db);
+  if (saved) return replay(saved);
+  const previous = findCreation(db, receipt);
+  if (previous) return replay(previous);
+  let id: string = newUnreservedPageId(db);
+  let stored: ProseMirrorNode | null = null;
+  const newRow: NewRow = { ...input, pageType: type, databaseId, userId: user.id, id };
+  const { page: database } = requireDatabase(db, user.id, databaseId, "editor");
+  assertJsonPageType(db, type, input.templateId, database.workspaceId);
+  if (type && type !== "document" && (raw?.markdown !== undefined || raw?.content !== undefined))
+    throw new HttpError(400, "validation", t("error.typedCreateContent"));
+  const templateId = input.templateId === undefined && !type ? database.defaultTemplateId : input.templateId;
+  const template = templateId ? findRowTemplate(db, databaseId, templateId) : undefined;
+  if ((input.templateId || mobile) && !template) throw notFound();
+  const body = markdown ? parseMarkdown(markdown) : null;
+  const finish = (tx: DbLike, pageId: string) => {
+    if (body) {
+      stored = writeInitialContent(tx, pageId, body);
+      recordAgentVersion(tx, pageId, stored, user.id);
+    }
+    recordCreation(tx, receipt, pageId);
+    mobile?.saveRow(tx, pageId, databaseId);
+    if (!fromAutomation(req)) queueRowCreation(tx, databaseId, pageId);
+  };
+
+  if (template) {
+    // A template can include files: recheck the receipt and row inputs after copying them, in its commit.
+    prepareRow(db, newRow);
+    class TemplateReplay extends Error {
+      constructor(readonly page: { id: string; parentId: string | null }) {
+        super();
+      }
+    }
+    try {
+      id = await copyTree(db, app.collab, app.config.dataDir, template.id, {
+        workspaceId: database.workspaceId,
+        parentId: databaseId,
+        position: nextPosition(db, database.workspaceId, databaseId),
+        userId: user.id,
+        onFilesCopied: app.extractor.wake,
+        beforeCommit: mobile?.beforeCommit,
+        onCreate(tx, copiedId) {
+          recheckActiveMobileOperation(tx, req);
+          const previous = findCreation(tx, receipt);
+          if (previous) throw new TemplateReplay(previous);
+          if (!findRowTemplate(tx, databaseId, template.id)) throw notFound();
+          const row = { ...newRow, id: copiedId };
+          const { properties, values, title } = prepareRow(tx, row);
+          const copy = tx.select({ props: pages.props, title: pages.title }).from(pages).where(eq(pages.id, copiedId)).get()!;
+          const props = { ...(copy.props ?? {}) } as Record<string, CellValue>;
+          for (const [k, v] of Object.entries(values)) {
+            if (v === null) delete props[k];
+            else props[k] = v;
+          }
+          for (const p of inaccessibleRelations(tx, user.id, properties, props)) delete props[p.id];
+          checkRoleLinks(tx, databaseId, properties, copiedId, props);
+          tx.update(pages)
+            .set({ props, title: title ?? input.title ?? copy.title })
+            .where(eq(pages.id, copiedId))
+            .run();
+          finishRow(tx, row, properties, props);
+          finish(tx, copiedId);
+        },
+      });
+    } catch (err) {
+      const saved = mobile?.replay(err);
+      if (saved) return replay(saved);
+      if (err instanceof TemplateReplay) return replay(err.page);
+      throw err;
+    }
+  } else {
+    const previous = db.transaction(
+      (tx) =>
+        recheckRequest(tx, req, () => {
+          const previous = findCreation(tx, receipt);
+          if (previous) return previous;
+          const { page: liveDatabase } = requireDatabase(tx, user.id, databaseId, "editor");
+          assertJsonPageType(tx, type, input.templateId, liveDatabase.workspaceId);
+          id = newUnreservedPageId(tx);
+          const page = insertRow(tx, { ...newRow, id });
+          initJsonBody(tx, page);
+          finish(tx, id);
+          return undefined;
+        }),
+      { behavior: "immediate" },
+    );
+    if (previous) return replay(previous);
+  }
+  if (stored) app.collab.storeHooks.onStored?.(id, stored);
+  if (!fromAutomation(req)) {
+    const dispatch = app.automations.drainRowCreations().catch((err) => req.log.warn({ err }, "Couldn't dispatch a row creation"));
+    await Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
+  }
+  if (key) reply.code(201);
+  return rowResponse(db, user.id, databaseId, id);
+}

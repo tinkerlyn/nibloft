@@ -275,34 +275,38 @@ export async function importFileInterchange(o: FileImportOptions, note: (what: s
           }
         }
         // Recheck the live target and flag, then publish the whole batch and its row values in one transaction.
-        return o.db.transaction((tx) => {
-          const target = destination(o, tx);
-          const properties = new Map<string, DatabaseProperty | null>();
-          if (target.kind === "row") {
-            for (const property of listProperties(tx, target.parentId!)) {
-              const key = cellKey(property);
-              properties.set(key, properties.has(key) ? null : property);
+        return o.db.transaction(
+          (tx) => {
+            o.authorize?.(tx);
+            const target = destination(o, tx);
+            const properties = new Map<string, DatabaseProperty | null>();
+            if (target.kind === "row") {
+              for (const property of listProperties(tx, target.parentId!)) {
+                const key = cellKey(property);
+                properties.set(key, properties.has(key) ? null : property);
+              }
             }
-          }
-          for (const { id, entry, attachment } of inputs) {
-            const values: Record<string, CellValue> = {};
-            const cells = entry.props ?? [];
-            const counts = new Map<string, number>();
-            for (const cell of cells) {
-              const key = cellKey(cell);
-              counts.set(key, (counts.get(key) ?? 0) + 1);
+            for (const { id, entry, attachment } of inputs) {
+              const values: Record<string, CellValue> = {};
+              const cells = entry.props ?? [];
+              const counts = new Map<string, number>();
+              for (const cell of cells) {
+                const key = cellKey(cell);
+                counts.set(key, (counts.get(key) ?? 0) + 1);
+              }
+              for (const cell of cells) {
+                const key = cellKey(cell);
+                const mapped = counts.get(key) === 1 ? mapCell(tx, cell, properties.get(key)) : null;
+                if (mapped) Object.assign(values, mapped);
+                else unmapped.push({ where: entry.page, item: cell.name });
+              }
+              insertFilePageRecord(tx, { ...target, id, title: entry.title, attachment, props: values });
             }
-            for (const cell of cells) {
-              const key = cellKey(cell);
-              const mapped = counts.get(key) === 1 ? mapCell(tx, cell, properties.get(key)) : null;
-              if (mapped) Object.assign(values, mapped);
-              else unmapped.push({ where: entry.page, item: cell.name });
-            }
-            insertFilePageRecord(tx, { ...target, id, title: entry.title, attachment, props: values });
-          }
-          if (target.kind === "row") assignUniqueIds(tx, target.parentId!);
-          return target.kind;
-        });
+            if (target.kind === "row") assignUniqueIds(tx, target.parentId!);
+            return target.kind;
+          },
+          o.authorize ? { behavior: "immediate" } : undefined,
+        );
       } catch (error) {
         await Promise.allSettled(attempted.map((id) => store.remove(id)));
         throw error;

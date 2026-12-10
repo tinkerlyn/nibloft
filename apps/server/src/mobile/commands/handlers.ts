@@ -20,6 +20,7 @@ import { insertRow, prepareRow, prepareRowEdit, requireRow, writeRowEdit } from 
 import { getChain, isTrashed, roleFromChain } from "../../permissions.js";
 import { reservedPageId } from "../../surface-creation.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
+import { onlineOnly } from "../parity/actions/definitions.js";
 import { preferenceCommands } from "../parity/account-admin/preferences.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, type Actor } from "./revisions.js";
 
@@ -46,7 +47,14 @@ function assertAvailable({ tx, actor, revisions }: CommandContext, id: string, b
   if (found || reservedPageId(tx, id)) throw invalidCommand(t("error.surfacePageIdUnavailable"));
 }
 
+function requireOnline(): never {
+  throw onlineOnly();
+}
+
 const handlers: Handlers = {
+  "history.restore": requireOnline,
+  "content.import": requireOnline,
+  "content.export": requireOnline,
   ...preferenceCommands,
   "page.create": (ctx, { id, payload, base }) => {
     const { tx, actor, revisions } = ctx;

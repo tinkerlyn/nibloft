@@ -1,6 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import type { DbLike } from "../../db/index.js";
+import type { Db, DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { captureRowCommand, type RowChange } from "../../automations.js";
 import { hasLinkLine, linkChildPage, unlinkChildPage } from "../../collab.js";
@@ -28,6 +28,12 @@ export function enqueueRowEffect(db: DbLike, actor: Actor, commandId: string, ch
       subscriptions,
     });
   }
+}
+
+const effectDispatch = new WeakMap<Db, () => Promise<void>>();
+
+export function wakeCommandEffects(db: Db) {
+  return effectDispatch.get(db)?.();
 }
 
 export function commandEffects(app: FastifyInstance) {
@@ -84,12 +90,14 @@ export function commandEffects(app: FastifyInstance) {
     return pending;
   }
 
+  effectDispatch.set(db, wake);
   const timer = setInterval(() => void wake(), 60_000).unref();
   app.addHook("onReady", () => {
     void wake();
   });
   app.addHook("onClose", async () => {
     clearInterval(timer);
+    effectDispatch.delete(db);
     await pending;
   });
   return { wake };

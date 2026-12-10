@@ -332,13 +332,18 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
 }
 
 /** Row templates of a database, in the order they were made. */
-export function listRowTemplates(db: DbLike, databaseId: string): RowTemplate[] {
-  return db
-    .select({ id: pages.id, title: pages.title, icon: pages.icon })
-    .from(pages)
-    .where(and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, true), isNull(pages.deletedAt)))
-    .orderBy(pages.createdAt)
-    .all();
+function rowTemplates(db: DbLike, databaseId: string, id?: string) {
+  return db.select({ id: pages.id, title: pages.title, icon: pages.icon }).from(pages)
+    .where(and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, true), isNull(pages.deletedAt), id ? eq(pages.id, id) : undefined));
+}
+
+export function listRowTemplates(db: DbLike, databaseId: string, paging?: { offset: number; limit: number }): RowTemplate[] {
+  const query = rowTemplates(db, databaseId).orderBy(pages.createdAt);
+  return paging ? query.limit(paging.limit).offset(paging.offset).all() : query.all();
+}
+
+export function findRowTemplate(db: DbLike, databaseId: string, id: string): RowTemplate | undefined {
+  return rowTemplates(db, databaseId, id).get();
 }
 
 /** Rows without a cover show the first image of their content on gallery cards. */
