@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import sharp from "sharp";
-import { fetchModeOf, sendAttachment } from "../attachments.js";
+import { fetchModeOf, insertAttachment, sendAttachment } from "../attachments.js";
 import { imageWidth, sendImageVariant } from "../image-variants.js";
 import { fileStore, streamToTemp } from "../files.js";
 import { sha256OfFile } from "../pdf.js";
@@ -59,11 +59,7 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
       // Hashed while it is still on the disk: the file reader's annotations remember which version they were made on.
       const sha256 = await sha256OfFile(source);
       const size = await store.putFile(id, source, mimeType);
-      const row = db
-        .insert(attachments)
-        .values({ id, pageId: req.params.id, filename, mimeType, size, sha256, createdBy: user.id })
-        .returning()
-        .get();
+      const row = insertAttachment(db, { id, pageId: req.params.id, filename, mimeType, size, sha256, createdBy: user.id });
       app.extractor.wake();
       return { attachment: { id: row.id, filename: row.filename, mimeType: row.mimeType, size: row.size, url: `/api/attachments/${row.id}` } };
     } finally {

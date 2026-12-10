@@ -12,6 +12,7 @@ import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { validateMobileDiscovery } from "../src/mobile/discovery.js";
+import { mobileArea as assets } from "../src/mobile/assets/index.js";
 import { makeApp, setupAdmin } from "./helpers.js";
 
 const discovery = "/api/mobile/discovery";
@@ -102,6 +103,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         changes: { deltas: true },
         commands: { pages: true, rows: true },
         documents: { snapshot: true, updates: true, changes: true },
+        assets: { manifest: true, resumableUpload: true },
         surfaces: { read: true, commands: true },
         contentAdmin: { history: true, templates: true, import: true, export: true },
         actions: {
@@ -142,8 +144,14 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     expect(changed.headers.etag).not.toBe(publicResponse.headers.etag);
     expect(changed.json().branding).toEqual({ name: "Example Notes", logoUrl: null });
     expect((await app.inject("/api/branding")).json().branding).toMatchObject(changed.json().branding);
-    expect(changed.json().pageTypes.creatable).toEqual(["document", "notebook", "whiteboard"]);
+    expect(changed.json().pageTypes.creatable).toEqual(["document", "file", "notebook", "whiteboard"]);
     expect((await admin.get("/api/capabilities")).json().pageTypes.creatable).toEqual(["document", "file", "notebook", "whiteboard"]);
+    const manifestOnly = vi.spyOn(assets, "describe").mockReturnValue({ operations: { assets: { manifest: true } } });
+    try {
+      expect((await app.inject(discovery)).json().pageTypes.creatable).toEqual(["document", "notebook", "whiteboard"]);
+    } finally {
+      manifestOnly.mockRestore();
+    }
     expect(auditCount()).toBe(before);
   } finally {
     await close(app);

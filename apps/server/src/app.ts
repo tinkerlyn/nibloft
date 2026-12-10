@@ -22,6 +22,7 @@ import type { Db } from "./db/index.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
 import { clearSignedInHint, SIGNED_IN_HINT_COOKIE } from "./routes/session-cookie.js";
 import { HttpError, notFound } from "./http.js";
+import { PdfValidationUnavailable } from "./pdf.js";
 import { guestForbidden, guestRefused, guestsAllowed, isGuest } from "./guests.js";
 import { requestLocale, withLocale } from "./i18n.js";
 import { t } from "@nibloft/shared";
@@ -449,6 +450,7 @@ export async function buildApp(opts: {
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof HttpError) {
+      if (err instanceof PdfValidationUnavailable) reply.header("retry-after", err.retryAfter);
       return reply.status(err.statusCode).send({ ...err.data, error: err.code, message: err.message });
     }
     const surface = /\/surface(?:\/|$)/.test(req.routeOptions.url ?? "");

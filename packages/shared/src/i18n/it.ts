@@ -1103,6 +1103,11 @@ export const it: Catalogue = {
     "Questo spazio è sincronizzato con un server e la sincronizzazione non supporta ancora questo tipo di pagina: crea la pagina sul server.",
   "error.pageTypeImmutable": "Il tipo di pagina viene fissato al momento della creazione.",
   "error.rowDatabaseUnavailable": "Ripristina il database originale prima di ripristinare questa riga.",
+  "error.assetManifestChanged": "I file della pagina sono cambiati. Richiedi di nuovo il manifest.",
+  "error.assetUploadIncomplete": "Mancano ancora alcuni dati. Riprendi il caricamento dalla posizione attuale.",
+  "error.assetUploadMismatch": "Il caricamento non corrisponde alla dimensione o al codice SHA-256 dichiarato.",
+  "error.assetUploadOffset": "La posizione del caricamento non è aggiornata.",
+  "error.assetStageUnavailable": "Questo caricamento non è più disponibile. Avvia un nuovo caricamento.",
   "error.fileBodyUnavailable": "Il file di questa pagina non è disponibile.",
   "error.syncPageTypesUnsupported":
     "Questo spazio contiene tipi di pagina che la sincronizzazione non supporta ancora. Aggiorna l'app desktop e il server prima di sincronizzarlo.",

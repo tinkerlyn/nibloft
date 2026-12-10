@@ -3,12 +3,12 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { t } from "@nibloft/shared";
 import { HttpError } from "./http.js";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import { attachments } from "./db/schema.js";
 import type { AttachmentRow } from "./attachments.js";
 import { fileStore, isFileId } from "./files.js";
-import { DocumentQueueFull, inspectPdf, withDocumentTool } from "./document-tools.js";
+import { inspectPdf, withDocumentTool } from "./document-tools.js";
 
 /**
  * What the file reader needs to know about an attached file besides its bytes: its SHA-256 (annotations remember which
@@ -26,27 +26,48 @@ export async function sha256OfFile(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
-const hashing = new Map<string, Promise<string | null>>();
+const hashingByDatabase = new WeakMap<Db, Map<string, Promise<string | null>>>();
 
 /**
  * The attachment's SHA-256, read from the file and kept the first time it is asked for (uploads have it already; files
  * brought by imports, copies or the desktop sync get it here). Null when the file is missing.
  */
-export function attachmentSha256(db: Db, dataDir: string, a: Pick<AttachmentRow, "id" | "sha256">): Promise<string | null> {
+export function attachmentSha256(db: Db, dataDir: string, a: Pick<AttachmentRow, "id" | "sha256">, expectedSize?: number): Promise<string | null> {
   if (a.sha256) return Promise.resolve(a.sha256);
+  let hashing = hashingByDatabase.get(db);
+  if (!hashing) {
+    hashing = new Map();
+    hashingByDatabase.set(db, hashing);
+  }
+  const jobs = hashing;
   let job = hashing.get(a.id);
   if (!job) {
     job = (async () => {
       const opened = await fileStore(dataDir).open(a.id);
       if (!opened) return null;
+      if (expectedSize !== undefined && opened.size !== expectedSize) {
+        opened.stream.destroy();
+        return null;
+      }
       const hash = createHash("sha256");
-      for await (const chunk of opened.stream) hash.update(chunk as Buffer);
+      let size = 0;
+      for await (const chunk of opened.stream as AsyncIterable<Buffer>) {
+        size += chunk.length;
+        if (expectedSize !== undefined && size > expectedSize) return null;
+        hash.update(chunk);
+      }
+      if (expectedSize !== undefined && size !== expectedSize) return null;
       const sha = hash.digest("hex");
-      db.update(attachments).set({ sha256: sha }).where(eq(attachments.id, a.id)).run();
-      return sha;
+      const saved = db
+        .update(attachments)
+        .set({ sha256: sha })
+        .where(and(eq(attachments.id, a.id), isNull(attachments.sha256)))
+        .returning()
+        .get();
+      return saved?.sha256 ?? db.select({ sha256: attachments.sha256 }).from(attachments).where(eq(attachments.id, a.id)).get()?.sha256 ?? null;
     })()
       .catch(() => null)
-      .finally(() => hashing.delete(a.id));
+      .finally(() => jobs.delete(a.id));
     hashing.set(a.id, job);
   }
   return job;
@@ -196,6 +217,14 @@ export const hasPdfHeader = (start: Uint8Array) =>
 const invalidPdf = () => new HttpError(422, "invalid_pdf", t("error.filePageUnparseable"));
 const passwordPdf = () => new HttpError(422, "invalid_pdf", t("error.filePageEncrypted"));
 
+export class PdfValidationUnavailable extends HttpError {
+  readonly retryAfter = 5;
+
+  constructor() {
+    super(503, "pdf_validation_unavailable", t("error.filePageParserUnavailable"));
+  }
+}
+
 export async function validateFilePagePdf(file: string, size: number) {
   const handle = await fs.promises.open(file, "r");
   try {
@@ -214,13 +243,17 @@ export async function validateFilePagePdf(file: string, size: number) {
     // An owner password only restricts printing or copying: such a PDF opens without one, and pdfinfo reads it. One that
     // needs a password to open makes pdfinfo fail with "Incorrect password" (below).
     const { count } = await withDocumentTool((exec) => inspectPdf(exec, file));
-    if (count === null) throw invalidPdf();
+    if (count === null) throw new PdfValidationUnavailable();
     return count;
   } catch (err) {
     if (err instanceof HttpError) throw err;
-    if (err instanceof DocumentQueueFull || (err as NodeJS.ErrnoException).code === "ENOENT")
-      throw new HttpError(503, "pdf_validation_unavailable", t("error.filePageParserUnavailable"));
-    if (/incorrect password/i.test(String((err as { stderr?: Buffer }).stderr ?? ""))) throw passwordPdf();
-    throw invalidPdf();
+    const failure = err as { code?: string | number; signal?: string | null; killed?: boolean; stderr?: Buffer };
+    // A killed process may have printed diagnostics before it stopped. Only a completed parser verdict is final.
+    if (typeof failure.code === "number" && !failure.signal && !failure.killed) {
+      const stderr = String(failure.stderr ?? "");
+      if (/incorrect password/i.test(stderr)) throw passwordPdf();
+      if (/^Syntax Error:/m.test(stderr)) throw invalidPdf();
+    }
+    throw new PdfValidationUnavailable();
   }
 }

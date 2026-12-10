@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanOrphanFiles } from "../src/attachments.js";
+import * as documentTools from "../src/document-tools.js";
 import { attachments, auditEvents, automationRuns, filePageBodies, pageCreationKeys, pages, publicLinks, rowCreationEvents } from "../src/db/schema.js";
 import { fileStore, uploadsDir } from "../src/files.js";
 import { purgeCreationKeys } from "../src/page-creation.js";
@@ -174,6 +175,19 @@ describe("File page HTTP creation", () => {
     }
     noCreation();
     expect(await clean()).toEqual([]);
+  });
+
+  it("reports a timed out PDF inspection as retryable on the browser route", async () => {
+    const inspect = vi
+      .spyOn(documentTools, "inspectPdf")
+      .mockRejectedValueOnce(Object.assign(new Error("PDF inspection timed out"), { code: null, signal: "SIGKILL", killed: true }));
+    const res = await upload("slow-pdf");
+    problem(res, 503, "pdf_validation_unavailable");
+    expect(Number(res.headers["retry-after"])).toBeGreaterThan(0);
+    noCreation();
+    expect(await clean()).toEqual([]);
+    inspect.mockRestore();
+    if (hasPdfInfo) ok(await upload("slow-pdf"), 201);
   });
 
   it.skipIf(!hasPdfInfo)("accepts a PDF with usage restrictions that opens without a password", async () => {

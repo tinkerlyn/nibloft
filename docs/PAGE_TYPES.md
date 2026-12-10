@@ -226,7 +226,7 @@ curl -i -H "Authorization: Bearer $TOKEN" -H 'Idempotency-Key: lecture_row_01' \
 | `413 file_too_large` | The file exceeds the instance upload limit. The answer carries the limit as `maxBytes`. |
 | `415 unsupported_file_type` | The uploaded bytes lack a PDF header. |
 | `422 invalid_pdf` | The PDF is truncated, cannot be parsed, or needs a password to open. A PDF whose encryption only restricts printing or copying is accepted. The translated message gives the reason. |
-| `503 pdf_validation_unavailable` | The bounded validation queue is busy, or `pdfinfo` is missing. |
+| `503 pdf_validation_unavailable` | The validation queue is busy or `pdfinfo` could not finish. Retry after the `Retry-After` delay. |
 | `500 internal` | Storage or database failure. Retry with the same key if the commit status is unknown. |
 
 ```sh

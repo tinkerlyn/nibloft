@@ -1106,6 +1106,11 @@ export const fr: Messages = {
     "Cet espace est synchronisé avec un serveur, et la synchronisation ne prend pas encore en charge ce type de page : créez la page sur le serveur.",
   "error.pageTypeImmutable": "Le type d'une page est fixé à sa création.",
   "error.rowDatabaseUnavailable": "Restaurez d'abord la base d'origine de cette ligne.",
+  "error.assetManifestChanged": "Les fichiers de cette page ont changé. Demandez à nouveau le manifeste.",
+  "error.assetUploadIncomplete": "Il manque des données. Reprenez l’envoi à la position actuelle.",
+  "error.assetUploadMismatch": "Le fichier envoyé ne correspond pas à la taille ou au SHA-256 déclaré.",
+  "error.assetUploadOffset": "La position dans le fichier a changé.",
+  "error.assetStageUnavailable": "Cet envoi n’est plus disponible. Lancez un nouvel envoi.",
   "error.fileBodyUnavailable": "Le fichier de cette page n'est pas disponible.",
   "error.syncPageTypesUnsupported":
     "Cet espace contient des types de page que la synchronisation ne prend pas encore en charge. Mettez à jour l'application de bureau et le serveur avant de le synchroniser.",

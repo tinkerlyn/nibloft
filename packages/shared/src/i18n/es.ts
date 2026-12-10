@@ -1104,6 +1104,11 @@ export const es: Catalogue = {
     "Este espacio está sincronizado con un servidor y la sincronización aún no admite este tipo de página: crea la página en el servidor.",
   "error.pageTypeImmutable": "El tipo de página se fija al crearla.",
   "error.rowDatabaseUnavailable": "Restaura la base de datos original antes de restaurar esta fila.",
+  "error.assetManifestChanged": "Los archivos de la página cambiaron. Vuelve a solicitar el manifiesto.",
+  "error.assetUploadIncomplete": "Todavía faltan datos. Reanuda la carga desde la posición actual.",
+  "error.assetUploadMismatch": "La carga no coincide con el tamaño o el SHA-256 declarado.",
+  "error.assetUploadOffset": "La posición de la carga está desactualizada.",
+  "error.assetStageUnavailable": "Esta carga ya no está disponible. Inicia una nueva carga.",
   "error.fileBodyUnavailable": "El archivo de esta página no está disponible.",
   "error.syncPageTypesUnsupported":
     "Este espacio contiene tipos de página que la sincronización aún no admite. Actualiza la aplicación de escritorio y el servidor antes de sincronizarlo.",

@@ -601,6 +601,9 @@ describe("device principal and session revocation", () => {
       [`DELETE ${PATH}/:id`, 404],
       ["GET /api/capabilities", 200],
       ["GET /api/mobile/v1/actions/revisions", 400],
+      ["GET /api/mobile/v1/assets/download", 400],
+      ["GET /api/mobile/v1/assets/manifest", 400],
+      ["GET /api/mobile/v1/assets/uploads", 400],
       ["GET /api/mobile/v1/catalog/snapshot", 200],
       ["GET /api/mobile/v1/commands/revisions", 400],
       ["POST /api/mobile/v1/commands", 400],
@@ -611,6 +614,11 @@ describe("device principal and session revocation", () => {
       [`GET ${PATH}`, 200],
       [`GET ${PATH}/current`, 200],
       ["HEAD /api/mobile/discovery", 200],
+      ["HEAD /api/mobile/v1/assets/download", 400],
+      ["PATCH /api/mobile/v1/assets/uploads", 415],
+      ["POST /api/mobile/v1/assets/manifest", 400],
+      ["POST /api/mobile/v1/assets/uploads", 400],
+      ["POST /api/mobile/v1/assets/uploads/finalize", 400],
       ["POST /api/mobile/v1/catalog/changes", 400],
     ]);
     for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? 404 : 400);

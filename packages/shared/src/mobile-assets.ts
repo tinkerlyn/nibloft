@@ -1,0 +1,76 @@
+import { z } from "zod";
+import { mobileCatalogWatermarkSchema } from "./mobile-catalog.js";
+import { filePageInput } from "./pages.js";
+
+const incarnation = mobileCatalogWatermarkSchema.shape.incarnation;
+const pageId = z.string().min(1).max(128);
+const id = z.string().regex(/^[A-Za-z0-9-]{1,64}$/);
+const stageId = z.uuid();
+const requestId = z.uuidv7().regex(/^[a-f0-9-]+$/);
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+const size = z.int().nonnegative();
+const mediaType = z
+  .string()
+  .max(127)
+  .regex(/^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/);
+
+export const mobileAssetGenerationQuery = z.strictObject({ incarnation });
+export const mobileAssetIdentitySchema = z.object({ id, size, sha256, mediaType: z.string() });
+export const mobileAssetSchema = mobileAssetIdentitySchema.extend({ filename: z.string(), downloadUrl: z.string() });
+export const mobileUnavailableAssetSchema = mobileAssetIdentitySchema.omit({ sha256: true }).extend({
+  filename: z.string(),
+  unavailable: z.literal(true),
+  reason: z.literal("object_unavailable"),
+});
+const manifestPage = z.strictObject({ pageId, after: id.optional() });
+export const mobileAssetManifestQuery = mobileAssetGenerationQuery.extend({ after: id.optional() });
+export const mobileAssetManifestBatch = mobileAssetGenerationQuery.extend({ pages: z.array(manifestPage).min(1).max(8) });
+export const mobileAssetManifestPage = z.object({
+  pageId,
+  assets: z.array(z.union([mobileAssetSchema, mobileUnavailableAssetSchema])).max(32),
+  nextAfter: id.nullable(),
+});
+export const mobileAssetManifestResponse = mobileAssetGenerationQuery.extend({
+  pages: z
+    .array(
+      z.union([
+        mobileAssetManifestPage,
+        z.object({ pageId, error: z.string(), message: z.string(), status: z.int().min(400).max(499), retryAfter: z.int().optional() }),
+      ]),
+    )
+    .max(8),
+});
+
+const target = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("attachment"), pageId }),
+  z.strictObject({ kind: z.literal("filePage"), destination: filePageInput }),
+]);
+export const mobileAssetStageInput = mobileAssetGenerationQuery.extend({
+  requestId,
+  target,
+  filename: z.string().min(1).max(255),
+  mediaType,
+  size,
+  sha256,
+});
+export const mobileAssetStageQuery = mobileAssetGenerationQuery.extend({ stageId });
+export const mobileAssetChunkQuery = mobileAssetStageQuery.extend({
+  offset: z
+    .string()
+    .regex(/^(0|[1-9]\d{0,15})$/)
+    .transform(Number)
+    .pipe(size),
+});
+export const mobileAssetFinalizeInput = mobileAssetStageQuery.extend({ requestId });
+export const mobileAssetStageResponse = z.object({ stageId, offset: size, size, expiresAt: size, maxChunkBytes: size });
+export const mobileAssetFinalizeResponse = z.object({ pageId, asset: mobileAssetSchema });
+export const mobileAssetStartResponse = z.union([mobileAssetStageResponse, z.object({ status: z.literal("complete"), result: mobileAssetFinalizeResponse })]);
+
+export type MobileAssetIdentity = z.infer<typeof mobileAssetIdentitySchema>;
+export type MobileAsset = z.infer<typeof mobileAssetSchema>;
+export type MobileAssetManifestPage = z.infer<typeof mobileAssetManifestPage>;
+export type MobileAssetStageInput = z.infer<typeof mobileAssetStageInput>;
+export type MobileAssetStage = z.infer<typeof mobileAssetStageResponse>;
+export type MobileAssetStart = z.infer<typeof mobileAssetStartResponse>;
+export type MobileAssetFinalizeInput = z.infer<typeof mobileAssetFinalizeInput>;
+export type MobileAssetFinalized = z.infer<typeof mobileAssetFinalizeResponse>;

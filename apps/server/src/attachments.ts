@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { attachments, filePageBodies } from "./db/schema.js";
 import { t } from "@nibloft/shared";
 import { cleanFilePageStages, fileStore, isFileBusy } from "./files.js";
@@ -8,6 +8,10 @@ import { cleanImageCache } from "./image-variants.js";
 import { cleanPdfPageCache } from "./pdf.js";
 
 export type AttachmentRow = typeof attachments.$inferSelect;
+
+export function insertAttachment(db: DbLike, input: typeof attachments.$inferInsert) {
+  return db.insert(attachments).values(input).returning().get();
+}
 
 export { uploadsDir } from "./files.js";
 
@@ -51,9 +55,16 @@ export async function sendAttachment(
   reply: FastifyReply,
   dataDir: string,
   a: AttachmentRow,
-  opts: { download?: boolean; range?: string; fetchMode?: string; noStore?: boolean } = {},
+  opts: {
+    download?: boolean;
+    range?: string;
+    fetchMode?: string;
+    noStore?: boolean;
+    verified?: { etag: string; ifRange?: string; head?: boolean; authorize: () => void };
+  } = {},
 ) {
-  const { range } = opts;
+  const { verified } = opts;
+  const range = verified?.ifRange !== undefined && verified.ifRange !== verified.etag ? undefined : opts.range;
   const store = fileStore(dataDir);
   const inline = !opts.download && INLINE_TYPES.has(a.mimeType);
   const contentType = inline ? a.mimeType : "application/octet-stream";
@@ -62,25 +73,45 @@ export async function sendAttachment(
   if (signed) return reply.header("cache-control", "private, no-store").redirect(signed, 302);
   let part: ReturnType<typeof byteRange> = null;
   let size: number | null = null;
-  if (range) {
+  if (range || verified?.head) {
     size = await store.size(a.id);
+    verified?.authorize();
     if (size === null) return notFoundFile(reply);
-    part = byteRange(range, size);
-    if (part === "unsatisfiable") return reply.status(416).header("content-range", `bytes */${size}`).send();
+    if (verified && size !== a.size) return notFoundFile(reply);
+    if (range) part = byteRange(range, size);
+    if (part === "unsatisfiable") {
+      if (verified) reply.header("etag", verified.etag).header("accept-ranges", "bytes");
+      return reply.status(416).header("content-range", `bytes */${size}`).send();
+    }
   }
-  const opened = await store.open(a.id, part ?? undefined);
-  if (!opened) return notFoundFile(reply);
-  size = opened.size;
+  const opened = verified?.head ? null : await store.open(a.id, part ?? undefined);
+  if (!verified?.head) {
+    if (verified) {
+      try {
+        verified.authorize();
+      } catch (error) {
+        opened?.stream.destroy();
+        throw error;
+      }
+      if (opened && opened.size !== a.size) {
+        opened.stream.destroy();
+        return notFoundFile(reply);
+      }
+    }
+    if (!opened) return notFoundFile(reply);
+    size = opened.size;
+  }
+  if (verified) reply.header("etag", verified.etag);
   if (part) reply.status(206).header("content-range", `bytes ${part.start}-${part.end}/${size}`);
   reply
     .header("content-type", contentType)
-    .header("content-length", part ? part.end - part.start + 1 : size)
+    .header("content-length", part ? part.end - part.start + 1 : size!)
     .header("accept-ranges", "bytes")
     .header("content-disposition", `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(a.filename)}`)
     .header("x-content-type-options", "nosniff")
     .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
     .header("cache-control", opts.noStore ? "private, no-store" : "private, max-age=3600");
-  return reply.send(opened.stream);
+  return reply.send(opened?.stream);
 }
 
 const notFoundFile = (reply: FastifyReply) => reply.status(404).send({ error: "not_found", message: t("error.fileNotFound") });

@@ -13,6 +13,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/scim/v2/ServiceProviderConfig",
     "GET /api/scim/v2/Users",
     "GET /api/scim/v2/Users/:id",
+    "HEAD /api/mobile/v1/assets/download",
     "HEAD /api/scim/v2/Groups",
     "HEAD /api/scim/v2/Groups/:id",
     "HEAD /api/scim/v2/ServiceProviderConfig",
@@ -29,6 +30,9 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "DELETE /api/mobile/v1/account",
     "GET /api/mobile/v1/account/preferences",
     "GET /api/mobile/v1/actions/revisions",
+    "GET /api/mobile/v1/assets/download",
+    "GET /api/mobile/v1/assets/manifest",
+    "GET /api/mobile/v1/assets/uploads",
     "GET /api/mobile/v1/catalog/snapshot",
     "GET /api/mobile/v1/commands/revisions",
     "GET /api/mobile/v1/content/history",
@@ -39,8 +43,12 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/surfaces/:id/body",
     "GET /api/mobile/v1/surfaces/:id/manifest",
     "GET /api/mobile/v1/surfaces/:id/scopes/:scopeId/items",
+    "PATCH /api/mobile/v1/assets/uploads",
     "POST /api/mobile/v1/account/step-up/exchange",
     "POST /api/mobile/v1/account/step-up/start",
+    "POST /api/mobile/v1/assets/manifest",
+    "POST /api/mobile/v1/assets/uploads",
+    "POST /api/mobile/v1/assets/uploads/finalize",
     "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/commands",
     "POST /api/mobile/v1/content/history/restore",
@@ -1249,6 +1257,45 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "viewer",
     "target": "self",
   },
+  "GET /api/mobile/v1/assets/download": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/attachments/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/assets/manifest": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/assets/uploads": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
   "GET /api/mobile/v1/catalog/snapshot": {
     "credentials": "device",
     "guests": {
@@ -1601,6 +1648,19 @@ exports[`snapshots device admission and every registered declaration > declared 
       "HEAD",
     ],
   },
+  "HEAD /api/mobile/v1/assets/download": {
+    "credentials": "device",
+    "guests": {
+      "method": "HEAD",
+      "route": "/api/attachments/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "HEAD",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
   "HEAD /api/mobile/v1/sessions": {
     "credentials": "legacy",
   },
@@ -1708,6 +1768,19 @@ exports[`snapshots device admission and every registered declaration > declared 
       "minimum": "full",
       "target": "self",
     },
+  },
+  "PATCH /api/mobile/v1/assets/uploads": {
+    "credentials": "device",
+    "guests": {
+      "method": "PATCH",
+      "route": "/api/pages/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "PATCH",
+    ],
+    "minimum": "full",
+    "target": "self",
   },
   "POST /api/admin/branding/logo": {
     "accountAdmin": {
@@ -2047,6 +2120,45 @@ exports[`snapshots device admission and every registered declaration > declared 
     "guests": {
       "method": "POST",
       "route": "/api/auth/2fa/setup",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/assets/manifest": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/databases/:id/query",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/assets/uploads": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages/:id/attachments",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/assets/uploads/finalize": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages/:id/attachments",
     },
     "kind": "account",
     "methods": [
@@ -2880,6 +2992,9 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/import/files",
     "GET /api/mobile/v1/account/preferences",
     "GET /api/mobile/v1/actions/revisions",
+    "GET /api/mobile/v1/assets/download",
+    "GET /api/mobile/v1/assets/manifest",
+    "GET /api/mobile/v1/assets/uploads",
     "GET /api/mobile/v1/catalog/snapshot",
     "GET /api/mobile/v1/commands/revisions",
     "GET /api/mobile/v1/content/history",
@@ -2897,7 +3012,9 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/tokens",
     "GET /api/tokens/activity",
     "GET /api/workspaces/:id/export",
+    "HEAD /api/mobile/v1/assets/download",
     "PATCH /api/auth/me",
+    "PATCH /api/mobile/v1/assets/uploads",
     "POST /api/auth/me/avatar",
     "POST /api/databases/:id/import",
     "POST /api/databases/:id/templates",
@@ -2905,6 +3022,9 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/import/files/:id/undo",
     "POST /api/mobile/v1/account/step-up/exchange",
     "POST /api/mobile/v1/account/step-up/start",
+    "POST /api/mobile/v1/assets/manifest",
+    "POST /api/mobile/v1/assets/uploads",
+    "POST /api/mobile/v1/assets/uploads/finalize",
     "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/commands",
     "POST /api/mobile/v1/content/history/restore",

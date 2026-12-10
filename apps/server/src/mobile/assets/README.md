@@ -1,0 +1,122 @@
+# Mobile assets
+
+Discovery advertises `operations.assets.manifest` for manifests and downloads. It advertises
+`operations.assets.resumableUpload` separately. The negotiated contract stays at 2. Every
+route below uses a device bearer token and the fixed prefix `/api/mobile/v1/assets`.
+
+| Method | Route | Input |
+| --- | --- | --- |
+| GET | `/manifest` | Query has `incarnation`, `pageId` and optional `after`. |
+| POST | `/manifest` | JSON has `incarnation` and `pages`, an array of 1–8 objects with `pageId` and optional `after`. |
+| GET, HEAD | `/download` | Query has `incarnation` and `id`. Accepts `Range` and `If-Range`. |
+| POST | `/uploads` | JSON declares the file and its destination. Returns 201 for an open stage or 200 for a completed replay. |
+| GET | `/uploads` | Query has `incarnation` and `stageId`. |
+| PATCH | `/uploads` | Query also has the decimal `offset`. Send an `application/octet-stream` body. |
+| POST | `/uploads/finalize` | JSON has `incarnation`, `stageId` and `requestId`. |
+
+## Manifests and downloads
+
+Both manifest routes return `{ incarnation, pages }`. Each page is
+`{ pageId, assets, nextAfter }` with up to 32 assets in ID order. Use `nextAfter` as `after`
+until it is null. A single unreadable page gets 404. If an individual requested page
+hits a 4xx refusal, the batch puts `{ pageId, status, error, message }` at that page's
+position and continues. A throttled page includes `retryAfter` in seconds.
+The manifest scans the saved Document,
+including attachment links, the original PDF of a File page, attachment-backed covers
+and icons, and Files cells. A database's manifest also includes Files cells of its
+live rows. It scans the database's cells once per request and rechecks page and file
+access before replying. A row's own manifest includes its own body and cells. A reference grants no
+file access. The caller must be able to open the attachment's owning page in the browser.
+
+An available asset is `{ id, size, sha256, mediaType, filename, downloadUrl }`. A missing
+or unverified original appears as `{ id, size, mediaType, filename, unavailable: true, reason: "object_unavailable" }`.
+For annotation
+sync, use the attachment `id` and original `sha256` together. The server exports
+`assetIdentity`, and the shared package exports `mobileAssetIdentitySchema` and
+`MobileAssetIdentity`. The ID is the same one used by the browser's PDF reader.
+The original file is immutable under its attachment ID. The server reads any legacy
+file without a SHA-256 from the store once and saves its digest in the attachment row.
+This streams the whole file and costs one object read per missing digest. The server
+coalesces overlapping hashes for the same object. A device can start up to eight legacy
+hash reads per minute. At most four requests can hash legacy assets at once on the server,
+with at most two per account across devices.
+Subsequent requests use the saved digest. On 429, repeat the manifest after the indicated
+delay. It can reuse any digests computed before the refusal.
+
+The signed-in device fetches the relative `downloadUrl` with its bearer header.
+The URL carries no credentials. Downloads stream through the server, including when
+object-store redirects are enabled for browsers. The strong ETag is `"sha256-{sha256}"`.
+Resume with a single byte range and the last ETag in `If-Range`. A matching range gets
+206, an out-of-bounds range gets 416 and a mismatched validator gets 200 with the full
+file. The response retains the browser's content-disposition, MIME allowlist, sandbox
+and no-sniff headers. HEAD applies the same checks and sends the same headers without
+the file body. Mobile responses use private, no-store caching. The server serves the
+stored original without rehashing it on each download. Reassemble all ranges and verify
+the full file against the manifest SHA-256 before caching it.
+
+## Staging and replay
+
+Start with `{ incarnation, requestId, target, filename, size, sha256, mediaType }`.
+Set `target` to `{ kind: "attachment", pageId }` or
+`{ kind: "filePage", destination }`. The File destination uses the browser's File
+page fields for a workspace root, parent page or database row. File pages require
+`application/pdf` and the browser's PDF validation. Ordinary attachments use the
+same upload-size and file-serving rules as the browser.
+
+A start or status response is `{ stageId, offset, size, expiresAt, maxChunkBytes }`.
+Expiry is Unix time in milliseconds. Use a fresh lowercase UUIDv7 for each logical
+start and finalize. Retry a request with the same ID and input after a lost reply.
+Start returns its original stage and initial offset while the upload is open. If a
+start is replayed after success, it returns `200 { status: "complete", result }`. The
+result is the saved finalization result. Fetch current status before resuming.
+The server writes and flushes chunks one at a time per stage. The acknowledged offset
+only advances after the flush. After a restart, retry at the recorded offset. The
+server discards any unacknowledged bytes before appending.
+Sending the same bytes again at an already acknowledged offset returns the current
+offset. A gap, overlap or changed replay gets `409 asset_upload_offset` with the
+current offset. A finalize before all bytes arrived returns `409 asset_upload_incomplete`
+with the current `offset` and keeps the stage. Resume at that offset and retry finalize
+with the same request ID.
+
+Finalize checks permissions again after storing the verified bytes and before
+publication. A bad size or digest gets `422 asset_upload_mismatch`. A lost grant,
+invalid PDF or mismatch discards the stage. A PDF inspection that could not finish
+returns `503 pdf_validation_unavailable` with `Retry-After`. The stage stays open.
+Retry finalize with the same request ID after the delay. A successful response is
+`{ pageId, asset }`. The attachment or File page and receipt commit in one SQLite
+transaction. A retry while the resulting page remains readable returns the saved
+result. A retry of a terminal refusal returns the saved error. The S06 receipt table
+and its 30-day replay window also cover these results, with an asset-specific key
+prefix. Changing input for a request ID returns `409 id_reused`.
+
+## Limits, cleanup and restore
+
+Each account can keep four stages across its devices and reserve twice the configured
+maximum upload size in total. Individual stages use the configured upload maximum.
+Chunks are at most 1 MiB. Stages expire 24 hours after creation. Startup and a
+one-minute cleanup sweep remove expired, revoked and old-generation stages and their
+private local spools. Both storage backends use a local spool. The final file uses
+the configured attachment backend. The spool is outside the set of backed-up
+attachment objects.
+
+Per-session budgets per minute are 30 requests per manifest route, 120 downloads, 30 starts,
+60 status requests, 180 chunks and 30 finalizations. Budget or capacity refusals
+return `429 too_many_requests` with `Retry-After`. The session's usual request
+budget still applies. Upload requests and manifest batches have explicit body
+limits. A concurrent chunk or finalize may return `409 asset_upload_busy`. The app
+can retry the same request. An expired or foreign stage returns 404. If its local data is lost, the
+server returns `409 asset_stage_unavailable`. Start another upload in that case.
+
+Every route checks the catalog `incarnation`. A stale one gets
+`409 mobile_generation_changed`. Start a new catalog snapshot and reconcile pending
+uploads. Attachment inserts and deletes advance the S05 journal. Manifests, downloads
+and successful finalizations publish that journal's durable watermark before replying.
+This lets the restore check detect a database rollback past an asset the device saw.
+File page creation follows the catalog's normal page and row projection rules.
+Existing catalog frames carry structural metadata. Refresh the
+manifest after applying document, page metadata or row data that references assets,
+and after reconnect. The S05 removal mask signals loss of a catalog page. Purge
+the manifests and cached asset references derived from that page. Keep shared bytes
+only while another authorized manifest still references the asset. A fresh manifest
+may omit a removed or inaccessible attachment. A download made after revocation is
+refused even if the device has the earlier URL or ETag.

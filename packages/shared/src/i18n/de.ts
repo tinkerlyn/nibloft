@@ -1106,6 +1106,11 @@ export const de: Catalogue = {
     "Dieser Bereich wird mit einem Server synchronisiert, und die Synchronisierung unterstützt diesen Seitentyp noch nicht: Erstelle die Seite auf dem Server.",
   "error.pageTypeImmutable": "Der Seitentyp wird beim Erstellen festgelegt.",
   "error.rowDatabaseUnavailable": "Stelle die ursprüngliche Datenbank wieder her, bevor du diese Zeile wiederherstellst.",
+  "error.assetManifestChanged": "Die Dateien der Seite haben sich geändert. Rufe das Manifest erneut ab.",
+  "error.assetUploadIncomplete": "Einige Bytes fehlen noch. Setze den Upload an der aktuellen Position fort.",
+  "error.assetUploadMismatch": "Der Upload entspricht nicht der angegebenen Größe oder SHA-256-Prüfsumme.",
+  "error.assetUploadOffset": "Die Upload-Position ist veraltet.",
+  "error.assetStageUnavailable": "Dieser Upload ist nicht mehr verfügbar. Starte einen neuen Upload.",
   "error.fileBodyUnavailable": "Die Datei dieser Seite ist nicht verfügbar.",
   "error.syncPageTypesUnsupported":
     "Dieser Bereich enthält Seitentypen, die die Synchronisierung noch nicht unterstützt. Aktualisiere die Desktop-App und den Server, bevor du ihn synchronisierst.",

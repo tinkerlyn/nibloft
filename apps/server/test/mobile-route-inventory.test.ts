@@ -59,6 +59,17 @@ const browserRoles = new Map([
   ["ALL /api/plugins/:id/*", "Plugin policy"],
 ]);
 
+const assetRoutes = new Set([
+  "GET /api/mobile/v1/assets/download",
+  "HEAD /api/mobile/v1/assets/download",
+  "GET /api/mobile/v1/assets/manifest",
+  "POST /api/mobile/v1/assets/manifest",
+  "GET /api/mobile/v1/assets/uploads",
+  "POST /api/mobile/v1/assets/uploads",
+  "PATCH /api/mobile/v1/assets/uploads",
+  "POST /api/mobile/v1/assets/uploads/finalize",
+]);
+
 function expectedBrowserRole(row: (typeof inventory)[number]) {
   if (row.url.startsWith("/api/admin/")) return "Administrator";
   if (row.url.startsWith("/api/scim/")) return "SCIM token";
@@ -108,7 +119,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
     const anyMethod = new Map(inventory.filter((row) => row.method === "ALL").map((row) => [row.url, row]));
     expect(exact.size + anyMethod.size).toBe(inventory.length);
     expect(supplemental.size).toBe(supplementalInventory.length);
-    expect([...exact.keys(), ...supplemental.keys()].filter((key) => !routes.has(key))).toEqual([]);
+    expect([...exact.keys(), ...supplemental.keys(), ...assetRoutes].filter((key) => !routes.has(key))).toEqual([]);
     expect([...exact.keys()].filter((key) => supplemental.has(key))).toEqual([]);
     expect([...anyMethod.keys()].filter((url) => ![...routes].some((key) => key.slice(key.indexOf(" ") + 1) === url))).toEqual([]);
     const generated = new Set(["GET /assets/inventory-fixture.js", "HEAD /assets/inventory-fixture.js"]);
@@ -131,7 +142,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
         expect(devicePolicy(entry), key).toBeDefined();
       } else if (generated.has(key)) {
         expect(entry, key).toBeUndefined();
-      } else if (surfaces.has(key)) {
+      } else if (surfaces.has(key) || assetRoutes.has(key)) {
         expect(other, key).toBeUndefined();
         expect(entry?.credentials, key).toBe("device");
       } else if (!other) {

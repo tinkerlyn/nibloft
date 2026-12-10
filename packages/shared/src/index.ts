@@ -64,6 +64,7 @@ export * from "./mobile-catalog.js";
 export * from "./mobile-changes.js";
 export * from "./mobile-commands.js";
 export * from "./mobile-documents.js";
+export * from "./mobile-assets.js";
 export * from "./mobile-actions.js";
 
 export {
