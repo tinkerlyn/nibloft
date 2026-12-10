@@ -1,8 +1,11 @@
-import { eq } from "drizzle-orm";
+import { setImmediate } from "node:timers/promises";
+import { and, eq, gt, lte, or, sql } from "drizzle-orm";
 import nodemailer from "nodemailer";
 import {
   appName,
+  dateTimeFormat,
   EMAIL_KINDS,
+  intlLocale,
   mailSettingsInput,
   t,
   tIn,
@@ -13,13 +16,19 @@ import {
   type MailSettingsInput,
 } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
-import { mailSettings, users } from "./db/schema.js";
+import { auditEvents, mailSettings, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { getInstanceSettings } from "./settings.js";
 import { logoUrl } from "./branding.js";
 
 const ROW = "default";
+const DEVICE_NOTICE_LIMIT = 3;
+const DEVICE_NOTICE_WINDOW_MS = 60 * 60_000;
+
+export type DeviceNotice = { auditId: string; userId: string; deviceName: string } & (
+  { kind: "signed_in"; at: number; ip: string } | { kind: "code_reused" | "refresh_reused" }
+);
 
 export interface Mail {
   to: string;
@@ -59,7 +68,13 @@ export function renderMail(mail: Mail, appUrl: string, logoUrl: string | null = 
 /** Replaces the real sending, in tests. */
 export type MailSender = (message: { from: string; to: string; subject: string; text: string; html: string }) => Promise<void>;
 
-export function createMailer(opts: { db: Db; appSecret: string; appUrl: string; log: { warn: (o: unknown, msg: string) => void }; sender?: MailSender }) {
+export function createMailer(opts: {
+  db: Db;
+  appSecret: string;
+  appUrl: string;
+  log: { warn: (o: unknown, msg: string) => void; info: (o: unknown, msg: string) => void };
+  sender?: MailSender;
+}) {
   const { db } = opts;
   const key = secretKey(opts.appSecret, "nibloft-mail");
   const row = () => db.select().from(mailSettings).where(eq(mailSettings.id, ROW)).get();
@@ -158,11 +173,74 @@ export function createMailer(opts: { db: Db; appSecret: string; appUrl: string; 
 
   // Notifications are e-mailed in the background; idle() waits for them (tests, shutdown).
   const pending = new Set<Promise<void>>();
-  function notifyLater(userId: string, kind: EmailKind, n: { title: string; body: string; url: string }) {
-    const p = notify(userId, kind, n).finally(() => pending.delete(p));
+  function track(work: Promise<void>) {
+    const p = work.finally(() => pending.delete(p));
     pending.add(p);
   }
+  function notifyLater(userId: string, kind: EmailKind, n: { title: string; body: string; url: string }) {
+    track(notify(userId, kind, n));
+  }
   const idle = () => Promise.all([...pending]).then(() => undefined);
+
+  function deviceNoticeLater(notice: DeviceNotice) {
+    track(
+      setImmediate()
+        .then(() => notifyDevice(notice))
+        .catch((err: unknown) => {
+          const cause = err instanceof HttpError ? err.code : err instanceof Error ? err.constructor.name : "Unknown";
+          opts.log.warn({ cause }, "Couldn't send an iPad security notice");
+        }),
+    );
+  }
+
+  async function notifyDevice(notice: DeviceNotice) {
+    const { auditId, userId, kind } = notice;
+    if (!enabled()) return;
+    const user = db.select({ email: users.email, locale: users.locale, disabled: users.disabled }).from(users).where(eq(users.id, userId)).get();
+    if (!user || user.disabled) return;
+
+    // Anchor the rolling window to this event. Later commits must not take away its allowance.
+    const event = db.select({ at: auditEvents.createdAt }).from(auditEvents).where(eq(auditEvents.id, auditId)).get();
+    if (!event) return;
+    const signedIn = kind === "signed_in";
+    const sameAllowance = signedIn
+      ? and(eq(auditEvents.action, "account.device_session_created"), eq(auditEvents.actorId, userId))
+      : and(
+          sql`json_extract(${auditEvents.details}, '$.userId') = ${userId}`,
+          or(
+            eq(auditEvents.action, "account.device_refresh_reused"),
+            and(eq(auditEvents.action, "account.device_session_revoked"), sql`json_extract(${auditEvents.details}, '$.reason') = 'code_reused'`),
+          ),
+        );
+    const recent = db
+      .select({ id: auditEvents.id })
+      .from(auditEvents)
+      .where(and(sameAllowance, gt(auditEvents.createdAt, new Date(event.at.getTime() - DEVICE_NOTICE_WINDOW_MS)), lte(auditEvents.id, auditId)))
+      .limit(DEVICE_NOTICE_LIMIT + 1)
+      .all();
+    if (recent.length > DEVICE_NOTICE_LIMIT) {
+      opts.log.info({ userId, kind }, "iPad security notice rate limited");
+      return;
+    }
+
+    const locale = user.locale as Locale;
+    const deviceName = Array.from(notice.deviceName.replace(/[:/.@\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " "))
+      .slice(0, 60)
+      .join("");
+    const details = signedIn
+      ? tIn(locale, "mail.deviceSignedIn", {
+          deviceName,
+          time: dateTimeFormat({ dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }, intlLocale(locale)).format(notice.at),
+        })
+      : tIn(locale, kind === "code_reused" ? "mail.deviceCodeReused" : "mail.deviceRefreshReused", { deviceName });
+    const ip = signedIn && notice.ip ? tIn(locale, "mail.deviceIp", { ip: notice.ip }) : "";
+    await send({
+      to: user.email,
+      subject: tIn(locale, signedIn ? "mail.deviceSignedInSubject" : "mail.deviceEndedSubject"),
+      text: [details, ip, tIn(locale, signedIn ? "mail.deviceSignedInHelp" : "mail.deviceEndedHelp")].filter(Boolean).join("\n\n"),
+      action: { label: tIn(locale, "mail.deviceSecuritySettings"), url: new URL("/account/security", opts.appUrl).href },
+    });
+  }
 
   /** E-mails a notification (reminder, mention, reply) unless the user turned that kind off. Never throws. */
   async function notify(userId: string, kind: EmailKind, n: { title: string; body: string; url: string }) {
@@ -183,7 +261,7 @@ export function createMailer(opts: { db: Db; appSecret: string; appUrl: string; 
     }
   }
 
-  return { get, save, remove, enabled, send, prefs, notify, notifyLater, idle };
+  return { get, save, remove, enabled, send, prefs, notify, notifyLater, deviceNoticeLater, idle };
 }
 
 export type Mailer = ReturnType<typeof createMailer>;

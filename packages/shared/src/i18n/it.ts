@@ -1727,6 +1727,17 @@ export const it: Catalogue = {
   "mail.confirmEmailBody": "Conferma questo indirizzo per usarlo con il tuo account Nibloft.",
   "mail.confirmEmailFooter": "Questo link scade tra un'ora. Se non l'hai richiesto, puoi ignorare questa email.",
   "mail.failed": "Impossibile inviare l'email: {reason}",
+  "mail.deviceCodeReused": "La sessione su «{deviceName}» è stata chiusa perché un codice di accesso è stato usato due volte.",
+  "mail.deviceEndedHelp":
+    "Accedi di nuovo su quell’iPad per continuare. Se non te lo aspettavi, controlla le sessioni nelle impostazioni di sicurezza dell’account e cambia la password.",
+  "mail.deviceEndedSubject": "Una sessione su iPad è stata chiusa",
+  "mail.deviceIp": "Indirizzo IP: {ip}",
+  "mail.deviceRefreshReused":
+    "La sessione su «{deviceName}» è stata chiusa perché una credenziale di accesso è stata riutilizzata dopo essere stata sostituita.",
+  "mail.deviceSecuritySettings": "Apri le impostazioni di sicurezza dell’account",
+  "mail.deviceSignedIn": "Un nuovo iPad chiamato «{deviceName}» ha effettuato l’accesso al tuo account il {time} (UTC).",
+  "mail.deviceSignedInHelp": "Se non sei stato tu, chiudi la sessione dell’iPad nelle impostazioni di sicurezza dell’account e cambia la password.",
+  "mail.deviceSignedInSubject": "Un nuovo iPad ha effettuato l’accesso al tuo account",
   "mail.footer": "Ricevi questa email perché hai un account su Nibloft. Scegli quali email ricevere: {url}",
   "mail.from": "Mittente",
   "mail.fromHelp": "Il nome e l'indirizzo da cui partono le email; il provider deve consentire questo indirizzo.",

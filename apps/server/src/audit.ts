@@ -13,7 +13,11 @@ export interface AuditEntry {
   action: AuditAction;
   /** Who did it; the signed-in person by default. `null` for someone unknown (a failed sign-in). */
   actor?: Person | null;
-  target?: { type: "page" | "workspace" | "user" | "group" | "invitation" | "token" | "session" | "settings" | "form"; id?: string | null; label?: string | null };
+  target?: {
+    type: "page" | "workspace" | "user" | "group" | "invitation" | "token" | "session" | "settings" | "form";
+    id?: string | null;
+    label?: string | null;
+  };
   /** Small facts about the change (a role, the settings changed): never page content. */
   details?: Record<string, unknown>;
 }
@@ -49,15 +53,18 @@ export function timeOrderedId(): string {
  * Adds a line to the activity log. Atomic callers include it in their write transaction and roll back if it fails.
  * Other callers log a warning if the write fails.
  */
-export function audit(db: DbLike, req: FastifyRequest | null, entry: AuditEntry, opts: { atomic?: boolean } = {}): void {
+export function audit(db: DbLike, req: FastifyRequest | null, entry: AuditEntry, opts: { atomic: true }): string;
+export function audit(db: DbLike, req: FastifyRequest | null, entry: AuditEntry, opts?: { atomic?: boolean }): string | undefined;
+export function audit(db: DbLike, req: FastifyRequest | null, entry: AuditEntry, opts: { atomic?: boolean } = {}): string | undefined {
   const actor = entry.actor === undefined ? (req?.user ?? null) : entry.actor;
   const details = { ...entry.details };
   // Done by an app with a personal token: the token's name says which one.
   if (req?.tokenScope) details.token = req.tokenScope.name;
   try {
+    const id = timeOrderedId();
     db.insert(auditEvents)
       .values({
-        id: timeOrderedId(),
+        id,
         actorId: actor?.id ?? null,
         actorName: actor?.name ?? null,
         actorEmail: actor?.email ?? null,
@@ -69,6 +76,7 @@ export function audit(db: DbLike, req: FastifyRequest | null, entry: AuditEntry,
         ip: req?.ip ?? null,
       })
       .run();
+    return id;
   } catch (err) {
     if (opts.atomic) throw err;
     req?.log.warn({ err, action: entry.action }, "Couldn't write to the activity log");

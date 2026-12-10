@@ -132,7 +132,19 @@ export function revokeDevices(
     db.delete(deviceAuthorizationCodes)
       .where(and(eq(deviceAuthorizationCodes.userId, userId), isNull(deviceAuthorizationCodes.sessionId)))
       .run();
-  return markDevicesRevoked(db, req, and(eq(deviceSessions.userId, userId), sessionId ? eq(deviceSessions.id, sessionId) : undefined), reason, now);
+  return markDevicesRevoked(db, req, and(eq(deviceSessions.userId, userId), sessionId ? eq(deviceSessions.id, sessionId) : undefined), reason, now).length;
+}
+
+/** Returns the audit ID only if this call ends a live device session. */
+export function revokeReusedDevice(
+  db: DbLike,
+  req: FastifyRequest,
+  selector: { userId: string; sessionId: string },
+  reason: "code_reused" | "refresh_reused",
+  now: number,
+): string | undefined {
+  const scope = and(eq(deviceSessions.userId, selector.userId), eq(deviceSessions.id, selector.sessionId));
+  return markDevicesRevoked(db, req, scope, reason, now)[0];
 }
 
 export function revokeGuestDevices(db: DbLike, req: FastifyRequest) {
@@ -140,12 +152,12 @@ export function revokeGuestDevices(db: DbLike, req: FastifyRequest) {
   db.delete(deviceAuthorizationCodes)
     .where(and(inArray(deviceAuthorizationCodes.userId, guestIds), isNull(deviceAuthorizationCodes.sessionId)))
     .run();
-  return markDevicesRevoked(db, req, inArray(deviceSessions.userId, guestIds), "guests_disabled", Date.now());
+  return markDevicesRevoked(db, req, inArray(deviceSessions.userId, guestIds), "guests_disabled", Date.now()).length;
 }
 
 export function revokeAllDevices(db: DbLike, req: FastifyRequest) {
   db.delete(deviceAuthorizationCodes).where(isNull(deviceAuthorizationCodes.sessionId)).run();
-  return markDevicesRevoked(db, req, undefined, "admin_revoked_all", Date.now());
+  return markDevicesRevoked(db, req, undefined, "admin_revoked_all", Date.now()).length;
 }
 
 function markDevicesRevoked(db: DbLike, req: FastifyRequest | null, scope: SQL | undefined, reason: DeviceRevokeReason, now: number) {
@@ -155,7 +167,7 @@ function markDevicesRevoked(db: DbLike, req: FastifyRequest | null, scope: SQL |
     .where(and(scope, isNull(deviceSessions.revokedAt), gt(deviceSessions.expiresAt, now), gt(deviceSessions.absoluteExpiresAt, now)))
     .returning({ id: deviceSessions.id, userId: deviceSessions.userId })
     .all();
-  for (const { id, userId } of revoked) {
+  const auditIds = revoked.map(({ id, userId }) =>
     audit(
       db,
       req,
@@ -165,15 +177,14 @@ function markDevicesRevoked(db: DbLike, req: FastifyRequest | null, scope: SQL |
         details: { userId, reason },
       },
       { atomic: true },
-    );
-  }
+    ),
+  );
   tombstoneEndedDevices(db, now, scope);
-  return revoked.length;
+  return auditIds;
 }
 
 const DEVICE_ACTIVITY = ["account.device_session_created", "account.device_session_revoked", "account.device_refresh_reused"] as const;
 
-// TODO(tinkerlyn/nibloft#111): send device sign-in and refresh-reuse email notifications.
 export function listDeviceActivity(db: DbLike, userId: string): MobileSessionActivity[] {
   return db
     .select({

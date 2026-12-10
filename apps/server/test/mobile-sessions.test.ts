@@ -579,15 +579,7 @@ describe("device principal and session revocation", () => {
     const token = await signIn();
     expect((await mobile(token.access_token, "/api/capabilities")).statusCode).toBe(200);
     expect((await mobile(token.access_token, "/api/mobile/discovery")).statusCode).toBe(200);
-    for (const url of [
-      "/api/workspaces",
-      "/api/pages/nonexistent",
-      "/api/%77orkspaces",
-      "/api/health",
-      "/api/scim/v2/Users",
-      "/mcp",
-      "/collab",
-    ]) {
+    for (const url of ["/api/workspaces", "/api/pages/nonexistent", "/api/%77orkspaces", "/api/health", "/api/scim/v2/Users", "/mcp", "/collab"]) {
       const res = await mobile(token.access_token, url);
       expect(res.statusCode, `${url}: ${res.body}`).toBe(403);
       expect(res.json().error).toBe("mobile_route_not_allowed");
@@ -734,6 +726,8 @@ describe("device principal and session revocation", () => {
         })
       ).json().access_token;
       expect(token).toMatch(/^nm_at_/);
+      await resetApp.mailer.idle();
+      mails.length = 0;
       await resetAnon.post("/api/auth/forgot", { email: ADMIN.email });
       await resetApp.mailer.idle();
       const reset = /\/reset\/([\w-]+)/.exec(mails[0]!.text)![1];

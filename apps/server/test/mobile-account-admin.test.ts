@@ -451,6 +451,7 @@ it("queues only preferences and shares field comparison and replay with existing
   });
 
   expectStatus(await admin.put("/api/account/email", { replies: false }), 200);
+  expect(base.fields).not.toHaveProperty(["email.security"]);
   expect(await send(make({ email: { mentions: false } }, ["email.mentions"], clock))).toMatchObject({ outcome: "applied" });
   expect((await admin.get("/api/account/email")).json().prefs).toEqual({ reminders: true, mentions: false, replies: false });
   expect(await send(make({ locale: "en" }, ["locale"]), sameAccount)).toMatchObject({ outcome: "refused", reason: "validation" });
@@ -468,6 +469,7 @@ it("queues only preferences and shares field comparison and replay with existing
     { deviceId: "other-device" },
     { name: "Online only" },
     { email: { password: "forbidden" } },
+    { email: { security: false } },
   ]) {
     const attempt = { ...valid, payload: { ...valid.payload, ...onlineOnly } };
     expect(mobileCommandSchema.safeParse(attempt).success, Object.keys(onlineOnly)[0]).toBe(false);

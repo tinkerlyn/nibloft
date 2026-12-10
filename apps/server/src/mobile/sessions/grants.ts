@@ -8,6 +8,7 @@ import { browserSessionCredential, SESSION_COOKIE } from "../../auth/sessions.js
 import { hashToken, newToken } from "../../auth/tokens.js";
 import { users } from "../../db/schema.js";
 import { HttpError, notFound, parseBody } from "../../http.js";
+import type { DeviceNotice } from "../../mail.js";
 import { OauthError, s256 } from "../../oauth.js";
 import { mobileClient } from "./client.js";
 import { deviceAuthorizationCodes, deviceRefreshTokens, deviceSessions } from "./schema.js";
@@ -22,6 +23,7 @@ import {
   deviceTerminalError,
   eligibleDeviceUser,
   revokeDevices,
+  revokeReusedDevice,
 } from "./store.js";
 
 export const CODE_MS = 5 * 60_000;
@@ -133,7 +135,14 @@ export function deviceGrant(req: FastifyRequest) {
   const input = tokenInput.safeParse(data);
   if (!input.success) throw new OauthError("invalid_request", "Missing or malformed device token parameters.");
 
-  const result = input.data.grant_type === "authorization_code" ? exchangeDeviceCode(req, input.data) : rotateDeviceToken(req, input.data);
+  const committed = input.data.grant_type === "authorization_code" ? exchangeDeviceCode(req, input.data) : rotateDeviceToken(req, input.data);
+  let result: TokenResponse | GrantError;
+  if (typeof committed !== "string" && "notice" in committed) {
+    req.server.mailer.deviceNoticeLater(committed.notice);
+    result = committed.response;
+  } else {
+    result = committed;
+  }
   // Return errors from the transaction so a replay's revocation commits before sending the OAuth response.
   if (typeof result === "string") throw new DeviceGrantError(result);
   return result;
@@ -144,6 +153,7 @@ function tokenResponse(access: string, refresh: string, accessExpiry: number, no
 }
 
 type TokenResponse = ReturnType<typeof tokenResponse>;
+type GrantResult = TokenResponse | GrantError | { response: TokenResponse | "code_reused" | "refresh_reused"; notice: DeviceNotice };
 
 function exchangeDeviceCode(req: FastifyRequest, input: { code: string; redirect_uri: string; code_verifier: string }) {
   const { db, config } = req.server;
@@ -151,13 +161,14 @@ function exchangeDeviceCode(req: FastifyRequest, input: { code: string; redirect
   const codeHash = hashToken(input.code);
   const challenge = Buffer.from(s256(input.code_verifier));
   return db.transaction(
-    (tx): TokenResponse | GrantError => {
+    (tx): GrantResult => {
       const now = Date.now();
       const row = tx.select().from(deviceAuthorizationCodes).where(eq(deviceAuthorizationCodes.codeHash, codeHash)).get();
       if (!row || row.redirectUri !== input.redirect_uri || !timingSafeEqual(challenge, Buffer.from(row.codeChallenge))) return "invalid_code";
       if (row.sessionId) {
-        revokeDevices(tx, req, { userId: row.userId, sessionId: row.sessionId }, "code_reused", now);
-        return "code_reused";
+        const auditId = revokeReusedDevice(tx, req, { userId: row.userId, sessionId: row.sessionId }, "code_reused", now);
+        if (!auditId) return "code_reused";
+        return { response: "code_reused", notice: { kind: "code_reused", auditId, userId: row.userId, deviceName: row.deviceName } };
       }
       if (row.expiresAt <= now) return "invalid_code";
       const browser = browserSessionCredential(tx, row.browserSessionHash);
@@ -171,6 +182,7 @@ function exchangeDeviceCode(req: FastifyRequest, input: { code: string; redirect
       const access = MOBILE_ACCESS_PREFIX + newToken();
       const refresh = MOBILE_REFRESH_PREFIX + newToken();
       const accessExpiresAt = Math.min(now + ACCESS_SECONDS * 1000, expiresAt);
+      const requestDetails = deviceRequestDetails(req);
       tx.insert(deviceSessions)
         .values({
           id,
@@ -182,7 +194,7 @@ function exchangeDeviceCode(req: FastifyRequest, input: { code: string; redirect
           appVersion: row.appVersion,
           createdAt: now,
           lastUsedAt: now,
-          ...deviceRequestDetails(req),
+          ...requestDetails,
           expiresAt,
           accessHash: hashToken(access),
           accessExpiresAt,
@@ -192,8 +204,11 @@ function exchangeDeviceCode(req: FastifyRequest, input: { code: string; redirect
         .values({ tokenHash: hashToken(refresh), sessionId: id, generation: 0 })
         .run();
       tx.update(deviceAuthorizationCodes).set({ sessionId: id }).where(eq(deviceAuthorizationCodes.codeHash, codeHash)).run();
-      audit(tx, req, { action: "account.device_session_created", actor: user, target: { type: "session", id } }, { atomic: true });
-      return tokenResponse(access, refresh, accessExpiresAt, now);
+      const auditId = audit(tx, req, { action: "account.device_session_created", actor: user, target: { type: "session", id } }, { atomic: true });
+      return {
+        response: tokenResponse(access, refresh, accessExpiresAt, now),
+        notice: { kind: "signed_in", auditId, userId: user.id, deviceName: row.deviceName, at: now, ip: requestDetails.lastIp },
+      };
     },
     { behavior: "immediate" },
   );
@@ -207,7 +222,7 @@ function rotateDeviceToken(req: FastifyRequest, input: { refresh_token: string; 
   const successor = (kind: "access" | "refresh") =>
     createHmac("sha256", config.appSecret).update(`nibloft:mobile:${kind}:v1\0${input.refresh_token}\0${input.refresh_request_id}`).digest("base64url");
   return db.transaction(
-    (tx): TokenResponse | GrantError => {
+    (tx): GrantResult => {
       const now = Date.now();
       const row = tx
         .select({ token: deviceRefreshTokens, session: deviceSessions, user: users })
@@ -233,8 +248,9 @@ function rotateDeviceToken(req: FastifyRequest, input: { refresh_token: string; 
           now >= token.recoveryDeadline ||
           token.requestIdHash !== requestIdHash
         ) {
-          revokeDevices(tx, req, selector, "refresh_reused", now);
-          return "refresh_reused";
+          // The session was verified live in this same transaction, so the revocation writes an audit event.
+          const auditId = revokeReusedDevice(tx, req, selector, "refresh_reused", now)!;
+          return { response: "refresh_reused", notice: { kind: "refresh_reused", auditId, userId: user.id, deviceName: session.deviceName } };
         }
         if (session.accessHash !== hashToken(access)) {
           // The server secret changed since rotation. No successful recovery response can be reproduced.
