@@ -1,9 +1,10 @@
 import { assertDocumentBody, isTypedPage } from "./page-types.js";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
 import type {} from "@fastify/websocket";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
+import type { WebSocket } from "ws";
 import { atLeast, drawingText, linkCards } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pageSnapshots } from "./db/schema.js";
@@ -15,13 +16,12 @@ import { syncReminders } from "./reminders.js";
 import { isLocked } from "./locks.js";
 import { listDescendants } from "./pages.js";
 import { writeWithButtonVersions } from "./mobile/parity/actions/block-versions.js";
+import { closeDeviceTransport, createMobileCollabAccess, isDeviceCollabRequest, isDeviceCollabToken, limitPendingDevicePayload, type DeviceCollabSocket } from "./mobile/collab-access.js";
 
 /** Name of the Y.XmlFragment holding the page body (TipTap's default). */
 export const CONTENT_FIELD = "default";
 
-interface CollabContext {
-  userId: string;
-}
+type CollabContext = { userId: string; device?: undefined } | { userId?: undefined; device: DeviceCollabSocket };
 
 export interface ProseMirrorNode {
   type: string;
@@ -161,7 +161,8 @@ function saveProjectedBody(db: DbLike, pageId: string, encoded: ReturnType<typeo
  * Access is checked against the same permission rules as the REST API, per document.
  */
 export function createCollab(db: Db) {
-  // Every live socket, with the person and the session (its cookie) it was opened with.
+  const mobileAccess = createMobileCollabAccess(db);
+  // Browser sockets, with the person and the session cookie they were opened with.
   const sockets = new Map<WebSocketLike, { userId: string; session: string }>();
   // Who edited each page since its last version.
   const editors = new Map<string, Set<string>>();
@@ -173,6 +174,7 @@ export function createCollab(db: Db) {
   const discardedRooms = new WeakSet<Y.Doc>();
   const roomSizes = new WeakMap<Y.Doc, number>();
   const dirtyRooms = new WeakSet<Y.Doc>();
+  const passiveRooms = new WeakSet<Y.Doc>();
 
   function noteEditor(pageId: string, userId: string) {
     let set = editors.get(pageId);
@@ -184,18 +186,23 @@ export function createCollab(db: Db) {
     return !!json && recordSnapshot(tx, pageId, { content: json as ProseMirrorNode, ...options });
   }
 
-  function storeDocument(
-    tx: DbLike,
-    documentName: string,
-    encoded: ReturnType<typeof encodeContent>,
-    now: Date,
-    author?: string,
-  ) {
+  function recordRoomBaseline(documentName: string, json: unknown) {
+    if (recordStoredVersion(db, documentName, json, { authors: editors.get(documentName) })) editors.delete(documentName);
+  }
+
+  function startEditingRoom(document: Y.Doc, documentName: string) {
+    if (!passiveRooms.delete(document)) return;
+    const row = db.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, documentName)).get();
+    recordRoomBaseline(documentName, row?.json);
+  }
+
+  function storeDocument(tx: DbLike, documentName: string, encoded: ReturnType<typeof encodeContent>, now: Date, author?: string) {
     const authors = new Set(editors.get(documentName));
     if (author) authors.add(author);
+    const room = hocuspocus.documents.get(documentName);
     if (
       author &&
-      !hocuspocus.documents.has(documentName) &&
+      (!room || passiveRooms.has(room)) &&
       !tx.select({ id: pageSnapshots.id }).from(pageSnapshots).where(eq(pageSnapshots.pageId, documentName)).limit(1).get()
     ) {
       // A device can be the first editor to open a stored body. Keep the same baseline as a room load.
@@ -220,7 +227,12 @@ export function createCollab(db: Db) {
     maxDebounce: 10000,
     quiet: true,
 
-    async onAuthenticate({ context, documentName, connectionConfig }) {
+    async onAuthenticate({ context, documentName, connectionConfig, token }) {
+      if (context.device) {
+        connectionConfig.readOnly = true;
+        return;
+      }
+      if (isDeviceCollabToken(token)) throw { reason: "mixed_credentials" };
       const role = getPageRole(db, context.userId, documentName);
       if (!atLeast(role, "viewer")) throw new Error("forbidden");
       requireDocumentRoom(documentName);
@@ -228,7 +240,7 @@ export function createCollab(db: Db) {
       connectionConfig.readOnly = !atLeast(role, "editor") || isLocked(db, documentName);
     },
 
-    async onLoadDocument({ document, documentName }) {
+    async onLoadDocument({ document, documentName, context }) {
       requireDocumentRoom(documentName);
       const row = db.select({ state: pages.contentState, json: pages.contentJson }).from(pages).where(eq(pages.id, documentName)).get();
       if (row?.state) Y.applyUpdate(document, new Uint8Array(row.state));
@@ -238,8 +250,22 @@ export function createCollab(db: Db) {
         roomSizes.set(document, roomSizes.get(document)! + update.byteLength);
       });
       // The content as it was before anyone edits it, if the history doesn't have it yet.
-      if (recordStoredVersion(db, documentName, row?.json, { authors: editors.get(documentName) })) editors.delete(documentName);
+      if (context.device) passiveRooms.add(document);
+      else recordRoomBaseline(documentName, row?.json);
       return document;
+    },
+
+    async connected({ context, documentName, connection }) {
+      if (!context.device) {
+        startEditingRoom(connection.document, documentName);
+        return;
+      }
+      const sync = context.device.connected();
+      if (sync) connection.handleMessage(sync);
+    },
+
+    async onDisconnect({ context }) {
+      context.device?.end("revalidate");
     },
 
     async onChange({ document, documentName, context }) {
@@ -258,6 +284,7 @@ export function createCollab(db: Db) {
         lastEditors.delete(documentName);
         return;
       }
+      startEditingRoom(document, documentName);
       const encoded = encodeContent(document);
       committedRooms.delete(document);
       // A version every few minutes while people edit.
@@ -270,7 +297,7 @@ export function createCollab(db: Db) {
 
     // And one when the last of them leaves.
     async beforeUnloadDocument({ document, documentName }) {
-      if (discardedRooms.has(document)) return;
+      if (discardedRooms.has(document) || passiveRooms.has(document)) return;
       recordSnapshot(db, documentName, { content: encodeContent(document).json, authors: editors.get(documentName), force: true });
       editors.delete(documentName);
     },
@@ -283,6 +310,7 @@ export function createCollab(db: Db) {
   };
   return Object.assign(hocuspocus, {
     sockets,
+    mobileAccess,
     storeHooks,
     storeDocument,
     documentRoomState(pageId: string) {
@@ -297,6 +325,7 @@ export function createCollab(db: Db) {
       const room = hocuspocus.documents.get(pageId);
       if (!room) return;
       if (update) Y.applyUpdate(room, update, { source: "local", skipStoreHooks: true });
+      if (update) passiveRooms.delete(room);
       committedRooms.add(room);
       dirtyRooms.delete(room);
       roomSizes.set(room, size);
@@ -307,6 +336,7 @@ export function createCollab(db: Db) {
       if (!room) return;
       hocuspocus.documents.delete(pageId);
       discardedRooms.add(room);
+      mobileAccess.closePages(new Set([pageId]));
       lastEditors.delete(pageId);
       try {
         // Old sockets and queued saves can still finish without storing this room again.
@@ -322,10 +352,10 @@ export function createCollab(db: Db) {
       }
     },
     /**
-     * Drops every live socket. Clients reconnect within a second and are authenticated again,
-     * so anyone who just lost access is cut off while everybody else keeps editing.
+   * Rechecks device readers and resets browser sockets so they reconnect with their current rights.
      */
     revalidateAll() {
+      mobileAccess.revalidate();
       for (const socket of sockets.keys()) socket.close(4000, "revalidate");
     },
     /**
@@ -333,15 +363,16 @@ export function createCollab(db: Db) {
      * those who can no longer reach them are cut off when they reconnect, and everyone else's other pages stay open.
      */
     closePages(pageIds: Iterable<string>) {
+      const affected = new Set<string>();
       for (const id of pageIds) {
-        for (const pageId of [id, ...listDescendants(db, id, { includeTrashed: true }).map((p) => p.id)]) {
-          if (hocuspocus.documents.has(pageId)) hocuspocus.closeConnections(pageId);
-        }
+        affected.add(id);
+        for (const page of listDescendants(db, id, { includeTrashed: true })) affected.add(page.id);
       }
+      mobileAccess.closePages(affected);
+      for (const pageId of affected) if (hocuspocus.documents.has(pageId)) hocuspocus.closeConnections(pageId);
     },
     /**
-     * Closes the sockets opened with a session that has ended (signed out, password changed or reset), of one person
-     * or of everyone: a socket is only checked when it opens, so it would otherwise keep editing.
+   * Closes browser sockets whose session ended. Device session writes notify their readers directly.
      */
     closeEndedSessions(userId?: string) {
       for (const [socket, s] of sockets) {
@@ -354,30 +385,57 @@ export function createCollab(db: Db) {
 
 export type Collab = ReturnType<typeof createCollab>;
 
-/** Mounts the WebSocket endpoint `/collab`. The session cookie authenticates the socket. */
+/** Mounts the shared browser and device WebSocket endpoint. */
 export async function registerCollabRoute(app: FastifyInstance, collab: Collab) {
+  const stopMonitoringDevices = collab.mobileAccess.monitor();
+  app.addHook("onClose", async () => stopMonitoringDevices());
   app.get("/collab", { websocket: true }, (socket, req) => {
     // Browsers send cookies on cross-site WebSocket handshakes: only accept our own origin.
     const origin = req.headers.origin;
     const allowed = [app.config.appUrl, `${req.protocol}://${req.host}`];
     const token = req.cookies[SESSION_COOKIE];
+    if (isDeviceCollabRequest(req.url)) {
+      if (token !== undefined || req.headers.authorization !== undefined) {
+        closeDeviceTransport(socket, 4401, "mixed_credentials");
+        return;
+      }
+      if (origin && !allowed.includes(origin)) {
+        closeDeviceTransport(socket, 4401, "unauthorized");
+        return;
+      }
+      const { authenticationTimeout, timeout } = collab.configuration;
+      const device = collab.mobileAccess.open(socket, req.ip, limitPendingDevicePayload(socket), authenticationTimeout ?? timeout);
+      if (device) {
+        socket.on("error", () => device.end("revalidate"));
+        attachCollabSocket(socket, device.transport, req, collab, { device });
+      }
+      return;
+    }
     let user = token ? findSessionUser(app.db, token) : null;
     if (isGuest(user) && !guestsAllowed(app.db)) user = null;
     if ((origin && !allowed.includes(origin)) || !user) {
       socket.close(4401, "unauthorized");
       return;
     }
-    const headers = new Headers();
-    for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
-    const request = new Request(`http://localhost${req.url}`, { headers });
-    const connection = collab.handleConnection(socket, request, { userId: user.id });
     collab.sockets.set(socket, { userId: user.id, session: token! });
-    socket.on("message", (data: Buffer) => connection.handleMessage(new Uint8Array(data)));
-    socket.on("pong", () => connection.touch());
-    socket.on("close", (code: number, reason: Buffer) => {
-      collab.sockets.delete(socket);
-      connection.handleClose({ code, reason: reason.toString() });
-    });
+    attachCollabSocket(socket, socket, req, collab, { userId: user.id });
+  });
+}
+
+function attachCollabSocket(socket: WebSocket, transport: WebSocketLike, req: FastifyRequest, collab: Collab, context: CollabContext) {
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
+  const request = new Request(`http://localhost${req.url}`, { headers });
+  const connection = collab.handleConnection(transport, request, context);
+  socket.on("message", (data: Buffer) => {
+    if (!context.device) connection.handleMessage(new Uint8Array(data));
+    else if (context.device.receives(data)) connection.handleMessage(data);
+  });
+  socket.on("pong", () => connection.touch());
+  socket.on("close", (code: number, reason: Buffer) => {
+    context.device?.release();
+    collab.sockets.delete(socket);
+    connection.handleClose({ code, reason: reason.toString() });
   });
 }
 

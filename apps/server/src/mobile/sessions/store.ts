@@ -37,6 +37,16 @@ export function eligibleDeviceUser(db: DbLike, user: Pick<User, "disabled" | "ro
   return !user.disabled && (!isGuest(user) || guestsAllowed(db));
 }
 
+export function deviceSessionError(
+  session: Pick<DeviceRow, "revokedAt" | "expiresAt" | "absoluteExpiresAt" | "accessExpiresAt">,
+  now: number,
+  eligible: () => boolean,
+) {
+  if (session.revokedAt !== null || !eligible()) return "session_revoked";
+  if (session.expiresAt <= now || session.absoluteExpiresAt <= now) return "session_expired";
+  if (session.accessExpiresAt <= now) return "access_token_expired";
+}
+
 export function describeDevice(row: DeviceRow): MobileDeviceSession {
   return {
     id: row.id,
@@ -71,14 +81,22 @@ export function capSsoDevices(db: DbLike, provider: { issuer: string; hours: num
   const deadline = provider
     ? sql`case when ${deviceSessions.ssoIssuer} = ${provider.issuer} then ${deviceSessions.ssoAuthenticatedAt} + ${provider.hours * 3600_000} else ${now} end`
     : now;
-  db.update(deviceSessions)
+  return db
+    .update(deviceSessions)
     .set({
       absoluteExpiresAt: sql`min(${deviceSessions.absoluteExpiresAt}, ${deadline})`,
       expiresAt: sql`min(${deviceSessions.expiresAt}, ${deadline})`,
       accessExpiresAt: sql`min(${deviceSessions.accessExpiresAt}, ${deadline})`,
     })
-    .where(and(isNotNull(deviceSessions.ssoIssuer), isNull(deviceSessions.revokedAt)))
-    .run();
+    .where(
+      and(
+        isNotNull(deviceSessions.ssoIssuer),
+        isNull(deviceSessions.revokedAt),
+        sql`max(${deviceSessions.expiresAt}, ${deviceSessions.absoluteExpiresAt}, ${deviceSessions.accessExpiresAt}) > ${deadline}`,
+      ),
+    )
+    .returning({ id: deviceSessions.id })
+    .all();
 }
 
 export function deviceTerminalError(db: DbLike, tokenHash: string, now: number): DeviceTerminalError | undefined {
@@ -91,7 +109,10 @@ export function deviceTerminalError(db: DbLike, tokenHash: string, now: number):
 
 export function deviceCredential(db: DbLike, token: string, now = Date.now()) {
   if (!/^nm_at_[A-Za-z0-9_-]{43}$/.test(token)) return { error: "bad_token" } as const;
-  const tokenHash = hashToken(token);
+  return deviceCredentialByHash(db, hashToken(token), now);
+}
+
+export function deviceCredentialByHash(db: DbLike, tokenHash: string, now = Date.now()) {
   const row = db
     .select({ session: deviceSessions, user: users })
     .from(deviceSessions)
@@ -100,9 +121,8 @@ export function deviceCredential(db: DbLike, token: string, now = Date.now()) {
     .get();
   if (!row) return { error: deviceTerminalError(db, tokenHash, now) ?? "bad_token" } as const;
   const { session, user } = row;
-  if (session.revokedAt !== null || !eligibleDeviceUser(db, user)) return { error: "session_revoked" } as const;
-  if (session.expiresAt <= now || session.absoluteExpiresAt <= now) return { error: "session_expired" } as const;
-  if (session.accessExpiresAt <= now) return { error: "access_token_expired" } as const;
+  const error = deviceSessionError(session, now, () => eligibleDeviceUser(db, user));
+  if (error) return { error } as const;
   const principal: MobilePrincipal = { kind: "mobile", user, sessionId: session.id, clientId: session.clientId };
   return { principal, session } as const;
 }
@@ -180,6 +200,7 @@ function markDevicesRevoked(db: DbLike, req: FastifyRequest | null, scope: SQL |
     ),
   );
   tombstoneEndedDevices(db, now, scope);
+  if (revoked.length) req?.server?.collab?.mobileAccess.deviceSessionsChanged(revoked.map(({ id }) => id));
   return auditIds;
 }
 

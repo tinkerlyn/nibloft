@@ -311,7 +311,7 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET` | `/api/workspaces/:id/pages` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/workspaces/:id/trash` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/workspaces/:id/trash` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
-| `GET` | `/collab` | Outside device scope | Legacy route policy | — | Browser live transport. |
+| `GET` | `/collab` | Outside device scope | Legacy route policy | — | Browser WebSocket and separately authenticated S07a device WebSocket. HTTP bearer admission is unavailable. |
 | `HEAD` | `/collab` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/manifest.webmanifest` | Outside device scope | Legacy route policy | — | Browser app manifest. |
 | `HEAD` | `/manifest.webmanifest` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

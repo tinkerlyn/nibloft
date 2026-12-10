@@ -170,6 +170,7 @@ const ACCESS_CHANGES: [methods: string, route: RegExp][] = [
 const SESSION_ENDS: [methods: string, route: RegExp][] = [
   ["POST", /^\/api\/auth\/(logout|reset)$/],
   ["PATCH", /^\/api\/auth\/me$/],
+  ["DELETE", /^\/api\/mobile\/v1\/account$/],
 ];
 
 /** Deletions that may leave attached files no page uses any more. */
@@ -281,7 +282,10 @@ export async function buildApp(opts: {
   app.decorate("mailer", mailer);
   app.decorate("coverSearch", createCoverSearch({ db: opts.db, appSecret: opts.config.appSecret, endpoints: opts.coverEndpoints, log: app.log }));
   // Single sign-on, once administrators set a provider.
-  app.decorate("sso", createSso({ db: opts.db, appSecret: opts.config.appSecret, appUrl: opts.config.appUrl }));
+  app.decorate(
+    "sso",
+    createSso({ db: opts.db, appSecret: opts.config.appSecret, appUrl: opts.config.appUrl, deviceSessionsChanged: collab.mobileAccess.deviceSessionsChanged }),
+  );
   // Tells administrators when a newer Nibloft is out.
   const updates = createUpdates({ enabled: opts.config.updateCheck ?? false, url: opts.config.updateCheckUrl ?? "", log: app.log });
   app.decorate("updates", updates);

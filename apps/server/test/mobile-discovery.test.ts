@@ -102,7 +102,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         catalog: { snapshot: true },
         changes: { deltas: true },
         commands: { pages: true, rows: true },
-        documents: { snapshot: true, updates: true, changes: true },
+        documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
         assets: { manifest: true, resumableUpload: true },
         annotations: { reconcile: true },
         surfaces: { read: true, commands: true },

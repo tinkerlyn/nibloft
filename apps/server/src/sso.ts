@@ -40,7 +40,7 @@ export interface SsoIdentity {
 const b64url = (b: Buffer) => b.toString("base64url");
 
 /** Single sign-on with an OpenID Connect provider, and the SCIM token, as administrators set them. */
-export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
+export function createSso(opts: { db: Db; appSecret: string; appUrl: string; deviceSessionsChanged?: (ids: Iterable<string>) => void }) {
   const { db } = opts;
   const key = secretKey(opts.appSecret, "nibloft-sso");
   const row = () =>
@@ -87,29 +87,31 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
       secret,
       updatedAt: new Date(),
     };
-    db.transaction((tx) => {
+    const capped = db.transaction((tx) => {
+      const ended = oldConfig && !sameApp ? capSsoDevices(tx, null) : [];
       // Changing the provider or the OIDC application requires fresh approval.
       if (oldConfig && !sameApp) {
-        capSsoDevices(tx, null);
         tx.update(sessions).set({ authSource: "stale-sso" }).where(eq(sessions.authSource, oldConfig.issuer)).run();
       }
       tx.insert(ssoSettings)
         .values({ id: ROW, ...values })
         .onConflictDoUpdate({ target: ssoSettings.id, set: values })
         .run();
-      capSsoDevices(tx, { issuer, hours: values.config.deviceSessionHours ?? input.sessionHours });
+      return [...ended, ...capSsoDevices(tx, { issuer, hours: values.config.deviceSessionHours ?? input.sessionHours })];
     }, { behavior: "immediate" });
+    if (capped.length) opts.deviceSessionsChanged?.(capped.map(({ id }) => id));
     discovery = null;
     return get()!;
   }
 
   function remove() {
-    db.transaction((tx) => {
+    const capped = db.transaction((tx) => {
       const old = config();
       tx.delete(ssoSettings).where(eq(ssoSettings.id, ROW)).run();
       if (old) tx.update(sessions).set({ authSource: "stale-sso" }).where(eq(sessions.authSource, old.issuer)).run();
-      capSsoDevices(tx, null);
+      return capSsoDevices(tx, null);
     }, { behavior: "immediate" });
+    if (capped.length) opts.deviceSessionsChanged?.(capped.map(({ id }) => id));
     discovery = null;
   }
 

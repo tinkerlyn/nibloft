@@ -5,6 +5,7 @@ import { recheckMobileAccess, type MobileRouteScope } from "../access.js";
 import { assertMobileGeneration } from "../changes/assert-generation.js";
 import { documentClockQuery, observeMobileDocumentWatermark } from "../changes/generation.js";
 import { catalogPublicationError } from "../changes/publication.js";
+import { DEVICE_COLLAB_PATH } from "../collab-access.js";
 import { mobileGeneration } from "../commands/generation.js";
 import type { MobileArea } from "../index.js";
 import { documentWriteBudget } from "./budget.js";
@@ -27,7 +28,9 @@ const snapshotScope = {
 } as const satisfies MobileRouteScope;
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { documents: { snapshot: true, updates: true, changes: true } } }),
+  describe: () => ({
+    operations: { documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: DEVICE_COLLAB_PATH } },
+  }),
   routes: async (app) => {
     const { db, collab } = app;
     const charge = documentWriteBudget(app);

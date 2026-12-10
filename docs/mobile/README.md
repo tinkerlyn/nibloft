@@ -22,6 +22,13 @@ After negotiating, enable each known feature only when its required operation fl
 a server without resumable uploads can still offer the rest of the app. If a required connection operation is
 missing, show that mobile sign-in is unavailable and ask the administrator to update or enable it. A server with S02 and without S03 advertises sign-in and refresh while scoped application requests remain unavailable.
 
+Document live reads use the relative WebSocket URL in `operations.documents.livePath` when `liveRead` is
+enabled. The existing `/collab` route uses the decoded `device=1` query selector and keeps credentials in the
+Hocuspocus authentication frame. An authentication refusal closes the socket. Clients without live reads can
+poll the S07 changes route. See the
+[Document protocol](../../apps/server/src/mobile/documents/README.md#live-reads-and-presence) for the join,
+presence, reconnect and receipt rules.
+
 Additive operations and response fields can ship within a contract version. A breaking route or wire change
 requires a new version. Versioned mobile service routes use `/api/mobile/v<version>/<area>/…`, where the
 path selects the negotiated version. When serving multiple versions, a flag must be truthful for every
@@ -65,7 +72,7 @@ sequence for each item. An item without a schema change leaves its slots unused.
 | S05 | `changes` · `deltas` | `0005_s05_changes` |
 | S06 | `commands` · `pages`, `rows` | `0006_s06_commands` |
 | S07 | `documents` · `snapshot`, `updates`, `changes` | `0007_s07_documents` |
-| S07a | `documents` · `liveRead`, `presence` | `0008_s07a_live_documents` |
+| S07a | `documents` · `liveRead`, `presence`, `livePath` | `0008_s07a_live_documents` (unused) |
 | S08 | `assets` · `manifest`, `resumableUpload` | `0009_s08_assets` |
 | [S08a](../../apps/server/src/mobile/annotations/README.md) | `annotations` · `reconcile` | `0010_s08a_annotations` |
 | S09 | `database` · `projection` | `0011_s09_database` |

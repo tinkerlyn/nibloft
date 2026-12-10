@@ -72,7 +72,6 @@ export function deleteAccount(req: FastifyRequest, authenticated: UserRow, autho
   );
 
   if (req.mobilePrincipal) {
-    req.server.collab.closeEndedSessions(authenticated.id);
     try {
       removeAvatar(req.server.config.dataDir, avatar);
     } catch (error) {

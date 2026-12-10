@@ -281,6 +281,7 @@ function rotateDeviceToken(req: FastifyRequest, input: { refresh_token: string; 
         })
         .where(eq(deviceSessions.id, session.id))
         .run();
+      req.server.collab.mobileAccess.deviceSessionsChanged([session.id]);
       return tokenResponse(access, refresh, accessExpiresAt, now);
     },
     { behavior: "immediate" },

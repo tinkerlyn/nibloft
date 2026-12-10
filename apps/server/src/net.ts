@@ -41,6 +41,17 @@ function v6Groups(ip: string): number[] | null {
   return groups.length === 8 ? groups.map((g) => parseInt(g, 16)) : null;
 }
 
+/** An IPv4 address or an IPv6 /64, with IPv4-mapped addresses treated as IPv4. */
+export function clientAddressBucket(ip: string): string {
+  const groups = v6Groups(ip);
+  if (!groups) return ip;
+  if (groups[5] === 0xffff && groups.slice(0, 5).every((group) => group === 0)) {
+    const [high, low] = [groups[6]!, groups[7]!];
+    return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  }
+  return groups.slice(0, 4).map((group) => group.toString(16)).join(":") + "::/64";
+}
+
 /** Loopback, private, link-local and other addresses that are not on the internet. Anything unreadable counts as private. */
 export function isPrivateAddress(ip: string): boolean {
   if (net.isIPv4(ip)) return isPrivateV4(ip);
