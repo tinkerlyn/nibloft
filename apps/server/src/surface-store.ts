@@ -65,16 +65,17 @@ export function surfaceDescriptor(
   page: Pick<Page, "id" | "kind" | "pageType" | "locked">,
   role: PageRole,
   log: NonNullable<Parameters<typeof surfaceHead>[2]>,
+  base = "/api/pages/" + page.id + "/surface",
+  manifest = base,
 ): SurfaceBodyDescriptor {
   const head = surfaceHead(db, page, log);
-  const base = "/api/pages/" + page.id + "/surface";
   return {
     pageType: head.pageType,
     schemaVersion: head.schemaVersion,
     epoch: surfaceEpoch(db, head),
     seq: head.seq,
     surface: {
-      manifest: base,
+      manifest,
       items: base + "/scopes/{scopeId}/items",
       ops: base + "/ops",
       scopeCount: head.liveScopes,

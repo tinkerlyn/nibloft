@@ -34,7 +34,8 @@ const deviceScope = z.discriminatedUnion("kind", [
     target: z.union([z.literal("self"), z.strictObject({ userParam: name }), z.strictObject({ deviceParam: name })]),
   }),
   z.strictObject({ ...shared, kind: z.literal("space"), minimum: z.enum([...PAGE_ROLES, "owner"]), param: name }),
-  z.strictObject({ ...shared, ...pageState, kind: z.enum(["page", "database", "surface"]) }),
+  z.strictObject({ ...shared, ...pageState, kind: z.enum(["page", "database"]) }),
+  z.strictObject({ ...shared, ...pageState, kind: z.literal("surface"), scopeParam: name.optional() }),
   z.strictObject({ ...shared, ...pageState, kind: z.literal("row"), databaseParam: name.optional() }),
   z.strictObject({ ...shared, ...pageState, kind: z.literal("file"), pageParam: name.optional() }),
   z.strictObject({ ...shared, ...pageState, kind: z.literal("annotation"), pageParam: name.optional(), annotationParam: name.optional() }),
@@ -153,6 +154,7 @@ export function validateMobileScope(url: string, input: unknown): MobileRouteSco
   if ("spaceParam" in scope) bind(scope.spaceParam);
   if ("pageParam" in scope) bind(scope.pageParam);
   if (scope.kind === "row") bind(scope.databaseParam);
+  if (scope.kind === "surface") bind(scope.scopeParam);
   if (scope.kind === "annotation") bind(scope.annotationParam);
   if (scope.kind === "account" && scope.target !== "self") bind("userParam" in scope.target ? scope.target.userParam : scope.target.deviceParam);
   for (const param of Object.keys(scope.nonResourceParams ?? {})) bind(param);

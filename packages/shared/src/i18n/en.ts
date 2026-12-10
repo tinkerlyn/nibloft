@@ -3117,6 +3117,7 @@ export const en = {
   "error.surfaceBodyUnavailable": "This page’s drawing could not be opened.",
   "error.surfaceInvalidStroke": "This ink stroke is damaged.",
   "error.surfaceUnsupportedItem": "This item type is not supported.",
+  "error.surfaceUnsupportedVersion": "Update the app to open this drawing.",
   "error.surfaceTooLarge": "The surface data is too large.",
   "error.surfaceStaleEpoch": "The drawing has changed since your last connection.",
   "error.surfaceResync": "Refresh the drawing before syncing again.",

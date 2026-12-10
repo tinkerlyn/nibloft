@@ -12,6 +12,7 @@ import { ABSOLUTE_MS, ACCESS_SECONDS, deviceRevocationRecorded, DEVICE_TOMBSTONE
 import { s256 } from "../src/oauth.js";
 import { getPageRole, getWorkspaceRole } from "../src/permissions.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 import { approval, approveDevice, bearer, exchangeDevice, ORIGIN, PATH, REDIRECT, signInDevice, VERIFIER, type TokenPair } from "./mobile-session-helpers.js";
 import { startFakeOidc } from "./oidc-fake.js";
 
@@ -606,6 +607,7 @@ describe("device principal and session revocation", () => {
       ["HEAD /api/mobile/discovery", 200],
       ["POST /api/mobile/v1/catalog/changes", 400],
     ]);
+    for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? 404 : 400);
     const admitted = new Set(admittedAccountAdmin.map(({ key }) => key));
     const routes = new Map(registeredRoutes.map((entry) => [`${entry.method} ${entry.url}`, entry]));
     expect(routes.size).toBeGreaterThan(200);

@@ -100,6 +100,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         catalog: { snapshot: true },
         changes: { deltas: true },
         commands: { pages: true, rows: true },
+        surfaces: { read: true, commands: true },
         actions: {
           buttons: true,
           forms: true,
@@ -130,7 +131,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     expect(head.headers.etag).toBe(publicResponse.headers.etag);
     expect(head.body).toBe("");
 
-    expect((await admin.put("/api/admin/settings", { appName: "Example Notes", pageTypes: { notebook: true } })).statusCode).toBe(200);
+    expect((await admin.put("/api/admin/settings", { appName: "Example Notes", pageTypes: { file: true, notebook: true, whiteboard: true } })).statusCode).toBe(200);
     const auditCount = () => app.db.$client.prepare("SELECT count(*) FROM audit_events").pluck().get();
     const before = auditCount();
     const changed = await app.inject({ url: discovery, headers: condition });
@@ -138,8 +139,8 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     expect(changed.headers.etag).not.toBe(publicResponse.headers.etag);
     expect(changed.json().branding).toEqual({ name: "Example Notes", logoUrl: null });
     expect((await app.inject("/api/branding")).json().branding).toMatchObject(changed.json().branding);
-    expect(changed.json().pageTypes.creatable).toEqual(["document", "notebook"]);
-    expect(changed.json().pageTypes).toEqual((await admin.get("/api/capabilities")).json().pageTypes);
+    expect(changed.json().pageTypes.creatable).toEqual(["document", "notebook", "whiteboard"]);
+    expect((await admin.get("/api/capabilities")).json().pageTypes.creatable).toEqual(["document", "file", "notebook", "whiteboard"]);
     expect(auditCount()).toBe(before);
   } finally {
     await close(app);

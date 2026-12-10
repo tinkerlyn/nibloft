@@ -49,6 +49,8 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
         return reply.code(503).header("cache-control", "no-store").send({ error: "mobile_unavailable", message: unavailableMessage });
       }
       const { name, logoUrl } = getBranding(app.db);
+      const { pageTypes } = pageTypeCapabilities(app.db);
+      const advertisement = describe();
       const descriptor = validateMobileDiscovery({
         contractVersion: 2,
         minContractVersion: 2,
@@ -59,8 +61,11 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
         sourceCodeUrl: app.config.sourceCodeUrl,
         branding: { name, logoUrl },
         operations: {},
-        ...describe(),
-        ...pageTypeCapabilities(app.db),
+        ...advertisement,
+        pageTypes: {
+          ...pageTypes,
+          creatable: pageTypes.creatable.filter((type) => type !== "file" || advertisement.operations?.assets?.resumableUpload === true),
+        },
       });
 
       const body = JSON.stringify(descriptor);

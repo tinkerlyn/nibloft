@@ -60,7 +60,7 @@ import {
   requireNewPageDestination,
 } from "../page-creation.js";
 import type { SurfaceBodyDescriptor } from "@nibloft/surface";
-import { newUnreservedPageId, offlineSurfaceCreate, checkOfflineCreate, recordOfflineCreate } from "../surface-creation.js";
+import { createOfflineSurfacePage, newUnreservedPageId, offlineSurfaceCreate } from "../surface-creation.js";
 import { surfaceDescriptor } from "../surface-store.js";
 import { surfaceReadLimit } from "../surface-reads.js";
 import { recheckRequest } from "../request-credentials.js";
@@ -83,9 +83,16 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     // Keep File requests out of the JSON schema while returning the specific route error.
     const offline = offlineSurfaceCreate(req, type, user.id);
     const input = parseBody(createPageInput, offline ? { ...raw, linkInParent: false } : type === "file" ? { ...raw, pageType: undefined } : raw);
+    if (offline) {
+      const { page, replayed } = db.transaction((tx) => recheckRequest(tx, req, () => createOfflineSurfacePage(tx, offline, input)), {
+        behavior: "immediate",
+      });
+      req.creationReplay = replayed;
+      return { page: toSummary(page) };
+    }
     const content = parseBody(contentBody, raw ?? {});
     const body = contentInput(content, user.id, true);
-    const key = offline ? undefined : readCreationKey(req);
+    const key = readCreationKey(req);
     const receipt = key
       ? creationReceipt(user.id, key, {
           route: "page",
@@ -160,14 +167,13 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const { page, created, stored } = db.transaction(
       (tx) =>
         recheckRequest(tx, req, () => {
-          const previous = offline ? checkOfflineCreate(tx, offline) : findCreation(tx, receipt);
+          const previous = findCreation(tx, receipt);
           if (previous) return { page: previous, created: false, stored: null };
           checkDestination(tx);
-          const page = insertPage(tx, offline?.id ?? newUnreservedPageId(tx), user.id, { ...input, pageType: type }, offline?.initialSheetId);
+          const page = insertPage(tx, newUnreservedPageId(tx), user.id, { ...input, pageType: type });
           const stored = body ? writeInitialContent(tx, page.id, body) : null;
           if (stored) recordAgentVersion(tx, page.id, stored, user.id);
-          if (offline) recordOfflineCreate(tx, offline);
-          else recordCreation(tx, receipt, page.id);
+          recordCreation(tx, receipt, page.id);
           return { page, created: true, stored };
         }),
       { behavior: "immediate" },

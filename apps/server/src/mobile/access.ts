@@ -11,7 +11,7 @@ import { requestLocale, withLocale } from "../i18n.js";
 import { assertUnlocked } from "../locks.js";
 import { getPageMeta } from "../pages.js";
 import { getChain, getWorkspaceRole, isTrashed, roleFromChain } from "../permissions.js";
-import { surfaceHead } from "../surface-store.js";
+import { readScope, surfaceHead } from "../surface-store.js";
 import { authorizeMobileOperation, mobileOperations } from "./access/operations.js";
 import { requireStepUp } from "./parity/account-admin/step-up.js";
 import { deviceSessions } from "./sessions/schema.js";
@@ -182,7 +182,8 @@ function authorizeScope(db: DbLike, principal: MobilePrincipal, scope: DeviceRou
     if (scope.kind === "surface") {
       if ((target.kind !== "page" && target.kind !== "row") || (page.pageType !== "notebook" && page.pageType !== "whiteboard")) throw notFound();
       try {
-        surfaceHead(db, page, req.log);
+        const head = surfaceHead(db, page, req.log);
+        if (scope.scopeParam && !readScope(db, head.pk, params[scope.scopeParam] ?? "")) throw notFound();
       } catch (error) {
         if (error instanceof HttpError && error.code === "surface_body_unavailable") throw notFound();
         throw error;

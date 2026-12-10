@@ -3147,6 +3147,7 @@ export const es: Catalogue = {
   "error.surfaceBodyUnavailable": "No se pudo abrir el dibujo de esta página.",
   "error.surfaceInvalidStroke": "Este trazo está dañado.",
   "error.surfaceUnsupportedItem": "No se admite este tipo de elemento.",
+  "error.surfaceUnsupportedVersion": "Actualiza la aplicación para abrir este dibujo.",
   "error.surfaceTooLarge": "Los datos del dibujo son demasiado grandes.",
   "error.surfaceStaleEpoch": "El dibujo ha cambiado desde tu última conexión.",
   "error.surfaceResync": "Actualiza el dibujo antes de volver a sincronizarlo.",

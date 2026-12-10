@@ -31,10 +31,16 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/actions/revisions",
     "GET /api/mobile/v1/catalog/snapshot",
     "GET /api/mobile/v1/commands/revisions",
+    "GET /api/mobile/v1/surfaces/:id/body",
+    "GET /api/mobile/v1/surfaces/:id/manifest",
+    "GET /api/mobile/v1/surfaces/:id/scopes/:scopeId/items",
     "POST /api/mobile/v1/account/step-up/exchange",
     "POST /api/mobile/v1/account/step-up/start",
     "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/commands",
+    "POST /api/mobile/v1/surfaces/:id/ops",
+    "POST /api/mobile/v1/surfaces/pages",
+    "POST /api/mobile/v1/surfaces/rows",
   ],
   "browser=404 desktop=404 apiRead=404 apiWrite=404 oauthRead=404 oauthWrite=404 mcp=404 deviceQuery=404 deviceCookieOnly=404": [
     "GET /collab",
@@ -1126,6 +1132,46 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/mobile/v1/surfaces/:id/body": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/:id/body",
+    },
+    "kind": "surface",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "param": "id",
+  },
+  "GET /api/mobile/v1/surfaces/:id/manifest": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/:id/surface",
+    },
+    "kind": "surface",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "param": "id",
+  },
+  "GET /api/mobile/v1/surfaces/:id/scopes/:scopeId/items": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/pages/:id/surface/scopes/:scopeId/items",
+    },
+    "kind": "surface",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "param": "id",
+    "scopeParam": "scopeId",
+  },
   "GET /api/plugins/accounts": {
     "accountAdmin": {},
     "credentials": "legacy",
@@ -1585,6 +1631,45 @@ exports[`snapshots device admission and every registered declaration > declared 
   },
   "POST /api/mobile/v1/sessions/authorize": {
     "credentials": "legacy",
+  },
+  "POST /api/mobile/v1/surfaces/:id/ops": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages/:id/surface/ops",
+    },
+    "kind": "surface",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "editor",
+    "param": "id",
+  },
+  "POST /api/mobile/v1/surfaces/pages": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/surfaces/rows": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/databases/:id/rows",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
   },
   "POST /api/oauth/authorize": {
     "accountAdmin": {
@@ -2132,7 +2217,11 @@ exports[`snapshots device admission and every registered declaration > device ad
   ],
   "device=404:not_found deviceCookie=404:not_found": [
     "DELETE /api/mobile/v1/sessions/:id",
+    "GET /api/mobile/v1/surfaces/:id/body",
+    "GET /api/mobile/v1/surfaces/:id/manifest",
+    "GET /api/mobile/v1/surfaces/:id/scopes/:scopeId/items",
     "GET /api/users/:id/avatar",
+    "POST /api/mobile/v1/surfaces/:id/ops",
   ],
   "device=anonymous deviceCookie=anonymous": [
     "GET /api/mobile/discovery",
@@ -2174,6 +2263,8 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/account/step-up/start",
     "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/commands",
+    "POST /api/mobile/v1/surfaces/pages",
+    "POST /api/mobile/v1/surfaces/rows",
     "PUT /api/account/email",
     "PUT /api/auth/me/sidebar",
   ],

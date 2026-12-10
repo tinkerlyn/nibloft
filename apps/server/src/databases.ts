@@ -238,6 +238,15 @@ export function toRow(r: RowPage, properties: DatabaseProperty[]): DatabaseRow {
   };
 }
 
+/** A row as the client shows it, with the related records and people in its cells. */
+export function rowResponse(db: DbLike, userId: string, databaseId: string, rowId: string) {
+  const properties = listProperties(db, databaseId);
+  // Read on its own. listRowPages leaves out row templates.
+  const row = toRow(db.select().from(pages).where(eq(pages.id, rowId)).get()!, properties);
+  const { related, rollupTargets } = enrichRows(db, properties, [row], canReadAs(db, userId));
+  return { row, related, people: collectPeople(db, properties, [row], rollupTargets) };
+}
+
 /** Names of the users referenced in person and "created by" cells. */
 export function collectPeople(
   db: DbLike,

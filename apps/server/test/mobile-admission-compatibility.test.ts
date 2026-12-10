@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { s256 } from "../src/oauth.js";
 import { ADMIN, Client, makeApp } from "./helpers.js";
 import { bearer, signInDevice, VERIFIER } from "./mobile-session-helpers.js";
+import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 
 const routes = vi.hoisted(() => new Map<string, { method: HTTPMethods; url: string }>());
 const probe = "x-test-admission-probe";
@@ -133,6 +134,7 @@ it("checks device admission alongside the legacy compatibility table", async () 
   for (const { key } of admittedAccountAdmin) {
     if (!allowed.has(key)) allowed.set(key, sensitiveAccountAdmin.has(key) ? "403:step_up_required" : "device");
   }
+  for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? "404:not_found" : "device");
   for (const [label, columns] of Object.entries(table)) {
     const expected = allowed.get(label) ?? (label.startsWith("HEAD ") ? "403" : "403:mobile_route_not_allowed");
     for (const credential of ["device", "deviceCookie"]) expect(columns.split(" ")).toContain(`${credential}=${expected}`);

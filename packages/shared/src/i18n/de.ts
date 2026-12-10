@@ -3149,6 +3149,7 @@ export const de: Catalogue = {
   "error.surfaceBodyUnavailable": "Die Zeichnung dieser Seite konnte nicht geöffnet werden.",
   "error.surfaceInvalidStroke": "Dieser Strich ist beschädigt.",
   "error.surfaceUnsupportedItem": "Dieser Elementtyp wird nicht unterstützt.",
+  "error.surfaceUnsupportedVersion": "Aktualisiere die App, um diese Zeichnung zu öffnen.",
   "error.surfaceTooLarge": "Die Zeichnungsdaten sind zu groß.",
   "error.surfaceStaleEpoch": "Die Zeichnung hat sich seit der letzten Verbindung geändert.",
   "error.surfaceResync": "Aktualisiere die Zeichnung vor der nächsten Synchronisierung.",

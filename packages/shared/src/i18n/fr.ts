@@ -3150,6 +3150,7 @@ export const fr: Messages = {
   "error.surfaceBodyUnavailable": "Le dessin de cette page n’a pas pu être ouvert.",
   "error.surfaceInvalidStroke": "Ce trait est endommagé.",
   "error.surfaceUnsupportedItem": "Ce type d’élément n’est pas pris en charge.",
+  "error.surfaceUnsupportedVersion": "Mettez à jour l’application pour ouvrir ce dessin.",
   "error.surfaceTooLarge": "Les données du dessin sont trop volumineuses.",
   "error.surfaceStaleEpoch": "Le dessin a changé depuis votre dernière connexion.",
   "error.surfaceResync": "Actualisez le dessin avant de le synchroniser à nouveau.",

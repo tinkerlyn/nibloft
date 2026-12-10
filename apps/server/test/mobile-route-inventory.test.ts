@@ -6,6 +6,7 @@ import { devicePolicy, type RegisteredMobileScope } from "../src/mobile/access/r
 import { guestRefused } from "../src/guests.js";
 import { admittedAccountAdmin, inventory, supplementalInventory } from "./account-admin-inventory.js";
 import { makeApp } from "./helpers.js";
+import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 
 const routes = vi.hoisted(() => new Set<string>());
 vi.mock("fastify", async (importOriginal) => {
@@ -99,6 +100,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
     expect(routes.size).toBeGreaterThan(450);
     for (const key of ["GET /api/desktop/ready", "POST /api/desktop/ticket", "GET /api/desktop/session"]) expect(routes.has(key), key).toBe(true);
     const supplemental = new Map(supplementalInventory.map((row) => [row.key, row]));
+    const surfaces = new Set(newSurfaceRoutes.map(({ key }) => key));
     const exact = new Map(inventory.filter((row) => row.method !== "ALL").map((row) => [row.key, row]));
     const anyMethod = new Map(inventory.filter((row) => row.method === "ALL").map((row) => [row.url, row]));
     expect(exact.size + anyMethod.size).toBe(inventory.length);
@@ -119,6 +121,9 @@ it("accounts for every registered route with a device owner or a legacy reason",
         assertAccountRow(account, entry);
       } else if (generated.has(key)) {
         expect(entry, key).toBeUndefined();
+      } else if (surfaces.has(key)) {
+        expect(other, key).toBeUndefined();
+        expect(entry?.credentials, key).toBe("device");
       } else if (!other) {
         missing.push(key);
       } else if (other.owner === "Outside device scope") {

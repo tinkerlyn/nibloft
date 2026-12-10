@@ -35,7 +35,7 @@ import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { nextPosition } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified, initJsonBody } from "../page-types.js";
-import { newUnreservedPageId, offlineSurfaceCreate, checkOfflineCreate, recordOfflineCreate } from "../surface-creation.js";
+import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, newUnreservedPageId, offlineSurfaceCreate } from "../surface-creation.js";
 import { recheckRequest } from "../request-credentials.js";
 import { copyTree } from "../templates.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
@@ -51,6 +51,7 @@ import {
   enrichRows,
   listProperties,
   listRowPages,
+  rowResponse,
   findView,
   viewScope,
   listRowTemplates,
@@ -137,16 +138,6 @@ const queryInput = z.object({
 
 export const databaseRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
-
-  /** A row as the client shows it, with the relation titles it references. */
-  const rowResponse = (userId: string, databaseId: string, rowId: string) => {
-    const properties = listProperties(db, databaseId);
-    // Read on its own: listRowPages leaves out row templates, which are edited like rows.
-    const row = toRow(db.select().from(pages).where(eq(pages.id, rowId)).get()!, properties);
-    const { related, rollupTargets } = enrichRows(db, properties, [row], canReadAs(db, userId));
-    // Names of the people in its cells: someone just added would otherwise show without a name until a reload.
-    return { row, related, people: collectPeople(db, properties, [row], rollupTargets) };
-  };
 
   // Databases the user can link to from a relation.
   app.get("/", async (req) => {
@@ -475,35 +466,17 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const receipt = key ? creationReceipt(user.id, key, { route: "row", databaseId, ...input, pageType: type, markdown }) : undefined;
     const replay = (page: { id: string; parentId: string | null }) => {
       req.creationReplay = true;
-      return rowResponse(user.id, page.parentId ?? databaseId, page.id);
+      return rowResponse(db, user.id, page.parentId ?? databaseId, page.id);
     };
 
     if (offline) {
-      const response = db.transaction(
-        (tx) =>
-          recheckRequest(tx, req, () => {
-            const previous = checkOfflineCreate(tx, offline);
-            if (previous) {
-              requireDatabase(tx, user.id, databaseId, "viewer");
-              if (previous.kind !== "row" || previous.parentId !== databaseId || previous.template) throw notFound();
-              return { id: previous.id, replayed: true };
-            }
-            const { page: database } = requireDatabase(tx, user.id, databaseId, "editor");
-            assertJsonPageType(tx, type, input.templateId, database.workspaceId);
-            const row = insertRow(tx, { ...input, pageType: type, databaseId, userId: user.id, id: offline.id });
-            initJsonBody(tx, row, offline.initialSheetId);
-            recordOfflineCreate(tx, offline);
-            if (!fromAutomation(req)) queueRowCreation(tx, databaseId, row.id);
-            return { id: row.id, replayed: false };
-          }),
-        { behavior: "immediate" },
-      );
+      const notify = !fromAutomation(req);
+      const response = db.transaction((tx) => recheckRequest(tx, req, () => createOfflineSurfaceRow(tx, offline, databaseId, input, notify)), {
+        behavior: "immediate",
+      });
       req.creationReplay = response.replayed;
-      if (!response.replayed && !fromAutomation(req)) {
-        const dispatch = app.automations.drainRowCreations().catch((err) => req.log.warn({ err }, "Couldn't dispatch a row creation"));
-        await Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
-      }
-      return rowResponse(user.id, databaseId, response.id);
+      if (!response.replayed && notify) await dispatchSurfaceRowCreation(app, req);
+      return rowResponse(db, user.id, databaseId, response.id);
     }
 
     const previous = findCreation(db, receipt);
@@ -594,7 +567,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       await Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
     }
     if (key) reply.code(201);
-    return rowResponse(user.id, databaseId, id);
+    return rowResponse(db, user.id, databaseId, id);
   });
 
   // --- Row templates ---
@@ -651,7 +624,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const after = rowSnapshot(db, req.params.id, req.params.rowId);
     if (snapshot && after && !fromAutomation(req))
       await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before: snapshot, after });
-    return rowResponse(user.id, req.params.id, req.params.rowId);
+    return rowResponse(db, user.id, req.params.id, req.params.rowId);
   });
 
   // Copies a row (cells, content, subpages, files) right after the original.
@@ -691,7 +664,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       const after = rowSnapshot(db, database.id, id);
       if (after) await app.automations.rowChanged({ databaseId: database.id, rowId: id, before: null, after });
     }
-    return rowResponse(user.id, database.id, id);
+    return rowResponse(db, user.id, database.id, id);
   });
 
   // Changes the manual order of the rows (used by views without a sort).

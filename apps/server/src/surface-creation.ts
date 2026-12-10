@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { isCanonicalId } from "@nibloft/surface";
-import { t } from "@nibloft/shared";
-import type { FastifyRequest } from "fastify";
+import { t, type CreatePageInput, type createRowInput } from "@nibloft/shared";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { queueRowCreation } from "./automations.js";
 import type { DbLike } from "./db/index.js";
 import { pages, surfaceCreateKeys, surfaceRetiredPages } from "./db/schema.js";
-import { HttpError } from "./http.js";
+import { HttpError, notFound } from "./http.js";
+import { assertJsonPageType, insertPage, requireNewPageDestination } from "./page-creation.js";
+import { initJsonBody } from "./page-types.js";
 import { requirePageRole } from "./permissions.js";
+import { insertRow, requireDatabase } from "./row-creation.js";
 import { surfaceHash } from "./surface-ops.js";
 import { idBytes, invalidSurfaceInput, surfaceIncarnation } from "./surface-store.js";
 
@@ -21,7 +25,12 @@ interface OfflineCreate {
 
 const OFFLINE_CREATE_LIMIT = 20_000;
 
-export function offlineSurfaceCreate(req: FastifyRequest, type: string | undefined, userId: string, databaseId?: string): OfflineCreate | undefined {
+export function offlineSurfaceCreate(
+  req: Pick<FastifyRequest, "body" | "headers">,
+  type: string | undefined,
+  userId: string,
+  databaseId?: string,
+): OfflineCreate | undefined {
   const raw = req.body as Record<string, unknown> | null;
   if (type !== "notebook" && type !== "whiteboard") {
     if (raw?.initialSheetId !== undefined) throw invalidSurfaceInput();
@@ -71,7 +80,7 @@ export function newUnreservedPageId(db: DbLike) {
   return id;
 }
 
-export function checkOfflineCreate(db: DbLike, intent: OfflineCreate) {
+function checkOfflineCreate(db: DbLike, intent: OfflineCreate) {
   const incarnation = surfaceIncarnation(db);
   if (incarnation !== intent.incarnation) throw new HttpError(409, "stale_epoch", t("error.surfaceStaleEpoch"), { incarnation });
   const previous = db
@@ -94,6 +103,43 @@ export function checkOfflineCreate(db: DbLike, intent: OfflineCreate) {
   if (count.count >= OFFLINE_CREATE_LIMIT) throw new HttpError(409, "limit_exceeded", t("error.surfaceLimit"), { limit: "offlinePageCreates" });
 }
 
-export function recordOfflineCreate(db: DbLike, intent: OfflineCreate) {
+function recordOfflineCreate(db: DbLike, intent: OfflineCreate) {
   db.insert(surfaceCreateKeys).values({ actor: intent.actor, opId: intent.opId, pageId: intent.id, hash: intent.hash }).run();
+}
+
+export function createOfflineSurfacePage(tx: DbLike, intent: OfflineCreate, input: CreatePageInput) {
+  const previous = checkOfflineCreate(tx, intent);
+  if (previous) return { page: previous, replayed: true };
+  requireNewPageDestination(tx, intent.actor, input);
+  assertJsonPageType(tx, input.pageType, input.templateId, input.workspaceId);
+  const page = insertPage(tx, intent.id, intent.actor, input, intent.initialSheetId);
+  recordOfflineCreate(tx, intent);
+  return { page, replayed: false };
+}
+
+export function createOfflineSurfaceRow(
+  tx: DbLike,
+  intent: OfflineCreate,
+  databaseId: string,
+  input: ReturnType<typeof createRowInput.parse>,
+  notify: boolean,
+) {
+  const previous = checkOfflineCreate(tx, intent);
+  if (previous) {
+    requireDatabase(tx, intent.actor, databaseId, "viewer");
+    if (previous.kind !== "row" || previous.parentId !== databaseId || previous.template) throw notFound();
+    return { id: previous.id, replayed: true };
+  }
+  const { page: database } = requireDatabase(tx, intent.actor, databaseId, "editor");
+  assertJsonPageType(tx, input.pageType, input.templateId, database.workspaceId);
+  const row = insertRow(tx, { ...input, databaseId, userId: intent.actor, id: intent.id });
+  initJsonBody(tx, row, intent.initialSheetId);
+  recordOfflineCreate(tx, intent);
+  if (notify) queueRowCreation(tx, databaseId, row.id);
+  return { id: row.id, replayed: false };
+}
+
+export async function dispatchSurfaceRowCreation(app: FastifyInstance, req: FastifyRequest) {
+  const dispatch = app.automations.drainRowCreations().catch((err) => req.log.warn({ err }, "Couldn't dispatch a row creation"));
+  await Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
 }
