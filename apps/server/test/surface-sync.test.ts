@@ -10,7 +10,7 @@ import yauzl from "yauzl";
 import { buildApp } from "../src/app.js";
 import { openDb } from "../src/db/index.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import type { FastifyInstance, FastifyReply, LightMyRequestResponse } from "fastify";
 import {
   bytesToBase64,
   compareByOrder,
@@ -30,6 +30,7 @@ import {
 } from "@nibloft/surface";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { purgeSurfaces, projectSurfaceText } from "../src/surface-maintenance.js";
+import { surfaceReadLimit } from "../src/surface-reads.js";
 import { RETENTION_MS, idBytes } from "../src/surface-store.js";
 
 let app: FastifyInstance;
@@ -123,6 +124,38 @@ function dbState(page: string) {
   };
 }
 
+function copyOnlySurfaceItem(pageId: string, scopeId: string, itemId: string, copies: number): string[] {
+  const sqlite = app.db.$client;
+  return sqlite.transaction(() => {
+    const { head, scope, seq, bytes } = sqlite
+      .prepare<[string, string], { head: number; scope: number; seq: number; bytes: number }>(
+        `SELECT h.pk AS head, s.pk AS scope, h.seq, s.live_bytes AS bytes
+         FROM surface_heads h JOIN surface_scopes s ON s.head = h.pk
+         WHERE h.page_id = ? AND s.id = ? AND s.live_items = 1`,
+      )
+      .get(pageId, scopeId)!;
+    const template = idBytes(itemId);
+    const copy = sqlite.prepare(
+      `INSERT INTO surface_items (head, scope, id, type, order_key, rev, seq, payload, data, min_x, min_y, max_x, max_y, created_by, created_at, updated_at)
+       SELECT head, scope, ?, type, order_key, rev, ?, payload, data, min_x, min_y, max_x, max_y, created_by, created_at, updated_at
+       FROM surface_items WHERE head = ? AND scope = ? AND id = ?`,
+    );
+    const ids = Array.from({ length: copies }, (_, index) => {
+      const id = randomUUID();
+      copy.run(idBytes(id), seq + index + 1, head, scope, template);
+      return id;
+    });
+    const addedBytes = copies * bytes;
+    sqlite
+      .prepare("UPDATE surface_scopes SET item_seq = ?, live_items = live_items + ?, live_bytes = live_bytes + ? WHERE pk = ?")
+      .run(seq + copies, copies, addedBytes, scope);
+    sqlite
+      .prepare("UPDATE surface_heads SET seq = ?, live_items = live_items + ?, issued_items = issued_items + ?, retained_bytes = retained_bytes + ? WHERE pk = ?")
+      .run(seq + copies, copies, copies, addedBytes, head);
+    return ids;
+  })();
+}
+
 describe("surface reads", () => {
   it("initializes notebook and board bodies, and reports whole scope state with ETags", async () => {
     const notebook = await makeSurface();
@@ -181,9 +214,10 @@ describe("surface reads", () => {
     const head = await makeSurface();
     const scope = head.scopes[0].id;
     const second = newSheet();
-    const strokes = Array.from({ length: 1000 }, () => newItem(scope));
-    const start = performance.now();
-    applied(await mutate(head, [second, ...strokes]));
+    const first = newItem(scope);
+    applied(await mutate(head, [second, first]));
+    // Keep the 1,000-row default page boundary using copies of one validated stroke.
+    const ids = [first.item.id, ...copyOnlySurfaceItem(head.pageId, scope, first.item.id, 999)];
     const otherCursor = (await read(head.pageId, second.scope.id)).cursor!;
     const extra = newItem(second.scope.id);
     applied(await mutate(head, [extra]));
@@ -198,7 +232,7 @@ describe("surface reads", () => {
       }
     }
     expect(answer.cursor).toBeGreaterThan(otherCursor);
-    expect(new Set(got)).toEqual(new Set(strokes.map(({ item }) => item.id)));
+    expect(new Set(got)).toEqual(new Set(ids));
     expect((await read(head.pageId, scope)).next).toBeNull();
     const delta = await read(head.pageId, second.scope.id, "?since=" + otherCursor + "&epoch=" + epochParam(head));
     expect(delta.items.map((row) => row.id)).toEqual([extra.item.id]);
@@ -206,7 +240,6 @@ describe("surface reads", () => {
     const group = Array.from({ length: 48 }, (_, index) => newSheet(randomUUID(), "b" + String(index).padStart(2, "0")));
     applied(await mutate(head, group));
     expect((await admin.get(manifestPath(head.pageId))).rawPayload.length).toBeLessThan(20_000);
-    console.info("Surface comfort fixture (1000 strokes, 50 sheets), HTTP ms:", Math.round(performance.now() - start));
   });
 
   it("converges when a second editor adds, updates and removes rows during rolling reads", async () => {
@@ -702,17 +735,23 @@ describe("surface access and recovery", () => {
     expect(plans.filter((detail) => detail.includes("surface_items"))).toEqual(["SEARCH surface_items USING INDEX surface_items_tombstones (deleted_at<?)"]);
   });
 
-  it("shares the authenticated and public rate budgets across read routes", async () => {
+  it("shares the authenticated rate budget across read routes", async () => {
     const head = await makeSurface("whiteboard");
-    const manifest = manifestPath(head.pageId);
-    const items = itemPath(head.pageId, head.pageId);
-    const body = pagePath(head.pageId) + "/body";
-    const routes = [manifest, items, body];
-    for (let i = 1; i < 600; i++) ok(await admin.get(routes[i % routes.length]));
-    const hit = await admin.get(body);
-    expect(hit.headers["retry-after"]).toMatch(/^[1-9][0-9]*$/);
-    problem(hit, 429, "too_many_requests");
+    const routes = [manifestPath(head.pageId), itemPath(head.pageId, head.pageId), pagePath(head.pageId) + "/body"];
+    const user = await admin.id();
+    // makeSurface used one read. Seed the remaining budget up to one request per route.
+    const unusedReply = {} as FastifyReply;
+    for (let used = 1; used < 600 - routes.length; used++) surfaceReadLimit(app.db, user, unusedReply);
+    for (const route of routes) ok(await admin.get(route));
+    for (const route of routes) {
+      const hit = await admin.get(route);
+      expect(hit.headers["retry-after"]).toMatch(/^[1-9][0-9]*$/);
+      problem(hit, 429, "too_many_requests");
+    }
+  });
 
+  it("shares the public rate budget across read routes", async () => {
+    const head = await makeSurface("whiteboard");
     const { link } = ok(await admin.put(pagePath(head.pageId) + "/public-link", {}));
     const anon = new Client(app);
     const pub = "/api/public/" + link.url.split("/p/")[1] + "/pages/" + head.pageId + "/surface";
@@ -804,13 +843,11 @@ describe("surface limits and projections", () => {
     let before = dbState(head.pageId);
     expect(await mutate(head, [newSheet()])).toMatchObject({ error: "limit_exceeded", limit: "notebookSheets", conflicts: [] });
     expect(dbState(head.pageId)).toEqual(before);
-    for (let i = 0; i < 5; i++)
-      applied(
-        await mutate(
-          head,
-          Array.from({ length: 2000 }, () => newItem(scope)),
-        ),
-      );
+    const firstStroke = newItem(scope);
+    applied(await mutate(head, [firstStroke]));
+    // Fill to one below the limit, then cross the boundary through the write API.
+    copyOnlySurfaceItem(head.pageId, scope, firstStroke.item.id, 9_998);
+    applied(await mutate(head, [newItem(scope)]));
     before = dbState(head.pageId);
     expect(await mutate(head, [newItem(scope)])).toMatchObject({ error: "limit_exceeded", limit: "sheetItems" });
     expect(dbState(head.pageId)).toEqual(before);
@@ -819,8 +856,10 @@ describe("surface limits and projections", () => {
     const other = sheets[0].scope.id;
     const payload = { text: "😀".repeat(7800), x: 0, y: 0, size: 12, color: "red" };
     const texts = (n: number) => Array.from({ length: n }, () => newItem(other, { type: "text", payload }));
-    applied(await mutate(head, texts(130)));
-    applied(await mutate(head, texts(130)));
+    const [text] = texts(1);
+    applied(await mutate(head, [text]));
+    copyOnlySurfaceItem(head.pageId, other, text.item.id, 258);
+    applied(await mutate(head, texts(1)));
     const prior = await manifest(head.pageId);
     expect(await mutate(head, texts(10))).toMatchObject({ error: "limit_exceeded", limit: "sheetBytes" });
     const after = await manifest(head.pageId);

@@ -1,5 +1,5 @@
 // split/join identity parity around inline atoms.
-import { expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { originalNodes, removedNodes } from "../../../mobile/test/runtime/documentStructureFixtures";
 import { apply, bindDocument, clone, enter, normalizedWire, schema, serialized, webPeer } from "../documentModelHarness";
 
@@ -109,22 +109,30 @@ for (const ctx of Object.keys(contexts) as (keyof typeof contexts)[]) {
     });
 }
 
-test("generated multi-atom splits retain web-kept Yjs nodes", () => {
+describe("generated multi-atom splits retain web-kept Yjs nodes", () => {
   let seed = 937;
   const pick = (limit: number) => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return (seed >>> 8) % limit;
   };
-  const failed: string[] = [];
   const surroundings = Object.keys(contexts) as (keyof typeof contexts)[];
+  const casesByLength: { shape: string; offset: number; context: keyof typeof contexts }[][] = Array.from({ length: 10 }, () => []);
   for (let i = 0; i < 1600; i++) {
-    const length = 2 + pick(10);
+    const length = 2 + pick(casesByLength.length);
     const shape = Array.from({ length }, () => "abcABHM"[pick(7)]).join("");
     if (!/[ABHM]/.test(shape)) continue;
     const offset = 1 + pick(length - 1);
     const context = surroundings[pick(surroundings.length)];
-    const result = run([shape], context, "split", offset);
-    if (!result.wireEqual || result.nativeOnly.length) failed.push(JSON.stringify({ shape, offset, context, ...result }));
+    casesByLength[length - 2].push({ shape, offset, context });
   }
-  expect(failed.slice(0, 20), `${failed.length} generated mismatches`).toEqual([]);
+  for (const [index, cases] of casesByLength.entries()) {
+    test(`block length ${index + 2}`, () => {
+      const failed: string[] = [];
+      for (const { shape, offset, context } of cases) {
+        const result = run([shape], context, "split", offset);
+        if (!result.wireEqual || result.nativeOnly.length) failed.push(JSON.stringify({ shape, offset, context, ...result }));
+      }
+      expect(failed.slice(0, 20), `${failed.length} generated mismatches`).toEqual([]);
+    });
+  }
 });

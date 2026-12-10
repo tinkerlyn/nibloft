@@ -66,23 +66,23 @@ describe("security headers", () => {
 });
 
 describe("reverse proxies", () => {
-  const seenIp = async (env: Record<string, string>, remoteAddress: string) => {
+  const cases: { name: string; env: Record<string, string>; remoteAddress: string; ip: string }[] = [
+    { name: "trusts a local proxy by default", env: {}, remoteAddress: "172.18.0.2", ip: "203.0.113.9" },
+    { name: "ignores a public proxy by default", env: {}, remoteAddress: "198.51.100.7", ip: "198.51.100.7" },
+    { name: "ignores a local proxy with trust off", env: { TRUST_PROXY: "false" }, remoteAddress: "172.18.0.2", ip: "172.18.0.2" },
+    { name: "trusts a public proxy with trust on", env: { TRUST_PROXY: "true" }, remoteAddress: "198.51.100.7", ip: "203.0.113.9" },
+    {
+      name: "trusts a proxy on the configured subnet",
+      env: { TRUST_PROXY: "198.51.100.0/24" },
+      remoteAddress: "198.51.100.7",
+      ip: "203.0.113.9",
+    },
+  ];
+  it.each(cases)("$name", async ({ env, remoteAddress, ip }) => {
     app = await makeApp(undefined, env);
     app.get("/api/test-ip", async (req) => ({ ip: req.ip }));
     const res = await app.inject({ method: "GET", url: "/api/test-ip", remoteAddress, headers: { "x-forwarded-for": "203.0.113.9" } });
-    await app.close();
-    return res.json().ip;
-  };
-
-  it("are believed about the visitor's address only from the local network, unless told otherwise", async () => {
-    // A proxy on the same network: the visitor's address is the one it gives.
-    expect(await seenIp({}, "172.18.0.2")).toBe("203.0.113.9");
-    // A visitor from the internet can't pose as someone else.
-    expect(await seenIp({}, "198.51.100.7")).toBe("198.51.100.7");
-    expect(await seenIp({ TRUST_PROXY: "false" }, "172.18.0.2")).toBe("172.18.0.2");
-    expect(await seenIp({ TRUST_PROXY: "true" }, "198.51.100.7")).toBe("203.0.113.9");
-    expect(await seenIp({ TRUST_PROXY: "198.51.100.0/24" }, "198.51.100.7")).toBe("203.0.113.9");
-    app = await makeApp();
+    expect(res.json().ip).toBe(ip);
   });
 });
 

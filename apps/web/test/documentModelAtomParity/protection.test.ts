@@ -144,10 +144,15 @@ function stillThere(doc: Y.Doc, before: ReturnType<typeof protectedState>) {
   return problems;
 }
 
-test(`protected content: split/join/backspace refuse byte-free; replaceText never touches protected items (${SEEDS} seeds)`, () => {
+const seedsPerCase = 10;
+const seedRanges = Array.from({ length: Math.ceil(SEEDS / seedsPerCase) }, (_, index) => ({
+  first: index * seedsPerCase + 1,
+  last: Math.min((index + 1) * seedsPerCase, SEEDS),
+}));
+test.each(seedRanges)("split/join/backspace refuse and replaceText preserves protected items (seeds $first–$last)", ({ first, last }) => {
   const failures: string[] = [];
   const stats = { splitTried: 0, splitOk: 0, joinTried: 0, joinOk: 0, replaceTried: 0, replaceOk: 0, replaceRefused: 0 };
-  for (let seed = 1; seed <= SEEDS; seed++) {
+  for (let seed = first; seed <= last; seed++) {
     const r = rng(seed * 104729 + 7);
     const { nodes, label } = inline(r);
     const docNode = schema.node("doc", null, [
@@ -237,7 +242,7 @@ test(`protected content: split/join/backspace refuse byte-free; replaceText neve
   }
   process.stderr.write(`\nPROTECTION ${JSON.stringify(stats)} failures ${failures.length}\n${failures.slice(0, 30).join("\n")}\n`);
   expect(failures.slice(0, 10)).toEqual([]);
-}, 3_600_000);
+});
 
 test(`protected content before, inside, and after blockquotes (${SEEDS} seeds)`, () => {
   const failures: string[] = [];

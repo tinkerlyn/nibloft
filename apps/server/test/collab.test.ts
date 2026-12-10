@@ -77,17 +77,14 @@ describe("real-time editing", { timeout: 15000 }, () => {
     expect(await b.synced).toBe(true);
 
     write(a.doc, "Bonjour Alice");
-    await wait(300);
-    expect(textOf(b.doc)).toContain("Bonjour Alice");
+    await expect.poll(() => textOf(b.doc)).toContain("Bonjour Alice");
     write(b.doc, "Salut Boris");
-    await wait(300);
-    expect(textOf(a.doc)).toContain("Salut Boris");
+    await expect.poll(() => textOf(a.doc)).toContain("Salut Boris");
 
     // Saved (debounced) to the database, as ProseMirror JSON and plain text.
-    await wait(2000);
-    const row = app.db.$client.prepare("SELECT content_text, content_json FROM pages WHERE id = ?").get(page) as { content_text: string; content_json: string };
-    expect(row.content_text).toBe("Bonjour Alice\nSalut Boris");
-    expect(JSON.parse(row.content_json).content[0]).toEqual({ type: "paragraph", content: [{ type: "text", text: "Bonjour Alice" }] });
+    const stored = app.db.$client.prepare<[string], { content_text: string; content_json: string }>("SELECT content_text, content_json FROM pages WHERE id = ?");
+    await expect.poll(() => stored.get(page)?.content_text, { timeout: 5_000 }).toBe("Bonjour Alice\nSalut Boris");
+    expect(JSON.parse(stored.get(page)!.content_json).content[0]).toEqual({ type: "paragraph", content: [{ type: "text", text: "Bonjour Alice" }] });
   });
 
   it("a viewer receives changes but can't change anything", async () => {
@@ -120,14 +117,10 @@ describe("real-time editing", { timeout: 15000 }, () => {
     await wait(300);
 
     const intruder = connect(eve, page);
-    expect(await intruder.synced).toBe(false);
-    expect(textOf(intruder.doc)).toBe("");
-
     const anon = connect(new Client(app), page);
-    expect(await anon.synced).toBe(false);
-
     const crossSite = connect(boris, page, "https://evil.example.com");
-    expect(await crossSite.synced).toBe(false);
+    expect(await Promise.all([intruder.synced, anon.synced, crossSite.synced])).toEqual([false, false, false]);
+    expect(textOf(intruder.doc)).toBe("");
     expect(textOf(crossSite.doc)).toBe("");
   });
 

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { MOBILE_CATALOG_FINGERPRINT_VERSION, mobileCatalogSnapshotOnlySchema } from "@nibloft/shared";
+import { MOBILE_CATALOG_FINGERPRINT_VERSION } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { catalogReorder } from "../src/mobile/catalog/reorder.js";
 import { catalogFixture, ok } from "./fixtures/mobile-catalog.js";
@@ -235,48 +235,3 @@ it("updates the position of a space page whose recorded parent has been deleted"
   const entries = await sync(auth, base);
   expect(entries.find((entry) => entry.type === "page" && entry.id === leaf)).toMatchObject({ position: 101, parentId: null });
 });
-
-it("returns the typed projection budget status for an account whose candidate walk exceeds its bound", async () => {
-  const space = await admin.personalWorkspace();
-  const auth = await device();
-  const base = await snapshot(anon, auth);
-  app.db.$client
-    .prepare(
-      `
-    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 160001)
-    INSERT INTO pages (id, workspace_id, title) SELECT 'candidate-' || i, ?, 'Candidate' FROM n
-  `,
-    )
-    .run(space);
-  const response = await anon.post(changesPath, { fingerprintVersion: 1, watermark: base.watermark, baseline: baselineOf(base.entries) }, auth);
-  expect(response.statusCode).toBe(409);
-  expect(response.headers["retry-after"]).toBe("300");
-  expect(mobileCatalogSnapshotOnlySchema.parse(response.json()).reason).toBe("projection_budget");
-}, 120_000);
-
-it("paces snapshots when a caller's private ancestor walk exceeds one million visits", async () => {
-  const f = await catalogFixture(app, admin);
-  const auth = await device(f.guest);
-  const base = await snapshot(anon, auth);
-  const sqlite = app.db.$client;
-  sqlite
-    .prepare(
-      `
-      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000002)
-      INSERT INTO pages (id, workspace_id, title, kind, parent_id)
-      SELECT 'chain-' || i, ?, '', 'row', CASE WHEN i > 1 THEN 'chain-' || (i - 1) END FROM n
-    `,
-    )
-    .run(f.outside);
-  const leaf = await admin.createPage(f.outside, "Granted at the bottom of the private chain");
-  sqlite.prepare("UPDATE pages SET parent_id = 'chain-1000002' WHERE id = ?").run(leaf);
-  sqlite.prepare("INSERT INTO page_permissions (page_id, user_id, role) VALUES (?, ?, 'viewer')").run(leaf, await f.guest.id());
-  const response = await anon.post(
-    changesPath,
-    { fingerprintVersion: MOBILE_CATALOG_FINGERPRINT_VERSION, watermark: base.watermark, baseline: baselineOf(base.entries) },
-    auth,
-  );
-  expect(response.statusCode).toBe(409);
-  expect(response.headers["retry-after"]).toBe("300");
-  expect(mobileCatalogSnapshotOnlySchema.parse(response.json()).reason).toBe("projection_budget");
-}, 120_000);

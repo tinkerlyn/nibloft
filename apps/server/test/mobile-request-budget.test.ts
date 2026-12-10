@@ -1,12 +1,17 @@
 import type { FastifyInstance } from "fastify";
 import { MOBILE_CLIENT_ID } from "@nibloft/shared";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MobileRouteScope } from "../src/mobile/access.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 
 const CHECK = "/api/mobile/v1/budget-test";
-const LIMIT = Number(process.env.API_RATE_LIMIT ?? 300);
+const LIMIT = vi.hoisted(() => {
+  // The app reads this setting at import time. Twelve requests cover every shape in the mixed budget.
+  const limit = process.env.API_RATE_LIMIT ?? "12";
+  vi.stubEnv("API_RATE_LIMIT", limit);
+  return Number(limit);
+});
 let app: FastifyInstance;
 let admin: Client;
 let anon: Client;
@@ -41,6 +46,9 @@ beforeEach(async () => {
 afterEach(async () => {
   await app.close();
   app.db.$client.close();
+});
+afterAll(() => {
+  vi.unstubAllEnvs();
 });
 
 it("every kind of refused request spends the same budget; another device and anonymous traffic are unaffected", async () => {
@@ -121,7 +129,8 @@ it("which request shapes are charged (one at a time)", async () => {
     const first = (await fn(token)).statusCode;
     let n = 1;
     let hit = false;
-    while (n < LIMIT + 5) {
+    const requestLimit = name === "discovery" ? 120 : LIMIT;
+    while (n < requestLimit + 5) {
       const r = await fn(token);
       n++;
       if (r.statusCode === 429) {
