@@ -1861,6 +1861,8 @@ export const fr: Messages = {
   "oauth.mobile.device": "Appareil",
   "oauth.mobile.browserSignInRequired": "Déconnectez-vous de ce navigateur, puis reconnectez-vous pour autoriser cet appareil.",
   "oauth.mobile.account": "Compte",
+  "oauth.mobile.unverifiedRedirect":
+    "Après la connexion, un lien ouvre une application. Il n’est pas confirmé que le schéma de ce lien appartienne à {name}. Continuez seulement si vous avez lancé vous-même cette connexion depuis l’app {name} sur cet appareil.",
   "oauth.thirdPartyApp": "Application tierce",
   "oauth.title": "Connecter {name}",
   "offline.confirmSignOut":
@@ -3200,6 +3202,7 @@ export const fr: Messages = {
   "mobileAuth.browserFailed": "La connexion dans le navigateur a échoué. Réessayez.",
   "mobileAuth.interrupted": "La connexion a été interrompue. Réessayez.",
   "mobileAuth.unsupportedCallback": "Ce serveur ne prend pas en charge l’adresse de retour de cette app.",
+  "mobileAuth.customSchemeUnavailable": "Ce serveur n’autorise pas la connexion via le lien de l’app Nibloft.",
   "mobileAuth.connectionUnavailable": "Les connexions enregistrées sont indisponibles.",
   "mobileAuth.serverChanged": "Ce serveur a changé depuis votre dernière connexion. Le travail de votre compte précédent reste sur cet iPad.",
   "mobileAuth.signInFailed": "La connexion a échoué. Réessayez.",

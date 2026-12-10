@@ -1859,6 +1859,8 @@ export const de: Catalogue = {
   "oauth.mobile.device": "Gerät",
   "oauth.mobile.browserSignInRequired": "Melde dich in diesem Browser ab und erneut an, um dieses Gerät zuzulassen.",
   "oauth.mobile.account": "Konto",
+  "oauth.mobile.unverifiedRedirect":
+    "Nach der Anmeldung öffnet ein Link eine App. Es ist nicht bestätigt, dass das Schema dieses Links zu {name} gehört. Fahre nur fort, wenn du diese Anmeldung selbst in der {name}-App auf diesem Gerät gestartet hast.",
   "oauth.thirdPartyApp": "Drittanbieter-App",
   "oauth.title": "{name} verbinden",
   "offline.confirmSignOut": "Beim Abmelden wird die Offline-Kopie auf diesem Gerät gelöscht. Noch nicht synchronisierte Änderungen gehen verloren. Abmelden?",
@@ -3200,6 +3202,7 @@ export const de: Catalogue = {
   "mobileAuth.browserFailed": "Die Anmeldung im Browser konnte nicht abgeschlossen werden. Versuche es erneut.",
   "mobileAuth.interrupted": "Die Anmeldung wurde unterbrochen. Versuche es erneut.",
   "mobileAuth.unsupportedCallback": "Dieser Server unterstützt keine Anmelderückleitung für diese App.",
+  "mobileAuth.customSchemeUnavailable": "Dieser Server erlaubt keine Anmeldung über den Link der Nibloft-App.",
   "mobileAuth.connectionUnavailable": "Gespeicherte Verbindungen sind nicht verfügbar.",
   "mobileAuth.serverChanged": "Dieser Server hat sich seit deiner letzten Anmeldung geändert. Die Arbeit deines bisherigen Kontos bleibt auf diesem iPad.",
   "mobileAuth.signInFailed": "Die Anmeldung ist fehlgeschlagen. Versuche es erneut.",

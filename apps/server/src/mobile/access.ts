@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { atLeast, MOBILE_ACCESS_ERROR_STATUS, resolvePageType, t, WORKSPACE_ROLE_TO_PAGE_ROLE, type MobileAccessError, type PageRole } from "@nibloft/shared";
 import { canAnnotate, canEditAnnotation } from "../annotations.js";
@@ -93,11 +93,19 @@ export function recheckMobileAccess(db: DbLike, req: FastifyRequest): MobileGran
   return withLocale(requestLocale(req), () => authorizeScope(db, found.principal, scope, req));
 }
 
-export function ownedDevice(db: DbLike, userId: string, deviceId: string) {
+export function ownedDevice(db: DbLike, userId: string, deviceId: string, now = Date.now()) {
   return db
     .select({ id: deviceSessions.id })
     .from(deviceSessions)
-    .where(and(eq(deviceSessions.id, deviceId), eq(deviceSessions.userId, userId)))
+    .where(
+      and(
+        eq(deviceSessions.id, deviceId),
+        eq(deviceSessions.userId, userId),
+        isNull(deviceSessions.revokedAt),
+        gt(deviceSessions.expiresAt, now),
+        gt(deviceSessions.absoluteExpiresAt, now),
+      ),
+    )
     .get();
 }
 

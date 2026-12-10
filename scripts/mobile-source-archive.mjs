@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { checkReleaseProjectAuth, customSchemeSetting } from "../apps/mobile/scripts/release-auth.cjs";
 
 const app = "apps/mobile";
 const legal = `${app}/legal`;
@@ -252,6 +253,7 @@ cd apps/mobile
 export NIBLOFT_APP_SOURCE_ARCHIVE_URL='${location.url.replaceAll("'", "'\\''")}'
 export NIBLOFT_APP_SOURCE_SHA=${commit}
 export NIBLOFT_IOS_BUILD_NUMBER=${build}
+export ${customSchemeSetting}=false
 export NIBLOFT_IOS_BUNDLE_ID=com.example.nibloft
 export NIBLOFT_APPLE_TEAM_ID=YOUR_TEAM_ID
 pnpm exec expo prebuild --clean --platform ios --no-install
@@ -411,6 +413,8 @@ function generateNotices(files, url) {
 
 function packageSource({ revision = "HEAD", version, build, base, out }) {
   checkRelease(version, build);
+  const checkout = git(["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+  const buildSettings = { [customSchemeSetting]: checkReleaseProjectAuth(path.join(checkout, app)) };
   const commit = git(["rev-parse", "--verify", "--end-of-options", `${revision}^{commit}`], { encoding: "utf8" }).trim();
   const date = git(["show", "-s", "--format=%cI", commit], { encoding: "utf8" }).trim();
   const files = selectSources(commit);
@@ -422,6 +426,7 @@ function packageSource({ revision = "HEAD", version, build, base, out }) {
     NIBLOFT_APP_SOURCE_ARCHIVE_URL: location.url,
     NIBLOFT_APP_SOURCE_SHA: commit,
     NIBLOFT_IOS_BUILD_NUMBER: build,
+    ...buildSettings,
   };
   for (const [file, contents] of [
     ["SOURCE.md", sourceInstructions(version, build, commit, location, tools, files.has(podLocks[0]))],
@@ -442,6 +447,7 @@ function packageSource({ revision = "HEAD", version, build, base, out }) {
     paths: topLevelPaths(files),
     fileCount: files.size,
     tools,
+    buildSettings,
     licence,
   };
   verifyArchive(manifest, bytes);
@@ -486,6 +492,11 @@ function verifyArchive(manifest, bytes) {
   const info = readJson(files, sourceInfo);
   if (manifest.commit !== info.NIBLOFT_APP_SOURCE_SHA) throw new Error("Manifest commit SHA does not match the archive commit SHA");
   if (manifest.buildNumber !== info.NIBLOFT_IOS_BUILD_NUMBER) throw new Error("Manifest build number does not match the archive build number");
+  if (manifest.buildSettings !== undefined || info[customSchemeSetting] !== undefined) {
+    if (manifest.buildSettings?.[customSchemeSetting] !== "false" || info[customSchemeSetting] !== "false") {
+      throw new Error(`Manifest and archive must both set ${customSchemeSetting}=false`);
+    }
+  }
   const { archive } = releaseLocation(version, manifest.buildNumber);
   if (manifest.archive !== archive || !publicUrl(info.NIBLOFT_APP_SOURCE_ARCHIVE_URL).pathname.endsWith(`/${archive}`)) {
     throw new Error("Archive name does not match the app version and build number");
@@ -533,7 +544,7 @@ async function downloadArchive(input) {
 function rebuild(files, nativeBuild) {
   withExtraction(files, (checkout, env) => {
     const { NIBLOFT_APP_SOURCE_ARCHIVE_URL, NIBLOFT_APP_SOURCE_SHA, NIBLOFT_IOS_BUILD_NUMBER } = readJson(files, sourceInfo);
-    Object.assign(env, { NIBLOFT_APP_SOURCE_ARCHIVE_URL, NIBLOFT_APP_SOURCE_SHA, NIBLOFT_IOS_BUILD_NUMBER });
+    Object.assign(env, { NIBLOFT_APP_SOURCE_ARCHIVE_URL, NIBLOFT_APP_SOURCE_SHA, NIBLOFT_IOS_BUILD_NUMBER, [customSchemeSetting]: "false" });
     install(checkout, env);
     const mobile = path.join(checkout, app);
     const graph = path.join(checkout, "metro-graph.json");

@@ -18,7 +18,7 @@ manifest from the release and run this from a checkout of the repo.
 node scripts/mobile-source-archive.mjs --verify source-manifest.json --url "$PUBLIC_ARCHIVE_URL"
 ```
 
-To prepare the same files locally, use `--version <version> --build-number <build> --out-dir <directory>`. Add
+To prepare the same files locally, run `pnpm install --frozen-lockfile` and use `--version <version> --build-number <build> --out-dir <directory>`. Add
 `--commit <revision>` to select a commit other than `HEAD`. Set `--base-url` or `NIBLOFT_SOURCE_BASE_URL` to the
 public directory that will serve the archive if you use another host. Run `--verify <manifest> --archive <path>
 --rebuild-check` to repeat the clean build. On a Mac with Xcode and CocoaPods, add `--native-build` to compile the
@@ -27,7 +27,8 @@ unsigned simulator app too.
 TestFlight and App Store workflows must call `mobile-source.yml` with `publish: true` and `contents: write`. Make
 the distribution job depend on that workflow and require a nonempty `published_source_url` output. Check out the
 returned `commit` and set each key from `app-source.json` as an environment variable for Expo config and bundling.
-This gives About the archive URL and commit and sets the Expo iOS build number. Confirm About shows the same source
+This gives About the archive URL and commit, sets the Expo iOS build number, and keeps the custom sign-in scheme off.
+Source packaging and release builds report the scheme setting and refuse it when enabled for distribution. Confirm About shows the same source
 and the build uses the same notice inputs before distributing it. Use `source-access.txt` for the public download
 and hash directions.
 

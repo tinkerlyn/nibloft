@@ -1,9 +1,11 @@
 import { posix } from "node:path";
 import { MOBILE_CLIENT_ID, mobileRedirectUriSchema } from "@nibloft/shared";
+import type { Config } from "../../config.js";
 
 export const MOBILE_CLIENT_NAME = "Nibloft for iPad";
 
-const DEFAULT_REDIRECTS = ["https://nibloft.com/ipad/callback", "nibloft://oauth/callback"];
+const CUSTOM_SCHEME_REDIRECT = "nibloft://oauth/callback";
+const DEFAULT_REDIRECTS = ["https://nibloft.com/ipad/callback", CUSTOM_SCHEME_REDIRECT];
 
 export function mobileRedirectsFromEnv(value?: string): string[] {
   const values = value === undefined ? DEFAULT_REDIRECTS : value.split(",").map((uri) => uri.trim());
@@ -14,8 +16,19 @@ export function mobileRedirectsFromEnv(value?: string): string[] {
   return [...new Set(values)];
 }
 
-export function mobileClient(config: { mobileOAuthRedirectUris?: string[] }) {
-  return { clientId: MOBILE_CLIENT_ID, redirectUris: config.mobileOAuthRedirectUris ?? DEFAULT_REDIRECTS };
+export function mobileClient(config: Pick<Config, "mobileOAuthRedirectUris" | "mobileOAuthAllowCustomScheme">) {
+  const redirects = config.mobileOAuthRedirectUris ?? DEFAULT_REDIRECTS;
+  const redirectUris = config.mobileOAuthAllowCustomScheme ? redirects : redirects.filter((uri) => uri.startsWith("https://"));
+  return { clientId: MOBILE_CLIENT_ID, redirectUris };
+}
+
+/**
+ * How many callbacks from the operator's own list the setting keeps out. The built-in list carries the app link
+ * for development builds, so leaving it off is the normal case and counts as nothing dropped.
+ */
+export function droppedMobileRedirects(config: Pick<Config, "mobileOAuthRedirectUris" | "mobileOAuthAllowCustomScheme">) {
+  const configured = config.mobileOAuthRedirectUris;
+  return configured ? configured.length - mobileClient(config).redirectUris.length : 0;
 }
 
 export function isReservedMobileName(name: string | undefined) {
@@ -32,7 +45,7 @@ export function isReservedMobileRedirect(uri: string, config: { mobileOAuthRedir
   const callback = callbackTarget(uri);
   return (
     callback !== null &&
-    [...DEFAULT_REDIRECTS, ...mobileClient(config).redirectUris].some((reserved) => {
+    [...DEFAULT_REDIRECTS, ...(config.mobileOAuthRedirectUris ?? [])].some((reserved) => {
       const target = callbackTarget(reserved);
       return target?.origin === callback.origin && (callback.path === target.path || callback.path.startsWith(target.path + "/"));
     })

@@ -34,7 +34,7 @@ async function checkFailure(operation: Promise<unknown>, code: string, context =
 }
 
 async function approve(profile: ServerProfile, options?: AuthorizationOptions) {
-  const { authorizeUrl, handle } = await beginAuthorization(profile, options);
+  const { authorizeUrl, handle } = await beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback", ...options });
   const route = `${profile.issuer}${checkPath}/approve?${new URLSearchParams({ authorizeUrl })}`;
   const reply = await connectionKeychain.request("approve", route, "GET", {}, null, 8_000);
   if ("error" in reply) throw new Error(`TLS approval request failed (${reply.error})`);

@@ -10,7 +10,7 @@ authorization-server metadata keeps its standard `/.well-known/` location.
   "minContractVersion": 1,
   "issuer": "https://app.nibloft.com",
   "oauthMetadataUrl": "https://app.nibloft.com/.well-known/oauth-authorization-server",
-  "oauthClient": { "clientId": "nibloft-ipad", "redirectUris": ["https://nibloft.com/ipad/callback", "nibloft://oauth/callback"] },
+  "oauthClient": { "clientId": "nibloft-ipad", "redirectUris": ["https://nibloft.com/ipad/callback"] },
   "instanceId": "f840e641efcc4ab29ed81aae65134802",
   "version": "0.1.0-dev",
   "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",

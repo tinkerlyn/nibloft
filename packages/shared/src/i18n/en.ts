@@ -1838,6 +1838,8 @@ export const en = {
   "oauth.mobile.device": "Device",
   "oauth.mobile.browserSignInRequired": "Sign out of this browser, then sign in again to approve this device.",
   "oauth.mobile.account": "Account",
+  "oauth.mobile.unverifiedRedirect":
+    "This sign-in returns to an app through a link scheme. The scheme has not been verified to belong to {name}. Continue only if you started this sign-in yourself from the {name} app on this device.",
   "oauth.thirdPartyApp": "Third-party app",
   "oauth.title": "Connect {name}",
   "offline.confirmSignOut": "Signing out clears this device's offline copy and discards any changes that haven't synced. Sign out?",
@@ -3167,6 +3169,7 @@ export const en = {
   "mobileAuth.browserFailed": "The browser sign-in could not finish. Try again.",
   "mobileAuth.interrupted": "Sign-in was interrupted. Try again.",
   "mobileAuth.unsupportedCallback": "This server does not support a sign-in callback for this app.",
+  "mobileAuth.customSchemeUnavailable": "This server does not allow sign-in through the Nibloft app link.",
   "mobileAuth.connectionUnavailable": "Saved connections are unavailable.",
   "mobileAuth.serverChanged": "This server has changed since your last sign-in. Your previous account’s work stays on this iPad.",
   "mobileAuth.signInFailed": "Could not sign in. Try again.",

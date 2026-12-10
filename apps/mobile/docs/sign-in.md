@@ -14,10 +14,22 @@ The shared link dispatcher sends a callback to the connection layer only when it
 
 | Build | Configuration | Redirect |
 | --- | --- | --- |
-| Simulator or personal Apple team | Leave `NIBLOFT_IOS_ASSOCIATED_DOMAINS` unset. Set the normal signing team and bundle ID as needed for a physical device. | `nibloft://oauth/callback` |
-| Build signed with Associated Domains | Set `NIBLOFT_IOS_ASSOCIATED_DOMAINS=nibloft.com`, `NIBLOFT_APPLE_TEAM_ID` and `NIBLOFT_IOS_BUNDLE_ID` before iOS prebuild. Use a provisioning profile with Associated Domains. | `https://nibloft.com/ipad/callback` when advertised. The app silently uses the custom scheme when a server advertises only that callback. |
+| Development build | Leave `NIBLOFT_IOS_ASSOCIATED_DOMAINS` unset to use the app link. | `nibloft://oauth/callback` when the server allows it. |
+| Free Apple team build | Leave `NIBLOFT_IOS_ASSOCIATED_DOMAINS` unset. Set your signing team and bundle ID before iOS prebuild, then use the personal install command below. | `nibloft://oauth/callback` when the server allows it. |
+| Release build signed with Associated Domains | Set `NIBLOFT_IOS_ASSOCIATED_DOMAINS=nibloft.com`, `NIBLOFT_APPLE_TEAM_ID` and `NIBLOFT_IOS_BUNDLE_ID` before iOS prebuild. Use a provisioning profile with Associated Domains. | `https://nibloft.com/ipad/callback` when advertised. |
 
-Release builds should use the claimed HTTPS callback. The custom scheme is for compatibility. Another installed app can register the same scheme and receive the callback containing the authorization code, state and issuer. PKCE prevents that app from redeeming the code because the verifier stays with the initiating app. The callback carries nothing else of value such as tokens or account data.
+Release builds use the claimed HTTPS callback. Release and source archive builds print the effective value of `EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME` and fail if it is `true`, including when Expo reads it from a local env file. For TestFlight and the App Store, use the [Corresponding Source workflow](../legal/README.md). Its build settings record `EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=false`.
+
+For a personal install signed by a free Apple team, connect your iPad and run this from the workspace root after prebuild:
+
+```sh
+NIBLOFT_IOS_FREE_TEAM_BUILD=true EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=true \
+  pnpm --filter @nibloft/mobile exec expo run:ios --configuration Release --device
+```
+
+Set both values on the command. The personal install option applies to a direct device build.
+
+For builds that use the app link, set `MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME=true` on the server. If the server does not allow the link, the app shows a message before opening the browser. Another app can register the same link scheme. The consent screen shows the exact link and warns about its unverified ownership.
 
 Rerun `pnpm --filter @nibloft/mobile ios:prebuild` after switching modes. Both modes use the server's public `nibloft-ipad` client and its advertised exact-match redirect URIs. Self-hosted servers use the same installed callback configuration, regardless of their sign-in origin.
 
@@ -49,12 +61,12 @@ On 2026-12-09 and 2026-12-10, the same simulator ran an ad hoc-signed Release bu
 
 The native matcher accepts an empty query and duplicate query fields on an incoming callback. The sign-in flow still requires one valid state. With the registered HTTPS redirect, spelling the host in upper case, percent-encoding the host or path, adding a trailing slash, or spelling out port 443 fails the exact address match. Foundation represents the empty host in `nibloft:///callback` as an empty string, so the initializer accepts that configuration. The app supplies the registered callback URIs.
 
-For interactive sign-in, use an embedded Debug simulator build with ad hoc signing and a separate bundle identifier. This gives the simulator the application identifier needed by Keychain without using a real account or reusing the normal app's test data. Point the web UI at a real local Nibloft server with a temporary data directory. The default development web script proxies `/api` to port 3000.
+For interactive sign-in, use an embedded Debug simulator build with ad hoc signing and a separate bundle identifier. This gives the simulator the application identifier needed by Keychain without using a real account or reusing the normal app's test data. Point the web UI at a real local Nibloft server with a temporary data directory and enable the app link on the server. The default development web script proxies `/api` to port 3000.
 
 The server must run a version that includes the web login return fix in [PR #133](https://github.com/tinkerlyn/nibloft/pull/133).
 
 ```sh
-APP_URL=http://localhost:5173 HOST=127.0.0.1 DATA_DIR="$(mktemp -d)" pnpm --filter @nibloft/server dev
+MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME=true APP_URL=http://localhost:5173 HOST=127.0.0.1 DATA_DIR="$(mktemp -d)" pnpm --filter @nibloft/server dev
 pnpm --filter @nibloft/web exec node --input-type=module -e '
 import { createServer } from "vite";
 const web = await createServer({ server: { proxy: { "/.well-known": "http://localhost:3000" } } });

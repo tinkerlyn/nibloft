@@ -60,7 +60,16 @@ if (process.env.NIBLOFT_OWNER_SAMPLE_REUSE_RELEASE !== "1") {
       `PRODUCT_BUNDLE_IDENTIFIER=${bundle}`,
       "build",
     ],
-    { env: { ...process.env, FORCE_BUNDLING: "1", NIBLOFT_METRO_GRAPH: graph }, stdio: "inherit" },
+    {
+      env: {
+        ...process.env,
+        FORCE_BUNDLING: "1",
+        NIBLOFT_METRO_GRAPH: graph,
+        EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME: "true",
+        NIBLOFT_IOS_FREE_TEAM_BUILD: "true",
+      },
+      stdio: "inherit",
+    },
   );
 }
 assert.equal(readFileSync(join(app, "main.jsbundle")).subarray(0, 8).toString("hex"), "c61fbc03c103191f");

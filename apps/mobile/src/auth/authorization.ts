@@ -45,6 +45,16 @@ interface StartSignIn {
   anchorTag: number;
 }
 
+interface AuthorizationBuild {
+  appVersion?: string;
+  allowLoopbackHttp?: boolean;
+  allowCustomScheme?: boolean;
+}
+
+export function allowsCustomScheme(development: boolean): boolean {
+  return development || process.env.EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME === "true";
+}
+
 const idle = { kind: "idle" } as const;
 const available = { id: null, cancelled: false, finishing: false };
 const otherWindow = { kind: "otherWindow", cancellable: true } as const;
@@ -122,8 +132,7 @@ export class AuthorizationFlow {
     private readonly connection: AuthConnection,
     private readonly browser: AuthBrowser,
     private readonly claimedRedirect: string | null,
-    private readonly appVersion?: string,
-    private readonly allowLoopbackHttp = false,
+    private readonly build: AuthorizationBuild = {},
   ) {}
 
   getState = (owner: SignInWindow): AuthState => {
@@ -208,20 +217,22 @@ export class AuthorizationFlow {
   private signIn({ owner, source, accounts, anchorTag }: StartSignIn, acceptReplacement?: string): Promise<AuthResult> {
     return this.run(owner, anchorTag, async (request, id) => {
       const expected = "profile" in source ? source.expectedAccount : undefined;
-      const profile =
-        "profile" in source
-          ? source.profile
-          : await this.connection.connectServer(source.address, {
-              signal: request.controller.signal,
-              ...(acceptReplacement ? { acceptReplacement } : {}),
-            });
+      if ("profile" in source && expected && !sameServer(expected, source.profile)) return { kind: "error", code: "reauth_server_changed" };
+      const profile = await this.connection.connectServer("profile" in source ? source.profile.issuer : source.address, {
+        signal: request.controller.signal,
+        ...(acceptReplacement ? { acceptReplacement } : {}),
+      });
       if (request.controller.signal.aborted) return cancelled;
       if (acceptReplacement && profile.instanceId !== acceptReplacement) return { kind: "error", code: "server_identity_changed" };
-      if (expected && !sameServer(expected, profile)) return { kind: "error", code: "reauth_server_changed" };
+      if ("profile" in source && source.profile.instanceId !== profile.instanceId) return { kind: "error", code: "reauth_server_changed" };
 
       const redirects = profile.descriptor.oauthClient?.redirectUris ?? [];
-      const redirect = this.claimedRedirect && redirects.includes(this.claimedRedirect) ? this.claimedRedirect : SCHEME_CALLBACK;
-      if (!redirects.includes(redirect)) return { kind: "error", code: "unsupported_callback" };
+      const installedRedirect = this.claimedRedirect?.startsWith("https://") && redirects.includes(this.claimedRedirect) ? this.claimedRedirect : undefined;
+      const schemeRedirect = this.build.allowCustomScheme && redirects.includes(SCHEME_CALLBACK) ? SCHEME_CALLBACK : undefined;
+      const redirect = installedRedirect ?? schemeRedirect;
+      if (!redirect) {
+        return { kind: "error", code: this.build.allowCustomScheme ? "custom_scheme_unavailable" : "unsupported_callback" };
+      }
 
       request.phase = "ready";
       const confirmed = await new Promise<boolean>((resolve) => {
@@ -234,10 +245,10 @@ export class AuthorizationFlow {
       this.phase(request, "connecting");
       const { authorizeUrl, handle } = await this.connection.beginAuthorization(profile, {
         redirectUri: redirect,
-        appVersion: this.appVersion,
+        appVersion: this.build.appVersion,
         ...(expected ? { expectedAccount: expected } : {}),
       });
-      const state = authorizeState(authorizeUrl, profile, redirect, this.allowLoopbackHttp);
+      const state = authorizeState(authorizeUrl, profile, redirect, this.build.allowLoopbackHttp ?? false);
       let callback: string | null;
       try {
         if (request.controller.signal.aborted) return await this.discard(handle);
@@ -260,6 +271,7 @@ export class AuthorizationFlow {
   async receiveCallback(url: string, coldStart = false): Promise<"unrelated" | "handled" | "showSignIn"> {
     const redirect = [this.claimedRedirect, SCHEME_CALLBACK].find((candidate) => candidate !== null && callbackAt(url, candidate));
     if (!redirect) return "unrelated";
+    if (redirect === SCHEME_CALLBACK && !this.build.allowCustomScheme) return "handled";
 
     let state: string | undefined;
     try {

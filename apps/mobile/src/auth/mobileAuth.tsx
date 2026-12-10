@@ -2,20 +2,18 @@ import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { Linking } from "react-native";
 import { browserAuth } from "../../modules/browser-auth";
 import { beginAuthorization, completeAuthorization, connectServer, profileKey, retryConnectionInitialization, useConnectionSnapshot } from "../connection";
-import { AuthorizationFlow } from "./authorization";
+import { allowsCustomScheme, AuthorizationFlow } from "./authorization";
 import { SignInScreen } from "./SignInScreen";
 
 const scheme = "nibloft://";
 const signInUrl = scheme + "sign-in";
 const claimedRedirect = browserAuth.claimedRedirectUri();
 export const authSimulatorMode = browserAuth.simulatorMode();
-const flow = new AuthorizationFlow(
-  { beginAuthorization, completeAuthorization, connectServer },
-  browserAuth,
-  claimedRedirect,
-  browserAuth.appVersion() ?? undefined,
-  __DEV__,
-);
+const flow = new AuthorizationFlow({ beginAuthorization, completeAuthorization, connectServer }, browserAuth, claimedRedirect, {
+  appVersion: browserAuth.appVersion() ?? undefined,
+  allowLoopbackHttp: __DEV__,
+  allowCustomScheme: allowsCustomScheme(__DEV__),
+});
 
 browserAuth.addListener("onFlowChange", flow.observe);
 

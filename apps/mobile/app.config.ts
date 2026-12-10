@@ -1,5 +1,8 @@
 import type { ExpoConfig } from "expo/config";
 import { buildSource } from "./scripts/build-source.cjs";
+import { checkReleaseAuth } from "./scripts/release-auth.cjs";
+
+if (process.env.NODE_ENV === "production") checkReleaseAuth(process.env, true);
 
 const appleTeamId = process.env.NIBLOFT_APPLE_TEAM_ID;
 const associatedDomain = process.env.NIBLOFT_IOS_ASSOCIATED_DOMAINS?.trim();

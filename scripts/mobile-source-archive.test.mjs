@@ -14,7 +14,7 @@ const build = "17";
 const archiveName = `nibloft-ipad-v${version}-${build}-source.tar.gz`;
 const legal = "apps/mobile/legal";
 const licence = "AGPL-3.0-only";
-const { NIBLOFT_SOURCE_BASE_URL: _externalBase, ...testEnv } = process.env;
+const { NIBLOFT_SOURCE_BASE_URL: _externalBase, EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME: _customScheme, ...testEnv } = process.env;
 const publishedUrl = `https://github.com/tinkerlyn/nibloft/releases/download/ipad-v${version}-${build}/${archiveName}`;
 const requiredNotices = ["LICENSE.txt", "NOTICE.txt", "THIRD-PARTY-NOTICES.txt", "notices.json"].map((file) => `${legal}/dist/${file}`);
 const forbidden = [
@@ -169,12 +169,14 @@ test("packages the same commit in deterministic bytes with the About inputs", ()
     NIBLOFT_APP_SOURCE_ARCHIVE_URL: publishedUrl,
     NIBLOFT_APP_SOURCE_SHA: commit,
     NIBLOFT_IOS_BUILD_NUMBER: build,
+    EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME: "false",
   });
   assert.deepEqual(fs.readFileSync(path.join(extracted, "app-source.json")), generated("app-source.json"));
   assert.equal(manifest.createdAt, "2025-11-02T08:00:00.000Z");
   assert.equal(manifest.licence, licence);
   assert.equal(manifest.fileCount, entries.length);
   assert.deepEqual(manifest.tools, { node: ">=22.13", pnpm: "10.28.0", xcode: "26.5", cocoapods: "1.16.2" });
+  assert.deepEqual(manifest.buildSettings, { EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME: "false" });
   assert.ok(generated("source-access.txt").includes(publishedUrl));
   assert.ok(generated("source-access.txt").includes(manifest.sha256));
   assert.equal(fs.statSync(path.join(extracted, "scripts/fixture-tool.sh")).mode & 0o777, 0o755);
@@ -213,6 +215,25 @@ test("rejects a requested version that differs from the commit", () => {
   assertFailed(run(["--version", "9.1.0", "--build-number", build]), /Requested version 9\.1\.0 does not match app version/);
 });
 
+test("refuses to package a distribution build with the custom scheme enabled", () => {
+  const args = ["--version", version, "--build-number", build, "--out-dir", path.join(temp, "custom-scheme")];
+  const setting = "EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME";
+  const env = { ...testEnv, NIBLOFT_IOS_FREE_TEAM_BUILD: "true" };
+  assertFailed(run(args, { ...env, [setting]: "true" }), /Set EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=false/);
+
+  const file = write(repo, "apps/mobile/.env.production.local", `${setting}=true\n`);
+  try {
+    const rejected = run(args, env);
+    assert.match(rejected.stderr, /EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=true/);
+    assertFailed(rejected, /Set EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=false/);
+    const accepted = run(args, { ...env, [setting]: "false" });
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+    assert.match(accepted.stderr, /EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=false/);
+  } finally {
+    fs.rmSync(file);
+  }
+});
+
 test("uses the explicit source base ahead of the environment default", () => {
   const custom = path.join(temp, "custom-url");
   const result = run(["--version", version, "--build-number", build, "--base-url", "https://source.example.org/ipad/", "--out-dir", custom], {
@@ -236,6 +257,10 @@ test("verifies a valid local archive and rejects mismatched manifest fields", ()
     [{ version: "9.1.0" }, /Manifest version .* does not match archive app version/],
     [{ commit: "f".repeat(40) }, /Manifest commit SHA does not match/],
     [{ buildNumber: "99" }, /Manifest build number does not match/],
+    [
+      { buildSettings: { EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME: "true" } },
+      /Manifest and archive must both set EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=false/,
+    ],
   ])
     assertFailed(verify(manifestFile(scratch, changes), archive), error);
 });

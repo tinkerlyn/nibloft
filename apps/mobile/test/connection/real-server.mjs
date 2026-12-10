@@ -89,7 +89,14 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
         await app?.close();
         db.$client.close();
       });
-      const config = loadConfig({ APP_URL: issuer, APP_SECRET: randomBytes(32).toString("hex"), DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false" });
+      const config = loadConfig({
+        APP_URL: issuer,
+        APP_SECRET: randomBytes(32).toString("hex"),
+        DATA_DIR: dataDir,
+        DEMO_PAGE: "false",
+        UPDATE_CHECK: "false",
+        MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME: browserConsent ? "true" : "false",
+      });
       app = await buildApp({ db, config });
       await app.ready();
       const expireAccess = () => db.$client.prepare("UPDATE mobile_device_sessions SET access_expires_at = 0").run();

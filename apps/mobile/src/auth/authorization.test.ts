@@ -1,12 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionClient } from "../connection/client";
 import type { Catalog, Credentials, CredentialVault, OwedRevocation } from "../connection/credentials";
 import { ConnectionError, type ConnectionErrorCode } from "../connection/errors";
 import type { WireResponse, WireTransport } from "../connection/http";
 import { accountKey, DEFAULT_REDIRECT_URI as SCHEME_CALLBACK, HOSTED_ISSUER, type ServerProfile } from "../connection/types";
 import { CATALOGUES, LOCALES } from "../reuse/i18n";
-import { AuthorizationFlow, type AuthBrowser, type SignInWindow } from "./authorization";
+import { allowsCustomScheme, AuthorizationFlow, type AuthBrowser, type SignInWindow } from "./authorization";
 import { authErrorMessage } from "./messages";
 
 const httpsCallback = "https://nibloft.com/ipad/callback";
@@ -61,7 +61,7 @@ function callbackFor(authorizeUrl: string) {
   );
 }
 
-function setup(claimed: string | null = null, debug = false, profiles = [selected, alternate]) {
+function setup(claimed: string | null = null, debug = false, profiles = [selected, alternate], allowCustomScheme = true) {
   const credentials = new Map<string, Credentials>();
   let catalog: Catalog = { profiles: [], accounts: [] };
   let queued: OwedRevocation[] = [];
@@ -148,7 +148,7 @@ function setup(claimed: string | null = null, debug = false, profiles = [selecte
     bringForward: vi.fn<AuthBrowser["bringForward"]>(async () => true),
   };
   return {
-    flow: new AuthorizationFlow(connection, browser, claimed, "0.1.0", debug),
+    flow: new AuthorizationFlow(connection, browser, claimed, { appVersion: "0.1.0", allowLoopbackHttp: debug, allowCustomScheme }),
     connection,
     browser,
     connect,
@@ -405,6 +405,48 @@ describe("browser sign-in", () => {
     expect(await flow.start(input)).toEqual({ kind: "error", code });
     expect(authErrorMessage(code)).not.toBe(authErrorMessage("unknown"));
     expect(browser.start).not.toHaveBeenCalled();
+  });
+});
+
+describe("sign-in callback configuration", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("uses only the claimed HTTPS callback in a release build by default", async () => {
+    vi.stubEnv("EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME", undefined);
+    const allowed = allowsCustomScheme(false);
+    expect(allowed).toBe(false);
+    const { flow, begin, browser } = setup(httpsCallback, false, [selected, alternate], allowed);
+    expect((await startConfirmed(flow)).kind).toBe("signedIn");
+    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), httpsCallback, false);
+    expect(await flow.start({ ...start, source: { address: alternate.issuer } })).toEqual({ kind: "error", code: "unsupported_callback" });
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(browser.start).toHaveBeenCalledTimes(1);
+    const coldStart = setup(httpsCallback, false, [selected], allowed).flow;
+    expect(await coldStart.receiveCallback(SCHEME_CALLBACK + "?state=unused", true)).toBe("handled");
+    expect(coldStart.getIncoming()).toBeUndefined();
+  });
+
+  it.each([
+    ["development", true, undefined],
+    ["a free-team build", false, "true"],
+  ] as const)("uses the advertised custom scheme in %s", async (_mode, development, setting) => {
+    vi.stubEnv("EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME", setting);
+    const { flow, browser } = setup(null, development, [selected], allowsCustomScheme(development));
+    expect((await startConfirmed(flow)).kind).toBe("signedIn");
+    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, false);
+  });
+
+  it("shows a clear error before opening the browser when the server turns the custom scheme off", async () => {
+    const profiles = [selected];
+    const { flow, begin, browser } = setup(null, false, profiles);
+    expect((await startConfirmed(flow)).kind).toBe("signedIn");
+    profiles[0] = profile(selected.issuer, selected.instanceId, [httpsCallback]);
+    for (const attempt of [start, reauth]) {
+      expect(await flow.start(attempt)).toEqual({ kind: "error", code: "custom_scheme_unavailable" });
+      expect(authErrorMessage("custom_scheme_unavailable")).toBe("This server does not allow sign-in through the Nibloft app link.");
+    }
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(browser.start).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -151,9 +151,15 @@ export const oauthRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string }; Querystring: { redirect_uri?: string } }>("/clients/:id", async (req) => {
     requireUser(req);
     if (req.params.id === MOBILE_CLIENT_ID) {
-      if (!mobileIssuerSchema.safeParse(app.config.appUrl).success || !mobileClient(app.config).redirectUris.includes(req.query.redirect_uri ?? ""))
+      const { redirect_uri: redirectUri } = req.query;
+      if (!redirectUri || !mobileIssuerSchema.safeParse(app.config.appUrl).success || !mobileClient(app.config).redirectUris.includes(redirectUri))
         throw notFound();
-      return { name: MOBILE_CLIENT_NAME, redirectHost: new URL(req.query.redirect_uri!).host };
+      const url = new URL(redirectUri);
+      return {
+        name: MOBILE_CLIENT_NAME,
+        redirectHost: url.host,
+        ...(url.protocol === "https:" ? {} : { unverifiedRedirectUri: redirectUri }),
+      };
     }
     if (isReservedMobileRedirect(req.query.redirect_uri ?? "", app.config)) throw notFound();
     const client = getClient(db, req.params.id);

@@ -70,7 +70,8 @@ rotates the incarnation on every boot. Clients use the new incarnation to reconc
 | `DEMO_PAGE` | no | `false` to stop giving new users a demo page on their first visit (default: given). |
 | `UPDATE_CHECK` | no | `true` to look for new Nibloft releases: the server then asks GitHub twice a day (sending nothing about your server) and tells administrators. Off by default. |
 | `UPDATE_CHECK_URL` | no | Where the latest release is read from when `UPDATE_CHECK=true` (default: the GitHub API's latest release of `tinkerlyn/nibloft`). |
-| `MOBILE_OAUTH_REDIRECT_URIS` | no | Comma-separated replacement callback list for operators distributing a signed iPad build. Defaults to `https://nibloft.com/ipad/callback,nibloft://oauth/callback`. Use exact HTTPS or reverse-domain private-use URIs without credentials, queries or fragments. Configure the signed build to claim or register the chosen URI. See [iPad device sessions](mobile/sessions.md). |
+| `MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME` | no | Off by default. Set to `true` to allow the iPad client to use non-HTTPS callbacks, such as `nibloft://oauth/callback` for development or free Apple team builds. With the setting off, the server logs at startup how many callbacks from `MOBILE_OAUTH_REDIRECT_URIS` it dropped. In Compose, add the setting under the service’s `environment`. |
+| `MOBILE_OAUTH_REDIRECT_URIS` | no | Comma-separated replacement callback list for operators distributing a signed iPad build. The built-in list contains `https://nibloft.com/ipad/callback` and `nibloft://oauth/callback`. The server allows only HTTPS callbacks from either list unless `MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME=true`. Use exact HTTPS or reverse-domain private-use URIs without credentials, queries or fragments. See [iPad device sessions](mobile/sessions.md). |
 | `SESSION_HINT_COOKIE_DOMAIN` | no | A domain (e.g. `nibloft.com`, for an app at `app.nibloft.com`): while someone is signed in, a cookie `nibloft_signed_in=1` is set on that domain (Path=/, Secure, SameSite=Lax, readable by scripts, as long as the session), so that a landing page on the same domain can offer "Open workspace" instead of "Log in". It holds nothing but `1`. Cleared on sign-out, account deletion, and whenever a request comes with a session that no longer exists. Must be the host of `APP_URL` or a parent domain of it. Off by default. |
 | `SOURCE_CODE_URL` | no | The "Source code" link shown on the sign-in page, in My account and in Administration (default `https://github.com/tinkerlyn/nibloft`). Nibloft is under the AGPL: if you run a modified version, point this at its source code. |
 | `OCR_LANGS` | no | Languages read in images and scanned PDFs, joined by `+` (default `fra+eng`). The image ships French and English; other languages need their `tesseract-ocr-<lang>` package. |
@@ -79,6 +80,9 @@ rotates the incarnation on every boot. Clients use the new incarnation to reconc
 | `NIBLOFT_ROTATE_SYNC_INCARNATION` | no | Set to `1` for the first startup after restoring a raw database or filesystem snapshot. |
 | `API_RATE_LIMIT` | no | Requests a personal API token can make per minute (default `300`). See [API.md](API.md). |
 | `FILES_S3_BUCKET` … | no | Keeps attached files in an S3-compatible bucket instead of `/data/uploads`. See [Attached files in S3-compatible storage](#attached-files-in-s3-compatible-storage). |
+
+Turning off `MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME` keeps existing iPad sessions signed in and able to refresh. To sign out
+every iPad, use **Administration → Security → Revoke all iPad sessions**.
 
 If Nibloft sits behind an HTTPS reverse proxy, put the `https://…` URL in `APP_URL`: the session cookie then becomes `Secure`
 (examples for Caddy and Nginx in [Securing your instance](#securing-your-instance)).

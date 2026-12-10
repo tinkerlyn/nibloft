@@ -55,7 +55,7 @@ it("runs isolated discovery, S02 PKCE, refresh recovery and revocation against t
     const accounts = [];
     for (const instance of fixture.instances) {
       const profile = await client.connectServer(instance.issuer);
-      const { handle, authorizeUrl } = await client.beginAuthorization(profile);
+      const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
       const identity = await client.completeAuthorization(handle, await instance.approve(authorizeUrl));
       const bound = client.forAccount(identity);
       const response = await bound.request(currentSession);

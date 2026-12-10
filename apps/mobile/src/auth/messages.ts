@@ -35,6 +35,8 @@ export function authErrorMessage(code: string): string {
     case "unsupported_callback":
     case "mobile_sign_in_unavailable":
       return t("mobileAuth.unsupportedCallback");
+    case "custom_scheme_unavailable":
+      return t("mobileAuth.customSchemeUnavailable");
     case "authorize_configuration":
     case "outside_issuer":
     case "redirect_blocked":

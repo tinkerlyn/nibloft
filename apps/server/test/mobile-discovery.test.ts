@@ -92,7 +92,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
       version,
       sourceCodeUrl,
       branding: { name: "Nibloft", logoUrl: null },
-      oauthClient: { clientId: "nibloft-ipad", redirectUris: ["https://nibloft.com/ipad/callback", "nibloft://oauth/callback"] },
+      oauthClient: { clientId: "nibloft-ipad", redirectUris: ["https://nibloft.com/ipad/callback"] },
       operations: {
         access: { scopedRequests: true },
         sessions: { signIn: true, refresh: true, revoke: true },

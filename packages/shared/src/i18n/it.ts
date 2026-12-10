@@ -1858,6 +1858,8 @@ export const it: Catalogue = {
   "oauth.mobile.device": "Dispositivo",
   "oauth.mobile.browserSignInRequired": "Esci da questo browser e accedi di nuovo per approvare il dispositivo.",
   "oauth.mobile.account": "Account",
+  "oauth.mobile.unverifiedRedirect":
+    "Dopo l’accesso, un link apre un’app. Non è stato verificato che lo schema del link appartenga a {name}. Continua solo se hai avviato tu l’accesso dall’app {name} su questo dispositivo.",
   "oauth.thirdPartyApp": "App di terze parti",
   "oauth.title": "Collega {name}",
   "offline.confirmSignOut": "Uscire elimina la copia offline da questo dispositivo e scarta le modifiche non sincronizzate. Uscire?",
@@ -3193,6 +3195,7 @@ export const it: Catalogue = {
   "mobileAuth.browserFailed": "Non è stato possibile completare l’accesso nel browser. Riprova.",
   "mobileAuth.interrupted": "L’accesso è stato interrotto. Riprova.",
   "mobileAuth.unsupportedCallback": "Questo server non supporta l’indirizzo di ritorno per questa app.",
+  "mobileAuth.customSchemeUnavailable": "Questo server non consente l’accesso tramite il link dell’app Nibloft.",
   "mobileAuth.connectionUnavailable": "Le connessioni salvate non sono disponibili.",
   "mobileAuth.serverChanged": "Il server è cambiato dal tuo ultimo accesso. Il lavoro precedente resta su questo iPad.",
   "mobileAuth.signInFailed": "Impossibile accedere. Riprova.",

@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MOBILE_CLIENT_ID, t } from "@nibloft/shared";
+import { DEFAULT_LOCALE, LOCALES, MOBILE_CLIENT_ID, setAppName, setLocaleResolver, t } from "@nibloft/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { OauthAuthorizePage } from "../src/pages/OauthAuthorizePage";
 
 vi.mock("../src/lib/branding", () => ({
@@ -15,8 +15,9 @@ vi.mock("../src/lib/session-actions", () => ({ signOut: vi.fn() }));
 vi.mock("../src/lib/queries", () => ({ useWorkspaces: () => ({ data: [] }) }));
 
 const officialName = "Nibloft for iPad";
+const customRedirect = "nibloft://oauth/callback";
 
-function renderConsent(clientId: string, name: string, redirectUri: string) {
+function renderConsent(clientId: string, name: string, redirectUri: string, unverifiedRedirectUri?: string) {
   const official = clientId === MOBILE_CLIENT_ID;
   const params = new URLSearchParams({
     client_id: clientId,
@@ -31,6 +32,7 @@ function renderConsent(clientId: string, name: string, redirectUri: string) {
   client.setQueryData(official ? ["oauth-mobile-client", redirectUri] : ["oauth-client", clientId, redirectUri], {
     name,
     redirectHost: new URL(redirectUri).host,
+    unverifiedRedirectUri,
   });
   return renderToStaticMarkup(
     createElement(QueryClientProvider, {
@@ -40,12 +42,32 @@ function renderConsent(clientId: string, name: string, redirectUri: string) {
   );
 }
 
+afterEach(() => {
+  setLocaleResolver(() => DEFAULT_LOCALE);
+  setAppName(null);
+});
+
 describe("OAuth consent identity", () => {
-  it("uses the official device approval only for the preconfigured client ID", () => {
-    const markup = renderConsent(MOBILE_CLIENT_ID, officialName, "https://nibloft.com/ipad/callback");
+  it("keeps the official HTTPS consent presentation", () => {
+    const redirect = "https://nibloft.com/ipad/callback";
+    const markup = renderConsent(MOBILE_CLIENT_ID, officialName, redirect);
     expect(markup).toContain(t("oauth.title", { name: officialName }));
     expect(markup).toContain("data-oauth-mobile-form");
     expect(markup).not.toContain(t("oauth.thirdPartyApp"));
+    expect(markup).not.toContain(t("oauth.mobile.unverifiedRedirect", { name: "Nibloft" }));
+    expect(markup).not.toContain(redirect);
+  });
+
+  it.each(LOCALES)("warns about the custom scheme and shows its exact callback in %s", (locale) => {
+    setLocaleResolver(() => locale);
+    setAppName("Custom server");
+    const markup = renderConsent(MOBILE_CLIENT_ID, officialName, customRedirect, customRedirect);
+    expect(markup).toContain("data-oauth-mobile-form");
+    const warning = t("oauth.mobile.unverifiedRedirect", { name: "Nibloft" });
+    expect(markup).toContain(`<p>${warning}</p>`);
+    expect(markup).toContain(`>${customRedirect}</code>`);
+    expect(markup.indexOf(warning)).toBeLessThan(markup.indexOf(customRedirect));
+    expect(markup).not.toContain("Custom server");
   });
 
   it.each([officialName, "Nіbloft for iPad", "Nibloft fоr iPad", "Nibl0ft for iPad", "iPad Nibloft", "Nibloft for iPhone"])(

@@ -8,7 +8,7 @@ import { HttpError, notFound, requireUser, unauthorized } from "../../http.js";
 import { toPublicUser } from "../../users.js";
 import { ownedDevice } from "../access.js";
 import type { MobileArea } from "../index.js";
-import { mobileClient } from "./client.js";
+import { droppedMobileRedirects, mobileClient } from "./client.js";
 import { authorizeDevice } from "./grants.js";
 import { deviceSessions } from "./schema.js";
 import { describeDevice, deviceRevocationRecorded, listDeviceActivity, listDevices, revokeDevices } from "./store.js";
@@ -22,12 +22,22 @@ function sessionOwner(req: FastifyRequest) {
 }
 
 export const mobileArea: MobileArea = {
-  describe: (app) => ({
-    oauthClient: mobileClient(app.config),
-    operations: { sessions: { signIn: true, refresh: true, revoke: true } },
-  }),
+  describe: (app) => {
+    const client = mobileClient(app.config);
+    const signIn = client.redirectUris.length > 0;
+    return {
+      oauthClient: signIn ? client : undefined,
+      operations: { sessions: { signIn, refresh: true, revoke: true } },
+    };
+  },
   routes: async (app) => {
     const { db } = app;
+    const dropped = droppedMobileRedirects(app.config);
+    if (dropped > 0) {
+      app.log.warn(
+        `Dropped ${dropped} non-HTTPS iPad sign-in ${dropped === 1 ? "callback" : "callbacks"}. Set MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME=true to allow custom schemes.`,
+      );
+    }
     app.post(
       PATH + "/authorize",
       {
@@ -75,12 +85,13 @@ export const mobileArea: MobileArea = {
       const user = sessionOwner(req);
       db.transaction(
         (tx) => {
-          const session = ownedDevice(tx, user.id, req.params.id);
+          const now = Date.now();
+          const session = ownedDevice(tx, user.id, req.params.id, now);
           if (!session) {
             if (deviceRevocationRecorded(tx, user.id, req.params.id)) return;
             throw notFound();
           }
-          revokeDevices(tx, req, { userId: user.id, sessionId: session.id }, "user_revoked");
+          revokeDevices(tx, req, { userId: user.id, sessionId: session.id }, "user_revoked", now);
         },
         { behavior: "immediate" },
       );

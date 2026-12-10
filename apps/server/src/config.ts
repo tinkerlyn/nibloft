@@ -50,6 +50,7 @@ export interface Config {
    */
   sessionHintCookieDomain?: string | null;
   mobileOAuthRedirectUris?: string[];
+  mobileOAuthAllowCustomScheme?: boolean;
 }
 
 /** The source code linked from the interface when SOURCE_CODE_URL isn't set. */
@@ -107,7 +108,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     desktop,
     files: s3SettingsFromEnv(env),
     sourceCodeUrl: sourceCodeUrl(env.SOURCE_CODE_URL),
-    mobileOAuthRedirectUris: mobileRedirectsFromEnv(env.MOBILE_OAUTH_REDIRECT_URIS),
+    // Left unset without the variable, so the server can tell an operator's list from the built-in one.
+    mobileOAuthRedirectUris: env.MOBILE_OAUTH_REDIRECT_URIS === undefined ? undefined : mobileRedirectsFromEnv(env.MOBILE_OAUTH_REDIRECT_URIS),
+    mobileOAuthAllowCustomScheme: env.MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME === "true",
     sessionHintCookieDomain: sessionHintCookieDomain(env.SESSION_HINT_COOKIE_DOMAIN, appUrl),
   };
 }

@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { checkBundleGraph } from "./check-bundle-graph.mjs";
+import { checkReleaseProjectAuth } from "./release-auth.cjs";
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { encoding: "utf8", stdio: options.capture ? "pipe" : "inherit", env: options.env });
@@ -26,6 +27,7 @@ const runtimeTests = mode === "runtime-tests";
 const documentInput = mode === "document-input";
 const launch = mode === "smoke" || runtimeTests || documentInput;
 const configuration = mode === "Debug" || documentInput ? "Debug" : "Release";
+if (configuration === "Release") checkReleaseProjectAuth(process.cwd());
 const buildDir = resolve(".ios-build");
 const derivedData = join(buildDir, runtimeTests ? "RuntimeTests" : configuration);
 const graphFile = join(derivedData, "metro-graph.json");

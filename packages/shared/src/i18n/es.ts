@@ -1858,6 +1858,8 @@ export const es: Catalogue = {
   "oauth.mobile.device": "Dispositivo",
   "oauth.mobile.browserSignInRequired": "Cierra sesión en este navegador y vuelve a iniciarla para aprobar este dispositivo.",
   "oauth.mobile.account": "Cuenta",
+  "oauth.mobile.unverifiedRedirect":
+    "Tras iniciar sesión, un enlace abre una app. No se ha verificado que el esquema del enlace pertenezca a {name}. Continúa solo si tú has iniciado este acceso desde la app de {name} en este dispositivo.",
   "oauth.thirdPartyApp": "Aplicación de terceros",
   "oauth.title": "Conectar {name}",
   "offline.confirmSignOut": "Al cerrar sesión se borra la copia sin conexión de este dispositivo y se descartan los cambios sin sincronizar. ¿Cerrar sesión?",
@@ -3198,6 +3200,7 @@ export const es: Catalogue = {
   "mobileAuth.browserFailed": "No se ha podido completar el inicio de sesión en el navegador. Inténtalo de nuevo.",
   "mobileAuth.interrupted": "Se ha interrumpido el inicio de sesión. Inténtalo de nuevo.",
   "mobileAuth.unsupportedCallback": "Este servidor no admite una dirección de retorno para esta app.",
+  "mobileAuth.customSchemeUnavailable": "Este servidor no permite iniciar sesión mediante el enlace de la app Nibloft.",
   "mobileAuth.connectionUnavailable": "Las conexiones guardadas no están disponibles.",
   "mobileAuth.serverChanged": "Este servidor ha cambiado desde tu último inicio de sesión. El trabajo de tu cuenta anterior permanece en este iPad.",
   "mobileAuth.signInFailed": "No se ha podido iniciar sesión. Inténtalo de nuevo.",

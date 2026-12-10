@@ -30,6 +30,7 @@ vi.mock("fastify", async (importOriginal) => {
 
 const PRIVATE_REDIRECT = "nibloft://oauth/callback";
 const MEMBER = { name: "Alice", email: "alice@example.com", password: "alice-password" };
+const consent = (redirect: string) => `/api/oauth/clients/${MOBILE_CLIENT_ID}?redirect_uri=${encodeURIComponent(redirect)}`;
 
 let app: FastifyInstance;
 let admin: Client;
@@ -80,16 +81,64 @@ describe("first-party approval and exchange", () => {
   it("uses the same issuer as discovery and OAuth metadata on success and denial", async () => {
     const discovery = (await anon.get("/api/mobile/discovery")).json();
     const metadata = (await anon.get("/.well-known/oauth-authorization-server")).json();
-    expect(discovery.oauthClient).toEqual({ clientId: MOBILE_CLIENT_ID, redirectUris: [REDIRECT, PRIVATE_REDIRECT] });
+    expect(discovery.oauthClient).toEqual({ clientId: MOBILE_CLIENT_ID, redirectUris: [REDIRECT] });
     expect(discovery.operations.sessions).toEqual({ signIn: true, refresh: true, revoke: true });
-    const callback = await authorize(admin, { redirectUri: PRIVATE_REDIRECT });
-    expect(callback.protocol).toBe("nibloft:");
+    const callback = await authorize();
+    expect(callback.protocol).toBe("https:");
     expect(callback.searchParams.get("state")).toBe(approval.state);
     expect(callback.searchParams.get("iss")).toBe(discovery.issuer);
     expect(discovery.issuer).toBe(metadata.issuer);
     const denied = await authorize(admin, { decision: "deny" });
     expect(Object.fromEntries(denied.searchParams)).toEqual({ state: approval.state, iss: metadata.issuer, error: "access_denied" });
     expect((await admin.get(PATH)).json().sessions).toEqual([]);
+  });
+
+  it("refuses the built-in custom scheme by default in consent and approval", async () => {
+    const unknown = "https://other.example/callback";
+    const read = await admin.get(consent(PRIVATE_REDIRECT));
+    const approve = await admin.post(PATH + "/authorize", { ...approval, redirectUri: PRIVATE_REDIRECT });
+    expect(read.statusCode).toBe(404);
+    expect(read.json()).toEqual((await admin.get(consent(unknown))).json());
+    expect(approve.statusCode).toBe(404);
+    expect(approve.json()).toEqual((await admin.post(PATH + "/authorize", { ...approval, redirectUri: unknown })).json());
+    expect(approve.headers.location).toBeUndefined();
+    expect((await admin.get(consent(REDIRECT))).json()).toEqual({ name: "Nibloft for iPad", redirectHost: "nibloft.com" });
+    await signIn();
+  });
+
+  it("advertises and accepts both built-in callbacks when the custom scheme is enabled", async () => {
+    const enabled = await makeApp(undefined, { MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME: "true" });
+    try {
+      const browser = await setupAdmin(enabled);
+      const device = new Client(enabled);
+      expect((await device.get("/api/mobile/discovery")).json().oauthClient).toEqual({
+        clientId: MOBILE_CLIENT_ID,
+        redirectUris: [REDIRECT, PRIVATE_REDIRECT],
+      });
+      expect((await browser.get(consent(REDIRECT))).json()).toEqual({ name: "Nibloft for iPad", redirectHost: "nibloft.com" });
+      expect((await browser.get(consent(PRIVATE_REDIRECT))).json()).toEqual({
+        name: "Nibloft for iPad",
+        redirectHost: "oauth",
+        unverifiedRedirectUri: PRIVATE_REDIRECT,
+      });
+      await signInDevice(device, browser);
+      await signInDevice(device, browser, { redirectUri: PRIVATE_REDIRECT });
+    } finally {
+      await enabled.close();
+      enabled.db.$client.close();
+    }
+  });
+
+  it("advertises sign-in as unavailable when the only configured callback is disabled", async () => {
+    const disabled = await makeApp(undefined, { MOBILE_OAUTH_REDIRECT_URIS: PRIVATE_REDIRECT, MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME: "false" });
+    try {
+      const discovery = (await disabled.inject("/api/mobile/discovery")).json();
+      expect(discovery).not.toHaveProperty("oauthClient");
+      expect(discovery.operations.sessions).toEqual({ signIn: false, refresh: true, revoke: true });
+    } finally {
+      await disabled.close();
+      disabled.db.$client.close();
+    }
   });
 
   it.each([
@@ -236,12 +285,13 @@ describe("first-party approval and exchange", () => {
 
   it("advertises and accepts exact replacement redirect URIs supplied by the operator", async () => {
     const overrides = ["https://custom.example/ipad/callback", "com.example.ipad:/oauth/callback"];
-    const custom = await makeApp(undefined, { MOBILE_OAUTH_REDIRECT_URIS: overrides.join(", ") });
+    const custom = await makeApp(undefined, { MOBILE_OAUTH_REDIRECT_URIS: overrides.join(", "), MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME: "true" });
     try {
       const browser = await setupAdmin(custom);
       expect((await custom.inject("/api/mobile/discovery")).json().oauthClient.redirectUris).toEqual(overrides);
       expect((await browser.post(PATH + "/authorize", approval)).statusCode).toBe(404);
       expect((await browser.post(PATH + "/authorize", { ...approval, redirectUri: overrides[1] })).statusCode).toBe(200);
+      expect((await browser.get(consent(overrides[1]))).json().unverifiedRedirectUri).toBe(overrides[1]);
       expect(
         (
           await custom.inject({
@@ -386,6 +436,31 @@ describe("rotation and expiry", () => {
 });
 
 describe("device token tombstones", () => {
+  it.each(["expires_at", "absolute_expires_at"] as const)("returns not found both before and after maintenance at %s", async (deadline) => {
+    const [deleteFirst, purgeFirst, other] = await Promise.all([signIn(), signIn(), signIn()]);
+    const deleteId = (await mobile(deleteFirst.access_token)).json().session.id;
+    const purgeId = (await mobile(purgeFirst.access_token)).json().session.id;
+    const expiredAt = Date.now() - 1;
+    app.db.$client.prepare(`UPDATE mobile_device_sessions SET ${deadline} = ? WHERE id IN (?, ?)`).run(expiredAt, deleteId, purgeId);
+
+    const missing = await admin.delete(PATH + "/missing");
+    const before = await admin.delete(`${PATH}/${deleteId}`);
+    expect(before.statusCode).toBe(404);
+    expect(before.json()).toEqual(missing.json());
+    expect((await mobile(other.access_token, `${PATH}/${deleteId}`, "DELETE")).statusCode).toBe(404);
+    const findSession = app.db.$client.prepare("SELECT id FROM mobile_device_sessions WHERE id = ?").pluck();
+    expect(findSession.get(deleteId)).toBe(deleteId);
+
+    purgeExpiredSessions(app.db);
+    expect(findSession.get(deleteId)).toBeUndefined();
+    expect(findSession.get(purgeId)).toBeUndefined();
+    const after = await admin.delete(`${PATH}/${purgeId}`);
+    expect(after.statusCode).toBe(404);
+    expect(after.json()).toEqual(before.json());
+    expect((await mobile(other.access_token, `${PATH}/${purgeId}`, "DELETE")).statusCode).toBe(404);
+    expect(auditReasons()).toEqual([]);
+  });
+
   it.each(["session_expired", "session_revoked"] as const)("retains %s after maintenance, then purges the terminal lookup", async (error) => {
     const start = Date.now();
     const hour = 3600_000;
@@ -535,6 +610,7 @@ describe("device principal and session revocation", () => {
 
   it("shows sign-in and refresh-reuse activity only to the owner's browser", async () => {
     const token = await signIn();
+    const { id } = (await mobile(token.access_token)).json().session;
     const alice = await inviteUser(app, admin, MEMBER);
     expect((await alice.get(PATH)).json().activity).toEqual([]);
     const current: TokenPair = (await refresh(token.refresh_token)).json();
@@ -547,12 +623,15 @@ describe("device principal and session revocation", () => {
       expect.objectContaining({ action: "account.device_session_created", deviceName: null }),
     ]);
     expect((await alice.get(PATH)).json().activity).toEqual([]);
+    expect((await admin.delete(`${PATH}/${id}`)).statusCode).toBe(204);
+    expect((await alice.delete(`${PATH}/${id}`)).statusCode).toBe(404);
   });
 
   it("lets a server administrator revoke restored devices and outstanding approvals across accounts", async () => {
     const alice = await inviteUser(app, admin, MEMBER);
     const device = await signIn();
     const aliceDevice = await signIn(alice);
+    const { id } = (await mobile(aliceDevice.access_token)).json().session;
     const pending = (await authorize(alice)).searchParams.get("code");
     const revokeAll = "/api/admin/settings/revoke-device-sessions";
     expect((await alice.post(revokeAll)).statusCode).toBe(403);
@@ -562,6 +641,8 @@ describe("device principal and session revocation", () => {
     await assertRevoked(aliceDevice);
     expect((await alice.get("/api/auth/me")).statusCode).toBe(200);
     expect((await alice.get(PATH)).json().activity[0]).toMatchObject({ action: "account.device_session_revoked" });
+    expect((await alice.delete(`${PATH}/${id}`)).statusCode).toBe(204);
+    expect((await admin.delete(`${PATH}/${id}`)).statusCode).toBe(404);
     expect(app.db.$client.prepare("SELECT count(*) FROM audit_events WHERE action = 'settings.device_sessions_revoked'").pluck().get()).toBe(1);
   });
 
