@@ -6,10 +6,12 @@ import { captureRowCommand, type RowChange } from "../../automations.js";
 import { hasLinkLine, linkChildPage, unlinkChildPage } from "../../collab.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import type { Actor } from "./revisions.js";
+import { deliverPersonalEffect, type PersonalEffect } from "../personal/effects.js";
 import { deliverAction, type ActionEffect } from "../parity/actions/effects.js";
 
 type Effect =
   | ActionEffect
+  | PersonalEffect
   | { type: "row_created" | "row_edited"; databaseId: string; rowId: string; subscriptions: ReturnType<typeof captureRowCommand> }
   | { type: "relocate_link"; pageId: string; previousParent: string | null; parentId: string | null; closePages: boolean };
 
@@ -30,20 +32,23 @@ export function enqueueRowEffect(db: DbLike, actor: Actor, commandId: string, ch
   }
 }
 
-const effectDispatch = new WeakMap<Db, () => Promise<void>>();
+const activeEffects = new WeakMap<Db, { wake: () => Promise<void> }>();
 
 export function wakeCommandEffects(db: Db) {
-  return effectDispatch.get(db)?.();
+  return activeEffects.get(db)?.wake();
 }
 
 export function commandEffects(app: FastifyInstance) {
   const { db, automations, collab } = app;
+  const active = activeEffects.get(db);
+  if (active) return active;
   const claim = db.$client.prepare<[], { id: string; effect: string; current: number }>(`
     DELETE FROM mobile_command_effects WHERE seq = (SELECT min(seq) FROM mobile_command_effects)
     RETURNING id, effect, incarnation = (SELECT incarnation FROM sync_instance WHERE id = 1) AS current
   `);
 
   async function deliver(id: string, effect: Effect) {
+    if (effect.type === "personal_task" || effect.type === "personal_comment" || effect.type === "personal_timer") return deliverPersonalEffect(app, effect);
     if (effect.type === "action") return deliverAction(app, id, effect);
     if (effect.type !== "relocate_link") {
       if (effect.type === "row_created") app.liveEvents.rowCreated(effect.rowId);
@@ -90,15 +95,16 @@ export function commandEffects(app: FastifyInstance) {
     return pending;
   }
 
-  effectDispatch.set(db, wake);
   const timer = setInterval(() => void wake(), 60_000).unref();
   app.addHook("onReady", () => {
     void wake();
   });
   app.addHook("onClose", async () => {
     clearInterval(timer);
-    effectDispatch.delete(db);
+    activeEffects.delete(db);
     await pending;
   });
-  return { wake };
+  const runner = { wake };
+  activeEffects.set(db, runner);
+  return runner;
 }

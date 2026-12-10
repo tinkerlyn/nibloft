@@ -1150,6 +1150,7 @@ export const de: Catalogue = {
   "error.templateKind": "Nur Seiten können Vorlagen sein.",
   "error.titleDelete": "Die Titelspalte kann nicht gelöscht werden.",
   "error.titleType": "Die Titelspalte kann ihren Typ nicht ändern.",
+  "error.mobilePersonalReset": "Aktualisiere den persönlichen Bereich und versuche es erneut.",
   "error.mobileRouteNotAllowed": "Eine iPad-Sitzung kann diesen Endpunkt nicht verwenden.",
   "error.mobileStepUpRequired": "Melde dich erneut an, um auf deinem iPad fortzufahren.",
   "error.mobileStepUpInvalid": "Diese Freigabe ist abgelaufen oder passt nicht zu deinem iPad. Starte den Vorgang auf dem iPad erneut.",

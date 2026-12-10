@@ -10,7 +10,7 @@ import { canonicalPayloadHash } from "../../page-creation.js";
 import { newerSyncClock } from "../../sync.js";
 
 export type Actor = { userId: string; sessionId: string; incarnation: string };
-type Write = Pick<MobileStructuredCommand, "id" | "payload" | "base">;
+type Write = Pick<MobileStructuredCommand, "id" | "base"> & { payload: { id: string } };
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
 type FieldState = MobileCommandTarget["fields"][string];
 type ReadDependency = (id: string) => Applied | undefined;

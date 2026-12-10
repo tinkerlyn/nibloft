@@ -5,12 +5,14 @@ import type Database from "better-sqlite3";
 import type { MobileCatalogClock } from "@nibloft/shared";
 import { z } from "zod";
 import type { Db } from "../../db/index.js";
+import { personalSequence } from "../personal/generation.js";
 
 const sequence = z.string().regex(/^(0|[1-9]\d{0,18})$/);
 const checkpointSchema = z.looseObject({
   incarnation: z.string().regex(/^[a-f0-9]{32}$/),
   seq: sequence,
   documentSeq: sequence.optional(),
+  personal: sequence.optional(),
 });
 
 export interface CatalogClock extends MobileCatalogClock {
@@ -20,7 +22,7 @@ export interface CatalogClock extends MobileCatalogClock {
 export const catalogClockQuery = "SELECT incarnation, seq, floor FROM mobile_catalog_clock";
 export const documentClockQuery = "SELECT CAST(seq AS TEXT) AS seq FROM mobile_document_clock WHERE id = 1";
 
-type Counter = "seq" | "documentSeq";
+type Counter = "seq" | "documentSeq" | "personal";
 const observers = new WeakMap<Database.Database, (watermark: MobileCatalogClock, counter: Counter) => void>();
 let warnedDirectorySync = false;
 
@@ -81,10 +83,14 @@ export function startMobileGeneration(sqlite: Database.Database, dbFile: string)
   const documentClock = sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'mobile_document_clock'").get()
     ? sqlite.prepare<[], { seq: string }>(documentClockQuery)
     : undefined;
-  const currentClocks = () => ({ ...clock.get()!, documentSeq: documentClock?.get()?.seq });
+  const currentClocks = () => ({ ...clock.get()!, documentSeq: documentClock?.get()?.seq, personal: personalSequence(sqlite) });
   type Checkpoint = z.infer<typeof checkpointSchema>;
-  const save = ({ documentSeq, ...next }: Checkpoint): Checkpoint => {
-    const checkpoint = documentSeq && documentSeq !== "0" ? { ...next, documentSeq } : next;
+  const save = ({ documentSeq, personal, ...next }: Checkpoint): Checkpoint => {
+    const checkpoint = {
+      ...next,
+      ...(documentSeq && documentSeq !== "0" ? { documentSeq } : {}),
+      ...(personal && personal !== "0" ? { personal } : {}),
+    };
     if (file) writeCheckpoint(file, checkpoint);
     return checkpoint;
   };
@@ -100,15 +106,21 @@ export function startMobileGeneration(sqlite: Database.Database, dbFile: string)
         (previous !== null &&
           (previous.incarnation !== current.incarnation ||
             BigInt(previous.seq) > BigInt(current.seq) ||
-            (current.documentSeq !== undefined && BigInt(previous.documentSeq ?? "0") > BigInt(current.documentSeq))));
+            (current.documentSeq !== undefined && BigInt(previous.documentSeq ?? "0") > BigInt(current.documentSeq)) ||
+            (current.personal !== undefined && BigInt(previous.personal ?? "0") > BigInt(current.personal))));
       const { changes } = sqlite
         .prepare("UPDATE sync_instance SET incarnation = ?, rotated_at = ?, rotate_on_start = 0 WHERE id = 1 AND (rotate_on_start = 1 OR ? = 1)")
         .run(randomBytes(16).toString("hex"), Date.now(), Number(rollback || process.env.NIBLOFT_ROTATE_SYNC_INCARNATION === "1"));
       if (file && !seen) sqlite.prepare("UPDATE sync_instance SET mobile_checkpoint_seen = 1 WHERE id = 1").run();
       if (changes) return save({ ...current, incarnation: clock.get()!.incarnation });
       if (previous && previous !== "unreadable") {
-        if (previous.seq === current.seq && (current.documentSeq === undefined || (previous.documentSeq ?? "0") === current.documentSeq)) return previous;
-        return save({ ...previous, ...current, documentSeq: current.documentSeq ?? previous.documentSeq });
+        if (
+          previous.seq === current.seq &&
+          (current.documentSeq === undefined || (previous.documentSeq ?? "0") === current.documentSeq) &&
+          (current.personal === undefined || (previous.personal ?? "0") === current.personal)
+        )
+          return previous;
+        return save({ ...previous, ...current, documentSeq: current.documentSeq ?? previous.documentSeq, personal: current.personal ?? previous.personal });
       }
       return save(current);
     })
@@ -149,8 +161,10 @@ export function startMobileGeneration(sqlite: Database.Database, dbFile: string)
   observers.set(sqlite, observe);
 }
 
-export function observeMobileWatermark(db: Db, watermark: MobileCatalogClock): void {
-  observers.get(db.$client)?.(watermark, "seq");
+export function observeMobileWatermark(db: Db, watermark: MobileCatalogClock, personal?: string): void {
+  const observe = observers.get(db.$client);
+  observe?.(watermark, "seq");
+  if (personal !== undefined) observe?.({ incarnation: watermark.incarnation, seq: personal }, "personal");
 }
 
 export function observeMobileDocumentWatermark(db: Db, watermark: MobileCatalogClock): void {

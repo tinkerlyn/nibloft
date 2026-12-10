@@ -158,15 +158,20 @@ export function activate(nibloft) {
       throw invalidColumns();
   }
 
-  nibloft.route("GET", "/state", ({ user }) => ({ state: timer(user) }));
-  nibloft.route("PUT", "/state", ({ user, body }) => {
+  function writeState(user, body, status) {
     const { baseRev, state } = parse(stateWrite, body);
+    if (status && state.status !== status) throw fail(400, "timer_input", "badInput");
     const current = timer(user);
     if (baseRev !== current.rev) throw fail(409, "timer_conflict", "conflict", { state: current });
     const next = { ...state, rev: current.rev + 1 };
     data.set(user.id, "state", next);
-    live.send(user.id, { kind: "state", rev: next.rev });
     return { state: next };
+  }
+  nibloft.route("GET", "/state", ({ user }) => ({ state: timer(user) }));
+  nibloft.route("PUT", "/state", ({ user, body }) => {
+    const result = writeState(user, body);
+    live.send(user.id, { kind: "state", rev: result.state.rev });
+    return result;
   });
   nibloft.route("GET", "/prefs", ({ user }) => ({ prefs: prefs(user) }));
   nibloft.route("PUT", "/prefs", ({ user, body }) => {
@@ -337,7 +342,55 @@ export function activate(nibloft) {
     return { option: { id: row.id, title: row.title } };
   });
 
+  function entryValues(user, entry, tracker, properties) {
+    const presetText = { ...tracker.presets };
+    if (tracker.modeProperty) {
+      const { config } = properties.find(({ id }) => id === tracker.modeProperty);
+      const names = new Set(["en", "fr", "de", "es", "it"].map((locale) => translator(locale)(entry.mode).toLowerCase()));
+      const match = config.options?.find(({ name }) => names.has(name.toLowerCase()));
+      if (match) presetText[tracker.modeProperty] = match.name;
+      else delete presetText[tracker.modeProperty];
+    }
+    const values = { ...cells.fromText(user.id, tracker.databaseId, presetText, { now: entry.now, strict: false }) };
+    // The core API validates names when writing. Ignore select presets for options since removed.
+    for (const { id, type, config } of properties) {
+      if (!Object.hasOwn(values, id) || !["select", "status", "multi_select"].includes(type)) continue;
+      const valid = (value) => config.options?.some((option) => option.id === value || option.name.toLowerCase() === String(value).toLowerCase());
+      if (Array.isArray(values[id])) values[id] = values[id].filter(valid);
+      else if (!valid(values[id])) delete values[id];
+    }
+    for (const { propertyId, required } of tracker.pickers) {
+      // An explicitly cleared value overrides the preset.
+      if (Object.hasOwn(entry.fields, propertyId)) values[propertyId] = entry.fields[propertyId];
+      if (required && !supplied(values[propertyId])) throw fail(422, "timer_required", "fillRequired");
+    }
+    values[tracker.whenProperty] = { start: entry.start, end: entry.end };
+    if (tracker.durationProperty) {
+      const duration = entry.focusMs / (tracker.durationUnit === "hours" ? HOUR : MINUTE);
+      values[tracker.durationProperty] = Math.round(duration * 100) / 100;
+    }
+    const title = tracker.commentProperty === "title" && entry.comment ? entry.comment.slice(0, 500) : text(entry.mode);
+    if (tracker.commentProperty && tracker.commentProperty !== "title") values[tracker.commentProperty] = entry.comment;
+    return { title, values };
+  }
+
   const logged = (user) => data.get(user.id, "logged") ?? [];
+  function rememberLog(user, record) {
+    data.set(user.id, "logged", [...logged(user).filter(({ entryId }) => entryId !== record.entryId).slice(-199), record]);
+  }
+  nibloft.registerMobileTimer?.({
+    state: timer,
+    write: writeState,
+    prepareLog(user, body, columns) {
+      const entry = parse(logShape, body);
+      const tracker = trackerFor(user, entry.trackerId);
+      if (!isLongEnough(entry, tracker)) throw fail(422, "timer_short", "shortLog");
+      const properties = columns(tracker.databaseId);
+      validateTracker(tracker, properties, false);
+      return { ...entryValues(user, entry, tracker, properties), entryId: entry.entryId, trackerId: tracker.id, databaseId: tracker.databaseId };
+    },
+    rememberLog,
+  });
   // Serialize writes per person. Two tabs and offline replays must not both create the same row.
   const logWrites = new Map();
   function writeLog(user, write) {
@@ -359,39 +412,9 @@ export function activate(nibloft) {
       if (!isLongEnough(entry, tracker)) throw fail(422, "timer_short", "shortLog");
       const properties = await listColumns(user, tracker.databaseId);
       validateTracker(tracker, properties, false);
-      const presetText = { ...tracker.presets };
-      if (tracker.modeProperty) {
-        const { config } = properties.find(({ id }) => id === tracker.modeProperty);
-        const names = new Set(["en", "fr", "de", "es", "it"].map((locale) => translator(locale)(entry.mode).toLowerCase()));
-        const match = config.options?.find(({ name }) => names.has(name.toLowerCase()));
-        if (match) presetText[tracker.modeProperty] = match.name;
-        else delete presetText[tracker.modeProperty];
-      }
-      const values = { ...cells.fromText(user.id, tracker.databaseId, presetText, { now: entry.now, strict: false }) };
-      // The core API validates names when writing. Ignore select presets for options since removed.
-      for (const { id, type, config } of properties) {
-        if (!Object.hasOwn(values, id) || !["select", "status", "multi_select"].includes(type)) continue;
-        const valid = (value) => config.options?.some((option) => option.id === value || option.name.toLowerCase() === String(value).toLowerCase());
-        if (Array.isArray(values[id])) values[id] = values[id].filter(valid);
-        else if (!valid(values[id])) delete values[id];
-      }
-      for (const { propertyId, required } of tracker.pickers) {
-        // An explicitly cleared value overrides the preset.
-        if (Object.hasOwn(entry.fields, propertyId)) values[propertyId] = entry.fields[propertyId];
-        if (required && !supplied(values[propertyId])) throw fail(422, "timer_required", "fillRequired");
-      }
-      values[tracker.whenProperty] = { start: entry.start, end: entry.end };
-      if (tracker.durationProperty) {
-        const duration = entry.focusMs / (tracker.durationUnit === "hours" ? HOUR : MINUTE);
-        values[tracker.durationProperty] = Math.round(duration * 100) / 100;
-      }
-      const title = tracker.commentProperty === "title" && entry.comment ? entry.comment.slice(0, 500) : text(entry.mode);
-      if (tracker.commentProperty && tracker.commentProperty !== "title") values[tracker.commentProperty] = entry.comment;
+      const { title, values } = entryValues(user, entry, tracker, properties);
       const { row } = await api(user, "POST", `${dbPath(tracker.databaseId)}/rows`, { title, values });
-      data.set(user.id, "logged", [
-        ...logged(user).slice(-199),
-        { entryId: entry.entryId, rowId: row.id, trackerId: tracker.id, databaseId: tracker.databaseId },
-      ]);
+      rememberLog(user, { entryId: entry.entryId, rowId: row.id, trackerId: tracker.id, databaseId: tracker.databaseId });
       live.send(user.id, { kind: "log", trackerId: tracker.id });
       return { rowId: row.id };
     });

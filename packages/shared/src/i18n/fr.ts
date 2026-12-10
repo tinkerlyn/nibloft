@@ -1150,6 +1150,7 @@ export const fr: Messages = {
   "error.templateKind": "Seules les pages peuvent servir de modèle.",
   "error.titleDelete": "La colonne titre ne peut pas être supprimée.",
   "error.titleType": "La colonne titre ne peut pas changer de type.",
+  "error.mobilePersonalReset": "Actualisez l’espace personnel et réessayez.",
   "error.mobileRouteNotAllowed": "Une session iPad ne peut pas utiliser ce point d’accès.",
   "error.mobileStepUpRequired": "Reconnectez-vous pour continuer sur votre iPad.",
   "error.mobileStepUpInvalid": "Cette autorisation a expiré ou ne correspond pas à votre iPad. Recommencez sur votre iPad.",

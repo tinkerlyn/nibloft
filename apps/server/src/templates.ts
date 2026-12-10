@@ -30,6 +30,8 @@ export interface CopyTarget {
   afterCommit?: () => void;
   applyContent?: (tx: DbLike, id: string, content: ProseMirrorNode) => void;
   onCreate?: (tx: DbLike, id: string) => void;
+  /** Use the staged copy inside the caller's commit. Return false when the copy was not committed. */
+  commitCopy?: (write: (tx: DbLike) => void) => boolean;
 }
 
 interface CopyBodyContext {
@@ -302,9 +304,12 @@ export async function copyTree(
       }
       target.onCreate?.(tx, ids.get(sourceId)!);
     };
+    if (target.commitCopy) return target.commitCopy(write);
     db.transaction(write, target.beforeCommit || target.onCreate || typedSources.length ? { behavior: "immediate" } : undefined);
+    return true;
   };
 
+  let committed = true;
   await holdFiles(newFileIds, async () => {
     const attempted = new Set<string>();
     try {
@@ -317,7 +322,8 @@ export async function copyTree(
         attempted.add(id);
         if (await store.copy(f.id, id)) copied.add(f.id);
       }
-      writeRows();
+      committed = writeRows();
+      if (!committed) await Promise.allSettled([...attempted].map((id) => store.remove(id)));
     } catch (error) {
       await Promise.allSettled([...attempted].map((id) => store.remove(id)));
       throw error;
@@ -325,6 +331,7 @@ export async function copyTree(
     target.afterCommit?.();
   });
 
+  if (!committed) return ids.get(sourceId)!;
   if (owned.size || copied.size) target.onFilesCopied?.();
 
   // The page being filled may be open in an editor: its content goes through the live document.

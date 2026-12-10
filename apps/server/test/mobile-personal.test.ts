@@ -1,0 +1,1207 @@
+import { randomBytes } from "node:crypto";
+import { rmSync } from "node:fs";
+import { and, eq } from "drizzle-orm";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import {
+  MOBILE_COMMAND_RETENTION_MS,
+  mobileCommandResultsSchema,
+  tIn,
+  mobilePersonalCommandSchema,
+  type MobilePersonalCommand,
+  type MobilePersonalFrame,
+  type MobilePersonalPage,
+} from "@nibloft/shared";
+import { CONTENT_FIELD, readContent, writeContent, writeInitialContent } from "../src/collab.js";
+import { automationRuns, comments, commentNotifications, pageMentions, pages, reminders, users, workspaceMembers } from "../src/db/schema.js";
+import { advanceCommandRetention } from "../src/mobile/commands/store.js";
+import * as projection from "../src/mobile/personal/projection.js";
+import { applyChanges, changesSince } from "../src/sync.js";
+import { noteTaskChecked } from "../src/tasks.js";
+import { deviceSessions } from "../src/mobile/sessions/schema.js";
+import { syncMentions } from "../src/mentions.js";
+import { personalInventory } from "./mobile-personal-inventory.js";
+import { bearer, PATH, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
+import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+
+const prefix = "/api/mobile/v1/personal";
+let app: FastifyInstance;
+let admin: Client;
+let anon: Client;
+let workspace: string;
+let ownerId: string;
+
+beforeEach(async () => {
+  app = await makeApp();
+  admin = await setupAdmin(app);
+  anon = new Client(app);
+  workspace = await admin.personalWorkspace();
+  ownerId = await admin.id();
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  if (!app) return;
+  await app.close();
+  app.db.$client.close();
+  rmSync(app.config.dataDir, { recursive: true, force: true });
+});
+
+function json(res: LightMyRequestResponse, status = 200) {
+  expect(res.statusCode, res.body).toBe(status);
+  return res.json();
+}
+
+function uuidAt(time = Date.now()) {
+  const clock = time.toString(16).padStart(12, "0");
+  const entropy = randomBytes(9).toString("hex");
+  return `${clock.slice(0, 8)}-${clock.slice(8)}-7${entropy.slice(0, 3)}-8${entropy.slice(3, 6)}-${entropy.slice(6)}`;
+}
+
+function edit<T extends MobilePersonalCommand["type"]>(
+  type: T,
+  payload: Extract<MobilePersonalCommand, { type: T }>["payload"],
+  base: MobilePersonalCommand["base"] = {},
+  id = uuidAt(),
+) {
+  return mobilePersonalCommandSchema.parse({ type, payload, base, dependsOn: [], id }) as Extract<MobilePersonalCommand, { type: T }>;
+}
+
+const call = (device: TokenPair, route: string, input: unknown) => anon.post(prefix + route, input, bearer(device.access_token));
+const read = (device: TokenPair, route: string) => anon.request("GET", prefix + route, undefined, bearer(device.access_token));
+const signIn = (browser: Client) => signInDevice(anon, browser);
+const submit = async (device: TokenPair, incarnation: string, commands: MobilePersonalCommand[]) =>
+  mobileCommandResultsSchema.parse(json(await call(device, "/commands", { incarnation, commands }))).outcomes;
+
+function fingerprint(frames: MobilePersonalFrame[]) {
+  return Buffer.concat(frames.map((frame) => Buffer.from(frame.fingerprint, "base64url"))).toString("base64url");
+}
+
+async function snapshot(device: TokenPair, limit = 100) {
+  const frames: MobilePersonalFrame[] = [];
+  let page: MobilePersonalPage = json(await call(device, "/snapshot", { limit }));
+  for (;;) {
+    for (const change of page.changes) {
+      expect(change.op).toBe("upsert");
+      if (change.op === "upsert") frames.push(change.frame);
+    }
+    if (!page.more) return { frames, cursor: page.cursor, generation: page.cursor.generation };
+    page = json(await call(device, "/snapshot", { cursor: page.cursor, limit }));
+  }
+}
+
+function frame<K extends MobilePersonalFrame["kind"]>(frames: MobilePersonalFrame[], kind: K, id?: string) {
+  const found = frames.find((entry) => entry.kind === kind && (id === undefined || entry.id === id));
+  expect(found, kind).toBeDefined();
+  return found as Extract<MobilePersonalFrame, { kind: K }>;
+}
+
+async function account(name: string) {
+  return inviteUser(app, admin, { name, email: `${name}@example.test`, password: "passphrase" });
+}
+
+async function share(pageId: string, user: Client, role: "viewer" | "commenter" | "editor" | "full") {
+  json(await admin.put(`/api/pages/${pageId}/shares`, { userId: await user.id(), role }));
+}
+
+function taskBody(userId: string, name = "Recurring to-do") {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "taskList",
+        content: [
+          {
+            type: "taskItem",
+            attrs: { blockId: "task", checked: false, repeat: "1d" },
+            content: [
+              {
+                type: "paragraph",
+                content: [
+                  { type: "text", text: name },
+                  { type: "dateMention", attrs: { id: "due", date: "2026-12-10", remindAt: "2026-12-10T12:00:00Z", remindUser: userId, reminder: 0 } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function addTask(pageId: string, userId: string, name?: string) {
+  writeInitialContent(app.db, pageId, taskBody(userId, name));
+}
+
+async function addThread(pageId: string, body = "Original thread") {
+  return json(await admin.post(`/api/pages/${pageId}/comments`, { body })).thread.id as string;
+}
+
+it.each([
+  ["owner", "full"],
+  ["administrator", "full"],
+  ["member", "editor"],
+  ["viewer", "viewer"],
+  ["commenter", "commenter"],
+  ["editor", "editor"],
+  ["direct guest", "commenter"],
+  ["group commenter", "commenter"],
+] as const)("matches browser projections and writes for %s", async (label, role) => {
+  const browser = label === "owner" ? admin : await account(label.replace(" ", "-"));
+  const userId = await browser.id();
+  const privatePage = await admin.createPage(workspace, "Private parent");
+  const pageId = await admin.createPage(workspace, "Shared child", privatePage);
+  if (label === "administrator") app.db.update(users).set({ role: "admin" }).where(eq(users.id, userId)).run();
+  if (label.endsWith("guest")) app.db.update(users).set({ role: "guest" }).where(eq(users.id, userId)).run();
+  if (label === "member") app.db.insert(workspaceMembers).values({ workspaceId: workspace, userId, role: "editor" }).run();
+  else if (label === "group commenter") {
+    const group = json(await admin.post("/api/admin/groups", { name: "Group" })).group.id;
+    json(await admin.put(`/api/admin/groups/${group}/members`, { userId }));
+    json(await admin.put(`/api/pages/${pageId}/group-shares`, { groupId: group, role }));
+  } else if (label !== "owner") await share(pageId, browser, role);
+
+  addTask(pageId, userId);
+  addTask(privatePage, userId, "Private task");
+  const threadId = await addThread(pageId, `Ping <@${userId}>`);
+  await addThread(privatePage, "Private thread");
+  const device = await signIn(browser);
+  const { frames, generation } = await snapshot(device, 2);
+  const browserTasks = json(await browser.get("/api/tasks"));
+  expect(frames.filter((item) => item.kind === "task").map((item) => item.value)).toEqual(browserTasks.tasks);
+  expect(frames.filter((item) => item.kind === "reminder").map((item) => item.value)).toEqual(json(await browser.get("/api/reminders")).reminders);
+  expect(frames.filter((item) => item.kind === "notification").map((item) => item.value)).toEqual(
+    json(await browser.get("/api/comments/notifications")).notifications,
+  );
+  const browserThread = json(await browser.get(`/api/pages/${pageId}/comments`)).threads[0];
+  const { comments: browserComments, ...thread } = browserThread;
+  expect(frame(frames, "thread", threadId).value).toEqual(thread);
+  expect(frames.filter((item) => item.kind === "comment" && item.pageId === pageId).map((item) => item.value)).toEqual(
+    browserComments.map((comment: object) => ({ ...comment, threadId })),
+  );
+  if (label !== "owner" && label !== "member") expect(frames.map((entry) => entry.pageId)).not.toContain(privatePage);
+
+  const mobile = await submit(device, generation, [edit("comment.reply", { id: threadId, body: "Device reply" })]);
+  const web = await browser.post(`/api/comments/threads/${threadId}/replies`, { body: "Browser reply" });
+  expect(web.statusCode).toBe(role === "viewer" ? 403 : 200);
+  expect(mobile[0]).toMatchObject(role === "viewer" ? { outcome: "refused", reason: "no_permission" } : { outcome: "applied" });
+
+  const task = frames.find((item) => item.kind === "task" && item.pageId === pageId);
+  if (task?.kind !== "task") throw new Error("Missing task");
+  const webTask = { pageId, key: task.value.key, text: task.value.text, checked: true };
+  let checkedRevision = task.target?.fields.checked!.revision;
+  if (!checkedRevision) {
+    await share(pageId, browser, "editor");
+    const authorized = (await snapshot(device)).frames.find((item) => item.kind === "task" && item.pageId === pageId);
+    if (authorized?.kind !== "task" || !authorized.target) throw new Error("Missing authorized task base");
+    checkedRevision = authorized.target.fields.checked!.revision;
+    if (label === "group commenter") json(await admin.delete(`/api/pages/${pageId}/shares/${userId}`));
+    else await share(pageId, browser, role);
+  }
+  const taskResult = await submit(device, generation, [edit("task.check", { id: task.id, ...webTask }, { checked: checkedRevision })]);
+  expect(taskResult[0]).toMatchObject(task.value.canEdit ? { outcome: "applied" } : { outcome: "refused", reason: "no_permission" });
+  expect((await browser.post("/api/tasks/check", webTask)).statusCode).toBe(task.value.canEdit ? 200 : 404);
+});
+
+it("deduplicates replies across sessions and uses the browser mention rules", async () => {
+  const author = await account("author");
+  const mentioned = await account("mentioned");
+  const outsider = await account("outsider");
+  const pageId = await admin.createPage(workspace, "Shared");
+  await share(pageId, author, "commenter");
+  await share(pageId, mentioned, "viewer");
+  const threadId = await addThread(pageId);
+  const device = await signIn(author);
+  const { generation } = await snapshot(device);
+  const body = `Mention <@${await mentioned.id()}> and <@${await outsider.id()}> and <@${await author.id()}>`;
+  const reply = edit("comment.reply", { id: threadId, body });
+  const first = await submit(device, generation, [reply, reply]);
+  expect(first[0]?.outcome).toBe("applied");
+  expect(first[1]).toEqual(first[0]);
+  expect(await submit(device, generation, [reply])).toEqual([first[0]]);
+  expect((await submit(device, generation, [{ ...reply, payload: { ...reply.payload, body: "Changed" } }]))[0]).toMatchObject({ reason: "id_reused" });
+  if (first[0]?.outcome !== "applied") throw new Error("Missing reply receipt");
+  const otherSession = await signIn(author);
+  const changedSession = await signIn(author);
+  expect((await submit(changedSession, generation, [{ ...reply, payload: { ...reply.payload, body: "Changed" } }]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "id_reused",
+  });
+  const crossSession = await submit(otherSession, generation, [reply]);
+  expect(crossSession[0]).toMatchObject({ outcome: "applied", target: { fields: { commentId: { value: first[0].target.fields.commentId!.value } } } });
+  json(await author.post(`/api/comments/threads/${threadId}/replies`, { body }));
+  const posted = app.db
+    .select()
+    .from(comments)
+    .where(and(eq(comments.threadId, threadId), eq(comments.authorId, await author.id())))
+    .all();
+  expect(posted).toHaveLength(2);
+  for (const comment of posted) {
+    const recipients = app.db.select().from(commentNotifications).where(eq(commentNotifications.commentId, comment.id)).all();
+    expect(recipients.map(({ userId, kind }) => [userId, kind]).sort()).toEqual(
+      [
+        [await mentioned.id(), "mention"],
+        [ownerId, "reply"],
+      ].sort(),
+    );
+  }
+  expect((await snapshot(await signIn(mentioned))).frames.filter((item) => item.kind === "event" && item.value.kind === "mention")).toHaveLength(2);
+  expect((await snapshot(device)).frames.filter((item) => item.kind === "event" && item.value.kind === "mention")).toHaveLength(0);
+});
+
+it("removes all revoked page frames and rejects fresh writes and saved replies after access loss", async () => {
+  const guest = await account("guest");
+  const userId = await guest.id();
+  app.db.update(users).set({ role: "guest" }).where(eq(users.id, userId)).run();
+  const parent = await admin.createPage(workspace, "Grant parent");
+  const pageId = await admin.createPage(workspace, "Secret child", parent);
+  await share(parent, guest, "editor");
+  addTask(pageId, userId);
+  const threadId = await addThread(pageId, `Private <@${userId}>`);
+  const device = await signIn(guest);
+  const initial = await snapshot(device);
+  const newSession = await signIn(guest);
+  const receipt = edit("comment.reply", { id: threadId, body: "Saved before revocation" });
+  expect((await submit(device, initial.generation, [receipt]))[0]?.outcome).toBe("applied");
+  const pending: MobilePersonalPage = json(await call(device, "/snapshot", { limit: 1 }));
+  expect(pending.more).toBe(true);
+  json(await admin.delete(`/api/pages/${parent}/shares/${userId}`));
+
+  expect((await submit(newSession, initial.generation, [receipt]))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  const task = frame(initial.frames, "task");
+  const reminder = frame(initial.frames, "reminder");
+  const edits = [
+    edit("task.check", { id: task.id, key: task.value.key, text: task.value.text, pageId, checked: true }, { checked: task.target!.fields.checked!.revision }),
+    edit("reminder.dismiss", { id: reminder.id }, { dismissed: reminder.target!.fields.dismissed!.revision }),
+    edit("comment.reply", { id: threadId, body: "Forbidden reply" }),
+    receipt,
+  ];
+  expect(await submit(device, initial.generation, edits)).toEqual(
+    edits.map(({ id }) => expect.objectContaining({ id, outcome: "refused", reason: "no_permission" })),
+  );
+  expect(json(await call(device, "/snapshot", { cursor: pending.cursor, limit: 1 }), 409)).toMatchObject({ reason: "access_changed" });
+  const delta: MobilePersonalPage = json(await call(device, "/changes", { cursor: initial.cursor, baseline: fingerprint(initial.frames) }));
+  expect(delta.changes).toHaveLength(1);
+  const removal = delta.changes[0];
+  expect(removal?.op).toBe("remove");
+  if (removal?.op !== "remove") throw new Error("Expected removals");
+  const mask = Buffer.from(removal.mask, "base64url");
+  expect(initial.frames.every((_, i) => mask[i >> 3]! & (1 << (i % 8)))).toBe(true);
+  expect((await snapshot(device)).frames).toEqual([]);
+  expect(json(await admin.get(`/api/pages/${pageId}/comments`)).threads[0].comments).toHaveLength(2);
+  expect(app.db.select().from(reminders).where(eq(reminders.id, reminder.id)).get()?.dismissedAt).toBeNull();
+});
+
+it("matches browser repeat and reminder state when checking and reopening a task", async () => {
+  const pageId = await admin.createPage(workspace, "On device");
+  const browserPage = await admin.createPage(workspace, "In browser");
+  addTask(pageId, ownerId);
+  addTask(browserPage, ownerId);
+  const device = await signIn(admin);
+  const baseline = await snapshot(device);
+  const task = baseline.frames.find((item) => item.kind === "task" && item.pageId === pageId);
+  if (task?.kind !== "task") throw new Error("Missing task");
+  const payload = { id: task.id, pageId, key: task.value.key, text: task.value.text, today: "2026-12-10" };
+  const complete = edit("task.check", { ...payload, checked: true }, { checked: task.target!.fields.checked!.revision });
+  const result = await submit(device, baseline.generation, [complete]);
+  expect(result[0]?.outcome).toBe("applied");
+  const webCheck = (checked: boolean) =>
+    admin.post("/api/tasks/check", {
+      pageId: browserPage,
+      key: payload.key,
+      text: payload.text,
+      today: payload.today,
+      checked,
+    });
+  json(await webCheck(true));
+  const content = (id: string) => readContent(null, app.db, id);
+  expect(content(pageId)).toEqual(content(browserPage));
+  expect(content(pageId).content?.[0]?.content?.[0]?.attrs).toMatchObject({ checked: true, repeatAt: "2026-12-11" });
+  expect(json(await admin.get("/api/reminders")).reminders.filter(({ pageId: id }: { pageId: string }) => [pageId, browserPage].includes(id))).toHaveLength(2);
+
+  const reopen = { ...edit("task.check", { ...payload, checked: false }, { checked: { commandId: complete.id } }), dependsOn: [complete.id] };
+  expect((await submit(device, baseline.generation, [reopen]))[0]?.outcome).toBe("applied");
+  json(await webCheck(false));
+  expect(content(pageId)).toEqual(content(browserPage));
+  expect(content(pageId).content?.[0]?.content?.[0]?.attrs).not.toHaveProperty("repeatAt");
+});
+
+it("checks revisions, task identity, locks, deleted tasks, and concurrent browser resolution", async () => {
+  const pageId = await admin.createPage(workspace, "Concurrent thread");
+  addTask(pageId, ownerId);
+  const threadId = await addThread(pageId);
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  const task = frame(initial.frames, "task");
+  const target = frame(initial.frames, "thread").target!;
+  const queued = edit("comment.resolve", { id: threadId, resolved: false }, { resolved: target.fields.resolved!.revision }, uuidAt(Date.now() - 200));
+  json(await admin.post(`/api/comments/threads/${threadId}/resolve`, { resolved: true }));
+  const outcome = (await submit(device, initial.generation, [queued]))[0];
+  expect(outcome).toMatchObject({ outcome: "conflicted", current: { fields: { resolved: { value: true } } } });
+  if (outcome?.outcome !== "conflicted") throw new Error("Expected conflict");
+  const reopen = edit("comment.resolve", { id: threadId, resolved: false }, { resolved: outcome.current.fields.resolved!.revision });
+  expect((await submit(device, initial.generation, [reopen]))[0]?.outcome).toBe("applied");
+  const events = (await snapshot(device)).frames.filter((item) => item.kind === "event").map((item) => item.value.kind);
+  expect(events).toEqual(["new_comment", "resolve", "reopen"]);
+
+  const make = (extra: object = {}, base = { checked: task.target!.fields.checked!.revision }) =>
+    edit("task.check", { id: task.id, key: task.value.key, text: task.value.text, pageId, checked: true, ...extra }, base);
+  const invalid = await submit(device, initial.generation, [
+    make({ id: "another-task" }),
+    make({ text: "Wrong task text" }),
+    make({}, { checked: target.fields.resolved!.revision }),
+  ]);
+  expect(invalid.map((result) => result.outcome === "refused" && result.reason)).toEqual(["validation", "validation", "validation"]);
+  app.db.update(pages).set({ locked: true }).where(eq(pages.id, pageId)).run();
+  expect((await submit(device, initial.generation, [make()]))[0]).toMatchObject({ reason: "locked" });
+  app.db.update(pages).set({ locked: false }).where(eq(pages.id, pageId)).run();
+  writeInitialContent(app.db, pageId, { type: "doc", content: [] });
+  expect((await submit(device, initial.generation, [make()]))[0]).toMatchObject({ reason: "target_deleted" });
+});
+
+it("reads and dismisses only owned notifications and reminders and refuses obsolete reminder revisions", async () => {
+  const recipient = await account("recipient");
+  const userId = await recipient.id();
+  const pageId = await admin.createPage(workspace, "Notification");
+  await share(pageId, recipient, "viewer");
+  addTask(pageId, userId);
+  await addThread(pageId, `Ping <@${userId}>`);
+  const doc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "userMention", attrs: { id: "test-mention", userId, by: ownerId } }] }] };
+  await syncMentions(app, pageId, doc);
+  const device = await signIn(recipient);
+  const baseline = await snapshot(device);
+  const reminder = frame(baseline.frames, "reminder");
+  const notification = baseline.frames.find((item) => item.kind === "notification" && item.value.kind === "mention");
+  if (notification?.kind !== "notification") throw new Error("Missing comment mention");
+  const pageMention = baseline.frames.find((item) => item.kind === "notification" && item.value.kind === "page_mention");
+  if (pageMention?.kind !== "notification") throw new Error("Missing page mention");
+  const base = (item: typeof reminder | typeof notification, field: string) => ({ [field]: item.target!.fields[field]!.revision });
+
+  const other = await signIn(admin);
+  const unauthorized = await submit(other, baseline.generation, [
+    edit("reminder.dismiss", { id: reminder.id }, base(reminder, "dismissed")),
+    edit("notification.read", { id: notification.id }, base(notification, "read")),
+  ]);
+  expect(unauthorized).toEqual([
+    expect.objectContaining({ outcome: "refused", reason: "target_deleted" }),
+    expect.objectContaining({ outcome: "refused", reason: "target_deleted" }),
+  ]);
+
+  const stale = edit("reminder.dismiss", { id: reminder.id }, base(reminder, "dismissed"), uuidAt(Date.now() - 200));
+  app.db
+    .update(reminders)
+    .set({ remindAt: new Date("2026-12-12T12:00Z") })
+    .where(eq(reminders.id, reminder.id))
+    .run();
+  const conflicted = (await submit(device, baseline.generation, [stale]))[0];
+  expect(conflicted?.outcome).toBe("conflicted");
+  if (conflicted?.outcome !== "conflicted") throw new Error("Expected conflict");
+  const dismiss = edit("reminder.dismiss", { id: reminder.id }, { dismissed: conflicted.current.fields.dismissed!.revision });
+  const outcomes = await submit(device, baseline.generation, [
+    dismiss,
+    edit("notification.read", { id: notification.id }, base(notification, "read")),
+    edit("notification.read", { id: pageMention.id }, base(pageMention, "read")),
+    edit("notification.dismiss", { id: notification.id }, base(notification, "dismissed")),
+  ]);
+  expect(outcomes.map((item) => item.outcome)).toEqual(["applied", "applied", "applied", "applied"]);
+  expect(await submit(device, baseline.generation, [dismiss])).toEqual([outcomes[0]]);
+  expect(json(await recipient.get("/api/reminders")).reminders).toEqual([]);
+  const browserNotifications = json(await recipient.get("/api/comments/notifications")).notifications;
+  expect(browserNotifications.map(({ read }: { read: boolean }) => read)).toEqual([true, true]);
+  expect((await snapshot(device)).frames.filter((item) => item.kind === "notification").map((item) => item.id)).toEqual([pageMention.id]);
+});
+
+it("fixes the snapshot and delta watermark and binds cursors to their device and generation", async () => {
+  const pageId = await admin.createPage(workspace, "Snapshot");
+  const firstThread = await addThread(pageId, "Before the cut");
+  const device = await signIn(admin);
+  const secondDevice = await signIn(admin);
+  const first: MobilePersonalPage = json(await call(device, "/snapshot", { limit: 1 }));
+  expect(first.more).toBe(true);
+  await addThread(pageId, "After the cut");
+  expect(json(await call(secondDevice, "/snapshot", { cursor: first.cursor }), 400).error).toBe("invalid_input");
+  const fixed: MobilePersonalPage = json(await call(device, "/snapshot", { cursor: first.cursor }));
+  expect(fixed.more).toBe(false);
+  const fixedFrames = [...first.changes, ...fixed.changes].flatMap((op) => (op.op === "upsert" ? [op.frame] : []));
+  expect(fixedFrames.every((item) => !("threadId" in item.value) || item.value.threadId === firstThread)).toBe(true);
+  expect(fixedFrames).toHaveLength(3);
+
+  expect(json(await call(device, "/changes", { cursor: fixed.cursor, baseline: "" }), 400).error).toBe("invalid_input");
+  const delta: MobilePersonalPage = json(await call(device, "/changes", { cursor: fixed.cursor, baseline: fingerprint(fixedFrames), limit: 1 }));
+  expect(delta.more).toBe(true);
+  await addThread(pageId, "After the delta");
+  const more: MobilePersonalPage = json(await call(device, "/changes", { cursor: delta.cursor }));
+  expect(more.changes).toHaveLength(2);
+  expect(JSON.stringify([...delta.changes, ...more.changes])).toContain("After the cut");
+  expect(JSON.stringify([...delta.changes, ...more.changes])).not.toContain("After the delta");
+
+  app.db.$client.prepare("UPDATE sync_instance SET incarnation = ?").run("7".repeat(32));
+  expect(json(await call(device, "/changes", { cursor: more.cursor, baseline: "" }), 409)).toMatchObject({ reason: "generation_changed" });
+  const reply = edit("comment.reply", { id: firstThread, body: "Old generation" });
+  expect(json(await call(device, "/commands", { incarnation: more.cursor.generation, commands: [reply] }), 409)).toMatchObject({ error: "commands_reset" });
+});
+
+it("keeps every personal endpoint device-only and refuses every operation after device revocation", async () => {
+  const device = await signIn(admin);
+  const deviceId = json(await anon.request("GET", PATH + "/current", undefined, bearer(device.access_token))).session.id;
+  const legacyToken = json(await admin.post("/api/tokens", { name: "Reader", workspaceIds: [workspace], readOnly: true, expiresInDays: null })).token;
+  expect(json(await anon.request("GET", "/api/tasks", undefined, bearer(legacyToken)), 403).error).toBe("token_not_allowed");
+  expect(json(await anon.request("GET", "/api/tasks", undefined, bearer(device.access_token)), 403).error).toBe("mobile_route_not_allowed");
+  expect(json(await anon.request("GET", "/api/plugins/timer/state", undefined, bearer(device.access_token)), 403).error).toBe("mobile_route_not_allowed");
+  expect((await admin.delete(PATH + "/" + deviceId)).statusCode).toBe(204);
+  for (const { method, url } of personalInventory) {
+    const body = method === "POST" ? {} : undefined;
+    expect((await admin.request(method!, url, body)).statusCode, url).toBe(401);
+    expect(json(await anon.request(method!, url, body, bearer(device.access_token)), 401).error, url).toBe("session_revoked");
+  }
+});
+
+it("enforces page size, body size, and a per-session snapshot budget", async () => {
+  const device = await signIn(admin);
+  expect(json(await call(device, "/snapshot", { limit: 201 }), 400).error).toBe("invalid_input");
+  expect(json(await call(device, "/snapshot", { extra: "x".repeat(1100) }), 413).error).toBe("payload_too_large");
+  for (let i = 0; i < 12; i++) json(await call(device, "/snapshot", {}));
+  const limited = await call(device, "/snapshot", {});
+  expect(json(limited, 429).error).toBe("too_many_requests");
+  expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+  expect((await call(await signIn(admin), "/snapshot", {})).statusCode).toBe(200);
+});
+
+it("normalizes timer start, stop and log, and stores each client log ID once across devices", async () => {
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const database = json(await admin.post("/api/databases", { workspaceId: workspace, title: "Logs" })).database.id;
+  const when = json(
+    await admin.post(`/api/databases/${database}/properties`, {
+      name: "When",
+      type: "date",
+      config: { includeTime: true },
+    }),
+  ).property.id;
+  json(await admin.put("/api/plugins/timer/trackers/work", { name: "Work", databaseId: database, whenProperty: when }));
+  const initial = json(await read(device, "/timer/state")).state;
+  const at = Date.now();
+  function timer<T extends "timer.start" | "timer.stop" | "timer.log">(type: T, input: Extract<MobilePersonalCommand, { type: T }>["payload"]["input"]) {
+    const id = uuidAt();
+    return { type, payload: { id, input }, base: {}, dependsOn: [], id };
+  }
+  async function send(command: ReturnType<typeof timer>, token = device, route = command.type.split(".")[1]) {
+    return mobileCommandResultsSchema.parse(json(await call(token, "/timer/" + route, { incarnation: generation, command }))).outcomes[0];
+  }
+
+  const start = timer("timer.start", { baseRev: initial.rev, state: { ...initial, status: "running", sessionStart: at, runningSince: at, updatedAt: at } });
+  const started = await send(start);
+  expect(started).toMatchObject({
+    outcome: "applied",
+    target: { fields: { state: { value: { status: "running", rev: initial.rev + 1, writeId: start.id } } } },
+  });
+  expect(await send(start)).toEqual(started);
+  expect(await send(timer("timer.start", start.payload.input))).toMatchObject({ outcome: "conflicted" });
+  const stop = timer("timer.stop", { baseRev: initial.rev + 1, state: { ...initial, status: "idle", updatedAt: at + 1000 } });
+  const stopped = await send(stop);
+  expect(stopped).toMatchObject({ outcome: "applied", target: { fields: { state: { value: { status: "idle", rev: initial.rev + 2 } } } } });
+  expect(await send(stop)).toEqual(stopped);
+  expect(json(await read(device, "/timer/state"))).toEqual(json(await admin.get("/api/plugins/timer/state")));
+
+  const input = {
+    trackerId: "work",
+    mode: "stopwatch",
+    start: "2026-12-08T09:00",
+    end: "2026-12-08T09:25",
+    focusMs: 25 * 60_000,
+    comment: "An entry",
+  };
+  const log = timer("timer.log", input);
+  const [first, duplicate] = await Promise.all([send(log), send(log)]);
+  expect(first).toMatchObject({ outcome: "applied", target: { fields: { rowId: { value: expect.any(String) } } } });
+  expect(duplicate).toEqual(first);
+  const other = await signIn(admin);
+  const replay = await send(log, other);
+  expect(replay).toMatchObject({
+    outcome: "applied",
+    target: { fields: { rowId: { value: first?.outcome === "applied" && first.target.fields.rowId!.value } } },
+  });
+  expect(await send({ ...log, payload: { ...log.payload, input: { ...input, comment: "Changed input" } } }, other)).toMatchObject({ outcome: "refused" });
+  expect(json(await admin.get(`/api/databases/${database}`)).database.rows.map(({ title }: { title: string }) => title)).toEqual(["An entry"]);
+  expect(json(await call(device, "/timer/start", { incarnation: generation, command: log }), 400).error).toBe("invalid_input");
+});
+
+it("rechecks the device inside the command transaction after admission", async () => {
+  const pageId = await admin.createPage(workspace, "Transaction recheck");
+  const threadId = await addThread(pageId);
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const deviceId = json(await anon.request("GET", PATH + "/current", undefined, bearer(device.access_token))).session.id;
+  const transaction = app.db.transaction.bind(app.db);
+  const revoke = vi.spyOn(app.db, "transaction").mockImplementationOnce((operation, config) => {
+    app.db.update(deviceSessions).set({ revokedAt: Date.now() }).where(eq(deviceSessions.id, deviceId)).run();
+    return transaction(operation, config);
+  });
+  try {
+    const response = await call(device, "/commands", {
+      incarnation: generation,
+      commands: [edit("comment.reply", { id: threadId, body: "Lost device access" })],
+    });
+    expect(json(response, 401).error).toBe("session_revoked");
+  } finally {
+    revoke.mockRestore();
+  }
+  expect(app.db.select().from(comments).where(eq(comments.threadId, threadId)).all()).toHaveLength(1);
+});
+
+it("invalidates staged pages after a role downgrade and keeps a viewer from using cached write bases", async () => {
+  const editor = await account("downgraded-editor");
+  const pageId = await admin.createPage(workspace, "Editor data");
+  await share(pageId, editor, "editor");
+  addTask(pageId, await editor.id());
+  const threadId = await addThread(pageId, `Ping <@${await editor.id()}>`);
+  const device = await signIn(editor);
+  const baseline = await snapshot(device);
+  const pending: MobilePersonalPage = json(await call(device, "/snapshot", { limit: 1 }));
+  await share(pageId, editor, "viewer");
+  expect(json(await call(device, "/snapshot", { cursor: pending.cursor }), 409)).toMatchObject({ reason: "access_changed" });
+  const thread = frame(baseline.frames, "thread", threadId);
+  expect(
+    (
+      await submit(device, baseline.generation, [
+        edit("comment.resolve", { id: threadId, resolved: true }, { resolved: thread.target!.fields.resolved!.revision }),
+      ])
+    )[0],
+  ).toMatchObject({ reason: "no_permission" });
+  const task = frame(baseline.frames, "task");
+  const checked = { id: task.id, pageId, key: task.value.key, text: task.value.text, checked: true };
+  expect((await submit(device, baseline.generation, [edit("task.check", checked, { checked: task.target!.fields.checked!.revision })]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "no_permission",
+  });
+  const after = await snapshot(device);
+  expect(frame(after.frames, "task").target).toBeNull();
+  expect(frame(after.frames, "thread").target).toBeNull();
+});
+
+it("withdraws Timer discovery and access when the built-in plugin is disabled", async () => {
+  const device = await signIn(admin);
+  expect(json(await anon.get("/api/mobile/discovery")).operations.personal.timer).toBe(true);
+  json(await admin.patch("/api/admin/plugins/timer", { enabled: false }));
+  expect(json(await anon.get("/api/mobile/discovery")).operations.personal.timer).toBe(false);
+  expect(json(await read(device, "/timer/state"), 404).error).toBe("not_found");
+  expect(json(await admin.get("/api/plugins/timer/state"), 404).error).toBe("not_found");
+});
+
+it("orders queued edits by their accepted field clocks after a mobile write", async () => {
+  const pageId = await admin.createPage(workspace, "Offline changes");
+  const threadId = await addThread(pageId);
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  const thread = frame(initial.frames, "thread", threadId);
+  const base = { resolved: thread.target!.fields.resolved!.revision };
+  const time = Date.now() - 3000;
+  const results = await submit(device, initial.generation, [
+    edit("comment.resolve", { id: threadId, resolved: true }, base, uuidAt(time)),
+    edit("comment.resolve", { id: threadId, resolved: false }, base, uuidAt(time + 1)),
+    edit("comment.resolve", { id: threadId, resolved: true }, base, uuidAt(time - 1)),
+  ]);
+  expect(results.map(({ outcome }) => outcome)).toEqual(["applied", "applied", "conflicted"]);
+  expect(json(await admin.get(`/api/pages/${pageId}/comments`)).threads[0].resolvedAt).toBeNull();
+});
+
+it("commits the task with live editor content and applies the saved update to the open document", async () => {
+  const pageId = await admin.createPage(workspace, "Open document");
+  addTask(pageId, ownerId);
+  const device = await signIn(admin);
+  const replica = await snapshot(device);
+  const task = frame(replica.frames, "task");
+  const connection = await app.collab.openDirectConnection(pageId, { userId: ownerId });
+  try {
+    await connection.transact((doc) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      const text = new Y.XmlText();
+      text.insert(0, "Text from another editor");
+      paragraph.insert(0, [text]);
+      doc.getXmlFragment(CONTENT_FIELD).push([paragraph]);
+    });
+
+    const command = edit(
+      "task.check",
+      { id: task.id, pageId, key: task.value.key, text: task.value.text, checked: true },
+      { checked: task.target!.fields.checked!.revision },
+    );
+    expect((await submit(device, replica.generation, [command]))[0]?.outcome).toBe("applied");
+    const persisted = readContent(null, app.db, pageId);
+    expect(readContent(app.collab, app.db, pageId)).toEqual(persisted);
+    expect(persisted.content?.[0]?.content?.[0]?.attrs).toMatchObject({ checked: true });
+    expect(persisted.content?.[1]?.content?.[0]?.text).toBe("Text from another editor");
+  } finally {
+    await connection.disconnect();
+  }
+});
+
+it("checks Timer log grants on fresh attempts and replays after the database grant is withdrawn", async () => {
+  const browser = await account("timer-editor");
+  const userId = await browser.id();
+  const database = json(await admin.post("/api/databases", { workspaceId: workspace, title: "Shared logs" })).database.id;
+  const when = json(
+    await admin.post(`/api/databases/${database}/properties`, {
+      name: "When",
+      type: "date",
+      config: { includeTime: true },
+    }),
+  ).property.id;
+  await share(database, browser, "editor");
+  json(await browser.put("/api/plugins/timer/trackers/work", { name: "Work", databaseId: database, whenProperty: when }));
+  const device = await signIn(browser);
+  const { generation } = await snapshot(device);
+  const make = () => {
+    const id = uuidAt();
+    return edit(
+      "timer.log",
+      { id, input: { trackerId: "work", mode: "stopwatch", start: "2026-12-08T09:00", end: "2026-12-08T09:25", focusMs: 25 * 60_000 } },
+      {},
+      id,
+    );
+  };
+  const submitLog = async (command: ReturnType<typeof make>) =>
+    mobileCommandResultsSchema.parse(json(await call(device, "/timer/log", { incarnation: generation, command }))).outcomes[0];
+  const command = make();
+  expect(await submitLog(command)).toMatchObject({ outcome: "applied" });
+  json(await admin.delete(`/api/pages/${database}/shares/${userId}`));
+  expect(await submitLog(command)).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  expect(await submitLog(make())).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  expect(json(await admin.get(`/api/databases/${database}`)).database.rows).toHaveLength(1);
+});
+
+it.each(["page", "parent"])("removes activity and per-page comment access when the %s is trashed", async (removed) => {
+  const guest = await account("reader");
+  const parent = await admin.createPage(workspace, "Parent");
+  const pageId = await admin.createPage(workspace, "Child", parent);
+  await share(parent, guest, "viewer");
+  addTask(pageId, await guest.id());
+  await addThread(pageId, `Ping <@${await guest.id()}>`);
+  const device = await signIn(guest);
+  const initial = await snapshot(device);
+  expect(initial.frames.map(({ kind }) => kind)).toEqual(expect.arrayContaining(["task", "reminder", "thread", "comment", "event", "notification"]));
+  json(await admin.delete(`/api/pages/${removed === "parent" ? parent : pageId}`));
+  const result = json(await call(device, "/changes", { cursor: initial.cursor, baseline: fingerprint(initial.frames) }));
+  expect(result.changes).toEqual([{ op: "remove", mask: Buffer.from([(1 << initial.frames.length) - 1]).toString("base64url") }]);
+  expect((await snapshot(device)).frames).toEqual([]);
+  expect(json(await call(device, "/comments/pages", { incarnation: initial.generation, pages: [{ id: pageId }] }))).toEqual({
+    incarnation: initial.generation,
+    changed: [],
+    unavailable: [pageId],
+  });
+  const denied = await read(device, `/comments/page?id=${pageId}&incarnation=${initial.generation}`);
+  expect(denied.statusCode).toBe(404);
+});
+
+it("limits the replica to personal comment activity and pages other threads under their own heads", async () => {
+  const viewer = await account("comment-reader");
+  const userId = await viewer.id();
+  const pageId = await admin.createPage(workspace, "Discussion");
+  const hidden = await admin.createPage(workspace, "Private");
+  const mentioned = await addThread(pageId, `Mention before sharing <@${userId}>`);
+  const unrelated = await addThread(pageId, "General discussion");
+  await addThread(hidden, `In private <@${userId}>`);
+  await share(pageId, viewer, "commenter");
+  const device = await signIn(viewer);
+  const initial = await snapshot(device);
+  expect(initial.frames.filter(({ kind }) => kind === "thread").map(({ id }) => id)).toEqual([mentioned]);
+  expect(initial.frames.filter(({ kind }) => kind === "notification")).toEqual([]);
+
+  const probe = (pages: { id: string; sequence?: string }[]) => call(device, "/comments/pages", { incarnation: initial.generation, pages });
+  const first = json(await probe([{ id: pageId }, { id: hidden }]));
+  expect(first).toMatchObject({ changed: [{ id: pageId }], unavailable: [hidden] });
+  const sequence = first.changed[0].sequence;
+  expect(json(await probe([{ id: pageId, sequence }]))).toMatchObject({ changed: [], unavailable: [] });
+  const pageRoute = `/comments/page?id=${pageId}&incarnation=${initial.generation}&limit=1`;
+  const page = json(await read(device, pageRoute));
+  expect(page.sequence).toBe(sequence);
+  const second = json(await read(device, pageRoute + "&cursor=" + encodeURIComponent(page.cursor)));
+  expect(second.cursor).toBeNull();
+  const paged = [...page.threads, ...second.threads].map(({ target: _target, ...value }) => value);
+  expect(new Set(paged.map(({ id }) => id))).toEqual(new Set([mentioned, unrelated]));
+  expect(paged).toEqual(json(await viewer.get(`/api/pages/${pageId}/comments`)).threads);
+
+  json(await viewer.post(`/api/comments/threads/${unrelated}/replies`, { body: "Now participating" }));
+  expect(json(await probe([{ id: pageId, sequence }])).changed[0].sequence).not.toBe(sequence);
+  expect(json(await read(device, pageRoute + "&cursor=" + encodeURIComponent(page.cursor)), 409).error).toBe("personal_comments_changed");
+  expect((await snapshot(device)).frames.filter(({ kind }) => kind === "thread").map(({ id }) => id)).toEqual(expect.arrayContaining([mentioned, unrelated]));
+});
+
+it("uses the browser row template and queues the same automation once for a duplicate Timer log", async () => {
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const database = json(await admin.post("/api/databases", { workspaceId: workspace, title: "Logs" })).database.id;
+  const property = async (input: object) => json(await admin.post(`/api/databases/${database}/properties`, input)).property.id;
+  const when = await property({ name: "When", type: "date", config: { includeTime: true } });
+  const note = await property({ name: "Note", type: "text" });
+  const flagged = await property({ name: "Automation marker", type: "text" });
+  const template = json(await admin.post(`/api/databases/${database}/templates`, {})).template.id;
+  json(await admin.patch(`/api/databases/${database}/rows/${template}`, { values: { [note]: "From template" } }));
+  plainTask(template, "Log review");
+  const task = readContent(null, app.db, template);
+  writeInitialContent(app.db, template, {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "Template body" }] }, ...task.content!],
+  });
+  json(await admin.put(`/api/databases/${database}/default-template`, { templateId: template }));
+  json(await admin.put("/api/plugins/timer/trackers/work", { name: "Work", databaseId: database, whenProperty: when }));
+  const automation = json(
+    await admin.post(`/api/databases/${database}/automations`, {
+      name: "On log",
+      trigger: { type: "row_added" },
+      steps: [{ type: "update_row", values: { [flagged]: "Automated" } }],
+    }),
+  ).automation.id;
+  app.db.$client.exec(`
+    CREATE TEMP TABLE timer_row_queues (row_id TEXT NOT NULL);
+    CREATE TEMP TRIGGER timer_row_queued AFTER INSERT ON row_creation_events
+    BEGIN INSERT INTO timer_row_queues VALUES (NEW.row_id); END;
+  `);
+
+  const input = {
+    trackerId: "work",
+    mode: "stopwatch",
+    start: "2026-12-08T09:00",
+    end: "2026-12-08T09:25",
+    focusMs: 25 * 60_000,
+    comment: "Equal entries",
+  };
+  const beforeLogs = await snapshot(device);
+  const webId = json(await admin.post("/api/plugins/timer/log", { ...input, entryId: "web-entry" })).rowId;
+  const id = uuidAt();
+  const command = edit("timer.log", { id, input }, {}, id);
+  const send = async (token: TokenPair) =>
+    mobileCommandResultsSchema.parse(json(await call(token, "/timer/log", { incarnation: generation, command }))).outcomes[0];
+  const mobile = await send(device);
+  expect(mobile?.outcome).toBe("applied");
+  if (mobile?.outcome !== "applied" || typeof mobile.target.fields.rowId?.value !== "string") throw new Error("Missing Timer row");
+  const mobileId = mobile.target.fields.rowId.value;
+  const afterLogs = await follow(device, beforeLogs);
+  for (const pageId of [webId, mobileId]) expect(afterLogs.frames).toContainEqual(expect.objectContaining({ kind: "task", pageId }));
+  await expectWebTasks(afterLogs);
+  expect(await send(device)).toEqual(mobile);
+  expect(await send(await signIn(admin))).toMatchObject({ outcome: "applied", target: { fields: { rowId: { value: mobileId } } } });
+  await app.automations.idle();
+  const row = (id: string) => app.db.select().from(pages).where(eq(pages.id, id)).get()!;
+  expect(row(mobileId).title).toBe(row(webId).title);
+  expect(row(mobileId).props).toEqual(row(webId).props);
+  expect(row(mobileId).props).toMatchObject({ [note]: "From template", [flagged]: "Automated" });
+  expect(readContent(null, app.db, mobileId)).toEqual(readContent(null, app.db, webId));
+  expect(readContent(null, app.db, mobileId).content?.[0]?.content?.[0]?.text).toBe("Template body");
+  expect(app.db.$client.prepare("SELECT row_id FROM timer_row_queues").pluck().all()).toEqual([webId, mobileId]);
+  expect(
+    app.db
+      .select({ rowId: automationRuns.rowId })
+      .from(automationRuns)
+      .where(eq(automationRuns.automationId, automation))
+      .all()
+      .map(({ rowId }) => rowId)
+      .sort(),
+  ).toEqual([webId, mobileId].sort());
+});
+
+type Replica = Awaited<ReturnType<typeof snapshot>>;
+
+async function follow(device: TokenPair, previous: Replica): Promise<Replica> {
+  const frames = [...previous.frames];
+  let page: MobilePersonalPage = json(await call(device, "/changes", { cursor: previous.cursor, baseline: fingerprint(previous.frames) }));
+  for (;;) {
+    for (const change of page.changes) {
+      if (change.op === "upsert") frames.push(change.frame);
+      else {
+        const mask = Buffer.from(change.mask, "base64url");
+        for (let index = previous.frames.length - 1; index >= 0; index--) {
+          if (mask[index >> 3]! & (1 << (index % 8))) frames.splice(index, 1);
+        }
+      }
+    }
+    if (!page.more) return { frames, cursor: page.cursor, generation: page.cursor.generation };
+    page = json(await call(device, "/changes", { cursor: page.cursor }));
+  }
+}
+
+function plainTask(pageId: string, text = "Plain task") {
+  writeInitialContent(app.db, pageId, {
+    type: "doc",
+    content: [
+      {
+        type: "taskList",
+        content: [{ type: "taskItem", attrs: { blockId: "plain", checked: false }, content: [{ type: "paragraph", content: [{ type: "text", text }] }] }],
+      },
+    ],
+  });
+}
+
+async function expectWebTasks(replica: Replica, browser = admin) {
+  const web = json(await browser.get("/api/tasks"));
+  const projected = replica.frames.flatMap((item) => (item.kind === "task" ? [item.value] : []));
+  expect(projected).toHaveLength(web.tasks.length + web.done.length);
+  expect(projected).toEqual(expect.arrayContaining([...web.tasks, ...web.done]));
+}
+
+it.each(["untitled page duplicate", "untitled row from default template", "row duplicate"] as const)(
+  "indexes new tasks in an existing delta for %s",
+  async (operation) => {
+    let create: () => Promise<string>;
+    if (operation === "untitled page duplicate") {
+      const original = await admin.createPage(workspace, "");
+      plainTask(original);
+      create = async () => json(await admin.post(`/api/pages/${original}/duplicate`, {})).page.id;
+    } else {
+      const database = json(await admin.post("/api/databases", { workspaceId: workspace, title: "Tasks" })).database.id;
+      const rows = `/api/databases/${database}/rows`;
+      if (operation === "untitled row from default template") {
+        const template = json(await admin.post(`/api/databases/${database}/templates`, {})).template.id;
+        plainTask(template);
+        json(await admin.put(`/api/databases/${database}/default-template`, { templateId: template }));
+        create = async () => json(await admin.post(rows, {})).row.id;
+      } else {
+        const original = json(await admin.post(rows, { title: "Original" })).row.id;
+        plainTask(original);
+        create = async () => json(await admin.post(`${rows}/${original}/duplicate`, {})).row.id;
+      }
+    }
+    const device = await signIn(admin);
+    const initial = await snapshot(device);
+    const id = await create();
+    const updated = await follow(device, initial);
+    expect(updated.frames).toContainEqual(expect.objectContaining({ kind: "task", pageId: id }));
+    await expectWebTasks(updated);
+  },
+);
+
+it.each(["empty workspace", "permanent sync deletion"] as const)("retracts permanently deleted tasks after %s", async (operation) => {
+  const space = json(await admin.post("/api/workspaces", { name: "Team tasks" })).workspace.id;
+  const pageId = await admin.createPage(space, "Page with only a task");
+  plainTask(pageId);
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  expect(initial.frames).toContainEqual(expect.objectContaining({ kind: "task", pageId }));
+  if (operation === "empty workspace") {
+    expect(json(await admin.delete(`/api/workspaces/${space}/content`)).deleted).toBe(1);
+  } else {
+    // The local sync consumer can receive a permanent deletion of a page still in use here.
+    expect(await applyChanges(app.db, app.collab, space, "remote", [{ entity: "page", id: pageId, deleted: true }])).toBe(1);
+  }
+  expect(app.db.select().from(pages).where(eq(pages.id, pageId)).get()).toBeUndefined();
+  const updated = await follow(device, initial);
+  expect(updated.frames).toEqual([]);
+  await expectWebTasks(updated);
+});
+
+it("rechecks a surviving child when desktop sync permanently deletes its trashed parent", async () => {
+  const space = json(await admin.post("/api/workspaces", { name: "Synced tasks" })).workspace.id;
+  const parent = await admin.createPage(space, "Parent");
+  const child = await admin.createPage(space, "Child", parent);
+  plainTask(child);
+  json(await admin.delete(`/api/pages/${parent}`));
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  expect(initial.frames).toEqual([]);
+  const result = json(
+    await admin.post(`/api/sync/${space}/push`, {
+      peer: "desktop-archive",
+      changes: [{ entity: "page", id: parent, deleted: true }],
+    }),
+  );
+  expect(result.applied).toBe(1);
+  const updated = await follow(device, initial);
+  expect(updated.frames).toContainEqual(expect.objectContaining({ kind: "task", pageId: child }));
+  await expectWebTasks(updated);
+});
+
+it("keeps the delta shortcut after unrelated content and unrelated identity changes", async () => {
+  const other = await account("other-author");
+  const secretPage = await other.createPage(await other.personalWorkspace(), "Other account's private page");
+  expect((await admin.get(`/api/pages/${secretPage}`)).statusCode).toBe(404);
+  const sharedPage = await admin.createPage(workspace, "Own activity");
+  plainTask(sharedPage);
+  await addThread(sharedPage);
+  const device = await signIn(admin);
+  const first = await snapshot(device);
+  const project = vi.spyOn(projection, "projectPersonal");
+  const request = async () => {
+    const result = json(await call(device, "/changes", { cursor: first.cursor, baseline: fingerprint(first.frames) }));
+    expect(result).toMatchObject({ changes: [], more: false, cursor: first.cursor });
+    expect(project).not.toHaveBeenCalled();
+  };
+
+  writeInitialContent(app.db, secretPage, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Unrelated save" }] }] });
+  await request();
+  json(await other.patch("/api/auth/me", { name: "New name" }));
+  await request();
+  // A new paragraph also leaves the indexed task on a task-bearing page unchanged.
+  const body = readContent(null, app.db, sharedPage);
+  writeInitialContent(app.db, sharedPage, { ...body, content: [...body.content!, { type: "paragraph", content: [{ type: "text", text: "Footnote" }] }] });
+  await request();
+});
+
+it("reprojects a matching personal clock when only the account grant revision changes", async () => {
+  const member = await account("new-editor");
+  const pageId = await admin.createPage(workspace, "Shared task");
+  plainTask(pageId);
+  await share(pageId, member, "viewer");
+  const device = await signIn(member);
+  const first = await snapshot(device);
+  expect(frame(first.frames, "task").value.canEdit).toBe(false);
+  await share(pageId, member, "editor");
+  const updated = await follow(device, first);
+  expect(frame(updated.frames, "task").value.canEdit).toBe(true);
+  await expectWebTasks(updated, member);
+});
+
+it("sends a reminder's due transition with no intervening write", async () => {
+  const pageId = await admin.createPage(workspace, "Upcoming reminder");
+  const now = Date.now();
+  app.db
+    .insert(reminders)
+    .values({
+      id: "soon",
+      pageId,
+      userId: ownerId,
+      mentionId: "scheduled",
+      date: new Date(now + 60000).toISOString(),
+      remindAt: new Date(now + 60000),
+      text: "Starts soon",
+    })
+    .run();
+  const device = await signIn(admin);
+  const first = await snapshot(device);
+  expect(frame(first.frames, "reminder").value.due).toBe(false);
+  vi.spyOn(Date, "now").mockReturnValue(now + 60001);
+  const updated = await follow(device, first);
+  expect(frame(updated.frames, "reminder").value.due).toBe(true);
+});
+
+it("reconciles an altered baseline even when the cursor count and clocks match", async () => {
+  const pageId = await admin.createPage(workspace, "Cached article");
+  plainTask(pageId);
+  const device = await signIn(admin);
+  const first = await snapshot(device);
+  expect(first.frames).toHaveLength(1);
+  const baseline = Buffer.alloc(32, 42).toString("base64url");
+  const result = json(await call(device, "/changes", { cursor: first.cursor, baseline }));
+  expect(result.changes).toEqual([
+    { op: "remove", mask: "AQ" },
+    { op: "upsert", frame: first.frames[0] },
+  ]);
+});
+
+it("updates the anonymous mention actor when the account changes locale", async () => {
+  const pageId = await admin.createPage(workspace, "Older mention");
+  app.db.update(users).set({ locale: "en" }).where(eq(users.id, ownerId)).run();
+  app.db.insert(pageMentions).values({ id: "mention", pageId, mentionId: "mention", userId: ownerId, actorId: null }).run();
+  const device = await signIn(admin);
+  const first = await snapshot(device);
+  expect(frame(first.frames, "notification").value.actorName).toBe(tIn("en", "mentions.someone"));
+  app.db.update(users).set({ locale: "fr" }).where(eq(users.id, ownerId)).run();
+  const updated = await follow(device, first);
+  expect(frame(updated.frames, "notification").value.actorName).toBe(tIn("fr", "mentions.someone"));
+});
+
+it("reads restored offline comments again after discarding an unavailable page head", async () => {
+  const pageId = await admin.createPage(workspace, "Restored discussion");
+  const threadId = await addThread(pageId);
+  const device = await signIn(admin);
+  const { generation: incarnation } = await snapshot(device);
+  const heads = async (sequence?: string) => json(await call(device, "/comments/pages", { incarnation, pages: [{ id: pageId, sequence }] }));
+  let sequence = (await heads()).changed[0].sequence as string | undefined;
+  const path = `/comments/page?id=${pageId}&incarnation=${incarnation}`;
+  expect(json(await read(device, path)).threads[0].id).toBe(threadId);
+
+  json(await admin.delete(`/api/pages/${pageId}`));
+  const hidden = await heads(sequence);
+  expect(hidden).toMatchObject({ changed: [], unavailable: [pageId] });
+  if (hidden.unavailable.includes(pageId)) sequence = undefined;
+  json(await admin.post(`/api/pages/${pageId}/restore`, {}));
+  expect(await heads(sequence)).toMatchObject({ changed: [{ id: pageId }], unavailable: [] });
+  expect(json(await read(device, path)).threads[0].id).toBe(threadId);
+});
+
+it.each(["comment body", "author name"] as const)("invalidates the per-page comment head after a change to the %s", async (operation) => {
+  const pageId = await admin.createPage(workspace, "Offline comments");
+  await addThread(pageId, "Before");
+  const device = await signIn(admin);
+  const { generation: incarnation } = await snapshot(device);
+  const heads = async (sequence?: string) => json(await call(device, "/comments/pages", { incarnation, pages: [{ id: pageId, sequence }] }));
+  const prior = (await heads()).changed[0].sequence;
+  const path = `/comments/page?id=${pageId}&incarnation=${incarnation}`;
+  const comment = json(await read(device, path)).threads[0].comments[0];
+  const changed = operation === "comment body" ? { body: "After edit" } : { authorName: "Renamed author" };
+  if (operation === "comment body") json(await admin.patch(`/api/comments/${comment.id}`, changed));
+  else json(await admin.patch("/api/auth/me", { name: changed.authorName }));
+
+  const sequence = (await heads(prior)).changed[0]?.sequence;
+  expect(sequence).toBeDefined();
+  expect(sequence).not.toBe(prior);
+  expect(json(await read(device, path))).toMatchObject({ sequence, threads: [{ comments: [changed] }] });
+});
+
+it("expires account reply and timer keys with S06 and preserves the replay cutoff", async () => {
+  const pageId = await admin.createPage(workspace, "Retention");
+  const threadId = await addThread(pageId);
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const now = Date.now();
+  const expiredAt = now - 1000;
+  const old = edit("comment.reply", { id: threadId, body: "Retained response" }, {}, uuidAt(expiredAt));
+  const current = edit("comment.reply", { id: threadId, body: "Recent response" }, {}, uuidAt(now));
+  expect((await submit(device, generation, [old, current])).map(({ outcome }) => outcome)).toEqual(["applied", "applied"]);
+  const db = app.db.$client;
+  const timer = db.prepare("INSERT INTO mobile_personal_timer_logs (user_id, id, row_id, database_id, input_hash, issued_at) VALUES (?, ?, ?, ?, ?, ?)");
+  timer.run(ownerId, old.id, pageId, pageId, "expired", expiredAt);
+  timer.run(ownerId, current.id, pageId, pageId, "current", now);
+  const other = await signIn(admin);
+  expect((await submit(other, generation, [old, current])).map(({ outcome }) => outcome)).toEqual(["applied", "applied"]);
+  db.prepare("DELETE FROM mobile_command_receipts WHERE command_id = ?").run(old.id);
+
+  app.db.transaction((tx) => advanceCommandRetention(tx, expiredAt + MOBILE_COMMAND_RETENTION_MS));
+  expect(db.prepare("SELECT command_id FROM mobile_personal_replies").pluck().all()).toEqual([current.id]);
+  expect(db.prepare("SELECT id FROM mobile_personal_timer_logs").pluck().all()).toEqual([current.id]);
+  expect((await submit(other, generation, [old]))[0]).toMatchObject({ outcome: "refused", reason: "expired" });
+  expect(json(await admin.get(`/api/pages/${pageId}/comments`)).threads[0].comments).toHaveLength(3);
+});
+
+it.each([
+  ["title", { title: "Renamed task page" }, { pageTitle: "Renamed task page" }],
+  ["icon", { icon: "📌" }, { pageIcon: "📌" }],
+  ["lock", { locked: true }, { canEdit: false }],
+] as const)("replicates task page metadata when the %s changes", async (_field, patch, expected) => {
+  const pageId = await admin.createPage(workspace, "Original task page");
+  plainTask(pageId);
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  expect(frame(initial.frames, "task").value).not.toMatchObject(expected);
+
+  json(await admin.patch(`/api/pages/${pageId}`, patch));
+  const updated = await follow(device, initial);
+  expect(frame(updated.frames, "task").value).toMatchObject(expected);
+  await expectWebTasks(updated);
+});
+
+it("keeps the delta shortcut after renaming a page with no personal sources", async () => {
+  const taskPage = await admin.createPage(workspace, "Task page");
+  plainTask(taskPage);
+  const blank = await admin.createPage(workspace, "Blank");
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  const project = vi.spyOn(projection, "projectPersonal");
+
+  json(await admin.patch(`/api/pages/${blank}`, { title: "Renamed blank page" }));
+  const result = json(await call(device, "/changes", { cursor: initial.cursor, baseline: fingerprint(initial.frames) }));
+  expect(result).toMatchObject({ changes: [], more: false, cursor: initial.cursor });
+  expect(project).not.toHaveBeenCalled();
+});
+
+it("replicates the immediate task-index update before the editor saves", async () => {
+  const pageId = await admin.createPage(workspace, "Task to check");
+  plainTask(pageId);
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  expect(frame(initial.frames, "task").value.checked).toBe(false);
+
+  noteTaskChecked(app.db, pageId, 0, true);
+  const updated = await follow(device, initial);
+  expect(frame(updated.frames, "task").value.checked).toBe(true);
+  await expectWebTasks(updated);
+});
+
+it("retracts a task when desktop sync inserts its missing trashed parent", async () => {
+  const space = json(await admin.post("/api/workspaces", { name: "Desktop space" })).workspace.id;
+  const parent = await admin.createPage(space, "Trashed parent");
+  const child = await admin.createPage(space, "Child with task", parent);
+  plainTask(child);
+  json(await admin.delete(`/api/pages/${parent}`));
+  const change = changesSince(app.db, space, 0, null).changes.find((entry) => entry.entity === "page" && entry.id === parent);
+  if (!change || change.entity !== "page" || change.deleted || !change.data.deletedAt) throw new Error("Missing trashed parent change");
+  const push = `/api/sync/${space}/push`;
+  expect(json(await admin.post(push, { peer: "desktop-archive", changes: [{ entity: "page", id: parent, deleted: true }] })).applied).toBe(1);
+
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  expect(frame(initial.frames, "task").pageId).toBe(child);
+
+  expect(json(await admin.post(push, { peer: "desktop-restore", changes: [{ ...change, data: { ...change.data, content: null } }] })).applied).toBe(1);
+  const updated = await follow(device, initial);
+  expect(updated.frames).toEqual([]);
+  await expectWebTasks(updated);
+});
+
+it("replicates the browser's newest 2,000 tasks after a content-only save", { timeout: 60_000 }, async () => {
+  const older = await admin.createPage(workspace, "Older task");
+  const newer = await admin.createPage(workspace, "Other tasks");
+  plainTask(older);
+  app.db
+    .update(pages)
+    .set({ updatedAt: new Date(1) })
+    .where(eq(pages.id, older))
+    .run();
+  app.db.$client
+    .prepare(
+      `
+    WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+    INSERT INTO page_tasks (page_id, position, block_id, text)
+    SELECT ?, i, 'bulk-' || i, 'Task ' || i FROM n
+  `,
+    )
+    .run(newer);
+
+  const device = await signIn(admin);
+  const initial = await snapshot(device, 200);
+  expect(initial.frames).toHaveLength(2000);
+  expect(initial.frames.every(({ pageId }) => pageId === newer)).toBe(true);
+
+  json(await admin.post(`/api/pages/${older}/content`, { markdown: "An update outside the task." }));
+  const updated = await follow(device, initial);
+  const visible = (await admin.get("/api/tasks")).json().tasks as { pageId: string; key: string }[];
+  expect(updated.frames).toHaveLength(2000);
+  expect(updated.frames.filter(({ pageId }) => pageId === older)).toHaveLength(1);
+  expect(updated.frames.flatMap((item) => (item.kind === "task" ? [`${item.pageId}:${item.value.key}`] : [])).sort()).toEqual(
+    visible.map(({ pageId, key }) => `${pageId}:${key}`).sort(),
+  );
+});
+
+it.each(["dismisses", "reschedules"] as const)("replicates a reminder when the browser %s it", async (action) => {
+  const pageId = await admin.createPage(workspace, "Browser reminder");
+  const document = (date: string) => ({
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "dateMention", attrs: { id: "due", date, reminder: 0, remindAt: date + "T12:00:00.000Z", remindUser: ownerId } }],
+      },
+    ],
+  });
+  // An editor keeps the date mention ID while moving its reminder.
+  const editContent = (date: string) => writeContent(app.collab, app.db, pageId, document(date));
+  await editContent("2030-01-01");
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  const reminder = frame(initial.frames, "reminder");
+  expect(reminder.value.date).toBe("2030-01-01");
+
+  if (action === "dismisses") json(await admin.post(`/api/reminders/${reminder.id}/dismiss`));
+  else await editContent("2030-01-02");
+  const updated = await follow(device, initial);
+  if (action === "dismisses") expect(updated.frames).toEqual([]);
+  else expect(frame(updated.frames, "reminder", reminder.id).value.date).toBe("2030-01-02");
+  expect(updated.frames.map(({ value }) => value)).toEqual(json(await admin.get("/api/reminders")).reminders);
+});
+
+it("refuses a cross-session replay after the saved reply is deleted", async () => {
+  const pageId = await admin.createPage(workspace, "Deleted reply");
+  const threadId = await addThread(pageId);
+  const firstDevice = await signIn(admin);
+  const { generation } = await snapshot(firstDevice);
+  const reply = edit("comment.reply", { id: threadId, body: "A reply to delete" });
+  const [outcome] = await submit(firstDevice, generation, [reply]);
+  if (outcome?.outcome !== "applied") throw new Error("Reply was not saved");
+  const id = outcome.target.fields.commentId?.value;
+  expect(typeof id).toBe("string");
+  json(await admin.delete(`/api/comments/${id}`));
+
+  const newDevice = await signIn(admin);
+  expect((await submit(newDevice, generation, [reply]))[0]).toMatchObject({ outcome: "refused", reason: "target_deleted" });
+  expect(json(await admin.get(`/api/pages/${pageId}/comments`)).threads[0].comments).toHaveLength(1);
+});

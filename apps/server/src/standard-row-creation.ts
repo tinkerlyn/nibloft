@@ -1,0 +1,90 @@
+import { eq } from "drizzle-orm";
+import type { CellValue } from "@nibloft/shared";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { queueRowCreation } from "./automations.js";
+import type { DbLike } from "./db/index.js";
+import { pages } from "./db/schema.js";
+import { findRowTemplate } from "./databases.js";
+import { notFound } from "./http.js";
+import { assertJsonPageType } from "./page-creation.js";
+import { initJsonBody } from "./page-types.js";
+import { nextPosition } from "./pages.js";
+import { finishRow, inaccessibleRelations, insertRow, prepareRow, requireDatabase, type NewRow } from "./row-creation.js";
+import { checkRoleLinks } from "./subitems.js";
+import { newUnreservedPageId } from "./surface-creation.js";
+import { copyTree } from "./templates.js";
+
+type StandardRow = Omit<NewRow, "id"> & { templateId?: string | null };
+export type StandardRowWrite = (tx: DbLike) => string;
+type Commit<T> = { value: T; created: boolean };
+
+export function standardRowTemplate(db: DbLike, input: StandardRow) {
+  const { page: database } = requireDatabase(db, input.userId, input.databaseId, "editor");
+  assertJsonPageType(db, input.pageType, input.templateId, database.workspaceId);
+  const templateId = input.templateId === undefined && !input.pageType ? database.defaultTemplateId : input.templateId;
+  const template = templateId ? findRowTemplate(db, database.id, templateId) : undefined;
+  if (input.templateId && !template) throw notFound();
+  return { database, template };
+}
+
+/** Stage optional template files, then use the same row write in the caller's transaction. */
+export async function withStandardRowCreation<T>(app: FastifyInstance, input: StandardRow, notify: boolean, commit: (write: StandardRowWrite) => Commit<T>) {
+  const { db } = app;
+  const { userId, databaseId } = input;
+  const { database, template } = standardRowTemplate(db, input);
+  const finish = (tx: DbLike, id: string) => {
+    if (notify) queueRowCreation(tx, databaseId, id);
+    return id;
+  };
+  if (!template) {
+    return commit((tx) => {
+      const { page: liveDatabase } = requireDatabase(tx, userId, databaseId, "editor");
+      assertJsonPageType(tx, input.pageType, input.templateId, liveDatabase.workspaceId);
+      const page = insertRow(tx, { ...input, id: newUnreservedPageId(tx) });
+      initJsonBody(tx, page);
+      return finish(tx, page.id);
+    }).value;
+  }
+  prepareRow(db, { ...input, id: newUnreservedPageId(db) });
+  let result!: Commit<T>;
+  let createdId: string;
+  await copyTree(db, app.collab, app.config.dataDir, template.id, {
+    workspaceId: database.workspaceId,
+    parentId: databaseId,
+    position: nextPosition(db, database.workspaceId, databaseId),
+    userId,
+    onFilesCopied: app.extractor.wake,
+    onCreate(tx, copiedId) {
+      if (!findRowTemplate(tx, databaseId, template.id)) throw notFound();
+      const row = { ...input, id: copiedId };
+      const { properties, values, title } = prepareRow(tx, row);
+      const copy = tx.select({ props: pages.props, title: pages.title }).from(pages).where(eq(pages.id, copiedId)).get()!;
+      const props = { ...(copy.props ?? {}) } as Record<string, CellValue>;
+      for (const [key, value] of Object.entries(values)) {
+        if (value === null) delete props[key];
+        else props[key] = value;
+      }
+      for (const property of inaccessibleRelations(tx, userId, properties, props)) delete props[property.id];
+      checkRoleLinks(tx, databaseId, properties, copiedId, props);
+      tx.update(pages)
+        .set({ props, title: title ?? input.title ?? copy.title })
+        .where(eq(pages.id, copiedId))
+        .run();
+      finishRow(tx, row, properties, props);
+      createdId = finish(tx, copiedId);
+    },
+    commitCopy(writeCopy) {
+      result = commit((tx) => {
+        writeCopy(tx);
+        return createdId;
+      });
+      return result.created;
+    },
+  });
+  return result.value;
+}
+
+export async function dispatchStandardRowCreation(app: FastifyInstance, req: FastifyRequest) {
+  const dispatch = app.automations.drainRowCreations().catch((err) => req.log.warn({ err }, "Couldn't dispatch a row creation"));
+  await Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
+}

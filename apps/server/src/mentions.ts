@@ -4,7 +4,7 @@ import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { atLeast, iconText, tIn, type CommentNotification, type Locale } from "@nibloft/shared";
 import { groups, pageMentions, pages, users } from "./db/schema.js";
 import { groupMemberIds } from "./groups.js";
-import type { Db } from "./db/index.js";
+import type { DbLike } from "./db/index.js";
 import { prosemirrorToText, type ProseMirrorNode } from "./collab.js";
 import { getPageRole } from "./permissions.js";
 
@@ -112,7 +112,7 @@ export async function syncMentions(app: FastifyInstance, pageId: string, content
 }
 
 /** The user's latest mentions in pages they can still read, as notifications. */
-export function listPageMentions(db: Db, userId: string, locale: Locale): CommentNotification[] {
+export function listPageMentions(db: DbLike, userId: string, locale: Locale): CommentNotification[] {
   return db
     .select({ m: pageMentions, title: pages.title, icon: pages.icon, actor: users.name })
     .from(pageMentions)

@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
 import {
   atLeast,
   commentBodyInput,
   commentMentions,
+  type EmailKind,
   commentPlainText,
   createThreadInput,
   iconText,
@@ -22,7 +23,8 @@ import { listPageMentions } from "../mentions.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getPageRole, requirePageRole } from "../permissions.js";
 import { avatarUrl } from "../users.js";
-import type { Db } from "../db/index.js";
+import type { DbLike } from "../db/index.js";
+import { personalEventRecipients } from "../mobile/personal/recipients.js";
 
 const EXCERPT = 200;
 
@@ -30,59 +32,40 @@ const EXCERPT = 200;
 export const commentRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
 
-  /** Reading needs the page; writing needs at least the "commenter" role. */
-  function pageAccess(userId: string, pageId: string, write: boolean) {
-    const access = requirePageRole(db, userId, pageId, "viewer");
-    if (access.page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
-    if (write && !atLeast(access.role, "commenter")) throw new HttpError(403, "forbidden", t("error.cannotComment"));
-    return access;
-  }
-
-  function threadOf(threadId: string) {
-    const thread = db.select().from(commentThreads).where(eq(commentThreads.id, threadId)).get();
-    if (!thread) throw notFound();
-    return thread;
-  }
-
   app.get<{ Params: { pageId: string } }>("/pages/:pageId/comments", async (req) => {
     const user = requireUser(req);
-    pageAccess(user.id, req.params.pageId, false);
+    commentPageAccess(db, user.id, req.params.pageId, false);
     return { threads: listThreads(db, req.params.pageId) };
   });
 
   app.post<{ Params: { pageId: string } }>("/pages/:pageId/comments", async (req) => {
     const user = requireUser(req);
-    const { page } = pageAccess(user.id, req.params.pageId, true);
+    const { page } = commentPageAccess(db, user.id, req.params.pageId, true);
     const input = parseBody(createThreadInput, req.body);
     if (input.anchor) assertDocumentBody(page);
     const id = randomUUID();
     db.insert(commentThreads)
       .values({ id, pageId: page.id, anchorStart: input.anchor?.start ?? null, anchorEnd: input.anchor?.end ?? null, quote: input.anchor ? input.quote : "" })
       .run();
-    await addComment(id, user.id, input.body);
+    await deliverCommentPushes(app, addThreadComment(db, id, user.id, input.body).notifications);
     return { thread: listThreads(db, page.id, id)[0] };
   });
 
   app.post<{ Params: { threadId: string } }>("/comments/threads/:threadId/replies", async (req) => {
     const user = requireUser(req);
-    const thread = threadOf(req.params.threadId);
-    pageAccess(user.id, thread.pageId, true);
+    const thread = commentThread(db, req.params.threadId);
+    commentPageAccess(db, user.id, thread.pageId, true);
     const { body } = parseBody(commentBodyInput, req.body);
-    // Answering a resolved thread opens it again.
-    if (thread.resolvedAt) db.update(commentThreads).set({ resolvedAt: null, resolvedBy: null }).where(eq(commentThreads.id, thread.id)).run();
-    await addComment(thread.id, user.id, body);
+    await deliverCommentPushes(app, replyToThread(db, thread, user.id, body).notifications);
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
 
   app.post<{ Params: { threadId: string } }>("/comments/threads/:threadId/resolve", async (req) => {
     const user = requireUser(req);
-    const thread = threadOf(req.params.threadId);
-    pageAccess(user.id, thread.pageId, true);
+    const thread = commentThread(db, req.params.threadId);
+    commentPageAccess(db, user.id, thread.pageId, true);
     const { resolved } = parseBody(resolveThreadInput, req.body);
-    db.update(commentThreads)
-      .set(resolved ? { resolvedAt: new Date(), resolvedBy: user.id } : { resolvedAt: null, resolvedBy: null })
-      .where(eq(commentThreads.id, thread.id))
-      .run();
+    setThreadResolved(db, thread.id, user.id, resolved);
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
 
@@ -90,8 +73,8 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
   function ownComment(userId: string, commentId: string) {
     const comment = db.select().from(comments).where(eq(comments.id, commentId)).get();
     if (!comment) throw notFound();
-    const thread = threadOf(comment.threadId);
-    pageAccess(userId, thread.pageId, true);
+    const thread = commentThread(db, comment.threadId);
+    commentPageAccess(db, userId, thread.pageId, true);
     if (comment.authorId !== userId) throw new HttpError(403, "forbidden", t("error.notYourComment"));
     return { comment, thread };
   }
@@ -102,7 +85,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const { body } = parseBody(commentBodyInput, req.body);
     db.update(comments).set({ body, editedAt: new Date() }).where(eq(comments.id, comment.id)).run();
     // Only the people newly mentioned hear about it.
-    await notify(comment.id, user.id, body, thread.id, { reply: false, skip: commentMentions(comment.body) });
+    await deliverCommentPushes(app, commentPushes(db, comment.id, user.id, body, thread.id, { reply: false, skip: commentMentions(comment.body) }));
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
 
@@ -118,80 +101,115 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/comments/notifications", async (req) => {
     const user = requireUser(req);
-    // Mentions in comments and in pages, the latest first.
-    const all = [...listNotifications(db, user.id), ...listPageMentions(db, user.id, user.locale as Locale)];
-    return { notifications: all.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50) };
+    return { notifications: listPersonalNotifications(db, user.id, user.locale as Locale) };
   });
 
   app.post("/comments/notifications/read", async (req) => {
     const user = requireUser(req);
     const { ids } = parseBody(z.object({ ids: z.array(z.string()).max(500).optional() }), req.body ?? {});
-    db.update(commentNotifications)
-      .set({ readAt: new Date() })
-      .where(and(eq(commentNotifications.userId, user.id), isNull(commentNotifications.readAt), ids ? inArray(commentNotifications.id, ids) : undefined))
-      .run();
-    db.update(pageMentions)
-      .set({ readAt: new Date() })
-      .where(and(eq(pageMentions.userId, user.id), isNull(pageMentions.readAt), ids ? inArray(pageMentions.id, ids) : undefined))
-      .run();
+    readNotifications(db, user.id, ids);
     return { ok: true };
   });
 
-  async function addComment(threadId: string, authorId: string, body: string) {
-    const reply = !!db.select({ id: comments.id }).from(comments).where(eq(comments.threadId, threadId)).get();
-    const id = randomUUID();
-    db.insert(comments).values({ id, threadId, authorId, body }).run();
-    await notify(id, authorId, body, threadId, { reply, skip: [] });
-  }
-
-  /**
-   * Tells the people mentioned (and not already told for this comment), and on a reply, the others taking part in the
-   * thread. Only people who can read the page, never the author.
-   */
-  async function notify(commentId: string, authorId: string, body: string, threadId: string, opts: { reply: boolean; skip: string[] }) {
-    const thread = threadOf(threadId);
-    const targets = new Map<string, "mention" | "reply">();
-    for (const id of commentMentions(body)) if (!opts.skip.includes(id)) targets.set(id, "mention");
-    if (opts.reply) {
-      for (const c of db.select({ authorId: comments.authorId }).from(comments).where(eq(comments.threadId, threadId)).all())
-        if (!targets.has(c.authorId)) targets.set(c.authorId, "reply");
-    }
-    targets.delete(authorId);
-    if (!targets.size) return;
-
-    const page = db.select({ title: pages.title, icon: pages.icon }).from(pages).where(eq(pages.id, thread.pageId)).get()!;
-    const names = userNames(db);
-    const author = names.get(authorId)?.name ?? "?";
-    const text = commentPlainText(body, (id) => names.get(id)?.name);
-    for (const [userId, kind] of targets) {
-      const target = names.get(userId);
-      if (!target || !atLeast(getPageRole(db, userId, thread.pageId), "viewer")) continue;
-      const inserted = db
-        .insert(commentNotifications)
-        .values({ id: randomUUID(), userId, commentId, kind })
-        .onConflictDoNothing()
-        .returning({ id: commentNotifications.id })
-        .get();
-      if (!inserted) continue;
-      const locale = target.locale as Locale;
-      await app.notifier.push(
-        userId,
-        {
-          title: tIn(locale, kind === "mention" ? "comments.pushMention" : "comments.pushReply", {
-            name: author,
-            page: `${iconText(page.icon)}${page.title || tIn(locale, "common.untitled")}`,
-          }),
-          body: text.slice(0, EXCERPT),
-          url: `/page/${thread.pageId}?comment=${threadId}`,
-          tag: commentId,
-        },
-        kind === "mention" ? "mentions" : "replies",
-      );
-    }
-  }
 };
 
-function userNames(db: Db) {
+export function commentPageAccess(db: DbLike, userId: string, pageId: string, write: boolean) {
+  const access = requirePageRole(db, userId, pageId, "viewer");
+  if (access.page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+  if (write && !atLeast(access.role, "commenter")) throw new HttpError(403, "forbidden", t("error.cannotComment"));
+  return access;
+}
+
+export function commentThread(db: DbLike, threadId: string) {
+  const thread = db.select().from(commentThreads).where(eq(commentThreads.id, threadId)).get();
+  if (!thread) throw notFound();
+  return thread;
+}
+
+export function listPersonalNotifications(db: DbLike, userId: string, locale: Locale) {
+  const all = [...listNotifications(db, userId), ...listPageMentions(db, userId, locale)];
+  return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50);
+}
+
+export function readNotifications(db: DbLike, userId: string, ids?: string[], now = new Date()) {
+  db.update(commentNotifications)
+    .set({ readAt: now })
+    .where(and(eq(commentNotifications.userId, userId), isNull(commentNotifications.readAt), ids ? inArray(commentNotifications.id, ids) : undefined))
+    .run();
+  db.update(pageMentions)
+    .set({ readAt: now })
+    .where(and(eq(pageMentions.userId, userId), isNull(pageMentions.readAt), ids ? inArray(pageMentions.id, ids) : undefined))
+    .run();
+}
+
+export function setThreadResolved(db: DbLike, id: string, userId: string, resolved: boolean, now = new Date()) {
+  db.update(commentThreads)
+    .set(resolved ? { resolvedAt: now, resolvedBy: userId } : { resolvedAt: null, resolvedBy: null })
+    .where(eq(commentThreads.id, id))
+    .run();
+}
+
+export function replyToThread(db: DbLike, thread: typeof commentThreads.$inferSelect, authorId: string, body: string) {
+  if (thread.resolvedAt) setThreadResolved(db, thread.id, authorId, false);
+  return addThreadComment(db, thread.id, authorId, body);
+}
+
+function addThreadComment(db: DbLike, threadId: string, authorId: string, body: string) {
+  const reply = !!db.select({ id: comments.id }).from(comments).where(eq(comments.threadId, threadId)).get();
+  const id = randomUUID();
+  db.insert(comments).values({ id, threadId, authorId, body }).run();
+  return { id, notifications: commentPushes(db, id, authorId, body, threadId, { reply, skip: [] }) };
+}
+
+export type CommentPush = {
+  userId: string;
+  pageId: string;
+  payload: { title: string; body: string; url: string; tag: string };
+  kind: Extract<EmailKind, "mentions" | "replies">;
+};
+
+export async function deliverCommentPushes(app: FastifyInstance, deliveries: Iterable<CommentPush>) {
+  for (const { userId, payload, kind } of deliveries) await app.notifier.push(userId, payload, kind);
+}
+
+function* commentPushes(db: DbLike, commentId: string, authorId: string, body: string, threadId: string, opts: { reply: boolean; skip: string[] }): Generator<CommentPush> {
+  const thread = commentThread(db, threadId);
+  const targets = personalEventRecipients(db, { kind: "comment", pageId: thread.pageId, threadId, authorId, body, ...opts });
+  if (!targets.size) return;
+  const page = db.select({ title: pages.title, icon: pages.icon }).from(pages).where(eq(pages.id, thread.pageId)).get()!;
+  const names = userNames(db);
+  const author = names.get(authorId)?.name ?? "?";
+  const text = commentPlainText(body, (id) => names.get(id)?.name);
+
+  for (const [userId, kind] of targets) {
+    const target = names.get(userId);
+    if (!target || kind === "reminder" || !atLeast(getPageRole(db, userId, thread.pageId), "viewer")) continue;
+    const inserted = db
+      .insert(commentNotifications)
+      .values({ id: randomUUID(), userId, commentId, kind })
+      .onConflictDoNothing()
+      .returning({ id: commentNotifications.id })
+      .get();
+    if (!inserted) continue;
+    const locale = target.locale as Locale;
+    yield {
+      userId,
+      pageId: thread.pageId,
+      payload: {
+        title: tIn(locale, kind === "mention" ? "comments.pushMention" : "comments.pushReply", {
+          name: author,
+          page: `${iconText(page.icon)}${page.title || tIn(locale, "common.untitled")}`,
+        }),
+        body: text.slice(0, EXCERPT),
+        url: `/page/${thread.pageId}?comment=${threadId}`,
+        tag: commentId,
+      },
+      kind: kind === "mention" ? "mentions" : "replies",
+    };
+  }
+}
+
+function userNames(db: DbLike) {
   return new Map(
     db
       .select({ id: users.id, name: users.name, avatar: users.avatar, locale: users.locale })
@@ -201,13 +219,46 @@ function userNames(db: Db) {
   );
 }
 
+type CommentUser = { id: string; name: string; avatar: string | null };
+type CommentNames = ReadonlyMap<string, CommentUser>;
+
+export function commentNames(db: DbLike, ids: string[]): CommentNames {
+  if (!ids.length) return new Map();
+  return new Map(db.select({ id: users.id, name: users.name, avatar: users.avatar }).from(users)
+    .where(inArray(users.id, [...new Set(ids)])).all().map((user) => [user.id, user]));
+}
+
+export function projectCommentThread(th: typeof commentThreads.$inferSelect, list: (typeof comments.$inferSelect)[], names: CommentNames): CommentThread {
+  return {
+    id: th.id,
+    pageId: th.pageId,
+    anchor: th.anchorStart && th.anchorEnd ? { start: th.anchorStart, end: th.anchorEnd } : null,
+    quote: th.quote,
+    resolvedAt: th.resolvedAt?.toISOString() ?? null,
+    resolvedByName: th.resolvedBy ? (names.get(th.resolvedBy)?.name ?? null) : null,
+    comments: list.map((c) => {
+      const author = names.get(c.authorId);
+      return {
+        id: c.id,
+        authorId: c.authorId,
+        authorName: author?.name ?? "?",
+        authorAvatarUrl: author ? avatarUrl(author) : null,
+        body: c.body,
+        createdAt: c.createdAt.toISOString(),
+        editedAt: c.editedAt?.toISOString() ?? null,
+      };
+    }),
+  };
+}
+
 /** A page's threads (or one of them), the open ones first, each with its comments in order. */
-export function listThreads(db: Db, pageId: string, onlyThread?: string): CommentThread[] {
+export function listThreads(db: DbLike, pageId: string, onlyThread?: string, limit = -1): CommentThread[] {
   const threads = db
     .select()
     .from(commentThreads)
     .where(onlyThread ? and(eq(commentThreads.pageId, pageId), eq(commentThreads.id, onlyThread)) : eq(commentThreads.pageId, pageId))
     .orderBy(asc(commentThreads.createdAt))
+    .limit(limit)
     .all();
   if (!threads.length) return [];
   const list = db
@@ -222,34 +273,19 @@ export function listThreads(db: Db, pageId: string, onlyThread?: string): Commen
     .orderBy(asc(comments.createdAt))
     .all();
   const names = userNames(db);
+  const byThread = new Map<string, typeof list>();
+  for (const comment of list) {
+    const thread = byThread.get(comment.threadId);
+    if (thread) thread.push(comment);
+    else byThread.set(comment.threadId, [comment]);
+  }
   return threads
-    .map((th) => ({
-      id: th.id,
-      pageId: th.pageId,
-      anchor: th.anchorStart && th.anchorEnd ? { start: th.anchorStart, end: th.anchorEnd } : null,
-      quote: th.quote,
-      resolvedAt: th.resolvedAt?.toISOString() ?? null,
-      resolvedByName: th.resolvedBy ? (names.get(th.resolvedBy)?.name ?? null) : null,
-      comments: list
-        .filter((c) => c.threadId === th.id)
-        .map((c) => {
-          const author = names.get(c.authorId);
-          return {
-            id: c.id,
-            authorId: c.authorId,
-            authorName: author?.name ?? "?",
-            authorAvatarUrl: author ? avatarUrl(author) : null,
-            body: c.body,
-            createdAt: c.createdAt.toISOString(),
-            editedAt: c.editedAt?.toISOString() ?? null,
-          };
-        }),
-    }))
+    .map((th) => projectCommentThread(th, byThread.get(th.id) ?? [], names))
     .sort((a, b) => Number(!!a.resolvedAt) - Number(!!b.resolvedAt));
 }
 
 /** The user's latest mentions and replies, on pages they can still read. */
-export function listNotifications(db: Db, userId: string): CommentNotification[] {
+export function listNotifications(db: DbLike, userId: string): CommentNotification[] {
   const rows = db
     .select({
       n: commentNotifications,
@@ -268,7 +304,7 @@ export function listNotifications(db: Db, userId: string): CommentNotification[]
     .orderBy(desc(commentNotifications.createdAt))
     .limit(50)
     .all();
-  const names = userNames(db);
+  const names = commentNames(db, rows.flatMap(({ actorId, body }) => [actorId, ...commentMentions(body)]));
   return rows
     .filter((r) => atLeast(getPageRole(db, userId, r.pageId), "viewer"))
     .map((r) => ({

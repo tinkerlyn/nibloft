@@ -34,8 +34,8 @@ import { databaseProperties, databaseViews, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { nextPosition } from "../pages.js";
-import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified, initJsonBody } from "../page-types.js";
-import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, newUnreservedPageId, offlineSurfaceCreate } from "../surface-creation.js";
+import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified } from "../page-types.js";
+import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../surface-creation.js";
 import { recheckRequest } from "../request-credentials.js";
 import { copyTree } from "../templates.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
@@ -65,26 +65,22 @@ import type { Db, DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, safeName } from "../export.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "../import.js";
 import { t } from "@nibloft/shared";
-import { fromAutomation, queueRowCreation, rowSnapshot } from "../automations.js";
+import { fromAutomation, rowSnapshot } from "../automations.js";
 import { assertUnlocked } from "../locks.js";
-import { recheckActiveMobileOperation } from "../mobile/access/operations.js";
+import { dispatchStandardRowCreation, standardRowTemplate, withStandardRowCreation } from "../standard-row-creation.js";
 import {
   canWriteRelation,
   findProperty,
-  finishRow,
   inaccessibleRelations,
-  insertRow,
   placeRow,
-  prepareRow,
   requireDatabase,
   requireRow,
   prepareRowEdit,
   writeRowEdit,
   valuesByIds,
-  type NewRow,
 } from "../row-creation.js";
-import { assertJsonPageType, creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
-import { checkRoleLinks, roleTwin, setStructure } from "../subitems.js";
+import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
+import { roleTwin, setStructure } from "../subitems.js";
 import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
 import { contentWrite } from "../mobile/parity/content-admin/requests.js";
 import { checkDatabaseExport, mobileExport } from "../mobile/parity/content-admin/interchange.js";
@@ -793,95 +789,48 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   if (saved) return replay(saved);
   const previous = findCreation(db, receipt);
   if (previous) return replay(previous);
-  let id: string = newUnreservedPageId(db);
   let stored: ProseMirrorNode | null = null;
-  const newRow: NewRow = { ...input, pageType: type, databaseId, userId: user.id, id };
-  const { page: database } = requireDatabase(db, user.id, databaseId, "editor");
-  assertJsonPageType(db, type, input.templateId, database.workspaceId);
-  if (type && type !== "document" && (raw?.markdown !== undefined || raw?.content !== undefined))
-    throw new HttpError(400, "validation", t("error.typedCreateContent"));
-  const templateId = input.templateId === undefined && !type ? database.defaultTemplateId : input.templateId;
-  const template = templateId ? findRowTemplate(db, databaseId, templateId) : undefined;
-  if ((input.templateId || mobile) && !template) throw notFound();
+  const row = { ...input, pageType: type, databaseId, userId: user.id };
+  const invalidTypedBody = type && type !== "document" && (raw?.markdown !== undefined || raw?.content !== undefined);
+  if (mobile || invalidTypedBody) {
+    const { template } = standardRowTemplate(db, row);
+    if (invalidTypedBody) throw new HttpError(400, "validation", t("error.typedCreateContent"));
+    if (!template) throw notFound();
+  }
   const body = markdown ? parseMarkdown(markdown) : null;
-  const finish = (tx: DbLike, pageId: string) => {
-    if (body) {
-      stored = writeInitialContent(tx, pageId, body);
-      recordAgentVersion(tx, pageId, stored, user.id);
-    }
-    recordCreation(tx, receipt, pageId);
-    mobile?.saveRow(tx, pageId, databaseId);
-    if (!fromAutomation(req)) queueRowCreation(tx, databaseId, pageId);
-  };
-
-  if (template) {
-    // A template can include files: recheck the receipt and row inputs after copying them, in its commit.
-    prepareRow(db, newRow);
-    class TemplateReplay extends Error {
-      constructor(readonly page: { id: string; parentId: string | null }) {
-        super();
-      }
-    }
-    try {
-      id = await copyTree(db, app.collab, app.config.dataDir, template.id, {
-        workspaceId: database.workspaceId,
-        parentId: databaseId,
-        position: nextPosition(db, database.workspaceId, databaseId),
-        userId: user.id,
-        onFilesCopied: app.extractor.wake,
-        beforeCommit: mobile?.beforeCommit,
-        onCreate(tx, copiedId) {
-          recheckActiveMobileOperation(tx, req);
-          const previous = findCreation(tx, receipt);
-          if (previous) throw new TemplateReplay(previous);
-          if (!findRowTemplate(tx, databaseId, template.id)) throw notFound();
-          const row = { ...newRow, id: copiedId };
-          const { properties, values, title } = prepareRow(tx, row);
-          const copy = tx.select({ props: pages.props, title: pages.title }).from(pages).where(eq(pages.id, copiedId)).get()!;
-          const props = { ...(copy.props ?? {}) } as Record<string, CellValue>;
-          for (const [k, v] of Object.entries(values)) {
-            if (v === null) delete props[k];
-            else props[k] = v;
-          }
-          for (const p of inaccessibleRelations(tx, user.id, properties, props)) delete props[p.id];
-          checkRoleLinks(tx, databaseId, properties, copiedId, props);
-          tx.update(pages)
-            .set({ props, title: title ?? input.title ?? copy.title })
-            .where(eq(pages.id, copiedId))
-            .run();
-          finishRow(tx, row, properties, props);
-          finish(tx, copiedId);
-        },
-      });
-    } catch (err) {
-      const saved = mobile?.replay(err);
-      if (saved) return replay(saved);
-      if (err instanceof TemplateReplay) return replay(err.page);
-      throw err;
-    }
-  } else {
-    const previous = db.transaction(
-      (tx) =>
-        recheckRequest(tx, req, () => {
-          const previous = findCreation(tx, receipt);
-          if (previous) return previous;
-          const { page: liveDatabase } = requireDatabase(tx, user.id, databaseId, "editor");
-          assertJsonPageType(tx, type, input.templateId, liveDatabase.workspaceId);
-          id = newUnreservedPageId(tx);
-          const page = insertRow(tx, { ...newRow, id });
-          initJsonBody(tx, page);
-          finish(tx, id);
-          return undefined;
-        }),
-      { behavior: "immediate" },
+  const notify = !fromAutomation(req);
+  let result: { id: string; parentId: string | null };
+  try {
+    result = await withStandardRowCreation<{ id: string; parentId: string | null }>(app, row, notify, (write) =>
+      db.transaction(
+        (tx) =>
+          recheckRequest(tx, req, () => {
+            mobile?.beforeCommit(tx);
+            const previous = findCreation(tx, receipt);
+            if (previous) {
+              req.creationReplay = true;
+              return { value: previous, created: false };
+            }
+            const id = write(tx);
+            if (body) {
+              stored = writeInitialContent(tx, id, body);
+              recordAgentVersion(tx, id, stored, user.id);
+            }
+            recordCreation(tx, receipt, id);
+            mobile?.saveRow(tx, id, databaseId);
+            return { value: { id, parentId: databaseId }, created: true };
+          }),
+        { behavior: "immediate" },
+      ),
     );
-    if (previous) return replay(previous);
+  } catch (error) {
+    const saved = mobile?.replay(error);
+    if (saved) return replay(saved);
+    throw error;
   }
-  if (stored) app.collab.storeHooks.onStored?.(id, stored);
-  if (!fromAutomation(req)) {
-    const dispatch = app.automations.drainRowCreations().catch((err) => req.log.warn({ err }, "Couldn't dispatch a row creation"));
-    await Promise.race([dispatch, new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
-  }
+  if (stored) app.collab.storeHooks.onStored?.(result.id, stored);
+  if (req.creationReplay) return replay(result);
+  if (notify) await dispatchStandardRowCreation(app, req);
   if (key) reply.code(201);
-  return rowResponse(db, user.id, databaseId, id);
+  return rowResponse(db, user.id, databaseId, result.id);
 }

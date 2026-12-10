@@ -6,6 +6,7 @@ import { devicePolicy, type RegisteredMobileScope } from "../src/mobile/access/r
 import { guestRefused } from "../src/guests.js";
 import { admittedAccountAdmin, inventory, supplementalInventory } from "./account-admin-inventory.js";
 import { admittedContent, contentInventory } from "./content-admin-inventory.js";
+import { personalInventory } from "./mobile-personal-inventory.js";
 import { makeApp } from "./helpers.js";
 import { sharingInventory } from "./mobile-sharing-inventory.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
@@ -112,13 +113,13 @@ it("accounts for every registered route with a device owner or a legacy reason",
     await app.ready();
     expect(routes.size).toBeGreaterThan(450);
     for (const key of ["GET /api/desktop/ready", "POST /api/desktop/ticket", "GET /api/desktop/session"]) expect(routes.has(key), key).toBe(true);
-    const supplemental = new Map(supplementalInventory.map((row) => [row.key, row]));
+    const supplemental = new Map([...supplementalInventory, ...personalInventory].map((row) => [row.key, row]));
     const surfaces = new Set(newSurfaceRoutes.map(({ key }) => key));
     const sharing = new Map(sharingInventory.map((row) => [row.key, row]));
     const exact = new Map(inventory.filter((row) => row.method !== "ALL").map((row) => [row.key, row]));
     const anyMethod = new Map(inventory.filter((row) => row.method === "ALL").map((row) => [row.url, row]));
     expect(exact.size + anyMethod.size).toBe(inventory.length);
-    expect(supplemental.size).toBe(supplementalInventory.length);
+    expect(supplemental.size).toBe(supplementalInventory.length + personalInventory.length);
     expect([...exact.keys(), ...supplemental.keys(), ...assetRoutes].filter((key) => !routes.has(key))).toEqual([]);
     expect([...exact.keys()].filter((key) => supplemental.has(key))).toEqual([]);
     expect([...anyMethod.keys()].filter((url) => ![...routes].some((key) => key.slice(key.indexOf(" ") + 1) === url))).toEqual([]);
@@ -165,13 +166,19 @@ it("accounts for every registered route with a device owner or a legacy reason",
                   ? "Commands"
                   : url.startsWith("/api/mobile/v1/documents/")
                     ? "Documents"
-                    : url === "/api/mobile/v1/actions/revisions"
-                      ? "Actions"
-                      : undefined;
+                    : url.startsWith("/api/mobile/v1/personal/")
+                      ? "Personal"
+                      : url === "/api/mobile/v1/actions/revisions"
+                        ? "Actions"
+                        : undefined;
         expect(entry?.credentials === "public" || devicePolicy(entry) !== undefined, key).toBe(true);
         expect(other.owner, key).toBe(owner);
         expect(other.role, key).toBe(owner === "Discovery" ? "Public" : owner === "Access" ? "Account" : "Device");
-        expect(other.online, key).toBe(["POST /api/mobile/v1/commands", "POST /api/mobile/v1/documents/updates"].includes(key) ? "No" : "Yes");
+        expect(other.online, key).toBe(
+          ["POST /api/mobile/v1/commands", "POST /api/mobile/v1/documents/updates"].includes(key)
+            ? "No"
+            : (personalInventory.find((route) => route.key === key)?.online ?? "Yes"),
+        );
       }
     }
     expect(missing.sort()).toEqual([]);

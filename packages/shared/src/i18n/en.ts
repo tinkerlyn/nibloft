@@ -1138,6 +1138,7 @@ export const en = {
   "error.templateKind": "Only pages can be templates.",
   "error.titleDelete": "The title column can't be deleted.",
   "error.titleType": "The title column can't change type.",
+  "error.mobilePersonalReset": "Refresh the personal workspace and try again.",
   "error.mobileRouteNotAllowed": "An iPad session cannot use this endpoint.",
   "error.mobileStepUpRequired": "Sign in again to continue on your iPad.",
   "error.mobileStepUpInvalid": "This approval expired or does not match your iPad. Start again on your iPad.",

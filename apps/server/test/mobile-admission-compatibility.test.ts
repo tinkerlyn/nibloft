@@ -1,4 +1,5 @@
 import { admittedContent } from "./content-admin-inventory.js";
+import { personalInventory } from "./mobile-personal-inventory.js";
 import { admittedAccountAdmin, sensitiveAccountAdmin } from "./account-admin-inventory.js";
 import { writeFileSync } from "node:fs";
 import type { FastifyInstance, HTTPMethods } from "fastify";
@@ -144,6 +145,7 @@ it("checks device admission alongside the legacy compatibility table", async () 
     ["GET /api/mobile/discovery", "anonymous"],
     ["HEAD /api/mobile/discovery", "anonymous"],
   ]);
+  for (const { key } of personalInventory) allowed.set(key, "device");
   for (const { key } of admittedAccountAdmin) {
     if (!allowed.has(key)) allowed.set(key, sensitiveAccountAdmin.has(key) ? "403:step_up_required" : "device");
   }

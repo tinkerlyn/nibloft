@@ -8,6 +8,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { pages, pushSubscriptions, reminders } from "./db/schema.js";
 import { prosemirrorToText, type ProseMirrorNode } from "./collab.js";
 import { getPageRole } from "./permissions.js";
+import { personalEventRecipients } from "./mobile/personal/recipients.js";
 
 interface Found {
   mentionId: string;
@@ -95,14 +96,18 @@ export function syncReminders(db: DbLike, pageId: string, content: ProseMirrorNo
 }
 
 /** A user's reminders still to deal with, on pages they can still open, soonest first. */
-export function listReminders(db: Db, userId: string, now = new Date()): Reminder[] {
+export class ReminderProjectionLimit extends Error {}
+
+export function listReminders(db: DbLike, userId: string, now = new Date(), budget?: number): Reminder[] {
   const rows = db
     .select({ r: reminders, title: pages.title, icon: pages.icon })
     .from(reminders)
     .innerJoin(pages, eq(pages.id, reminders.pageId))
     .where(and(eq(reminders.userId, userId), isNull(reminders.dismissedAt)))
     .orderBy(asc(reminders.remindAt))
+    .limit(budget === undefined ? -1 : budget + 1)
     .all();
+  if (budget !== undefined && rows.length > budget) throw new ReminderProjectionLimit();
   return rows
     .filter(({ r }) => atLeast(getPageRole(db, userId, r.pageId), "viewer"))
     .map(({ r, title, icon }) => ({
@@ -115,6 +120,15 @@ export function listReminders(db: Db, userId: string, now = new Date()): Reminde
       text: r.text,
       due: r.remindAt <= now,
     }));
+}
+
+export function dismissReminder(db: DbLike, userId: string, id: string, now = new Date()) {
+  return db
+    .update(reminders)
+    .set({ dismissedAt: now })
+    .where(and(eq(reminders.id, id), eq(reminders.userId, userId)))
+    .returning({ id: reminders.id })
+    .get();
 }
 
 /** The server's keys for Web Push, made on first use and kept in the data folder. */
@@ -187,7 +201,8 @@ export function createNotifier(
         .all();
       for (const { r, title, icon } of due) {
         db.update(reminders).set({ notifiedAt: now }).where(eq(reminders.id, r.id)).run();
-        if (now.getTime() - r.remindAt.getTime() > TOO_LATE || !atLeast(getPageRole(db, r.userId, r.pageId), "viewer")) continue;
+        if (now.getTime() - r.remindAt.getTime() > TOO_LATE || !personalEventRecipients(db, { kind: "reminder", userId: r.userId, pageId: r.pageId }).size)
+          continue;
         await push(
           r.userId,
           { title: `${icon ? `${icon} ` : ""}${title || appName()}`, body: r.text || r.date.replace("T", " "), url: `/page/${r.pageId}`, tag: r.id },

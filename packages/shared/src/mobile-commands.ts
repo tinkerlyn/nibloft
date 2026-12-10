@@ -5,6 +5,8 @@ import { updateMeInput } from "./auth.js";
 import { emailPrefsInput } from "./mail.js";
 import { sidebarInput } from "./sidebar.js";
 import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
+import { commentBodyInput, resolveThreadInput } from "./comments.js";
+import { checkTaskInput } from "./tasks.js";
 import { createPageInput, movePageInput, updatePageInput } from "./pages.js";
 
 export const MOBILE_COMMAND_RETENTION_MS = 30 * 24 * 60 * 60_000;
@@ -46,7 +48,29 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("automation.resume", mobileActionPayloads["automation.resume"]),
 ]);
 
+const personalCommands = [
+  command("task.check", checkTaskInput.strict().extend({ id })),
+  command("comment.reply", commentBodyInput.strict().extend({ id })),
+  command("comment.resolve", resolveThreadInput.strict().extend({ id })),
+  command("reminder.dismiss", z.strictObject({ id })),
+  command("notification.read", z.strictObject({ id })),
+  command("notification.dismiss", z.strictObject({ id })),
+] as const;
+const timerCommand = <T extends "timer.start" | "timer.stop" | "timer.log">(type: T) =>
+  command(type, z.strictObject({ id: commandId, input: z.record(z.string(), z.json()) }));
+const timerStart = timerCommand("timer.start");
+const timerStop = timerCommand("timer.stop");
+const timerLog = timerCommand("timer.log");
+
 const incarnation = mobileCatalogWatermarkSchema.shape.incarnation;
+export const mobilePersonalCommandSchema = z.discriminatedUnion("type", [...personalCommands, timerStart, timerStop, timerLog]);
+export const mobilePersonalCommandBatch = z.strictObject({ incarnation, commands: z.array(mobilePersonalCommandSchema).min(1).max(MOBILE_COMMAND_BATCH_MAX) });
+export type MobilePersonalCommand = z.infer<typeof mobilePersonalCommandSchema>;
+export const mobileTimerRequest = {
+  start: z.strictObject({ incarnation, command: timerStart }),
+  stop: z.strictObject({ incarnation, command: timerStop }),
+  log: z.strictObject({ incarnation, command: timerLog }),
+};
 export const mobileCommandBatchSchema = z.strictObject({
   incarnation,
   commands: z.array(mobileCommandSchema).min(1).max(MOBILE_COMMAND_BATCH_MAX),

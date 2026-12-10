@@ -1,0 +1,19 @@
+import { sql } from "drizzle-orm";
+import type { DbLike } from "../../db/index.js";
+
+/** Return the newest expired account key so S06 remembers it even after a device is removed. */
+export function expirePersonalReceipts(tx: DbLike, cutoff: number): number | null {
+  if (!tx.get(sql`SELECT 1 FROM sqlite_schema WHERE name = 'mobile_personal_replies'`)) return null;
+  const { latest } = tx.get<{ latest: number | null }>(sql`
+    SELECT max(expired) AS latest FROM (
+      SELECT max(issued_at) AS expired FROM mobile_personal_replies WHERE issued_at <= ${cutoff}
+      UNION ALL
+      SELECT max(issued_at) FROM mobile_personal_timer_logs WHERE issued_at <= ${cutoff}
+    )
+  `)!;
+  if (latest !== null) {
+    tx.run(sql`DELETE FROM mobile_personal_replies WHERE issued_at <= ${cutoff}`);
+    tx.run(sql`DELETE FROM mobile_personal_timer_logs WHERE issued_at <= ${cutoff}`);
+  }
+  return latest;
+}

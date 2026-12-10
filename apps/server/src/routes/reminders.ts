@@ -3,8 +3,8 @@ import { and, eq } from "drizzle-orm";
 import { pushSubscriptionInput } from "@nibloft/shared";
 import { z } from "zod";
 import { notFound, parseBody, requireUser } from "../http.js";
-import { pushSubscriptions, reminders } from "../db/schema.js";
-import { listReminders } from "../reminders.js";
+import { pushSubscriptions } from "../db/schema.js";
+import { dismissReminder, listReminders } from "../reminders.js";
 
 /** The reminders set on dates in pages, and the devices that receive them as notifications. */
 export const reminderRoutes: FastifyPluginAsync = async (app) => {
@@ -15,12 +15,7 @@ export const reminderRoutes: FastifyPluginAsync = async (app) => {
   // Done: it leaves the list. Changing the date in the page brings it back.
   app.post<{ Params: { id: string } }>("/:id/dismiss", async (req) => {
     const user = requireUser(req);
-    const done = db
-      .update(reminders)
-      .set({ dismissedAt: new Date() })
-      .where(and(eq(reminders.id, req.params.id), eq(reminders.userId, user.id)))
-      .returning({ id: reminders.id })
-      .get();
+    const done = dismissReminder(db, user.id, req.params.id);
     if (!done) throw notFound();
     return { ok: true };
   });

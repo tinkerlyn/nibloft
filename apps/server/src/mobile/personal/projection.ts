@@ -1,0 +1,186 @@
+import { createHash } from "node:crypto";
+import { eq, sql } from "drizzle-orm";
+import {
+  atLeast,
+  MOBILE_PERSONAL_CATEGORIES,
+  TASKS_DONE_DAYS,
+  type Locale,
+  type MobilePersonalCategory,
+  type MobilePersonalFrame,
+  type MobilePersonalItem,
+} from "@nibloft/shared";
+import type { Db } from "../../db/index.js";
+import { comments, commentThreads } from "../../db/schema.js";
+import { getPageRole } from "../../permissions.js";
+import { listReminders, ReminderProjectionLimit } from "../../reminders.js";
+import { commentNames, listPersonalNotifications, projectCommentThread } from "../../routes/comments.js";
+import { listTasks, TaskProjectionLimit } from "../../tasks.js";
+import { createRevisions } from "../commands/revisions.js";
+import type { MobilePrincipal } from "../sessions/store.js";
+import { taskTargetId } from "./revisions.js";
+import { notificationAccess, notificationState, reminderAccess, reminderState, taskStateFromList, threadState } from "./targets.js";
+
+type ThreadEvent = Extract<MobilePersonalItem, { kind: "event" }>["value"];
+const MAX_BYTES = 8 * 1024 * 1024;
+const COMMENT_THREADS = 2400;
+const COMMENT_FRAMES = 12_000;
+const TASK_WORK = 20_000;
+const REMINDER_FRAMES = 2000;
+export const PERSONAL_PAGE_BYTES = 512 * 1024;
+class PersonalProjectionLimit extends Error {}
+
+function frame(item: MobilePersonalItem) {
+  const encoded = JSON.stringify(item);
+  return { size: Buffer.byteLength(encoded) + 128, value: { ...item, fingerprint: createHash("sha256").update(encoded).digest("base64url") } };
+}
+
+function threadFrames(db: Db, userId: string, row: typeof commentThreads.$inferSelect, editable: boolean, revisions: ReturnType<typeof createRevisions>) {
+  const { id: threadId, pageId } = row;
+  const size = db.get<{ count: number; bytes: number }>(sql`
+    SELECT count(*) AS count, coalesce(sum(bytes), 0) AS bytes FROM (
+      SELECT length(CAST(body AS BLOB)) AS bytes FROM comments WHERE thread_id = ${threadId}
+      LIMIT ${COMMENT_FRAMES}
+    )
+  `)!;
+  if (size.count >= COMMENT_FRAMES || size.bytes > MAX_BYTES) return;
+  const eventLimit = COMMENT_FRAMES - size.count;
+  const events = db.all<Omit<ThreadEvent, "createdAt"> & { at: number }>(sql`
+    SELECT id, thread_id AS threadId, comment_id AS commentId, kind, created_at AS at FROM (
+      SELECT * FROM (SELECT * FROM mobile_personal_thread_events
+        WHERE recipient_id IS NULL AND thread_id = ${threadId} ORDER BY seq LIMIT ${eventLimit})
+      UNION ALL
+      SELECT * FROM (SELECT * FROM mobile_personal_thread_events
+        WHERE recipient_id = ${userId} AND thread_id = ${threadId} ORDER BY seq LIMIT ${eventLimit})
+    ) ORDER BY seq LIMIT ${eventLimit}
+  `);
+  if (events.length === eventLimit) return;
+
+  const list = db.select().from(comments).where(eq(comments.threadId, threadId)).orderBy(comments.createdAt).all();
+  const names = commentNames(db, [...list.map(({ authorId }) => authorId), ...(row.resolvedBy ? [row.resolvedBy] : [])]);
+  const { comments: projected, ...thread } = projectCommentThread(row, list, names);
+  const target = editable ? threadState(db, revisions, row).snapshot() : null;
+  const items = [frame({ kind: "thread", id: threadId, pageId, value: thread, target })];
+  let total = items[0]!.size;
+  if (total > PERSONAL_PAGE_BYTES) return;
+  for (const comment of projected) {
+    const item = frame({ kind: "comment", id: comment.id, pageId, value: { ...comment, threadId } });
+    total += item.size;
+    if (item.size > PERSONAL_PAGE_BYTES || total > MAX_BYTES) return;
+    items.push(item);
+  }
+  for (const { at, ...event } of events) {
+    const item = frame({ kind: "event", id: event.id, pageId, value: { ...event, createdAt: new Date(at).toISOString() } });
+    total += item.size;
+    if (total > MAX_BYTES) return;
+    items.push(item);
+  }
+  return { bytes: total, items };
+}
+
+function activity(db: Db, principal: MobilePrincipal, revisions: ReturnType<typeof createRevisions>) {
+  const { id: userId } = principal.user;
+  // SQLite orders account activity. Only readable threads spend the projection budget.
+  const source = db.$client.prepare<[string, string, string, string], { threadId: string; pageId: string }>(`
+    WITH participation(thread_id) AS (
+      SELECT thread_id FROM mobile_personal_thread_starters WHERE user_id = ?
+      UNION SELECT thread_id FROM comments WHERE author_id = ?
+      UNION SELECT thread_id FROM mobile_personal_comment_mentions WHERE user_id = ?
+      UNION SELECT thread_id FROM mobile_personal_notified_threads WHERE user_id = ?
+    )
+    SELECT t.id AS threadId, t.page_id AS pageId
+    FROM participation
+    JOIN comment_threads t ON t.id = participation.thread_id
+    JOIN mobile_personal_thread_activity a ON a.thread_id = t.id
+    JOIN pages p ON p.id = t.page_id
+    WHERE p.deleted_at IS NULL AND p.kind <> 'database'
+    ORDER BY a.last_at DESC, t.rowid DESC
+  `);
+  const roles = new Map<string, ReturnType<typeof getPageRole>>();
+  const frames: MobilePersonalFrame[] = [];
+  let threads = 0;
+  let bytes = 0;
+  let limited = false;
+
+  for (const { threadId, pageId } of source.iterate(userId, userId, userId, userId)) {
+    if (!roles.has(pageId)) roles.set(pageId, getPageRole(db, userId, pageId));
+    const role = roles.get(pageId) ?? null;
+    if (!atLeast(role, "viewer")) continue;
+    if (++threads > COMMENT_THREADS || frames.length === COMMENT_FRAMES || bytes === MAX_BYTES) return { frames, limited: true };
+    const row = db.select().from(commentThreads).where(eq(commentThreads.id, threadId)).get()!;
+    const projected = threadFrames(db, userId, row, atLeast(role, "commenter"), revisions);
+    // Skip a thread that cannot fit on its own. Otherwise keep the prefix that fits.
+    if (!projected) {
+      limited = true;
+      continue;
+    }
+    if (frames.length + projected.items.length > COMMENT_FRAMES || bytes + projected.bytes > MAX_BYTES) return { frames, limited: true };
+    bytes += projected.bytes;
+    for (const { value } of projected.items) frames.push(value);
+  }
+  return { frames, limited };
+}
+
+export function projectPersonal(db: Db, principal: MobilePrincipal, incarnation: string, secret: string, now: number) {
+  const { user, sessionId } = principal;
+  const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, secret);
+  const frames: MobilePersonalFrame[] = [];
+  const limited: MobilePersonalCategory[] = [];
+  let next = 0;
+  function transition(at: number) {
+    if (at > now && (next === 0 || at < next)) next = at;
+  }
+
+  function* tasks(): Generator<MobilePersonalItem> {
+    const result = listTasks(db, user.id, {}, new Date(now), TASK_WORK);
+    for (const task of [...result.tasks, ...result.done]) {
+      if (task.checkedAt) transition(Date.parse(task.checkedAt) + TASKS_DONE_DAYS * 86_400_000 + 1);
+      const id = taskTargetId(task.pageId, task.key);
+      const target = task.canEdit ? taskStateFromList(db, revisions, task.pageId, task.key) : null;
+      yield { kind: "task", id, pageId: task.pageId, value: task, target };
+    }
+  }
+
+  function* reminders(): Generator<MobilePersonalItem> {
+    for (const reminder of listReminders(db, user.id, new Date(now), REMINDER_FRAMES)) {
+      if (!reminder.due) transition(Date.parse(reminder.remindAt));
+      const target = reminderState(db, revisions, reminderAccess(db, user.id, reminder.id)).snapshot();
+      yield { kind: "reminder", id: reminder.id, pageId: reminder.pageId, value: reminder, target };
+    }
+  }
+
+  function* notifications(): Generator<MobilePersonalItem> {
+    for (const notification of listPersonalNotifications(db, user.id, user.locale as Locale)) {
+      const row = notificationAccess(db, user.id, notification.id);
+      const state = notificationState(db, revisions, user.id, notification.id, row);
+      if (state.cells.get("dismissed")?.value) continue;
+      yield { kind: "notification", id: notification.id, pageId: notification.pageId, value: notification, target: state.snapshot() };
+    }
+  }
+
+  const projectors = { tasks, reminders, notifications };
+  for (const category of MOBILE_PERSONAL_CATEGORIES) {
+    if (category === "comments") {
+      const comments = activity(db, principal, revisions);
+      for (const item of comments.frames) frames.push(item);
+      if (comments.limited) limited.push(category);
+      continue;
+    }
+    const start = frames.length;
+    let bytes = 0;
+    try {
+      for (const item of projectors[category]()) {
+        const { size, value } = frame(item);
+        bytes += size;
+        if (size > PERSONAL_PAGE_BYTES || bytes > MAX_BYTES / 4) throw new PersonalProjectionLimit();
+        frames.push(value);
+      }
+    } catch (error) {
+      if (!(error instanceof PersonalProjectionLimit || error instanceof TaskProjectionLimit || error instanceof ReminderProjectionLimit)) throw error;
+      frames.length = start;
+      limited.push(category);
+      // The task indexer can finish remaining work without another source write.
+      if (category === "tasks") transition(now + 60_000);
+    }
+  }
+  return { frames, limited, next };
+}

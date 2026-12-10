@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { and, eq, gte, inArray, type SQL } from "drizzle-orm";
 import { atLeast, dayString, nextTaskDay, parseTaskRepeat, TASKS_DONE_DAYS, type PageRole, type TaskEntry, type TasksResponse } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { pages, pageTasks } from "./db/schema.js";
 import { CONTENT_FIELD, prosemirrorToText, type ProseMirrorNode } from "./collab.js";
 import { getChain, groupIdsOf, isTrashed, memberWorkspaceIds, roleFromChain, sharedPageIdsOf } from "./permissions.js";
@@ -85,9 +85,9 @@ type TaskRow = typeof pageTasks.$inferSelect;
  * previous rows (the same block id, else the same text); a to-do seen checked for the first time gets "now",
  * except on the first reading of a page (the existing to-dos weren't checked just now).
  */
-export function rebuildPageTasks(db: Db, pageId: string, content: ProseMirrorNode | null, now = new Date()) {
+export function rebuildPageTasks(db: DbLike, pageId: string, content: ProseMirrorNode | null, now = new Date()) {
   const found = findTasks(content);
-  const old = db.select().from(pageTasks).where(eq(pageTasks.pageId, pageId)).all();
+  const old = db.select().from(pageTasks).where(eq(pageTasks.pageId, pageId)).orderBy(pageTasks.position).all();
   const firstTime = old.length === 0;
   const byBlock = new Map<string, TaskRow>();
   const byText = new Map<string, TaskRow[]>();
@@ -104,6 +104,24 @@ export function rebuildPageTasks(db: Db, pageId: string, content: ProseMirrorNod
     const checkedAt = !f.checked ? null : prev ? (prev.checked ? prev.checkedAt : now) : firstTime ? null : now;
     return { pageId, ...f, checkedAt };
   });
+  if (
+    rows.length === old.length &&
+    rows.every((row, i) => {
+      const previous = old[i]!;
+      return (
+        row.position === previous.position &&
+        row.blockId === previous.blockId &&
+        row.text === previous.text &&
+        row.checked === previous.checked &&
+        row.date === previous.date &&
+        row.repeat === previous.repeat &&
+        row.checkedAt?.getTime() === previous.checkedAt?.getTime() &&
+        row.mentions.length === previous.mentions.length &&
+        row.mentions.every((mention, j) => mention === previous.mentions[j])
+      );
+    })
+  )
+    return;
   db.transaction((tx) => {
     tx.delete(pageTasks).where(eq(pageTasks.pageId, pageId)).run();
     // A few hundred at a time: SQLite limits the values of one statement.
@@ -176,9 +194,11 @@ export function createTaskIndexer(db: Db, log?: { error: (obj: unknown, msg?: st
 }
 
 /** The pages a user may be able to read: those of their spaces, and those shared with them with their subpages. */
-function sharedPageIds(db: Db, userId: string): string[] {
+function sharedPageIds(db: Db, userId: string, budget = Infinity): string[] {
   const ids = new Set<string>();
+  let visited = 0;
   for (const pageId of sharedPageIdsOf(db, userId)) {
+    if (++visited > budget) throw new TaskProjectionLimit();
     ids.add(pageId);
     const sub = db.$client
       .prepare(
@@ -186,13 +206,17 @@ function sharedPageIds(db: Db, userId: string): string[] {
            SELECT id, 0 FROM pages WHERE parent_id = ?
            UNION ALL
            SELECT p.id, sub.depth + 1 FROM pages p JOIN sub ON p.parent_id = sub.id WHERE sub.depth < 1000
-         ) SELECT id FROM sub`,
+         ) SELECT id FROM sub LIMIT ?`,
       )
-      .all(pageId) as { id: string }[];
+      .all(pageId, budget === Infinity ? -1 : budget - visited + 1) as { id: string }[];
+    visited += sub.length;
+    if (visited > budget) throw new TaskProjectionLimit();
     for (const s of sub) ids.add(s.id);
   }
   return [...ids];
 }
+
+export class TaskProjectionLimit extends Error {}
 
 const MAX_TASKS = 2000;
 const MAX_DONE = 100;
@@ -201,12 +225,24 @@ const MAX_DONE = 100;
  * Every to-do of the pages the user can read, outside the trash and templates: those still to do, and those checked
  * in the last days. Filters: a space, only those mentioning the user, only those with a date.
  */
-export function listTasks(db: Db, userId: string, filters: { workspaceId?: string; mine?: boolean; dated?: boolean } = {}, now = new Date()): TasksResponse {
+export function listTasks(
+  db: Db,
+  userId: string,
+  filters: { workspaceId?: string; mine?: boolean; dated?: boolean } = {},
+  now = new Date(),
+  budget?: number,
+): TasksResponse {
   // Pages changed since the last reading first: the list is always up to date.
-  while (refreshPageTasks(db, 500) === 500);
+  let refreshed = 0;
+  while (refreshPageTasks(db, 500) === 500) {
+    refreshed += 500;
+    if (budget !== undefined && refreshed >= budget) throw new TaskProjectionLimit();
+  }
 
   const spaces = memberWorkspaceIds(db, userId).filter((id) => !filters.workspaceId || id === filters.workspaceId);
-  const sharedIds = sharedPageIds(db, userId);
+  const sharedIds = sharedPageIds(db, userId, budget);
+  if (budget !== undefined && spaces.length > budget) throw new TaskProjectionLimit();
+  let examined = 0;
   const myGroups = new Set(groupIdsOf(db, userId));
 
   const since = new Date(now.getTime() - TASKS_DONE_DAYS * 86_400_000);
@@ -223,14 +259,16 @@ export function listTasks(db: Db, userId: string, filters: { workspaceId?: strin
     const out: { task: TaskRow; title: string; icon: string | null; workspaceId: string; updatedAt: Date; locked: boolean }[] = [];
     for (const reach of [inReach(spaces, pages.workspaceId), inReach(sharedIds, pages.id)]) {
       if (!reach) continue;
-      out.push(
-        ...db
-          .select(select)
-          .from(pageTasks)
-          .innerJoin(pages, eq(pages.id, pageTasks.pageId))
-          .where(and(reach, eq(pages.template, false), cond))
-          .all(),
-      );
+      const rows = db
+        .select(select)
+        .from(pageTasks)
+        .innerJoin(pages, eq(pages.id, pageTasks.pageId))
+        .where(and(reach, eq(pages.template, false), cond))
+        .limit(budget === undefined ? -1 : budget - examined + 1)
+        .all();
+      examined += rows.length;
+      if (budget !== undefined && examined > budget) throw new TaskProjectionLimit();
+      out.push(...rows);
     }
     return out;
   };
@@ -254,9 +292,17 @@ export function listTasks(db: Db, userId: string, filters: { workspaceId?: strin
       let m = keysOf.get(pageId);
       if (!m) {
         // Block ids shared by several to-dos of the page (copied and pasted) don't find one: those use their rank.
-        const all = db.select().from(pageTasks).where(eq(pageTasks.pageId, pageId)).all();
-        const found = all.map((r) => ({ ...r, mentions: r.mentions ?? [] }));
-        m = new Map(found.map((f) => [f.position, taskKey(f, found)]));
+        const all = db
+          .select({ position: pageTasks.position, blockId: pageTasks.blockId })
+          .from(pageTasks)
+          .where(eq(pageTasks.pageId, pageId))
+          .limit(budget === undefined ? -1 : budget - examined + 1)
+          .all();
+        examined += all.length;
+        if (budget !== undefined && examined > budget) throw new TaskProjectionLimit();
+        const counts = new Map<string, number>();
+        for (const { blockId } of all) if (blockId) counts.set(blockId, (counts.get(blockId) ?? 0) + 1);
+        m = new Map(all.map(({ position, blockId }) => [position, blockId && counts.get(blockId) === 1 ? `b:${blockId}` : `i:${position}`]));
         keysOf.set(pageId, m);
       }
       return m;
@@ -334,7 +380,7 @@ export function setTaskChecked(doc: Y.Doc, task: FoundTask, checked: boolean, to
 }
 
 /** Notes at once in the list that a to-do was checked from it (the page's content is saved a moment later). */
-export function noteTaskChecked(db: Db, pageId: string, position: number, checked: boolean, now = new Date()) {
+export function noteTaskChecked(db: DbLike, pageId: string, position: number, checked: boolean, now = new Date()) {
   db.update(pageTasks)
     .set({ checked, checkedAt: checked ? now : null })
     .where(and(eq(pageTasks.pageId, pageId), eq(pageTasks.position, position)))

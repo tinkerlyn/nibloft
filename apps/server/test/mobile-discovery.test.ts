@@ -105,6 +105,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         documents: { snapshot: true, updates: true, changes: true },
         assets: { manifest: true, resumableUpload: true },
         surfaces: { read: true, commands: true },
+        personal: { tasks: true, reminders: true, comments: true, commentPages: true, notifications: true, timer: true },
         contentAdmin: { history: true, templates: true, import: true, export: true },
         actions: {
           buttons: true,

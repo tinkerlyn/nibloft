@@ -69,6 +69,15 @@ export interface PluginRequest {
   headers: Record<string, string | string[] | undefined>;
 }
 
+type TimerUser = NonNullable<PluginRequest["user"]>;
+export interface MobileTimerHandlers {
+  state: (user: TimerUser) => unknown;
+  write: (user: TimerUser, input: unknown, status: "running" | "idle") => { state: { rev: number } };
+  prepareLog: (user: TimerUser, input: unknown, history: (databaseId: string) => ReturnType<typeof listProperties>) =>
+    { trackerId: string; databaseId: string; entryId: string; title: string; values: Record<string, unknown> };
+  rememberLog: (user: TimerUser, record: { entryId: string; rowId: string; trackerId: string; databaseId: string }) => void;
+}
+
 /** Sends the browser to another address (e.g. a sign-in page of another service). */
 export class PluginRedirect {
   constructor(readonly url: string) {}
@@ -109,6 +118,7 @@ export interface ServerPluginApi {
   log: { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string) => void };
   /** Adds an API route, served at /api/plugins/<id><path>. Paths may hold parameters: /items/:itemId. */
   route: (method: Method, path: string, handler: (req: PluginRequest) => unknown, opts?: { public?: boolean }) => void;
+  registerMobileTimer?: (handlers: MobileTimerHandlers) => void;
   /** Runs a task every `ms` milliseconds (at least one second) while the plugin is enabled. */
   every: (ms: number, task: () => unknown) => void;
   /** Adds a formula function, computed on the server: register("tva", { min: 1, max: 1, help, run: ([x]) => x * 0.2 }). */
@@ -201,6 +211,7 @@ interface Route {
 }
 
 interface Runtime {
+  mobileTimer?: MobileTimerHandlers;
   routes: Route[];
   timers: NodeJS.Timeout[];
   formulas: { info: PluginFormulaFunction; remove: () => void }[];
@@ -351,6 +362,9 @@ export class PluginManager {
         if (!routePath.startsWith("/")) throw new Error('A route path starts with "/".');
         runtime.routes.push({ method, parts: routePath.split("/").filter(Boolean), handler, public: !!opts?.public });
       },
+      ...(p.builtin && id === "timer" && {
+        registerMobileTimer: (handlers: MobileTimerHandlers) => { runtime.mobileTimer = handlers; },
+      }),
       every: (ms, task) => {
         const t = setInterval(
           () => {
@@ -669,6 +683,10 @@ export class PluginManager {
       return null;
     }
     return { file, contentType };
+  }
+
+  mobileTimer() {
+    return this.installed.get("timer")?.runtime?.mobileTimer;
   }
 
   /** Serves /api/plugins/<id>/<path> from the plugin's routes. */

@@ -1,0 +1,186 @@
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import {
+  MOBILE_PERSONAL_CATEGORIES,
+  MOBILE_PERSONAL_FRAME_MAX,
+  t,
+  type MobilePersonalOperation,
+  type MobilePersonalPage,
+  type PageRole,
+} from "@nibloft/shared";
+import type { Db, DbLike } from "../../db/index.js";
+import { HttpError } from "../../http.js";
+import { getPageRole } from "../../permissions.js";
+import { refreshPageTasks } from "../../tasks.js";
+import { streamPositions } from "../changes/cursor.js";
+import { catalogClockQuery, observeMobileWatermark, type CatalogClock } from "../changes/generation.js";
+import type { MobilePrincipal } from "../sessions/store.js";
+import { personalSequence } from "./generation.js";
+import { PERSONAL_PAGE_BYTES, projectPersonal } from "./projection.js";
+
+type Cursor = MobilePersonalPage["cursor"];
+type Mode = "snapshot" | "changes";
+type Batch = {
+  userId: string;
+  sessionId: string;
+  expires: number;
+  mode: Mode;
+  generation: string;
+  id: string;
+  checkedThrough: string;
+  pages: Map<string, PageRole | null>;
+  final: Cursor;
+  changes: MobilePersonalOperation[];
+  limited: MobilePersonalPage["limited"];
+};
+const TTL = 5 * 60_000;
+const TASK_REFRESH = 500;
+const pending = /^p\.([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,4})$/;
+const committed = /^c\.(0|[1-9][0-9]{0,4})\.([A-Za-z0-9_-]{22})\.(0|[1-9][0-9]{0,15})\.([0-9]|1[0-5])\.([A-Za-z0-9_-]{22})$/;
+
+const invalid = () => new HttpError(400, "invalid_input", t("error.invalidInput"));
+const digest = (fingerprints: string[]) => createHash("sha256").update(fingerprints.sort().join("")).digest("base64url").slice(0, 22);
+const limitations = (mask: number): MobilePersonalPage["limited"] =>
+  MOBILE_PERSONAL_CATEGORIES.flatMap((category, i) => (mask & (1 << i) ? [{ category, reason: "projection_limit" }] : []));
+
+export function createPersonalStream(db: Db, secret: string) {
+  const positions = streamPositions("personal", secret);
+  const batches = new Map<string, Batch>();
+  const clock = db.$client.prepare<[], CatalogClock>(catalogClockQuery);
+  const replicaClock = db.$client.prepare<[], string>("SELECT CAST(replica_seq AS TEXT) FROM mobile_personal_clock WHERE id = 1").pluck();
+  const grants = db.$client
+    .prepare<[string, string, string, string], string>(
+      `
+    SELECT CAST(coalesce(max(seq), 0) AS TEXT) FROM (
+      SELECT max(seq) AS seq FROM mobile_catalog_changes WHERE entity = 'user_grants' AND entity_id = ?
+      UNION ALL SELECT max(seq) FROM mobile_catalog_changes WHERE entity = 'user_page_grant_delete' AND entity_id = ?
+      UNION ALL SELECT max(seq) FROM mobile_catalog_changes WHERE entity = 'group_grants'
+        AND entity_id IN (SELECT group_id FROM group_members WHERE user_id = ?)
+      UNION ALL SELECT max(seq) FROM mobile_catalog_changes WHERE entity = 'group_page_grant_delete'
+        AND entity_id IN (SELECT group_id FROM group_members WHERE user_id = ?)
+    )
+  `,
+    )
+    .pluck();
+
+  function reset(principal: MobilePrincipal, reason: "generation_changed" | "batch_unavailable" | "access_changed"): never {
+    batches.delete(principal.sessionId);
+    throw new HttpError(409, "personal_reset", t("error.mobilePersonalReset"), { reason });
+  }
+
+  function slice(principal: MobilePrincipal, batch: Batch, start: number, limit: number): MobilePersonalPage {
+    const changes: MobilePersonalOperation[] = [];
+    let bytes = 1;
+    for (const operation of batch.changes.slice(start, start + limit)) {
+      const size = Buffer.byteLength(JSON.stringify(operation)) + 1;
+      if (changes.length && bytes + size > PERSONAL_PAGE_BYTES) break;
+      changes.push(operation);
+      bytes += size;
+    }
+    const after = start + changes.length;
+    const more = after < batch.changes.length;
+    if (!more) batches.delete(principal.sessionId);
+    return { changes, more, limited: batch.limited, cursor: more ? positions.issue(principal, batch.generation, `p.${batch.id}.${after}`) : batch.final };
+  }
+
+  return function read(mode: Mode, authorize: (tx: DbLike) => MobilePrincipal, limit: number, cursor?: Cursor, baseline?: string): MobilePersonalPage {
+    const { result, batch, mark, personal } = db.transaction(
+      (tx) => {
+        const principal = authorize(tx);
+        const mark = clock.get()!;
+        const { incarnation } = mark;
+        const now = Date.now();
+        if (cursor && cursor.generation !== incarnation) reset(principal, "generation_changed");
+        const position = cursor && positions.read(principal, cursor);
+        if (cursor && !position) throw invalid();
+        const page = position && pending.exec(position);
+        if (page) {
+          if (baseline !== undefined) throw invalid();
+          const batch = batches.get(principal.sessionId);
+          if (!batch || batch.id !== page[1] || batch.mode !== mode || batch.expires <= now) reset(principal, "batch_unavailable");
+          if (batch.checkedThrough !== mark.seq) {
+            if ([...batch.pages].some(([id, role]) => getPageRole(tx, principal.user.id, id) !== role)) reset(principal, "access_changed");
+            batch.checkedThrough = mark.seq;
+          }
+          return { result: slice(principal, batch, Number(page[2]), limit) };
+        }
+
+        const { id: userId, locale } = principal.user;
+        const revision = grants.get(userId, userId, userId, userId);
+        const stamp = () =>
+          createHmac("sha256", secret)
+            .update(JSON.stringify([replicaClock.get(), revision, locale]))
+            .digest("base64url")
+            .slice(0, 22);
+        const last = position && committed.exec(position);
+        const previous: string[] = [];
+        if (mode === "changes") {
+          if (!last || !cursor || baseline === undefined) throw invalid();
+          const count = Number(last[1]);
+          if (count > MOBILE_PERSONAL_FRAME_MAX || baseline.length !== Math.ceil((count * 32 * 4) / 3)) throw invalid();
+          const bytes = Buffer.from(baseline, "base64url");
+          if (bytes.length !== count * 32 || bytes.toString("base64url") !== baseline) throw invalid();
+          for (let offset = 0; offset < bytes.length; offset += 32) previous.push(bytes.subarray(offset, offset + 32).toString("base64url"));
+          const next = Number(last[3]);
+          // Indexed tasks may lag a source write, including a page inserted with content.
+          const refreshed = refreshPageTasks(db, TASK_REFRESH);
+          if (refreshed < TASK_REFRESH && stamp() === last[2] && (!next || now < next) && digest([...previous]) === last[5]) {
+            batches.delete(principal.sessionId);
+            return { result: { changes: [], more: false, limited: limitations(Number(last[4])), cursor } };
+          }
+        } else if (cursor || baseline !== undefined) throw invalid();
+
+        const { frames, limited, next } = projectPersonal(db, principal, incarnation, secret, now);
+        const seen = new Set<string>();
+        const mask = Buffer.alloc(Math.ceil(previous.length / 8));
+        const current = new Set(frames.map(({ fingerprint }) => fingerprint));
+        let removed = false;
+        for (const [index, fingerprint] of previous.entries()) {
+          if (current.has(fingerprint) && !seen.has(fingerprint)) seen.add(fingerprint);
+          else {
+            mask[index >> 3] = mask[index >> 3]! | (1 << (index & 7));
+            removed = true;
+          }
+        }
+        const changes: MobilePersonalOperation[] = [];
+        if (removed) changes.push({ op: "remove", mask: mask.toString("base64url") });
+        for (const frame of frames) if (!seen.has(frame.fingerprint)) changes.push({ op: "upsert", frame });
+        const id = randomBytes(16).toString("base64url");
+        const pages = new Map<string, PageRole | null>();
+        const limitMask = limited.reduce((maskValue, category) => maskValue | (1 << MOBILE_PERSONAL_CATEGORIES.indexOf(category)), 0);
+        const batch = {
+          userId,
+          sessionId: principal.sessionId,
+          expires: now + TTL,
+          mode,
+          generation: incarnation,
+          id,
+          checkedThrough: mark.seq,
+          pages,
+          changes,
+          final: positions.issue(principal, incarnation, `c.${frames.length}.${stamp()}.${next}.${limitMask}.${digest([...current])}`),
+          limited: limitations(limitMask),
+        };
+        const result = slice(principal, batch, 0, limit);
+        if (result.more) {
+          for (const { pageId } of frames) {
+            if (!pages.has(pageId)) pages.set(pageId, getPageRole(tx, userId, pageId));
+          }
+        }
+        return { result, batch, mark, personal: personalSequence(db.$client) };
+      },
+      { behavior: "immediate" },
+    );
+    // The task projection can refresh its derived index. Publish only after committing that transaction.
+    if (mark) observeMobileWatermark(db, mark, personal);
+    if (batch && result.more) {
+      const now = Date.now();
+      for (const [id, old] of batches) if (old.expires <= now || old.generation !== batch.generation) batches.delete(id);
+      const others = [...batches.values()].filter((old) => old.sessionId !== batch.sessionId);
+      if (others.length >= 16 || others.filter((old) => old.userId === batch.userId).length >= 2) {
+        throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
+      }
+      batches.set(batch.sessionId, batch);
+    }
+    return result;
+  };
+}

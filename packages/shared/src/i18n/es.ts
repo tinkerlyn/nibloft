@@ -1147,6 +1147,7 @@ export const es: Catalogue = {
   "error.templateKind": "Solo las páginas pueden ser plantillas.",
   "error.titleDelete": "La columna de título no se puede eliminar.",
   "error.titleType": "La columna de título no puede cambiar de tipo.",
+  "error.mobilePersonalReset": "Actualiza el espacio personal y vuelve a intentarlo.",
   "error.mobileRouteNotAllowed": "Una sesión de iPad no puede usar este punto de acceso.",
   "error.mobileStepUpRequired": "Vuelve a iniciar sesión para continuar en tu iPad.",
   "error.mobileStepUpInvalid": "La autorización caducó o no corresponde a tu iPad. Vuelve a empezar en el iPad.",
