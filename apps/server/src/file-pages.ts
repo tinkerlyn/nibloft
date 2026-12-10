@@ -146,14 +146,19 @@ export async function createFilePage(db: Db, dataDir: string, input: FilePageInp
   });
 }
 
-export function filePageOriginal(db: DbLike, pageId: string) {
+export function filePageAttachment(db: DbLike, pageId: string) {
   const file = db
     .select({ attachment: attachments })
     .from(filePageBodies)
     .innerJoin(attachments, eq(attachments.id, filePageBodies.attachmentId))
     .where(eq(filePageBodies.pageId, pageId))
     .get()?.attachment;
-  return file?.sha256 && file.pageId === pageId && file.mimeType === "application/pdf" ? { ...file, sha256: file.sha256 } : undefined;
+  return file?.pageId === pageId && file.mimeType === "application/pdf" ? file : undefined;
+}
+
+export function filePageOriginal(db: DbLike, pageId: string) {
+  const file = filePageAttachment(db, pageId);
+  return file?.sha256 ? { ...file, sha256: file.sha256 } : undefined;
 }
 
 export async function readFileBody(db: Db, dataDir: string, page: Pick<PageMeta, "id" | "locked">, role: PageRole): Promise<FileBody> {

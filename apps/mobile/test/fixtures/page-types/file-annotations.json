@@ -466,33 +466,10 @@
       "baseRev": 1
     },
     "answer": {
-      "annotation": {
-        "id": "f0000000-0000-4000-8000-00000000012e",
-        "attachmentId": "f0000000-0000-4000-8000-000000000015",
-        "kind": "note",
-        "color": "yellow",
-        "page": 0,
-        "anchor": {
-          "v": 1,
-          "pages": [
-            {
-              "page": 0,
-              "point": [
-                0.2,
-                0.3
-              ]
-            }
-          ]
-        },
-        "comment": null,
-        "fileSha": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
-        "rev": 1,
-        "createdBy": "b0000000-0000-4000-8000-000000000018",
-        "createdByName": "Guest",
-        "updatedBy": "b0000000-0000-4000-8000-000000000018",
-        "createdAt": "2026-01-02T03:04:05.000Z",
-        "updatedAt": "2026-01-02T03:04:05.000Z",
-        "deletedAt": null
+      "status": 409,
+      "body": {
+        "error": "target_deleted",
+        "message": "This annotation was changed meanwhile."
       }
     }
   }

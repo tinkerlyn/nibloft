@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import type { FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { resolvePageType, t, type MobileAsset, type MobileAssetIdentity, type MobileAssetManifestPage } from "@nibloft/shared";
 import { fileAccess } from "../../annotations.js";
 import type { AttachmentRow } from "../../attachments.js";
@@ -27,6 +27,47 @@ export async function assetIdentity(req: FastifyRequest, file: AttachmentRow): P
   const sha256 = await attachmentSha256(db, config.dataDir, file, size);
   if (!sha256 || !validDigest.test(sha256)) throw unavailableAsset();
   return { id, size, sha256, mediaType: mimeType };
+}
+
+type LegacyHashBudget = {
+  limit: ReturnType<FastifyInstance["createRateLimit"]>;
+  active: number;
+  accounts: Map<string, number>;
+};
+const hashBudgets = new WeakMap<DbLike, LegacyHashBudget>();
+
+/** Share legacy hashing limits across asset and annotation reads on this server. */
+export async function identifyAsset(req: FastifyRequest, reply: FastifyReply, file: AttachmentRow): Promise<MobileAssetIdentity> {
+  if (file.sha256) return assetIdentity(req, file);
+  const { server } = req;
+  let state = hashBudgets.get(server.db);
+  if (!state) {
+    state = {
+      limit: server.createRateLimit({ max: 8, timeWindow: "1 minute", keyGenerator: (request) => request.mobilePrincipal!.sessionId }),
+      active: 0,
+      accounts: new Map(),
+    };
+    hashBudgets.set(server.db, state);
+  }
+  const { id } = req.mobilePrincipal!.user;
+  const count = state.accounts.get(id) ?? 0;
+  const throttle = (retryAfter: number) => {
+    reply.header("retry-after", retryAfter);
+    throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"), { retryAfter });
+  };
+  if (state.active >= 4 || count >= 2) throttle(5);
+  state.active++;
+  state.accounts.set(id, count + 1);
+  try {
+    const budget = await state.limit(req);
+    if (!budget.isAllowed && budget.isExceeded) throttle(budget.ttlInSeconds);
+    return await assetIdentity(req, file);
+  } finally {
+    state.active--;
+    const remaining = state.accounts.get(id)! - 1;
+    if (remaining) state.accounts.set(id, remaining);
+    else state.accounts.delete(id);
+  }
 }
 
 export function assetEntry(file: Pick<AttachmentRow, "id" | "filename">, identity: MobileAssetIdentity, incarnation: string): MobileAsset {

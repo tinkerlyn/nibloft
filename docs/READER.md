@@ -104,7 +104,10 @@ answers 404, which a client can take as done).
 the current `annotation` in the body (with `deletedAt` set if it was deleted): show it, merge, or write again with the
 new `rev`. Without `baseRev`, the last write wins. Two exceptions keep replays harmless: a write identical to what is
 stored succeeds whatever `baseRev`, and deleting a deleted annotation succeeds. `PATCH` on a deleted annotation answers
-409 with its tombstone (use `PUT` to bring it back).
+409 with its tombstone. A legacy `PUT` can restore a retained tombstone. A `PUT` with a nonzero base against a missing
+annotation or one that reuses a known purged ID returns `409 target_deleted`. A supplied `fileSha` may describe an older
+anchor. When it matches the stored digest and the original is missing, the server returns `409 file_unavailable`. Device
+clients use the [mobile annotation contract](../apps/server/src/mobile/annotations/README.md).
 
 **Batches.** `POST …/annotations/batch` takes up to 200 operations, `{ "op": "put" | "patch" | "delete", "id", "body",
 "baseRev" }` (`body` as for the same request alone, `baseRev` for a delete), and applies them in order in one

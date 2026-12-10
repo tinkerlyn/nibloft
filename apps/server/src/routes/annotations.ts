@@ -34,6 +34,7 @@ import {
 import { attachmentSha256, pdfPageCount, pdfPageImage } from "../pdf.js";
 import { DocumentQueueFull } from "../document-tools.js";
 import type { DbLike } from "../db/index.js";
+import { fileStore } from "../files.js";
 import { assertUnlocked } from "../locks.js";
 import { workspaces } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -60,13 +61,14 @@ export const annotationRoutes: FastifyPluginAsync = async (app) => {
   }
 
   /** Rechecks the role and File lock after asynchronous hashing, in the annotation transaction. */
-  async function write<T>(userId: string, attachmentId: string, mutate: (tx: DbLike, ctx: WriteContext) => T) {
+  async function write<T>(userId: string, attachmentId: string, mutate: (tx: DbLike, ctx: WriteContext) => T, claimedFileShas: string[] = []) {
     const { attachment } = mayWrite(db, userId, attachmentId);
     const fileSha = await attachmentSha256(db, dataDir, attachment);
+    const originalMissing = fileSha !== null && claimedFileShas.includes(fileSha) && (await fileStore(dataDir).size(attachmentId)) === null;
     return db.transaction(
       (tx) => {
-        const { role } = mayWrite(tx, userId, attachmentId);
-        return mutate(tx, { userId, role, attachmentId, fileSha });
+        const { role, attachment: current } = mayWrite(tx, userId, attachmentId);
+        return mutate(tx, { userId, role, attachmentId, fileSha: current.sha256, originalMissing: originalMissing && current.sha256 === fileSha });
       },
       { behavior: "immediate" },
     );
@@ -158,14 +160,18 @@ export const annotationRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: Params }>("/attachments/:id/annotations/batch", async (req) => {
     const user = requireUser(req);
     const { operations } = parseBody(annotationBatchInput, req.body);
-    const results = await write(user.id, req.params.id, (tx, ctx) => applyAnnotationBatch(tx, ctx, operations));
+    const claimedFileShas = operations.flatMap(({ op, body }) =>
+      op === "put" && body && typeof body === "object" && "fileSha" in body && typeof body.fileSha === "string" ? [body.fileSha] : [],
+    );
+    const results = await write(user.id, req.params.id, (tx, ctx) => applyAnnotationBatch(tx, ctx, operations), claimedFileShas);
     return { results, cursor: annotationCursor(db) };
   });
 
   app.put<{ Params: AnnotationParams }>("/attachments/:id/annotations/:annotationId", async (req) => {
     const user = requireUser(req);
     const input = parseBody(annotationInput, req.body);
-    return { annotation: await write(user.id, req.params.id, (tx, ctx) => putAnnotation(tx, ctx, req.params.annotationId, input)) };
+    const claimedFileShas = input.fileSha === undefined ? [] : [input.fileSha];
+    return { annotation: await write(user.id, req.params.id, (tx, ctx) => putAnnotation(tx, ctx, req.params.annotationId, input), claimedFileShas) };
   });
 
   app.patch<{ Params: AnnotationParams }>("/attachments/:id/annotations/:annotationId", async (req) => {

@@ -171,6 +171,9 @@ The owning area names the device contract, where one exists. For outside routes,
 | `POST` | `/api/mobile/v1/catalog/changes` | Catalog | Device | Yes | [Catalog delta contract](../../changes/README.md). |
 | `POST` | `/api/mobile/v1/commands` | Commands | Device | No | Commands scope registration. |
 | `GET` | `/api/mobile/v1/commands/revisions` | Commands | Device | Yes | Commands scope registration. |
+| `GET` | `/api/mobile/v1/annotations` | Annotations | Device | Yes | [File annotation pages and deltas](../../annotations/README.md). |
+| `POST` | `/api/mobile/v1/annotations` | Annotations | Device | No | [Durable File annotation commands](../../annotations/README.md). |
+| `POST` | `/api/mobile/v1/annotations/batch` | Annotations | Device | No | [Durable File annotation batches](../../annotations/README.md). |
 | `POST` | `/api/mobile/v1/documents/changes` | Documents | Device | Yes | [Document change probes](../../documents/README.md). |
 | `GET` | `/api/mobile/v1/documents/snapshot` | Documents | Device | Yes | [Document snapshots](../../documents/README.md). |
 | `POST` | `/api/mobile/v1/documents/updates` | Documents | Device | No | [Durable Document updates](../../documents/README.md). |

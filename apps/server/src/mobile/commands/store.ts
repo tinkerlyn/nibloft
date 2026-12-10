@@ -39,16 +39,21 @@ function outcomeForError(id: string, error: unknown): MobileCommandOutcome {
   return refuse(id, "validation", error.message);
 }
 
-export function advanceCommandRetention(tx: DbLike, now: number) {
+export function commandRetention(tx: DbLike, now: number) {
   const { cutoff: saved } = tx.get<{ cutoff: number }>(sql`SELECT cutoff FROM mobile_command_retention WHERE id = 1`)!;
-  const cutoff = Math.max(saved, now - MOBILE_COMMAND_RETENTION_MS);
-  const { latest } = tx.get<{ latest: number | null }>(sql`
-    SELECT max(issued_at) AS latest FROM mobile_command_receipts WHERE issued_at <= ${cutoff}
+  return { saved, cutoff: Math.max(saved, now - MOBILE_COMMAND_RETENTION_MS) };
+}
+
+export function advanceCommandRetention(tx: DbLike, now: number) {
+  const { saved, cutoff } = commandRetention(tx, now);
+  const { commands, annotations } = tx.get<{ commands: number | null; annotations: number | null }>(sql`
+    SELECT
+      (SELECT max(issued_at) FROM mobile_command_receipts WHERE issued_at <= ${cutoff}) AS commands,
+      (SELECT max(issued_at) FROM mobile_annotation_receipts WHERE issued_at <= ${cutoff}) AS annotations
   `)!;
-  if (latest !== null) {
-    tx.run(sql`DELETE FROM mobile_command_receipts WHERE issued_at <= ${cutoff}`);
-  }
-  const expired = Math.max(latest ?? saved, expirePersonalReceipts(tx, cutoff) ?? saved);
+  if (commands !== null) tx.run(sql`DELETE FROM mobile_command_receipts WHERE issued_at <= ${cutoff}`);
+  if (annotations !== null) tx.run(sql`DELETE FROM mobile_annotation_receipts WHERE issued_at <= ${cutoff}`);
+  const expired = Math.max(commands ?? saved, annotations ?? saved, expirePersonalReceipts(tx, cutoff) ?? saved);
   if (expired > saved) tx.run(sql`UPDATE mobile_command_retention SET cutoff = ${expired} WHERE id = 1`);
   return cutoff;
 }

@@ -9,7 +9,7 @@ import {
   t,
 } from "@nibloft/shared";
 import { z } from "zod";
-import { sendAttachment, type AttachmentRow } from "../../attachments.js";
+import { sendAttachment } from "../../attachments.js";
 import { HttpError, parseBody } from "../../http.js";
 import type { MobileRouteScope } from "../access.js";
 import { catalogClockQuery, observeMobileWatermark, type CatalogClock } from "../changes/generation.js";
@@ -17,7 +17,7 @@ import { catalogPublicationError } from "../changes/publication.js";
 import { commandEffects } from "../commands/effects.js";
 import type { MobileArea } from "../index.js";
 import {
-  assetIdentity,
+  identifyAsset,
   assertAssetAccess,
   assertManifestPage,
   manifestPage,
@@ -63,31 +63,6 @@ export const mobileArea: MobileArea = {
       errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
     });
     const manifestLimit = rateLimit(30);
-    const legacyLimit = app.createRateLimit(rateLimit(8));
-    let activeHashes = 0;
-    const accountHashes = new Map<string, number>();
-    const identify = async (req: FastifyRequest, reply: FastifyReply, file: AttachmentRow) => {
-      if (file.sha256) return assetIdentity(req, file);
-      const { id } = req.mobilePrincipal!.user;
-      const count = accountHashes.get(id) ?? 0;
-      const throttle = (retryAfter: number) => {
-        reply.header("retry-after", retryAfter);
-        throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"), { retryAfter });
-      };
-      if (activeHashes >= 4 || count >= 2) throttle(5);
-      activeHashes++;
-      accountHashes.set(id, count + 1);
-      try {
-        const budget = await legacyLimit(req);
-        if (!budget.isAllowed && budget.isExceeded) throttle(budget.ttlInSeconds);
-        return await assetIdentity(req, file);
-      } finally {
-        activeHashes--;
-        const remaining = accountHashes.get(id)! - 1;
-        if (remaining) accountHashes.set(id, remaining);
-        else accountHashes.delete(id);
-      }
-    };
     const clock = db.$client.prepare<[], CatalogClock>(catalogClockQuery);
     function publish(reply: FastifyReply) {
       try {
@@ -104,7 +79,7 @@ export const mobileArea: MobileArea = {
       { bodyLimit: 1024, exposeHeadRoute: false, config: { rateLimit: manifestLimit, mobileScopes: [self("GET", "/api/pages/:id")] } },
       async (req, reply) => {
         const { incarnation, pageId, after } = parseBody(manifestRead, req.query);
-        const page = await manifestPage(req, incarnation, pageId, after, new Map(), (file) => identify(req, reply, file));
+        const page = await manifestPage(req, incarnation, pageId, after, new Map(), (file) => identifyAsset(req, reply, file));
         return publish(reply) ?? { incarnation, pages: [page] };
       },
     );
@@ -122,7 +97,7 @@ export const mobileArea: MobileArea = {
         const results = [];
         for (const { pageId, after } of pages) {
           try {
-            results.push(await manifestPage(req, incarnation, pageId, after, cellCache, (file) => identify(req, reply, file)));
+            results.push(await manifestPage(req, incarnation, pageId, after, cellCache, (file) => identifyAsset(req, reply, file)));
           } catch (error) {
             assetActor(db, req, incarnation);
             results.push(manifestRefusal(pageId, error));
@@ -153,7 +128,7 @@ export const mobileArea: MobileArea = {
       handler: async (req, reply) => {
         const { id, incarnation } = parseBody(downloadQuery, req.query);
         const file = assertAssetAccess(req, incarnation, id);
-        const identity = await identify(req, reply, file).catch((error: unknown) => {
+        const identity = await identifyAsset(req, reply, file).catch((error: unknown) => {
           assertAssetAccess(req, incarnation, id);
           throw error;
         });

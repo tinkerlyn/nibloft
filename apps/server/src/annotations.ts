@@ -38,7 +38,7 @@ import { getPageRole, requirePageRole } from "./permissions.js";
 /**
  * Annotations on attached files, for the file reader (web, and later a native app working offline). See
  * docs/READER.md. In short:
- * - ids come from the client, and writing one is an idempotent upsert: a device replays its outbox without fear;
+ * - ids come from the client, and identical browser writes on a live annotation are idempotent;
  * - each change gets the next number of the "annotations" counter (`seq`): GET …?since=<cursor> gives what changed
  *   after it, deletions as tombstones, kept TOMBSTONE_DAYS;
  * - `rev` grows on each change of an annotation; a client sending `baseRev` gets 409 (and the current version) when
@@ -116,7 +116,7 @@ function toAnnotation(r: AnnotationRow, names: Map<string, string>): FileAnnotat
   };
 }
 
-const toAnnotations = (db: DbLike, rows: AnnotationRow[]) => {
+export const toAnnotations = (db: DbLike, rows: AnnotationRow[]) => {
   const names = namesOf(
     db,
     rows.map((r) => r.createdBy),
@@ -124,11 +124,17 @@ const toAnnotations = (db: DbLike, rows: AnnotationRow[]) => {
   return rows.map((r) => toAnnotation(r, names));
 };
 
-export function getAnnotation(db: DbLike, attachmentId: string, id: string): FileAnnotation | null {
+export function getAnnotation(db: DbLike, attachmentId: string, id: string, maxAnchorBytes?: number): FileAnnotation | null {
   const row = db
     .select()
     .from(fileAnnotations)
-    .where(and(eq(fileAnnotations.id, id), eq(fileAnnotations.attachmentId, attachmentId)))
+    .where(
+      and(
+        eq(fileAnnotations.id, id),
+        eq(fileAnnotations.attachmentId, attachmentId),
+        maxAnchorBytes === undefined ? undefined : sql`octet_length(${fileAnnotations.anchor}) <= ${maxAnchorBytes}`,
+      ),
+    )
     .get();
   return row ? toAnnotations(db, [row])[0]! : null;
 }
@@ -179,6 +185,7 @@ export interface WriteContext {
   role: PageRole;
   attachmentId: string;
   fileSha: string | null;
+  originalMissing?: boolean;
 }
 
 const cannotAnnotate = () => new HttpError(403, "forbidden", t("error.cannotAnnotate"));
@@ -245,13 +252,16 @@ function save(db: DbLike, ctx: WriteContext, id: string, row: AnnotationRow | un
     .get();
 }
 
-/**
- * Creates or replaces an annotation (PUT). Sending the same thing again changes nothing (no new rev), whatever
- * `baseRev`: a replayed request succeeds. A deleted annotation comes back when written again.
- */
+/** Creates or replaces an annotation. A legacy PUT can restore a retained tombstone. */
 export function putAnnotation(db: DbLike, ctx: WriteContext, id: string, input: AnnotationInput): FileAnnotation {
   const row = rowOf(db, ctx, id);
   checkWrite(ctx, row);
+  if (!row && (input.baseRev || retiredAnnotationId(db, ctx.attachmentId, id))) {
+    throw new HttpError(409, "target_deleted", t("error.annotationConflict"));
+  }
+  if (ctx.originalMissing && input.fileSha === ctx.fileSha) {
+    throw new HttpError(409, "file_unavailable", t("error.fileBodyUnavailable"));
+  }
   checkAnchorSize(input.anchor);
   const fields: Fields = {
     kind: input.kind,
@@ -265,6 +275,10 @@ export function putAnnotation(db: DbLike, ctx: WriteContext, id: string, input: 
   if (row && !row.deletedAt && sameFields(row, fields)) return toAnnotations(db, [row])[0]!;
   if (row && input.baseRev !== undefined && input.baseRev !== row.rev) throw conflict(db, row);
   return toAnnotations(db, [save(db, ctx, id, row, { ...fields, deletedAt: null })])[0]!;
+}
+
+function retiredAnnotationId(db: DbLike, attachmentId: string, id: string) {
+  return db.get(sql`SELECT 1 FROM mobile_annotation_retired_ids WHERE attachment_id = ${attachmentId} AND annotation_id = ${id}`);
 }
 
 /** Changes some fields (PATCH). A deleted annotation answers 409 with its tombstone. */

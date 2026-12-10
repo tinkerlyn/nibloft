@@ -164,21 +164,25 @@ it("accounts for every registered route with a device owner or a legacy reason",
                 ? "Catalog"
                 : url.startsWith("/api/mobile/v1/commands")
                   ? "Commands"
-                  : url.startsWith("/api/mobile/v1/documents/")
-                    ? "Documents"
-                    : url.startsWith("/api/mobile/v1/personal/")
-                      ? "Personal"
-                      : url === "/api/mobile/v1/actions/revisions"
-                        ? "Actions"
-                        : undefined;
+                  : url.startsWith("/api/mobile/v1/annotations")
+                    ? "Annotations"
+                    : url.startsWith("/api/mobile/v1/documents/")
+                      ? "Documents"
+                      : url.startsWith("/api/mobile/v1/personal/")
+                        ? "Personal"
+                        : url === "/api/mobile/v1/actions/revisions"
+                          ? "Actions"
+                          : undefined;
         expect(entry?.credentials === "public" || devicePolicy(entry) !== undefined, key).toBe(true);
         expect(other.owner, key).toBe(owner);
         expect(other.role, key).toBe(owner === "Discovery" ? "Public" : owner === "Access" ? "Account" : "Device");
-        expect(other.online, key).toBe(
-          ["POST /api/mobile/v1/commands", "POST /api/mobile/v1/documents/updates"].includes(key)
-            ? "No"
-            : (personalInventory.find((route) => route.key === key)?.online ?? "Yes"),
-        );
+        const queueable = [
+          "POST /api/mobile/v1/commands",
+          "POST /api/mobile/v1/documents/updates",
+          "POST /api/mobile/v1/annotations",
+          "POST /api/mobile/v1/annotations/batch",
+        ];
+        expect(other.online, key).toBe(queueable.includes(key) ? "No" : (personalInventory.find((route) => route.key === key)?.online ?? "Yes"));
       }
     }
     expect(missing.sort()).toEqual([]);

@@ -12,6 +12,7 @@ const checkpointSchema = z.looseObject({
   incarnation: z.string().regex(/^[a-f0-9]{32}$/),
   seq: sequence,
   documentSeq: sequence.optional(),
+  annotationSeq: sequence.optional(),
   personal: sequence.optional(),
 });
 
@@ -21,8 +22,10 @@ export interface CatalogClock extends MobileCatalogClock {
 
 export const catalogClockQuery = "SELECT incarnation, seq, floor FROM mobile_catalog_clock";
 export const documentClockQuery = "SELECT CAST(seq AS TEXT) AS seq FROM mobile_document_clock WHERE id = 1";
+const annotationClockQuery = "SELECT CAST(seq AS TEXT) AS seq FROM mobile_annotation_clock WHERE id = 1";
 
-type Counter = "seq" | "documentSeq" | "personal";
+const additionalCounters = ["documentSeq", "annotationSeq", "personal"] as const;
+type Counter = "seq" | (typeof additionalCounters)[number];
 const observers = new WeakMap<Database.Database, (watermark: MobileCatalogClock, counter: Counter) => void>();
 let warnedDirectorySync = false;
 
@@ -83,16 +86,20 @@ export function startMobileGeneration(sqlite: Database.Database, dbFile: string)
   const documentClock = sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'mobile_document_clock'").get()
     ? sqlite.prepare<[], { seq: string }>(documentClockQuery)
     : undefined;
-  const currentClocks = () => ({ ...clock.get()!, documentSeq: documentClock?.get()?.seq, personal: personalSequence(sqlite) });
+  const annotationClock = sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'mobile_annotation_clock'").get()
+    ? sqlite.prepare<[], { seq: string }>(annotationClockQuery)
+    : undefined;
+  const currentClocks = () => ({
+    ...clock.get()!,
+    documentSeq: documentClock?.get()?.seq,
+    annotationSeq: annotationClock?.get()?.seq,
+    personal: personalSequence(sqlite),
+  });
   type Checkpoint = z.infer<typeof checkpointSchema>;
-  const save = ({ documentSeq, personal, ...next }: Checkpoint): Checkpoint => {
-    const checkpoint = {
-      ...next,
-      ...(documentSeq && documentSeq !== "0" ? { documentSeq } : {}),
-      ...(personal && personal !== "0" ? { personal } : {}),
-    };
-    if (file) writeCheckpoint(file, checkpoint);
-    return checkpoint;
+  const save = (next: Checkpoint): Checkpoint => {
+    for (const key of additionalCounters) if (next[key] === "0") delete next[key];
+    if (file) writeCheckpoint(file, next);
+    return next;
   };
   let checkpoint = sqlite
     .transaction(() => {
@@ -106,21 +113,23 @@ export function startMobileGeneration(sqlite: Database.Database, dbFile: string)
         (previous !== null &&
           (previous.incarnation !== current.incarnation ||
             BigInt(previous.seq) > BigInt(current.seq) ||
-            (current.documentSeq !== undefined && BigInt(previous.documentSeq ?? "0") > BigInt(current.documentSeq)) ||
-            (current.personal !== undefined && BigInt(previous.personal ?? "0") > BigInt(current.personal))));
+            additionalCounters.some((key) => current[key] !== undefined && BigInt(previous[key] ?? "0") > BigInt(current[key]))));
       const { changes } = sqlite
         .prepare("UPDATE sync_instance SET incarnation = ?, rotated_at = ?, rotate_on_start = 0 WHERE id = 1 AND (rotate_on_start = 1 OR ? = 1)")
         .run(randomBytes(16).toString("hex"), Date.now(), Number(rollback || process.env.NIBLOFT_ROTATE_SYNC_INCARNATION === "1"));
       if (file && !seen) sqlite.prepare("UPDATE sync_instance SET mobile_checkpoint_seen = 1 WHERE id = 1").run();
       if (changes) return save({ ...current, incarnation: clock.get()!.incarnation });
       if (previous && previous !== "unreadable") {
-        if (
-          previous.seq === current.seq &&
-          (current.documentSeq === undefined || (previous.documentSeq ?? "0") === current.documentSeq) &&
-          (current.personal === undefined || (previous.personal ?? "0") === current.personal)
-        )
+        if (previous.seq === current.seq && additionalCounters.every((key) => current[key] === undefined || (previous[key] ?? "0") === current[key])) {
           return previous;
-        return save({ ...previous, ...current, documentSeq: current.documentSeq ?? previous.documentSeq, personal: current.personal ?? previous.personal });
+        }
+        return save({
+          ...previous,
+          ...current,
+          documentSeq: current.documentSeq ?? previous.documentSeq,
+          annotationSeq: current.annotationSeq ?? previous.annotationSeq,
+          personal: current.personal ?? previous.personal,
+        });
       }
       return save(current);
     })
@@ -169,6 +178,13 @@ export function observeMobileWatermark(db: Db, watermark: MobileCatalogClock, pe
 
 export function observeMobileDocumentWatermark(db: Db, watermark: MobileCatalogClock): void {
   observers.get(db.$client)?.(watermark, "documentSeq");
+}
+
+export function observeMobileAnnotationWatermark(db: Db, incarnation: string): void {
+  const observe = observers.get(db.$client);
+  if (!observe) return;
+  const { seq } = db.$client.prepare<[], { seq: string }>(annotationClockQuery).get()!;
+  observe({ incarnation, seq }, "annotationSeq");
 }
 
 /** Set on the exported copy so even a restore onto a new machine rotates before opening requests. */

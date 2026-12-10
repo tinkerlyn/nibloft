@@ -65,6 +65,7 @@ export * from "./mobile-changes.js";
 export * from "./mobile-commands.js";
 export * from "./mobile-documents.js";
 export * from "./mobile-assets.js";
+export * from "./mobile-annotations.js";
 export * from "./mobile-personal.js";
 export * from "./mobile-actions.js";
 

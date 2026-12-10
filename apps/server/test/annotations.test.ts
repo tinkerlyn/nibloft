@@ -3,14 +3,17 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import type { ServerResponse } from "node:http";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { attachments, fileAnnotations } from "../src/db/schema.js";
 import { purgeAnnotationTombstones } from "../src/annotations.js";
 import { withDocumentTool } from "../src/document-tools.js";
+import { fileStore } from "../src/files.js";
 import { pdfPageCacheDir } from "../src/pdf.js";
+import * as pdfTools from "../src/pdf.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { pauseAfter } from "./mobile-sharing-fixtures.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -83,9 +86,68 @@ beforeEach(async () => {
   page = await boris.createPage(space, "Statistiques");
   file = await upload(boris, page, "cours.pdf", "application/pdf", fixture("rent.pdf"));
 });
-afterEach(() => app.close());
+afterEach(() => {
+  vi.restoreAllMocks();
+  return app.close();
+});
 
 describe("annotations of a file", () => {
+  it("uses the current attachment digest committed after legacy hashing", async () => {
+    app.db.update(attachments).set({ sha256: null }).where(eq(attachments.id, file)).run();
+    const hash = pdfTools.attachmentSha256;
+    const wait = pauseAfter((args: Parameters<typeof hash>) => hash(...args));
+    vi.spyOn(pdfTools, "attachmentSha256").mockImplementationOnce((...args) => wait.run(args));
+    const pending = boris.put(url(randomUUID()), note());
+    await wait.started;
+    const liveSha = "a".repeat(64);
+    try {
+      expect(app.db.select({ sha256: attachments.sha256 }).from(attachments).where(eq(attachments.id, file)).get()?.sha256).toBe(
+        createHash("sha256").update(fixture("rent.pdf")).digest("hex"),
+      );
+      app.db.update(attachments).set({ sha256: liveSha }).where(eq(attachments.id, file)).run();
+    } finally {
+      wait.resume();
+    }
+    const result = await pending;
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json().annotation.fileSha).toBe(liveSha);
+  });
+
+  it("preserves historical digests and identical PUT replays for browser and API tokens", async () => {
+    const olderSha = "1".repeat(64);
+    const id = randomUUID();
+    const oldAnchor = note({ fileSha: olderSha, baseRev: 0 });
+    const first = await boris.put(url(id), oldAnchor);
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json().annotation).toMatchObject({ fileSha: olderSha, rev: 1 });
+    expect((await boris.put(url(id), oldAnchor)).json()).toEqual(first.json());
+    const webBatch = await boris.post(url() + "/batch", { operations: [{ op: "put", id, body: oldAnchor }] });
+    expect(webBatch.json().results).toMatchObject([{ status: 200, annotation: { fileSha: olderSha, rev: 1 } }]);
+
+    const made = await boris.post("/api/tokens", { name: "Reader integration", workspaceIds: [space], readOnly: false, expiresInDays: null });
+    expect(made.statusCode, made.body).toBe(200);
+    const auth = { authorization: `Bearer ${made.json().token}` };
+    const apiId = randomUUID();
+    const apiFirst = await app.inject({ method: "PUT", url: url(apiId), payload: oldAnchor, headers: auth });
+    expect(apiFirst.statusCode, apiFirst.body).toBe(200);
+    expect(apiFirst.json().annotation).toMatchObject({ fileSha: olderSha, rev: 1 });
+    const apiReplay = await app.inject({ method: "PUT", url: url(apiId), payload: oldAnchor, headers: auth });
+    expect(apiReplay.statusCode, apiReplay.body).toBe(200);
+    expect(apiReplay.json()).toEqual(apiFirst.json());
+  });
+
+  it("reports an unavailable original when a browser PUT claims its stored digest", async () => {
+    const fileSha = createHash("sha256").update(fixture("rent.pdf")).digest("hex");
+    await fileStore(app.config.dataDir).remove(file);
+    const id = randomUUID();
+    const upload = await boris.put(url(id), note({ fileSha }));
+    expect(upload.statusCode, upload.body).toBe(409);
+    expect(upload.json().error).toBe("file_unavailable");
+    const result = await boris.post(url() + "/batch", { operations: [{ op: "put", id, body: note({ fileSha }) }] });
+    expect(result.json().results).toMatchObject([{ id, status: 409, error: "file_unavailable" }]);
+    expect((await boris.put(url(id), note())).statusCode).toBe(200);
+  });
+
   it("creates with the client's id, replays without change, updates, patches and deletes with a tombstone", async () => {
     const id = randomUUID();
     const created = await boris.put(url(id), highlight({ comment: "À retenir" }));

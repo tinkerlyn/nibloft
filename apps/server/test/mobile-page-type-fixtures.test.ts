@@ -634,10 +634,8 @@ async function captureAnnotations(guest: Client) {
   purgeAnnotationTombstones(app.db, Date.now() + (TOMBSTONE_DAYS + 1) * 86_400_000);
   const expiredCursor = read(await guest.get(annotationPath + "?since=" + before.cursor), annotationGet);
   expect(expiredCursor.full).toBe(true);
-  // An old nonzero baseRev no longer fences PUT after the row's tombstone is gone.
   const stalePut = annotationInput.parse({ ...note, baseRev: 1 });
-  const recreated = read(await guest.put(annotationPath + "/" + id(302), stalePut), z.object({ annotation: annotationSchema }));
-  expect(recreated.annotation).toMatchObject({ id: id(302), rev: 1, deletedAt: null });
+  const stalePutAnswer = problem(await guest.put(annotationPath + "/" + id(302), stalePut), 409, "target_deleted");
   return {
     attachmentPath,
     annotationPath,
@@ -648,7 +646,7 @@ async function captureAnnotations(guest: Client) {
     delta,
     full,
     expiredCursor,
-    stalePutAfterPurge: { body: stalePut, answer: recreated },
+    stalePutAfterPurge: { body: stalePut, answer: stalePutAnswer },
   };
 }
 

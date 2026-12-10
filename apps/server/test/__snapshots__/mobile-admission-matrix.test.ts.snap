@@ -30,6 +30,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "DELETE /api/mobile/v1/account",
     "GET /api/mobile/v1/account/preferences",
     "GET /api/mobile/v1/actions/revisions",
+    "GET /api/mobile/v1/annotations",
     "GET /api/mobile/v1/assets/download",
     "GET /api/mobile/v1/assets/manifest",
     "GET /api/mobile/v1/assets/uploads",
@@ -48,6 +49,8 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "PATCH /api/mobile/v1/assets/uploads",
     "POST /api/mobile/v1/account/step-up/exchange",
     "POST /api/mobile/v1/account/step-up/start",
+    "POST /api/mobile/v1/annotations",
+    "POST /api/mobile/v1/annotations/batch",
     "POST /api/mobile/v1/assets/manifest",
     "POST /api/mobile/v1/assets/uploads",
     "POST /api/mobile/v1/assets/uploads/finalize",
@@ -1266,6 +1269,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "viewer",
     "target": "self",
   },
+  "GET /api/mobile/v1/annotations": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/attachments/:id/annotations",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
   "GET /api/mobile/v1/assets/download": {
     "credentials": "device",
     "guests": {
@@ -2155,6 +2171,32 @@ exports[`snapshots device admission and every registered declaration > declared 
     "guests": {
       "method": "POST",
       "route": "/api/auth/2fa/setup",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/annotations": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/attachments/:id/annotations/batch",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/annotations/batch": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/attachments/:id/annotations/batch",
     },
     "kind": "account",
     "methods": [
@@ -3118,6 +3160,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/import/files",
     "GET /api/mobile/v1/account/preferences",
     "GET /api/mobile/v1/actions/revisions",
+    "GET /api/mobile/v1/annotations",
     "GET /api/mobile/v1/assets/download",
     "GET /api/mobile/v1/assets/manifest",
     "GET /api/mobile/v1/assets/uploads",
@@ -3150,6 +3193,8 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/import/files/:id/undo",
     "POST /api/mobile/v1/account/step-up/exchange",
     "POST /api/mobile/v1/account/step-up/start",
+    "POST /api/mobile/v1/annotations",
+    "POST /api/mobile/v1/annotations/batch",
     "POST /api/mobile/v1/assets/manifest",
     "POST /api/mobile/v1/assets/uploads",
     "POST /api/mobile/v1/assets/uploads/finalize",
