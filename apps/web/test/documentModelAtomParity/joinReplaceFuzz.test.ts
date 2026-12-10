@@ -1,7 +1,19 @@
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { writeFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
-import { apply, bindDocument, clone, listBackspace, schema, serialized, webPeer, type FakeView } from "../documentModelHarness";
+import {
+  apply,
+  bindDocument,
+  clone,
+  deleteFromHandle,
+  deleteKey,
+  listBackspace,
+  schema,
+  serialized,
+  trailingNodePlugins,
+  webPeer,
+  type FakeView,
+} from "../documentModelHarness";
 import type { EditIntent } from "../../../../packages/document-model/src/index";
 import {
   canon,
@@ -22,7 +34,10 @@ import {
   type R,
 } from "./gen";
 
-vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
+vi.hoisted(() => {
+  vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } });
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+});
 
 const SEEDS = Number(process.env.JSEEDS ?? 60);
 const START = Number(process.env.JSTART ?? 1);
@@ -38,13 +53,14 @@ function compare(
   web: (view: FakeView) => boolean,
   r: R,
   exactItems = false,
+  trailingParagraph = false,
 ) {
   const base = serialized(docNode, 19);
   const original = originalNodes(base);
   const n = clone(base, 20);
   const w = clone(base, 21);
-  const model = bindDocument(frag(n));
-  const view = webPeer(w);
+  const model = bindDocument(frag(n), undefined, { trailingParagraph });
+  const view = webPeer(w, trailingParagraph ? trailingNodePlugins : []);
   const fail = (kind: string, detail: unknown) => failures.push({ ...meta, kind, detail });
   try {
     const result = apply(model, native(model));
@@ -101,6 +117,70 @@ function compare(
 const para = (c: PMNode[]) => schema.node("paragraph", null, c);
 const heading = (c: PMNode[]) => schema.node("heading", { level: 2 }, c);
 const plain = (t: string) => para([schema.text(t)]);
+const quote = (...nodes: PMNode[]) => schema.node("blockquote", { color: "red" }, nodes);
+
+function quoteFuzzCases(a: PMNode, b: PMNode, context: number, extra: boolean) {
+  const wrap = (nodes: PMNode[]) => {
+    if (context === 0) return nodes;
+    if (context === 1) return [plain("lead"), ...nodes, plain("tail")];
+    if (context === 2) return [quote(...nodes)];
+    return [schema.node("bulletList", null, schema.node("listItem", null, [plain("lead"), ...nodes]))];
+  };
+  const target = context === 1 || context === 3 ? 1 : 0;
+  const quoted = extra ? quote(a, b) : quote(a);
+  return [
+    { op: "liftQuote", nodes: wrap([quoted]), touched: [target], target, key: "Backspace" },
+    { op: "moveIntoQuote", nodes: wrap([quoted, b]), touched: [target, target + 1 + Number(extra)], target: target + 1 + Number(extra), key: "Backspace" },
+    { op: "moveLastParagraphIntoQuoteOnPage", nodes: [quoted, b], touched: [0, 1 + Number(extra)], target: 1 + Number(extra), key: "Backspace" },
+    { op: "deleteQuotedParagraph", nodes: wrap([quoted]), touched: [target], target, key: "handle" },
+    ...(a.content.size ? [{ op: "deleteQuotedSelection", nodes: wrap([quoted]), touched: [target], target, key: "Delete" } as const] : []),
+  ] as const;
+}
+
+test(`blockquote command fuzz (${SEEDS} seeds from ${START})`, () => {
+  const failures: Failure[] = [];
+  const stats: Record<string, number> = {};
+  for (let seed = START; seed < START + SEEDS; seed++) {
+    const r = rng(seed * 2654435761 + 149);
+    const a = inline(r);
+    const b = inline(r);
+    const ctx = r.int(4);
+    const extra = r.chance(0.5);
+    for (const { op, nodes, touched, target, key } of quoteFuzzCases(para(a.nodes), para(b.nodes), ctx, extra)) {
+      stats[op] = (stats[op] ?? 0) + 1;
+      compare(
+        failures,
+        { seed, op, shape: `ctx${ctx} extra=${extra} ${a.label} / ${b.label}` },
+        schema.node("doc", null, nodes),
+        [...touched],
+        (model) => {
+          const block = nativeTextblocks(model.project().blocks)[target];
+          if (key === "Backspace") return { type: "backspaceAtBlockStart", block: block.ref };
+          if (key === "handle") return { type: "deleteBlock", block: block.ref };
+          return {
+            type: "replaceText",
+            range: { from: { block: block.ref, offset: 0 }, to: { block: block.ref, offset: block.length } },
+            text: "",
+          };
+        },
+        (view) => {
+          const start = textblockStart(view.state.doc, target);
+          const node = view.state.doc.resolve(start).parent;
+          if (key === "handle") {
+            deleteFromHandle(view, node, start - 1);
+            return true;
+          }
+          return deleteKey(view, key, start, key === "Delete" ? start + node.content.size : start);
+        },
+        r,
+        true,
+        op === "moveLastParagraphIntoQuoteOnPage",
+      );
+    }
+  }
+  process.stderr.write(`\nBLOCKQUOTE ${JSON.stringify({ ...stats, failures: failures.length })}\n`);
+  expect(failures.slice(0, 5)).toEqual([]);
+}, 3_600_000);
 
 test(`join / backspace / replaceText fuzz (${SEEDS} seeds from ${START})`, () => {
   const failures: Failure[] = [];

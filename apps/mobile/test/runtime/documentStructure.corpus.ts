@@ -2,6 +2,7 @@ import * as Y from "yjs";
 import { bindDocument } from "../../src/reuse/document";
 import { body, check, close, equalBytes, load, paragraph, rememberItems, snapshot, xml } from "./documentFixtures";
 import {
+  blockquoteScenarios,
   expectedRemovedCharacters,
   expectedRemovedNodes,
   emptyJoinScenarios,
@@ -61,7 +62,8 @@ function exercise(scenario: Scenario, payload: Payload) {
   const initial = Y.encodeStateAsUpdate(source);
   const vector = Y.encodeStateVector(source);
   const native = load(initial, 20);
-  const model = bindDocument(body(native));
+  const options = { trailingParagraph: scenario.trailingParagraph };
+  const model = bindDocument(body(native), undefined, options);
   let protectedItems = 0;
   let lostItems = 0;
   const projections: { path: string; preflight: string; merged: string }[] = [];
@@ -77,7 +79,7 @@ function exercise(scenario: Scenario, payload: Payload) {
         if (!items.length) continue;
         const verify = rememberItems(items);
         const peerDelta = Y.encodeStateAsUpdate(author, vector);
-        const control = bindDocument(body(author));
+        const control = bindDocument(body(author), undefined, options);
         let preflight: string;
         try {
           const before = Y.encodeStateAsUpdate(author);
@@ -132,7 +134,7 @@ function exercise(scenario: Scenario, payload: Payload) {
 }
 
 export const documentStructureCases = defineCorpus("Document model", (test) => {
-  for (const scenario of structureScenarios) {
+  for (const scenario of [...structureScenarios, ...blockquoteScenarios]) {
     for (const payload of ["attribute", "child", "mark", "partial mark"] as const) {
       test(`structural identity / ${scenario.name} with a peer's unknown ${payload}`, () => exercise(scenario, payload));
     }

@@ -1,9 +1,11 @@
 import { Fragment, Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { joinBackward } from "@tiptap/pm/commands";
+import { EditorState, NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { simpleDiff } from "lib0/diff";
 import * as Y from "yjs";
 import { attributesReason, offsetIsValid, touchesProtected, type BlockRef, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
-import { markAttrs, newElement, newChildren } from "./wire";
+import { decodePosition, markAttrs, newElement, newChildren } from "./wire";
 
 export type EditIntent =
   | { type: "replaceText"; range: TextRange; text: string }
@@ -859,7 +861,289 @@ function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Ent
   };
 }
 
-export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock): Plan {
+function quoteEdit(
+  fragment: Y.XmlFragment,
+  inspection: Inspection,
+  entry: Entry,
+  type: "deleteBlock" | "backspaceAtBlockStart",
+  read: ReadBlock,
+  trailingParagraph: boolean,
+): Plan | undefined {
+  const holder = inspection.parents.get(entry.parent);
+  const previous = (holder?.children ?? inspection.roots)[entry.index - 1];
+  const quote = type === "deleteBlock" && entry.view.name === "blockquote" ? entry : type === "deleteBlock" || entry.index === 0 ? holder : previous;
+  if (quote?.view.name !== "blockquote") return;
+  if (!entry.clean || !quote.clean) return "protected-content";
+  read(quote);
+  if (type === "backspaceAtBlockStart" && entry.index === 0) {
+    let first = entry;
+    for (let parent = holder; parent && first.index === 0; parent = inspection.parents.get(first.parent)) first = parent;
+    const siblings = inspection.parents.get(first.parent)?.children ?? inspection.roots;
+    const before = siblings[first.index - 1];
+    if (before && !before.clean) return "protected-content";
+  }
+
+  // Use the web's transform on a read-only document. Keep unknown siblings
+  // as placeholders, so the transform cannot copy or remove their content.
+  const protectedNodes = new Set<ProseMirrorNode>();
+  function content(entries: readonly Entry[], parent: ProseMirrorNode): Fragment {
+    let match = parent.type.contentMatch;
+    return Fragment.fromArray(
+      entries.map((child) => {
+        let node = child.clean;
+        if (!node && child.view.kind === "block") {
+          const wrapper = schema.nodes[child.view.name].create(child.view.attrs);
+          node = wrapper.copy(content(child.children, wrapper));
+        }
+        if (!node) {
+          const actual = Object.hasOwn(schema.nodes, child.view.name) ? schema.nodes[child.view.name] : undefined;
+          const fallback = actual && match.matchType(actual) ? actual : match.defaultType!;
+          node = fallback.createAndFill()!;
+          // A placeholder must have its own identity.
+          node = fallback.create(node.attrs, node.content);
+          protectedNodes.add(node);
+        }
+        match = match.matchType(node.type) ?? match;
+        return node;
+      }),
+    );
+  }
+  const root = schema.topNodeType.create();
+  const doc = root.copy(content(inspection.roots, root));
+  const path = [entry.index];
+  for (let ancestor = holder; ancestor; ancestor = inspection.parents.get(ancestor.parent)) path.unshift(ancestor.index);
+  let node = doc;
+  let pos = -1;
+  for (const index of path) {
+    pos++;
+    for (let i = 0; i < index; i++) pos += node.child(i).nodeSize;
+    node = node.child(index);
+  }
+  const selection = type === "backspaceAtBlockStart" ? TextSelection.create(doc, pos + 1) : NodeSelection.create(doc, pos);
+  const state = EditorState.create({ doc, selection });
+  let tr = state.tr;
+  if (type === "deleteBlock") tr.delete(pos, pos + node.nodeSize);
+  else if (
+    !joinBackward(state, (result) => {
+      tr = result;
+    })
+  )
+    return "unsupported-structure";
+  if (trailingParagraph && tr.doc.lastChild?.type !== schema.nodes.paragraph) {
+    tr.insert(tr.doc.content.size, schema.nodes.paragraph.create());
+  }
+
+  const plan = planQuoteChildren(fragment, inspection.roots, doc, tr.doc, protectedNodes, read);
+  if (!plan) return "protected-content";
+  return () => {
+    plan();
+    const { $head } = tr.selection;
+    if (!$head.parent.isTextblock) return;
+    let y: Y.XmlFragment = fragment;
+    for (let depth = 0; depth < $head.depth; depth++) {
+      const child = y.get($head.index(depth));
+      if (!(child instanceof Y.XmlElement)) return;
+      y = child;
+    }
+    return caret(y as Y.XmlElement, $head.parentOffset);
+  };
+}
+
+function hiddenInQuote(fragment: Y.XmlFragment, inspection: Inspection, ref: BlockRef) {
+  const position = decodePosition(ref);
+  const id = position?.type;
+  const store = fragment.doc?.store;
+  if (!id || position.item || !store || id.clock >= Y.getState(store, id.client)) return false;
+  const item = Y.getItem(store, id);
+  if (item.deleted || !(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) return false;
+  for (let parent = item.content.type.parent; parent instanceof Y.XmlElement; parent = parent.parent) {
+    if (parent.nodeName === "blockquote" && inspection.parents.get(parent)?.view.kind === "opaque-block") return true;
+  }
+  return false;
+}
+
+function planQuoteChildren(
+  parent: Y.XmlFragment,
+  entries: readonly Entry[],
+  before: ProseMirrorNode,
+  after: ProseMirrorNode,
+  protectedNodes: ReadonlySet<ProseMirrorNode>,
+  read: ReadBlock,
+): (() => void) | null {
+  const selected = matchQuoteChildren(entries, before, after);
+  const retained = new Set(selected.map((match) => match?.from));
+  const writes: (() => void)[] = [];
+  for (let from = entries.length - 1; from >= 0; from--) {
+    if (retained.has(from)) continue;
+    if (!entries[from].clean) return null;
+    read(entries[from]);
+    writes.push(() => parent.delete(from, 1));
+  }
+  for (const [to, match] of selected.entries()) {
+    const node = after.child(to);
+    if (!match) {
+      // The transform does not duplicate nodes. The removal and update
+      // checks already require every bare placeholder to keep its old item.
+      let protectedChild = false;
+      node.descendants((child) => {
+        if (protectedNodes.has(child)) protectedChild = true;
+        return !protectedChild;
+      });
+      if (protectedChild) return null;
+      const y = newElement(node);
+      writes.push(() => parent.insert(to, [y]));
+      continue;
+    }
+    if (!match.update) continue;
+    const old = before.child(match.from);
+    const entry = entries[match.from];
+    if (entry.view.kind === "opaque-block" || (node.isTextblock && !entry.clean)) return null;
+    const y = entry.y as Y.XmlElement;
+    read(entry, node.isTextblock ? "subtree" : "attributes");
+    const update = node.isTextblock ? reconcileInline(entry, node) : planQuoteChildren(y, entry.children, old, node, protectedNodes, read);
+    if (!update) return null;
+    writes.push(() => {
+      writeAttributes(y, node);
+      update();
+    });
+  }
+  return () => writes.forEach((write) => write());
+}
+
+/** Match block siblings in the same order as y-tiptap. The quote commands preserve the order of mapped siblings. */
+function matchQuoteChildren(entries: readonly Entry[], before: ProseMirrorNode, after: ProseMirrorNode) {
+  const selected = Array<{ from: number; update: boolean } | undefined>(after.childCount).fill(undefined);
+  const indices = new Map<ProseMirrorNode, number>();
+  after.forEach((node, _, index) => indices.set(node, index));
+  const anchors = entries.flatMap((_, from) => {
+    const to = indices.get(before.child(from));
+    return to === undefined ? [] : [{ from, to }];
+  });
+  const compatible = (from: number, to: number) => entries[from].view.name === after.child(to).type.name;
+  if (anchors.length >= 2 && anchors.some(({ from, to }) => from !== to)) {
+    const select = (from: number, to: number) => {
+      const entry = entries[from];
+      const node = after.child(to);
+      const untouchedOpaque = !entry.clean && before.child(from) === node;
+      selected[to] = { from, update: !untouchedOpaque && !equalQuoteBlock(entry, node) };
+    };
+    let from = 0;
+    let to = 0;
+    for (const anchor of [...anchors, { from: entries.length, to: after.childCount }]) {
+      for (; from < anchor.from && to < anchor.to; from++, to++) if (compatible(from, to)) select(from, to);
+      if (anchor.to < after.childCount) select(anchor.from, anchor.to);
+      from = anchor.from + 1;
+      to = anchor.to + 1;
+    }
+    return selected;
+  }
+
+  const equal = (from: number, to: number) => {
+    const old = before.child(from);
+    const next = after.child(to);
+    return old === next || equalQuoteBlock(entries[from], next);
+  };
+  let left = 0;
+  while (left < Math.min(entries.length, after.childCount) && equal(left, left)) {
+    selected[left] = { from: left, update: false };
+    left++;
+  }
+  let oldEnd = entries.length - 1;
+  let newEnd = after.childCount - 1;
+  while (left < Math.min(oldEnd, newEnd) && equal(oldEnd, newEnd)) selected[newEnd--] = { from: oldEnd--, update: false };
+  while (left <= oldEnd && left <= newEnd) {
+    const matchLeft = compatible(left, left);
+    const matchRight = compatible(oldEnd, newEnd);
+    const preferRight = matchLeft && matchRight && prefersQuoteRight(entries[left], after.child(left), entries[oldEnd], after.child(newEnd));
+    if (matchRight && (!matchLeft || preferRight)) selected[newEnd--] = { from: oldEnd--, update: true };
+    else {
+      if (matchLeft) selected[left] = { from: left, update: true };
+      left++;
+    }
+  }
+  return selected;
+}
+
+function equalWireAttrs(actual: Record<string, unknown>, expected: Record<string, unknown>) {
+  const keys = Object.keys(expected).filter((key) => expected[key] !== null);
+  return keys.length === Object.values(actual).filter((value) => value !== null).length && keys.every((key) => actual[key] === expected[key]);
+}
+
+function equalQuoteInline(segment: Segment, group: Fragment) {
+  const first = group.firstChild!;
+  if (segment.kind === "atom") {
+    return (
+      segment.node === first ||
+      (segment.node?.type === first.type && segment.y instanceof Y.XmlElement && equalWireAttrs(segment.y.getAttributes(), first.attrs))
+    );
+  }
+  if (!first.isText) return false;
+  const runs = segment.y.toDelta() as { insert: string; attributes?: Record<string, Record<string, unknown>> }[];
+  return (
+    runs.length === group.childCount &&
+    runs.every(({ insert, attributes }, index) => {
+      const node = group.child(index);
+      const marks = Object.entries(attributes ?? {});
+      return (
+        insert === node.text &&
+        marks.length === node.marks.length &&
+        marks.every(([key, attrs]) => {
+          const mark = node.marks.find((mark) => mark.type.name === key.replace(/--[A-Za-z0-9+/]{8}$/, ""));
+          return mark && equalWireAttrs(attrs, mark.attrs);
+        })
+      );
+    })
+  );
+}
+
+function equalQuoteBlock(entry: Entry, node: ProseMirrorNode): boolean {
+  if (entry.clean?.type !== node.type || !equalWireAttrs((entry.y as Y.XmlElement).getAttributes(), node.attrs)) return false;
+  if (node.isTextblock) {
+    const groups = inlineGroups(node.content);
+    return entry.segments.length === groups.length && entry.segments.every((segment, index) => equalQuoteInline(segment, groups[index]));
+  }
+  return (
+    entry.children.length === node.childCount &&
+    entry.children.every((child, index) => {
+      const next = node.child(index);
+      return child.clean === next || equalQuoteBlock(child, next);
+    })
+  );
+}
+
+function prefersQuoteRight(left: Entry, leftNode: ProseMirrorNode, right: Entry, rightNode: ProseMirrorNode) {
+  const score = (entry: Entry, node: ProseMirrorNode) => {
+    const groups = node.isTextblock ? inlineGroups(node.content) : null;
+    const oldCount = groups ? entry.segments.length : entry.children.length;
+    const newCount = groups?.length ?? node.childCount;
+    let mapped = false;
+    const equal = (from: number, to: number) => {
+      if (groups) {
+        const segment = entry.segments[from];
+        if (segment.kind === "atom" && segment.node === groups[to].firstChild) mapped = true;
+        return equalQuoteInline(segment, groups[to]);
+      }
+      const child = entry.children[from];
+      const next = node.child(to);
+      if (child.clean === next) {
+        mapped = true;
+        return true;
+      }
+      return equalQuoteBlock(child, next);
+    };
+    const limit = Math.min(oldCount, newCount);
+    let start = 0;
+    let end = 0;
+    while (start < limit && equal(start, start)) start++;
+    while (start + end < limit && equal(oldCount - end - 1, newCount - end - 1)) end++;
+    return { mapped, count: start + end };
+  };
+  const a = score(left, leftNode);
+  const b = score(right, rightNode);
+  return a.mapped === b.mapped ? b.count > a.count : b.mapped;
+}
+
+export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock, trailingParagraph = false): Plan {
   if ("range" in intent) return rangeEdit(inspection, intent, read);
   if (intent.type === "insertListItem") return insertListItem(inspection, intent, read);
   if (intent.type === "insertBlock") {
@@ -878,7 +1162,10 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
     };
   }
   const entry = inspection.entries.get(intent.block);
-  if (!entry) return "missing-block";
+  if (!entry) {
+    const quoteCommand = intent.type === "deleteBlock" || intent.type === "backspaceAtBlockStart";
+    return quoteCommand && hiddenInQuote(fragment, inspection, intent.block) ? "protected-content" : "missing-block";
+  }
   if (entry.view.kind === "opaque-block") return "protected-content";
   read(entry, intent.type === "setBlockAttribute" && entry.view.kind === "block" ? "attributes" : "subtree");
   switch (intent.type) {
@@ -895,9 +1182,11 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
       return next ? join(inspection, entry, next, read) : "missing-block";
     }
     case "deleteBlock":
-      return deleteBlock(fragment, inspection, entry, read);
+      return quoteEdit(fragment, inspection, entry, intent.type, read, trailingParagraph) ?? deleteBlock(fragment, inspection, entry, read);
     case "backspaceAtBlockStart": {
       if (entry.view.kind !== "text-block") return "unsupported-structure";
+      const quotePlan = quoteEdit(fragment, inspection, entry, intent.type, read, trailingParagraph);
+      if (quotePlan !== undefined) return quotePlan;
       const holder = inspection.parents.get(entry.parent);
       if (holder && isItem(holder.view.name) && entry.index === 0) return changeIndent(inspection, holder, false, read);
       const siblings = holder?.children ?? inspection.roots;

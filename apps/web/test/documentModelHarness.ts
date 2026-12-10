@@ -2,6 +2,7 @@ import {
   CommandManager,
   commands,
   createChainableState,
+  extensions as coreExtensions,
   getAttributesFromExtensions,
   getExtensionField,
   getSchema,
@@ -9,15 +10,22 @@ import {
   type CommandProps,
   type Editor,
 } from "@tiptap/core";
+import { TrailingNode } from "@tiptap/extensions";
 import { type Node as PMNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Plugin, type Transaction } from "@tiptap/pm/state";
 import { ySyncPlugin, ySyncPluginKey, initProseMirrorDoc } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { baseExtensions } from "../src/editor/extensions";
+import { deleteBlock } from "../src/editor/blockActions";
 import { bindDocument, type Block, type DocumentBinding, type EditIntent } from "../../../packages/document-model/src/index";
 
 const extensions = baseExtensions({ collaborative: true, plugins: [] });
 export const schema = getSchema(extensions);
+export const trailingNodePlugins = getExtensionField(TrailingNode, "addProseMirrorPlugins", {
+  name: TrailingNode.name,
+  options: TrailingNode.options,
+  editor: { schema } as Editor,
+})!();
 const editor = { extensionManager: { attributes: getAttributesFromExtensions(resolveExtensions(extensions)), splittableMarks: Object.keys(schema.marks) } };
 
 export function enter(state: EditorState, pos: number): Transaction | null {
@@ -32,6 +40,10 @@ export function enter(state: EditorState, pos: number): Transaction | null {
 
 export function listBackspace(view: FakeView, start: number) {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start)));
+  return shortcut(tiptapEditor(view), "listKeymap", "Backspace");
+}
+
+export function tiptapEditor(view: FakeView) {
   const editor = {
     view,
     schema,
@@ -45,9 +57,25 @@ export function listBackspace(view: FakeView, start: number) {
     chain: () => manager.createChain(),
   } as unknown as Editor;
   const manager = new CommandManager({ editor });
-  const extension = resolveExtensions(extensions).find(({ name }) => name === "listKeymap")!;
-  const shortcuts = getExtensionField(extension, "addKeyboardShortcuts", { name: extension.name, options: extension.options, editor })!();
-  return shortcuts.Backspace({ editor });
+  return editor;
+}
+
+function shortcut(editor: Editor, name: string, key: "Backspace" | "Delete") {
+  const extension = name === "keymap" ? coreExtensions.Keymap : resolveExtensions(extensions).find((extension) => extension.name === name)!;
+  const shortcuts = getExtensionField(extension, "addKeyboardShortcuts", { name, options: extension.options, editor })!();
+  return shortcuts[key]?.({ editor }) ?? false;
+}
+
+export function deleteKey(view: FakeView, key: "Backspace" | "Delete", from: number, to = from) {
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+  const editor = tiptapEditor(view);
+  return shortcut(editor, "listKeymap", key) || shortcut(editor, "keymap", key);
+}
+
+export function deleteFromHandle(view: FakeView, node: PMNode, pos: number) {
+  const editor = tiptapEditor(view);
+  editor.commands.setNodeSelection(pos);
+  deleteBlock(editor, { node, pos });
 }
 
 /** A ProseMirror "view" with no DOM that runs plugin views, so ySyncPlugin binds exactly as on the web. */
@@ -62,6 +90,10 @@ export class FakeView {
   }
   hasFocus() {
     return false;
+  }
+  endOfTextblock(direction: string) {
+    const { $head } = this.state.selection;
+    return $head.parentOffset === (direction === "backward" ? 0 : $head.parent.content.size);
   }
   dispatch(tr: Transaction) {
     const prev = this.state;

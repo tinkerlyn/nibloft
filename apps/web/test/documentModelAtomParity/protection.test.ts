@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { expect, test, vi } from "vitest";
+import { fresh, paragraph, ref, remember, text, xml } from "../../../mobile/test/runtime/documentFixtures";
 import { apply, bindDocument, clone, counting, schema, serialized } from "../documentModelHarness";
 import { canon, frag, inline, insideSurrogate, nativeTextblocks, rng, type R } from "./gen";
 
@@ -235,5 +236,77 @@ test(`protected content: split/join/backspace refuse byte-free; replaceText neve
     void blocks;
   }
   process.stderr.write(`\nPROTECTION ${JSON.stringify(stats)} failures ${failures.length}\n${failures.slice(0, 30).join("\n")}\n`);
+  expect(failures.slice(0, 10)).toEqual([]);
+}, 3_600_000);
+
+test(`protected content before, inside, and after blockquotes (${SEEDS} seeds)`, () => {
+  const failures: string[] = [];
+  const stats = {
+    before: { applied: 0, refused: 0 },
+    inside: { applied: 0, refused: 0 },
+    after: { applied: 0, refused: 0 },
+    protectedItems: 0,
+  };
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const r = rng(seed * 104729 + 149);
+    for (const location of ["before", "inside", "after"] as const) {
+      const base = fresh(19);
+      try {
+        const target = paragraph(`quote ${r.int(1000)}`);
+        const payload = r.pick(["block", "attribute", "mark", "inline node"] as const);
+        const protectedBlock = payload === "block" ? xml("futureBlock", paragraph(`payload ${seed}`)) : paragraph(`payload ${seed}`);
+        const quote = location === "inside" ? xml("blockquote", target, protectedBlock) : xml("blockquote", target);
+        const siblings = location === "before" ? [protectedBlock, quote] : location === "after" ? [quote, protectedBlock] : [quote];
+        const container = r.pick(["root", "list item", "outer quote"] as const);
+        const hasTail = r.chance(0.5);
+        if (hasTail) siblings.push(paragraph("tail"));
+        const blocks =
+          container === "root"
+            ? siblings
+            : container === "list item"
+              ? [xml("bulletList", xml("listItem", paragraph("head"), ...siblings))]
+              : [xml("blockquote", ...siblings)];
+        frag(base).insert(0, blocks);
+
+        if (payload === "attribute") protectedBlock.setAttribute("futureAttribute", `wire ${seed}`);
+        else if (payload === "inline node") protectedBlock.insert(r.int(protectedBlock.length + 1), [xml("futureInline")]);
+        else if (payload === "mark") {
+          const run = text(protectedBlock);
+          const offset = r.int(run.length);
+          run.format(offset, 1 + r.int(run.length - offset), { futureMark: { seed } });
+        }
+        const verify = remember(protectedBlock);
+        for (const type of ["deleteBlock", "backspaceAtBlockStart"] as const) {
+          const doc = clone(base, 20);
+          const model = bindDocument(frag(doc));
+          const context = `seed ${seed}, ${container}, ${payload} ${location}, ${type}, tail=${hasTail}`;
+          try {
+            const block = type === "deleteBlock" ? quote : location === "after" ? protectedBlock : target;
+            const before = Y.encodeStateAsUpdate(doc);
+            const counts = counting(doc);
+            const result = apply(model, { type, block: ref(block) });
+            // A second unchanged sibling lets deletion keep the following block as an anchor.
+            const shouldApply = type === "deleteBlock" && (location === "before" || (location === "after" && (hasTail || container === "list item")));
+            if (shouldApply) expect(result.ok, context).toBe(true);
+            else {
+              expect(result, context).toEqual({ ok: false, reason: "protected-content" });
+              expect(counts, context).toEqual({ updates: 0, transactions: 0 });
+              expect(Y.encodeStateAsUpdate(doc), context).toEqual(before);
+            }
+            stats[location][result.ok ? "applied" : "refused"]++;
+            stats.protectedItems += verify(doc);
+          } catch (error) {
+            failures.push(`${context}: ${error}`);
+          } finally {
+            model.destroy();
+            doc.destroy();
+          }
+        }
+      } finally {
+        base.destroy();
+      }
+    }
+  }
+  process.stderr.write(`\nBLOCKQUOTE PROTECTION ${JSON.stringify(stats)} failures ${failures.length}\n`);
   expect(failures.slice(0, 10)).toEqual([]);
 }, 3_600_000);

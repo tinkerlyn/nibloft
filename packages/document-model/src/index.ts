@@ -41,6 +41,11 @@ export interface DocumentEditTracking {
   now: () => number;
 }
 
+export interface DocumentBindingOptions {
+  /** Apply the web page's trailing paragraph rule to blockquote commands. */
+  trailingParagraph?: boolean;
+}
+
 export type ProjectionListener = (projection: DocumentProjection, changes: ProjectionChanges) => void;
 
 export type EditResult =
@@ -166,7 +171,7 @@ function tracksProse(intent: EditIntent, before: ReturnType<typeof inspect>): bo
 }
 
 /** One binding per open Y.Doc. The caller owns transport and the lifetime of the Y.Doc. */
-export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTracking) {
+export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTracking, { trailingParagraph = false }: DocumentBindingOptions = {}) {
   const doc = fragment.doc;
   if (!doc) throw new TypeError("Bind an integrated Y.XmlFragment");
   let revision = 0;
@@ -250,9 +255,15 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
       if (notifying || doc._transaction || doc._transactionCleanups.length) return { ok: false, reason: "active-transaction" };
       const before = read();
       const inputs = new Map<Entry, "attributes" | "subtree">();
-      const plan = planEdit(fragment, before, intent, (entry, scope = "subtree") => {
-        if (scope === "subtree" || !inputs.has(entry)) inputs.set(entry, scope);
-      });
+      const plan = planEdit(
+        fragment,
+        before,
+        intent,
+        (entry, scope = "subtree") => {
+          if (scope === "subtree" || !inputs.has(entry)) inputs.set(entry, scope);
+        },
+        trailingParagraph,
+      );
       if (typeof plan === "string") return { ok: false, reason: plan };
       if (plan === noChange)
         return {

@@ -16,6 +16,7 @@ interface Scenario {
   removesText?: readonly [path: string, from: number, to: number];
   webAlsoRemoves?: readonly string[];
   webAlsoRemovesText?: readonly [path: string, from: number, to: number];
+  trailingParagraph?: boolean;
 }
 
 const p = (value: string) => (value ? paragraph(value) : xml("paragraph"));
@@ -27,6 +28,11 @@ const ol = (...items: Y.XmlElement[]) => {
   return list;
 };
 const br = () => xml("hardBreak");
+const quote = (...blocks: Y.XmlElement[]) => {
+  const node = xml("blockquote", ...blocks);
+  node.setAttribute("color", "red");
+  return node;
+};
 const prose = () => [p("first"), p("target"), p("after")];
 const flatList = () => [ul(...["one", "two", "three", "four", "five"].map(listItem))];
 const anchoredList = () => [p("before"), ...flatList(), p("after")];
@@ -67,6 +73,157 @@ export const emptyJoinScenarios: readonly Scenario[] = emptyJoinVariants.flatMap
 });
 
 export const emptyLeftProtections = ["attribute", "child", "mark"] as const;
+
+interface BlockquoteScenario extends Scenario {
+  quote: Path;
+  key: "handle" | "Backspace" | "Delete";
+  shape: string;
+}
+
+const quoteContexts = [
+  {
+    name: "at the document start",
+    wrap: (...nodes: Y.XmlElement[]) => nodes,
+    path: [],
+    prefix: "",
+    suffix: "",
+  },
+  {
+    name: "after prose",
+    wrap: (...nodes: Y.XmlElement[]) => [p("head"), ...nodes],
+    path: [],
+    offset: 1,
+    prefix: "p(head) ",
+    suffix: "",
+  },
+  {
+    name: "inside a list item",
+    wrap: (...nodes: Y.XmlElement[]) => [ul(li(p("head"), ...nodes))],
+    path: [0, 0],
+    offset: 1,
+    prefix: "ul(li(p(head) ",
+    suffix: "))",
+  },
+  {
+    name: "inside another quote",
+    wrap: (...nodes: Y.XmlElement[]) => [quote(...nodes)],
+    path: [0],
+    prefix: "q(",
+    suffix: ")",
+  },
+] as const;
+
+export const blockquoteScenarios: readonly BlockquoteScenario[] = [
+  ...quoteContexts.flatMap((context): BlockquoteScenario[] => {
+    const index = "offset" in context ? context.offset : 0;
+    const path = [...context.path, index];
+    const target = [...path, 0];
+    const shape = (middle: string) => context.prefix + middle + context.suffix;
+    return [
+      ...(["handle", "Backspace", "Delete"] as const).map((key): BlockquoteScenario => ({
+        name: `${key} clears the only quoted paragraph ${context.name}`,
+        document: () => context.wrap(quote(p("only"))),
+        target,
+        quote: path,
+        command: key === "handle" ? { type: "deleteBlock" } : { type: "replaceText", from: 0, to: 4, text: "" },
+        key,
+        shape: shape("q(p())"),
+        removesText: [[...target, 0].join("/"), 0, 4],
+      })),
+      ...["only", ""].map((value): BlockquoteScenario => ({
+        name: `Backspace lifts the ${value ? "first" : "empty"} quoted paragraph ${context.name}`,
+        document: () => context.wrap(quote(p(value))),
+        target,
+        quote: path,
+        command: { type: "backspaceAtBlockStart" },
+        key: "Backspace",
+        shape: shape(`p(${value})`),
+        removes: [path.join("/")],
+      })),
+      {
+        name: `Backspace moves following prose into the quote ${context.name}`,
+        document: () => context.wrap(quote(p("only")), p("after")),
+        target: [...context.path, index + 1],
+        quote: path,
+        command: { type: "backspaceAtBlockStart" },
+        key: "Backspace",
+        shape: shape("q(p(only) p(after))"),
+        removes: [[...context.path, index + 1].join("/")],
+      },
+    ];
+  }),
+  ...["after", ""].map((value): BlockquoteScenario => ({
+    name: `Backspace moves the ${value ? "last line" : "last empty line"} into a quote on a page`,
+    document: () => [quote(p("only")), p(value)],
+    target: [1],
+    quote: [0],
+    command: { type: "backspaceAtBlockStart" },
+    key: "Backspace",
+    shape: `q(p(only) p(${value})) p()`,
+    trailingParagraph: true,
+    ...(value ? { removesText: ["1/0", 0, value.length] } : {}),
+  })),
+  {
+    name: "the quote's own handle deletes the entire quote",
+    document: () => [quote(p("only"))],
+    target: [0],
+    quote: [0],
+    command: { type: "deleteBlock" },
+    key: "handle",
+    shape: "p()",
+    removes: ["0"],
+  },
+  {
+    name: "Backspace merges neighboring quotes",
+    document: () => [quote(p("head")), quote(p("only")), p("tail")],
+    target: [1, 0],
+    quote: [1],
+    command: { type: "backspaceAtBlockStart" },
+    key: "Backspace",
+    shape: "q(p(head) p(only)) p(tail)",
+    removes: ["1"],
+  },
+  {
+    name: "Backspace lifts the first line and retains a trailing quote",
+    document: () => [quote(p("only"), p("keep"))],
+    target: [0, 0],
+    quote: [0],
+    command: { type: "backspaceAtBlockStart" },
+    key: "Backspace",
+    shape: "p(only) q(p(keep))",
+    removes: ["0/0"],
+  },
+  {
+    name: "Backspace drops a redundant empty text run in the surviving quote",
+    document: () => [quote(p(""), xml("paragraph", new Y.XmlText(), br()))],
+    target: [0, 0],
+    quote: [0],
+    command: { type: "backspaceAtBlockStart" },
+    key: "Backspace",
+    shape: "p() q(p())",
+    removes: ["0/0", "0/1/0"],
+  },
+  {
+    name: "Backspace lifts the first line and recreates a quote between mapped siblings",
+    document: () => [p("head"), quote(p("only"), p("keep")), p("tail")],
+    target: [1, 0],
+    quote: [1],
+    command: { type: "backspaceAtBlockStart" },
+    key: "Backspace",
+    shape: "p(head) p(only) q(p(keep)) p(tail)",
+    removes: ["1"],
+  },
+  {
+    name: "the first of identical quoted paragraphs survives handle deletion",
+    document: () => [quote(p("only"), p("only"))],
+    target: [0, 0],
+    quote: [0],
+    command: { type: "deleteBlock" },
+    key: "handle",
+    shape: "q(p(only))",
+    removes: ["0/1"],
+  },
+];
 
 export function protectEmptyLeft(doc: Y.Doc, protection: (typeof emptyLeftProtections)[number]): Y.Item {
   const left = atPath(body(doc), [0]);

@@ -12,7 +12,7 @@ const sampleUpdate =
 
 function projectSample() {
   const doc = new Y.Doc();
-  const model = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
+  const model = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, { trailingParagraph: true });
   try {
     Y.applyUpdate(doc, base64ToBytes(sampleUpdate)!);
     return model.project().blocks;

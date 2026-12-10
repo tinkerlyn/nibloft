@@ -58,8 +58,9 @@ conversion path belongs on the native read side.
   if a listener changes the fragment.
   Structural changes operate on a small validated region.
   ProseMirror supplies content expressions, attribute defaults, mark rules
-  and pure fragment operations. There is no ProseMirror document-to-Y
-  reconciliation on the live fragment.
+  and pure fragment operations. Blockquote commands use a read-only
+  ProseMirror document to plan the edit. The plan checks which Yjs siblings
+  the web would keep before opening the transaction.
 - Simple typing and formatting preserve the existing `XmlText` and its
   unaffected character IDs. Attributes change by key. A split keeps the left
   block, and a join keeps the left text when possible. A different element name
@@ -153,6 +154,14 @@ subscriptions. The caller owns the Y.Doc.
   switch paragraph and heading, split or join sibling prose, insert a list
   item, convert a text block to a list, indent or outdent a list item,
   delete a known block, or perform Backspace at a text block's start.
+  Deleting the sole paragraph of a quote through its handle clears the
+  paragraph and keeps the quote. Backspace at the start can lift the line
+  out of its quote. Backspace in the following line can move it into the
+  preceding quote as a separate paragraph.
+  Bind a web page body with `{ trailingParagraph: true }` as the third
+  argument to `bindDocument`. Quote commands then apply the same trailing
+  paragraph rule as the web page. The default matches synced blocks,
+  which can end in a quote.
   Enter inside a list item can split it. At the end of a heading later in
   the item, it inserts the new paragraph inside the same item. On an empty item it lifts the
   empty line out of its list, or creates a new blank item in the outer list
@@ -256,6 +265,10 @@ to retained XML nodes even when some of their original characters move.
 | `backspaceAtBlockStart` lifting `two` in the nested-list fixture | Recreates `one` and its nested list in the preceding list, and lifts `two` and `twob` out of the selected item. | Same. |
 | `backspaceAtBlockStart` lifting the middle empty item in the ordered-list fixture | Recreates the empty paragraph and the trailing item subtree containing `o3` and `x1`. | Same. |
 | `backspaceAtBlockStart` joining with preceding prose or the last paragraph of the preceding list | Deletes the selected paragraph and recreates its content in the destination paragraph. | Same in both join fixtures. |
+| `deleteBlock` on a quote's only paragraph, or `replaceText` clearing its selected text | Keeps the quote, paragraph and sole text type. Deletes the paragraph's original characters. | Same with the paragraph's handle and with Backspace or Delete on the selection. |
+| `backspaceAtBlockStart` lifting the first paragraph of a quote | Recreates the lifted paragraph. A single-line quote is removed. With more lines, the quote can survive or be recreated with its remaining content, depending on the surrounding blocks. | Same with a first, following or nested quote and inside a list item. Adjacent quotes can join. |
+| `backspaceAtBlockStart` in the paragraph immediately after a quote | Keeps the preceding quote and recreates the following paragraph inside it. | Same at the root, in a list item and inside a nested quote. |
+| `backspaceAtBlockStart` in the last paragraph of a web page after a quote | Recreates the line inside the quote and reuses the original paragraph and text type for the page's blank last line. | Same with the web's trailing-node extension enabled. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `deleteBlock` clearing the only required paragraph in the document | Keeps the paragraph and its sole text type. Deletes the paragraph's existing characters. | Same. |
 

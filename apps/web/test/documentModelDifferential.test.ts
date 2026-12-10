@@ -5,15 +5,35 @@ import { liftListItem, sinkListItem } from "@tiptap/pm/schema-list";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import { afterAll, expect, test, vi } from "vitest";
-import { bindDocument, blocksInOrder, clone, enter, normalizedWire, schema, serialized, webDoc, webPeer, ySyncPluginKey } from "./documentModelHarness";
+import {
+  bindDocument,
+  blocksInOrder,
+  clone,
+  deleteFromHandle,
+  deleteKey,
+  enter,
+  normalizedWire,
+  schema,
+  serialized,
+  wire,
+  webDoc,
+  webPeer,
+  ySyncPluginKey,
+  type FakeView,
+} from "./documentModelHarness";
+import { deletedItemClocks } from "./documentModelAtomParity/gen";
 import type { EditIntent } from "../../../packages/document-model/src/index";
 
-vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
+vi.hoisted(() => {
+  vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } });
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+});
 
 const SEEDS = Number(env.DOCUMENT_MODEL_FUZZ_SEEDS ?? 64);
 const STEPS = Number(env.DOCUMENT_MODEL_FUZZ_STEPS ?? 32);
 const edgeSeeds = new Set([1, 97, 120, 124, 155]);
 const covered = new Set<string>();
+const quoteCounts = { handle: 0, Backspace: 0, Delete: 0 };
 
 function rng(seed: number) {
   let s = seed >>> 0 || 1;
@@ -119,6 +139,37 @@ function tiptapToggle(state: EditorState, from: number, to: number, mark: Mark):
 }
 
 type Step = { intent: EditIntent; web: (state: EditorState) => Transaction | null; label: string };
+
+function pickQuoteStep(r: (n: number) => number, blocks: ReturnType<typeof textBlocks>, doc: PMNode) {
+  const targets = blocks.filter((block) => {
+    if (block.name !== "paragraph") return false;
+    const position = doc.resolve(block.start);
+    if (position.depth >= 2 && position.node(-1).type.name === "blockquote" && position.index(-1) === 0) return true;
+    const previous = doc.resolve(block.start - 1).nodeBefore;
+    return previous?.type.name === "blockquote";
+  });
+  const target = targets[r(targets.length || 1)];
+  if (!target) return null;
+  const afterQuote = doc.resolve(target.start - 1).nodeBefore?.type.name === "blockquote";
+  const key = afterQuote || !target.length ? "Backspace" : (["handle", "Backspace", "Delete"] as const)[r(3)];
+  const edge = { block: target.ref, offset: 0 };
+  const intent: EditIntent =
+    key === "handle"
+      ? { type: "deleteBlock", block: target.ref }
+      : key === "Backspace"
+        ? { type: "backspaceAtBlockStart", block: target.ref }
+        : { type: "replaceText", range: { from: edge, to: { ...edge, offset: target.length } }, text: "" };
+  return {
+    key,
+    intent,
+    label: `quote ${key}`,
+    run(view: FakeView) {
+      if (key !== "handle") return deleteKey(view, key, target.start, target.start + (key === "Delete" ? target.length : 0));
+      deleteFromHandle(view, view.state.doc.resolve(target.start).parent, target.start - 1);
+      return true;
+    },
+  };
+}
 
 function pickStep(r: (n: number) => number, blocks: ReturnType<typeof textBlocks>, state: EditorState, model: ReturnType<typeof bindDocument>): Step | null {
   const b = blocks[r(blocks.length)];
@@ -253,6 +304,7 @@ test.each([...new Set([...Array.from({ length: SEEDS }, (_, i) => i + 1), ...edg
   "differential parity with the y-tiptap web binding (seed %i)",
   (seed) => {
     const r = rng(seed * 7919);
+    const quoteRng = rng(seed * 149);
     const base = serialized(randomDoc(r), 1);
     const native = clone(base, 2);
     let web = clone(base, 3);
@@ -264,21 +316,41 @@ test.each([...new Set([...Array.from({ length: SEEDS }, (_, i) => i + 1), ...edg
     for (let step = 0; step < (edgeSeeds.has(seed) ? 60 : STEPS); step++) {
       const blocks = textBlocks(model, view.state.doc);
       if (!blocks.length) break;
-      const pick = pickStep(r, blocks, view.state, model);
+      const quote = step % 8 === 0 ? pickQuoteStep(quoteRng, blocks, view.state.doc) : null;
+      const ordinary = quote ? null : pickStep(r, blocks, view.state, model);
+      const pick = quote ?? ordinary;
       if (!pick) continue;
       const vector = Y.encodeStateVector(native);
+      const before = quote && clone(native, 90);
       const result = model.apply(pick.intent, model.project().revision);
       log.push(pick.label);
       const listMove = pick.intent.type === "indentListItem" || pick.intent.type === "outdentListItem";
+      if (quote && before) {
+        try {
+          expect(result.ok, log.join(", ")).toBe(true);
+          expect(quote.run(view), log.join(", ")).toBe(true);
+          const nativeItems = deletedItemClocks(before, native);
+          const webItems = deletedItemClocks(before, web);
+          if (nativeItems.length !== webItems.length || nativeItems.some((id, i) => id !== webItems[i])) {
+            const documents = [before, native, web].map((actor) => wire(actor.getXmlFragment("default")));
+            expect(nativeItems, JSON.stringify({ log, documents })).toEqual(webItems);
+          }
+          quoteCounts[quote.key]++;
+        } finally {
+          before.destroy();
+        }
+      }
       if (!result.ok) {
-        if (listMove) expect(pick.web(view.state), log.join(", ")).toBeNull();
+        if (listMove && ordinary) expect(ordinary.web(view.state), log.join(", ")).toBeNull();
         continue;
       }
-      const tr = pick.web(view.state);
-      if (listMove || pick.intent.type === "insertBlock") expect(tr, log.join(", ")).not.toBeNull();
-      covered.add(pick.intent.type);
-      covered.add(pick.label);
-      if (tr) view.dispatch(tr);
+      if (ordinary) {
+        const tr = ordinary.web(view.state);
+        if (listMove || ordinary.intent.type === "insertBlock") expect(tr, log.join(", ")).not.toBeNull();
+        covered.add(ordinary.intent.type);
+        covered.add(ordinary.label);
+        if (tr) view.dispatch(tr);
+      }
       const context = ["seed " + seed, ...log].join("\n");
       expect(webDoc(native).toJSON(), context).toEqual(webDoc(web).toJSON());
       expect(normalizedWire(native.getXmlFragment("default")), context).toEqual(normalizedWire(web.getXmlFragment("default")));
@@ -299,10 +371,13 @@ test.each([...new Set([...Array.from({ length: SEEDS }, (_, i) => i + 1), ...edg
     view.destroy();
     watcher.destroy();
     model.destroy();
+    for (const doc of [base, native, web, observer]) doc.destroy();
   },
 );
 
 afterAll(() => {
+  process.stderr.write(`\nDIFFERENTIAL QUOTE ${JSON.stringify(quoteCounts)}\n`);
+  expect(Object.values(quoteCounts).every((count) => count > 0)).toBe(true);
   expect([...covered]).toEqual(
     expect.arrayContaining([
       "indentListItem",
