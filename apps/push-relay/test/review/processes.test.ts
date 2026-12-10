@@ -47,10 +47,11 @@ it("C1 two admission processes on one SQLite file: one handle per event, and the
   const all = outputs.flat();
   const sharedHandles = new Set(all.filter((s) => s.startsWith("accepted:") || s.startsWith("deduplicated:")).map((s) => s.split(":")[1]));
   const counts = all.reduce<Record<string, number>>((acc, s) => ((acc[s.split(":")[0]] = (acc[s.split(":")[0]] ?? 0) + 1), acc), {});
+  // Checked first so that a failure prints the error messages.
+  expect(all.filter((s) => s.startsWith("error:"))).toEqual([]);
   // one accepted for the shared event + at most 6 mentions
   expect(counts.accepted).toBe(7);
   expect(counts.deduplicated).toBe(9);
-  expect(counts.error ?? 0).toBe(0);
   expect(sharedHandles.size).toBe(7);
 });
 
