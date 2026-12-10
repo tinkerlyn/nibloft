@@ -150,6 +150,95 @@
       "inline": true,
       "selectable": false,
       "linebreakReplacement": true
+    },
+    "linkChip": {
+      "group": "inline",
+      "inline": true,
+      "atom": true,
+      "selectable": true,
+      "draggable": true,
+      "attrs": {
+        "href": {
+          "default": ""
+        },
+        "title": {
+          "default": ""
+        },
+        "icon": {
+          "default": null
+        }
+      }
+    },
+    "mathInline": {
+      "group": "inline",
+      "inline": true,
+      "atom": true,
+      "selectable": true,
+      "attrs": {
+        "latex": {
+          "default": ""
+        }
+      }
+    },
+    "pageLink": {
+      "group": "inline",
+      "inline": true,
+      "atom": true,
+      "selectable": true,
+      "attrs": {
+        "pageId": {
+          "default": null
+        },
+        "title": {
+          "default": ""
+        }
+      }
+    },
+    "dateMention": {
+      "group": "inline",
+      "inline": true,
+      "atom": true,
+      "selectable": true,
+      "attrs": {
+        "id": {
+          "default": null
+        },
+        "date": {
+          "default": null
+        },
+        "reminder": {
+          "default": null
+        },
+        "remindAt": {
+          "default": null
+        },
+        "remindUser": {
+          "default": null
+        }
+      }
+    },
+    "userMention": {
+      "group": "inline",
+      "inline": true,
+      "atom": true,
+      "selectable": true,
+      "attrs": {
+        "id": {
+          "default": null
+        },
+        "userId": {
+          "default": null
+        },
+        "groupId": {
+          "default": null
+        },
+        "name": {
+          "default": ""
+        },
+        "by": {
+          "default": null
+        }
+      }
     }
   },
   "marks": {

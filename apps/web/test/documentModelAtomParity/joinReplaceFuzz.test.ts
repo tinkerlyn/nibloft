@@ -1,0 +1,223 @@
+import type { Node as PMNode } from "@tiptap/pm/model";
+import { writeFileSync } from "node:fs";
+import { expect, test, vi } from "vitest";
+import { apply, bindDocument, clone, listBackspace, schema, serialized, webPeer, type FakeView } from "../documentModelHarness";
+import type { EditIntent } from "../../../../packages/document-model/src/index";
+import {
+  canon,
+  deletedItemClocks,
+  flatText,
+  frag,
+  inline,
+  insideSurrogate,
+  nativeTextblocks,
+  normalizedWire,
+  originalNodes,
+  peerEditAll,
+  peerEditOne,
+  removedNodes,
+  rng,
+  surviving,
+  textblockStart,
+  type R,
+} from "./gen";
+
+vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
+
+const SEEDS = Number(process.env.JSEEDS ?? 60);
+const START = Number(process.env.JSTART ?? 1);
+const OUT = process.env.OUT;
+type Failure = { seed: number; op: string; shape: string; kind: string; detail: unknown };
+
+function compare(
+  failures: Failure[],
+  meta: Omit<Failure, "kind" | "detail">,
+  docNode: PMNode,
+  touched: number[],
+  native: (model: ReturnType<typeof bindDocument>) => EditIntent,
+  web: (view: FakeView) => boolean,
+  r: R,
+  exactItems = false,
+) {
+  const base = serialized(docNode, 19);
+  const original = originalNodes(base);
+  const n = clone(base, 20);
+  const w = clone(base, 21);
+  const model = bindDocument(frag(n));
+  const view = webPeer(w);
+  const fail = (kind: string, detail: unknown) => failures.push({ ...meta, kind, detail });
+  try {
+    const result = apply(model, native(model));
+    if (!result.ok) {
+      fail("native-refused", result);
+      return "refused";
+    }
+    if (!web(view)) {
+      fail("web-declined", null);
+      return "web-declined";
+    }
+    const nw = normalizedWire(frag(n));
+    const ww = normalizedWire(frag(w));
+    if (canon(nw) !== canon(ww)) fail("wire", { native: nw, web: ww });
+    const rn = removedNodes(original, n);
+    const rw = removedNodes(original, w);
+    const nativeOnly = rn.filter((x) => !rw.includes(x));
+    if (nativeOnly.length) fail("identity", { nativeOnly, nativeRemoved: rn, webRemoved: rw });
+    if (exactItems) {
+      const nativeClocks = deletedItemClocks(base, n);
+      const webClocks = deletedItemClocks(base, w);
+      if (canon(nativeClocks) !== canon(webClocks)) fail("deleted-items", { nativeClocks, webClocks });
+    }
+    const variants: { markers: string[]; what: string; peer: ReturnType<typeof clone> }[] = [];
+    {
+      const peer = clone(base, 30);
+      const markers = touched.flatMap((index) => peerEditAll(peer, index, r));
+      variants.push({ markers, what: "all", peer });
+    }
+    for (let k = 0; k < 3; k++) {
+      const peer = clone(base, 30);
+      const e = peerEditOne(peer, r.pick(touched), r, k);
+      if (e) variants.push({ markers: [e.marker], what: e.what, peer });
+      else peer.destroy();
+    }
+    for (const v of variants) {
+      const sn = surviving(base, n, v.peer, v.markers);
+      const sw = surviving(base, w, v.peer, v.markers);
+      for (const order of ["forward", "reverse"] as const) {
+        const lost = sw[order].filter((m) => !sn[order].includes(m));
+        const extra = exactItems ? sn[order].filter((m) => !sw[order].includes(m)) : [];
+        if (lost.length || extra.length) fail("concurrent", { order, edit: v.what, lost, extra, native: sn[order], web: sw[order] });
+      }
+      v.peer.destroy();
+    }
+    return "ok";
+  } finally {
+    model.destroy();
+    view.destroy();
+    for (const d of [base, n, w]) d.destroy();
+  }
+}
+
+const para = (c: PMNode[]) => schema.node("paragraph", null, c);
+const heading = (c: PMNode[]) => schema.node("heading", { level: 2 }, c);
+const plain = (t: string) => para([schema.text(t)]);
+
+test(`join / backspace / replaceText fuzz (${SEEDS} seeds from ${START})`, () => {
+  const failures: Failure[] = [];
+  const stats = { joins: 0, backspaces: 0, listBackspaces: 0, replaces: 0, refused: 0 };
+  for (let seed = START; seed < START + SEEDS; seed++) {
+    const r = rng(seed * 2654435761 + 99);
+    const a = inline(r);
+    const b = inline(r);
+    const typeA = r.chance(0.2) ? heading : para;
+    const typeB = r.chance(0.2) ? heading : para;
+    const ctx = r.int(6);
+    const wrap = (x: PMNode, y: PMNode): { blocks: PMNode[]; first: number } =>
+      ctx === 0
+        ? { blocks: [x, y], first: 0 }
+        : ctx === 1
+          ? { blocks: [plain("lead"), x, y], first: 1 }
+          : ctx === 2
+            ? { blocks: [x, y, plain("tail")], first: 0 }
+            : ctx === 3
+              ? { blocks: [plain("lead"), x, y, plain("tail")], first: 1 }
+              : ctx === 4
+                ? { blocks: [schema.node("blockquote", null, [x, y])], first: 0 }
+                : { blocks: [schema.node("blockquote", null, [plain("q"), x, y, plain("r")])], first: 1 };
+    const { blocks, first } = wrap(typeA(a.nodes), typeB(b.nodes));
+    const docNode = schema.node("doc", null, blocks);
+    const shape = `${typeA === heading ? "H" : "P"}(${a.label}) + ${typeB === heading ? "H" : "P"}(${b.label}) ctx${ctx}`;
+    const joinWeb = (view: FakeView) => {
+      const pos = textblockStart(view.state.doc, first + 1) - 1;
+      view.dispatch(view.state.tr.join(pos));
+      return true;
+    };
+    stats.joins++;
+    compare(
+      failures,
+      { seed, op: "joinBlocks", shape },
+      docNode,
+      [first, first + 1],
+      (m) => {
+        const t = nativeTextblocks(m.project().blocks);
+        return { type: "joinBlocks", block: t[first].ref, next: t[first + 1].ref };
+      },
+      joinWeb,
+      r,
+    );
+    stats.backspaces++;
+    compare(
+      failures,
+      { seed, op: "backspaceAtBlockStart", shape },
+      docNode,
+      [first, first + 1],
+      (m) => ({ type: "backspaceAtBlockStart", block: nativeTextblocks(m.project().blocks)[first + 1].ref }),
+      joinWeb,
+      r,
+    );
+    // Backspace from a paragraph into a list whose last item ends with A.
+    if (typeB === para && seed % 3 === 0) {
+      stats.listBackspaces++;
+      const listDoc = schema.node("doc", null, [
+        schema.node("bulletList", null, [schema.node("listItem", null, [para(a.nodes)])]),
+        para(b.nodes),
+        plain("after"),
+      ]);
+      compare(
+        failures,
+        { seed, op: "backspaceIntoList", shape },
+        listDoc,
+        [0, 1],
+        (m) => ({ type: "backspaceAtBlockStart", block: nativeTextblocks(m.project().blocks)[1].ref }),
+        (view) => !!listBackspace(view, textblockStart(view.state.doc, 1)),
+        r,
+      );
+    }
+    // replaceText inside A, with ranges that start or end at atom boundaries.
+    const target = typeA(a.nodes);
+    const text = flatText(target);
+    const boundaries = new Set<number>([0, text.length]);
+    let hasAtom = false;
+    let at = 0;
+    target.forEach((child) => {
+      if (!child.isText) {
+        hasAtom = true;
+        boundaries.add(at);
+        boundaries.add(at + 1);
+      }
+      at += child.isText ? child.text!.length : 1;
+    });
+    const points = [...boundaries].filter((x) => !insideSurrogate(text, x));
+    for (let k = 0; k < 4; k++) {
+      let from = r.chance(0.7) ? r.pick(points) : r.int(text.length + 1);
+      let to = r.chance(0.5) ? from : r.chance(0.7) ? r.pick(points) : r.int(text.length + 1);
+      if (to < from) [from, to] = [to, from];
+      if (insideSurrogate(text, from) || insideSurrogate(text, to)) continue;
+      const insert = r.pick(from === to ? ["Q", "QR", "\u{1F60A}"] : ["", "Q", "QR"]);
+      stats.replaces++;
+      const outcome = compare(
+        failures,
+        { seed, op: `replaceText [${from},${to}) ${JSON.stringify(insert)}`, shape },
+        docNode,
+        [first],
+        (m) => {
+          const ref = nativeTextblocks(m.project().blocks)[first].ref;
+          return { type: "replaceText", range: { from: { block: ref, offset: from }, to: { block: ref, offset: to } }, text: insert };
+        },
+        (view) => {
+          const start = textblockStart(view.state.doc, first);
+          view.dispatch(insert ? view.state.tr.insertText(insert, start + from, start + to) : view.state.tr.delete(start + from, start + to));
+          return true;
+        },
+        r,
+        hasAtom && from < to,
+      );
+      if (outcome === "refused") stats.refused++;
+    }
+  }
+  const byKind: Record<string, number> = {};
+  for (const f of failures) byKind[`${f.op.split(" ")[0]}:${f.kind}`] = (byKind[`${f.op.split(" ")[0]}:${f.kind}`] ?? 0) + 1;
+  process.stderr.write(`\nJOINREPLACE ${JSON.stringify({ ...stats, failures: failures.length, byKind })}\n`);
+  if (OUT) writeFileSync(OUT, JSON.stringify({ stats, failures }, null, 1));
+  expect(failures.slice(0, 5)).toEqual([]);
+}, 3_600_000);

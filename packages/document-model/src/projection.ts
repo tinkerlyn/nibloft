@@ -1,6 +1,6 @@
 import { Fragment, Mark, type Attrs, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import * as Y from "yjs";
-import { documentSchema as schema, validAttribute, validUnicode, type Attributes, type BlockName, type MarkName } from "./schema";
+import { documentSchema as schema, validAttribute, validUnicode, type Attributes, type BlockName, type InlineAtomName, type MarkName } from "./schema";
 import { encodePosition, readMark } from "./wire";
 
 export type Protection = "unknown-node" | "unknown-attribute" | "unknown-mark" | "invalid-attribute" | "invalid-content";
@@ -28,6 +28,7 @@ export type Inline =
       readonly protected?: Protection;
     }
   | { readonly kind: "hard-break"; readonly from: number; readonly to: number }
+  | { readonly kind: "inline-atom"; readonly from: number; readonly to: number; readonly name: InlineAtomName; readonly attrs: Attributes }
   | { readonly kind: "opaque-inline"; readonly from: number; readonly to: number; readonly name: string; readonly reason: Protection };
 
 export type Block =
@@ -63,7 +64,14 @@ export type Segment =
       readonly pieces: readonly Piece[];
       readonly reason?: Protection;
     }
-  | { readonly kind: "atom"; readonly y: unknown; readonly start: number; readonly end: number; readonly reason?: Protection };
+  | {
+      readonly kind: "atom";
+      readonly y: unknown;
+      readonly node?: ProseMirrorNode;
+      readonly start: number;
+      readonly end: number;
+      readonly reason?: Protection;
+    };
 
 export interface Entry {
   readonly view: Block;
@@ -175,18 +183,27 @@ function forTextBlock(y: Y.XmlElement, initial: Entry, node: ProseMirrorNode): E
         inline.push({ kind: "opaque-inline", name: "XmlText", reason: segment.reason, from: offset, to: offset });
       continue;
     }
-    const attrs = child instanceof Y.XmlElement ? child.getAttributes() : {};
-    const reason =
-      child instanceof Y.XmlElement && child.nodeName === "hardBreak"
-        ? (attributesReason("hardBreak", attrs, {}, liveKeys(child)) ?? (child.length ? "invalid-content" : undefined))
-        : Object.hasOwn(schema.nodes, nameOf(child))
-          ? "invalid-content"
-          : "unknown-node";
-    segments.push({ kind: "atom", y: child, start: offset, end: offset + 1, reason });
-    inline.push(
-      reason ? { kind: "opaque-inline", from: offset, to: offset + 1, reason, name: nameOf(child) } : { kind: "hard-break", from: offset, to: offset + 1 },
-    );
-    if (!reason) children.push(schema.nodes.hardBreak.create());
+    const name = nameOf(child);
+    const type = Object.hasOwn(schema.nodes, name) ? schema.nodes[name] : undefined;
+    let node: ProseMirrorNode | undefined;
+    let reason: Protection | undefined;
+    if (child instanceof Y.XmlElement && type?.isInline && type.isLeaf && !type.isText) {
+      const attrs = child.getAttributes();
+      reason = attributesReason(name, attrs, type.spec.attrs ?? {}, liveKeys(child)) ?? (child.length ? "invalid-content" : undefined);
+      if (!reason) node = type.create(attrs);
+    } else {
+      reason = type ? "invalid-content" : "unknown-node";
+    }
+    segments.push({ kind: "atom", y: child, node, start: offset, end: offset + 1, reason });
+    const bounds = { from: offset, to: offset + 1 };
+    if (node) {
+      children.push(node);
+      inline.push(
+        name === "hardBreak" ? { kind: "hard-break", ...bounds } : { kind: "inline-atom", ...bounds, name: name as InlineAtomName, attrs: { ...node.attrs } },
+      );
+    } else {
+      inline.push({ kind: "opaque-inline", ...bounds, reason: reason!, name });
+    }
     offset++;
   }
   const content = Fragment.fromArray(children);

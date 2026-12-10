@@ -18,6 +18,9 @@ import {
   visible,
 } from "./documentFixtures";
 import { documentAncestorCases } from "./documentAncestor.corpus";
+import { documentAtomReconcileCases } from "./documentAtomReconcile.corpus";
+import { documentAtomCases } from "./documentAtoms.corpus";
+import { documentAtomSplitCases } from "./documentAtomSplit.corpus";
 import { documentProtectionCases } from "./documentProtection.corpus";
 import { documentStructureCases } from "./documentStructure.corpus";
 import { documentTransactionCases } from "./documentTransaction.corpus";
@@ -271,4 +274,13 @@ const interopCases = defineCorpus("Document model", (test) => {
   });
 });
 
-export const documentCorpus = [...documentProtectionCases, ...documentAncestorCases, ...interopCases, ...documentTransactionCases, ...documentStructureCases];
+export const documentCorpus = [
+  ...documentProtectionCases,
+  ...documentAncestorCases,
+  ...interopCases,
+  ...documentTransactionCases,
+  ...documentStructureCases,
+  ...documentAtomCases,
+  ...documentAtomReconcileCases,
+  ...documentAtomSplitCases,
+];

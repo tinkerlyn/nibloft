@@ -92,7 +92,7 @@ test("all web families are represented at their original positions", () => {
   expect(bindDocument(body(load("unknownInline"))).project().blocks[0]).toMatchObject({
     inline: [
       { text: "left", from: 0, to: 4 },
-      { kind: "opaque-inline", from: 4, to: 5, name: "mathInline" },
+      { kind: "opaque-inline", from: 4, to: 5, name: "futureInline" },
       { text: "right", from: 5, to: 10 },
     ],
   });

@@ -219,6 +219,7 @@ function exercise(scenario: Scenario, type: EditIntent["type"], crossing?: reado
     return {
       result: result.ok ? "applied" : result.reason,
       cleanControl,
+      unknownContentCausedRefusal: cleanControl === null ? null : cleanControl === "applied",
       protectedItems,
       deltas: deltas.map(toHex),
       local: snapshot(doc),
@@ -248,7 +249,7 @@ function exactProtections(blocks: readonly Block[], prefix = ""): string[] {
 const fixtureProtections = {
   supported: [],
   unknownBlock: ["1:block:futureBlock:unknown-node"],
-  unknownInline: ["0:1:inline:mathInline:unknown-node"],
+  unknownInline: ["0:1:inline:futureInline:unknown-node"],
   unknownMark: ["1:0:text:unknown-mark", "1:1:text:unknown-mark"],
   unknownAttribute: ["1:block:paragraph:unknown-attribute"],
   webFamilies: ["table", "columns", "tabsBlock", "syncedBlock", "databaseBlock"].map((name, i) => `${i + 1}:block:${name}:unknown-node`),

@@ -7,7 +7,7 @@ import { documentSchema, validUnicode } from "./schema";
 export type { AnchoredPassage, PassageAnchor, RelativeSelection, ResolvedPassage } from "./anchors";
 export type { EditIntent, RefusalReason } from "./edits";
 export type { Block, BlockRef, DocumentProjection, Inline, ProjectedMark, Protection, TextPoint, TextRange } from "./projection";
-export type { Attribute, Attributes, BlockName, MarkName } from "./schema";
+export type { Attribute, Attributes, BlockName, InlineAtomName, MarkName } from "./schema";
 
 export const DOCUMENT_FIELD = "default";
 export const DOCUMENT_EDIT_ORIGIN = Symbol("Nibloft Document edit");

@@ -104,8 +104,10 @@ identifies a live Y item and survives edits to its contents. Call
 `binding.destroy()` to remove its observer. The caller owns the Y.Doc.
 
 - `project()` returns `DocumentProjection` with `blocks` and a `revision`.
-  Blocks distinguish text, structured and opaque content. A hard break or
-  opaque inline element occupies one offset. Text has its original UTF-16
+  Blocks distinguish text, structured and opaque content. Every inline atom,
+  including a hard break or an opaque inline element, occupies one offset.
+  A recognized atom reports its web node name and attributes as `inline-atom`.
+  Text has its original UTF-16
   length, recognized marks and optional protection. Unknown payloads stay
   in their Y types.
 - `apply(intent, revision)` returns a typed refusal or a success with
@@ -115,13 +117,21 @@ identifies a live Y item and survives edits to its contents. Call
   the caller retain its current selection. `createSelection(range)` and
   `resolveSelection(selection)` encode and resolve ordinary selections,
   including a collapsed caret in an empty paragraph.
-- `replaceText` inserts, deletes or replaces within one text block.
-  `toggleMark` handles a nonempty range of known text. Other intents
+- `replaceText` inserts, deletes or replaces within one text block, including
+  selected inline atoms the model understands. Text can be inserted on
+  either side of an opaque atom. A range crossing it refuses. Typing or
+  removing a known atom also refuses if it would make separate text runs
+  adjacent to protected text. Replacing a range in a clean block with
+  atoms uses the web's inline reconciliation, so matching atoms and
+  common text prefixes or suffixes can keep their original Yjs items.
+  `toggleMark` handles a nonempty range of known text across supported inline
+  atoms. The web binding persists the mark on the text runs. Other intents
   insert a supported root block or hard break, set a known attribute,
   switch paragraph and heading, split or join sibling prose, insert a list
   item, convert a text block to a list, indent or outdent a list item,
   delete a known block, or perform Backspace at a text block's start.
-  Enter inside a list item splits the item. On an empty item it lifts the
+  Enter inside a list item can split it. At the end of a heading later in
+  the item, it inserts the new paragraph inside the same item. On an empty item it lifts the
   empty line out of its list, or creates a new blank item in the outer list
   when TipTap does. A known block with opaque
   descendants cannot be deleted. Multi-block paste is outside this API.
@@ -179,17 +189,19 @@ to retained XML nodes even when some of their original characters move.
 | Intent and fixture | Original items deleted or recreated by the model | Web comparison |
 | --- | --- | --- |
 | `replaceText` within a run, `toggleMark`, `setBlockAttribute` | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. |
+| `replaceText` on a range in clean prose with inline atoms | Reconciles mapped atoms and matches remaining children by content and type. For example, deleting the first of two same-name atoms can keep its XML node and rewrite its attributes. Retained text shares the common prefix and suffix chosen by the web's text diff. | Same original Yjs item deletion set and peer-edit survival in the differential fixtures. |
 | `replaceText` removing a hard break between text runs | Deletes the break and recreates the following run in the preceding run. | Same. |
 | `insertBlock` or `insertListItem` before an existing neighbor | Keeps all original items. | Same. |
 | `setBlockType` changing paragraph to heading | Recreates the paragraph and its original contents in the new heading. | Same. |
 | `convertToList` wrapping an isolated paragraph | Recreates the paragraph and its original contents under the new item. | Same. |
-| `splitBlock` in the middle of prose | Recreates the text after the split offset. If the split is just before a break, recreates the following break and text types in the new paragraph. | Same. |
+| `splitBlock` in the middle of prose | Keeps the matching side when the web retains it. When an atom split retains the right paragraph, the binding reconciles its verified children against the suffix. This can reuse the leading XML text for the right side's text, preserving concurrent inserts into that item. The split-before-break fixture between mapped siblings keeps the left side. | Same original-node retention in the tested shapes. |
 | `splitBlock` at the start of prose between mapped siblings | Keeps the original paragraph and all its text. | Keeps the paragraph item as the empty left block and recreates its characters in a new right block. |
-| `splitBlock` inside a list item | When the original item stays on the left, recreates the right text slice and trailing child subtrees. When it stays on the right, recreates the left text slice. | Same in the mapped-sibling, trailing-child and right- and left-retention fixtures. |
+| `splitBlock` inside a list item | When the original item stays on the left, recreates the right text slice and trailing child subtrees. When it stays on the right, recreates the left text slice and applies the web's inline reconciliation to the surviving paragraph, including atom-free text. | Same in the mapped-sibling, trailing-child and right- and left-retention fixtures. |
+| `splitBlock` at the end of a heading later in a list item | Keeps the list, item, and heading and inserts an empty paragraph inside the item. | Same, including an ordered list with a non-default start. |
 | `splitBlock` lifting the middle empty item in the ordered-list fixture | Recreates the empty paragraph and the trailing item subtree containing `o3` and `x1`. | Same. |
 | `insertHardBreak` inside text | Recreates the suffix of the text run. | Same. |
 | `insertHardBreak` at the start of prose | Keeps the original run. | Recreates the run. |
-| `joinBlocks` joining prose | Recreates the right paragraph's contents under the left paragraph. | Same. |
+| `joinBlocks` joining prose | Deletes one paragraph and copies its inline content into the surviving paragraph. With mapped atoms on the right, the existing right paragraph can survive and take the left prefix. | Same in the plain, left-atom and right-atom fixtures. |
 | `joinBlocks` or Backspace with an empty left text block | Deletes the empty left block if its content type is compatible and the parent allows removal. Keeps the right block's type, attributes, and original text items. A protected left block causes a refusal. | Matches the Delete and Backspace commands for known empty blocks, including headings and paragraphs with differing metadata. |
 | `indentListItem` sinking an item into a new or existing nested list | Recreates the moved list item and its descendants. | Same. |
 | `outdentListItem` lifting the first or last item of an outer list | Deletes the selected wrapper and recreates its descendants under their new parent. | Same. |
@@ -221,7 +233,8 @@ typing is recovered after these lifts is tracked in
 ## Coverage and extending the model
 
 Supported families include paragraphs, headings, bullet/ordered/task lists and
-items, blockquotes, dividers, hard breaks, and the web's bold, italic,
+items, blockquotes, dividers, hard breaks, link chips, inline math, page links,
+date mentions, user and group mentions, and the web's bold, italic,
 underline, strike, code, link, text color and highlight marks. Shared attrs
 include block IDs, alignment, colors, edit metadata and task repeat fields.
 Dividers and blockquotes support projection, insertion and their known
@@ -230,10 +243,9 @@ unsupported attributes, incompatible positions or unknown content they
 would have to move remain protected. Tables, columns, tabs, synced blocks,
 embedded databases and other block families remain opaque. The package
 provides no native view, rich clipboard, transport, persistence, presence or
-undo stack. Incremental projection and targeted structural edits for
-paragraphs containing opaque inline atoms are tracked in issue #105.
-Structural edits that would split such a paragraph currently refuse the
-edit. This includes inline mentions, page links, dates and equations.
+undo stack. Incremental projection is tracked in issue #105. A split or join
+involving a paragraph with an opaque inline atom refuses. A supported atom
+with unknown attributes or children is treated as opaque.
 
 1. Add the family to the web-side schema comparison and generate an authentic
    fixture with the actual extension. Refresh fixtures with

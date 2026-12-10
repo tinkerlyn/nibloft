@@ -1,4 +1,5 @@
 import { Fragment, Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { simpleDiff } from "lib0/diff";
 import * as Y from "yjs";
 import { attributesReason, offsetIsValid, touchesProtected, type BlockRef, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
@@ -58,6 +59,11 @@ const prose = (attrs: Record<string, unknown>, keep: readonly string[]) =>
   Object.fromEntries(keep.filter((key) => Object.hasOwn(attrs, key)).map((key) => [key, attrs[key]]));
 type TextSegment = Extract<Segment, { kind: "text" }>;
 
+function segmentContent(segment: Segment): Fragment {
+  if (segment.kind === "atom") return Fragment.from(segment.node);
+  return Fragment.fromArray(segment.pieces.flatMap(({ view, marks }) => (view.kind === "text" && view.text ? [schema.text(view.text, marks)] : [])));
+}
+
 function inheritedMarks(segment: TextSegment, offset: number, replacing: boolean): readonly Mark[] {
   let at = 0;
   for (const [i, piece] of segment.pieces.entries()) {
@@ -77,7 +83,7 @@ function replace(entry: Entry, from: number, to: number, text: string): Plan {
   if (from === to && !text) return noChange;
   const segments = entry.segments;
   const crossed = segments.filter((part) => part.start < to && part.end > from);
-  if (crossed.some((part) => part.kind === "atom")) return replaceAcrossBreak(entry, from, to, text);
+  if (crossed.some((part) => part.kind === "atom")) return replaceAcrossAtoms(entry, from, to, text);
   const target = crossed[0] ?? segments.find((part) => part.kind === "text" && !part.reason && part.start <= from && from <= part.end);
   if (target?.kind === "text") {
     const offset = from - target.start;
@@ -87,6 +93,9 @@ function replace(entry: Entry, from: number, to: number, text: string): Plan {
         ? resolved.marks()
         : (resolved.marksAcross(entry.clean!.resolve(to)) ?? [])
       : inheritedMarks(target, offset, to !== from);
+    if (entry.clean && from < to && segments.some((part) => part.kind === "atom")) {
+      return reconcileReplacement(entry, entry.clean, from, to, text, marks);
+    }
     return () => {
       for (const part of crossed)
         if (part.kind === "text") {
@@ -99,22 +108,41 @@ function replace(entry: Entry, from: number, to: number, text: string): Plan {
   if (!text) return noChange;
   const next = segments.findIndex((part) => part.start >= from);
   const at = next < 0 ? segments.length : next;
-  if ([segments[at - 1], segments[at]].some((part) => part?.kind === "text" && part.reason)) return "protected-content";
+  const adjacent = [segments[at - 1], segments[at]];
+  if (adjacent.some((part) => part?.kind === "text" && part.reason)) return "protected-content";
   const child = new Y.XmlText();
   child.insert(0, text, {});
   return () => (entry.y as Y.XmlElement).insert(at, [child]);
 }
 
-function replaceAcrossBreak(entry: Entry, from: number, to: number, text: string): Plan {
-  if (!entry.clean) return "protected-content";
-  const first = entry.segments.findIndex((part) => part.end > from || (part.kind === "text" && part.end === from));
+function replaceAcrossAtoms(entry: Entry, from: number, to: number, text: string): Plan {
+  const first = entry.segments.findIndex((part) => part.end > from || (part.kind === "text" && !part.reason && part.end === from));
   let last = entry.segments.length - 1;
-  while (entry.segments[last].start > to || (entry.segments[last].start === to && entry.segments[last].kind === "atom")) last--;
+  while (entry.segments[last].start > to || (entry.segments[last].start === to && (entry.segments[last].kind === "atom" || entry.segments[last].reason)))
+    last--;
   const head = entry.segments[first];
   const tail = entry.segments[last];
-  const marks = entry.clean.resolve(from).marksAcross(entry.clean.resolve(to)) ?? [];
-  const ending = tail.kind === "text" ? entry.clean.content.cut(to, tail.end) : Fragment.empty;
+  const selected = entry.segments.slice(first, last + 1);
+  if (selected.some((part) => part.reason)) return "protected-content";
+  const prose =
+    entry.clean ??
+    schema.nodes.paragraph.create(
+      null,
+      selected.reduce((content, part) => content.append(segmentContent(part)), Fragment.empty),
+    );
+  const start = entry.clean ? 0 : head.start;
+  const marks = prose.resolve(from - start).marksAcross(prose.resolve(to - start)) ?? [];
+  const ending = tail.kind === "text" ? segmentContent(tail).cut(to - tail.start) : Fragment.empty;
   const replacement = text ? Fragment.from(schema.text(text, marks)).append(ending) : ending;
+  const keepsTail = tail.kind === "text" && !text && to === tail.start;
+  const adjacentText = [entry.segments[first - 1], entry.segments[last + 1]].filter((part) => part?.kind === "text");
+  if (adjacentText.some((part) => part.reason) && (head.kind === "text" || keepsTail || replacement.size > 0 || adjacentText.length === 2)) {
+    return "protected-content";
+  }
+  if (entry.clean) return reconcileReplacement(entry, entry.clean, from, to, text, marks);
+  // The full reconciler can reuse either side of the edit. In a partially
+  // opaque block, keep the already checked local splice so it cannot touch
+  // protected children outside the selection.
   const y = entry.y as Y.XmlElement;
   if (head.kind === "text") {
     return () => {
@@ -123,11 +151,20 @@ function replaceAcrossBreak(entry: Entry, from: number, to: number, text: string
       if (last > first) y.delete(first + 1, last - first);
     };
   }
-  const created = newChildren(entry.clean.copy(replacement));
+  if (keepsTail) {
+    return () => y.delete(first, last - first);
+  }
+  const created = newChildren(prose.copy(replacement));
   return () => {
     y.delete(first, last - first + 1);
     if (created.length) y.insert(first, created);
   };
+}
+
+function reconcileReplacement(entry: Entry, prose: ProseMirrorNode, from: number, to: number, text: string, marks: readonly Mark[]) {
+  const insert = text ? Fragment.from(schema.text(text, marks)) : Fragment.empty;
+  const content = prose.content.cut(0, from).append(insert).append(prose.content.cut(to));
+  return reconcileInline(entry, prose.copy(content));
 }
 
 function hardBreak(entry: Entry, offset: number): Plan {
@@ -257,27 +294,129 @@ function truncate(entry: Entry, offset: number) {
   if (drop < y.length) y.delete(drop, y.length - drop);
 }
 
-function trimPrefix(entry: Entry, offset: number) {
-  if (offset === 0) return;
-  const y = entry.y as Y.XmlElement;
-  const boundary = entry.segments.findIndex((part) => part.end > offset);
-  if (boundary < 0) {
-    const only = entry.segments.length === 1 ? entry.segments[0] : undefined;
-    // The web keeps the original XmlText alive when it is the only child.
-    if (only?.kind === "text") only.y.delete(0, only.y.length);
-    else if (y.length) y.delete(0, y.length);
-    return;
-  }
-  const part = entry.segments[boundary];
-  if (part.kind === "text" && part.start < offset) part.y.delete(0, offset - part.start);
-  if (boundary) y.delete(0, boundary);
-}
-
 /** Two unchanged siblings with at least one shifted sibling anchor y-tiptap's reconciliation.
  * It updates the first candidate in that gap, before using child-count equality to choose a side.
  */
-function hasShiftedSiblingAnchors(siblings: readonly Entry[], index: number) {
-  return siblings.length >= 3 && index + 1 < siblings.length;
+function hasShiftedSiblingAnchors(siblings: readonly Entry[], index: number, removed = 1) {
+  return siblings.length >= removed + 2 && index + removed < siblings.length;
+}
+
+function inlineGroups(content: Fragment) {
+  const groups: Fragment[] = [];
+  content.forEach((node) => {
+    const last = groups.at(-1);
+    if (node.isText && last?.firstChild?.isText) groups[groups.length - 1] = last.append(Fragment.from(node));
+    else groups.push(Fragment.from(node));
+  });
+  return groups;
+}
+
+function prefersRight(leftEntry: Entry, rightEntry: Entry, left: Fragment, right: Fragment) {
+  const score = (entry: Entry, content: Fragment) => {
+    const groups = inlineGroups(content);
+    let matchedAtom = false;
+    const matches = (segment: Segment, group: Fragment) => {
+      if (segment.kind === "atom" && segment.node === group.firstChild) matchedAtom = true;
+      return segmentContent(segment).eq(group);
+    };
+    const limit = Math.min(entry.segments.length, groups.length);
+    let prefix = 0;
+    let suffix = 0;
+    while (prefix < limit && matches(entry.segments[prefix], groups[prefix])) prefix++;
+    while (prefix + suffix < limit && matches(entry.segments[entry.segments.length - 1 - suffix], groups[groups.length - 1 - suffix])) suffix++;
+    return { matches: prefix + suffix, matchedAtom };
+  };
+  const a = score(leftEntry, left);
+  const b = score(rightEntry, right);
+  return a.matchedAtom === b.matchedAtom ? b.matches > a.matches : b.matchedAtom;
+}
+
+function matchingInlineChildren(segments: Entry["segments"], groups: readonly Fragment[]) {
+  const result = Array<number | undefined>(groups.length).fill(undefined);
+  const compatible = (segment: Segment, group: Fragment) =>
+    segment.kind === "text" ? group.firstChild!.isText : segment.node?.type === group.firstChild!.type;
+  const equal = (from: number, to: number) => segmentContent(segments[from]).eq(groups[to]);
+  const indices = new Map(groups.map((group, index) => [group.firstChild, index]));
+  const anchors = segments.flatMap((segment, from) => {
+    const to = segment.kind === "atom" ? indices.get(segment.node ?? null) : undefined;
+    return to === undefined ? [] : [{ from, to }];
+  });
+  // Native inline splices and splits keep the mapped atoms in their original order.
+  if (anchors.length >= 2 && anchors.some(({ from, to }) => from !== to)) {
+    let from = 0;
+    let to = 0;
+    for (const anchor of [...anchors, { from: segments.length, to: groups.length }]) {
+      for (; from < anchor.from && to < anchor.to; from++, to++) {
+        if (compatible(segments[from], groups[to])) result[to] = from;
+      }
+      if (anchor.to < groups.length) result[anchor.to] = anchor.from;
+      from = anchor.from + 1;
+      to = anchor.to + 1;
+    }
+    return result;
+  }
+  // With fewer mapped anchors the binding matches the two edges, leaving
+  // one candidate for reconciliation from the left. That candidate may be
+  // the original leading text, even when its old characters are on the left.
+  let from = 0;
+  let to = 0;
+  const limit = Math.min(segments.length, groups.length);
+  while (from < limit && equal(from, to)) result[to++] = from++;
+  let oldEnd = segments.length - 1;
+  let newEnd = groups.length - 1;
+  while (Math.min(oldEnd - from, newEnd - to) > 0 && equal(oldEnd, newEnd)) result[newEnd--] = oldEnd--;
+  while (from <= oldEnd && to <= newEnd) {
+    if (compatible(segments[from], groups[to])) {
+      result[to++] = from++;
+    } else if (segments[oldEnd].kind === "atom" && compatible(segments[oldEnd], groups[newEnd])) {
+      result[newEnd--] = oldEnd--;
+    } else {
+      from++;
+      to++;
+    }
+  }
+  return result;
+}
+
+function reconcileInline(entry: Entry, updated: ProseMirrorNode) {
+  const groups = inlineGroups(updated.content);
+  const [sole] = entry.segments;
+  if (!groups.length && entry.segments.length === 1 && sole.kind === "text") return () => sole.y.delete(0, sole.y.length);
+  const selected = matchingInlineChildren(entry.segments, groups);
+  const retained = new Set(selected);
+  const y = entry.y as Y.XmlElement;
+  const writes = groups.map((group, to) => {
+    const from = selected[to];
+    if (from === undefined) {
+      const child = newChildren(updated.copy(group));
+      return () => y.insert(to, child);
+    }
+    const segment = entry.segments[from];
+    const previous = segmentContent(segment);
+    if (previous.eq(group)) return noChange;
+    if (segment.kind === "atom") return () => writeAttributes(segment.y as Y.XmlElement, group.firstChild!);
+
+    const attrs: Record<string, null> = {};
+    for (let item = segment.y._start; item; item = item.right) {
+      if (!item.deleted && item.content instanceof Y.ContentFormat) attrs[item.content.key] = null;
+    }
+    const diff = simpleDiff(previous.textBetween(0, previous.size), group.textBetween(0, group.size));
+    const delta: { retain: number; attributes: Record<string, unknown> }[] = [];
+    group.forEach((node) => delta.push({ retain: node.nodeSize, attributes: { ...attrs, ...markAttrs(node.marks) } }));
+    return () => {
+      if (diff.remove) segment.y.delete(diff.index, diff.remove);
+      if (diff.insert) segment.y.insert(diff.index, diff.insert);
+      segment.y.applyDelta(delta);
+    };
+  });
+  return () => {
+    for (let from = entry.segments.length - 1; from >= 0; from--) if (!retained.has(from)) y.delete(from, 1);
+    for (const write of writes) write();
+  };
+}
+
+function rewriteSplitSuffix(entry: Entry, right: ProseMirrorNode, offset: number) {
+  return offset === 0 ? noChange : reconcileInline(entry, right);
 }
 
 /** Only used on a verified clean element whose type is unchanged. */
@@ -305,12 +444,20 @@ function split(snapshot: Inspection, entry: Entry, offset: number): Plan {
   // TipTap only applies keepOnSplit filtering when it supplies an explicit right-side type.
   const right = rightType.create(atEnd ? prose(original.attrs, ["textAlign"]) : original.attrs, original.content.cut(offset));
   if (!allows(snapshot, entry, 1, left, right)) return "unsupported-structure";
-  if (!atEnd && offset === 0) {
-    // The existing block is the unchanged right half, including its text IDs.
-    const empty = newElement(left);
+  const siblings = holder?.children ?? snapshot.roots;
+  const keepRight =
+    !atEnd &&
+    (offset === 0 ||
+      (entry.segments.some((part) => part.kind === "atom") &&
+        !hasShiftedSiblingAnchors(siblings, entry.index) &&
+        prefersRight(entry, entry, left.content, right.content)));
+  if (keepRight) {
+    const prefix = newElement(left);
+    const rewrite = rewriteSplitSuffix(entry, right, offset);
     return () => {
-      entry.parent.insert(entry.index, [empty]);
-      return splitCaret(empty, entry.y as Y.XmlElement);
+      rewrite();
+      entry.parent.insert(entry.index, [prefix]);
+      return splitCaret(prefix, entry.y as Y.XmlElement);
     };
   }
   const tail = newElement(right);
@@ -326,13 +473,16 @@ function splitItem(snapshot: Inspection, item: Entry, text: Entry, offset: numbe
   const original = text.clean;
   const list = snapshot.parents.get(item.parent);
   if (!list || !isList(list.view.name)) return "unsupported-structure";
+  const atEnd = offset === original.content.size;
+  // TipTap's depth-two canSplit check uses the current heading type before
+  // supplying the paragraph default. A heading cannot start the new item.
+  if (atEnd && text.index > 0 && text.view.name === "heading") return "unsupported-structure";
   if (original.content.size === 0 && text.index === item.children.length - 1) {
     const holder = snapshot.parents.get(list.parent);
     const nestedLast = holder?.view.name === item.view.name && item.index === list.children.length - 1;
     return nestedLast ? changeIndent(snapshot, item, false, text) : liftEmptyListBlock(snapshot, list, item, text);
   }
   const atStart = text.index === 0 && offset === 0;
-  const atEnd = offset === original.content.size;
   const itemType = item.clean.type;
   const rightType = atEnd ? schema.nodes.paragraph : original.type;
   const right = rightType.create(atEnd ? prose(original.attrs, ["textAlign"]) : original.attrs, original.content.cut(offset));
@@ -356,6 +506,7 @@ function splitItem(snapshot: Inspection, item: Entry, text: Entry, offset: numbe
   if (keepRight) {
     const prefix = newElement(leftItem);
     const replacement = right.type === original.type ? null : newElement(right);
+    const rewrite = replacement ? noChange : rewriteSplitSuffix(text, right, offset);
     return () => {
       // The trailing children stay under their original Y parent, even
       // though that parent now represents the right item in the document.
@@ -363,7 +514,7 @@ function splitItem(snapshot: Inspection, item: Entry, text: Entry, offset: numbe
         oldItem.delete(0, text.index + 1);
         oldItem.insert(0, [replacement]);
       } else {
-        trimPrefix(text, offset);
+        rewrite();
         writeAttributes(oldText, right);
         if (text.index) oldItem.delete(0, text.index);
       }
@@ -432,6 +583,21 @@ function join(snapshot: Inspection, entry: Entry, next: Entry): Plan {
   }
   const merged = entry.clean.copy(entry.clean.content.append(next.clean.content));
   if (!allows(snapshot, entry, 2, merged)) return "unsupported-structure";
+  const siblings = snapshot.parents.get(entry.parent)?.children ?? snapshot.roots;
+  const hasAtom = [entry, next].some(({ segments }) => segments.some((part) => part.kind === "atom"));
+  if (
+    hasAtom &&
+    merged.type === next.clean.type &&
+    !hasShiftedSiblingAnchors(siblings, entry.index, 2) &&
+    prefersRight(entry, next, merged.content, merged.content)
+  ) {
+    const offset = entry.view.length;
+    return () => {
+      prependTextBlock(next, entry, merged);
+      entry.parent.delete(entry.index, 1);
+      return caret(next.y as Y.XmlElement, offset);
+    };
+  }
   return appendTextBlock(entry, next, () => entry.parent.delete(next.index, 1));
 }
 
@@ -461,6 +627,24 @@ function appendTextBlock(entry: Entry, next: Entry, remove: () => void): Plan {
     remove();
     return caret(y, entry.clean!.content.size);
   };
+}
+
+function prependTextBlock(entry: Entry, previous: Entry, merged: ProseMirrorNode) {
+  const y = entry.y as Y.XmlElement;
+  const first = entry.segments[0];
+  const content = previous.clean!.content;
+  let prefixSize = content.size;
+  if (first?.kind === "text") {
+    for (let index = content.childCount - 1; index >= 0; index--) {
+      const node = content.child(index);
+      if (!node.isText) break;
+      first.y.insert(0, node.text!, markAttrs(node.marks));
+      prefixSize -= node.nodeSize;
+    }
+  }
+  const prefix = newChildren(merged.copy(content.cut(0, prefixSize)));
+  if (prefix.length) y.insert(0, prefix);
+  writeAttributes(y, merged);
 }
 
 function changeIndent(snapshot: Inspection, entry: Entry, indent: boolean, emptyTail?: Entry): Plan {

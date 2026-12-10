@@ -73,9 +73,9 @@ export class FakeView {
   }
 }
 
-export function webPeer(doc: Y.Doc, plugins: Plugin[] = []) {
+export function webPeer(doc: Y.Doc, plugins: Plugin[] = [], peerSchema = schema) {
   const fragment = doc.getXmlFragment("default");
-  const state = EditorState.create({ schema, plugins: [ySyncPlugin(fragment), ...plugins] });
+  const state = EditorState.create({ schema: peerSchema, plugins: [ySyncPlugin(fragment), ...plugins] });
   const view = new FakeView(state);
   // Let the sync plugin observe the shared document before the first command.
   // Otherwise a first edit to an empty paragraph is treated as an initialization placeholder.
@@ -87,7 +87,7 @@ export function serialized(node: PMNode, clientID: number) {
   const doc = new Y.Doc();
   doc.clientID = clientID;
   // Use the real web binding to write the initial content.
-  const view = webPeer(doc);
+  const view = webPeer(doc, [], node.type.schema);
   view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, node.content));
   view.destroy();
   return doc;

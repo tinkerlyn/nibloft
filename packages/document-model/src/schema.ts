@@ -10,6 +10,20 @@ const prose = {
   editedByName: { default: null },
   editedAt: { default: null },
 };
+const inlineAtom = { group: "inline", inline: true, atom: true, selectable: true };
+const inlineAtomNodes = {
+  linkChip: { ...inlineAtom, draggable: true, attrs: { href: { default: "" }, title: { default: "" }, icon: { default: null } } },
+  mathInline: { ...inlineAtom, attrs: { latex: { default: "" } } },
+  pageLink: { ...inlineAtom, attrs: { pageId: { default: null }, title: { default: "" } } },
+  dateMention: {
+    ...inlineAtom,
+    attrs: { id: { default: null }, date: { default: null }, reminder: { default: null }, remindAt: { default: null }, remindUser: { default: null } },
+  },
+  userMention: {
+    ...inlineAtom,
+    attrs: { id: { default: null }, userId: { default: null }, groupId: { default: null }, name: { default: "" }, by: { default: null } },
+  },
+} satisfies Record<string, NodeSpec>;
 
 // Keep mark order as well as specs in sync with baseExtensions. It controls mark precedence.
 const nodes = {
@@ -29,6 +43,7 @@ const nodes = {
   blockquote: { content: "block+", group: "block", defining: true, attrs: { color, blockId } },
   horizontalRule: { group: "block", attrs: { blockId } },
   hardBreak: { group: "inline", inline: true, selectable: false, linebreakReplacement: true },
+  ...inlineAtomNodes,
 } satisfies Record<string, NodeSpec>;
 
 const marks = {
@@ -53,7 +68,8 @@ const marks = {
 } satisfies Record<string, MarkSpec>;
 
 export const documentSchema = new Schema({ nodes, marks });
-export type BlockName = Exclude<keyof typeof nodes, "doc" | "text" | "hardBreak">;
+export type InlineAtomName = keyof typeof inlineAtomNodes;
+export type BlockName = Exclude<keyof typeof nodes, "doc" | "text" | "hardBreak" | InlineAtomName>;
 export type MarkName = keyof typeof marks;
 
 export type Attribute = string | number | boolean | null;
@@ -84,6 +100,8 @@ export function validAttribute(key: string, value: unknown, owner: string): valu
     case "checked":
       return typeof value === "boolean";
     case "editedAt":
+      return typeof value === "number" && Number.isFinite(value);
+    case "reminder":
       return typeof value === "number" && Number.isFinite(value);
     case "textAlign":
       return value === "left" || value === "center" || value === "right" || value === "justify";

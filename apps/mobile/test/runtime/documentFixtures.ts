@@ -68,6 +68,25 @@ export function run(value: string) {
 export const paragraph = (value: string) => xml("paragraph", run(value));
 export const listItem = (value: string) => xml("listItem", paragraph(value));
 
+/** Put every protected content shape beside an editable inline fixture. */
+export function withProtectedInlineNeighbors(target: Y.XmlElement) {
+  const future = xml("futureBlock", paragraph("opaque child"));
+  const whole = run("marked");
+  whole.format(0, 6, { futureMark: { value: "kept" } });
+  const partial = run("partially marked");
+  partial.format(2, 4, { futureMark: { value: "kept" } });
+  const markedBlock = xml("paragraph", whole, partial);
+  const protectedParagraph = paragraph("protected block");
+  const item = listItem("protected item");
+  const list = xml("bulletList", item);
+  const quote = xml("blockquote", list);
+  const protectedNodes = [protectedParagraph, item, list, quote];
+  for (const node of protectedNodes) node.setAttribute("futureAttribute", "preserve");
+  const doc = fresh(17);
+  body(doc).insert(0, [target, future, markedBlock, protectedParagraph, quote]);
+  return { doc, verify: [future, whole, partial, ...protectedNodes].map(remember) };
+}
+
 export function flatten(blocks: readonly Block[]): Block[] {
   return blocks.flatMap((block) => (block.kind === "block" ? [block, ...flatten(block.children)] : [block]));
 }

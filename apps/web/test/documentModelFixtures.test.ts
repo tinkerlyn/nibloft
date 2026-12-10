@@ -28,6 +28,11 @@ const supported = [
   "blockquote",
   "horizontalRule",
   "hardBreak",
+  "linkChip",
+  "mathInline",
+  "pageLink",
+  "dateMention",
+  "userMention",
 ];
 const describeSpec = (spec: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(spec).filter(([key, value]) => typeof value !== "function" && !["parseDOM", "toDOM"].includes(key)));
@@ -92,13 +97,47 @@ test("the portable fixture corpus matches actual web Yjs updates and comment anc
   const before = p("before").toJSON();
   const after = p("after").toJSON();
   const futureNode = Node.create({ name: "futureBlock", group: "block", content: "block+" });
+  const futureAtom = Node.create({
+    name: "futureInline",
+    group: "inline",
+    inline: true,
+    atom: true,
+    addAttributes: () => ({ payload: { default: null } }),
+  });
   const futureMark = Mark.create({ name: "futureMark", addAttributes: () => ({ tint: { default: "sepia" } }) });
   const futureAttr = Extension.create({
     name: "futureAttrs",
     addGlobalAttributes: () => [{ types: ["paragraph"], attributes: { futureData: { default: null } } }],
   });
   const unknownBlock = extra(getSchema([...extensions, futureNode]), 12, [before, { type: "futureBlock", content: [p("future payload").toJSON()] }, after]);
-  const unknownInline = serialized(doc(node("paragraph", [schema.text("left"), node("mathInline", undefined, { latex: "x^2" }), schema.text("right")])), 13);
+  const unknownInline = extra(getSchema([...extensions, futureAtom]), 13, [
+    {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "left" },
+        { type: "futureInline", attrs: { payload: "preserve" } },
+        { type: "text", text: "right" },
+      ],
+    },
+  ]);
+  const knownInline = serialized(
+    doc(
+      node("paragraph", [
+        schema.text("a"),
+        node("linkChip", undefined, { href: "https://example.com", title: "Chip", icon: "book" }),
+        schema.text("b"),
+        node("mathInline", undefined, { latex: "x^2" }),
+        schema.text("c"),
+        node("pageLink", undefined, { pageId: "page-id", title: "Page" }),
+        schema.text("d"),
+        node("dateMention", undefined, { id: "date-id", date: "2026-03-08", reminder: 15, remindAt: "2026-03-07T23:45:00Z", remindUser: "reader" }),
+        schema.text("e"),
+        node("userMention", undefined, { id: "mention", userId: "reader", name: "Reader", by: "writer" }),
+        schema.text("f"),
+      ]),
+    ),
+    19,
+  );
   const unknownMark = extra(getSchema([...extensions, futureMark]), 14, [
     before,
     {
@@ -161,6 +200,7 @@ test("the portable fixture corpus matches actual web Yjs updates and comment anc
     supported: b64(Y.encodeStateAsUpdate(supported)),
     unknownBlock: b64(Y.encodeStateAsUpdate(unknownBlock)),
     unknownInline: b64(Y.encodeStateAsUpdate(unknownInline)),
+    knownInline: b64(Y.encodeStateAsUpdate(knownInline)),
     unknownMark: b64(Y.encodeStateAsUpdate(unknownMark)),
     unknownAttribute: b64(Y.encodeStateAsUpdate(unknownAttribute)),
     webFamilies: b64(Y.encodeStateAsUpdate(webFamilies)),
