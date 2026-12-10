@@ -2,12 +2,13 @@ import { admittedAccountAdmin, sensitiveAccountAdmin } from "./account-admin-inv
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { MOBILE_CLIENT_ID } from "@nibloft/shared";
+import { purgeOldAuditEvents } from "../src/audit.js";
 import { createSession, purgeExpiredSessions } from "../src/auth/sessions.js";
 import { currentStep, totpCode } from "../src/auth/totp.js";
 import { hashToken, newToken } from "../src/auth/tokens.js";
 import { loadConfig } from "../src/config.js";
 import { CODE_MS, RECOVERY_MS } from "../src/mobile/sessions/grants.js";
-import { ABSOLUTE_MS, ACCESS_SECONDS, DEVICE_TOMBSTONE_RETENTION_MS, IDLE_MS } from "../src/mobile/sessions/store.js";
+import { ABSOLUTE_MS, ACCESS_SECONDS, deviceRevocationRecorded, DEVICE_TOMBSTONE_RETENTION_MS, IDLE_MS } from "../src/mobile/sessions/store.js";
 import { s256 } from "../src/oauth.js";
 import { getPageRole, getWorkspaceRole } from "../src/permissions.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -537,17 +538,41 @@ describe("device principal and session revocation", () => {
     expect(user.id).toBe(await admin.id());
     expect(first).toMatchObject({ deviceName: "First iPad", platform: approval.platform, appVersion: approval.appVersion });
     expect(first.id).not.toBe(second.id);
+    expect(deviceRevocationRecorded(app.db, user.id, first.id)).toBe(false);
     expect((await mobile(phone.access_token, PATH)).json()).toEqual({ sessions: expect.arrayContaining([first, second]) });
     expect((await admin.get(PATH)).json().browserSessions).toEqual([expect.objectContaining({ current: true })]);
     const intruder = await inviteUser(app, admin, MEMBER);
     expect((await intruder.delete(`${PATH}/${first.id}`)).statusCode).toBe(404);
     expect((await admin.delete(`${PATH}/${first.id}`)).statusCode).toBe(204);
+    expect(deviceRevocationRecorded(app.db, user.id, first.id)).toBe(true);
     await assertRevoked(phone);
     expect((await mobile(tablet.access_token)).statusCode).toBe(200);
     const revocation = await mobile(tablet.access_token, `${PATH}/${second.id}`, "DELETE");
     expect(revocation.statusCode).toBe(204);
     await assertRevoked(tablet);
     expect(auditReasons()).toEqual(["user_revoked", "user_revoked"]);
+  });
+
+  it("allows a revocation retry only while the audit event is retained", async () => {
+    const token = await signIn();
+    const sibling = await signIn();
+    const { user, session } = (await mobile(token.access_token)).json();
+    const id = session.id;
+    const url = `${PATH}/${id}`;
+    expect((await admin.put("/api/admin/settings", { auditRetentionDays: 1 })).statusCode).toBe(200);
+    expect((await admin.delete(url)).statusCode).toBe(204);
+    const auditTime = Date.now() - 3 * 86_400_000;
+    app.db.$client.prepare("UPDATE audit_events SET created_at = ? WHERE action = 'account.device_session_revoked' AND target_id = ?").run(auditTime, id);
+    const cutoff = auditTime + 86_400_000;
+    expect(purgeOldAuditEvents(app.db, cutoff)).toBe(0);
+    expect(deviceRevocationRecorded(app.db, user.id, id)).toBe(true);
+    expect((await admin.delete(url)).statusCode).toBe(204);
+    expect((await mobile(sibling.access_token, url, "DELETE")).json().error).toBe("step_up_required");
+    expect(purgeOldAuditEvents(app.db, cutoff + 1)).toBe(1);
+    expect(deviceRevocationRecorded(app.db, user.id, id)).toBe(false);
+    expect((await admin.delete(url)).statusCode).toBe(404);
+    expect((await mobile(sibling.access_token, url, "DELETE")).statusCode).toBe(404);
+    await assertRevoked(token);
   });
 
   it("refuses unrelated legacy routes with mobile tokens", async () => {
@@ -626,6 +651,7 @@ describe("device principal and session revocation", () => {
     const current: TokenPair = (await refresh(token.refresh_token)).json();
     expect((await mobile(current.access_token, PATH)).json()).not.toHaveProperty("activity");
     expect((await refresh(token.refresh_token)).json().error_reason).toBe("refresh_reused");
+    expect(deviceRevocationRecorded(app.db, await admin.id(), id)).toBe(true);
     const { activity, sessions } = (await admin.get(PATH)).json();
     expect(sessions).toEqual([]);
     expect(activity).toEqual([
@@ -646,6 +672,8 @@ describe("device principal and session revocation", () => {
     const revokeAll = "/api/admin/settings/revoke-device-sessions";
     expect((await alice.post(revokeAll)).statusCode).toBe(403);
     expect((await admin.post(revokeAll)).json()).toEqual({ revoked: 2 });
+    expect(deviceRevocationRecorded(app.db, await alice.id(), id)).toBe(true);
+    expect(deviceRevocationRecorded(app.db, await admin.id(), id)).toBe(false);
     expect((await exchange(pending)).json().error_reason).toBe("invalid_code");
     await assertRevoked(device);
     await assertRevoked(aliceDevice);
@@ -669,10 +697,12 @@ describe("device principal and session revocation", () => {
 
   it("ends mobile sessions when a password changes and clears outstanding approvals", async () => {
     const first = await signIn();
+    const { user, session } = (await mobile(first.access_token)).json();
     const code = (await authorize()).searchParams.get("code");
     const changed = await admin.patch("/api/auth/me", { currentPassword: ADMIN.password, newPassword: "new-password-123" });
     expect(changed.statusCode, changed.body).toBe(200);
     expect((await admin.get("/api/auth/me")).statusCode).toBe(200);
+    expect(deviceRevocationRecorded(app.db, user.id, session.id)).toBe(true);
     await assertRevoked(first);
     expect((await exchange(code)).json().error_reason).toBe("invalid_code");
     expect(auditReasons()).toEqual(["password_changed"]);
@@ -729,7 +759,9 @@ describe("device principal and session revocation", () => {
   it("cascades device and token rows on account deletion and keeps a revocation audit event", async () => {
     const member = await inviteUser(app, admin, MEMBER);
     const token = await signIn(member);
+    const { user, session } = (await mobile(token.access_token)).json();
     expect((await member.request("DELETE", "/api/auth/me", { password: MEMBER.password })).statusCode).toBe(200);
+    expect(deviceRevocationRecorded(app.db, user.id, session.id)).toBe(true);
     await assertRevoked(token);
     expect(auditReasons()).toEqual(["account_deleted"]);
     for (const table of ["mobile_authorization_codes", "mobile_device_sessions", "mobile_refresh_tokens"])
@@ -738,12 +770,14 @@ describe("device principal and session revocation", () => {
 
   it("signs a device out through account-wide logout and leaves it signed in after local browser logout", async () => {
     const token = await signIn();
+    const { user, session } = (await mobile(token.access_token)).json();
     expect((await admin.post("/api/auth/logout")).statusCode).toBe(200);
     expect((await mobile(token.access_token)).statusCode).toBe(200);
     expect((await admin.post("/api/auth/login", ADMIN)).statusCode).toBe(200);
     const otherBrowser = new Client(app);
     expect((await otherBrowser.post("/api/auth/login", ADMIN)).statusCode).toBe(200);
     expect((await admin.post("/api/auth/logout-everywhere")).statusCode).toBe(200);
+    expect(deviceRevocationRecorded(app.db, user.id, session.id)).toBe(true);
     expect((await otherBrowser.get("/api/auth/me")).statusCode).toBe(401);
     await assertRevoked(token);
     expect(auditReasons()).toEqual(["signed_out_everywhere"]);
@@ -767,8 +801,10 @@ describe("device principal and session revocation", () => {
     expect(getPageRole(app.db, guestId, page)).toBe("viewer");
     const guestToken = await signIn(guest);
     const adminToken = await signIn();
-    expect((await mobile(guestToken.access_token)).json().user).toMatchObject({ id: guestId, role: "guest" });
+    const { user, session } = (await mobile(guestToken.access_token)).json();
+    expect(user).toMatchObject({ id: guestId, role: "guest" });
     expect((await admin.put("/api/admin/settings", { allowGuests: false })).statusCode).toBe(200);
+    expect(deviceRevocationRecorded(app.db, guestId, session.id)).toBe(true);
     expect((await guest.post(PATH + "/authorize", approval)).statusCode).toBe(401);
     await assertRevoked(guestToken);
     expect((await admin.put("/api/admin/settings", { allowGuests: true })).statusCode).toBe(200);

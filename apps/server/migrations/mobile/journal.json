@@ -16,5 +16,6 @@
   "0015_s12b_content_admin",
   "0016_s12c_actions",
   "0017_s12d_account_admin",
-  "0018_s13_push"
+  "0018_s13_push",
+  "0020_s02d_revocation_lookup"
 ]

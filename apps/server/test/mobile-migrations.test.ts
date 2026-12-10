@@ -9,10 +9,13 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { build } from "esbuild";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openDb } from "../src/db/index.js";
+import { openDb, schema } from "../src/db/index.js";
 import { migrateMobile, readMobileMigrationJournal } from "../src/db/mobile-migrations.js";
+import { deviceRevocationRecorded } from "../src/mobile/sessions/store.js";
 
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
+const mobileDir = path.join(migrations, "mobile");
+const revocationLookupSlot = "0020_s02d_revocation_lookup";
 let dir: string;
 let sqlite: Database.Database;
 
@@ -37,13 +40,80 @@ const writeMigration = (tag: string, sql: string, dependsOn: string[] = []) => {
 const applied = () => sqlite.prepare("SELECT tag FROM _nibloft_mobile_migrations ORDER BY tag").pluck().all();
 
 it("checks allocations, dependencies and release checksums for all shipped mobile migrations", () => {
-  const mobileDir = path.join(migrations, "mobile");
   const journal = readMobileMigrationJournal(mobileDir);
   expect(journal[0]).toBe("0001_s01_instance_id");
   expect(journal).toContain("0018_s13_push");
+  expect(journal.indexOf(revocationLookupSlot)).toBeGreaterThan(journal.indexOf("0018_s13_push"));
   migrate(drizzle(sqlite), { migrationsFolder: migrations });
   migrateMobile(sqlite, mobileDir, { strict: true });
   expect(applied()).toContain("0001_s01_instance_id");
+  expect(applied()).toContain(revocationLookupSlot);
+});
+
+it("indexes revocations already present when the migration runs", () => {
+  const db = drizzle(sqlite, { schema });
+  migrate(db, { migrationsFolder: migrations });
+  fs.cpSync(mobileDir, dir, { recursive: true, filter: (source) => !path.basename(source).startsWith(revocationLookupSlot) });
+  migrateMobile(sqlite, dir, { strict: true });
+  expect(applied()).not.toContain(revocationLookupSlot);
+
+  sqlite.exec(`
+    INSERT INTO audit_events (id, action, target_type, target_id, details) VALUES
+      ('1', 'account.device_session_revoked', 'session', 'revoked', '{"userId":"owner"}'),
+      ('2', 'account.device_refresh_reused', 'session', 'reused', '{"userId":"owner"}'),
+      ('3', 'account.device_session_created', 'session', 'only-created', '{"userId":"owner"}'),
+      ('4', 'account.device_session_revoked', 'user', 'wrong-target-type', '{"userId":"owner"}');
+  `);
+
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  expect(deviceRevocationRecorded(db, "owner", "revoked")).toBe(true);
+  expect(deviceRevocationRecorded(db, "owner", "reused")).toBe(true);
+  expect(deviceRevocationRecorded(db, "someone-else", "revoked")).toBe(false);
+  expect(deviceRevocationRecorded(db, "owner", "only-created")).toBe(false);
+  expect(deviceRevocationRecorded(db, "owner", "wrong-target-type")).toBe(false);
+});
+
+it("seeks by session ID even with 50,000 unrelated revocations", () => {
+  const db = drizzle(sqlite, { schema });
+  migrate(db, { migrationsFolder: migrations });
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  const insert = sqlite.prepare(`
+    INSERT INTO audit_events (id, action, target_type, target_id, details)
+    VALUES (?, ?, 'session', ?, '{"userId":"owner"}')
+  `);
+  const seed = sqlite.transaction((from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      insert.run(`event-${i}`, i % 2 ? "account.device_session_revoked" : "account.device_refresh_reused", `session-${i}`);
+    }
+  });
+  insert.run("wanted-event", "account.device_session_revoked", "wanted");
+  seed(0, 10);
+
+  function lookupBatchMs() {
+    const start = performance.now();
+    for (let i = 0; i < 1_000; i++) deviceRevocationRecorded(db, "owner", i % 2 ? "wanted" : "missing");
+    return performance.now() - start;
+  }
+  function sample() {
+    lookupBatchMs(); // Warm up the lookup before measuring.
+    return Array.from({ length: 5 }, lookupBatchMs).sort((a, b) => a - b)[2]!;
+  }
+  const small = sample();
+  seed(10, 50_000);
+
+  const prepare = vi.spyOn(sqlite, "prepare");
+  expect(deviceRevocationRecorded(db, "owner", "wanted")).toBe(true);
+  const [statement] = prepare.mock.calls[0]!;
+  prepare.mockRestore();
+  const plan = sqlite
+    .prepare<unknown[], { detail: string }>("EXPLAIN QUERY PLAN " + statement)
+    .all("wanted", "owner")
+    .map(({ detail }) => detail);
+  expect(plan).toEqual(["SEARCH audit_events USING INDEX mobile_device_revocation_session_idx (target_id=?)"]);
+
+  const large = sample();
+  expect(large, `Median lookup batch at 10 and 50,000 rows: ${small.toFixed(2)} ms and ${large.toFixed(2)} ms`).toBeLessThanOrEqual(3 * small);
 });
 
 it.each([

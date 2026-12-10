@@ -248,8 +248,8 @@ export function deviceRevocationRecorded(db: DbLike, userId: string, sessionId: 
     .from(auditEvents)
     .where(
       and(
-        inArray(auditEvents.action, ["account.device_session_revoked", "account.device_refresh_reused"]),
-        eq(auditEvents.targetType, "session"),
+        // Match the partial index predicate in 0020_s02d_revocation_lookup. SQLite needs these constants at prepare time.
+        sql`${auditEvents.targetType} = 'session' AND ${auditEvents.action} IN ('account.device_session_revoked', 'account.device_refresh_reused')`,
         eq(auditEvents.targetId, sessionId),
         sql`json_extract(${auditEvents.details}, '$.userId') = ${userId}`,
       ),
