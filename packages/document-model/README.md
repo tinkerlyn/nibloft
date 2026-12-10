@@ -60,7 +60,9 @@ conversion path belongs on the native read side.
   ProseMirror supplies content expressions, attribute defaults, mark rules
   and pure fragment operations. Blockquote commands use a read-only
   ProseMirror document to plan the edit. The plan checks which Yjs siblings
-  the web would keep before opening the transaction.
+  the web would keep before opening the transaction. A deletion can keep
+  a lone unchanged sibling in place when web reconciliation would recreate
+  it or try to update its protected content.
 - Simple typing and formatting preserve the existing `XmlText` and its
   unaffected character IDs. Attributes change by key. A split keeps the left
   block, and a join keeps the left text when possible. A different element name
@@ -269,6 +271,7 @@ to retained XML nodes even when some of their original characters move.
 | `backspaceAtBlockStart` lifting the first paragraph of a quote | Recreates the lifted paragraph. A single-line quote is removed. With more lines, the quote can survive or be recreated with its remaining content, depending on the surrounding blocks. | Same with a first, following or nested quote and inside a list item. Adjacent quotes can join. |
 | `backspaceAtBlockStart` in the paragraph immediately after a quote | Keeps the preceding quote and recreates the following paragraph inside it. | Same at the root, in a list item and inside a nested quote. |
 | `backspaceAtBlockStart` in the last paragraph of a web page after a quote | Recreates the line inside the quote and reuses the original paragraph and text type for the page's blank last line. | Same with the web's trailing-node extension enabled. |
+| `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `deleteBlock` clearing the only required paragraph in the document | Keeps the paragraph and its sole text type. Deletes the paragraph's existing characters. | Same. |
 

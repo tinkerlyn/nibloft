@@ -11,7 +11,7 @@ import {
   type Editor,
 } from "@tiptap/core";
 import { TrailingNode } from "@tiptap/extensions";
-import { type Node as PMNode } from "@tiptap/pm/model";
+import { type Node as PMNode, type Schema } from "@tiptap/pm/model";
 import { EditorState, TextSelection, type Plugin, type Transaction } from "@tiptap/pm/state";
 import { ySyncPlugin, ySyncPluginKey, initProseMirrorDoc } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
@@ -21,11 +21,14 @@ import { bindDocument, type Block, type DocumentBinding, type EditIntent } from 
 
 const extensions = baseExtensions({ collaborative: true, plugins: [] });
 export const schema = getSchema(extensions);
-export const trailingNodePlugins = getExtensionField(TrailingNode, "addProseMirrorPlugins", {
-  name: TrailingNode.name,
-  options: TrailingNode.options,
-  editor: { schema } as Editor,
-})!();
+export function trailingNodePluginsFor(schema: Schema) {
+  return getExtensionField(TrailingNode, "addProseMirrorPlugins", {
+    name: TrailingNode.name,
+    options: TrailingNode.options,
+    editor: { schema } as Editor,
+  })!();
+}
+export const trailingNodePlugins = trailingNodePluginsFor(schema);
 const editor = { extensionManager: { attributes: getAttributesFromExtensions(resolveExtensions(extensions)), splittableMarks: Object.keys(schema.marks) } };
 
 export function enter(state: EditorState, pos: number): Transaction | null {

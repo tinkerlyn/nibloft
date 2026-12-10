@@ -285,8 +285,7 @@ test(`protected content before, inside, and after blockquotes (${SEEDS} seeds)`,
             const before = Y.encodeStateAsUpdate(doc);
             const counts = counting(doc);
             const result = apply(model, { type, block: ref(block) });
-            // A second unchanged sibling lets deletion keep the following block as an anchor.
-            const shouldApply = type === "deleteBlock" && (location === "before" || (location === "after" && (hasTail || container === "list item")));
+            const shouldApply = type === "deleteBlock" && location !== "inside";
             if (shouldApply) expect(result.ok, context).toBe(true);
             else {
               expect(result, context).toEqual({ ok: false, reason: "protected-content" });

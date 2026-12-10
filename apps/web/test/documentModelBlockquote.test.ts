@@ -1,7 +1,7 @@
-import type { Node as PMNode } from "@tiptap/pm/model";
+import { Schema, type Node as PMNode } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import { expect, test, vi } from "vitest";
-import { body, close, fresh, paragraph, ref, text, xml } from "../../mobile/test/runtime/documentFixtures";
+import { body, close, fresh, load, paragraph, ref, remember, text, xml } from "../../mobile/test/runtime/documentFixtures";
 import { atPath, blockquoteScenarios, structureFixture } from "../../mobile/test/runtime/documentStructureFixtures";
 import type { EditIntent } from "../../../packages/document-model/src/index";
 import { deletedItemClocks } from "./documentModelAtomParity/gen";
@@ -13,7 +13,10 @@ import {
   deleteFromHandle,
   deleteKey,
   normalizedWire,
+  schema,
+  serialized,
   trailingNodePlugins,
+  trailingNodePluginsFor,
   webPeer,
   type FakeView,
 } from "./documentModelHarness";
@@ -182,15 +185,99 @@ test("Backspace at the start of a quote refuses a preceding unknown block", () =
   expectProtected(doc, { type: "backspaceAtBlockStart", block: ref(target) });
 });
 
-test.each(["attribute", "mark", "inline node"] as const)("deleting a quote refuses to update the following paragraph with an unknown %s", (kind) => {
-  const doc = fresh(17);
-  const quote = xml("blockquote", paragraph("quoted"));
-  const next = paragraph("opaque");
-  body(doc).insert(0, [quote, next]);
-  if (kind === "attribute") next.setAttribute("futureAttribute", "preserve");
-  else if (kind === "mark") text(next).format(0, 1, { futureMark: {} });
-  else next.insert(0, [xml("futureInline")]);
-  expectProtected(doc, { type: "deleteBlock", block: ref(quote) });
+const newer = new Schema({
+  nodes: schema.spec.nodes
+    .update("paragraph", {
+      ...schema.nodes.paragraph.spec,
+      attrs: { ...schema.nodes.paragraph.spec.attrs, futureAttribute: { default: null } },
+    })
+    .addToEnd("futureBlock", { group: "block", content: "paragraph+" })
+    .addToEnd("futureInline", { group: "inline", inline: true, atom: true, attrs: { payload: { default: null } } }),
+  marks: schema.spec.marks.addToEnd("futureMark", { attrs: { payload: { default: null } } }),
+});
+
+const payloads = {
+  block: newer.node("futureBlock", null, newer.node("paragraph", null, newer.text("opaque"))),
+  attribute: newer.node("paragraph", { futureAttribute: "keep" }, newer.text("opaque")),
+  mark: newer.node("paragraph", null, newer.text("opaque", [newer.mark("futureMark", { payload: "keep" })])),
+  "inline node": newer.node("paragraph", null, [newer.text("opaque"), newer.node("futureInline", { payload: "keep" })]),
+};
+
+const containers = [
+  { name: "at the root", path: [], leading: [], wrap: (children: PMNode[]) => children },
+  { name: "in an outer quote", path: [0], leading: [], wrap: (children: PMNode[]) => [newer.node("blockquote", null, children)] },
+  {
+    name: "in a list item",
+    path: [0, 0],
+    leading: [newer.node("paragraph", null, newer.text("head"))],
+    wrap: (children: PMNode[]) => [newer.node("bulletList", null, newer.node("listItem", null, children))],
+  },
+];
+
+for (const { name, path, leading, wrap } of containers) {
+  const cases = Object.entries(payloads).flatMap(([kind, tail]) =>
+    [false, true].flatMap((trailingParagraph) => (["deleteBlock", "backspaceAtBlockStart"] as const).map((type) => ({ kind, tail, trailingParagraph, type }))),
+  );
+  test.each(cases)(`$type ${name} preserves an unknown $kind (trailing paragraph: $trailingParagraph)`, ({ tail, trailingParagraph, type }) => {
+    const quote = newer.node("blockquote", null, newer.node("paragraph", null, newer.text("quoted")));
+    const joining = type === "backspaceAtBlockStart";
+    const line = newer.node("paragraph", null, newer.text("join"));
+    const source = serialized(newer.node("doc", null, wrap([...leading, quote, ...(joining ? [line] : []), tail])), 19);
+    const native = clone(source, 20);
+    const web = clone(source, 21);
+    const protectedBlock = atPath(body(native), [...path, leading.length + 1 + Number(joining)]);
+    const protectedID = protectedBlock._item!.id;
+    const verify = remember(protectedBlock);
+    const targetPath = [...path, leading.length + Number(joining)];
+    const target = atPath(body(native), targetPath);
+    const model = bindDocument(body(native), undefined, { trailingParagraph });
+    const view = webPeer(web, trailingParagraph ? trailingNodePluginsFor(newer) : [], newer);
+    try {
+      const { node, pos } = pmAt(view.state.doc, targetPath);
+      if (joining) expect(deleteKey(view, "Backspace", pos + 1)).toBe(true);
+      else deleteFromHandle(view, node, pos);
+      expect(apply(model, { type, block: ref(target) }).ok).toBe(true);
+      expect(atPath(body(native), [...path, leading.length + Number(joining)])._item?.id).toEqual(protectedID);
+      verify(native);
+      expect(normalizedWire(body(native))).toEqual(normalizedWire(body(web)));
+    } finally {
+      view.destroy();
+      model.destroy();
+      for (const doc of [source, native, web]) doc.destroy();
+    }
+  });
+}
+
+test.each((["paragraph", "heading"] as const).flatMap((name) => [false, true].map((trailingParagraph) => ({ name, trailingParagraph }))))(
+  "deleting a quote keeps the following known $name (trailing paragraph: $trailingParagraph)",
+  ({ name, trailingParagraph }) => {
+    const quote = schema.node("blockquote", null, schema.node("paragraph", null, schema.text("quoted")));
+    const sibling = schema.node(name, name === "heading" ? { level: 2 } : null, schema.text("keep"));
+    const source = serialized(schema.node("doc", null, [quote, sibling]), 19);
+    const native = clone(source, 20);
+    const web = clone(source, 21);
+    const verify = remember(atPath(body(native), [1]));
+    const model = bindDocument(body(native), undefined, { trailingParagraph });
+    const view = webPeer(web, trailingParagraph ? trailingNodePlugins : []);
+    try {
+      deleteFromHandle(view, view.state.doc.firstChild!, 0);
+      expect(apply(model, { type: "deleteBlock", block: ref(atPath(body(native), [0])) }).ok).toBe(true);
+      verify(native);
+      expect(normalizedWire(body(native))).toEqual(normalizedWire(body(web)));
+      expect(deletedItemClocks(source, web)).toEqual(expect.arrayContaining(deletedItemClocks(source, native)));
+    } finally {
+      view.destroy();
+      model.destroy();
+      for (const doc of [source, native, web]) doc.destroy();
+    }
+  },
+);
+
+test.each(Object.entries(payloads).filter(([kind]) => kind !== "block"))("Backspace refuses to update a following paragraph with an unknown %s", (_, tail) => {
+  const source = serialized(newer.node("doc", null, [newer.node("blockquote", null, newer.node("paragraph", null, newer.text("quoted"))), tail]), 19);
+  const doc = load(Y.encodeStateAsUpdate(source), 20);
+  source.destroy();
+  expectProtected(doc, { type: "backspaceAtBlockStart", block: ref(atPath(body(doc), [1])) });
 });
 
 test("Backspace refuses to bring an unknown block from the next quote into the preceding quote", () => {

@@ -929,7 +929,12 @@ function quoteEdit(
     })
   )
     return "unsupported-structure";
-  if (trailingParagraph && tr.doc.lastChild?.type !== schema.nodes.paragraph) {
+  // An unchanged tail may be a paragraph-shaped placeholder for another
+  // block type. Append outside reconciliation so padding never displaces it.
+  const unchangedTail = doc.lastChild === tr.doc.lastChild;
+  const tailName = unchangedTail ? inspection.roots.at(-1)?.view.name : tr.doc.lastChild?.type.name;
+  const padTail = trailingParagraph && tailName !== "paragraph";
+  if (padTail && !unchangedTail) {
     tr.insert(tr.doc.content.size, schema.nodes.paragraph.create());
   }
 
@@ -937,6 +942,7 @@ function quoteEdit(
   if (!plan) return "protected-content";
   return () => {
     plan();
+    if (padTail && unchangedTail) fragment.insert(fragment.length, [new Y.XmlElement("paragraph")]);
     const { $head } = tr.selection;
     if (!$head.parent.isTextblock) return;
     let y: Y.XmlFragment = fragment;
@@ -1010,7 +1016,7 @@ function planQuoteChildren(
   return () => writes.forEach((write) => write());
 }
 
-/** Match block siblings in the same order as y-tiptap. The quote commands preserve the order of mapped siblings. */
+/** Use y-tiptap's sibling matching, with an identity fallback for a lone, unchanged survivor. */
 function matchQuoteChildren(entries: readonly Entry[], before: ProseMirrorNode, after: ProseMirrorNode) {
   const selected = Array<{ from: number; update: boolean } | undefined>(after.childCount).fill(undefined);
   const indices = new Map<ProseMirrorNode, number>();
@@ -1060,6 +1066,13 @@ function matchQuoteChildren(entries: readonly Entry[], before: ProseMirrorNode, 
       if (matchLeft) selected[left] = { from: left, update: true };
       left++;
     }
+  }
+  // The suffix scan can miss the only survivor of a deletion. Its identity
+  // proves it needs no write, even if its placeholder differs from the Y node.
+  // Keep the web's reconciliation when it already retains a known item.
+  const survivor = anchors[0];
+  if (after.childCount === 1 && survivor && (!selected[0] || !entries[survivor.from].clean)) {
+    selected[0] = { from: survivor.from, update: false };
   }
   return selected;
 }
