@@ -3,9 +3,10 @@ import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { attachments, pages, users, workspaces } from "../src/db/schema.js";
+import { attachments, auditEvents, pages, users, workspaces } from "../src/db/schema.js";
 import { uploadsDir } from "../src/attachments.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 
 let app: FastifyInstance;
 let dataDir = "";
@@ -78,6 +79,23 @@ describe("deleting one's account", () => {
     // Signed out.
     expect((await alice.get("/api/auth/me")).statusCode).toBe(401);
     expect((await new Client(app).post("/api/auth/login", { email: "alice@example.com", password: "alice-password" })).statusCode).toBe(401);
+  });
+
+  it("records account_deleted when web deletion revokes an iPad", async () => {
+    const anon = new Client(app);
+    const accountId = await alice.id();
+    const device = await signInDevice(anon, alice);
+    const current = await anon.request("GET", PATH + "/current", undefined, bearer(device.access_token));
+    const sessionId = current.json().session.id;
+    expect((await alice.request("DELETE", "/api/auth/me", { password: "alice-password" })).statusCode).toBe(200);
+
+    const revoked = await anon.request("GET", PATH + "/current", undefined, bearer(device.access_token));
+    expect(revoked.statusCode).toBe(401);
+    expect(revoked.json().error).toBe("session_revoked");
+    const events = app.db.select().from(auditEvents).where(eq(auditEvents.action, "account.device_session_revoked")).all();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ targetId: sessionId, details: { userId: accountId, reason: "account_deleted" } });
+    expect(app.db.select().from(auditEvents).where(eq(auditEvents.action, "account.deleted")).all()).toHaveLength(1);
   });
 
   it("refuses while others depend on the account", async () => {

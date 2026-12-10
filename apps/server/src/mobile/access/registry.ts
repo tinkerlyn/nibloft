@@ -1,6 +1,7 @@
-import { PAGE_ROLES, atLeast } from "@nibloft/shared";
+import { PAGE_ROLES, atLeast, mobileStepUpActionClass } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { accountAdminCompatibility, type AccountAdminPolicy } from "../parity/account-admin/inventory.js";
 import { mobileActionBrowserRoutes, mobileOperationHandler, mobileOperations, type MobileOperation } from "./operations.js";
 
 const method = z.enum(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
@@ -29,6 +30,7 @@ const deviceScope = z.discriminatedUnion("kind", [
     ...shared,
     kind: z.literal("account"),
     minimum: z.enum(["viewer", "full"]),
+    stepUp: mobileStepUpActionClass.optional(),
     target: z.union([z.literal("self"), z.strictObject({ userParam: name }), z.strictObject({ deviceParam: name })]),
   }),
   z.strictObject({ ...shared, kind: z.literal("space"), minimum: z.enum([...PAGE_ROLES, "owner"]), param: name }),
@@ -42,7 +44,7 @@ const mobileScope = z.union([publicScope, deviceScope]);
 
 export type DeviceRouteScope = z.infer<typeof deviceScope>;
 export type MobileRouteScope = z.infer<typeof mobileScope>;
-export type RegisteredMobileScope = MobileRouteScope | { credentials: "legacy"; device?: DeviceRouteScope };
+export type RegisteredMobileScope = MobileRouteScope | { credentials: "legacy"; device?: DeviceRouteScope; accountAdmin?: AccountAdminPolicy };
 
 export const mobileRouteKey = (method: string, url: string) => `${method} ${url}`;
 export const inMobileApi = (url: string) => url === "/api/mobile" || url.startsWith("/api/mobile/");
@@ -60,6 +62,8 @@ const self = {
 } as const;
 // S02 browser handlers keep their original authentication and ownership checks. Only these exact routes can share admission.
 const compatibility = new Map<string, RegisteredMobileScope>([
+  ...accountAdminCompatibility,
+  ["POST /api/mobile/v1/account/step-up/browser", { credentials: "legacy" }],
   [
     "GET /api/capabilities",
     {
@@ -77,6 +81,7 @@ const compatibility = new Map<string, RegisteredMobileScope>([
     {
       credentials: "legacy",
       device: { ...self, methods: ["DELETE"], minimum: "full", target: { deviceParam: "id" }, guests: { method: "DELETE", route: "/api/auth/me" } },
+      accountAdmin: { stepUp: "account-security", exceptSelfDevice: true },
     },
   ],
 ]);
@@ -122,6 +127,9 @@ export function validateMobileScope(url: string, input: unknown): MobileRouteSco
   if (!parsed.success) return invalid(parsed.error.issues.map((issue) => issue.message).join(", "));
   const scope = parsed.data;
   if (new Set(scope.methods).size !== scope.methods.length) invalid("duplicate methods");
+  if (scope.credentials === "device" && scope.kind === "account" && scope.stepUp && !scope.methods.every(mobileWriteMethod)) {
+    invalid("step-up applies to writes");
+  }
   if (scope.credentials === "public") {
     if (url !== discovery || scope.methods.some((method) => method !== "GET" && method !== "HEAD")) invalid("only discovery can be public");
     return scope;
@@ -241,6 +249,9 @@ export function registerMobileScopeRegistry(app: FastifyInstance) {
     }
     for (const [key, policies] of declared) {
       if (policies.size !== 1 || !policies.has(JSON.stringify(scopes.get(key)))) throw new Error(`Mobile scope without a matching registered route: ${key}`);
+    }
+    for (const key of accountAdminCompatibility.keys()) {
+      if (!scopes.has(key)) throw new Error(`Account and administration policy names an unknown route: ${key}`);
     }
     for (const [key, entry] of scopes) {
       const scope = devicePolicy(entry);

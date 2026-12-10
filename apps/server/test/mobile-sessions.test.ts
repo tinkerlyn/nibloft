@@ -1,3 +1,4 @@
+import { admittedAccountAdmin, sensitiveAccountAdmin } from "./account-admin-inventory.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { MOBILE_CLIENT_ID } from "@nibloft/shared";
@@ -549,12 +550,11 @@ describe("device principal and session revocation", () => {
     expect(auditReasons()).toEqual(["user_revoked", "user_revoked"]);
   });
 
-  it("authenticates only current, list, revoke, discovery and capabilities with mobile tokens", async () => {
+  it("refuses unrelated legacy routes with mobile tokens", async () => {
     const token = await signIn();
     expect((await mobile(token.access_token, "/api/capabilities")).statusCode).toBe(200);
     expect((await mobile(token.access_token, "/api/mobile/discovery")).statusCode).toBe(200);
     for (const url of [
-      "/api/auth/me",
       "/api/workspaces",
       "/api/pages/nonexistent",
       "/api/%77orkspaces",
@@ -588,10 +588,11 @@ describe("device principal and session revocation", () => {
       [`GET ${PATH}/current`, 200],
       ["HEAD /api/mobile/discovery", 200],
     ]);
+    const admitted = new Set(admittedAccountAdmin.map(({ key }) => key));
     const routes = new Map(registeredRoutes.map((entry) => [`${entry.method} ${entry.url}`, entry]));
     expect(routes.size).toBeGreaterThan(200);
     expect([...app.mobileScopes].flatMap(([route, definition]) => (definition.credentials !== "legacy" || definition.device ? [route] : [])).sort()).toEqual(
-      [...allowed.keys()].sort(),
+      [...new Set([...allowed.keys(), ...admitted])].sort(),
     );
     const limit = Number(process.env.API_RATE_LIMIT ?? 300);
     let requests = 0;
@@ -600,6 +601,14 @@ describe("device principal and session revocation", () => {
       if (requests++ % limit === 0 && requests > 1) tokens = await signIn();
       const response = await mobile(tokens.access_token, url.replace(/:[\w]+/g, "route-check").replace(/\*$/, "route-check"), method);
       const expected = allowed.get(route);
+      if (expected === undefined && admitted.has(route)) {
+        // The account administration matrix runs the actual handlers with role-specific fixtures.
+        expect(response.headers["cache-control"], route).toBeDefined();
+        if (sensitiveAccountAdmin.has(route) && response.statusCode !== 400) {
+          expect(response.json().error, route).toBe("step_up_required");
+        }
+        continue;
+      }
       expect(response.statusCode, route).toBe(expected ?? 403);
       if (expected === undefined && method !== "HEAD") {
         expect(response.json(), route).toMatchObject({ error: "mobile_route_not_allowed" });

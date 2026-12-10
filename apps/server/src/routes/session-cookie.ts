@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { markStepUpAuthentication } from "../mobile/parity/account-admin/step-up.js";
 import { createSession, SESSION_COOKIE, SESSION_TTL_MS } from "../auth/sessions.js";
 
 /**
@@ -9,7 +10,7 @@ import { createSession, SESSION_COOKIE, SESSION_TTL_MS } from "../auth/sessions.
 export const SIGNED_IN_HINT_COOKIE = "nibloft_signed_in";
 
 /** Every sign-in goes through here: password, two-factor code, passkey, SSO, invitation, first administrator, desktop. */
-export function startSession(app: FastifyInstance, reply: FastifyReply, userId: string, ttlMs: number = SESSION_TTL_MS, authSource = "local"): void {
+export function startSession(app: FastifyInstance, reply: FastifyReply, userId: string, ttlMs: number = SESSION_TTL_MS, authSource = "local", proofStartedAt?: number): void {
   const { token, expiresAt } = createSession(app.db, userId, ttlMs, authSource);
   reply.setCookie(SESSION_COOKIE, token, {
     path: "/",
@@ -19,6 +20,7 @@ export function startSession(app: FastifyInstance, reply: FastifyReply, userId: 
     expires: expiresAt,
   });
   setSignedInHint(app, reply, ttlMs);
+  if (proofStartedAt !== undefined) markStepUpAuthentication(reply.request, reply, token, proofStartedAt);
 }
 
 /** Signs this browser out: the session cookie, and the signed-in hint. */

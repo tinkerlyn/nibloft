@@ -6,7 +6,7 @@ import { hashToken } from "../../auth/tokens.js";
 import { sessions } from "../../db/schema.js";
 import { HttpError, notFound, requireUser, unauthorized } from "../../http.js";
 import { toPublicUser } from "../../users.js";
-import { ownedDevice } from "../access.js";
+import { ownedDevice, recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
 import { droppedMobileRedirects, mobileClient } from "./client.js";
 import { authorizeDevice } from "./grants.js";
@@ -85,6 +85,7 @@ export const mobileArea: MobileArea = {
       const user = sessionOwner(req);
       db.transaction(
         (tx) => {
+          if (req.mobilePrincipal) recheckMobileAccess(tx, req);
           const now = Date.now();
           const session = ownedDevice(tx, user.id, req.params.id, now);
           if (!session) {

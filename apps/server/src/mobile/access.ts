@@ -6,13 +6,14 @@ import { withoutTokenScope } from "../api-tokens.js";
 import type { DbLike } from "../db/index.js";
 import { attachments, fileAnnotations } from "../db/schema.js";
 import { guestForbidden, guestRefused, isGuest } from "../guests.js";
-import { forbidden, HttpError, notFound, unauthorized } from "../http.js";
+import { forbidden, HttpError, notFound, requireAdmin, unauthorized } from "../http.js";
 import { requestLocale, withLocale } from "../i18n.js";
 import { assertUnlocked } from "../locks.js";
 import { getPageMeta } from "../pages.js";
 import { getChain, getWorkspaceRole, isTrashed, roleFromChain } from "../permissions.js";
 import { surfaceHead } from "../surface-store.js";
 import { authorizeMobileOperation, mobileOperations } from "./access/operations.js";
+import { requireStepUp } from "./parity/account-admin/step-up.js";
 import { deviceSessions } from "./sessions/schema.js";
 import { deviceCredential, deviceRevocationRecorded, MOBILE_ACCESS_PREFIX, noteDeviceUse, type MobilePrincipal } from "./sessions/store.js";
 
@@ -83,14 +84,25 @@ export function admitMobileRequest(req: FastifyRequest, reply: FastifyReply, con
 /** Use in preHandler and again inside a transaction after any asynchronous staging of a protected operation. */
 export function recheckMobileAccess(db: DbLike, req: FastifyRequest): MobileGrant {
   if (!req.mobilePrincipal) throw unauthorized();
-  const scope = devicePolicy(scopeFor(req));
+  const entry = scopeFor(req);
+  const scope = devicePolicy(entry);
   if (!scope) throw refused();
   const found = deviceCredential(db, mobileBearer(req) ?? "");
   if (found.error) throw sessionError(found.error);
   if (found.principal.sessionId !== req.mobilePrincipal.sessionId || found.principal.user.id !== req.mobilePrincipal.user.id) throw sessionError("bad_token");
   req.user = found.principal.user;
   req.mobilePrincipal = found.principal;
-  return withLocale(requestLocale(req), () => authorizeScope(db, found.principal, scope, req));
+  return withLocale(requestLocale(req), () => {
+    const grant = authorizeScope(db, found.principal, scope, req);
+    if (entry?.credentials === "legacy" && entry.accountAdmin) {
+      const { administrator, stepUp, exceptSelfDevice } = entry.accountAdmin;
+      if (administrator) requireAdmin(req);
+      const target = (req.params as { id?: string }).id;
+      if (stepUp && (!exceptSelfDevice || target !== found.principal.sessionId)) requireStepUp(db, found.principal, stepUp);
+    }
+    if (scope.kind === "account" && scope.stepUp) requireStepUp(db, found.principal, scope.stepUp);
+    return grant;
+  });
 }
 
 export function ownedDevice(db: DbLike, userId: string, deviceId: string, now = Date.now()) {

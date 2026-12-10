@@ -9,6 +9,7 @@ import { requestLocale } from "../i18n.js";
 import type { SsoIdentity } from "../sso.js";
 import { grantInvitedPage, guestInvitationUsable, guestsAllowed, isGuest } from "../guests.js";
 import { createUser, type UserRow } from "../users.js";
+import { stepUpSsoStart } from "../mobile/parity/account-admin/step-up.js";
 import { startSession } from "./session-cookie.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
 
@@ -66,15 +67,16 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
     "/start",
     { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
     async (req, reply) => {
-      const { url, state, nonce, verifier } = await sso.begin();
       const next = safeNext(req.query.next);
+      const freshSince = stepUpSsoStart(req, next) ? Date.now() : undefined;
+      const { url, state, nonce, verifier } = await sso.begin(freshSince !== undefined);
       const invite =
         typeof req.query.invite === "string"
           ? req.query.invite.slice(0, 200)
           : undefined;
       reply.setCookie(
         STATE_COOKIE,
-        JSON.stringify({ state, nonce, verifier, next, invite }),
+        JSON.stringify({ state, nonce, verifier, next, invite, freshSince }),
         {
           path: STATE_PATH,
           httpOnly: true,
@@ -101,6 +103,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
         verifier: string;
         next: string;
         invite?: string;
+        freshSince?: number;
       } | null = null;
       try {
         saved =
@@ -119,7 +122,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
       };
       let who: SsoIdentity;
       try {
-        who = await sso.finish(req.query.code, saved.nonce, saved.verifier);
+        who = await sso.finish(req.query.code, saved.nonce, saved.verifier, saved.freshSince);
       } catch (err) {
         req.log.warn({ err }, "SSO sign-in failed");
         return back(reply, "failed");
@@ -131,7 +134,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
         return back(reply, found);
       }
       if (!sameProvider()) return back(reply, "failed");
-      startSession(app, reply, found.id, sso.config()!.sessionHours * 3600_000, provider.issuer);
+      startSession(app, reply, found.id, sso.config()!.sessionHours * 3600_000, provider.issuer, stepUpSsoStart(req, saved.next) ? saved.freshSince : undefined);
       audit(db, req, { action: "auth.login", actor: found, details: { method: "sso" } });
       return reply.redirect(saved.next);
     },

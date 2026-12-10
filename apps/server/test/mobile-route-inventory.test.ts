@@ -1,0 +1,208 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { devicePolicy, type RegisteredMobileScope } from "../src/mobile/access/registry.js";
+import { guestRefused } from "../src/guests.js";
+import { admittedAccountAdmin, inventory, supplementalInventory } from "./account-admin-inventory.js";
+import { makeApp } from "./helpers.js";
+
+const routes = vi.hoisted(() => new Set<string>());
+vi.mock("fastify", async (importOriginal) => {
+  const fastify = await importOriginal<typeof import("fastify")>();
+  return {
+    ...fastify,
+    default: (options: Parameters<typeof fastify.default>[0]) => {
+      const app = fastify.default(options);
+      app.addHook("onRoute", (route) => {
+        for (const method of [route.method].flat()) routes.add(`${method} ${route.url}`);
+      });
+      return app;
+    },
+  };
+});
+
+const browserRoles = new Map([
+  ["DELETE /api/auth/me", "Account and password"],
+  ["POST /api/auth/confirm-email", "Account and confirmation link"],
+  ["POST /api/auth/login", "Password"],
+  ["POST /api/auth/login/2fa", "Browser challenge and code"],
+  ["POST /api/auth/login/passkey/options", "Public"],
+  ["POST /api/auth/login/passkey", "Browser challenge and passkey"],
+  ["POST /api/auth/logout", "Browser cookie if present"],
+  ["POST /api/auth/forgot", "Public"],
+  ["GET /api/auth/reset/:token", "Reset link"],
+  ["POST /api/auth/reset", "Reset link"],
+  ["GET /api/auth/sso/start", "Public"],
+  ["GET /api/auth/sso/callback", "SSO browser challenge and IdP"],
+  ["OPTIONS /api/oauth/*", "Public"],
+  ["POST /api/oauth/register", "Public client"],
+  ["POST /api/oauth/token", "OAuth grant"],
+  ["POST /api/oauth/revoke", "OAuth token"],
+  ["OPTIONS /mcp", "Public"],
+  ["GET /mcp", "None"],
+  ["POST /mcp", "Agent token"],
+  ["DELETE /mcp", "None"],
+  ["POST /api/mobile/v1/sessions/authorize", "Browser cookie"],
+  ["POST /api/mobile/v1/account/step-up/browser", "Browser flow and fresh cookie for approval"],
+  ["GET /api/setup", "Public"],
+  ["POST /api/setup", "Uninitialized instance"],
+  ["GET /api/users/lookup", "Member or administrator"],
+  ["GET /api/inbox/target", "Member or administrator"],
+  ["PUT /api/inbox/target", "Member or administrator"],
+  ["GET /api/plugins", "Public"],
+  ["GET /api/plugins/:id/client.js", "Public"],
+  ["GET /api/plugins/:id/assets/*", "Public"],
+  ["ALL /api/plugins/:id/*", "Plugin policy"],
+]);
+
+function expectedBrowserRole(row: (typeof inventory)[number]) {
+  if (row.url.startsWith("/api/admin/")) return "Administrator";
+  if (row.url.startsWith("/api/scim/")) return "SCIM token";
+  if (row.url.startsWith("/api/invitations/")) return "Invitation link";
+  return browserRoles.get(row.key) ?? "Account";
+}
+
+function accountRole(row: (typeof inventory)[number], entry: RegisteredMobileScope) {
+  if (row.url.includes("/v1/account") || row.url.endsWith("/sessions/current")) return "Device";
+  if (entry.credentials === "legacy" && entry.accountAdmin?.administrator) return "Administrator";
+  if (row.url === "/api/branding" || row.url === "/api/branding/logo") return "Public";
+  const guests = devicePolicy(entry)?.guests;
+  return guests && guestRefused(guests.method, guests.route) ? "Member or administrator" : "Account";
+}
+
+function assertAccountRow(row: (typeof inventory)[number], entry?: RegisteredMobileScope) {
+  if (!row.admitted) {
+    expect(devicePolicy(entry), row.key).toBeUndefined();
+    expect(row.role, row.key).toBe(expectedBrowserRole(row));
+    expect(row.online, row.key).toBe("—");
+    expect(row.reason, row.key).toBeTruthy();
+    return;
+  }
+  expect(devicePolicy(entry), row.key).toBeDefined();
+  expect(row.role, row.key).toBe(accountRole(row, entry!));
+  const queueable = new Set(["PUT /api/auth/me/sidebar", "PUT /api/account/email"]);
+  const online = queueable.has(row.key) ? "No" : row.key === "PATCH /api/auth/me" ? "Mixed" : "Yes";
+  expect(row.online, row.key).toBe(online);
+}
+
+it("accounts for every registered route with a device owner or a legacy reason", async () => {
+  const webDir = mkdtempSync(path.join(os.tmpdir(), "nibloft-inventory-web-"));
+  const assets = path.join(webDir, "assets");
+  mkdirSync(assets);
+  writeFileSync(path.join(webDir, "index.html"), "<html></html>");
+  writeFileSync(path.join(assets, "inventory-fixture.js"), "");
+  routes.clear();
+  const app = await makeApp(undefined, { NIBLOFT_DESKTOP_TOKEN: "desktop-fixture-token".repeat(2), WEB_DIR: webDir });
+  try {
+    await app.ready();
+    expect(routes.size).toBeGreaterThan(450);
+    for (const key of ["GET /api/desktop/ready", "POST /api/desktop/ticket", "GET /api/desktop/session"]) expect(routes.has(key), key).toBe(true);
+    const supplemental = new Map(supplementalInventory.map((row) => [row.key, row]));
+    const exact = new Map(inventory.filter((row) => row.method !== "ALL").map((row) => [row.key, row]));
+    const anyMethod = new Map(inventory.filter((row) => row.method === "ALL").map((row) => [row.url, row]));
+    expect(exact.size + anyMethod.size).toBe(inventory.length);
+    expect(supplemental.size).toBe(supplementalInventory.length);
+    expect([...exact.keys(), ...supplemental.keys()].filter((key) => !routes.has(key))).toEqual([]);
+    expect([...exact.keys()].filter((key) => supplemental.has(key))).toEqual([]);
+    expect([...anyMethod.keys()].filter((url) => ![...routes].some((key) => key.slice(key.indexOf(" ") + 1) === url))).toEqual([]);
+    const generated = new Set(["GET /assets/inventory-fixture.js", "HEAD /assets/inventory-fixture.js"]);
+    expect([...generated].filter((key) => !routes.has(key))).toEqual([]);
+    const missing: string[] = [];
+    for (const key of routes) {
+      const url = key.slice(key.indexOf(" ") + 1);
+      const entry = app.mobileScopes.get(key);
+      const account = exact.get(key) ?? anyMethod.get(url);
+      const other = supplemental.get(key);
+      if (account) {
+        expect(other, key).toBeUndefined();
+        assertAccountRow(account, entry);
+      } else if (generated.has(key)) {
+        expect(entry, key).toBeUndefined();
+      } else if (!other) {
+        missing.push(key);
+      } else if (other.owner === "Outside device scope") {
+        expect(devicePolicy(entry), key).toBeUndefined();
+        expect(entry?.credentials, key).not.toBe("public");
+        expect(other.role, key).toBe("Legacy route policy");
+        expect(other.online, key).toBe("—");
+        expect(other.reason, key).toBeTruthy();
+      } else {
+        const owner =
+          entry?.credentials === "public"
+            ? "Discovery"
+            : url === "/api/capabilities"
+              ? "Access"
+              : url.startsWith("/api/mobile/v1/catalog/")
+                ? "Catalog"
+                : url.startsWith("/api/mobile/v1/commands")
+                  ? "Commands"
+                  : url === "/api/mobile/v1/actions/revisions"
+                    ? "Actions"
+                    : undefined;
+        expect(entry?.credentials === "public" || devicePolicy(entry) !== undefined, key).toBe(true);
+        expect(other.owner, key).toBe(owner);
+        expect(other.role, key).toBe(owner === "Discovery" ? "Public" : owner === "Access" ? "Account" : "Device");
+        expect(other.online, key).toBe(key === "POST /api/mobile/v1/commands" ? "No" : "Yes");
+      }
+    }
+    expect(missing.sort()).toEqual([]);
+  } finally {
+    await app.close();
+    app.db.$client.close();
+    rmSync(webDir, { recursive: true, force: true });
+  }
+});
+
+const requiredStepUp = {
+  "account-security": [
+    "DELETE /api/auth/passkeys/:id",
+    "DELETE /api/mobile/v1/sessions/:id",
+    "DELETE /api/plugins/accounts/:id",
+    "DELETE /api/tokens/:id",
+    "PATCH /api/auth/passkeys/:id",
+    "POST /api/auth/2fa/disable",
+    "POST /api/auth/2fa/enable",
+    "POST /api/auth/2fa/recovery-codes",
+    "POST /api/auth/2fa/setup",
+    "POST /api/auth/logout-everywhere",
+    "POST /api/auth/passkeys",
+    "POST /api/auth/passkeys/options",
+    "POST /api/oauth/authorize",
+    "POST /api/tokens",
+  ],
+  "account-deletion": ["DELETE /api/mobile/v1/account"],
+  "administration-users": ["DELETE /api/admin/invitations/:id", "PATCH /api/admin/users/:id", "POST /api/admin/invitations"],
+  "administration-settings": [
+    "DELETE /api/admin/backups/schedule",
+    "DELETE /api/admin/branding/logo",
+    "DELETE /api/admin/mail",
+    "PATCH /api/admin/plugins/:id",
+    "POST /api/admin/branding/logo",
+    "POST /api/admin/mail/test",
+    "POST /api/admin/update/check",
+    "POST /api/admin/update/dismiss",
+    "PUT /api/admin/settings",
+  ],
+} as const;
+
+it("pins the step-up classes for all 27 sensitive routes independently of snapshots", async () => {
+  const app = await makeApp();
+  try {
+    const expected = new Map<string, string>(Object.entries(requiredStepUp).flatMap(([actionClass, keys]) => keys.map((key) => [key, actionClass])));
+    const docs = new Map(admittedAccountAdmin.filter((row) => row.stepUp !== "No").map((row) => [row.key, row.stepUp]));
+    const registry = new Map(
+      [...app.mobileScopes].flatMap(([key, entry]) => {
+        const actionClass =
+          entry.credentials === "legacy" ? entry.accountAdmin?.stepUp : entry.credentials === "device" && entry.kind === "account" ? entry.stepUp : undefined;
+        return actionClass ? [[key, actionClass]] : [];
+      }),
+    );
+    expect(expected.size).toBe(27);
+    expect(docs).toEqual(expected);
+    expect(registry).toEqual(expected);
+  } finally {
+    await app.close();
+    app.db.$client.close();
+  }
+});

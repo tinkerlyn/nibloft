@@ -9,6 +9,13 @@
   {
     "status": 400,
     "body": {
+      "error": "invalid_step_up",
+      "message": "This approval expired or does not match your iPad. Start again on your iPad."
+    }
+  },
+  {
+    "status": 400,
+    "body": {
       "error": "request_error",
       "message": "Bad Request"
     }
@@ -53,6 +60,14 @@
     "body": {
       "error": "mobile_route_not_allowed",
       "message": "An iPad session cannot use this endpoint."
+    }
+  },
+  {
+    "status": 403,
+    "body": {
+      "error": "step_up_required",
+      "actionClass": "account-security",
+      "message": "Sign in again to continue on your iPad."
     }
   },
   {

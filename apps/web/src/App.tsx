@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useSession } from "./lib/session";
 import { SetupPage } from "./pages/SetupPage";
 import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordPages";
+import { MobileStepUpPage } from "./pages/MobileStepUpPage";
 import { LoginPage } from "./pages/LoginPage";
 import { InvitePage } from "./pages/InvitePage";
 import { AppShell } from "./components/AppShell";
@@ -76,6 +77,8 @@ function PrivateApp() {
       </Routes>
     );
   }
+
+  if (location.pathname === "/oauth/mobile-step-up") return <MobileStepUpPage />;
 
   if (!user) {
     return (

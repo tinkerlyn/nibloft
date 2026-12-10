@@ -3,6 +3,7 @@ import { auditActionLabel, auditQueryInput, t, type AuditEvent } from "@nibloft/
 import { allAuditEvents, auditActors, listAuditEvents } from "../audit.js";
 import { csvField } from "../export.js";
 import { parseBody, requireAdmin } from "../http.js";
+import { mobileAuditFilter } from "../mobile/parity/account-admin/inputs.js";
 import { attachmentHeader } from "./databases.js";
 
 /** The browser's time zone offset (Date.getTimezoneOffset), so that "from" and "to" are its days. */
@@ -23,10 +24,10 @@ export const auditRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Querystring: Record<string, string> }>("/", async (req) => {
     const q = parseBody(auditQueryInput, req.query);
-    return listAuditEvents(db, q, offsetOf(req.query));
+    return listAuditEvents(db, q, offsetOf(req.query), req.mobilePrincipal ? mobileAuditFilter() : undefined);
   });
 
-  app.get("/actors", async () => ({ actors: auditActors(db) }));
+  app.get("/actors", async (req) => ({ actors: auditActors(db, req.mobilePrincipal ? mobileAuditFilter() : undefined) }));
 
   app.get<{ Querystring: Record<string, string> }>("/export", async (req, reply) => {
     const q = parseBody(auditQueryInput, req.query);
@@ -57,7 +58,7 @@ export const auditRoutes: FastifyPluginAsync = async (app) => {
         .map((s) => cell(s, sep))
         .join(sep);
     const lines = [head.map((s) => cell(s, sep)).join(sep)];
-    for (const e of allAuditEvents(db, q, offsetOf(req.query))) lines.push(line(e));
+    for (const e of allAuditEvents(db, q, offsetOf(req.query), req.mobilePrincipal ? mobileAuditFilter() : undefined)) lines.push(line(e));
     const stamp = new Date().toISOString().slice(0, 10);
     return reply
       .header("content-type", "text/csv; charset=utf-8")

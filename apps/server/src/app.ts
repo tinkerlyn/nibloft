@@ -1,7 +1,7 @@
 import { createSearchIndexer } from "./search-index.js";
 import fs from "node:fs";
 import path from "node:path";
-import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from "fastify";
+import Fastify, { LogController, type FastifyInstance, type FastifyRequest, type FastifyServerOptions } from "fastify";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
@@ -79,6 +79,7 @@ import { reminderRoutes } from "./routes/reminders.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
 import { auditRoutes } from "./routes/audit.js";
 import { admitMobileRequest, recheckMobileAccess, registerMobileScopeRegistry } from "./mobile/access.js";
+import { stepUpRequestHasFlow } from "./mobile/parity/account-admin/step-up.js";
 import { recheckActiveMobileOperation } from "./mobile/access/operations.js";
 import type { MobilePrincipal } from "./mobile/sessions/store.js";
 import { oauthDiscoveryRoutes, oauthRoutes } from "./routes/oauth.js";
@@ -220,7 +221,7 @@ function rateLimiter(perMinute: number) {
 export async function buildApp(opts: {
   db: Db;
   config: Config;
-  logger?: boolean;
+  logger?: FastifyServerOptions["logger"];
   pushSender?: PushSender;
   mailSender?: MailSender;
   /** Stand-ins of the photo libraries, in tests. */
@@ -228,8 +229,14 @@ export async function buildApp(opts: {
 }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: opts.logger ?? false,
-    // The local session request carries a one-time sign-in ticket in its URL.
-    logController: opts.config.desktop ? new LogController({ disableRequestLogging: (req) => req.url.split("?", 1)[0] === "/api/desktop/session" }) : undefined,
+    // These URLs carry a one-time ticket or a pending mobile flow.
+    logController: new LogController({
+      disableRequestLogging: (req) => {
+        const path = decodedPath(req.url);
+        const invitationLink = /^\/(?:invite|api\/invitations)\/[^/]+(?:\/accept)?\/?$/.test(path);
+        return invitationLink || stepUpRequestHasFlow(path, req.url) || (!!opts.config.desktop && path === "/api/desktop/session");
+      },
+    }),
     trustProxy: opts.config.trustProxy ?? DEFAULT_TRUST_PROXY,
     bodyLimit: 5 * 1024 * 1024,
   });
@@ -333,6 +340,7 @@ export async function buildApp(opts: {
     // users allow apps not even inside Nibloft.
     // Decoded: the browser app's router decodes the address too. Public only as sent, as the browser app checks it.
     const decoded = decodedPath(req.url);
+    if (decoded.split("?", 1)[0] === "/oauth/mobile-step-up") reply.header("referrer-policy", "no-referrer");
     const frames = /^\/(p|f)\//.test(req.url) && /^\/(p|f)\//.test(decoded) ? null : decoded.startsWith("/oauth/") ? "'none'" : "'self'";
     if (frames) reply.header("x-frame-options", frames === "'none'" ? "DENY" : "SAMEORIGIN");
     // The interface only runs its own code and the plugins' (served by this server). Files and API answers set their own.

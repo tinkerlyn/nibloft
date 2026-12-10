@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { createRowInput, rowInput } from "./databases.js";
 import { mobileCatalogWatermarkSchema } from "./mobile-catalog.js";
+import { updateMeInput } from "./auth.js";
+import { emailPrefsInput } from "./mail.js";
+import { sidebarInput } from "./sidebar.js";
 import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
 import { createPageInput, movePageInput, updatePageInput } from "./pages.js";
 
@@ -28,6 +31,11 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("page.move", movePageInput.strict().extend({ id })),
   command("row.create", createRowInput.omit({ templateId: true }).strict().extend({ id: targetId, databaseId: id })),
   command("row.setCells", z.strictObject({ id, databaseId: id, values: rowInput.shape.values.unwrap() })),
+  command("preferences.set", updateMeInput.pick({ locale: true, dateOrder: true }).extend({
+    id: z.literal("preferences"),
+    sidebarHidden: sidebarInput.shape.hidden.optional(),
+    email: emailPrefsInput.strict().optional(),
+  })),
   command("button.press", mobileActionPayloads["button.press"]),
   command("form.submit", mobileActionPayloads["form.submit"]),
   command("automation.run", mobileActionPayloads["automation.run"]),

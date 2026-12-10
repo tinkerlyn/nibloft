@@ -1,3 +1,4 @@
+import { admittedAccountAdmin, sensitiveAccountAdmin } from "./account-admin-inventory.js";
 import { writeFileSync } from "node:fs";
 import type { FastifyInstance, HTTPMethods } from "fastify";
 import { afterEach, expect, it, vi } from "vitest";
@@ -116,6 +117,8 @@ it("checks device admission alongside the legacy compatibility table", async () 
   expect(routes.size).toBeGreaterThan(400);
   const allowed = new Map([
     ["GET /api/capabilities", "device"],
+    ["GET /api/users/:id/avatar", "404:not_found"],
+    ["DELETE /api/mobile/v1/account", "403:step_up_required"],
     ["GET /api/mobile/v1/sessions", "device"],
     ["GET /api/mobile/v1/catalog/snapshot", "device"],
     ["GET /api/mobile/v1/commands/revisions", "device"],
@@ -126,6 +129,9 @@ it("checks device admission alongside the legacy compatibility table", async () 
     ["GET /api/mobile/discovery", "anonymous"],
     ["HEAD /api/mobile/discovery", "anonymous"],
   ]);
+  for (const { key } of admittedAccountAdmin) {
+    if (!allowed.has(key)) allowed.set(key, sensitiveAccountAdmin.has(key) ? "403:step_up_required" : "device");
+  }
   for (const [label, columns] of Object.entries(table)) {
     const expected = allowed.get(label) ?? (label.startsWith("HEAD ") ? "403" : "403:mobile_route_not_allowed");
     for (const credential of ["device", "deviceCookie"]) expect(columns.split(" ")).toContain(`${credential}=${expected}`);

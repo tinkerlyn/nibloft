@@ -20,6 +20,7 @@ import { insertRow, prepareRow, prepareRowEdit, requireRow, writeRowEdit } from 
 import { getChain, isTrashed, roleFromChain } from "../../permissions.js";
 import { reservedPageId } from "../../surface-creation.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
+import { preferenceCommands } from "../parity/account-admin/preferences.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, type Actor } from "./revisions.js";
 
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
@@ -46,6 +47,7 @@ function assertAvailable({ tx, actor, revisions }: CommandContext, id: string, b
 }
 
 const handlers: Handlers = {
+  ...preferenceCommands,
   "page.create": (ctx, { id, payload, base }) => {
     const { tx, actor, revisions } = ctx;
     assertAvailable(ctx, payload.id, base, "page");

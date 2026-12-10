@@ -45,6 +45,30 @@ export function createRevisions(actor: Actor, secret: string) {
     return timingSafeEqual(Buffer.from(revision.slice(end + 1), "hex"), Buffer.from(sign(id, field, revision.slice(0, end)), "hex"));
   }
 
+  function project(
+    id: string,
+    created: number,
+    clock: number,
+    cells: ReadonlyMap<string, { clock: number; hash: string; value: FieldState["value"] }>,
+  ) {
+    function fieldState(field: string): FieldState {
+      const { clock, hash, value } = cells.get(field)!;
+      const body = `${clock}.${created}.${hash}`;
+      return { revision: `${body}.${sign(id, field, body)}`, value };
+    }
+
+    function snapshot(fields?: Iterable<string>): MobileCommandTarget {
+      const hash = canonicalPayloadHash([...cells].map(([field, cell]) => [field, cell.clock, cell.hash]));
+      const body = `${clock}.${created}.${hash}`;
+      return {
+        id,
+        revision: `${body}.${sign(id, null, body)}`,
+        fields: Object.fromEntries([...(fields ?? cells.keys())].map((field) => [field, fieldState(field)])),
+      };
+    }
+    return { cells, fieldState, snapshot };
+  }
+
   function target(db: DbLike, id: string) {
     const row = db
       .select({
@@ -115,22 +139,7 @@ export function createRevisions(actor: Actor, secret: string) {
       }
     }
 
-    function fieldState(field: string): FieldState {
-      const { clock, hash, value } = cells.get(field)!;
-      const body = `${clock}.${created}.${hash}`;
-      return { revision: `${body}.${sign(id, field, body)}`, value };
-    }
-
-    function snapshot(fields?: Iterable<string>): MobileCommandTarget {
-      const hash = canonicalPayloadHash([...cells].map(([field, cell]) => [field, cell.clock, cell.hash]));
-      const body = `${syncClock}.${created}.${hash}`;
-      return {
-        id,
-        revision: `${body}.${sign(id, null, body)}`,
-        fields: Object.fromEntries([...(fields ?? cells.keys())].map((field) => [field, fieldState(field)])),
-      };
-    }
-    return { cells, clocks, fieldState, snapshot, syncClock };
+    return { ...project(id, created, syncClock, cells), cells, clocks, syncClock };
   }
 
   function snapshot(db: DbLike, id: string, fields?: string[]): MobileCommandTarget {
@@ -163,10 +172,15 @@ export function createRevisions(actor: Actor, secret: string) {
     );
   }
 
-  function compare(db: DbLike, command: Write, base: Record<string, string>, fields: string[]) {
+  function compareFields(
+    state: ReturnType<typeof project>,
+    command: Write,
+    base: Record<string, string>,
+    fields: string[],
+    workspaceMoveClock?: number,
+  ) {
     if (Object.keys(base).length !== fields.length) throw invalidCommand("Supply a base revision for each field being edited.");
     const id = command.payload.id;
-    const state = target(db, id);
     const changed = new Map<string, number>();
     const lost: string[] = [];
     const editedAt = commandTime(command.id);
@@ -176,13 +190,19 @@ export function createRevisions(actor: Actor, secret: string) {
       if (!cell || !revision || !verified(id, field, revision)) throw invalidCommand("The base revision is invalid for this field.");
       const fresh = revision === state.fieldState(field).revision;
       // Desktop clocks omit workspaceId. Use the page clock for a workspace-only change.
-      const current = field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, state.syncClock) : cell.clock;
+      const current = field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, workspaceMoveClock ?? 0) : cell.clock;
       const incoming = fresh ? Math.max(editedAt, current + 1) : editedAt;
       if (!newerSyncClock(incoming, current)) lost.push(field);
       else changed.set(field, incoming);
     }
     if (lost.length) throw new CommandConflict(state.snapshot(lost));
+    return changed;
+  }
 
+  function compare(db: DbLike, command: Write, base: Record<string, string>, fields: string[]) {
+    const id = command.payload.id;
+    const state = target(db, id);
+    const changed = compareFields(state, command, base, fields, state.syncClock);
     return () => {
       const { clocks } = db.select({ clocks: pages.fieldClock }).from(pages).where(eq(pages.id, id)).get()!;
       const { now } = db.get<{ now: number }>(sql`SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now`)!;
@@ -207,5 +227,5 @@ export function createRevisions(actor: Actor, secret: string) {
     };
   }
 
-  return { snapshot, currentPage, bases, compare };
+  return { snapshot, currentPage, bases, compare, project, compareFields };
 }

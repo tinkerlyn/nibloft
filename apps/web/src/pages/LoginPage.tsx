@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import {
   Link,
   useLocation,
@@ -15,7 +15,12 @@ import { startAuthentication } from "@simplewebauthn/browser";
 import { passkeyError, passkeysBlocked } from "../components/Passkeys";
 import { hasExpiredOfflineSession } from "../lib/offline";
 
-export function LoginPage() {
+export function LoginPage({ afterSignIn, ssoReturn, approvalContext, approvalCancel }: {
+  afterSignIn?: () => Promise<void>;
+  ssoReturn?: string;
+  approvalContext?: ReactNode;
+  approvalCancel?: ReactNode;
+} = {}) {
   const { refresh } = useSession();
   const navigate = useNavigate();
   // After signing in, go back to the page that was asked for (e.g. a shared page link).
@@ -39,6 +44,7 @@ export function LoginPage() {
   const passwordForm = !sso || sso.passwordLogin || showPassword;
 
   async function signedIn() {
+    if (afterSignIn) return afterSignIn();
     await refresh();
     navigate(from && from !== "/login" ? from : "/", { replace: true });
   }
@@ -100,6 +106,7 @@ export function LoginPage() {
   if (codeStep) {
     return (
       <AuthCard title={t("twoFactor.title")}>
+        {approvalContext}
         <form onSubmit={submitCode} className="space-y-4" data-two-factor-login>
           <p className="text-sm text-neutral-600 dark:text-neutral-400">{t("twoFactor.loginHelp")}</p>
           <Field
@@ -131,12 +138,14 @@ export function LoginPage() {
             {t("twoFactor.loginOther")}
           </button>
         </p>
+        {approvalCancel}
       </AuthCard>
     );
   }
 
   return (
     <AuthCard title={t("login.title")}>
+      {approvalContext}
       {hasExpiredOfflineSession() && (
         <p className="text-sm text-neutral-500" role="status">
           {t("offline.sessionExpired")}
@@ -145,7 +154,7 @@ export function LoginPage() {
       {sso && (
         <div className="mb-4 space-y-3" data-sso-login>
           <a
-            href={`/api/auth/sso/start?next=${encodeURIComponent(from && from !== "/login" ? from : "/")}`}
+            href={`/api/auth/sso/start?next=${encodeURIComponent(ssoReturn ?? (from && from !== "/login" ? from : "/"))}`}
             className="flex w-full items-center justify-center rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
           >
             {t("sso.signIn", { label: sso.label })}
@@ -207,13 +216,14 @@ export function LoginPage() {
           </button>
         </p>
       )}
-      {setup.data?.mail && passwordForm && (
+      {!afterSignIn && setup.data?.mail && passwordForm && (
         <p className="mt-4 text-center text-sm">
           <Link to="/forgot" className="text-neutral-500 hover:underline">
             {t("forgot.link")}
           </Link>
         </p>
       )}
+      {approvalCancel}
     </AuthCard>
   );
 }

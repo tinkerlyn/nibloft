@@ -177,11 +177,13 @@ describe("session delete", () => {
     expect((await alice.delete(`${PATH}/${expiredId}`)).statusCode).toBe(404);
   });
 
-  it("lets a device principal delete a sibling session and retry", async () => {
+  it("requires step-up before a device can delete a sibling session", async () => {
     const [a, b] = await Promise.all([signInDevice(anon, admin), signInDevice(anon, admin)]);
     const bId = (await mobile(b.access_token)).json().session.id;
-    expect((await mobile(a.access_token, `${PATH}/${bId}`, "DELETE")).statusCode).toBe(204);
-    expect((await mobile(a.access_token, `${PATH}/${bId}`, "DELETE")).statusCode).toBe(204);
+    const refusal = await mobile(a.access_token, `${PATH}/${bId}`, "DELETE");
+    expect(refusal.statusCode).toBe(403);
+    expect(refusal.json().error).toBe("step_up_required");
+    expect((await mobile(b.access_token)).statusCode).toBe(200);
   });
 });
 

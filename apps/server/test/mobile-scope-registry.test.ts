@@ -4,6 +4,7 @@ import { MOBILE_CLIENT_ID } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { pages } from "../src/db/schema.js";
 import { devicePolicy, validateMobileScope, type MobileRouteScope } from "../src/mobile/access/registry.js";
+import { accountAdminCompatibility } from "../src/mobile/parity/account-admin/inventory.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 
@@ -191,11 +192,20 @@ it("refuses invalid resource, parameter and write declarations before they can s
   await expect(app.ready()).rejects.toThrow("parameter missing is missing");
 });
 
+const legacyAccountParams = new Set([
+  "PATCH /api/auth/passkeys/:id",
+  "DELETE /api/auth/passkeys/:id",
+  "DELETE /api/tokens/:id",
+  "DELETE /api/plugins/accounts/:id",
+]);
+
 it("validates all registered declarations and rejects an unknown guest parity route at startup", async () => {
   for (const [key, registered] of app.mobileScopes) {
     const [method, url] = key.split(" ") as [string, string];
     const policy = devicePolicy(registered);
-    if (policy && key !== "GET /api/capabilities") {
+    // These fixed legacy routes run the handler checks documented at accountAdminCompatibility.
+    const legacyInstance = policy?.kind === "instance" && (key === "GET /api/capabilities" || accountAdminCompatibility.has(key));
+    if (policy && !legacyInstance && !legacyAccountParams.has(key)) {
       const checked = validateMobileScope(url, policy);
       expect(checked).toEqual(policy);
       expect(checked.methods).toContain(method);

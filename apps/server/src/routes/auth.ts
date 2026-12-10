@@ -3,13 +3,13 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { AVATAR_MAX_BYTES, confirmEmailInput, deleteMeInput, loginInput, sidebarInput, t, tIn, updateMeInput } from "@nibloft/shared";
-import { and, count, countDistinct, eq, gt, inArray, ne } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import { loginDevice, rememberLoginDevice } from "../auth/login-device.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../auth/password.js";
 import { passwordAttemptLimiter } from "../auth/password-attempts.js";
 import { deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
-import { effectiveWorkspaceMembers, emailChanges, users, workspaceMembers, workspaces } from "../db/schema.js";
+import { emailChanges, users } from "../db/schema.js";
 import { HttpError, parseBody, requireUser, unauthorized } from "../http.js";
 import { assertEmailAvailable, avatarsDir, revokeAccountLinks, toPublicUser } from "../users.js";
 import { imageExtension } from "../images.js";
@@ -17,6 +17,10 @@ import { clearSessionCookie, startSession } from "./session-cookie.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
 import { passwordAllowed, ssoOnlyMessage } from "./sso.js";
 import { startTwoFactorChallenge } from "./two-factor.js";
+import { recheckMobileAccess } from "../mobile/access.js";
+import { deleteAccount, removeAvatar } from "../mobile/parity/account-admin/delete-account.js";
+import { mobileProfileInput } from "../mobile/parity/account-admin/inputs.js";
+import { normalizeSidebar } from "../mobile/parity/account-admin/preferences.js";
 import { audit } from "../audit.js";
 
 const EMAIL_CHANGE_TTL_MS = 60 * 60_000;
@@ -25,6 +29,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   const startAttempt = passwordAttemptLimiter();
 
   app.post("/login", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+    const authenticationStartedAt = Date.now();
     const input = parseBody(loginInput, req.body);
     const user = app.db.select().from(users).where(eq(users.email, input.email)).get();
     const device = user && loginDevice(app, req, user.id);
@@ -55,7 +60,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       startTwoFactorChallenge(app, reply, user.id);
       return { twoFactorRequired: true };
     }
-    startSession(app, reply, user.id);
+    startSession(app, reply, user.id, undefined, "local", authenticationStartedAt);
     rememberLoginDevice(app, req, reply, user.id);
     audit(app.db, req, { action: "auth.login", actor: user, details: { method: "password" } });
     return { user: toPublicUser(user) };
@@ -71,8 +76,9 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/logout-everywhere", async (req, reply) => {
     const user = requireUser(req);
-    if (!req.cookies[SESSION_COOKIE] || req.tokenScope || req.mobilePrincipal) throw unauthorized();
+    if (!req.mobilePrincipal && (!req.cookies[SESSION_COOKIE] || req.tokenScope)) throw unauthorized();
     app.db.transaction((tx) => {
+      if (req.mobilePrincipal) recheckMobileAccess(tx, req);
       deleteUserSessions(tx, user.id, req, "signed_out_everywhere");
       audit(tx, req, { action: "auth.logout", details: { everywhere: true } }, { atomic: true });
     }, { behavior: "immediate" });
@@ -87,13 +93,13 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   app.put("/me/sidebar", async (req) => {
     const user = requireUser(req);
     const { hidden } = parseBody(sidebarInput, req.body);
-    const updated = app.db.update(users).set({ sidebarHidden: [...new Set(hidden)] }).where(eq(users.id, user.id)).returning().get();
+    const updated = app.db.update(users).set({ sidebarHidden: normalizeSidebar(hidden) }).where(eq(users.id, user.id)).returning().get();
     return { user: toPublicUser(updated) };
   });
 
   app.patch("/me", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     const user = requireUser(req);
-    const input = parseBody(updateMeInput, req.body);
+    const input = parseBody<ReturnType<typeof updateMeInput.parse>>(req.mobilePrincipal ? mobileProfileInput : updateMeInput, req.body);
     const mailEnabled = app.mailer.enabled();
     const confirmingCurrentEmail = mailEnabled && !user.emailVerified;
     const email = input.email === user.email && !confirmingCurrentEmail ? undefined : input.email;
@@ -125,6 +131,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     }
 
     const updated = db.transaction((tx) => {
+      if (req.mobilePrincipal) recheckMobileAccess(tx, req);
       const current = tx.select().from(users).where(eq(users.id, user.id)).get();
       if (!current || current.disabled) throw new HttpError(403, "disabled", t("error.accountDisabled"));
       if ((email || input.newPassword) && (current.email !== user.email || current.passwordHash !== user.passwordHash)) {
@@ -184,18 +191,19 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     // The type comes from the file content, not from what the browser claims.
     const ext = imageExtension(data);
     if (!ext) throw new HttpError(400, "bad_image", t("error.imageFormat"));
+    if (req.mobilePrincipal) recheckMobileAccess(app.db, req);
     const dir = avatarsDir(app.config.dataDir);
     fs.mkdirSync(dir, { recursive: true });
     const name = `${user.id}-${randomBytes(6).toString("hex")}${ext}`;
     fs.writeFileSync(path.join(dir, name), data);
-    removeAvatarFile(user.avatar);
+    removeAvatar(app.config.dataDir, user.avatar);
     const updated = app.db.update(users).set({ avatar: name }).where(eq(users.id, user.id)).returning().get();
     return { user: toPublicUser(updated) };
   });
 
   app.delete("/me/avatar", async (req) => {
     const user = requireUser(req);
-    removeAvatarFile(user.avatar);
+    removeAvatar(app.config.dataDir, user.avatar);
     const updated = app.db.update(users).set({ avatar: null }).where(eq(users.id, user.id)).returning().get();
     return { user: toPublicUser(updated) };
   });
@@ -205,55 +213,8 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const input = parseBody(deleteMeInput, req.body);
     if (!(await verifyPassword(user.passwordHash, input.password))) throw new HttpError(400, "bad_password", t("error.badCurrentPassword"));
-    const db = app.db;
-    const others = db.select({ n: count() }).from(users).where(ne(users.id, user.id)).get()?.n ?? 0;
-    if (user.role === "admin" && others > 0) {
-      const otherAdmins = db.select({ n: count() }).from(users).where(and(eq(users.role, "admin"), eq(users.disabled, false), ne(users.id, user.id))).get()?.n ?? 0;
-      if (otherAdmins === 0) throw new HttpError(409, "last_admin", t("error.lastAdminDelete"));
-    }
-
-    const mine = db
-      .select({ id: workspaces.id, name: workspaces.name, kind: workspaces.kind, role: workspaceMembers.role })
-      .from(workspaceMembers)
-      .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-      .where(eq(workspaceMembers.userId, user.id))
-      .all();
-    // Others in the space, by themselves or through a group.
-    const members = (workspaceId: string, role?: "owner") =>
-      db
-        .select({ n: countDistinct(effectiveWorkspaceMembers.userId) })
-        .from(effectiveWorkspaceMembers)
-        .where(
-          and(
-            eq(effectiveWorkspaceMembers.workspaceId, workspaceId),
-            ne(effectiveWorkspaceMembers.userId, user.id),
-            ...(role ? [eq(effectiveWorkspaceMembers.role, role)] : []),
-          ),
-        )
-        .get()?.n ?? 0;
-    const toDelete: string[] = [];
-    const blocking: string[] = [];
-    for (const ws of mine) {
-      if (ws.kind === "personal" || members(ws.id) === 0) toDelete.push(ws.id);
-      // Others work in it: someone has to own it first.
-      else if (ws.role === "owner" && members(ws.id, "owner") === 0) blocking.push(ws.name);
-    }
-    if (blocking.length) throw new HttpError(409, "sole_owner", t("error.soleOwner", { names: blocking.join(", ") }));
-
-    // Written before the account goes: the line keeps the person's name.
-    audit(db, req, { action: "account.deleted", details: { spacesDeleted: toDelete.length } });
-    db.transaction((tx) => {
-      if (toDelete.length) tx.delete(workspaces).where(inArray(workspaces.id, toDelete)).run();
-      deleteUserSessions(tx, user.id, req, "account_deleted");
-      // Sessions, memberships and shares go with the account; what it wrote in shared spaces stays.
-      tx.delete(users).where(eq(users.id, user.id)).run();
-    });
-    removeAvatarFile(user.avatar);
+    deleteAccount(req, user);
     clearSessionCookie(app, reply);
     return { ok: true };
   });
-
-  function removeAvatarFile(name: string | null) {
-    if (name) fs.rmSync(path.join(avatarsDir(app.config.dataDir), path.basename(name)), { force: true });
-  }
 };

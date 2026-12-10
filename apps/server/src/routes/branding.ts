@@ -6,6 +6,7 @@ import { LOGO_MAX_BYTES, t } from "@nibloft/shared";
 import { HttpError, notFound, requireAdmin } from "../http.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
 import { brandingDir, getBranding, LOGO_MIME, logoExtension, removeOldLogos } from "../branding.js";
+import { recheckMobileAccess } from "../mobile/access.js";
 import { audit, settingsTarget } from "../audit.js";
 
 /** The instance's name and logo: read by every page (signed in or not), changed by administrators. */
@@ -49,6 +50,7 @@ export const brandingRoutes: FastifyPluginAsync = async (app) => {
     // The type comes from the file content, not from what the browser claims.
     const ext = logoExtension(data);
     if (!ext) throw new HttpError(400, "bad_image", t("error.logoFormat"));
+    if (req.mobilePrincipal) recheckMobileAccess(db, req);
     const dir = brandingDir(dataDir);
     fs.mkdirSync(dir, { recursive: true });
     const name = `logo-${randomBytes(8).toString("hex")}${ext}`;

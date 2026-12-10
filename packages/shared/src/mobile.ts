@@ -94,8 +94,13 @@ export type MobileContractRange = z.infer<typeof mobileContractRangeSchema>;
 export type MobileDiscovery = z.infer<typeof mobileDiscoverySchema>;
 export type MobileOperations = z.infer<typeof mobileOperationsSchema>;
 
+export const mobileStepUpActionClass = z.enum(["account-security", "account-deletion", "administration-users", "administration-settings"]);
+export type MobileStepUpActionClass = z.infer<typeof mobileStepUpActionClass>;
+export const MOBILE_STEP_UP_DECLINED = "step_up_declined";
+
 export const MOBILE_ACCESS_ERROR_STATUS = {
   invalid_input: 400,
+  invalid_step_up: 400,
   request_error: 400,
   unauthorized: 401,
   bad_token: 401,
@@ -103,6 +108,7 @@ export const MOBILE_ACCESS_ERROR_STATUS = {
   session_expired: 401,
   session_revoked: 401,
   mobile_route_not_allowed: 403,
+  step_up_required: 403,
   forbidden: 403,
   guest_forbidden: 403,
   bad_origin: 403,
@@ -118,7 +124,9 @@ export const MOBILE_ACCESS_ERROR_STATUS = {
   mobile_unavailable: 503,
 } as const;
 
-export type MobileAccessError = { error: keyof typeof MOBILE_ACCESS_ERROR_STATUS; message: string };
+export type MobileAccessError =
+  | { error: Exclude<keyof typeof MOBILE_ACCESS_ERROR_STATUS, "step_up_required">; message: string }
+  | { error: "step_up_required"; message: string; actionClass: MobileStepUpActionClass };
 
 export type MobileNegotiation =
   | { state: "compatible"; version: number; descriptor: MobileDiscovery }

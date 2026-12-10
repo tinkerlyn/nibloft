@@ -16,6 +16,7 @@ import { hashToken, newToken } from "./auth/tokens.js";
 import { capSsoDevices } from "./mobile/sessions/store.js";
 
 const ROW = "default";
+const OIDC_CLOCK_TOLERANCE_SECONDS = 60;
 /** Where the provider sends people back. */
 export const SSO_CALLBACK = "/api/auth/sso/callback";
 export const SCIM_PATH = "/api/scim/v2";
@@ -162,7 +163,7 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
   }
 
   /** Where to send the browser, and what to remember until it comes back. */
-  async function begin(): Promise<{
+  async function begin(fresh = false): Promise<{
     url: string;
     state: string;
     nonce: string;
@@ -185,6 +186,7 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
       code_challenge: b64url(createHash("sha256").update(verifier).digest()),
       code_challenge_method: "S256",
     }).toString();
+    if (fresh) url.searchParams.set("max_age", "0");
     return { url: url.toString(), state, nonce, verifier };
   }
 
@@ -193,6 +195,7 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
     code: string,
     nonce: string,
     verifier: string,
+    freshSince?: number,
   ): Promise<SsoIdentity> {
     const c = config();
     const r = row();
@@ -229,9 +232,14 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string }) {
     const { payload } = await jwtVerify(body.id_token, jwks, {
       issuer: doc.issuer,
       audience: c.clientId,
-      clockTolerance: 60,
+      clockTolerance: OIDC_CLOCK_TOLERANCE_SECONDS,
     });
     if (payload.nonce !== nonce) throw new Error("nonce");
+    const authTime = payload.auth_time;
+    if (freshSince !== undefined && (
+      typeof authTime !== "number" || !Number.isInteger(authTime) || authTime < Math.floor(freshSince / 1000) - OIDC_CLOCK_TOLERANCE_SECONDS ||
+      authTime > Math.floor(Date.now() / 1000) + OIDC_CLOCK_TOLERANCE_SECONDS
+    )) throw new Error("auth_time");
     return identity(payload, c.issuer);
   }
 

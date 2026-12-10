@@ -16,6 +16,7 @@ export interface FakeOidc {
       email?: string;
       preferred_username?: string;
       email_verified?: boolean;
+      auth_time?: number;
       name?: string;
     },
   ) => string;

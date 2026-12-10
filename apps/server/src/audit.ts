@@ -138,8 +138,9 @@ function conditions(q: Omit<AuditQuery, "limit" | "before">, tzOffsetMin = 0): S
 }
 
 /** A page of the log, latest first. */
-export function listAuditEvents(db: Db, q: AuditQuery, tzOffsetMin = 0): { events: AuditEvent[]; next: string | null } {
+export function listAuditEvents(db: Db, q: AuditQuery, tzOffsetMin = 0, filter?: SQL): { events: AuditEvent[]; next: string | null } {
   const where = conditions(q, tzOffsetMin);
+  if (filter) where.push(filter);
   const cursor = q.before ? parseCursor(q.before) : null;
   if (cursor) {
     const at = new Date(cursor.at);
@@ -158,10 +159,10 @@ export function listAuditEvents(db: Db, q: AuditQuery, tzOffsetMin = 0): { event
 }
 
 /** Every line matching the filters, latest first, for the CSV export. */
-export function* allAuditEvents(db: Db, q: Omit<AuditQuery, "limit" | "before">, tzOffsetMin = 0): Generator<AuditEvent> {
+export function* allAuditEvents(db: Db, q: Omit<AuditQuery, "limit" | "before">, tzOffsetMin = 0, filter?: SQL): Generator<AuditEvent> {
   let before: string | undefined;
   for (;;) {
-    const { events, next } = listAuditEvents(db, { ...q, limit: 200, before }, tzOffsetMin);
+    const { events, next } = listAuditEvents(db, { ...q, limit: 200, before }, tzOffsetMin, filter);
     yield* events;
     if (!next) return;
     before = next;
@@ -179,11 +180,11 @@ export function purgeOldAuditEvents(db: Db, now = Date.now()): number {
 }
 
 /** The people who appear in the log, for its "who" filter (including people since deleted, by name). */
-export function auditActors(db: Db): { id: string; name: string; email: string }[] {
+export function auditActors(db: Db, filter?: SQL): { id: string; name: string; email: string }[] {
   return db
     .selectDistinct({ id: auditEvents.actorId, name: auditEvents.actorName, email: auditEvents.actorEmail })
     .from(auditEvents)
-    .where(sql`${auditEvents.actorId} is not null`)
+    .where(and(sql`${auditEvents.actorId} is not null`, filter))
     .all()
     .reduce<{ id: string; name: string; email: string }[]>((all, r) => {
       if (!all.some((a) => a.id === r.id)) all.push({ id: r.id!, name: r.name ?? "", email: r.email ?? "" });

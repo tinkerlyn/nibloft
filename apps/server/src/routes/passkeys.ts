@@ -18,6 +18,8 @@ import { HttpError, parseBody, requireUser } from "../http.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
 import { toPublicUser } from "../users.js";
 import { passwordAllowed, ssoOnlyMessage } from "./sso.js";
+import { recheckMobileAccess } from "../mobile/access.js";
+import { deviceActionBody } from "../mobile/parity/account-admin/inputs.js";
 import { startSession } from "./session-cookie.js";
 
 /** The cookie that ties a passkey sign-in to the browser that asked for the challenge. */
@@ -90,8 +92,11 @@ export const passkeyRoutes: FastifyPluginAsync = async (app) => {
   // Adding a passkey, step 1: what the browser hands to the device (navigator.credentials.create).
   app.post("/passkeys/options", limit, async (req) => {
     const user = requireUser(req);
-    const input = parseBody(passkeyOptionsInput, req.body);
-    if (!(await verifyPassword(user.passwordHash, input.password))) throw new HttpError(400, "bad_password", t("error.badCurrentPassword"));
+    if (req.mobilePrincipal) deviceActionBody(req);
+    else {
+      const input = parseBody(passkeyOptionsInput, req.body);
+      if (!(await verifyPassword(user.passwordHash, input.password))) throw new HttpError(400, "bad_password", t("error.badCurrentPassword"));
+    }
     const { rpID, available } = site();
     if (!available) throw unavailable();
     const mine = db.select({ id: passkeys.credentialId, transports: passkeys.transports }).from(passkeys).where(eq(passkeys.userId, user.id)).all();
@@ -109,6 +114,7 @@ export const passkeyRoutes: FastifyPluginAsync = async (app) => {
       authenticatorSelection: { residentKey: "required", userVerification: "required" },
       timeout: CHALLENGE_MS,
     });
+    if (req.mobilePrincipal) recheckMobileAccess(db, req);
     newChallenge(app, "register", options.challenge, user.id);
     return { options };
   });
@@ -134,6 +140,7 @@ export const passkeyRoutes: FastifyPluginAsync = async (app) => {
       throw new HttpError(400, "passkey_failed", t("passkeys.failed"));
     }
     if (!verified.verified) throw new HttpError(400, "passkey_failed", t("passkeys.failed"));
+    if (req.mobilePrincipal) recheckMobileAccess(db, req);
     const { credential, credentialBackedUp } = verified.registrationInfo;
     if (db.select({ id: passkeys.id }).from(passkeys).where(eq(passkeys.credentialId, credential.id)).get()) {
       throw new HttpError(409, "passkey_exists", t("passkeys.exists"));
@@ -238,7 +245,7 @@ export const passkeyRoutes: FastifyPluginAsync = async (app) => {
       .set({ counter: verified.authenticationInfo.newCounter, backedUp: verified.authenticationInfo.credentialBackedUp, lastUsedAt: new Date() })
       .where(eq(passkeys.id, passkey.id))
       .run();
-    startSession(app, reply, user.id);
+    startSession(app, reply, user.id, undefined, "local", challenge.createdAt.getTime());
     audit(db, req, { action: "auth.login", actor: user, details: { method: "passkey" } });
     return { user: toPublicUser(user) };
   });

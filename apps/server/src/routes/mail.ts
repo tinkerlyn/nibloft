@@ -9,6 +9,7 @@ import { passwordResets, users } from "../db/schema.js";
 import { HttpError, parseBody, requireAdmin, requireUser } from "../http.js";
 import { passwordAllowed } from "./sso.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
+import { writeEmailPreferences } from "../mobile/parity/account-admin/preferences.js";
 import { revokeAccountLinks } from "../users.js";
 
 const RESET_TTL_MS = 60 * 60 * 1000;
@@ -59,11 +60,7 @@ export const mailRoutes: FastifyPluginAsync = async (app) => {
   app.put("/account/email", async (req) => {
     const user = requireUser(req);
     const input = parseBody(emailPrefsInput, req.body);
-    const stored = db.select({ p: users.emailPrefs }).from(users).where(eq(users.id, user.id)).get()?.p ?? {};
-    db.update(users)
-      .set({ emailPrefs: { ...stored, ...input } })
-      .where(eq(users.id, user.id))
-      .run();
+    writeEmailPreferences(db, user.id, input);
     return { enabled: mailer.enabled(), prefs: mailer.prefs(user.id) };
   });
 };

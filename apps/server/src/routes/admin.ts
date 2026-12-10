@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
-import { createInvitationInput, tIn, updateUserInput, type GuestInfo, type InvitationInfo, type Locale } from "@nibloft/shared";
+import { createInvitationInput, tIn, updateUserInput, type InvitationInfo, type Locale } from "@nibloft/shared";
 import { and, count, desc, eq, isNull, ne } from "drizzle-orm";
 import { deleteUserSessions } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
@@ -8,6 +8,7 @@ import { invitations, pagePermissions, pages, users } from "../db/schema.js";
 import { ensurePersonalWorkspace } from "../guests.js";
 import { HttpError, notFound, parseBody, requireAdmin } from "../http.js";
 import { assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
+import { mobileMembershipInput } from "../mobile/parity/account-admin/inputs.js";
 import { clearTwoFactor } from "./two-factor.js";
 import { audit, personTarget } from "../audit.js";
 import { t } from "@nibloft/shared";
@@ -26,17 +27,22 @@ function toInvitationInfo(i: typeof invitations.$inferSelect, pageTitle?: string
   };
 }
 
+function operatorUser(row: typeof users.$inferSelect) {
+  const { id, name, email, avatarUrl, role, disabled, createdAt } = toPublicUser(row);
+  return { id, name, email, avatarUrl, role, disabled, createdAt };
+}
+
 export const adminRoutes: FastifyPluginAsync = async (app) => {
   app.addHook("preHandler", async (req) => {
     requireAdmin(req);
   });
 
-  app.get("/users", async () => ({
-    users: app.db.select().from(users).orderBy(users.createdAt).all().map(toPublicUser),
+  app.get("/users", async (req) => ({
+    users: app.db.select().from(users).orderBy(users.createdAt).all().map(req.mobilePrincipal ? operatorUser : toPublicUser),
   }));
 
   // Guests, in their own list: with the pages shared with them.
-  app.get("/guests", async () => {
+  app.get("/guests", async (req) => {
     const shared = app.db
       .select({ userId: pagePermissions.userId, id: pages.id, title: pages.title, role: pagePermissions.role })
       .from(pagePermissions)
@@ -45,14 +51,14 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       .where(and(eq(users.role, "guest"), isNull(pages.deletedAt)))
       .orderBy(pages.title)
       .all();
-    const guests: GuestInfo[] = app.db
+    const guests = app.db
       .select()
       .from(users)
       .where(eq(users.role, "guest"))
       .orderBy(users.name)
       .all()
       .map((u) => ({
-        ...toPublicUser(u),
+        ...(req.mobilePrincipal ? operatorUser(u) : toPublicUser(u)),
         pages: shared.filter((p) => p.userId === u.id).map(({ id, title, role }) => ({ id, title, role })),
       }));
     return { guests };
@@ -60,7 +66,7 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
 
   app.patch<{ Params: { id: string } }>("/users/:id", async (req) => {
     const admin = requireAdmin(req);
-    const input = parseBody(updateUserInput, req.body);
+    const input = parseBody<ReturnType<typeof updateUserInput.parse>>(req.mobilePrincipal ? mobileMembershipInput : updateUserInput, req.body);
     const target = app.db.select().from(users).where(eq(users.id, req.params.id)).get();
     if (!target) throw notFound();
 
@@ -96,7 +102,7 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     if (input.email) audit(app.db, req, { action: "account.email_changed", target: who, details: { from: target.email, to: input.email } });
     if (input.role && input.role !== target.role) audit(app.db, req, { action: "user.role_changed", target: who, details: { from: target.role, to: input.role } });
     if (input.disabled !== undefined && input.disabled !== target.disabled) audit(app.db, req, { action: input.disabled ? "user.disabled" : "user.enabled", target: who });
-    return { user: toPublicUser(updated) };
+    return { user: req.mobilePrincipal ? operatorUser(updated) : toPublicUser(updated) };
   });
 
   // For someone who lost both their phone and their recovery codes: their password alone signs them in again.
@@ -152,7 +158,8 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
         });
         emailed = true;
       } catch (err) {
-        req.log.warn({ err }, "Couldn't send an invitation e-mail");
+        if (req.mobilePrincipal) req.log.warn("Couldn't send an invitation e-mail");
+        else req.log.warn({ err }, "Couldn't send an invitation e-mail");
       }
     }
     audit(app.db, req, { action: "user.invited", target: { type: "invitation", id: invitation.id, label: input.email ?? null }, details: { role: input.role } });

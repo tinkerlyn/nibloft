@@ -7,10 +7,13 @@ import { rememberLoginDevice } from "../auth/login-device.js";
 import { verifyPassword } from "../auth/password.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { checkTotp, hashRecoveryCode, newRecoveryCodes, newTotpSecret, otpauthUrl } from "../auth/totp.js";
+import type { DbLike } from "../db/index.js";
 import { loginChallenges, users } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
 import { decryptSecret, encryptSecret, secretKey } from "../secrets.js";
 import { toPublicUser, type UserRow } from "../users.js";
+import { recheckMobileAccess } from "../mobile/access.js";
+import { deviceActionBody } from "../mobile/parity/account-admin/inputs.js";
 import { startSession } from "./session-cookie.js";
 
 export const CHALLENGE_COOKIE = "nibloft_2fa";
@@ -101,7 +104,7 @@ export const twoFactorRoutes: FastifyPluginAsync = async (app) => {
     }
     db.delete(loginChallenges).where(eq(loginChallenges.tokenHash, challenge.tokenHash)).run();
     reply.clearCookie(CHALLENGE_COOKIE, { path: "/api/auth" });
-    startSession(app, reply, user.id);
+    startSession(app, reply, user.id, undefined, "local", challenge.createdAt.getTime());
     rememberLoginDevice(app, req, reply, user.id);
     audit(db, req, { action: "auth.login", actor: user, details: { method: user.totpSecret ? "password_2fa" : "password" } });
     return { user: toPublicUser(user) };
@@ -112,16 +115,25 @@ export const twoFactorRoutes: FastifyPluginAsync = async (app) => {
   // A new secret to scan; it only counts once a code from the app confirms it.
   app.post("/2fa/setup", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req): Promise<TwoFactorSetup> => {
     const user = requireUser(req);
-    const input = parseBody(twoFactorPasswordInput, req.body);
-    await checkPassword(user, input.password);
+    if (req.mobilePrincipal) deviceActionBody(req);
+    else await checkPassword(user, parseBody(twoFactorPasswordInput, req.body).password);
     if (user.totpSecret) throw new HttpError(409, "already_enabled", t("twoFactor.alreadyOn"));
     const secret = newTotpSecret();
-    db.update(users)
+    const savePending = (store: DbLike) => store.update(users)
       .set({ totpPending: encryptSecret(totpKey(app), secret) })
       .where(eq(users.id, user.id))
       .run();
+    if (!req.mobilePrincipal) savePending(db);
     const url = otpauthUrl(secret, user.email, appName());
-    return { secret, otpauthUrl: url, qrSvg: await QRCode.toString(url, { type: "svg", margin: 1, errorCorrectionLevel: "M" }) };
+    const qrSvg = await QRCode.toString(url, { type: "svg", margin: 1, errorCorrectionLevel: "M" });
+    if (req.mobilePrincipal) {
+      db.transaction((tx) => {
+        recheckMobileAccess(tx, req);
+        if (requireUser(req).totpSecret) throw new HttpError(409, "already_enabled", t("twoFactor.alreadyOn"));
+        savePending(tx);
+      }, { behavior: "immediate" });
+    }
+    return { secret, otpauthUrl: url, qrSvg };
   });
 
   app.post("/2fa/enable", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
@@ -145,8 +157,8 @@ export const twoFactorRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/2fa/disable", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
     const user = requireUser(req);
-    const input = parseBody(twoFactorPasswordInput, req.body);
-    await checkPassword(user, input.password);
+    if (req.mobilePrincipal) deviceActionBody(req);
+    else await checkPassword(user, parseBody(twoFactorPasswordInput, req.body).password);
     const updated = clearTwoFactor(app, user.id);
     audit(db, req, { action: "account.two_factor_disabled" });
     return { user: toPublicUser(updated) };
@@ -155,8 +167,8 @@ export const twoFactorRoutes: FastifyPluginAsync = async (app) => {
   // New recovery codes; the old ones stop working.
   app.post("/2fa/recovery-codes", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
     const user = requireUser(req);
-    const input = parseBody(twoFactorPasswordInput, req.body);
-    await checkPassword(user, input.password);
+    if (req.mobilePrincipal) deviceActionBody(req);
+    else await checkPassword(user, parseBody(twoFactorPasswordInput, req.body).password);
     if (!user.totpSecret) throw new HttpError(409, "not_enabled", t("twoFactor.notOn"));
     const { codes, hashes } = newCodes();
     db.update(users).set({ recoveryCodes: hashes }).where(eq(users.id, user.id)).run();

@@ -1,0 +1,82 @@
+import type { FastifyRequest } from "fastify";
+import { requireUser } from "../../../http.js";
+import { deleteAccount } from "./delete-account.js";
+import { deviceActionBody } from "./inputs.js";
+import type { MobileArea } from "../../index.js";
+import { recheckMobileAccess, type MobileRouteScope } from "../../access.js";
+import { createRevisions } from "../../commands/revisions.js";
+import { mobileGeneration } from "../../commands/generation.js";
+import { preferencesTarget } from "./preferences.js";
+import { exchangeStepUp, startStepUp, stepUpBrowser } from "./step-up.js";
+
+const PATH = "/v1/account";
+
+function self(method: "GET" | "POST"): MobileRouteScope {
+  return {
+    credentials: "device",
+    methods: [method],
+    kind: "account",
+    minimum: method === "GET" ? "viewer" : "full",
+    target: "self",
+    guests: { method, route: method === "GET" ? "/api/auth/me" : "/api/auth/2fa/setup" },
+  };
+}
+
+export const mobileArea: MobileArea = {
+  describe: () => ({ operations: { accountAdmin: { preferences: true, deletion: true, security: true, administration: true } } }),
+  routes: async (app) => {
+    const { db } = app;
+    app.get(PATH + "/preferences", { exposeHeadRoute: false, config: { mobileScopes: [self("GET")] } }, async (req) =>
+      db.transaction((tx) => {
+        recheckMobileAccess(tx, req);
+        const { sessionId, user } = req.mobilePrincipal!;
+        const incarnation = mobileGeneration(tx);
+        const revisions = createRevisions({ sessionId, userId: user.id, incarnation }, app.config.appSecret);
+        return { incarnation, ...preferencesTarget(tx, user.id, revisions).snapshot() };
+      }),
+    );
+
+    app.delete(
+      PATH,
+      {
+        config: {
+          mobileScopes: [
+            {
+              credentials: "device",
+              methods: ["DELETE"],
+              kind: "account",
+              minimum: "full",
+              target: "self",
+              stepUp: "account-deletion",
+              guests: { method: "DELETE", route: "/api/auth/me" },
+            },
+          ],
+        },
+      },
+      async (req) => {
+        deleteAccount(req, requireUser(req), (tx) => {
+          recheckMobileAccess(tx, req);
+          deviceActionBody(req);
+        });
+        return { ok: true, purgeLocalData: true };
+      },
+    );
+
+    for (const [action, handle] of [
+      ["start", startStepUp],
+      ["exchange", exchangeStepUp],
+    ] as const) {
+      app.post(PATH + "/step-up/" + action, { config: { mobileScopes: [self("POST")] } }, async (req: FastifyRequest) =>
+        db.transaction(
+          (tx) => {
+            recheckMobileAccess(tx, req);
+            return handle(req, tx, req.mobilePrincipal!);
+          },
+          { behavior: "immediate" },
+        ),
+      );
+    }
+
+    app.post(PATH + "/step-up/browser", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => stepUpBrowser(req, reply));
+  },
+};
