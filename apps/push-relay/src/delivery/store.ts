@@ -25,12 +25,14 @@ export type Queued = {
   authRetried: number;
 };
 
-export type BudgetSpace = "admitAlert" | "sendAlert" | "admitChallenge" | "feedback";
+export type BudgetSpace = "admitAlert" | "sendAlert" | "admitChallenge" | "feedback" | "nonce" | "unverifiedControl" | "verifiedControl";
 type Use = { key: string; seconds: number };
 export type RouteBlock = { reason: string; until: number; delay: number };
 export type MintedToken = { value: string; issuedAt: number; monotonicAt: number };
 export type TokenState = { current?: MintedToken; previous?: MintedToken; preferPreviousUntil?: number; renewedAfterExpiry?: boolean };
 const BUSY_TIMEOUT_MS = 100;
+const USAGE_PURGE_BATCH = 500;
+const VACUUM_BATCH_PAGES = 16;
 
 export function databaseBusy(error: unknown): boolean {
   if (!(error instanceof Error) || !("errcode" in error) || typeof error.errcode !== "number") return false;
@@ -39,14 +41,17 @@ export function databaseBusy(error: unknown): boolean {
 
 export class RelayStore {
   readonly db: DatabaseSync;
+  private readonly incrementalVacuum: boolean;
   private depth = 0;
   private readonly committed: (() => void)[] = [];
 
   constructor(path: string) {
     if (path !== ":memory:") closeSync(openSync(path, "a", 0o600));
     this.db = new DatabaseSync(path);
+    this.db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    if (this.db.prepare("PRAGMA page_count").get()!.page_count === 0) this.db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+    this.incrementalVacuum = this.db.prepare("PRAGMA auto_vacuum").get()!.auto_vacuum === 2;
     this.db.exec(`
-      PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};
       PRAGMA journal_mode = DELETE;
       PRAGMA synchronous = FULL;
       PRAGMA secure_delete = ON;
@@ -91,6 +96,8 @@ export class RelayStore {
       const delivery = this.db.prepare("PRAGMA table_info(delivery)").all();
       if (!delivery.some(({ name }) => name === "quotaGroup")) this.db.exec("ALTER TABLE delivery ADD COLUMN quotaGroup TEXT");
       if (!delivery.some(({ name }) => name === "authRetried")) this.db.exec("ALTER TABLE delivery ADD COLUMN authRetried INTEGER NOT NULL DEFAULT 0");
+      if (!delivery.some(({ name }) => name === "challengeRenewal"))
+        this.db.exec("ALTER TABLE delivery ADD COLUMN challengeRenewal INTEGER NOT NULL DEFAULT 0");
       if (
         !this.db
           .prepare("PRAGMA table_info(delivery_usage)")
@@ -110,6 +117,7 @@ export class RelayStore {
       this.db.exec(`
         CREATE INDEX IF NOT EXISTS delivery_instance_quota ON delivery(lane, instanceHandle);
         CREATE INDEX IF NOT EXISTS delivery_group_quota ON delivery(lane, quotaGroup);
+        CREATE INDEX IF NOT EXISTS delivery_challenge_class ON delivery(challengeRenewal, expiresAt) WHERE lane = 'challenge';
         CREATE INDEX IF NOT EXISTS delivery_pending_route ON delivery(route, queueUntil) WHERE pending = 1;
         CREATE INDEX IF NOT EXISTS delivery_usage_window ON delivery_usage(space, scope, at, seq);
         CREATE UNIQUE INDEX IF NOT EXISTS delivery_usage_rank ON delivery_usage(space, scope, seq);
@@ -175,19 +183,38 @@ export class RelayStore {
 
   needsPurge(wallMs: number, relayMs: number): boolean {
     const wall = Math.floor(wallMs / 1000);
-    const relay = Math.floor(relayMs / 1000);
     return Boolean(
       this.db
         .prepare(
           `
       SELECT EXISTS(SELECT 1 FROM delivery WHERE expiresAt <= ?)
         OR EXISTS(SELECT 1 FROM delivery WHERE pending = 1 AND queueUntil <= ?)
-        OR EXISTS(SELECT 1 FROM delivery_usage WHERE until <= ?)
         OR EXISTS(SELECT 1 FROM delivery_cooldown WHERE retainUntil <= ?) AS due
     `,
         )
-        .get(wall, wall, relay, relayMs)?.due,
+        .get(wall, wall, relayMs)?.due,
     );
+  }
+
+  /** One short write transaction per scheduler pass. Admission does not wait for the full backlog to drain. */
+  maintainUsage(now: number) {
+    const expired = this.db.prepare("SELECT 1 FROM delivery_usage WHERE until <= ? LIMIT 1").get(now);
+    const compact = this.incrementalVacuum && Number(this.db.prepare("PRAGMA freelist_count").get()!.freelist_count) > VACUUM_BATCH_PAGES;
+    if (!expired && !compact) return;
+    this.record(() => {
+      if (expired) {
+        this.db
+          .prepare(
+            `
+          DELETE FROM delivery_usage WHERE rowid IN (
+            SELECT rowid FROM delivery_usage WHERE until <= ? ORDER BY until LIMIT ?
+          )
+        `,
+          )
+          .run(now, USAGE_PURGE_BATCH);
+      }
+      if (compact) this.db.exec(`PRAGMA incremental_vacuum(${VACUUM_BATCH_PAGES})`);
+    });
   }
 
   blocked(route: string): RouteBlock | undefined {
@@ -229,7 +256,6 @@ export class RelayStore {
     const expired = this.db.prepare("SELECT * FROM delivery WHERE pending = 1 AND queueUntil <= ?").all(now) as unknown as Queued[];
     this.db.prepare("DELETE FROM delivery WHERE expiresAt <= ?").run(now);
     this.db.prepare("UPDATE delivery SET pending = 0, claim = NULL, tokenScope = '' WHERE pending = 1 AND queueUntil <= ?").run(now);
-    this.db.prepare("DELETE FROM delivery_usage WHERE until <= ?").run(Math.floor(relayMs / 1000));
     this.db.prepare("DELETE FROM delivery_cooldown WHERE retainUntil <= ?").run(relayMs);
     return expired;
   }
@@ -259,25 +285,31 @@ export class RelayStore {
     limit: number,
     now: number,
     scope?: { field: "instanceHandle" | "quotaGroup"; key: string },
+    challengeRenewal?: boolean,
   ): number | null {
+    if (limit === 0) return 3600;
     const filter = `lane = ?${column === "pending" ? " AND pending = 1" : ""}${scope ? ` AND ${scope.field} = ?` : ""}`;
     const args = scope ? [lane, scope.key] : [lane];
-    const total = this.db.prepare(`SELECT COUNT(*) AS total FROM delivery WHERE ${filter}`).get(...args)!.total as number;
+    const classFilter = challengeRenewal === undefined ? filter : `${filter} AND challengeRenewal = ?`;
+    const classArgs = challengeRenewal === undefined ? args : [...args, Number(challengeRenewal)];
+    const total = this.db.prepare(`SELECT COUNT(*) AS total FROM delivery WHERE ${classFilter}`).get(...classArgs)!.total as number;
     if (total < limit) return null;
     const deadline = column === "pending" ? "queueUntil" : "expiresAt";
     const row = this.db
-      .prepare(`SELECT ${deadline} AS deadline FROM delivery WHERE ${filter} ORDER BY ${deadline} LIMIT 1 OFFSET ?`)
-      .get(...args, total - limit);
+      .prepare(`SELECT ${deadline} AS deadline FROM delivery WHERE ${classFilter} ORDER BY ${deadline} LIMIT 1 OFFSET ?`)
+      .get(...classArgs, total - limit);
     return Math.max(1, Number(row?.deadline ?? now + 1) - now);
   }
 
-  add(row: Omit<Queued, "claim" | "ambiguous" | "failures" | "lastStatus" | "quotaGroup" | "authRetried"> & { quotaGroup?: string }) {
+  add(
+    row: Omit<Queued, "claim" | "ambiguous" | "failures" | "lastStatus" | "quotaGroup" | "authRetried"> & { quotaGroup?: string; challengeRenewal?: boolean },
+  ) {
     this.db
       .prepare(
         `
       INSERT INTO delivery (id, lane, route, instanceHandle, installationId, reference, tokenScope, kind, idempotencyKey,
-        acceptedAt, expiresAt, queueUntil, readyAt, quotaGroup)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        acceptedAt, expiresAt, queueUntil, readyAt, quotaGroup, challengeRenewal)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
       )
       .run(
@@ -295,6 +327,7 @@ export class RelayStore {
         row.queueUntil,
         row.readyAt,
         row.quotaGroup ?? null,
+        Number(row.challengeRenewal ?? false),
       );
   }
 
@@ -375,7 +408,9 @@ export class RelayStore {
     const excess = (total ?? 0) + count - limit;
     if (excess <= 0) return null;
     const row = this.db.prepare("SELECT until FROM delivery_usage WHERE space = ? ORDER BY until LIMIT 1 OFFSET ?").get(space, excess - 1);
-    return Math.max(1, Number(row?.until ?? now + 1) - now);
+    const until = Number(row?.until ?? now + 1);
+    // Expired rows awaiting a maintenance batch need no capacity.
+    return until <= now ? null : until - now;
   }
 
   count(space: BudgetSpace, uses: readonly Use[], now: number) {

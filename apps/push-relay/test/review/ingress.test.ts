@@ -113,11 +113,14 @@ it("H4 public liveness omits route health and an explicit operator listener can 
 it("an admission-only relay starts without the APNs key file", async () => {
   const k = await make();
   const file = join(k.dir, "config.json");
+  const revocationsPath = join(k.dir, "revoked-instances.json");
+  writeFileSync(revocationsPath, "[]");
   writeFileSync(
     file,
     JSON.stringify({
       databasePath: k.path,
       port: 12345,
+      revocationsPath,
       collapseKey: k.collapseKey.toString("base64url"),
       budgetKey: k.budgetKey.toString("base64url"),
       routes: [{ topic: "dev.nibloft.ipad", environment: "sandbox", teamId: "TEAM123456", keyId: "KEY1234567", keyPath: join(k.dir, "missing.p8") }],

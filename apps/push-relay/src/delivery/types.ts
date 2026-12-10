@@ -6,17 +6,25 @@ export type Capability = CapabilityState & {
   target?: ApnsTarget;
   /** When the relay registered this token for this generation, in Unix seconds. */
   registeredAt: number;
+  suspended?: boolean;
+  /** An observed lease end remains terminal after a wall-clock correction. */
+  leaseEnded?: boolean;
 };
 export type AttemptRef = { instanceHandle: string; installationId: string; nonce: string };
 export type CapabilityRef = { instanceHandle: string; capabilityId: string };
 export type InvalidToken = CapabilityRef & { observedAt: number; invalidatedAtMs?: number };
 
+/** The enrolment adapter has already logged the policy failure. Delivery must pause without handing off work. */
+export class EnrollmentUnavailable extends Error {}
+
 /**
- * Implement these against the RelayStore connection. Every call runs inside its synchronous transaction.
+ * Capability and attempt lookups and token retirement run inside a synchronous RelayStore transaction.
  * Retirement compares the exact capability generation and erases its token. Return true only if it changed.
  * Revoke and rotation must write enrolment state and call cancellation in the same store transaction.
  */
 export interface EnrollmentDelivery {
+  /** Check that the shared operator policy is readable before scheduling work. */
+  checkPolicy?(): void;
   readCapability(instanceHandle: string, capabilityId: string): Capability | undefined;
   readAttempt(ref: AttemptRef): PendingEnrollment | undefined;
   retireInvalidToken(feedback: InvalidToken): boolean;

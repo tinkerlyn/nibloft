@@ -2,16 +2,24 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Socket } from "node:net";
 import {
   MAX_PUSH_BODY_BYTES,
+  NONCE_WINDOW_SECONDS,
   PUSH_VERSION_RANGE,
+  enrollmentProofSchema,
+  enrollmentRedeemSchema,
+  enrollmentStartSchema,
   feedbackRequestSchema,
+  installationRevokeSchema,
   parsePushBody,
   readSenderProof,
+  readInstallationSignature,
   rateLimitedResponse,
   relayRejection,
   sendRequestSchema,
 } from "@nibloft/mobile-push-contract";
 import type { Delivery } from "./delivery/index.js";
 import { databaseBusy } from "./delivery/store.js";
+import type { EnrollmentService } from "./enrollment/service.js";
+import { relaySource, type TrustedProxy } from "./enrollment/source.js";
 
 const statuses = {
   active: 200,
@@ -25,14 +33,21 @@ const statuses = {
   capability_revoked: 410,
   capability_expired: 410,
   token_invalid: 410,
+  revoked: 200,
+  nonce_invalid: 409,
+  attempt_spent: 409,
+  enrollment_rejected: 409,
+  capability_mismatch: 409,
+  route_unavailable: 409,
+  installation_limit: 409,
 } as const;
 
-function write(response: ServerResponse, status: number, body: object) {
+export function write(response: ServerResponse, status: number, body: object) {
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
   response.end(JSON.stringify(body));
 }
 
-function readBody(request: IncomingMessage): Promise<string | undefined> {
+export function readBody(request: IncomingMessage): Promise<string | undefined> {
   return new Promise((resolve) => {
     const buffers: Buffer[] = [];
     let size = 0;
@@ -60,11 +75,32 @@ export type IngressOptions = {
   requestTimeoutMs?: number;
   /** Enable only on a listener or ingress accessible to operators. */
   exposeRouteHealth?: boolean;
+  trustedProxy?: TrustedProxy;
 };
 
-type AdditionalRoute = (request: IncomingMessage, response: ServerResponse) => boolean | Promise<boolean>;
+type AdditionalRoute = (request: IncomingMessage, response: ServerResponse, source: string | undefined) => boolean | Promise<boolean>;
+export type HttpMetric = { at: number; route: string; status: number };
+const routes = new Set([
+  "/health",
+  "/discovery",
+  "/v1/nonce",
+  "/v1/send",
+  "/v1/feedback",
+  "/v1/enrollment/start",
+  "/v1/enrollment/proof",
+  "/v1/enrollment/redeem",
+  "/v1/installation/revoke/app",
+  "/v1/installation/revoke/sender",
+]);
 
-async function handle(request: IncomingMessage, response: ServerResponse, delivery?: Delivery, additionalRoute?: AdditionalRoute, exposeRouteHealth = false) {
+async function handle(
+  request: IncomingMessage,
+  response: ServerResponse,
+  delivery: Delivery | undefined,
+  additionalRoute: AdditionalRoute | undefined,
+  exposeRouteHealth: boolean,
+  source: string | undefined,
+) {
   if (request.method === "GET" && request.url === "/health") {
     const health = exposeRouteHealth ? delivery?.health() : undefined;
     write(response, health?.healthy === false ? 503 : 200, health ?? { healthy: true });
@@ -76,7 +112,7 @@ async function handle(request: IncomingMessage, response: ServerResponse, delive
   }
   const feedback = request.url === "/v1/feedback";
   if (!delivery || request.method !== "POST" || (!feedback && request.url !== "/v1/send")) {
-    if (additionalRoute && (await additionalRoute(request, response))) return;
+    if (additionalRoute && (await additionalRoute(request, response, source))) return;
     write(response, 404, { status: "not_found" });
     return;
   }
@@ -105,18 +141,34 @@ async function handle(request: IncomingMessage, response: ServerResponse, delive
   write(response, statuses[result.status], result);
 }
 
-export function createRelayHttpServer(delivery?: Delivery, additionalRoute?: AdditionalRoute, options: IngressOptions = {}) {
-  const maxPerAddress = options.maxConnectionsPerAddress ?? 8;
+export function createRelayHttpServer(
+  delivery?: Delivery,
+  additionalRoute?: AdditionalRoute,
+  options: IngressOptions = {},
+  record: (event: HttpMetric) => void = () => {},
+) {
+  const maxPerAddress = options.maxConnectionsPerAddress ?? (options.trustedProxy ? 128 : 8);
   const headersTimeout = options.headersTimeoutMs ?? 1500;
   const requestTimeout = options.requestTimeoutMs ?? 4000;
   const connections = new Map<string, number>();
   const firstHeaderTimers = new WeakMap<Socket, NodeJS.Timeout>();
+  const source = relaySource(options.trustedProxy);
   const server = createServer({ headersTimeout, requestTimeout, connectionsCheckingInterval: 250 }, (request, response) => {
     clearTimeout(firstHeaderTimers.get(request.socket));
     firstHeaderTimers.delete(request.socket);
-    void handle(request, response, delivery, additionalRoute, options.exposeRouteHealth).catch(() => {
+    response.once("finish", () => {
+      try {
+        record({ at: Date.now(), route: request.url && routes.has(request.url) ? request.url : "other", status: response.statusCode });
+      } catch {
+        // Telemetry is best effort.
+      }
+    });
+    void handle(request, response, delivery, additionalRoute, options.exposeRouteHealth ?? false, source(request)).catch((error: unknown) => {
       if (response.headersSent) response.destroy();
-      else write(response, 503, relayRejection("unavailable", Math.floor(Date.now() / 1000)));
+      else if (databaseBusy(error)) {
+        response.setHeader("retry-after", "1");
+        write(response, 429, rateLimitedResponse(1, delivery?.wallTime() ?? Math.floor(Date.now() / 1000)));
+      } else write(response, 503, relayRejection("unavailable", Math.floor(Date.now() / 1000)));
     });
   });
   server.on("connection", (socket) => {
@@ -141,4 +193,60 @@ export function createRelayHttpServer(delivery?: Delivery, additionalRoute?: Add
   server.maxConnections = 128;
   server.maxRequestsPerSocket = 100;
   return server;
+}
+
+const enrollmentRoutes = {
+  "/v1/enrollment/start": enrollmentStartSchema,
+  "/v1/enrollment/proof": enrollmentProofSchema,
+  "/v1/enrollment/redeem": enrollmentRedeemSchema,
+  "/v1/installation/revoke/app": installationRevokeSchema,
+  "/v1/installation/revoke/sender": installationRevokeSchema,
+} as const;
+
+export function createEnrollmentRoute(enrollment: EnrollmentService, delivery: Delivery): AdditionalRoute {
+  return async (request, response, source) => {
+    if (request.method === "GET" && request.url === "/v1/nonce") {
+      if (!source) {
+        write(response, 400, relayRejection("payload_rejected", delivery.wallTime()));
+        return true;
+      }
+      const result = enrollment.nonce(source);
+      if ("status" in result) response.setHeader("retry-after", result.retryAfterSeconds);
+      else {
+        const windowEnd = result.relayTime - (result.relayTime % NONCE_WINDOW_SECONDS) + NONCE_WINDOW_SECONDS;
+        // nginx treats the absolute expiration second as usable. Expire at the last second of this window.
+        response.setHeader("x-accel-expires", `@${windowEnd - 1}`);
+      }
+      write(response, "status" in result ? 429 : 200, result);
+      return true;
+    }
+
+    if (request.method !== "POST" || !request.url || !Object.hasOwn(enrollmentRoutes, request.url)) return false;
+    const path = request.url as keyof typeof enrollmentRoutes;
+    const raw = await readBody(request);
+    const parsed = raw === undefined ? undefined : parsePushBody(enrollmentRoutes[path], raw);
+    if (!source || !parsed?.success) {
+      if (!parsed?.success) response.setHeader("connection", "close");
+      write(response, 400, relayRejection("payload_rejected", delivery.wallTime()));
+      return true;
+    }
+    const body = parsed.data;
+    const sender = path === "/v1/enrollment/redeem" || path === "/v1/installation/revoke/sender";
+    const proof = sender ? readSenderProof(request.headers) : undefined;
+    const signature = sender ? proof?.signature : readInstallationSignature(request.headers);
+    if (!signature) {
+      write(response, 409, relayRejection("enrollment_rejected", delivery.wallTime()));
+      return true;
+    }
+
+    let result;
+    if ("target" in body) result = enrollment.start(body, signature, source);
+    else if ("receipt" in body) result = enrollment.proof(body, signature);
+    else if ("grant" in body) result = enrollment.redeem(body, proof!);
+    else result = enrollment.revoke(body, proof ? { action: "sender-revoke", proof } : { action: "app-revoke", signature }, source);
+
+    if ("status" in result && result.status === "rate_limited") response.setHeader("retry-after", result.retryAfterSeconds);
+    write(response, "status" in result ? statuses[result.status] : path === "/v1/enrollment/start" ? 202 : 200, result);
+    return true;
+  };
 }

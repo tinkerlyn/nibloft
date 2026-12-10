@@ -1,20 +1,33 @@
 import { readFileSync } from "node:fs";
-import { createPrivateKey } from "node:crypto";
+import { createHmac, createPrivateKey } from "node:crypto";
+import { isIP } from "node:net";
 import { apnsRouteSchema, isCanonicalBase64url } from "@nibloft/mobile-push-contract";
 import { defaultDeliveryLimits, defaultQueueShare, type DeliveryLimits, type QueueShare, type RouteCredentials, type RouteSettings } from "./delivery/index.js";
 import type { IngressOptions } from "./http.js";
+import { canonicalAddress } from "./enrollment/source.js";
 
 export type RelayConfig = {
   databasePath: string;
   port: number;
+  host?: string;
   collapseKey: Uint8Array;
   budgetKey: Uint8Array;
+  nonceKey?: Uint8Array;
   routes: Array<RouteSettings & { teamId: string; keyId: string; keyPath: string }>;
   limits?: Partial<DeliveryLimits>;
   share?: Partial<QueueShare>;
   ingress?: IngressOptions;
   stopTimeoutMs?: number;
+  admin?: { port: number; tokenPath: string };
+  revocationsPath: string;
+  challengeRenewalReserve?: number;
 };
+
+export class MissingRevocationsPath extends Error {
+  constructor() {
+    super("revocationsPath is required for every relay role");
+  }
+}
 
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected an object");
@@ -26,15 +39,29 @@ function relayKey(value: unknown): Uint8Array {
   return Buffer.from(value, "base64url");
 }
 
+function validPort(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65_535;
+}
+
+function secret(input: Record<string, unknown>, name: string) {
+  const path = input[`${name}Path`];
+  if (path === undefined) return input[name];
+  if (typeof path !== "string" || input[name] !== undefined) throw new Error("Invalid relay key input");
+  return readFileSync(path, "utf8").trim();
+}
+
+export function configNonceKey(config: RelayConfig) {
+  return config.nonceKey ?? createHmac("sha256", config.budgetKey).update("nibloft-push/1/nonce-key").digest();
+}
+
 export function loadConfig(path: string): RelayConfig {
   try {
     const input = object(JSON.parse(readFileSync(path, "utf8")));
-    const { port, databasePath, stopTimeoutMs } = input;
+    const { port, host, databasePath, stopTimeoutMs, challengeRenewalReserve, revocationsPath } = input;
+    if (typeof revocationsPath !== "string" || !revocationsPath.trim()) throw new MissingRevocationsPath();
     if (
-      typeof port !== "number" ||
-      !Number.isInteger(port) ||
-      port < 1 ||
-      port > 65_535 ||
+      !validPort(port) ||
+      (host !== undefined && (typeof host !== "string" || !isIP(host))) ||
       typeof databasePath !== "string" ||
       !databasePath ||
       databasePath === ":memory:" ||
@@ -64,23 +91,68 @@ export function loadConfig(path: string): RelayConfig {
       seen.add(label);
       return { ...route, teamId, keyId, keyPath, confirmTokenErrors };
     });
-    const collapseKey = relayKey(input.collapseKey);
-    const budgetKey = relayKey(input.budgetKey);
-    if (Buffer.from(collapseKey).equals(budgetKey)) throw new Error("Use distinct relay keys");
+    const collapseKey = relayKey(secret(input, "collapseKey"));
+    const budgetKey = relayKey(secret(input, "budgetKey"));
+    const nonceSecret = secret(input, "nonceKey");
+    const nonceKey = nonceSecret === undefined ? undefined : relayKey(nonceSecret);
+    if (Buffer.from(collapseKey).equals(budgetKey) || (nonceKey && (Buffer.from(nonceKey).equals(collapseKey) || Buffer.from(nonceKey).equals(budgetKey))))
+      throw new Error("Use distinct relay keys");
+    const limits = numbers(input.limits, defaultDeliveryLimits);
+    const maximum = limits?.challengeRecords ?? defaultDeliveryLimits.challengeRecords;
+    const reserve = challengeRenewalReserve === undefined ? Math.max(1, Math.floor(maximum / 5)) : challengeRenewalReserve;
+    if (typeof reserve !== "number" || !Number.isSafeInteger(reserve) || reserve < 1 || reserve >= maximum) throw new Error("Invalid renewal reserve");
+    const ingress = input.ingress === undefined ? undefined : object(input.ingress);
+    const { trustedProxy, ...ingressNumbers } = ingress ?? {};
+    let proxy: IngressOptions["trustedProxy"];
+    if (trustedProxy !== undefined) {
+      const { addresses, header } = object(trustedProxy);
+      if (
+        !Array.isArray(addresses) ||
+        addresses.length === 0 ||
+        addresses.length > 64 ||
+        !addresses.every((ip: unknown) => typeof ip === "string" && canonicalAddress(ip)) ||
+        typeof header !== "string" ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$/.test(header)
+      )
+        throw new Error("Invalid trusted proxy configuration");
+      proxy = { addresses, header: header.toLowerCase() };
+    }
+    let admin: RelayConfig["admin"];
+    if (input.admin !== undefined) {
+      const { port: operatorPort, tokenPath } = object(input.admin);
+      if (!validPort(operatorPort) || operatorPort === port || typeof tokenPath !== "string" || !tokenPath) throw new Error("Invalid operator configuration");
+      admin = { port: operatorPort, tokenPath };
+    }
     return {
       port,
+      host,
       databasePath,
       stopTimeoutMs,
       collapseKey,
       budgetKey,
+      nonceKey,
       routes,
-      limits: numbers(input.limits, defaultDeliveryLimits),
+      limits,
       share: numbers(input.share, defaultQueueShare),
-      ingress: numbers(input.ingress, { maxConnectionsPerAddress: 8, headersTimeoutMs: 1500, requestTimeoutMs: 4000 }),
+      ingress: { ...numbers(ingressNumbers, { maxConnectionsPerAddress: 8, headersTimeoutMs: 1500, requestTimeoutMs: 4000 }), trustedProxy: proxy },
+      admin,
+      revocationsPath,
+      challengeRenewalReserve: reserve,
     };
-  } catch {
+  } catch (error) {
     // Config and parse failures can contain key material or local paths.
+    if (error instanceof MissingRevocationsPath) throw error;
     throw new Error("Push relay configuration is invalid or unreadable");
+  }
+}
+
+export function loadAdminToken(path: string) {
+  try {
+    const token = readFileSync(path, "utf8").trim();
+    relayKey(token);
+    return token;
+  } catch {
+    throw new Error("Operator credential is invalid or unreadable");
   }
 }
 

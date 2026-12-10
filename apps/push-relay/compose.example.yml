@@ -1,0 +1,40 @@
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: apps/push-relay/Dockerfile
+    environment:
+      PUSH_RELAY_ROLE: combined
+    restart: unless-stopped
+    stop_grace_period: 20s
+    volumes:
+      - relay-state:/data
+      - ./relay-config.example.json:/run/relay/config.json:ro
+      - ./secrets:/run/relay/secrets:ro
+      - ./policy:/run/relay/policy
+    networks:
+      relay:
+    logging:
+      driver: journald
+      options:
+        tag: nibloft-push-relay
+  proxy:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx.example.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./tls:/run/relay/tls:ro
+    networks:
+      relay:
+        ipv4_address: 172.30.54.2
+
+networks:
+  relay:
+    ipam:
+      config:
+        - subnet: 172.30.54.0/24
+
+volumes:
+  relay-state:

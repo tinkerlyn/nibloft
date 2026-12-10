@@ -2,20 +2,8 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { readFileSync } from "node:fs";
 import { Delivery, RelayStore } from "../../src/delivery/index.js";
-import { databaseBusy } from "../../src/delivery/store.js";
+import { whenFree } from "../enrollment-contention.js";
 import { MemoryEnrollment, testRoute } from "../support.js";
-
-/** Two processes can meet on the write lock. A real sender is told to send again, so the child waits and repeats. */
-async function whenFree<T>(work: () => T): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return work();
-    } catch (error) {
-      if (!databaseBusy(error) || attempt >= 200) throw error;
-      await wait(25);
-    }
-  }
-}
 
 const job = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const store = await whenFree(() => new RelayStore(job.path));

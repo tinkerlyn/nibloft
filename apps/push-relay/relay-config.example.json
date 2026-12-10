@@ -1,0 +1,12 @@
+{
+  "host": "0.0.0.0",
+  "port": 8080,
+  "databasePath": "/data/relay.sqlite",
+  "collapseKeyPath": "/run/relay/secrets/collapse-key",
+  "budgetKeyPath": "/run/relay/secrets/budget-key",
+  "nonceKeyPath": "/run/relay/secrets/nonce-key",
+  "revocationsPath": "/run/relay/policy/revoked-instances.json",
+  "admin": { "port": 8081, "tokenPath": "/run/relay/secrets/operator-token" },
+  "ingress": { "trustedProxy": { "addresses": ["172.30.54.2"], "header": "x-relay-client" } },
+  "routes": []
+}

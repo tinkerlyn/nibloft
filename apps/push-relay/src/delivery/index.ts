@@ -33,6 +33,7 @@ import { keyedScope, nodePushCrypto, targetScope } from "./crypto.js";
 import { DeliveryMetrics, type LogSink, type Outcome } from "./metrics.js";
 import { databaseBusy, type Queued, type RelayStore } from "./store.js";
 import {
+  EnrollmentUnavailable,
   routeKey,
   type AttemptRef,
   type Capability,
@@ -108,6 +109,7 @@ type DeliveryOptions = {
   log?: LogSink;
   timeoutMs?: number;
   stopTimeoutMs?: number;
+  challengeRenewalReserve?: number;
   pollMs?: number;
   now?: () => number;
   monotonic?: () => number;
@@ -135,6 +137,7 @@ export class Delivery {
   private readonly metrics: DeliveryMetrics;
   private readonly limits: DeliveryLimits;
   private readonly share: QueueShare;
+  private readonly challengeRenewalReserve: number;
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly timeoutMs: number;
@@ -148,6 +151,7 @@ export class Delivery {
   private recording = 0;
   private readonly relayClock: RelayClock;
   private faulted = false;
+  private policyFaulted = false;
   private recordingFaulted = false;
 
   constructor(private readonly options: DeliveryOptions) {
@@ -165,6 +169,9 @@ export class Delivery {
     this.pollMs = options.pollMs ?? 50;
     this.limits = { ...defaultDeliveryLimits, ...options.limits };
     this.share = { ...defaultQueueShare, ...options.share };
+    this.challengeRenewalReserve = options.challengeRenewalReserve ?? 0;
+    if (!Number.isSafeInteger(this.challengeRenewalReserve) || this.challengeRenewalReserve < 0 || this.challengeRenewalReserve >= this.limits.challengeRecords)
+      throw new RangeError("Invalid renewal challenge reserve");
     if (options.collapseKey.length < 32 || options.budgetKey.length < 32) throw new RangeError("Delivery keys must be at least 32 bytes");
     for (const limit of [...Object.values(this.limits), ...Object.values(this.share), this.timeoutMs, this.pollMs]) {
       if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError("Invalid delivery limit");
@@ -212,6 +219,24 @@ export class Delivery {
     return Array.from(this.routes.values(), ({ credentials: { topic, environment } }) => ({ topic, environment }));
   }
 
+  /** Sample deadlines and checkpoint rolling budget time inside the caller's write transaction. */
+  controlTime() {
+    const wall = this.now();
+    const budget = this.purge(wall);
+    return { now: this.seconds(wall), budgetNow: this.seconds(budget) };
+  }
+
+  wallTime() {
+    return this.seconds(this.now());
+  }
+
+  retryRoute(route: RouteSettings): boolean {
+    const id = routeKey(route);
+    if (!this.pool || !this.routes.has(id)) return false;
+    this.store.transaction(() => this.store.unblock(id));
+    return true;
+  }
+
   submitSend(body: SendRequest, proof: SenderProof): SendResponse {
     return this.store.lockWhenNeeded((lock) => {
       const nowMs = this.now();
@@ -225,7 +250,9 @@ export class Delivery {
         crypto: nodePushCrypto,
         readCapability: (instance, id) => {
           lock();
-          return (capability = this.enrollment.readCapability(instance, id));
+          capability = this.enrollment.readCapability(instance, id);
+          if (capability?.leaseEnded) this.purge(this.now());
+          return capability?.leaseEnded ? { ...capability, expiresAt: Math.min(capability.expiresAt, now) } : capability;
         },
         readAccepted: (instance, installation, key) => {
           previous = this.store.accepted(instance, installation, key);
@@ -240,6 +267,7 @@ export class Delivery {
       const acceptedAt = this.now();
       const wall = this.seconds(acceptedAt);
       if (decision.status !== "accept" && decision.status !== "deduplicated") return relayRejection(decision.status, wall);
+      if (capability?.suspended) return rateLimitedResponse(60, wall);
       if (capability!.expiresAt <= wall) return relayRejection("capability_expired", wall);
       if (body.expiresAt <= wall || body.expiresAt > wall + DELIVERY_TTL_SECONDS) return relayRejection("time_out_of_window", wall);
       if (decision.status === "deduplicated") {
@@ -298,7 +326,10 @@ export class Delivery {
           lock();
           const relayMs = this.purge(this.now());
           wait = this.budgets.feedback(instance, this.seconds(relayMs));
-          return wait === null ? this.enrollment.readCapability(instance, id) : undefined;
+          if (wait !== null) return undefined;
+          const capability = this.enrollment.readCapability(instance, id);
+          if (capability?.suspended && capability.state === "active" && !capability.leaseEnded && capability.expiresAt > now) wait = 60;
+          return capability?.leaseEnded ? { ...capability, expiresAt: Math.min(capability.expiresAt, now) } : capability;
         },
       });
       if (wait !== null) return rateLimitedResponse(Math.min(wait, LIMIT_RETRY_SECONDS), now);
@@ -339,7 +370,7 @@ export class Delivery {
   }
 
   /** P02a supplies a proven or source-derived share key and calls this in the authorized start's transaction. */
-  enqueueChallenge(attempt: PendingEnrollment, shareKey: string): ChallengeResponse {
+  enqueueChallenge(attempt: PendingEnrollment, shareKey: string, renewal = false): ChallengeResponse {
     if (!shareKey) throw new RangeError("Missing challenge share key");
     const { start, expiresAt } = attempt;
     if (
@@ -364,11 +395,15 @@ export class Delivery {
       const challenge = { lane: "challenge", route, tokenScope, instanceHandle: start.instanceHandle, installationId: start.installationId } as const;
       const quotaGroup = keyedScope(this.options.budgetKey, ["challenge-quota", shareKey]);
       const maximum = this.limits.challengeRecords;
-      const share = Math.min(this.share.challengeRecords, Math.max(1, maximum - 1));
+      const classLimit = renewal ? this.challengeRenewalReserve : maximum - this.challengeRenewalReserve;
+      const share = Math.min(this.share.challengeRecords, Math.max(1, classLimit - 1));
       const globalWait = this.store.capacity("challenge", "records", maximum, now);
-      const shareWait = this.store.capacity("challenge", "records", share, now, { field: "quotaGroup", key: quotaGroup });
+      const classWait = this.challengeRenewalReserve > 0 || renewal ? this.store.capacity("challenge", "records", classLimit, now, undefined, renewal) : null;
+      const shareWait = this.store.capacity("challenge", "records", share, now, { field: "quotaGroup", key: quotaGroup }, renewal);
       const wait =
-        this.routeWait(route, relayMs, now) ?? (Math.max(globalWait ?? 0, shareWait ?? 0) || null) ?? this.budgets.challenge(tokenScope, this.seconds(relayMs));
+        this.routeWait(route, relayMs, now) ??
+        (Math.max(globalWait ?? 0, classWait ?? 0, shareWait ?? 0) || null) ??
+        this.budgets.challenge(tokenScope, this.seconds(relayMs));
       if (wait !== null) {
         this.note(challenge, "throttled", nowMs);
         return rateLimitedResponse(Math.min(wait, 3600), now);
@@ -384,6 +419,7 @@ export class Delivery {
         queueUntil: expiresAt,
         readyAt: relayMs,
         quotaGroup,
+        challengeRenewal: renewal,
       });
       this.note(challenge, "accepted", nowMs);
       return { status: "queued" };
@@ -414,6 +450,7 @@ export class Delivery {
     return {
       healthy:
         !this.faulted &&
+        !this.policyFaulted &&
         !this.recordingFaulted &&
         routes.every(({ blocked, circuits }) => !blocked && circuits.alert === "closed" && circuits.challenge === "closed"),
       routes,
@@ -455,8 +492,11 @@ export class Delivery {
 
   /** Run one non-blocking scheduler pass. The only asynchronous work is in the bounded HTTP/2 pools. */
   tick() {
-    if (this.stopped || !this.pool || this.recording) return;
+    if (this.stopped || !this.pool) return;
     try {
+      this.enrollment.checkPolicy?.();
+      this.policyFaulted = false;
+      if (this.recording) return;
       const wallMs = this.now();
       const checkpoint = this.store.relayTime();
       let relayMs = this.relayClock.sample(wallMs, checkpoint);
@@ -476,8 +516,13 @@ export class Delivery {
           }
         }
       }
+      this.store.maintainUsage(this.seconds(relayMs));
       this.faulted = false;
     } catch (error) {
+      if (error instanceof EnrollmentUnavailable) {
+        this.policyFaulted = true;
+        return;
+      }
       if (!databaseBusy(error)) throw error;
       this.faulted = true;
     }
@@ -560,7 +605,13 @@ export class Delivery {
             this.store.record(() => this.complete(row, route, result, submission, receivedAt));
             return;
           } catch (error) {
-            if (!databaseBusy(error)) {
+            if (error instanceof EnrollmentUnavailable) {
+              this.policyFaulted = true;
+            } else if (databaseBusy(error)) {
+              this.faulted = true;
+              if (!flagged) this.metrics.record(row.route, row.lane, "failure", this.now());
+              flagged = true;
+            } else {
               this.recordingFaulted = true;
               this.metrics.record(row.route, row.lane, "failure", this.now());
               if (submission.routeProbe) route.probing = false;
@@ -568,9 +619,6 @@ export class Delivery {
               return;
             }
             // Keep the known outcome, and therefore the claim, until its transaction commits or shutdown expires.
-            this.faulted = true;
-            if (!flagged) this.metrics.record(row.route, row.lane, "failure", this.now());
-            flagged = true;
             await wait(delay, undefined, { signal }).catch(() => undefined);
             delay = Math.min(delay * 2, 250);
           }
@@ -607,6 +655,8 @@ export class Delivery {
       !capability ||
       capability.state !== "active" ||
       capability.expiresAt <= now ||
+      capability.suspended ||
+      capability.leaseEnded ||
       capability.instanceHandle !== row.instanceHandle ||
       capability.capabilityId !== row.reference ||
       capability.installationId !== row.installationId ||
