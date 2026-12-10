@@ -123,6 +123,7 @@ it("checks device admission alongside the legacy compatibility table", async () 
     ["GET /api/mobile/v1/catalog/snapshot", "device"],
     ["GET /api/mobile/v1/commands/revisions", "device"],
     ["GET /api/mobile/v1/actions/revisions", "device"],
+    ["POST /api/mobile/v1/catalog/changes", "device"],
     ["POST /api/mobile/v1/commands", "device"],
     ["GET /api/mobile/v1/sessions/current", "device"],
     ["DELETE /api/mobile/v1/sessions/:id", "404:not_found"],

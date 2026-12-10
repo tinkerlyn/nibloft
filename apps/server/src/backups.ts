@@ -13,6 +13,7 @@ import { backupSchedules } from "./db/schema.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { fileStore } from "./files.js";
 import { holdBackupFiles } from "./attachments.js";
+import { markMobileBackupForRestore } from "./mobile/changes/generation.js";
 
 const ROW = "default";
 /** The copies this feature makes, and deletes when there are too many: nothing else in the folder is touched. */
@@ -38,7 +39,7 @@ export async function fullBackupZip(app: FastifyInstance) {
     const copy = new Database(snapshot);
     try {
       copy.pragma("synchronous = FULL");
-      copy.prepare("UPDATE sync_instance SET rotate_on_start = 1 WHERE id = 1").run();
+      markMobileBackupForRestore(copy);
       copy.pragma("wal_checkpoint(TRUNCATE)");
     } finally {
       copy.close();

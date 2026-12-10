@@ -1,0 +1,94 @@
+{
+  "fingerprintVersion": 1,
+  "vectors": [
+    {
+      "name": "page punctuation and Unicode",
+      "entry": {
+        "type": "page",
+        "id": "p/1",
+        "workspaceId": "space",
+        "parentId": null,
+        "kind": "page",
+        "pageType": "document",
+        "title": "A / \"quote\" \\ desk 🧪 é",
+        "icon": "",
+        "position": -17,
+        "role": "editor",
+        "tree": {
+          "section": "shared",
+          "parentId": null,
+          "createdAt": 0,
+          "spaceRow": null,
+          "sharedGrant": "0:0000000000000000001"
+        }
+      },
+      "encodedUtf8Hex": "76313a6f31313a73343a69636f6e73303a73323a696473333a702f3173343a6b696e6473343a7061676573383a706167655479706573383a646f63756d656e7473383a706172656e7449646e73383a706f736974696f6e692d31373b73343a726f6c6573363a656469746f7273353a7469746c657332373a41202f202271756f746522205c206465736b20f09fa7aa2065cc8173343a747265656f353a73393a63726561746564417469303b73383a706172656e7449646e73373a73656374696f6e73363a7368617265647331313a7368617265644772616e747332313a303a3030303030303030303030303030303030303173383a7370616365526f776e73343a7479706573343a706167657331313a776f726b7370616365496473353a7370616365",
+      "sha256": "936d731fbdf556de1826f500062b9cd12376f17193e1e06da24e7d06050b211c"
+    },
+    {
+      "name": "row with null fields",
+      "entry": {
+        "type": "page",
+        "id": "r",
+        "workspaceId": "space",
+        "parentId": "x",
+        "kind": "row",
+        "pageType": null,
+        "title": "",
+        "icon": null,
+        "position": 0,
+        "role": "viewer",
+        "tree": null
+      },
+      "encodedUtf8Hex": "76313a6f31313a73343a69636f6e6e73323a696473313a7273343a6b696e6473333a726f7773383a70616765547970656e73383a706172656e74496473313a7873383a706f736974696f6e69303b73343a726f6c6573363a76696577657273353a7469746c6573303a73343a747265656e73343a7479706573343a706167657331313a776f726b7370616365496473353a7370616365",
+      "sha256": "eb999da7fa4291569d978a42b3a349c2c950317e35101fcf840ed47654452ba5"
+    },
+    {
+      "name": "space with escaped icon",
+      "entry": {
+        "type": "space",
+        "id": "space",
+        "name": "Café",
+        "kind": "shared",
+        "icon": "/icons/\"\\.png",
+        "role": "owner",
+        "order": 12
+      },
+      "encodedUtf8Hex": "76313a6f373a73343a69636f6e7331333a2f69636f6e732f225c2e706e6773323a696473353a737061636573343a6b696e6473363a73686172656473343a6e616d6573353a436166c3a973353a6f726465726931323b73343a726f6c6573353a6f776e657273343a7479706573353a7370616365",
+      "sha256": "f43187d767cde96ab660c1610298d6b2bbef8b39c6a9db5afe632e52cf71abe6"
+    },
+    {
+      "name": "favorite",
+      "entry": {
+        "type": "favorite",
+        "pageId": "p/1",
+        "order": 1
+      },
+      "encodedUtf8Hex": "76313a6f333a73353a6f7264657269313b73363a70616765496473333a702f3173343a7479706573383a6661766f72697465",
+      "sha256": "66838c526dc2f3d4d4d8bfa9c6418ca1a8d104aa3db4844dbc0635237c329665"
+    },
+    {
+      "name": "recent",
+      "entry": {
+        "type": "recent",
+        "pageId": "p/1",
+        "order": 2,
+        "visitedAt": "2026-01-02T03:04:05.678Z"
+      },
+      "encodedUtf8Hex": "76313a6f343a73353a6f7264657269323b73363a70616765496473333a702f3173343a7479706573363a726563656e7473393a7669736974656441747332343a323032362d30312d30325430333a30343a30352e3637385a",
+      "sha256": "a1a6c37935338e6051cf4dca758ff2ec06cd1ff9e6ed32dba31582d1c1001596"
+    },
+    {
+      "name": "sidebar with array",
+      "entry": {
+        "type": "sidebar",
+        "hidden": ["favorites", "plugin:fixture"],
+        "homePageId": null,
+        "inboxPageId": "x",
+        "captureTargetPageId": null
+      },
+      "encodedUtf8Hex": "76313a6f353a7331393a636170747572655461726765745061676549646e73363a68696464656e61323a73393a6661766f72697465737331343a706c7567696e3a666978747572657331303a686f6d655061676549646e7331313a696e626f7850616765496473313a7873343a7479706573373a73696465626172",
+      "sha256": "3a468f97a82202980a293d76e71fda39fd3b26e2c5490a57dc95f31b89a9ea8b"
+    }
+  ]
+}

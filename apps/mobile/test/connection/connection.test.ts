@@ -74,7 +74,7 @@ class FakeVault implements CredentialVault {
   }
 }
 
-function fixture() {
+function fixture(contract = 1) {
   const vault = new FakeVault();
   const calls: WireRequest[] = [];
   const attempts: { token: string; id: string }[] = [];
@@ -83,7 +83,7 @@ function fixture() {
   let installed = instanceId;
   let generation = 0;
   let session = 0;
-  let min = 1;
+  let min = contract;
   let accessDeadline = 0;
   let revoked = false;
   let loss = false;
@@ -199,7 +199,7 @@ function fixture() {
       installed = secondId;
     },
     requireUpgrade() {
-      min = 2;
+      min = 3;
     },
     advance(ms: number, wall = ms) {
       now = { ...now, elapsedMs: now.elapsedMs + ms, wallMs: now.wallMs + wall };
@@ -259,6 +259,30 @@ describe("discovery and canonical identity", () => {
         return response;
       }, false).probe(issuer),
     ).rejects.toMatchObject({ code });
+  });
+
+  it("signs in and checks the account through /v1 after negotiating catalog contract 2", async () => {
+    const f = fixture(2);
+    const connection = await f.client.connectServer(issuer);
+    expect(connection.contractVersion).toBe(2);
+    const identity = await f.signIn();
+    await f.client.checkAccount(identity);
+    const sessions = f.calls.filter(({ url }) => url.endsWith("/sessions/current"));
+    expect(sessions.map(({ url }) => url)).toEqual([`${issuer}${current}`, `${issuer}${current}`]);
+  });
+
+  it("rejects contract 2 during discovery when the app supports only contract 1", async () => {
+    const urls: string[] = [];
+    const legacy = new Discovery(
+      async ({ url }) => {
+        urls.push(url);
+        return reply(200, { ...descriptor(), contractVersion: 2, minContractVersion: 2 });
+      },
+      false,
+      { contractVersion: 1, minContractVersion: 1 },
+    );
+    await expect(legacy.probe(issuer)).rejects.toMatchObject({ code: "upgrade_required" });
+    expect(urls).toEqual([`${issuer}/api/mobile/discovery`]);
   });
 
   it("negotiates the highest version in the shared range and handles an old server", async () => {

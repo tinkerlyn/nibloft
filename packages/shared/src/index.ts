@@ -61,6 +61,7 @@ import "./i18n/zod.js";
 export * from "./page-types.js";
 export * from "./mobile.js";
 export * from "./mobile-catalog.js";
+export * from "./mobile-changes.js";
 export * from "./mobile-commands.js";
 export * from "./mobile-actions.js";
 

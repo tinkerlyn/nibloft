@@ -1,0 +1,94 @@
+import { hash } from "node:crypto";
+import { MOBILE_CATALOG_FINGERPRINT_BYTES, MOBILE_CATALOG_MAX_BASELINE_FRAMES, mobileCatalogFingerprintInput, type MobileCatalogEntry } from "@nibloft/shared";
+import type { Db } from "../../db/index.js";
+import { catalogBindings, catalogEntries, stageCatalogPages } from "../catalog/projection.js";
+import type { MobilePrincipal } from "../sessions/store.js";
+
+// The existing SQLite projection serializes catalog frames. Only a bounded delta survives this transaction.
+const maxCandidateVisits = 160_000;
+const maxAncestorVisits = 1_000_000;
+export const catalogChangesPageBytes = 512 * 1024;
+const maxUpserts = 10_000;
+const maxUpsertBytes = 4 * 1024 * 1024;
+
+export function decodeBaseline(baseline: string) {
+  const packed = Buffer.from(baseline, "base64url");
+  if (packed.length % MOBILE_CATALOG_FINGERPRINT_BYTES || packed.toString("base64url") !== baseline) return null;
+  const keys = new Map<string, number>();
+  for (let i = 0; i < packed.length; i += MOBILE_CATALOG_FINGERPRINT_BYTES) {
+    const key = packed.toString("hex", i, i + MOBILE_CATALOG_FINGERPRINT_BYTES);
+    if (keys.has(key)) return null;
+    keys.set(key, keys.size);
+  }
+  return keys;
+}
+
+export function createCatalogReconciler(sqlite: Db["$client"]) {
+  const budgetExceeded = new Error("Catalog projection work budget exceeded.");
+  let ancestorVisits = 0;
+  let candidateVisits = 0;
+  sqlite.function("mobile_changes_ancestor_step", (_pageId: string) => {
+    if (++ancestorVisits > maxAncestorVisits) throw budgetExceeded;
+    return 1;
+  });
+  sqlite.function("mobile_changes_candidate_step", (_pageId: string) => {
+    if (++candidateVisits > maxCandidateVisits) throw budgetExceeded;
+    return 1;
+  });
+  const stage = sqlite.prepare(stageCatalogPages("mobile_changes_ancestor_step", "mobile_changes_candidate_step"));
+  const clear = sqlite.prepare("DELETE FROM mobile_catalog_projection");
+  const read = sqlite
+    .prepare<ReturnType<typeof catalogBindings>, string>(
+      `${catalogEntries}
+    SELECT payload FROM entries LIMIT ${MOBILE_CATALOG_MAX_BASELINE_FRAMES + 1}
+  `,
+    )
+    .pluck();
+
+  return (
+    user: MobilePrincipal["user"],
+    baseline: Map<string, number>,
+  ): { operations: string[]; count: number } | "catalog_too_large" | "projection_budget" | "change_too_large" => {
+    const bindings = catalogBindings(user);
+    // All real snapshot IDs are non-empty. A changes read has no pinned row dependencies.
+    ancestorVisits = 0;
+    candidateVisits = 0;
+    try {
+      stage.run({ ...bindings, snapshotId: "" });
+      const mask = Buffer.alloc(Math.ceil(baseline.size / 8), 0xff);
+      if (baseline.size % 8) mask[mask.length - 1] = (1 << (baseline.size % 8)) - 1;
+      let removed = baseline.size;
+      let count = 0;
+      let upsertBytes = 0;
+      const upserts: string[] = [];
+      for (const payload of read.iterate(bindings)) {
+        if (++count > MOBILE_CATALOG_MAX_BASELINE_FRAMES) return "catalog_too_large";
+        const fingerprint = hash("sha256", mobileCatalogFingerprintInput(JSON.parse(payload) as MobileCatalogEntry));
+        const retained = baseline.get(fingerprint);
+        if (retained !== undefined) {
+          mask[retained >> 3]! &= ~(1 << (retained & 7));
+          removed--;
+          continue;
+        }
+        const operation = `{"type":"upsert","entry":${payload}}`;
+        const bytes = Buffer.byteLength(operation) + 1;
+        upsertBytes += bytes;
+
+        // Finish counting even after a delta overflow, so a permanently oversized
+        // projection receives the snapshot-only status rather than a reset loop.
+        if (upserts.length === maxUpserts || bytes > catalogChangesPageBytes || upsertBytes > maxUpsertBytes) {
+          continue;
+        }
+        upserts.push(operation);
+      }
+      if (count !== upserts.length + baseline.size - removed) return "change_too_large";
+      if (!removed) return { operations: upserts, count };
+      return { operations: [JSON.stringify({ type: "remove", mask: mask.toString("base64url") }), ...upserts], count };
+    } catch (error) {
+      if (error === budgetExceeded) return "projection_budget";
+      throw error;
+    } finally {
+      clear.run();
+    }
+  };
+}

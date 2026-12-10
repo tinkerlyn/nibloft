@@ -6,8 +6,8 @@ authorization-server metadata keeps its standard `/.well-known/` location.
 
 ```json
 {
-  "contractVersion": 1,
-  "minContractVersion": 1,
+  "contractVersion": 2,
+  "minContractVersion": 2,
   "issuer": "https://app.nibloft.com",
   "oauthMetadataUrl": "https://app.nibloft.com/.well-known/oauth-authorization-server",
   "oauthClient": { "clientId": "nibloft-ipad", "redirectUris": ["https://nibloft.com/ipad/callback"] },
@@ -37,6 +37,10 @@ authorization-server metadata keeps its standard `/.well-known/` location.
 | `operations` | The [per-area operation flags](README.md#areas-and-migration-allocations). Only a known flag set to `true` enables an operation. |
 | `pageTypes.supported` | Body type identifiers implemented by this instance. This says which formats the server understands. Mobile access to a format also requires its operation flags. |
 | `pageTypes.creatable` | The subset enabled for creation at this instance. Destination permissions, locks, lifecycle and storage or sync restrictions still apply. The authenticated `GET /api/capabilities` carries the same instance-wide lists. |
+
+Contract 2 introduces the current catalog wire shape. Servers using it advertise a minimum of 2. Clients
+that understand only contract 1 report an app upgrade during discovery. The authenticated route prefix is
+always `/api/mobile/v1`, independent of the negotiated contract.
 
 Behind an HTTPS reverse proxy, set `APP_URL` to the canonical public HTTPS address clients use. Discovery
 takes its issuer from that setting, just as OAuth does. It never uses `Host`, `Forwarded` or
@@ -82,7 +86,7 @@ Start the clone again so discovery reads the replacement ID.
 
 The instance ID identifies a database lineage. Restore freshness comes from a separate generation. The
 existing authenticated `surfaceSync.incarnation` already rotates on supported restores for Notebook and
-Whiteboard and still follows the [surface restore procedure](../DEPLOYMENT.md#restoring-notebook-and-whiteboard-sync).
+Whiteboard and still follows the [surface restore procedure](../DEPLOYMENT.md#restoring-sync-generations).
 S05 owns a separate mobile replay generation. It must live outside reverted state or rotate during restore
 before accepting replay. A matching instance ID alone never authorizes replay of queued edits.
 
@@ -100,8 +104,8 @@ before accepting replay. A matching instance ID alone never authorizes replay of
 3. Compare the normalized origin of the validated `issuer` to the selected
    origin. On a mismatch, stop and show the canonical address. Let the user explicitly select it and probe
    again. An ID change on a saved origin also requires reconnection and review before any queued writes.
-   Require the first-party client metadata and the connection operations for the app's version. For
-   version 1 the requirements are `sessions.signIn`, `sessions.refresh` and `access.scopedRequests`.
+   Require the first-party client metadata and the connection operations for the app's version. The
+   connection requirements are `sessions.signIn`, `sessions.refresh` and `access.scopedRequests`.
 4. Before OAuth, fetch metadata on the validated origin without credentials or foreign redirects. Require
    its `issuer` to match the descriptor's exact issuer and keep authorization and token endpoints on that
    origin. Choose an advertised `oauthClient.redirectUris` entry that the installed build handles. Validate callback state and

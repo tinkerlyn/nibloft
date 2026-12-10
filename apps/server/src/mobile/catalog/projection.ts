@@ -1,4 +1,19 @@
-import { PAGE_ROLES, WORKSPACE_ROLES, WORKSPACE_ROLE_TO_PAGE_ROLE, roleRank } from "@nibloft/shared";
+import { isSidebarItem, PAGE_ROLES, WORKSPACE_ROLES, WORKSPACE_ROLE_TO_PAGE_ROLE, roleRank } from "@nibloft/shared";
+import type { MobilePrincipal } from "../sessions/store.js";
+
+export function catalogBindings(user: MobilePrincipal["user"]) {
+  return {
+    userId: user.id,
+    guest: Number(user.role === "guest"),
+    home: user.homePageId,
+    inbox: user.inboxPageId,
+    capture: user.captureTarget?.pageId ?? null,
+    pageRoles: JSON.stringify(PAGE_ROLES),
+    workspaceRoles: JSON.stringify(WORKSPACE_ROLES),
+    hidden: JSON.stringify(user.sidebarHidden.filter(isSidebarItem)),
+    spaceOrder: JSON.stringify(user.spaceOrder),
+  };
+}
 
 const pageRank = `CASE role ${PAGE_ROLES.map((role) => `WHEN '${role}' THEN ${roleRank(role)}`).join(" ")} END`;
 const workspaceRank = `CASE role ${WORKSPACE_ROLES.map((role, i) => `WHEN '${role}' THEN ${WORKSPACE_ROLES.length - i}`).join(" ")} END`;
@@ -34,7 +49,10 @@ const personal = `
     SELECT page_id, position, created_at FROM favorites WHERE user_id = @userId
   )`;
 
-const visibility = `
+const visibility = (ancestorBudget?: string, candidateBudget?: string) => {
+  // CASE guarantees the work counter runs only for actual candidates, regardless of WHERE evaluation order.
+  const countedCandidate = candidateBudget ? `CASE WHEN ${candidate} THEN ${candidateBudget}(p.id) ELSE 0 END` : candidate;
+  return `
 WITH RECURSIVE
 ${members},
   grants AS MATERIALIZED (
@@ -51,12 +69,12 @@ ${personal},
     UNION SELECT page_id FROM mobile_catalog_dependencies WHERE snapshot_id = @snapshotId AND is_row
   ),
   shared_descendants(id) AS (
-    SELECT page_id FROM grants
+    SELECT page_id FROM grants WHERE ${candidateBudget ? `${candidateBudget}(page_id)` : "1"}
     UNION
-    SELECT p.id FROM shared_descendants d JOIN pages p ON p.parent_id = d.id WHERE ${candidate}
+    SELECT p.id FROM shared_descendants d JOIN pages p ON p.parent_id = d.id WHERE ${countedCandidate}
   ),
   candidates(id) AS MATERIALIZED (
-    SELECT p.id FROM members JOIN pages p ON p.workspace_id = members.workspace_id WHERE ${candidate}
+    SELECT p.id FROM members JOIN pages p ON p.workspace_id = members.workspace_id WHERE ${countedCandidate}
     UNION
     SELECT id FROM shared_descendants
   ),
@@ -67,24 +85,32 @@ ${personal},
     WHERE parent.id IS NULL
   ),
   -- Even an ancestor outside the accessible forest can put the whole subtree in the trash.
-  above(root_id, id, parent_id, deleted_at) AS (
-    SELECT roots.id, p.id, p.parent_id, p.deleted_at FROM roots JOIN pages p ON p.id = roots.parent_id
+  above(id, parent_id, deleted_at) AS (
+    SELECT p.id, p.parent_id, p.deleted_at FROM roots JOIN pages p ON p.id = roots.parent_id
     UNION
-    SELECT above.root_id, p.id, p.parent_id, p.deleted_at FROM above JOIN pages p ON p.id = above.parent_id
+    SELECT p.id, p.parent_id, p.deleted_at FROM above JOIN pages p ON p.id = above.parent_id WHERE ${ancestorBudget ? `${ancestorBudget}(p.id)` : "1"}
+  ),
+  trashed_above(id) AS (
+    SELECT id FROM above WHERE deleted_at IS NOT NULL
+    UNION
+    SELECT a.id FROM trashed_above t JOIN above a ON a.parent_id = t.id
+  ),
+  -- Match the browser's direct-grant row order, then membership and group-grant row order.
+  -- These keys stay stable when another page enters or leaves the tree.
+  shared_grant_keys(page_id, grant_key) AS MATERIALIZED (
+    SELECT p.page_id, printf('0:%019lld', p.rowid) FROM page_permissions p WHERE p.user_id = @userId
+    UNION ALL
+    SELECT p.page_id, printf('1:%019lld:%019lld', gm.rowid, p.rowid)
+    FROM group_members gm JOIN page_group_permissions p ON p.group_id = gm.group_id WHERE gm.user_id = @userId
   ),
   ordered_shared_roots AS MATERIALIZED (
-    SELECT page_id, row_number() OVER () AS grant_order
-    FROM (
-      SELECT DISTINCT effective.page_id, p.workspace_id FROM effective_page_permissions effective
-      JOIN pages p ON p.id = effective.page_id
-      WHERE effective.user_id = @userId
-    )
-    WHERE workspace_id NOT IN (SELECT workspace_id FROM members)
+    SELECT k.page_id, min(k.grant_key) AS grant_order FROM shared_grant_keys k
+    JOIN pages p ON p.id = k.page_id WHERE p.workspace_id NOT IN (SELECT workspace_id FROM members) GROUP BY k.page_id
   ),
   walk(id, workspace_id, depth, trashed, workspace_tree, shared_depth, last_shared, grant_order, shared_tree,
        ${roleRanks.map((n) => `at_${n}`).join(", ")}) AS (
     SELECT p.id, p.workspace_id, 0,
-      p.deleted_at IS NOT NULL OR p.id IN (SELECT root_id FROM above WHERE deleted_at IS NOT NULL),
+      p.deleted_at IS NOT NULL OR coalesce(p.parent_id IN (SELECT id FROM trashed_above), 0),
       p.kind NOT IN ('row', 'block'),
       CASE WHEN shared.page_id IS NOT NULL THEN 0 END,
       CASE WHEN shared.page_id IS NOT NULL THEN 0 END,
@@ -116,9 +142,10 @@ ${personal},
       members.rank IS NOT NULL AS in_space
     FROM walk LEFT JOIN members ON members.workspace_id = walk.workspace_id
   )`;
+};
 
 /** Bulk live reauthorization following a structural move. Deletion or trash alone leaves a frozen snapshot intact. */
-export const accessLost = `${visibility}
+export const accessLost = `${visibility()}
 SELECT 1
 FROM mobile_catalog_entries frozen
 JOIN pages p ON p.id = frozen.page_id
@@ -127,7 +154,7 @@ WHERE frozen.snapshot_id = @snapshotId AND coalesce(live.role_rank, 0) < frozen.
 LIMIT 1`;
 
 // Stage the readable frames once. The second statement joins them to personal references and computes order.
-export const stagePages = `${visibility}
+export const stageCatalogPages = (ancestorBudget?: string, candidateBudget?: string) => `${visibility(ancestorBudget, candidateBudget)}
 INSERT INTO mobile_catalog_projection (
   id, source_order, workspace_id, parent_id, kind, title, icon, position, created_at, page_type,
   role_rank, grant_order, shared_depth, section, directly_shared
@@ -143,7 +170,9 @@ SELECT p.id, p.rowid, p.workspace_id, p.parent_id, p.kind, p.title, p.icon, p.po
 FROM visibility v JOIN pages p ON p.id = v.id
 WHERE v.role_rank > 0 AND NOT v.trashed AND p.kind <> 'block'`;
 
-export const materialize = `
+export const stagePages = stageCatalogPages();
+
+export const catalogEntries = `
 WITH ${members}, ${personal},
   recent AS MATERIALIZED (
     SELECT visit.page_id, visit.visited_at, visit.visit_order
@@ -161,14 +190,6 @@ WITH ${members}, ${personal},
   ),
   ordered_pages AS (
     SELECT p.*,
-      row_number() OVER (ORDER BY
-        p.position,
-        CASE WHEN p.section = 'shared' THEN p.grant_order END,
-        p.created_at,
-        -- Workspace pages start in SQLite row order. Shared descendants start in primary-key order.
-        CASE WHEN p.section = 'space' THEN p.source_order END,
-        p.id
-      ) - 1 AS tree_order,
       parent.id AS visible_parent,
       CASE WHEN parent.section = p.section AND
         ((p.section = 'space' AND parent.workspace_id = p.workspace_id) OR (p.section = 'shared' AND p.shared_depth > 0))
@@ -208,7 +229,11 @@ WITH ${members}, ${personal},
       'type', 'page', 'id', id, 'workspaceId', workspace_id, 'parentId', visible_parent,
       'kind', kind, 'pageType', page_type, 'title', title, 'icon', icon, 'position', position,
       'role', json_extract(@pageRoles, '$[' || (role_rank - 1) || ']'),
-      'tree', json(CASE WHEN section IS NOT NULL THEN json_object('section', section, 'parentId', tree_parent, 'order', tree_order) END)
+       'tree', json(CASE WHEN section IS NOT NULL THEN json_object(
+        'section', section, 'parentId', tree_parent, 'createdAt', created_at,
+        'spaceRow', CASE WHEN section = 'space' THEN source_order END,
+        'sharedGrant', CASE WHEN section = 'shared' AND tree_parent IS NULL THEN grant_order END
+      ) END)
     )
     FROM ordered_pages
     UNION ALL
@@ -222,6 +247,8 @@ WITH ${members}, ${personal},
       'visitedAt', strftime('%Y-%m-%dT%H:%M:%fZ', visited_at / 1000.0, 'unixepoch')
     )
     FROM recent
-  )
+  )`;
+
+export const materialize = `${catalogEntries}
 INSERT INTO mobile_catalog_entries (snapshot_id, ordinal, page_id, role_rank, payload)
 SELECT @snapshotId, row_number() OVER (), page_id, role_rank, payload FROM entries`;

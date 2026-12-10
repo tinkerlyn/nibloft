@@ -3,6 +3,7 @@ import { HttpError, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
 import { createCatalogStore } from "./store.js";
+import { catalogPublicationError } from "../changes/publication.js";
 
 export const mobileArea: MobileArea = {
   describe: () => ({ operations: { catalog: { snapshot: true } } }),
@@ -43,14 +44,20 @@ export const mobileArea: MobileArea = {
       async (req, reply) => {
         const { cursor, limit } = parseBody(mobileCatalogSnapshotQuery, req.query);
         if (!cursor) await startLimit.call(app, req, reply);
-        const result = store.read(
-          (tx) => {
-            recheckMobileAccess(tx, req);
-            return req.mobilePrincipal!;
-          },
-          limit,
-          cursor,
-        );
+        let result;
+        try {
+          result = store.read(
+            (tx) => {
+              recheckMobileAccess(tx, req);
+              return req.mobilePrincipal!;
+            },
+            limit,
+            cursor,
+            true,
+          );
+        } catch (error) {
+          return catalogPublicationError(reply, error);
+        }
         if ("invalidCursor" in result) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
         if ("retryAfter" in result) {
           reply.header("retry-after", result.retryAfter);

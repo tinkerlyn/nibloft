@@ -1,0 +1,6 @@
+{
+  "sha256": "c36fb669f597c50687a7db78b67d23f47c7f8d5c868e49bb52fc7f39022aa8ca",
+  "dependsOn": [
+    "0004_s04_catalog"
+  ]
+}

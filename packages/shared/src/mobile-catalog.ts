@@ -20,9 +20,14 @@ export const mobileCatalogSnapshotQuery = z.strictObject({
     .default(MOBILE_CATALOG_DEFAULT_LIMIT),
 });
 
-export const mobileCatalogWatermarkSchema = z.strictObject({
+export const mobileCatalogClockSchema = z.strictObject({
   incarnation: z.string().regex(/^[a-f0-9]{32}$/),
   seq: z.string().regex(/^(0|[1-9]\d{0,18})$/),
+});
+
+export const mobileCatalogWatermarkSchema = mobileCatalogClockSchema.extend({
+  frameCount: z.int().positive(),
+  proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 
 export const mobileCatalogEntrySchema = z.discriminatedUnion("type", [
@@ -50,7 +55,9 @@ export const mobileCatalogEntrySchema = z.discriminatedUnion("type", [
       .strictObject({
         section: z.enum(["space", "shared"]),
         parentId: id.nullable(),
-        order,
+        createdAt: z.int(),
+        spaceRow: z.int().nullable(),
+        sharedGrant: z.string().nullable(),
       })
       .nullable(),
   }),
@@ -79,5 +86,29 @@ export const mobileCatalogResetSchema = z.strictObject({
 
 export type MobileCatalogEntry = z.infer<typeof mobileCatalogEntrySchema>;
 export type MobileCatalogSnapshot = z.infer<typeof mobileCatalogSnapshotSchema>;
+export type MobileCatalogClock = z.infer<typeof mobileCatalogClockSchema>;
 export type MobileCatalogWatermark = z.infer<typeof mobileCatalogWatermarkSchema>;
 export type MobileCatalogReset = z.infer<typeof mobileCatalogResetSchema>;
+
+/** Compare the sort inputs of two frames attached to the same sidebar sibling list. */
+export function compareMobileCatalogSiblings(a: Extract<MobileCatalogEntry, { type: "page" }>, b: Extract<MobileCatalogEntry, { type: "page" }>) {
+  const x = a.tree!;
+  const y = b.tree!;
+  const ranks = a.position - b.position;
+  if (ranks) return ranks;
+  if (x.sharedGrant !== y.sharedGrant && x.sharedGrant !== null && y.sharedGrant !== null) return x.sharedGrant < y.sharedGrant ? -1 : 1;
+  const time = x.createdAt - y.createdAt;
+  if (time) return time;
+  if (x.spaceRow !== null && y.spaceRow !== null && x.spaceRow !== y.spaceRow) return x.spaceRow - y.spaceRow;
+  if (a.id === b.id) return 0;
+  const right = Array.from(b.id);
+  let index = 0;
+  // SQLite BINARY orders UTF-8 by code point.
+  for (const point of a.id) {
+    const other = right[index++];
+    if (other === undefined) return 1;
+    const diff = point.codePointAt(0)! - other.codePointAt(0)!;
+    if (diff) return diff;
+  }
+  return -1;
+}

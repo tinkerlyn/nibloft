@@ -325,9 +325,11 @@ describe("reauthentication", () => {
       return handleRequest(request);
     };
     f.server.user = "user-b";
-    await expect(f.client.completeAuthorization(handle, `${callback}?code=abc&state=${state}&iss=${encodeURIComponent(profile.issuer)}`)).rejects.toMatchObject({
-      code: "identity_mismatch",
-    });
+    await expect(f.client.completeAuthorization(handle, `${callback}?code=abc&state=${state}&iss=${encodeURIComponent(profile.issuer)}`)).rejects.toMatchObject(
+      {
+        code: "identity_mismatch",
+      },
+    );
     expect(f.vault.values).toEqual(before);
     expect(f.vault.revocations).toMatchObject([{ token: "refresh_2_0" }]);
     f.server.handle = handleRequest;
@@ -354,10 +356,12 @@ describe("reauthentication", () => {
             }),
           )
         : handleRequest(request);
-    await expect(f.client.completeAuthorization(handle, `${callback}?code=abc&state=${state}&iss=${encodeURIComponent(profile.issuer)}`)).rejects.toMatchObject({
-      code: "identity_mismatch",
-      details: { account: { name: "n".repeat(119), email: "e".repeat(254) } },
-    });
+    await expect(f.client.completeAuthorization(handle, `${callback}?code=abc&state=${state}&iss=${encodeURIComponent(profile.issuer)}`)).rejects.toMatchObject(
+      {
+        code: "identity_mismatch",
+        details: { account: { name: "n".repeat(119), email: "e".repeat(254) } },
+      },
+    );
   });
 });
 
@@ -646,7 +650,7 @@ describe("request limits and error envelopes", () => {
     const f = setup();
     const identity = await f.signIn();
     const handle = f.server.handle;
-    f.server.handle = async (request) => (request.url.endsWith("/discovery") ? reply(200, { contractVersion: 2, minContractVersion: 2 }) : handle(request));
+    f.server.handle = async (request) => (request.url.endsWith("/discovery") ? reply(200, { contractVersion: 3, minContractVersion: 3 }) : handle(request));
     f.server.contentStatus = () => reply(426, { error: "mobile_upgrade_required" });
     f.calls.length = 0;
     await expect(f.client.forAccount(identity).request(current)).rejects.toMatchObject({ code: "upgrade_required" });

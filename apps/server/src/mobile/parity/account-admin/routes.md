@@ -168,6 +168,7 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET`, `HEAD` | `/api/mobile/discovery` | Discovery | Public | Yes | Discovery scope registration. |
 | `GET` | `/api/mobile/v1/actions/revisions` | Actions | Device | Yes | [Actions scope registration](../actions/README.md). |
 | `GET` | `/api/mobile/v1/catalog/snapshot` | Catalog | Device | Yes | Catalog scope registration. |
+| `POST` | `/api/mobile/v1/catalog/changes` | Catalog | Device | Yes | [Catalog delta contract](../../changes/README.md). |
 | `POST` | `/api/mobile/v1/commands` | Commands | Device | No | Commands scope registration. |
 | `GET` | `/api/mobile/v1/commands/revisions` | Commands | Device | Yes | Commands scope registration. |
 | `HEAD` | `/api/mobile/v1/sessions` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

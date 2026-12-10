@@ -1,3 +1,4 @@
+import { compareMobileCatalogSiblings } from "@nibloft/shared";
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
@@ -76,7 +77,15 @@ async function assertBrowserTree(browser: Client, catalog: ReturnType<typeof typ
   const orderFromBrowser = browserPages
     .sort((a, b) => a.position - b.position)
     .map((p) => ({ id: p.id, parentId: p.parentId && ids.has(p.parentId) ? p.parentId : null }));
-  const orderFromCatalog = catalog.sort((a, b) => a.tree!.order - b.tree!.order).map((p) => ({ id: p.id, parentId: p.tree!.parentId }));
+  const siblingsByParent = new Map<string | null, typeof catalog>();
+  for (const page of catalog) {
+    const parent = page.tree!.parentId;
+    if (!siblingsByParent.has(parent)) siblingsByParent.set(parent, []);
+    siblingsByParent.get(parent)!.push(page);
+  }
+  const orderFromCatalog = [...siblingsByParent.values()].flatMap((siblings) =>
+    siblings.sort(compareMobileCatalogSiblings).map((p) => ({ id: p.id, parentId: p.tree!.parentId })),
+  );
   expect(siblingLists(orderFromCatalog)).toEqual(siblingLists(orderFromBrowser));
   for (const p of browserPages) {
     expect(catalog.find(({ id }) => id === p.id)).toMatchObject({
@@ -468,7 +477,7 @@ it("reauthorizes only when a live dependency moves, including ancestors acquired
   expect(rechecked).toBe(2);
 });
 
-it("journals a 1,000-sibling reorder once, rolls it back atomically, and skips ordinary row writes", async () => {
+it("journals a 1,000-sibling reorder once and preserves ordinary row deletion edges", async () => {
   const space = await admin.personalWorkspace();
   const parent = await admin.createPage(space, "Parent");
   const database = ok(await admin.post("/api/databases", { workspaceId: space, parentId: null, title: "Database" })).database.id;
@@ -509,7 +518,8 @@ it("journals a 1,000-sibling reorder once, rolls it back atomically, and skips o
     sqlite.exec("UPDATE pages SET title = 'Unreferenced' WHERE id LIKE 'ordinary-row-%'");
     sqlite.exec("DELETE FROM pages WHERE id = 'ordinary-row-999'");
   })();
-  expect(eventsAfter(before)).toEqual([]);
+  expect(eventsAfter(before)).toEqual([{ entity: "page_delete", entity_id: "ordinary-row-999", scope_id: space, parent_id: database }]);
+  expect(sqlite.prepare("SELECT structural FROM mobile_catalog_changes WHERE entity_id = 'ordinary-row-999'").pluck().get()).toBe(0);
   ok(await admin.put("/api/favorites/ordinary-row-0", {}));
   before = head();
   sqlite.exec("UPDATE pages SET title = 'Referenced' WHERE id = 'ordinary-row-0'");

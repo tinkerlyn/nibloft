@@ -42,19 +42,19 @@ off by default. These switches control creation, including copies and imports th
 Existing pages still follow their usual access, lock, sharing and trash rules. Documents remain available.
 Administrators using the HTTP API can update the `pageTypes` settings described in [Page types](PAGE_TYPES.md#discovery-and-instance-switches).
 
-### Restoring Notebook and Whiteboard sync
+### Restoring sync generations
 
 Stop Nibloft before restoring. Replace the database and its sidecars as a unit. For a backup ZIP, remove the
 previous database's `nibloft.db-wal` and `nibloft.db-shm` before starting on the extracted database. Nibloft
-rotates the surface sync incarnation on the first startup from a ZIP it created with surface sync support.
+rotates the sync generation on the first startup from a ZIP it created with sync support.
 
-For a raw SQLite restore, a backup without the rotation marker or any filesystem snapshot rollback (including ZFS),
-keep client traffic paused. Restore the selected snapshot
-with Nibloft stopped, then start the server once with `NIBLOFT_ROTATE_SYNC_INCARNATION=1` in the container
-environment. Add the variable to the service's environment in Compose or use the equivalent in your supervisor.
-Verify that the authenticated `GET /api/capabilities` response has a new `surfaceSync.incarnation`. Remove the
-variable from the service configuration and resume client access after startup succeeds. Leaving the variable set
-rotates the incarnation on every boot. Clients use the new incarnation to reconcile offline work against the restored data.
+After any data-folder or filesystem rollback (including ZFS), raw SQLite restore, or restore from a backup without a
+rotation marker, keep client traffic paused and start Nibloft once with `NIBLOFT_ROTATE_SYNC_INCARNATION=1`.
+Set it in the container environment through Compose or the equivalent in your supervisor. The startup rotates the
+generation and replaces any restored `nibloft.db.mobile-generation` sidecar, including when restoring a copy from
+before the first checkpoint. Verify that the authenticated `GET /api/capabilities` response has a new
+`surfaceSync.incarnation`. Remove the variable from the service configuration and resume client access after
+startup succeeds. Leaving it set rotates the incarnation on every boot.
 
 ## Environment variables
 

@@ -50,8 +50,8 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
       }
       const { name, logoUrl } = getBranding(app.db);
       const descriptor = validateMobileDiscovery({
-        contractVersion: 1,
-        minContractVersion: 1,
+        contractVersion: 2,
+        minContractVersion: 2,
         issuer,
         oauthMetadataUrl: `${issuer}${OAUTH_SERVER_METADATA_PATH}`,
         instanceId,

@@ -39,6 +39,7 @@ import { containsUrl, pinnedUrl, requestAddress } from "./urls";
 import { gateForVault, type WithLock } from "./gate";
 import { SessionRevocations } from "./revocations";
 
+const mobileApiPrefix = "/api/mobile/v1";
 const profileLifetime = 60_000;
 const profileRevalidateAfter = 45_000;
 const rotationCooldown = 30_000;
@@ -223,7 +224,7 @@ export class ConnectionClient {
     const issuedSession = this.revocations.entry(profile, tokens.refreshToken, flow.metadata.revokeUrl);
     let uncertainCommit = false;
     try {
-      const current = await this.send(profile, `/api/mobile/v${profile.contractVersion}/sessions/current`, "GET", tokens.accessToken, {
+      const current = await this.send(profile, `${mobileApiPrefix}/sessions/current`, "GET", tokens.accessToken, {
         maxResponseBytes: controlResponseLimit,
       });
       if (!successful(current.status)) throw responseError(current);
@@ -307,8 +308,8 @@ export class ConnectionClient {
     await this.initialize();
     const key = accountKey(identity);
     const revision = this.revisions.get(key) ?? 0;
-    const profile = this.assertRegistered(identity);
-    const result = await this.request<unknown>(identity, `/api/mobile/v${profile.contractVersion}/sessions/current`, {
+    this.assertRegistered(identity);
+    const result = await this.request<unknown>(identity, `${mobileApiPrefix}/sessions/current`, {
       maxResponseBytes: controlResponseLimit,
     });
     if (result.notModified) return;

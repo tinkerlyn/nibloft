@@ -604,6 +604,7 @@ describe("device principal and session revocation", () => {
       [`GET ${PATH}`, 200],
       [`GET ${PATH}/current`, 200],
       ["HEAD /api/mobile/discovery", 200],
+      ["POST /api/mobile/v1/catalog/changes", 400],
     ]);
     const admitted = new Set(admittedAccountAdmin.map(({ key }) => key));
     const routes = new Map(registeredRoutes.map((entry) => [`${entry.method} ${entry.url}`, entry]));

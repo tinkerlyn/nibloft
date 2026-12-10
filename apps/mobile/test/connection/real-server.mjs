@@ -134,7 +134,7 @@ export async function startConnectionServers({ browserConsent = false } = {}) {
         }
         if (upgradeRequired && url.pathname === "/api/mobile/discovery") {
           res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ contractVersion: 2, minContractVersion: 2 }));
+          res.end(JSON.stringify({ contractVersion: 3, minContractVersion: 3 }));
           return;
         }
         if (!url.pathname.startsWith(checkPath + "/")) {

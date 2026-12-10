@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +6,7 @@ import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3"
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { migrateMobile } from "./mobile-migrations.js";
+import { startMobileGeneration } from "../mobile/changes/generation.js";
 import * as schema from "./schema.js";
 
 export type Db = BetterSQLite3Database<typeof schema> & { $client: Database.Database };
@@ -49,13 +49,12 @@ export function openDb(file: string): Db {
   const db = drizzle(sqlite, { schema }) as Db;
   migrate(db, { migrationsFolder: migrations.drizzle });
   migrateMobile(sqlite, migrations.mobile);
-  sqlite
-    .transaction(() => {
-      sqlite
-        .prepare("UPDATE sync_instance SET incarnation = ?, rotated_at = ?, rotate_on_start = 0 WHERE id = 1 AND (rotate_on_start = 1 OR ? = 1)")
-        .run(randomBytes(16).toString("hex"), Date.now(), Number(process.env.NIBLOFT_ROTATE_SYNC_INCARNATION === "1"));
-    })
-    .immediate();
+  try {
+    startMobileGeneration(sqlite, sqlite.name);
+  } catch (error) {
+    sqlite.close();
+    throw error;
+  }
   return db;
 }
 

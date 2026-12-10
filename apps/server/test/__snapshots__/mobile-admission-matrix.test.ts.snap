@@ -33,6 +33,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/commands/revisions",
     "POST /api/mobile/v1/account/step-up/exchange",
     "POST /api/mobile/v1/account/step-up/start",
+    "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/commands",
   ],
   "browser=404 desktop=404 apiRead=404 apiWrite=404 oauthRead=404 oauthWrite=404 mcp=404 deviceQuery=404 deviceCookieOnly=404": [
@@ -1556,6 +1557,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "POST /api/mobile/v1/catalog/changes": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/databases/:id/query",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
   "POST /api/mobile/v1/commands": {
     "credentials": "device",
     "guests": {
@@ -2158,6 +2172,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/auth/me/avatar",
     "POST /api/mobile/v1/account/step-up/exchange",
     "POST /api/mobile/v1/account/step-up/start",
+    "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/commands",
     "PUT /api/account/email",
     "PUT /api/auth/me/sidebar",

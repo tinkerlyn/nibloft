@@ -84,8 +84,8 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     const { version, sourceCodeUrl } = (await app.inject("/api/health")).json();
     const { issuer } = (await app.inject(oauthMetadata)).json();
     expect(descriptor).toEqual({
-      contractVersion: 1,
-      minContractVersion: 1,
+      contractVersion: 2,
+      minContractVersion: 2,
       instanceId: expect.stringMatching(/^[a-f0-9]{32}$/),
       issuer,
       oauthMetadataUrl: issuer + oauthMetadata,
@@ -98,6 +98,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         accountAdmin: { preferences: true, deletion: true, security: true, administration: true },
         sessions: { signIn: true, refresh: true, revoke: true },
         catalog: { snapshot: true },
+        changes: { deltas: true },
         commands: { pages: true, rows: true },
         actions: {
           buttons: true,
@@ -193,7 +194,7 @@ it("accepts a newer range and ignores unknown fields, operations and areas", asy
     };
     const parsed = mobileDiscoverySchema.parse(future);
     expect(parsed.contractVersion).toBe(3);
-    expect(parsed.minContractVersion).toBe(1);
+    expect(parsed.minContractVersion).toBe(2);
     expect(parsed.operations).toEqual({ catalog: { snapshot: true } });
     expect(parsed).not.toHaveProperty("extra");
     expect(parsed.branding).toEqual(current.branding);

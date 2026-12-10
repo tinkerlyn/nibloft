@@ -1,16 +1,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import {
-  isSidebarItem,
-  PAGE_ROLES,
-  WORKSPACE_ROLES,
-  type MobileCatalogEntry,
-  type MobileCatalogReset,
-  type MobileCatalogSnapshot,
-  type MobileCatalogWatermark,
-} from "@nibloft/shared";
+import type { MobileCatalogEntry, MobileCatalogReset, MobileCatalogSnapshot, MobileCatalogClock } from "@nibloft/shared";
 import type { Db, DbLike } from "../../db/index.js";
 import type { MobilePrincipal } from "../sessions/store.js";
-import { accessLost, materialize, stagePages } from "./projection.js";
+import { accessLost, catalogBindings, materialize, stagePages } from "./projection.js";
+import { catalogWatermarks } from "../changes/watermark.js";
+import { catalogClockQuery, observeMobileWatermark, type CatalogClock } from "../changes/generation.js";
 
 const SNAPSHOT_TTL = 30 * 60_000;
 const SNAPSHOTS_PER_DEVICE = 3;
@@ -18,18 +12,15 @@ const SNAPSHOTS_PER_ACCOUNT = 8;
 // Forty 50,000-page snapshots use about 1.1 GiB in SQLite temp storage. See the benchmark.
 export const SNAPSHOTS_PER_PROCESS = 40;
 
-interface Snapshot extends MobileCatalogWatermark {
+interface Snapshot extends MobileCatalogClock {
   checkedThrough: string;
-}
-
-interface CatalogClock extends MobileCatalogWatermark {
-  floor: string;
 }
 
 type Result = MobileCatalogSnapshot | { reset: MobileCatalogReset["reason"] } | { retryAfter: number } | { invalidCursor: true };
 
 export function createCatalogStore(db: Db, secret: string) {
   const sqlite = db.$client;
+  const watermarks = catalogWatermarks(secret);
   const signPosition = (position: string) => createHmac("sha256", secret).update(`nibloft:catalog:cursor:v1:${position}`).digest("base64url");
   function decodeCursor(cursor: string) {
     const [snapshotId, ordinal, mac] = cursor.split(".");
@@ -71,7 +62,7 @@ export function createCatalogStore(db: Db, secret: string) {
       created_at INTEGER NOT NULL,
       page_type TEXT,
       role_rank INTEGER NOT NULL,
-      grant_order INTEGER,
+      grant_order TEXT,
       shared_depth INTEGER,
       section TEXT,
       directly_shared INTEGER NOT NULL
@@ -88,12 +79,7 @@ export function createCatalogStore(db: Db, secret: string) {
     CREATE INDEX IF NOT EXISTS temp.mobile_catalog_row_dependencies_idx ON mobile_catalog_dependencies(snapshot_id) WHERE is_row;
   `);
 
-  const clock = sqlite.prepare<[], CatalogClock>(`
-    SELECT incarnation,
-      CAST(coalesce((SELECT max(seq) FROM mobile_catalog_changes), 0) AS TEXT) AS seq,
-      CAST(coalesce((SELECT min(seq) - 1 FROM mobile_catalog_changes), 0) AS TEXT) AS floor
-    FROM sync_instance WHERE id = 1
-  `);
+  const clock = sqlite.prepare<[], CatalogClock>(catalogClockQuery);
   const grantsChanged = sqlite
     .prepare<{ userId: string; guest: number; since: string }, number>(
       `
@@ -166,92 +152,85 @@ export function createCatalogStore(db: Db, secret: string) {
   const clearProjection = sqlite.prepare("DELETE FROM mobile_catalog_projection");
   const saveEntries = sqlite.prepare(materialize);
   const checkHierarchy = sqlite.prepare(accessLost);
+  const frameCount = sqlite.prepare<[string], number>("SELECT max(ordinal) FROM mobile_catalog_entries WHERE snapshot_id = ?").pluck();
   const readEntries = sqlite.prepare<[string, number, number], { ordinal: number; payload: string }>(`
     SELECT ordinal, payload FROM mobile_catalog_entries WHERE snapshot_id = ? AND ordinal > ? ORDER BY ordinal LIMIT ?
   `);
 
-  function read(authorize: (tx: DbLike) => MobilePrincipal, limit: number, cursor?: string): Result {
-    return db.transaction((tx) => {
-      const now = Date.now();
-      const { sessionId, user } = authorize(tx);
-      const current = clock.get()!;
-      const bindings = {
-        userId: user.id,
-        guest: Number(user.role === "guest"),
-        home: user.homePageId,
-        inbox: user.inboxPageId,
-        capture: user.captureTarget?.pageId ?? null,
-      };
-      let snapshotId: string;
-      let watermark: MobileCatalogWatermark;
-      let after = 0;
-      if (cursor) {
-        const position = decodeCursor(cursor);
-        if (!position) return { invalidCursor: true };
-        ({ snapshotId, after } = position);
-        const snapshot = readSnapshot.get(snapshotId, sessionId, user.id, now);
-        if (!snapshot) return { reset: "snapshot_unavailable" };
-        if (
-          snapshot.incarnation !== current.incarnation ||
-          BigInt(snapshot.seq) < BigInt(current.floor) ||
-          BigInt(snapshot.checkedThrough) > BigInt(current.seq)
-        ) {
-          deleteSnapshot.run(snapshotId);
-          return { reset: "snapshot_unavailable" };
-        }
-        const since = snapshot.checkedThrough;
-        const journalAdvanced = since !== current.seq;
-        if (journalAdvanced && grantsChanged.get({ ...bindings, since })) {
-          deleteSnapshot.run(snapshotId);
-          return { reset: "grants_changed" };
-        }
-        // A recheck can introduce new ancestors, so refresh the dependency set along with the live edge checks.
-        if ((journalAdvanced && hierarchyChanged.get({ since, snapshotId })) || rowEdgeChanged.get(snapshotId)) {
-          if (checkHierarchy.get({ ...bindings, snapshotId })) {
+  function read(authorize: (tx: DbLike) => MobilePrincipal, limit: number, cursor?: string, publish = false): Result {
+    return db.transaction(
+      (tx) => {
+        const now = Date.now();
+        const { sessionId, user } = authorize(tx);
+        const current = clock.get()!;
+        const bindings = catalogBindings(user);
+        let snapshotId: string;
+        let watermark: MobileCatalogClock;
+        let after = 0;
+        if (cursor) {
+          const position = decodeCursor(cursor);
+          if (!position) return { invalidCursor: true };
+          ({ snapshotId, after } = position);
+          const snapshot = readSnapshot.get(snapshotId, sessionId, user.id, now);
+          if (!snapshot) return { reset: "snapshot_unavailable" };
+          if (
+            snapshot.incarnation !== current.incarnation ||
+            BigInt(snapshot.seq) < BigInt(current.floor) ||
+            BigInt(snapshot.checkedThrough) > BigInt(current.seq)
+          ) {
+            deleteSnapshot.run(snapshotId);
+            return { reset: "snapshot_unavailable" };
+          }
+          const since = snapshot.checkedThrough;
+          const journalAdvanced = since !== current.seq;
+          if (journalAdvanced && grantsChanged.get({ ...bindings, since })) {
             deleteSnapshot.run(snapshotId);
             return { reset: "grants_changed" };
           }
-          clearDependencies.run(snapshotId);
+          // A recheck can introduce new ancestors, so refresh the dependency set along with the live edge checks.
+          if ((journalAdvanced && hierarchyChanged.get({ since, snapshotId })) || rowEdgeChanged.get(snapshotId)) {
+            if (checkHierarchy.get({ ...bindings, snapshotId })) {
+              deleteSnapshot.run(snapshotId);
+              return { reset: "grants_changed" };
+            }
+            clearDependencies.run(snapshotId);
+            saveDependencies.run(snapshotId, snapshotId);
+          }
+          if (journalAdvanced) advanceCheck.run(current.seq, snapshotId);
+          watermark = { incarnation: snapshot.incarnation, seq: snapshot.seq };
+        } else {
+          expire.run(now);
+          const instance = processCapacity.get()!;
+          const account = accountCapacity.get(user.id)!;
+          const replacements = Math.max(0, deviceCount.get(sessionId)! - SNAPSHOTS_PER_DEVICE + 1);
+          const capacityExpiry =
+            instance.count >= SNAPSHOTS_PER_PROCESS ? instance.expiresAt : account.count - replacements >= SNAPSHOTS_PER_ACCOUNT ? account.expiresAt : null;
+          if (capacityExpiry !== null) return { retryAfter: Math.max(1, Math.ceil((capacityExpiry - now) / 1000)) };
+          // A new start can replace this device's own oldest snapshot only.
+          if (replacements) capDevice.run(sessionId, SNAPSHOTS_PER_DEVICE - 1);
+          snapshotId = randomBytes(24).toString("base64url");
+          watermark = { incarnation: current.incarnation, seq: current.seq };
+          registerSnapshot.run({ ...bindings, ...watermark, snapshotId, sessionId, expiresAt: now + SNAPSHOT_TTL });
+          saveProjection.run({ ...bindings, snapshotId });
+          saveEntries.run({ ...bindings, snapshotId });
+          clearProjection.run();
           saveDependencies.run(snapshotId, snapshotId);
         }
-        if (journalAdvanced) advanceCheck.run(current.seq, snapshotId);
-        watermark = { incarnation: snapshot.incarnation, seq: snapshot.seq };
-      } else {
-        expire.run(now);
-        const instance = processCapacity.get()!;
-        const account = accountCapacity.get(user.id)!;
-        const replacements = Math.max(0, deviceCount.get(sessionId)! - SNAPSHOTS_PER_DEVICE + 1);
-        const capacityExpiry =
-          instance.count >= SNAPSHOTS_PER_PROCESS ? instance.expiresAt : account.count - replacements >= SNAPSHOTS_PER_ACCOUNT ? account.expiresAt : null;
-        if (capacityExpiry !== null) return { retryAfter: Math.max(1, Math.ceil((capacityExpiry - now) / 1000)) };
-        // A new start can replace this device's own oldest snapshot only.
-        if (replacements) capDevice.run(sessionId, SNAPSHOTS_PER_DEVICE - 1);
-        snapshotId = randomBytes(24).toString("base64url");
-        watermark = { incarnation: current.incarnation, seq: current.seq };
-        registerSnapshot.run({ ...bindings, ...watermark, snapshotId, sessionId, expiresAt: now + SNAPSHOT_TTL });
-        saveProjection.run({ ...bindings, snapshotId });
-        saveEntries.run({
-          ...bindings,
-          snapshotId,
-          pageRoles: JSON.stringify(PAGE_ROLES),
-          workspaceRoles: JSON.stringify(WORKSPACE_ROLES),
-          hidden: JSON.stringify(user.sidebarHidden.filter(isSidebarItem)),
-          spaceOrder: JSON.stringify(user.spaceOrder),
-        });
-        clearProjection.run();
-        saveDependencies.run(snapshotId, snapshotId);
-      }
-      const rows = readEntries.all(snapshotId, after, limit + 1);
-      if (cursor && !rows.length) return { invalidCursor: true };
-      const more = rows.length > limit;
-      if (more) rows.pop();
-      const lastPosition = more ? `${snapshotId}.${rows.at(-1)!.ordinal}` : null;
-      return {
-        watermark,
-        entries: rows.map(({ payload }) => JSON.parse(payload) as MobileCatalogEntry),
-        nextCursor: lastPosition === null ? null : `${lastPosition}.${signPosition(lastPosition)}`,
-      };
-    });
+        const rows = readEntries.all(snapshotId, after, limit + 1);
+        if (cursor && !rows.length) return { invalidCursor: true };
+        const more = rows.length > limit;
+        if (more) rows.pop();
+        const lastPosition = more ? `${snapshotId}.${rows.at(-1)!.ordinal}` : null;
+        const issued = watermarks.issue(user.id, watermark, frameCount.get(snapshotId)!);
+        if (publish) observeMobileWatermark(db, issued);
+        return {
+          watermark: issued,
+          entries: rows.map(({ payload }) => JSON.parse(payload) as MobileCatalogEntry),
+          nextCursor: lastPosition === null ? null : `${lastPosition}.${signPosition(lastPosition)}`,
+        };
+      },
+      { behavior: publish ? "immediate" : "deferred" },
+    );
   }
 
   return { read, expire: () => expire.run(Date.now()) };

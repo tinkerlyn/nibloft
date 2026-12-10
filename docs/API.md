@@ -362,8 +362,14 @@ Saved searches, the user's own: `GET /api/search/saved`, `POST /api/search/saved
 ## iPad catalog
 
 `GET /api/mobile/v1/catalog/snapshot` gives a device session the space and page
-structure it can access. See the [catalog contract](../apps/server/src/mobile/catalog/README.md)
+structure it can access. Catalog operations require contract 2 and use the fixed `/api/mobile/v1` route prefix.
+See the [catalog contract](../apps/server/src/mobile/catalog/README.md)
 for pagination, sidebar ordering and the change watermark.
+
+`POST /api/mobile/v1/catalog/changes` advances an applied catalog using authorized
+frame upserts, removal masks and per-stream cursors. The [changes contract](../apps/server/src/mobile/changes/README.md)
+covers the request format, retention, reset handling and restore generation. Both routes return a retryable
+`503 catalog_checkpoint_unavailable` if the server cannot publish a watermark.
 
 ## iPad structured edits
 
