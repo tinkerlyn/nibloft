@@ -1,11 +1,13 @@
 import { LOCALES, LOCALE_NAMES, type MessageKey } from "../../reuse/i18n";
-import { useFocusEffect, useLinkTo, useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useIsFocused, useLinkTo, useNavigation } from "@react-navigation/native";
 import { DATE_ORDERS, EMAIL_KINDS, SIDEBAR_ITEMS } from "../../reuse/account";
 import Constants from "expo-constants";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { AccessibilityInfo, KeyboardAvoidingView, Linking, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { nibloftAbout } from "../../../modules/nibloft-about";
+import { AdministrationEntry } from "../../admin/AdministrationEntry";
+import { mayOpenAdministration } from "../../admin/session";
 import { accountKey, connection, ConnectionError, type AccountIdentity } from "../../connection";
 import { record } from "../../connection/errors";
 import { NotificationSettings } from "../../notifications/NotificationSettings";
@@ -133,7 +135,20 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
     account,
   } = useAccountPreferences();
   const { values, notices, unknown, reset } = preferences;
+  const focused = useIsFocused();
   const [profile, setProfile] = useState<Profile>();
+  const [authorization, setAuthorization] = useState(0);
+  const key = accountKey(identity);
+  useLayoutEffect(() => {
+    const stop = connection.subscribeAuthorization((entry) => {
+      if (accountKey(entry) !== key) return;
+      setProfile(undefined);
+      setAuthorization((current) => current + 1);
+    });
+    return () => {
+      stop();
+    };
+  }, [key]);
   const [showSpaces, setShowSpaces] = useState(false);
   useFocusEffect(useCallback(() => () => setShowSpaces(false), []));
   const [emailEnabled, setEmailEnabled] = useState<boolean>();
@@ -207,7 +222,10 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
           </View>
         </View>
       )}
-      <ProfileSection identity={identity} online={online} onProfile={setProfile} />
+      <ProfileSection key={authorization} identity={identity} online={online && focused} onProfile={setProfile} />
+      {discovered && mayOpenAdministration(profile?.role, identity, discovered.profile) && (
+        <AdministrationEntry key={authorization} identity={identity} profile={discovered.profile} online={online} />
+      )}
       {showAccountSpaces(account) && (
         <>
           <View style={controlStyles.actions}>
