@@ -170,6 +170,23 @@ it("adds, restores, deletes and retracts Trash entries through journal deltas", 
   expect(JSON.stringify(replica.entries)).not.toContain(remaining);
 });
 
+it("keeps shared Trash in spaces the account belongs to", async () => {
+  const member = await catalogMember(app, admin, "TrashSpaceMember");
+  const userId = await member.id();
+  const team = await catalogSpace(admin, "Member space");
+  const outside = await catalogSpace(admin, "Nonmember space");
+  ok(await admin.put(`/api/workspaces/${team}/members`, { userId, role: "viewer" }));
+  const inside = await admin.createPage(team, "Shared inside the membership");
+  const excluded = await admin.createPage(outside, "Shared outside the membership");
+  for (const id of [inside, excluded]) {
+    ok(await admin.put(`/api/pages/${id}/shares`, { userId, role: "full" }));
+    ok(await admin.delete(`/api/pages/${id}`));
+  }
+
+  const headers = await device(member);
+  expect(sidebar(await snapshot(headers)).trash!.pages.map(({ id }) => id)).toEqual([inside]);
+});
+
 it("replicates at most fifty trash rows and pages with a stable cutoff and session-bound cursor", async () => {
   const headers = await device();
   const secondDevice = await device();
@@ -260,6 +277,26 @@ it("uses the browser's plugin enablement and sends the update warning only to ad
   expect(sidebar(await advance(memberHeaders, elevated))).not.toHaveProperty("updateWarning");
 });
 
+it("asks only the account whose locale changed for its catalog baseline", async () => {
+  const member = await catalogMember(app, admin, "SidebarLocale");
+  const ownerHeaders = await device();
+  const memberHeaders = await device(member);
+  const ownerBefore = await snapshot(ownerHeaders);
+  const memberBefore = await snapshot(memberHeaders);
+  const probe = (headers: Record<string, string>, { watermark }: MobileCatalogSnapshot) =>
+    anon.post(changesPath, { watermark, fingerprintVersion: 1, sidebarVersion: 2 }, headers);
+  const before = await probe(ownerHeaders, ownerBefore);
+  expect(before.statusCode).toBe(200);
+
+  ok(await member.patch("/api/auth/me", { locale: "en" }));
+
+  const ownerAfter = await probe(ownerHeaders, ownerBefore);
+  expect([ownerAfter.statusCode, ownerAfter.body]).toEqual([200, before.body]);
+  const memberAfter = await probe(memberHeaders, memberBefore);
+  expect(memberAfter.statusCode).toBe(409);
+  expect(memberAfter.json()).toMatchObject({ error: "catalog_changes_retry", reason: "baseline_required" });
+});
+
 it("replicates the browser reminder and mention badge at the same cutoff and removes it when access is lost", async () => {
   const member = await catalogMember(app, admin, "Badge");
   const userId = await member.id();
@@ -330,6 +367,51 @@ it("replicates the browser reminder and mention badge at the same cutoff and rem
   expect(delta.reminderBadge).toBe(await browserCount());
 });
 
+it("drops an unread mention from the badge when the account loses page access", async () => {
+  const member = await catalogMember(app, admin, "MentionReader");
+  const userId = await member.id();
+  const pageId = await admin.createPage(workspace, "Shared mention");
+  ok(await admin.put(`/api/pages/${pageId}/shares`, { userId, role: "viewer" }));
+  app.db.insert(pageMentions).values({ id: randomUUID(), mentionId: randomUUID(), pageId, userId, actorId: await admin.id() }).run();
+  const headers = await device(member);
+  const read = () => anon.post("/api/mobile/v1/personal/snapshot", { reminderBadge: true }, headers);
+  expect(ok(await read()).reminderBadge).toBe(1);
+
+  ok(await admin.delete(`/api/pages/${pageId}/shares/${userId}`));
+
+  expect(ok(await read()).reminderBadge).toBe(0);
+});
+
+it("drops a descendant's unread mention from the badge when its ancestor is trashed", async () => {
+  const member = await catalogMember(app, admin, "DescendantReader");
+  const userId = await member.id();
+  const parent = await admin.createPage(workspace, "Mention ancestor");
+  const pageId = await admin.createPage(workspace, "Mention descendant", parent);
+  ok(await admin.put(`/api/pages/${pageId}/shares`, { userId, role: "viewer" }));
+  app.db.insert(pageMentions).values({ id: randomUUID(), mentionId: randomUUID(), pageId, userId, actorId: await admin.id() }).run();
+  const headers = await device(member);
+  const read = () => anon.post("/api/mobile/v1/personal/snapshot", { reminderBadge: true }, headers);
+  expect(ok(await read()).reminderBadge).toBe(1);
+
+  ok(await admin.delete(`/api/pages/${parent}`));
+
+  expect(ok(await read()).reminderBadge).toBe(0);
+});
+
+it("does not count a dismissed reminder in the badge", async () => {
+  const userId = await admin.id();
+  const pageId = await admin.createPage(workspace, "Reminder page");
+  const id = randomUUID();
+  app.db.insert(reminders).values({ id, mentionId: randomUUID(), pageId, userId, date: "2026-12-10", remindAt: new Date(Date.now() - 20_000) }).run();
+  const headers = await device();
+  const read = () => anon.post("/api/mobile/v1/personal/snapshot", { reminderBadge: true }, headers);
+  expect(ok(await read()).reminderBadge).toBe(1);
+
+  ok(await admin.post(`/api/reminders/${id}/dismiss`));
+
+  expect(ok(await read()).reminderBadge).toBe(0);
+});
+
 it("keeps all sidebar-only events out of legacy and version-one probes", async () => {
   const headers = await device();
   const row = await admin.createPage(workspace, "Trash before title edit");
@@ -367,6 +449,36 @@ it("keeps all sidebar-only events out of legacy and version-one probes", async (
   await checkUnchanged();
   enhanced = await advance(headers, enhanced);
   expect(sidebar(enhanced).trash!.pages).toContainEqual(expect.objectContaining({ id: row, title: "Renamed in Trash" }));
+});
+
+it("keeps a Trash cursor valid when a descendant of a lower-role share changes", async () => {
+  const member = await catalogMember(app, admin, "TrashCursorMember");
+  const userId = await member.id();
+  const team = await catalogSpace(admin, "Shared Trash cursor");
+  ok(await admin.put(`/api/workspaces/${team}/members`, { userId, role: "viewer" }));
+  const full = await admin.createPage(team, "Full share root");
+  const editor = await admin.createPage(team, "Editor share root");
+  ok(await admin.put(`/api/pages/${full}/shares`, { userId, role: "full" }));
+  ok(await admin.put(`/api/pages/${editor}/shares`, { userId, role: "editor" }));
+  const hidden = await admin.createPage(team, "Editor share descendant", editor);
+  const tail = await admin.createPage(team, "First trashed", full);
+  const first = await admin.createPage(team, "Latest trashed", full);
+  const now = Date.now();
+  const sqlite = app.db.$client;
+  const markTrashed = sqlite.prepare("UPDATE pages SET deleted_at = ? WHERE id = ?");
+  markTrashed.run(now - 2000, tail);
+  markTrashed.run(now - 1000, first);
+  markTrashed.run(now, hidden);
+  const headers = await device(member);
+  const { pages, cursor } = mobileCatalogTrashPage.parse(ok(await trash(headers, { limit: 1 })));
+  expect(pages.map(({ id }) => id)).toEqual([first]);
+  expect(cursor).not.toBeNull();
+
+  sqlite.prepare("UPDATE pages SET title = ? WHERE id = ?").run("Changed lower-role descendant", hidden);
+
+  const next = mobileCatalogTrashPage.parse(ok(await trash(headers, { cursor, limit: 1 })));
+  expect(next.pages.map(({ id }) => id)).toEqual([tail]);
+  expect(next.cursor).toBeNull();
 });
 
 it("updates shared-subtree Trash metadata only for eligible full shares and restarts its page cursor", async () => {

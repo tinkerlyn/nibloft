@@ -63,9 +63,10 @@ export function catalogRelevance(sqlite: Db["$client"]) {
     ranks(parent_id, space_id) AS MATERIALIZED (
       SELECT DISTINCT parent_id, scope_id FROM mobile_catalog_changes WHERE seq > @since AND entity = 'children_order'
     ),
+    -- The CASE below skips materializing this walk for sidebar versions below two.
     trash_events(seq, page_id, parent_id, previous_parent_id) AS MATERIALIZED (
       SELECT c.seq, c.entity_id, c.parent_id, c.previous_parent_id FROM mobile_catalog_changes c
-      WHERE @sidebarVersion >= 2 AND c.seq > @since AND c.entity = 'trash'
+      WHERE c.seq > @since AND c.entity = 'trash'
         AND (c.scope_id IN (SELECT id FROM members) OR c.previous_scope_id IN (SELECT id FROM members))
     ),
     trash_ancestors(id, depth) AS (
