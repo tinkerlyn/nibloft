@@ -138,7 +138,10 @@ function AdministrationSheet({
   }, [revoke]);
 
   const session = useMemo(() => {
-    const remote = connection.forAccount(identity);
+    let pinned: ReturnType<typeof connection.pinAccount> | undefined;
+    const pin = () => (pinned ??= connection.pinAccount(identity));
+    let pinnedAssets: ReturnType<typeof connection.pinAccountAssets> | undefined;
+    const pinAssets = () => (pinnedAssets ??= connection.pinAccountAssets(identity));
     const issuer = profileKey(identity);
     const isOnline = () => {
       const { accounts, profiles } = connection.getSnapshot();
@@ -150,12 +153,13 @@ function AdministrationSheet({
     };
     return new AdminSession(
       identity,
-      remote.request,
-      remote.getSmallAsset,
+      async (path, options) => (await pin()).request(path, options),
+      async (path, options) => (await pinAssets()).getSmallAsset(path, options),
       isOnline,
       (refused) => revokeRef.current(refused),
       () => (network.current ? connection.checkAccount(identity) : Promise.resolve()),
       memory,
+      async (path, upload, options) => (await pinAssets()).postSmallAsset(path, upload, options),
     );
   }, [key, memory]);
 
@@ -229,8 +233,11 @@ function AdministrationSheet({
 
   const section = adminSections.find(({ id }) => id === selected);
   const Section = section?.component;
+  const closeIfIdle = () => {
+    if (!session.isBusy()) close();
+  };
   return (
-    <SecuritySheet title={t(section?.titleKey ?? "admin.title")} close={close} dismiss={close} swipe={!busy}>
+    <SecuritySheet title={t(section?.titleKey ?? "admin.title")} close={closeIfIdle} dismiss={closeIfIdle} swipe={!busy} busy={busy}>
       <View ref={anchor} collapsable={false} style={{ gap: space[4] }}>
         {!online && (
           <>

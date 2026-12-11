@@ -62,6 +62,7 @@ export function SecuritySheet({
   close,
   dismiss,
   swipe,
+  busy,
   done = "mobileSecurity.done",
 }: {
   title: string;
@@ -69,6 +70,7 @@ export function SecuritySheet({
   close: () => void;
   dismiss: () => void;
   swipe: boolean;
+  busy?: boolean;
   done?: MessageKey;
 }) {
   const { t, scheme } = useAccountPresentation();
@@ -81,7 +83,7 @@ export function SecuritySheet({
             <View style={styles.sheetTitle}>
               <SettingsText kind="title">{title}</SettingsText>
             </View>
-            <SettingsButton label={t(done)} onPress={close} />
+            <SettingsButton label={t(done)} disabled={busy} onPress={close} />
           </View>
           {children}
         </ScrollView>

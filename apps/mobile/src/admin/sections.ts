@@ -3,6 +3,7 @@ import type { MessageKey } from "../reuse/i18n";
 import type { MobileStepUpActionClass } from "../reuse/security";
 import type { AccountRequest } from "../security/request";
 import { AuditLog } from "./audit/AuditLog";
+import { instanceAdminSections } from "./instance";
 import { Accounts, Guests } from "./people/People";
 import { Invitations } from "./people/Invitations";
 import type { AdminSession } from "./session";
@@ -36,4 +37,5 @@ export const adminSections: readonly AdminSection[] = [
   { id: "guests", titleKey: "admin.nav.guests", component: Guests },
   { id: "invitations", titleKey: "admin.nav.invite", component: Invitations },
   { id: "audit", titleKey: "admin.nav.activity", component: AuditLog },
+  ...instanceAdminSections,
 ];

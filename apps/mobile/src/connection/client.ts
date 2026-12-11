@@ -61,6 +61,8 @@ function terminalReason(error: ConnectionError): AccountRecoveryReason {
   return error.code === "session_expired" || error.code === "session_revoked" ? error.code : "needs_sign_in";
 }
 
+export type SmallAssetOptions = Pick<RequestOptions, "signal" | "timeoutMs" | "beforeSend">;
+
 export type RequestOptions = {
   method?: "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
@@ -351,14 +353,27 @@ export class ConnectionClient {
     const account = { ...identity };
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options),
-      getSmallAsset: async (path: string, options?: { signal?: AbortSignal; timeoutMs?: number }) => {
-        const result = await this.request<AccountAsset>(account, path, options, { kind: "binary" });
+      ...this.smallAssets(account),
+    };
+  }
+
+  private smallAssets(account: AccountIdentity, revision?: number) {
+    return {
+      getSmallAsset: async (path: string, options?: SmallAssetOptions) => {
+        const result = await this.request<AccountAsset>(account, path, options, { kind: "binary" }, revision);
         if (result.notModified || !result.data) throw new ConnectionError("malformed", { status: result.status });
         return result.data;
       },
-      postSmallAsset: <T>(path: string, upload: AccountMultipart, options?: { signal?: AbortSignal; timeoutMs?: number }) =>
-        this.request<T>(account, path, { ...options, method: "POST" }, { kind: "multipart", upload }),
+      postSmallAsset: <T>(path: string, upload: AccountMultipart, options?: SmallAssetOptions) =>
+        this.request<T>(account, path, { ...options, method: "POST" }, { kind: "multipart", upload }, revision),
     };
+  }
+
+  /** Keep asset reads and uploads on the same account authorization. */
+  async pinAccountAssets(identity: AccountIdentity) {
+    await this.initialize();
+    const account = { ...identity };
+    return this.smallAssets(account, this.revisions.get(accountKey(account)) ?? 0);
   }
 
   /** Refresh discovery for a registered instance, even when a feature's routes are unavailable. */

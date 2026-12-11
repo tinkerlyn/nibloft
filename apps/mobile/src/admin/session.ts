@@ -1,4 +1,4 @@
-import type { AccountAsset } from "../connection/assets";
+import type { ConnectionClient, SmallAssetOptions } from "../connection/client";
 import { ConnectionError } from "../connection/errors";
 import { assertActive } from "../connection/http";
 import { profileKey, type AccountIdentity, type ServerProfile } from "../connection/types";
@@ -7,27 +7,34 @@ import type { AccountRequest } from "../security/request";
 
 export type AdminSnapshot<T> = { value: T; at: number };
 export type AdminCheck<T> = { observed: (value: T) => boolean; invitation?: true };
-export type AdminResource<T> = { snapshot?: AdminSnapshot<T>; check?: AdminCheck<T> };
+export type AdminResource<T, Check = AdminCheck<T>> = { snapshot?: AdminSnapshot<T>; check?: Check };
+type AssetClient = Pick<Awaited<ReturnType<ConnectionClient["pinAccountAssets"]>>, "getSmallAsset" | "postSmallAsset">;
 
 export function mayOpenAdministration(role: PublicUser["role"] | undefined, identity: AccountIdentity, server: ServerProfile) {
   return role === "admin" && profileKey(identity) === profileKey(server);
 }
 
 export function isAdminRefusal(error: unknown): error is ConnectionError {
-  return error instanceof ConnectionError && error.details.status === 403 && error.details.serverCode === "forbidden";
+  return (
+    error instanceof ConnectionError &&
+    error.details.status === 403 &&
+    !error.details.actionClass &&
+    error.code === "forbidden" &&
+    (error.details.serverCode === "forbidden" || error.details.serverCode === undefined)
+  );
 }
 
 /** Last reads and unresolved checks for this account's settings screen. Never stores issued credentials. */
 export class AdminMemory {
-  private readonly resources = new Map<string, AdminResource<unknown>>();
+  private readonly resources = new Map<string, AdminResource<unknown, unknown>>();
 
-  resource<T>(id: string): AdminResource<T> {
+  resource<T, Check = AdminCheck<T>>(id: string): AdminResource<T, Check> {
     let resource = this.resources.get(id);
     if (!resource) {
       resource = {};
       this.resources.set(id, resource);
     }
-    return resource as AdminResource<T>;
+    return resource as AdminResource<T, Check>;
   }
 
   clear() {
@@ -45,26 +52,35 @@ export class AdminSession {
   private readonly listeners = new Set<() => void>();
   private busy = false;
   readonly request: AccountRequest;
+  readonly getSmallAsset: AssetClient["getSmallAsset"];
+  readonly postSmallAsset: AssetClient["postSmallAsset"];
 
   constructor(
     readonly identity: AccountIdentity,
     request: AccountRequest,
-    readonly getSmallAsset: (path: string, options: { signal: AbortSignal; timeoutMs?: number }) => Promise<AccountAsset>,
+    getSmallAsset: AssetClient["getSmallAsset"],
     private readonly online: () => boolean,
     private readonly revoke: (refused: boolean) => void,
     readonly recheck: () => Promise<unknown> = async () => {},
     private readonly memory = new AdminMemory(),
+    postSmallAsset: AssetClient["postSmallAsset"] = async () => {
+      throw new ConnectionError("invalid_request");
+    },
   ) {
-    this.request = async (path, options) => {
-      this.assertOnline();
-      return request(path, {
-        ...options,
-        signal: options?.signal ?? this.signal,
-        beforeSend: () => {
-          this.assertOnline();
-          return options?.beforeSend?.();
-        },
-      });
+    this.request = async (path, options) => request(path, this.guard(options));
+    this.getSmallAsset = async (path, options) => getSmallAsset(path, this.guard(options));
+    this.postSmallAsset = async (path, upload, options) => postSmallAsset(path, upload, this.guard(options));
+  }
+
+  private guard<T extends SmallAssetOptions>(options?: T) {
+    this.assertOnline();
+    return {
+      ...options,
+      signal: options?.signal ?? this.signal,
+      beforeSend: () => {
+        this.assertOnline();
+        return options?.beforeSend?.();
+      },
     };
   }
 
@@ -74,8 +90,8 @@ export class AdminSession {
 
   isOnline = () => !this.signal.aborted && this.online();
 
-  resource<T>(id: string) {
-    return this.memory.resource<T>(id);
+  resource<T, Check = AdminCheck<T>>(id: string) {
+    return this.memory.resource<T, Check>(id);
   }
 
   stop = () => this.lifetime.abort();
@@ -93,7 +109,7 @@ export class AdminSession {
 
   assertOnline = () => {
     assertActive(this.signal);
-    if (!this.isOnline()) throw new ConnectionError("offline");
+    if (!this.isOnline()) throw new ConnectionError("offline", { delivery: "unsent" });
   };
 
   isBusy = () => this.busy;
