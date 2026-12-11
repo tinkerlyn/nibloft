@@ -26,6 +26,8 @@ export function fieldValues(target?: MobileCommandTarget): FieldValues {
 
 export function editedValues(command: JournalCommand, base: FieldValues): FieldValues {
   switch (command.type) {
+    case "comment.resolve":
+      return { resolved: command.payload.resolved };
     case "page.rename":
       return { title: command.payload.title };
     case "row.setCells":

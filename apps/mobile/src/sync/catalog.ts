@@ -1,3 +1,4 @@
+import { fencePersonal, removePersonalPage } from "./personal/store";
 import {
   MOBILE_CATALOG_FINGERPRINT_VERSION,
   MOBILE_CATALOG_MAX_BASELINE_FRAMES,
@@ -34,6 +35,7 @@ export function* readFrames(tx: ReadTransaction): Task<MobileCatalogEntry[]> {
 
 export function* markReset(tx: WriteTransaction, reason: string): Task<void> {
   yield* tx.run({ table: "sync_catalog" }, "UPDATE sync_catalog SET reset = ?", [reason]);
+  if (reason === "generation_changed") yield* fencePersonal(tx);
 }
 
 function* saveCatalogState(tx: WriteTransaction, session: string, watermark: MobileCatalogWatermark, cursor: CatalogCursor | null): Task<void> {
@@ -69,6 +71,7 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
     );
   if (removed) {
     yield* tx.run({ table: "sidebar_revisions", key: pageId }, "DELETE FROM sidebar_revisions WHERE page_id = ?", [pageId]);
+    yield* removePersonalPage(tx, pageId);
     yield* tx.run(
       { table: "sync_outbox", key: pageId },
       `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}' WHERE
@@ -117,6 +120,7 @@ export async function replaceCatalog(
   await replica.write(function* (tx) {
     const previous = yield* readCatalogState(tx);
     const changedGeneration = previous && previous.watermark.incarnation !== watermark.incarnation;
+    if (changedGeneration || (previous && previous.session !== session) || replica.restoredFromBackup) yield* fencePersonal(tx);
     for (const frame of yield* readFrames(tx)) {
       if (frame.type !== "page") continue;
       const removed = !kept.has(frameKey(frame));
@@ -133,8 +137,8 @@ export async function replaceCatalog(
 }
 
 function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
-  yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state = 'applied'");
-  yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1");
+  yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') IS NULL");
+  yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND json_extract(effect, '$.personal.pageId') IS NULL");
 }
 
 /** Associate staging with the authorization boundary before adding bytes to it. */
@@ -161,12 +165,13 @@ export function base64url(bytes: Uint8Array): string {
   return result;
 }
 
-function removedPositions(mask: string, count: number): number[] {
-  const bytes = new Uint8Array(Math.ceil(count / 8));
+export function decodeBase64url(encoded: string, size: number): Uint8Array {
+  if (encoded.length !== Math.ceil(size * 4 / 3)) throw new ConnectionError("malformed");
+  const bytes = new Uint8Array(size);
   let bits = 0;
   let value = 0;
   let index = 0;
-  for (const char of mask) {
+  for (const char of encoded) {
     const digit = alphabet.indexOf(char);
     if (digit < 0) throw new ConnectionError("malformed");
     value = (value << 6) | digit;
@@ -177,9 +182,13 @@ function removedPositions(mask: string, count: number): number[] {
       bytes[index++] = (value >>> bits) & 255;
     }
   }
-  if (index !== bytes.length || base64url(bytes) !== mask || (count % 8 && bytes[index - 1]! >>> (count % 8))) {
-    throw new ConnectionError("malformed");
-  }
+  if (index !== size || base64url(bytes) !== encoded) throw new ConnectionError("malformed");
+  return bytes;
+}
+
+export function removedPositions(mask: string, count: number): number[] {
+  const bytes = decodeBase64url(mask, Math.ceil(count / 8));
+  if (count % 8 && bytes[bytes.length - 1]! >>> (count % 8)) throw new ConnectionError("malformed");
   const removed: number[] = [];
   for (let i = 0; i < count; i++) if (bytes[i >> 3]! & (1 << (i % 8))) removed.push(i);
   return removed;
@@ -208,6 +217,8 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
   // explicit role change can signal grant loss and calls for revalidation.
   let verifyGrants = false;
   await replica.write(function* (tx) {
+    const previous = yield* readCatalogState(tx);
+    if (previous && previous.session !== session) yield* fencePersonal(tx);
     for (const [key, frame] of removed) {
       const replacement = upserts.get(key);
       if (replacement) {

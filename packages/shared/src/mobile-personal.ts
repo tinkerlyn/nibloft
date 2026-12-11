@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CommentInfo, CommentNotification, CommentThread } from "./comments.js";
 import type { Reminder } from "./dates.js";
 import type { TaskEntry } from "./tasks.js";
-import type { MobileCommandTarget } from "./mobile-commands.js";
+import { mobileCommandTargetSchema, type MobileCommandTarget } from "./mobile-commands.js";
 
 export const MOBILE_PERSONAL_PAGE_MAX = 200;
 export const MOBILE_PERSONAL_FRAME_MAX = 16_200;
@@ -75,3 +75,106 @@ export type MobilePersonalPage = {
   changes: MobilePersonalOperation[];
   limited: MobilePersonalLimit[];
 };
+
+const comment = z.object({
+  id: pageId,
+  authorId: pageId,
+  authorName: z.string(),
+  authorAvatarUrl: z.string().nullable(),
+  body: z.string(),
+  createdAt: z.string(),
+  editedAt: z.string().nullable(),
+});
+const thread = z.object({
+  id: pageId,
+  pageId,
+  anchor: z.object({ start: z.string(), end: z.string() }).nullable(),
+  quote: z.string(),
+  resolvedAt: z.string().nullable(),
+  resolvedByName: z.string().nullable(),
+});
+
+export const mobilePersonalCommentHeadsResult = z.object({
+  incarnation,
+  changed: z.array(z.object({ id: pageId, sequence })).max(64),
+  unavailable: z.array(pageId).max(64),
+});
+export const mobilePersonalCommentPageResult = z.object({
+  id: pageId,
+  incarnation,
+  sequence,
+  threads: z.array(thread.extend({ comments: z.array(comment).max(100), target: mobileCommandTargetSchema.nullable() })).max(100),
+  cursor: z.string().min(1).max(160).nullable(),
+});
+
+const frame = { id: z.string().min(1), pageId, fingerprint: z.string().regex(/^[A-Za-z0-9_-]{43}$/) };
+const target = mobileCommandTargetSchema.nullable();
+const pageLabel = { pageId, pageTitle: z.string(), pageIcon: z.string().nullable() };
+
+const personalFrame = z.discriminatedUnion("kind", [
+  z.object({ ...frame, kind: z.literal("thread"), value: thread, target }),
+  z.object({ ...frame, kind: z.literal("comment"), value: comment.extend({ threadId: pageId }), target }),
+  z.object({
+    ...frame,
+    kind: z.literal("event"),
+    value: z.object({
+      id: pageId,
+      threadId: pageId,
+      kind: z.enum(["new_comment", "reply", "mention", "resolve", "reopen"]),
+      commentId: pageId.nullable(),
+      createdAt: z.string(),
+    }),
+  }),
+  z.object({
+    ...frame,
+    kind: z.literal("task"),
+    target,
+    value: z.object({
+      ...pageLabel,
+      workspaceId: z.string(),
+      key: z.string(),
+      text: z.string(),
+      checked: z.boolean(),
+      date: z.string().nullable(),
+      mentionsMe: z.boolean(),
+      repeat: z.string().nullable(),
+      checkedAt: z.string().nullable(),
+      canEdit: z.boolean(),
+    }),
+  }),
+  z.object({
+    ...frame,
+    kind: z.literal("reminder"),
+    target,
+    value: z.object({ ...pageLabel, id: pageId, date: z.string(), remindAt: z.string(), text: z.string(), due: z.boolean() }),
+  }),
+  z.object({
+    ...frame,
+    kind: z.literal("notification"),
+    target,
+    value: z.object({
+      ...pageLabel,
+      id: pageId,
+      kind: z.enum(["mention", "reply", "page_mention"]),
+      threadId: pageId.nullable(),
+      actorName: z.string(),
+      excerpt: z.string(),
+      createdAt: z.string(),
+      read: z.boolean(),
+    }),
+  }),
+]);
+
+export const mobilePersonalPageSchema: z.ZodType<MobilePersonalPage> = z.object({
+  cursor: mobilePersonalCursor,
+  more: z.boolean(),
+  limited: z.array(z.object({ category: z.enum(MOBILE_PERSONAL_CATEGORIES), reason: z.literal("projection_limit") })).max(4),
+  changes: z
+    .array(
+      z.discriminatedUnion("op", [
+        z.object({ op: z.literal("upsert"), frame: personalFrame }),
+        z.object({ op: z.literal("remove"), mask: z.string().max(Math.ceil(MOBILE_PERSONAL_FRAME_MAX / 6) + 2) }),
+      ]),
+    )
+    .max(MOBILE_PERSONAL_PAGE_MAX),
+});

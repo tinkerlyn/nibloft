@@ -1,4 +1,6 @@
+import type { PersonalTransport } from "./personal/wire";
 import type { TimerCommand } from "../plugins/timer/core/wire";
+import type { MobilePersonalCommand } from "../reuse/personal";
 import type { EditComparison } from "./editValues";
 import type {
   MobileCatalogChange,
@@ -21,7 +23,7 @@ export type ChangesRequest = {
   baseline?: string;
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
-export type JournalCommand = MobileCommand | TimerCommand;
+export type JournalCommand = MobileCommand | MobilePersonalCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
 export type RevisionObservation = CommandContext & { target: MobileCommandTarget };
@@ -30,6 +32,8 @@ export type LocalEffect = {
   fields?: Readonly<Record<string, MobileCommandTarget["fields"][string]["value"]>>;
   /** The temporary frame for a new page or row. Its ID must match the command. */
   create?: PageFrame;
+  /** Scope and authorship of a local discussion projection. */
+  personal?: { pageId: string; authorName: string };
 };
 
 export type NotSent = {
@@ -37,6 +41,7 @@ export type NotSent = {
   reason: string;
   outcome: MobileCommandOutcome | null;
   values: EditComparison;
+  personal?: LocalEffect["personal"];
 };
 
 export type SyncState =
@@ -46,6 +51,7 @@ export type SyncState =
   | { phase: "retry"; reason: string; retryAt: number };
 
 export interface SyncTransport {
+  personal?: PersonalTransport;
   /** Revalidate the authenticated account and refresh an expired access credential. */
   session(): Promise<string>;
   snapshot(cursor?: string, session?: string): Promise<MobileCatalogSnapshot>;

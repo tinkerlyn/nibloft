@@ -3,7 +3,7 @@ import { useTimer } from "../plugins/timer/core/TimerProvider";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { NativeShell, copyShellLink, smokeShellWidth, type NativeShellHandle, type ShellEvent } from "../../modules/shell";
+import { NativeShell, copyShellLink, copyShellText, smokeShellWidth, type NativeShellHandle, type ShellEvent } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { connection } from "../connection/runtime";
 import type { AccountConnection, ServerProfile } from "../connection/types";
@@ -20,6 +20,7 @@ import {
   space,
   typography,
 } from "../design/tokens";
+import { useDiscussionInspector } from "../discussion/DiscussionInspector";
 import { hasDocumentBody } from "../reuse/sidebar";
 import type { PageFrame } from "../sync/types";
 import { nativePageId } from "../sync/native";
@@ -101,7 +102,27 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const selected = focusedPane === "side" && side ? side : main;
   const page = selected.type === "page" ? catalog.pages.get(selected.id) : undefined;
   const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : "destination";
-  const tabs = registeredInspectors.get(inspectorType);
+  const registeredTabs = registeredInspectors.get(inspectorType);
+  const discussionTab = useDiscussionInspector(
+    account.identity,
+    !!page && page.kind !== "database" && server?.descriptor.operations.personal?.commentPages === true,
+  );
+  const tabs = useMemo(() => {
+    if (!discussionTab) return registeredTabs;
+    const expanded = new Map(registeredTabs?.map((tab) => [tab.id, tab]));
+    if (!expanded.has("comments")) expanded.set("comments", discussionTab);
+    if (inspectorType !== "document") return [...expanded.values()];
+    const placeholder = (id: string, title: string): InspectorTab => ({
+      id,
+      title,
+      Content() {
+        return <Text style={{ color: colors.labelSecondary[scheme] }}>{t("mobileSidebar.notAvailable")}</Text>;
+      },
+    });
+    const details = expanded.get("details") ?? placeholder("details", t("mobileDiscussion.details"));
+    const outline = expanded.get("outline") ?? placeholder("outline", t("reader.outline"));
+    return [details, expanded.get("comments")!, outline, ...[...expanded.values()].filter(({ id }) => !["details", "comments", "outline"].includes(id))];
+  }, [registeredTabs, discussionTab, inspectorType, scheme, t]);
   const activeTab = tabs?.find(({ id }) => id === inspectorTabs[inspectorType]) ?? tabs?.[0];
   const tab = activeTab?.id ?? inspectorTabs[inspectorType];
   const InspectorContent = activeTab?.Content;
@@ -715,7 +736,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           <Text style={[styles.pageTitle, foreground]}>{status ?? t("mobileSidebar.changesNotSent")}</Text>
           {replica.held.map((record) => {
             const { command } = record;
-            const { title, label, intent, current, message } = describeNotSent(record, catalog, t);
+            const { title, label, intent, current, message, canRetry, copyText } = describeNotSent(record, catalog, t);
             return (
               <View key={command.id} style={styles.held}>
                 <Text style={[styles.title, foreground]}>{title}</Text>
@@ -723,13 +744,34 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 <Text style={foreground}>{message}</Text>
                 {intent && <Text style={foreground}>{intent}</Text>}
                 {current && current !== intent && <Text style={foreground}>{current}</Text>}
-                {button(
-                  t("surfaceSync.retry"),
-                  () => {
-                    void replica.engine?.resubmitNotSent(command.id).then(replica.send).catch(editError);
-                  },
-                  replica.offline,
-                )}
+                {canRetry &&
+                  button(
+                    t("surfaceSync.retry"),
+                    () => {
+                      if (record.reason === "clock_skew") {
+                        replica.send();
+                        return;
+                      }
+                      const resolved = record.values.resolved?.current;
+                      if (command.type === "comment.resolve" && record.reason === "conflicted" && typeof resolved === "boolean") {
+                        Alert.alert(t("surfaceSync.retry"), t(resolved ? "mobileDiscussion.currentResolved" : "mobileDiscussion.currentOpen"), [
+                          { text: t("common.cancel"), style: "cancel" },
+                          {
+                            text: t("surfaceSync.retry"),
+                            onPress: () =>
+                              void replica.engine
+                                ?.resubmitNotSent(command.id, { overwrite: true, expectedResolved: resolved })
+                                .then(replica.send)
+                                .catch(editError),
+                          },
+                        ]);
+                        return;
+                      }
+                      void replica.engine?.resubmitNotSent(command.id).then(replica.send).catch(editError);
+                    },
+                    replica.offline,
+                  )}
+                {copyText && button(t("mobileDiscussion.copyText"), () => void copyShellText(copyText).catch(editError))}
                 {button(t("mobileSidebar.discard"), () =>
                   Alert.alert(t("mobileSidebar.discard"), undefined, [
                     { text: t("common.cancel"), style: "cancel" },
@@ -814,7 +856,20 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           {tabs && tabs.length > 1 && (
             <View style={styles.paneHeader}>
               {tabs.map(({ id, title }) => (
-                <View key={id}>{button(title, () => showInspector(id), id === tab)}</View>
+                <Pressable
+                  key={id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: id === tab }}
+                  onPress={() => showInspector(id)}
+                  style={styles.button}
+                >
+                  <Text
+                    maxFontSizeMultiplier={2}
+                    style={{ color: id === tab ? colors.labelPrimary[scheme] : colors.tint[scheme], fontSize: typography.propertyName.size }}
+                  >
+                    {title}
+                  </Text>
+                </Pressable>
               ))}
             </View>
           )}

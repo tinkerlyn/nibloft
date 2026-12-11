@@ -15,7 +15,20 @@ function location(catalog: Catalog, value: Value | undefined, t: Translate) {
   if (space) return [space.name, t("page.moveRoot")].join(" › ");
 }
 
-export function describeNotSent({ command, values, reason }: NotSent, catalog: Catalog, t: Translate) {
+export function describeNotSent({ command, values, reason, personal }: NotSent, catalog: Catalog, t: Translate) {
+  if (command.type === "comment.reply" || command.type === "comment.resolve") {
+    const page = personal && catalog.pages.get(personal.pageId);
+    const reply = command.type === "comment.reply";
+    return {
+      title: page ? pageTitle(page, t) : t("mobileDiscussion.unavailablePageTitle"),
+      label: t(reply ? "mobileDiscussion.reply" : command.payload.resolved ? "comments.resolve" : "comments.reopen"),
+      intent: reply ? command.payload.body : undefined,
+      current: undefined,
+      message: t(commentRefusal(reason, reply)),
+      canRetry: !!page && page.role !== "viewer" && reason !== "comment_delivery_unconfirmed" && reason !== "target_deleted",
+      copyText: reply ? command.payload.body : undefined,
+    };
+  }
   const id = "id" in command.payload && typeof command.payload.id === "string" ? command.payload.id : undefined;
   const page = id ? catalog.pages.get(id) : undefined;
   const title = page ? pageTitle(page, t) : t("common.untitled");
@@ -40,5 +53,28 @@ export function describeNotSent({ command, values, reason }: NotSent, catalog: C
         : command.type === "page.move"
           ? t("mobileSidebar.moveFailed")
           : t("mobileSidebar.editFailed");
-  return { title, label, intent, current, message };
+  return { title, label, intent, current, message, canRetry: true, copyText: undefined };
+}
+
+export function commentRefusal(reason: string | null, reply: boolean): Parameters<Translate>[0] {
+  switch (reason) {
+    case "access_changed":
+    case "no_permission":
+      return "mobileDiscussion.noPermission";
+    case "target_deleted":
+      return "mobileDiscussion.threadGone";
+    case "conflicted":
+      return "mobileDiscussion.conflict";
+    case "validation":
+    case "invalid_input":
+      return "mobileDiscussion.invalidComment";
+    case "comments_unavailable":
+      return "mobileDiscussion.commandsUnavailable";
+    case "comment_delivery_unconfirmed":
+    case "delivery_unconfirmed_after_reset":
+    case "delivery_unconfirmed_after_expiry":
+      return "mobileDiscussion.unconfirmed";
+    default:
+      return reply ? "mobileDiscussion.replyHeld" : "mobileDiscussion.held";
+  }
 }

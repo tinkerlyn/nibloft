@@ -40,8 +40,21 @@ export const NativeShell = requireNativeView<
 
 const shell = requireNativeModule<{
   copyLink(url: string): Promise<void>;
+  copyText(text: string): Promise<void>;
   smokeWidth(): number;
+  textScales(): Partial<Record<"headline" | "subheadline" | "footnote" | "title3", number>>;
 }>("NibloftShell");
 
 export const copyShellLink = shell.copyLink;
+export const copyShellText = shell.copyText;
+export const shellTextScales = shell.textScales;
 export const smokeShellWidth = shell.smokeWidth;
+
+export const NativeReplyKeys = requireNativeView<
+  ViewProps & {
+    children?: ReactNode;
+    onReplyKey: (event: { nativeEvent: { key: "send" | "cancel" | "newline" } }) => void;
+  }
+>("NibloftShell", "ReplyKeys");
+
+export const NativeShellSymbol = requireNativeView<ViewProps & { name: string; color: string }>("NibloftShell", "Symbol");

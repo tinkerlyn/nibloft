@@ -1,3 +1,6 @@
+import { readDiscussion } from "./personal/discussion";
+import { isPersonalCommand } from "./personal/commands";
+import { PersonalReplica } from "./personal/replica";
 import { isTimerCommand } from "../plugins/timer/core/wire";
 import type { Task, WriteTransaction } from "../storage";
 import { MOBILE_COMMAND_BATCH_MAX, type MobileCatalogEntry, type MobileCatalogWatermark } from "../reuse/contracts";
@@ -19,6 +22,7 @@ import {
   restoreRejectedDispatch,
   rowAccessProbe,
   targetId,
+  type Entry,
 } from "./outbox";
 import { readLocalFields, readPageTree } from "./view";
 import type {
@@ -62,9 +66,11 @@ export class SyncEngine {
     return engine;
   }
 
+  readonly personal?: PersonalReplica;
   private state: SyncState = { phase: "idle" };
   private readonly listeners = new Set<() => void>();
   private running?: Promise<SyncState>;
+  private checkingDiscussion?: Promise<void>;
   private attempts = 0;
   private retryStartedAt = 0;
   private frozen = false;
@@ -77,6 +83,8 @@ export class SyncEngine {
   ) {
     this.now = services.now ?? Date.now;
     this.jitter = services.jitter ?? Math.random;
+    if (services.transport.personal)
+      this.personal = new PersonalReplica(replica, services.transport.personal, () => !this.frozen && !replica.restoredFromBackup, this.now);
   }
 
   getSnapshot = () => this.state;
@@ -96,6 +104,34 @@ export class SyncEngine {
   }
 
   readPageTree = () => readPageTree(this.replica, this.frozen);
+  /** Read the page and its scoped journal from the same SQLite snapshot. */
+  readDiscussion = (id: string) => readDiscussion(this.replica, id, () => !this.frozen);
+
+  subscribeDiscussion = (listener: () => void) => {
+    let hidden = this.frozen || this.replica.restoredFromBackup;
+    const visibilityChanged = () => {
+      const current = this.frozen || this.replica.restoredFromBackup;
+      if (hidden === current) return;
+      hidden = current;
+      listener();
+    };
+    this.listeners.add(visibilityChanged);
+    const detach = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => table.startsWith("personal_") || ["sync_outbox", "sync_catalog", "sync_frames", "sync_recovery"].includes(table))) {
+        listener();
+      }
+    });
+    return () => {
+      this.listeners.delete(visibilityChanged);
+      detach();
+    };
+  };
+
+  subscribeStatus = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
   readLocalFields = (target: string) => (this.frozen ? Promise.resolve({}) : readLocalFields(this.replica, target));
   readNotSent = () =>
     this.frozen
@@ -160,7 +196,7 @@ export class SyncEngine {
         });
 
   /** Return null when the live values already satisfy the held intent. */
-  async resubmitNotSent(id: string, { overwrite = false } = {}): Promise<string | null> {
+  async resubmitNotSent(id: string, { overwrite = false, expectedResolved }: { overwrite?: boolean; expectedResolved?: boolean } = {}): Promise<string | null> {
     if (this.frozen) throw new Error("Finish account recovery before editing.");
     const { entry, frames } = await this.replica.readSnapshot(function* (tx) {
       if (yield* recoveryLocked(tx)) throw new Error("Finish account recovery before editing.");
@@ -173,7 +209,22 @@ export class SyncEngine {
     }
     const edited = Object.keys(compareEdit(command, entry.base_values, {}));
     const fields = edited.length ? edited : Object.keys(command.base);
-    const observation = fields.length ? await this.revisions(targetId(command)) : undefined;
+    let observation: RevisionObservation | undefined;
+    if (isPersonalCommand(command)) {
+      const pageId = entry.effect.personal?.pageId;
+      const session = await this.services.transport.session();
+      const catalog = await this.replica.readSnapshot(readCatalogState);
+      if (!pageId || !catalog || catalog.session !== session || catalog.reset) throw new Error("Refresh the account before retrying the comment.");
+      const context = { session, generation: catalog.watermark.incarnation };
+      const target = await this.personal?.currentTarget(targetId(command), pageId, context);
+      if (!target) throw new Error("The discussion is unavailable for editing.");
+      if (expectedResolved !== undefined && target.fields.resolved?.value !== expectedResolved) {
+        throw new Error("The thread changed again. Refresh its resolution before retrying.");
+      }
+      observation = { ...context, target };
+    } else if (fields.length) {
+      observation = await this.revisions(targetId(command));
+    }
     const values = fieldValues(observation?.target);
     const comparison = compareEdit(command, entry.base_values, values);
     if (matchesIntent(comparison, frames)) {
@@ -249,12 +300,13 @@ export class SyncEngine {
   /** Fences the next replay and lets accepted work drain. Recovery owns the replica from here. */
   freeze() {
     this.frozen = true;
+    this.personal?.cancelBackfill();
     this.publish({ phase: "paused", reason: "account_recovery" });
   }
 
   /** The caller has selected this account. The server must confirm a new session. */
   async resumeExpiredSession(expiredSession: string | null): Promise<SyncState> {
-    await this.running;
+    await this.drain();
     const session = await this.services.transport.session();
     if (session === expiredSession) return { phase: "paused", reason: "account_recovery" };
     await this.snapshot(session, true);
@@ -263,11 +315,40 @@ export class SyncEngine {
   }
 
   drain() {
-    return this.running;
+    return this.running ?? this.checkingDiscussion?.catch(() => undefined);
+  }
+
+  /** Opening the comments inspector refreshes its page without polling other streams. */
+  async refreshDiscussion(id: string): Promise<void> {
+    if (!this.personal) return;
+    while (this.running || this.checkingDiscussion) {
+      await (this.running ?? this.checkingDiscussion)!.catch(() => undefined);
+    }
+    if (this.frozen || this.replica.restoredFromBackup) return;
+    this.checkingDiscussion = (async () => {
+      const catalog = await this.replica.readSnapshot(function* (tx) {
+        if (!(yield* recoveryLocked(tx))) return yield* readCatalogState(tx);
+      });
+      if (!catalog || catalog.reset || this.frozen) return;
+      const session = await this.services.transport.session();
+      if (catalog.session !== session || this.frozen) return;
+      try {
+        await this.personal!.refreshPage(id, { session, generation: catalog.watermark.incarnation });
+      } catch (error) {
+        if (error instanceof ConnectionError && error.details.serverCode === "personal_reset" && error.details.reason === "generation_changed") {
+          await this.reset("generation_changed");
+        }
+        throw error;
+      }
+    })().finally(() => {
+      this.checkingDiscussion = undefined;
+    });
+    return this.checkingDiscussion;
   }
 
   sync(): Promise<SyncState> {
     if (this.running) return this.running;
+    if (this.checkingDiscussion) return this.checkingDiscussion.catch(() => undefined).then(() => this.sync());
     const now = this.now();
     const waiting = this.state.phase === "retry" && now < this.state.retryAt && (this.state.reason !== "receipt_deferred" || now >= this.retryStartedAt);
     if (this.frozen || waiting) return Promise.resolve(this.state);
@@ -422,7 +503,12 @@ export class SyncEngine {
           probe = rowAccessProbe(this.services.transport, context);
           probeGeneration = context.generation;
         }
-        const observeTarget = async (id: string) => {
+        const observeTarget = async (entry: Entry) => {
+          const id = targetId(entry.command);
+          if (isPersonalCommand(entry.command)) {
+            const pageId = entry.effect.personal?.pageId;
+            return pageId ? this.personal?.currentTarget(id, pageId, context) : undefined;
+          }
           try {
             const target = await this.services.transport.revisions(id, session);
             if (target.incarnation !== context.generation) throw new ResetRequired("generation_changed");
@@ -433,17 +519,24 @@ export class SyncEngine {
             throw error;
           }
         };
-        const batch = await planBatch(this.replica, context, probe, deferred, this.services, observeTarget, singles ? 1 : undefined);
+        const personal = this.services.transport.personal;
+        const comments = personal?.support().comments ?? false;
+        const batch = await planBatch(this.replica, context, probe, deferred, this.services, observeTarget, singles ? 1 : undefined, comments);
         if (!batch.length || this.frozen) break;
         this.publish({ phase: "sending" });
         try {
           const { transport } = this.services;
           const incarnation = context.generation;
           const first = batch[0]!.command;
-          const commands = batch.flatMap(({ command }) => (isTimerCommand(command) ? [] : [command]));
+          const commands = batch.map(({ command }) => command);
           const response = isTimerCommand(first)
             ? await transport.timerCommand?.({ incarnation, command: first }, session)
-            : await transport.commands({ incarnation, commands }, session);
+            : isPersonalCommand(first)
+              ? await personal?.commands({ incarnation, commands: commands.filter(isPersonalCommand) }, session)
+              : await transport.commands(
+                  { incarnation, commands: commands.filter((command) => !isTimerCommand(command) && !isPersonalCommand(command)) },
+                  session,
+                );
           if (!response) throw new ConnectionError("malformed");
           await acknowledge(this.replica, batch, context, response, deferred, this.now());
           pulledAfterSend = false;
@@ -474,6 +567,12 @@ export class SyncEngine {
         }
       }
       if (!pulledAfterSend && !delay && !this.frozen) delay = await this.pull(session);
+      // Replay uncertain replies before pulling their authoritative comments. A
+      // receipt maps the local reply to its server ID before either can render twice.
+      if (this.personal && !delay && !this.frozen) {
+        const catalog = await this.replica.readSnapshot(readCatalogState);
+        if (catalog) await this.personal.pull({ session, generation: catalog.watermark.incarnation });
+      }
       this.attempts = 0;
       if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });
       else if (deferred.size) this.publish({ phase: "retry", reason: "receipt_deferred", retryAt: this.now() + 30_000 });
@@ -481,6 +580,9 @@ export class SyncEngine {
       else this.publish({ phase: "idle" });
     } catch (error) {
       if (error instanceof ResetRequired) await this.reset(error.reason);
+      else if (error instanceof ConnectionError && error.details.serverCode === "personal_reset" && error.details.reason === "generation_changed") {
+        await this.reset("generation_changed");
+      }
       const reason = error instanceof ConnectionError ? error.code : "sync_failed";
       if (stopping.has(reason)) {
         this.publish({ phase: "paused", reason });

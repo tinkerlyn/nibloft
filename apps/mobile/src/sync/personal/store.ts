@@ -1,0 +1,165 @@
+import { ConnectionError } from "../../connection/errors";
+import type { MobilePersonalFrame, MobilePersonalLimit, MobilePersonalPage } from "../../reuse/personal";
+import type { ReadTransaction, Task, WriteTransaction } from "../../storage";
+import { readCatalogState } from "../catalog";
+import type { CommandContext } from "../types";
+import type { PersonalThread } from "./wire";
+
+export type PersonalState = { session: string; cursor: MobilePersonalPage["cursor"]; limited: MobilePersonalLimit[] };
+export type CommentHead = {
+  page_id: string;
+  unavailable: number;
+  sequence: string | null;
+  session: string | null;
+  generation: string | null;
+};
+
+const sync = { table: "personal_sync" };
+const frames = { table: "personal_frames" };
+const pages = { table: "personal_comment_pages" };
+const threads = { table: "personal_comment_threads" };
+const outbox = { table: "sync_outbox" };
+
+export function* readPersonalState(tx: ReadTransaction): Task<PersonalState | undefined> {
+  const [row] = yield* tx.all<{ session: string; cursor: string; limited: string }>("SELECT session, cursor, limited FROM personal_sync");
+  if (row) return { session: row.session, cursor: JSON.parse(row.cursor), limited: JSON.parse(row.limited) };
+}
+
+export function* readPersonalFrames(tx: ReadTransaction, kind?: MobilePersonalFrame["kind"], pageId?: string): Task<MobilePersonalFrame[]> {
+  const filter = kind === undefined ? "" : pageId === undefined ? " WHERE kind = ?" : " WHERE kind = ? AND page_id = ?";
+  const args = kind === undefined ? [] : pageId === undefined ? [kind] : [kind, pageId];
+  const rows = yield* tx.all<{ frame: string }>("SELECT frame FROM personal_frames" + filter + " ORDER BY kind, id", args);
+  return rows.map(({ frame }) => JSON.parse(frame) as MobilePersonalFrame);
+}
+
+export function* writePersonalBatch(
+  tx: WriteTransaction,
+  state: PersonalState,
+  previous: PersonalState | undefined,
+  removed: MobilePersonalFrame[],
+  upserts: MobilePersonalFrame[],
+): Task<void> {
+  if (!previous) yield* tx.run(frames, "DELETE FROM personal_frames");
+  for (const { kind, id } of removed) yield* tx.run(frames, "DELETE FROM personal_frames WHERE kind = ? AND id = ?", [kind, id]);
+  for (const frame of upserts) {
+    yield* tx.run(frames, "INSERT OR REPLACE INTO personal_frames VALUES (?, ?, ?, ?)", [frame.kind, frame.id, frame.pageId, JSON.stringify(frame)]);
+  }
+  if (!previous || state.cursor.position !== previous.cursor.position || JSON.stringify(state.limited) !== JSON.stringify(previous.limited)) {
+    yield* tx.run(sync, "INSERT OR REPLACE INTO personal_sync VALUES (1, ?, ?, ?)", [
+      state.session,
+      JSON.stringify(state.cursor),
+      JSON.stringify(state.limited),
+    ]);
+  }
+}
+
+export function* readCommentHead(tx: ReadTransaction, pageId: string): Task<CommentHead | undefined> {
+  return (yield* tx.all<CommentHead>("SELECT * FROM personal_comment_pages WHERE page_id = ?", [pageId]))[0];
+}
+
+export function* readCommentThreads(tx: ReadTransaction, pageId: string): Task<PersonalThread[]> {
+  return (yield* tx.all<{ thread: string }>("SELECT thread FROM personal_comment_threads WHERE page_id = ?", [pageId])).map(
+    ({ thread }) => JSON.parse(thread) as PersonalThread,
+  );
+}
+
+export const hasCommentHead = (head: CommentHead | undefined, context: CommandContext) =>
+  !!head?.sequence && head.session === context.session && head.generation === context.generation;
+
+export function* setRetained(tx: WriteTransaction, pageId: string, retained: boolean): Task<void> {
+  yield* tx.run(
+    pages,
+    `INSERT INTO personal_comment_pages(page_id, retained) VALUES (?, ?)
+    ON CONFLICT(page_id) DO UPDATE SET retained = excluded.retained WHERE retained <> excluded.retained`,
+    [pageId, Number(retained)],
+  );
+}
+
+/** Rows maintained by the download queue are optional until its migration is installed. */
+function* downloadedScope(tx: ReadTransaction): Task<string> {
+  const installed = (yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'download_pages' AND type = 'table'")).length > 0;
+  return `SELECT page_id FROM document_snapshots
+    UNION SELECT holder_id AS page_id FROM replica_blob_holds WHERE holder_kind = 'page' AND reason = 'offline_pin'
+    UNION SELECT page_id FROM personal_comment_pages WHERE retained = 1
+    ${installed ? "UNION SELECT page_id FROM download_pages WHERE body IS NOT NULL" : ""}`;
+}
+
+export function* downloadedPages(tx: ReadTransaction, after: string, limit: number): Task<string[]> {
+  const scope = yield* downloadedScope(tx);
+  const rows = yield* tx.all<{ page_id: string }>(`SELECT page_id FROM (${scope}) WHERE page_id > ? ORDER BY page_id LIMIT ?`, [after, limit]);
+  return rows.map(({ page_id }) => page_id);
+}
+
+export function* pruneCommentPages(tx: WriteTransaction, watched: string[]): Task<void> {
+  const scope = yield* downloadedScope(tx);
+  yield* tx.run(
+    pages,
+    `DELETE FROM personal_comment_pages
+    WHERE page_id NOT IN (${scope}) AND page_id NOT IN (SELECT value FROM json_each(?))
+    AND NOT EXISTS (SELECT 1 FROM sync_outbox WHERE state IN ('queued', 'sent', 'applied') AND json_extract(effect, '$.personal.pageId') = page_id)`,
+    [JSON.stringify(watched)],
+  );
+}
+
+export function* clearPersonalReceipts(tx: WriteTransaction, pageId: string): Task<void> {
+  yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') = ?", [pageId]);
+}
+
+export function* pageUnavailable(tx: WriteTransaction, pageId: string): Task<void> {
+  yield* tx.run(threads, "DELETE FROM personal_comment_threads WHERE page_id = ?", [pageId]);
+  yield* tx.run(
+    pages,
+    `INSERT INTO personal_comment_pages(page_id, unavailable) VALUES (?, 1)
+    ON CONFLICT(page_id) DO UPDATE SET sequence = NULL, session = NULL, generation = NULL, unavailable = 1`,
+    [pageId],
+  );
+  yield* clearPersonalReceipts(tx, pageId);
+  yield* tx.run(
+    outbox,
+    `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}'
+    WHERE json_extract(effect, '$.personal.pageId') = ?`,
+    [pageId],
+  );
+}
+
+export function* replaceCommentPage(tx: WriteTransaction, id: string, sequence: string, context: CommandContext, replacement: PersonalThread[]): Task<void> {
+  yield* tx.run(
+    pages,
+    `INSERT INTO personal_comment_pages(page_id, sequence, session, generation) VALUES (?, ?, ?, ?)
+    ON CONFLICT(page_id) DO UPDATE SET sequence = excluded.sequence, session = excluded.session, generation = excluded.generation, unavailable = 0`,
+    [id, sequence, context.session, context.generation],
+  );
+  yield* tx.run(threads, "DELETE FROM personal_comment_threads WHERE page_id = ?", [id]);
+  for (const thread of replacement) yield* tx.run(threads, "INSERT INTO personal_comment_threads VALUES (?, ?, ?)", [id, thread.id, JSON.stringify(thread)]);
+  yield* clearPersonalReceipts(tx, id);
+}
+
+export function* fencePersonal(tx: WriteTransaction): Task<void> {
+  yield* tx.run(sync, "DELETE FROM personal_sync");
+  yield* tx.run(frames, "DELETE FROM personal_frames");
+  yield* tx.run(threads, "DELETE FROM personal_comment_threads");
+  yield* tx.run(pages, "UPDATE personal_comment_pages SET sequence = NULL, session = NULL, generation = NULL, unavailable = 0");
+  yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') IS NOT NULL");
+}
+
+export function* scrubPersonal(tx: WriteTransaction): Task<void> {
+  yield* tx.run(sync, "DELETE FROM personal_sync");
+  yield* tx.run(frames, "DELETE FROM personal_frames");
+  // The page foreign key cascades the delete to personal_comment_threads.
+  yield* tx.run(pages, "DELETE FROM personal_comment_pages");
+}
+
+export function* removePersonalPage(tx: WriteTransaction, pageId: string): Task<void> {
+  yield* pageUnavailable(tx, pageId);
+  const result = yield* tx.run(frames, "DELETE FROM personal_frames WHERE page_id = ?", [pageId]);
+  // The committed cursor expects the exact old fingerprint set.
+  if (result.changes) yield* tx.run(sync, "DELETE FROM personal_sync");
+}
+
+export function* assertPersonalContext(tx: ReadTransaction, context: CommandContext, active: () => boolean): Task<void> {
+  const catalog = yield* readCatalogState(tx);
+  const recovery = yield* tx.all("SELECT 1 FROM sync_recovery");
+  if (!active() || recovery.length || catalog?.session !== context.session || catalog.reset || catalog.watermark.incarnation !== context.generation) {
+    throw new ConnectionError("cancelled");
+  }
+}

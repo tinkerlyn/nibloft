@@ -4,12 +4,14 @@ import type { ReplicaManager } from "../../storage/manager";
 import { base64url, readCatalogState } from "../../sync/catalog";
 import type { SyncEngine } from "../../sync/engine";
 import { readOutbox } from "../../sync/outbox";
+import { scrubPersonal } from "../../sync/personal/store";
 
 export type RecoveryPhase = "reauth" | "purge" | "choice" | "confirm" | "discard";
 export type RecoveryIntent = {
   reason: AccountRecoveryReason;
   phase: RecoveryPhase;
   scrubbed?: true;
+  personalScrubbed?: true;
   deferred?: true;
   expiredSession?: string | null;
 };
@@ -104,6 +106,7 @@ export class AccountRecovery {
         yield* tx.run({ table: "timer_snapshot" }, "DELETE FROM timer_snapshot");
         yield* tx.run({ table: "sync_catalog" }, "DELETE FROM sync_catalog");
         yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
+        yield* scrubPersonal(tx);
         yield* tx.run({ table: "sync_command_proofs" }, "DELETE FROM sync_command_proofs");
         yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state = 'applied'");
         yield* tx.run(
@@ -118,7 +121,12 @@ export class AccountRecovery {
         );
       });
       await replica.removeDownloadedFiles();
-      intent = { ...intent, scrubbed: true };
+      intent = { ...intent, scrubbed: true, personalScrubbed: true };
+    } else if (!intent.personalScrubbed) {
+      const replica = await this.manager.open(this.identity);
+      await this.begin(intent.reason, replica);
+      await replica.write(scrubPersonal);
+      intent = { ...intent, personalScrubbed: true };
     }
     await this.journal.save(intent);
   }
@@ -138,6 +146,7 @@ export class AccountRecovery {
   async export(share: (content: string) => Promise<boolean>, summary: (count: number) => string) {
     const intent = await this.journal.load();
     if (intent?.phase !== "choice") return false;
+    if (intent.scrubbed && !intent.personalScrubbed) await this.prepareChoice(intent);
     const { shared, canPurge } = await this.sharePendingWork(share, summary);
     if (shared && canPurge) {
       await this.journal.save({ ...intent, phase: "discard" });

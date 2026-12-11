@@ -9,6 +9,19 @@ public final class NibloftShellModule: Module {
       UIPasteboard.general.url = URL(string: url)
     }.runOnQueue(.main)
 
+    AsyncFunction("copyText") { (text: String) in
+      UIPasteboard.general.string = text
+    }.runOnQueue(.main)
+
+    Function("textScales") { () -> [String: Double] in
+      let styles: [(String, UIFont.TextStyle)] = [
+        ("headline", .headline), ("subheadline", .subheadline), ("footnote", .footnote), ("title3", .title3)
+      ]
+      return Dictionary(uniqueKeysWithValues: styles.map { key, style in
+        (key, Double(UIFontMetrics(forTextStyle: style).scaledValue(for: 1)))
+      })
+    }
+
     Function("smokeWidth") {
       #if targetEnvironment(simulator)
       let prefix = "--nibloft-r03-width="
@@ -36,6 +49,52 @@ public final class NibloftShellModule: Module {
         view.sidebar.apply(try JSONDecoder().decode(SidebarUpdate.self, from: Data(value.utf8)))
       }.runOnQueue(.main)
     }
+
+    View(ReplyKeysView.self) {
+      ViewName("ReplyKeys")
+      Events("onReplyKey")
+    }
+
+    View(ShellSymbolView.self) {
+      ViewName("Symbol")
+      Prop("name") { (view: ShellSymbolView, name: String) in
+        view.image.image = UIImage(systemName: name)?.withRenderingMode(.alwaysTemplate)
+      }
+      Prop("color") { (view: ShellSymbolView, color: UIColor) in view.tintColor = color }
+    }
+  }
+}
+
+final class ReplyKeysView: ExpoView {
+  let onReplyKey = EventDispatcher()
+
+  override var keyCommands: [UIKeyCommand]? {
+    let submit = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(sendReply))
+    let newline = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(insertNewline))
+    let cancel = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelReply))
+    submit.wantsPriorityOverSystemBehavior = true
+    newline.wantsPriorityOverSystemBehavior = true
+    cancel.wantsPriorityOverSystemBehavior = true
+    return [submit, newline, cancel]
+  }
+
+  @objc private func sendReply() { onReplyKey(["key": "send"]) }
+  @objc private func insertNewline() { onReplyKey(["key": "newline"]) }
+  @objc private func cancelReply() { onReplyKey(["key": "cancel"]) }
+}
+
+final class ShellSymbolView: ExpoView {
+  let image = UIImageView()
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    image.contentMode = .scaleAspectFit
+    image.isAccessibilityElement = false
+    addSubview(image)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    image.frame = bounds
   }
 }
 

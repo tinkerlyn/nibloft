@@ -8,6 +8,7 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | `database` | `@nibloft/shared` formula parsing, reference discovery, evaluation and result conversion, view filtering/sorting/grouping, calculations, date order and week preferences, recurrence and task repetition | Offline database evaluation (D01), database views, date and task editors |
 | `content` | `@nibloft/shared` annotation input and File quotes, legacy drawing sanitization/geometry, link target rules and video source mapping | Document renderer, File reader and PencilKit conversion (C05) |
 | `i18n` | `@nibloft/shared` locale resolver, translation functions and Intl formatters. Loading the shared barrel also installs its localized Zod error map. | App shell, validation and account preferences |
+| `personal` | `@nibloft/shared` personal replica and command schemas, comment types and mention text | Personal replica and page discussion |
 | `sidebar` | `@nibloft/shared` sidebar keys, space permissions and page-type rules shared with the web | Sidebar layout and row menus (R03) |
 | `surface` | `@nibloft/surface` portable codec, geometry, base64, order and request/response contracts | Notebook and Whiteboard sync, storage and PencilKit conversion (C05, R01) |
 | `document` | Reserved for `@nibloft/document-model` | Native Document binding (C04) |

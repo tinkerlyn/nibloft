@@ -3,6 +3,7 @@ import type { ConnectionClient, RequestOptions } from "../connection/client";
 import { mobileApiPrefix } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
 import type { AccountIdentity } from "../connection/types";
+import { personalTransport } from "./personal/wire";
 import type { SyncTransport } from "./types";
 
 export function connectionTransport(connection: ConnectionClient, identity: AccountIdentity): SyncTransport {
@@ -20,6 +21,15 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     return response.data;
   }
   return {
+    personal: personalTransport(
+      (session, path, options) => request(pinned(session), path, options),
+      () => {
+        const operations = connection.getSnapshot().profiles
+          .find(({ profile }) => profile.issuer === identity.issuer && profile.instanceId === identity.instanceId)?.profile.descriptor.operations.personal;
+        return { stream: !!(operations?.comments || operations?.tasks || operations?.reminders || operations?.notifications),
+          pages: !!operations?.commentPages, comments: !!operations?.comments };
+      },
+    ),
     async session() {
       const account = await connection.pinAccount(identity);
       const current = record(await request(account, "/sessions/current"));

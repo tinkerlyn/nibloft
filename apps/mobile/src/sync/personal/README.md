@@ -1,0 +1,15 @@
+# Personal replica
+
+Use `openAccountSync(account)` and its `personal` store. It uses the account database, authenticated transport, session and restore generation of the catalog.
+
+- `readFrames(kind, pageId?)` returns the typed frames for a task, reminder, notification, thread, comment or event. The optional page ID filters the result. `readLimits()` reports the categories the server trimmed at the last applied cutoff. Both return empty during account recovery.
+- `subscribe(listener)` observes committed personal replica changes. Re-read inside the listener. Frames and their completed cursor become visible together.
+- `watchPage(id)` tracks a mounted panel until the returned cleanup function runs. The engine probes watched pages and pages with pending comment work each pass. `refreshDiscussion(id)` probes just the given page and waits for a preceding engine pass to finish.
+- Background sweeps visit pinned pages, saved document snapshots, offline page asset holds and downloaded page bodies when the download schema is installed. `setPageRetained(id, retained)` registers a feature-owned pin. The foreground sync timer continues a sweep with up to two head batches and twenty page reads per pass. It waits fifteen minutes after a sweep finishes before starting another. A backfill HTTP 429 pauses the sweep for the requested interval while commands and catalog pulls keep their usual cadence.
+- `engine.readDiscussion(id)` reads page availability, thread fragments, known names and the scoped journal in one SQLite snapshot. `engine.subscribeDiscussion(listener)` also observes catalog, journal and recovery changes.
+
+The personal stream stages a batch in memory. An interruption keeps the last complete cutoff in SQLite. Stable SQLite ordering by kind and ID determines the concatenated fingerprint baseline and positions in the removal mask. One transaction applies a finished delta and its cursor. Catalog revocation evicts the affected page and invalidates the baseline if it removed any personal frames. Session or restore changes clear the old server projections. Account recovery removes all four personal projections before showing the export or discard choice and preserves queued work.
+
+A changed comment head restarts the page from its first fragment. The page cache changes only after the full read succeeds. An unavailable page loses its threads, receipts and sequence. Its retained registration remains eligible for rechecking so restored access can fetch a fresh page.
+
+The engine replays discussion work before reading full threads. A lost write reply reuses its command ID and payload. The receipt gives the server's comment ID. The next authoritative page read or matching head retires the receipt with the page cache update. The catalog leaves these receipts available through its own commits. The shared queued-command classifier maps the journal to the personal route and command schema.

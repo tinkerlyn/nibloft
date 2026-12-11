@@ -1,3 +1,4 @@
+import { personalMigration } from "../sync/personal/migration";
 import { downloadRecheckMigration } from "../downloads/recheck-migration";
 import { downloadsMigration } from "../downloads/migration";
 import { timerMigration } from "../plugins/timer/core/migration";
@@ -21,6 +22,7 @@ export const migrationRanges = {
   Push: 900,
   A03: 1000,
   A02: 1100,
+  Personal: 1200,
 } as const;
 
 export interface Migration {
@@ -42,6 +44,7 @@ export const replicaMigrations: readonly Migration[] = [
   downloadsMigration,
   downloadRecheckMigration,
   timerMigration,
+  personalMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

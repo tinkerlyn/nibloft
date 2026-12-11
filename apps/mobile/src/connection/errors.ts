@@ -52,6 +52,7 @@ const catalogReasons = {
   catalog_changes_retry: ["baseline_required", "batch_changed", "batch_unavailable"],
   catalog_changes_reset: ["generation_changed", "cursor_pruned", "cursor_ahead", "change_too_large"],
   catalog_snapshot_only: ["catalog_too_large", "projection_budget"],
+  personal_reset: ["generation_changed", "batch_unavailable", "access_changed"],
   commands_reset: ["incarnation_changed"],
 } as const;
 

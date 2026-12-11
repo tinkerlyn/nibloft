@@ -97,6 +97,7 @@ Auto-checkpoint runs at 1,000 WAL pages, and `checkpoint()` is passive. At the 8
 | Push | 900–999 |
 | Account preferences | 1000–1099 |
 | Timer | 1100–1199 |
+| Personal workflows | 1200–1299 |
 
 The native version probe uses system SQLite with immutable access to the DB or private copies of the DB and WAL. The system and Expo SQLite builds coexist under separate symbols. Run the system probe only with the namespace lease held and its normal Expo connections closed. The probe reads the committed version and a newer version yields `update-app`. Pending migrations and history rows commit as one unit. Disk full, locked files and busy connections are transient errors. The integrity gate quarantines SQLite corruption and applied migration history that disagrees with the app. A failed new migration rolls back and can be retried on the previous replica. `quick_check` scans the B-tree on startup, so measure cold opens with a large working replica on hardware.
 

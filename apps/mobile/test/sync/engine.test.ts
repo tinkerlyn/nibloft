@@ -1020,6 +1020,11 @@ describe("account recovery", () => {
     const { engine, replica } = await f.open();
     await engine.sync();
     const pending = await engine.enqueue(draft("Authored title"), {}, context);
+    const reply = await engine.enqueue(
+      { type: "comment.reply", payload: { id: "thread", body: "My unsent reply" }, base: {}, dependsOn: [] },
+      { personal: { pageId, authorName: "Ada" } },
+      context,
+    );
     const authoredBytes = Uint8Array.of(1, 2, 3);
     const downloadedBytes = Uint8Array.of(4, 5, 6);
     const authored = createHash("sha256").update(authoredBytes).digest("hex");
@@ -1035,6 +1040,10 @@ describe("account recovery", () => {
     const authoredStage = await replica.createStaging({ authored: true });
     await replica.appendStaging(authoredStage, authoredBytes);
     await replica.write(function* (tx) {
+      yield* tx.run({ table: "personal_sync" }, "INSERT INTO personal_sync VALUES (1, ?, ?, ?)", [context.session, "{}", "[]"]);
+      yield* tx.run({ table: "personal_frames" }, "INSERT INTO personal_frames VALUES ('event', 'mention', ?, ?)", [pageId, "{}"]);
+      yield* tx.run({ table: "personal_comment_pages" }, "INSERT INTO personal_comment_pages(page_id, retained) VALUES (?, 1)", [pageId]);
+      yield* tx.run({ table: "personal_comment_threads" }, "INSERT INTO personal_comment_threads VALUES (?, 'thread', ?)", [pageId, "Private comment text"]);
       yield* putSearchEntry(tx, pageId, "title", "Private projection");
       yield* appendDocumentUpdate(tx, { pageId, operationId: "remote", bytes: Uint8Array.of(0, 0), origin: "remote" });
       yield* compactDocument(tx, pageId);
@@ -1056,11 +1065,23 @@ describe("account recovery", () => {
     expect(await recovery.finish()).toBe(false);
     expect(await recovery.getIntent()).toMatchObject({ phase: "choice", scrubbed: true });
     expect(await replica.read("SELECT * FROM sync_frames")).toEqual([]);
+    for (const table of ["personal_sync", "personal_frames", "personal_comment_pages", "personal_comment_threads"]) {
+      expect(await replica.read("SELECT * FROM " + table), table).toEqual([]);
+    }
     expect(await replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
     expect(await replica.read("SELECT text FROM replica_search WHERE replica_search MATCH ?", ["projection"])).toEqual([]);
     expect(await replica.read("SELECT * FROM document_snapshots")).toEqual([]);
     expect(await replica.read("SELECT * FROM replica_cursors")).toEqual([]);
-    expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id: pending }]);
+    expect(await replica.read("SELECT id FROM sync_outbox ORDER BY sequence")).toEqual([{ id: pending }, { id: reply }]);
+    const exports: string[] = [];
+    expect(
+      await recovery.export(async (contents) => {
+        exports.push(contents);
+        return false;
+      }, String),
+    ).toBe(false);
+    expect(exports[0]).toContain("My unsent reply");
+    expect(exports[0]).not.toContain("Private comment text");
     expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "local" }]);
     expect(await replica.originalPath(downloaded)).toBeNull();
     expect(await replica.originalPath(authored)).toBeTruthy();
@@ -1069,6 +1090,30 @@ describe("account recovery", () => {
     await recovery.confirmation(true);
     expect(await recovery.discard()).toBe(true);
     await expect(replica.read("SELECT * FROM sync_frames")).rejects.toThrow();
+  });
+
+  it("finishes scrubbing for an account that previously deferred the recovery choice", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const id = await engine.enqueue(draft("My authored title"), {}, context);
+    let intent: RecoveryIntent | null = { reason: "session_revoked", phase: "choice", scrubbed: true, deferred: true };
+    const recovery = new AccountRecovery(f.manager, testIdentity, {
+      load: async () => intent,
+      save: async (next) => {
+        intent = next;
+      },
+      remove: async () => {
+        intent = null;
+      },
+    });
+    await replica.write(function* (tx) {
+      yield* tx.run({ table: "personal_frames" }, "INSERT INTO personal_frames VALUES ('comment', 'private', ?, ?)", [pageId, "Previously cached"]);
+    });
+    expect(await recovery.finish()).toBe(false);
+    expect(await recovery.getIntent()).toMatchObject({ personalScrubbed: true, deferred: true });
+    expect(await replica.read("SELECT id FROM personal_frames")).toEqual([]);
+    expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
   });
 
   it("exports a readable command file and never auto-discards work outside the export", async () => {

@@ -1,3 +1,6 @@
+import { DiscussionScreen } from "../../discussion/DiscussionScreen";
+import { useAccountPresentation } from "../../account/preferences/AccountProvider";
+import { tIn } from "../../reuse/i18n";
 import { TimerTrial } from "../../plugins/timer/core/TimerPanel";
 import { SyncDebugPanel } from "../../sync/DebugPanel";
 import { useNavigation } from "@react-navigation/native";
@@ -15,6 +18,7 @@ import {
   recoverConnectionCatalog,
   retryConnectionInitialization,
   useConnectionSnapshot,
+  type AccountIdentity,
   type ConnectionState,
 } from "..";
 
@@ -30,6 +34,8 @@ const labels: Record<ConnectionState, string> = {
 
 export function ConnectionDebugScreen() {
   const navigation = useNavigation();
+  const { locale } = useAccountPresentation();
+  const [discussion, setDiscussion] = useState<AccountIdentity>();
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
   const { profiles, accounts, ready, startupError } = useConnectionSnapshot();
   const [address, setAddress] = useState(HOSTED_ISSUER);
@@ -152,12 +158,18 @@ export function ConnectionDebugScreen() {
                   <Text style={secondary}>
                     {identity.userId} · {labels[state]}
                   </Text>
-                  {(state === "online" || state === "offline" || state === "connecting") && <SyncDebugPanel identity={identity} />}
+                  {(state === "online" || state === "offline" || state === "connecting") && (
+                    <>
+                      <Button title={tIn(locale, "comments.title")} onPress={() => setDiscussion(identity)} />
+                      <SyncDebugPanel identity={identity} />
+                    </>
+                  )}
                 </View>
               ))}
           </View>
         ))}
       </ScrollView>
+      {discussion && <DiscussionScreen account={discussion} onClose={() => setDiscussion(undefined)} />}
     </SafeAreaView>
   );
 }

@@ -1,5 +1,8 @@
 import { receiveTimerOutcome } from "../plugins/timer/core/store";
 import { isTimerCommand, parseTimerCommand } from "../plugins/timer/core/wire";
+import { mobilePersonalCommandSchema } from "../reuse/personal";
+import { isDiscussionCommand, isPersonalCommand } from "./personal/commands";
+import { readCommentHead } from "./personal/store";
 import {
   MOBILE_COMMAND_BATCH_MAX,
   MOBILE_COMMAND_FUTURE_MS,
@@ -51,9 +54,10 @@ export type Dispatch = { entry: Entry; command: JournalCommand };
 const pending = (entry: Entry) => entry.state === "queued" || entry.state === "sent";
 const change = { table: "sync_outbox" };
 
-export function* readOutbox(tx: ReadTransaction, recovery = false): Task<Entry[]> {
-  const sql = recovery ? "SELECT * FROM sync_outbox WHERE state <> 'applied' ORDER BY sequence" : "SELECT * FROM sync_outbox ORDER BY sequence";
-  return (yield* tx.all<EntryRow>(sql)).map((row) => ({
+export function* readOutbox(tx: ReadTransaction, recovery = false, pageId?: string): Task<Entry[]> {
+  const conditions = [...(recovery ? ["state <> 'applied'"] : []), ...(pageId === undefined ? [] : ["json_extract(effect, '$.personal.pageId') = ?"])];
+  const filter = conditions.length ? " WHERE " + conditions.join(" AND ") : "";
+  return (yield* tx.all<EntryRow>("SELECT * FROM sync_outbox" + filter + " ORDER BY sequence", pageId === undefined ? [] : [pageId])).map((row) => ({
     ...row,
     command: JSON.parse(row.command),
     effect: JSON.parse(row.effect),
@@ -85,7 +89,15 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
       ...projectedFields(frames, targetId(entry.command)),
       ...entry.review_values,
     };
-    return [{ command: entry.command, reason: entry.reason!, outcome: entry.receipt, values: compareEdit(entry.command, entry.base_values, current) }];
+    return [
+      {
+        command: entry.command,
+        reason: entry.reason!,
+        outcome: entry.receipt,
+        values: compareEdit(entry.command, entry.base_values, current),
+        ...(entry.effect.personal && { personal: entry.effect.personal }),
+      },
+    ];
   });
 }
 
@@ -144,7 +156,14 @@ export async function enqueue(
   project?: (tx: WriteTransaction, id: string) => Task<void>,
 ): Promise<string> {
   const candidate = { ...draft, id: uuid7(services.randomBytes(16), (services.now ?? Date.now)()) };
-  const command = isTimerCommand(candidate) ? parseTimerCommand(candidate) : mobileCommandSchema.parse(candidate);
+  const command = isTimerCommand(candidate)
+    ? parseTimerCommand(candidate)
+    : isPersonalCommand(candidate)
+      ? mobilePersonalCommandSchema.parse(candidate)
+      : mobileCommandSchema.parse(candidate);
+  if (isPersonalCommand(command) && (!isDiscussionCommand(command) || !effect.personal?.pageId)) {
+    throw new Error("The personal command needs a supported local scope.");
+  }
   const serializedEffect = JSON.stringify(effect);
   if (effect.create && (!creation(command) || effect.create.id !== targetId(command))) throw new Error("The new frame must match its command.");
   const bases = Object.values(command.base);
@@ -204,11 +223,13 @@ function* report(tx: WriteTransaction, id: string, reason: string): Task<void> {
 const pageWritable = (page?: PageFrame) => page?.role === "full" || page?.role === "editor";
 
 async function canReplay(
-  command: JournalCommand,
+  entry: Entry,
   frames: Map<string, MobileCatalogEntry>,
   creates: Map<string, Entry>,
   probeRow: (id: string) => Promise<boolean>,
+  replica: Replica,
 ): Promise<boolean> {
+  const { command } = entry;
   const page = (id: string) => frames.get("page:" + id) as PageFrame | undefined;
   const local = (id: string) => {
     const entry = creates.get(id);
@@ -222,6 +243,13 @@ async function canReplay(
   const row = (id: string) => (page(id) || local(id) ? editor(id) : probeRow(id));
 
   switch (command.type) {
+    case "comment.reply":
+    case "comment.resolve": {
+      const id = entry.effect.personal?.pageId;
+      if (!id || page(id)?.role === "viewer") return false;
+      const head = await replica.readSnapshot((tx) => readCommentHead(tx, id));
+      return !head?.unavailable;
+    }
     case "timer.start":
     case "timer.stop":
     case "preferences.set":
@@ -263,6 +291,8 @@ async function canReplay(
       return (
         page(command.payload.databaseId)?.role === "full" && (!("rowId" in command.payload) || !command.payload.rowId || (await row(command.payload.rowId)))
       );
+    default:
+      return false;
   }
 }
 
@@ -359,8 +389,9 @@ export async function planBatch(
   probeRow: (id: string) => Promise<boolean>,
   deferred: Set<string>,
   services: SyncServices,
-  observeTarget: (id: string) => Promise<MobileCommandTarget | undefined>,
+  observeTarget: (entry: Entry) => Promise<MobileCommandTarget | undefined>,
   limit = MOBILE_COMMAND_BATCH_MAX,
+  commentsSupported = false,
 ): Promise<Dispatch[]> {
   const now = (services.now ?? Date.now)();
   const { entries, frames, proofs } = await replica.readSnapshot(function* (tx) {
@@ -407,23 +438,32 @@ export async function planBatch(
     }
     if (dependencies.some((dependency) => !proofs.has(dependency) && !selected.has(dependency))) continue;
 
+    if (isPersonalCommand(command) && !commentsSupported) {
+      rejected.set(id, entry.state === "sent" && !entry.receipt ? "comment_delivery_unconfirmed" : "comments_unavailable");
+      continue;
+    }
+
     const lineageChanged = !sameContext(entry, context);
     const knownUnapplied =
       entry.state === "queued" || entry.receipt?.outcome === "blocked" || (entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew");
     const safeToRebind =
       !Object.values(command.base).some((base) => typeof base === "string") &&
       (creation(command) ||
+        (command.type === "comment.reply" && entry.generation === context.generation) ||
         (knownUnapplied && dependencies.length > 0 && (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells")));
-    if (!(await canReplay(command, frames, creates, probeRow))) {
+    if (!(await canReplay(entry, frames, creates, probeRow, replica))) {
       rejected.set(id, "access_changed");
       continue;
     }
+
+    // A server command batch is scoped to one route.
+    if (batch.length && isPersonalCommand(batch[0]!.command) !== isPersonalCommand(command)) break;
 
     let rebased = entry;
     if (lineageChanged && !safeToRebind) {
       const comparison = compareEdit(command, entry.base_values, {});
       const fields = Object.keys(comparison);
-      const target = fields.length ? await observeTarget(targetId(command)) : undefined;
+      const target = fields.length && (!isPersonalCommand(command) || entry.generation === context.generation) ? await observeTarget(entry) : undefined;
       const values = fieldValues(target);
       if (target) observed.set(id, values);
       const newSession = entry.generation === context.generation && entry.session !== context.session;
@@ -617,7 +657,7 @@ export async function acknowledge(
       if (isTimerCommand(dispatch.command)) yield* receiveTimerOutcome(tx, id, now, outcome);
       if (applied) {
         const payload = dispatch.command.payload;
-        const scope = "databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null;
+        const scope = dispatch.entry.effect.personal?.pageId ?? ("databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null);
         yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
           id,
           outcome.id,
