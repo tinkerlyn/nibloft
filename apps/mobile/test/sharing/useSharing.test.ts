@@ -1,25 +1,34 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { SharingCache } from "../../src/sharing/cache";
 import type { SharingClient } from "../../src/sharing/client";
+import type { ShareAttempt } from "../../src/sharing/operation";
 import { useSharing } from "../../src/sharing/useSharing";
 import { pageId, shareList } from "./fixtures";
 
 const hook = vi.hoisted(() => ({
   state: 0,
   initialRead: {} as unknown,
+  initialWrite: undefined as unknown,
+  setWrite: vi.fn(),
   cleanups: [] as (() => void)[],
+  pendingAttempt: vi.fn(),
   refresh: vi.fn(),
   prepare: vi.fn(),
   send: vi.fn(),
 }));
 vi.mock("../../src/sharing/operation", () => ({
-  createSharingOperation: () => ({ refresh: hook.refresh, prepare: hook.prepare, send: hook.send }),
+  createSharingOperation: () => ({ refresh: hook.refresh, prepare: hook.prepare, send: hook.send, pendingAttempt: hook.pendingAttempt }),
 }));
 vi.mock("react", () => ({
   useMemo: (make: () => unknown) => make(),
   useCallback: (callback: unknown) => callback,
   useRef: (current: unknown) => ({ current }),
-  useState: (initial: unknown) => [hook.state++ === 0 ? hook.initialRead : initial, vi.fn()],
+  useState: (initial: unknown) => {
+    const index = hook.state++;
+    if (index === 0) return [hook.initialRead, vi.fn()];
+    if (index === 1) return [hook.initialWrite ?? initial, hook.setWrite];
+    return [initial, vi.fn()];
+  },
   useEffect: (effect: () => void | (() => void)) => {
     const cleanup = effect();
     if (cleanup) hook.cleanups.push(cleanup);
@@ -30,12 +39,14 @@ afterEach(() => {
   for (const cleanup of hook.cleanups.splice(0)) cleanup();
   vi.resetAllMocks();
   hook.state = 0;
+  hook.initialWrite = undefined;
 });
 
 it("blocks a second sheet write and aborts the active request on unmount", async () => {
   const snapshot = { list: shareList, readAt: 123 };
   hook.initialRead = { snapshot, live: true };
   hook.refresh.mockResolvedValue(snapshot);
+  hook.pendingAttempt.mockResolvedValue(undefined);
   hook.prepare.mockResolvedValue({});
   let complete!: (result: { result: undefined }) => void;
   hook.send.mockReturnValue(
@@ -61,4 +72,31 @@ it("blocks a second sheet write and aborts the active request on unmount", async
   complete({ result: undefined });
   await expect(first).resolves.toBe(false);
   expect(sync).not.toHaveBeenCalled();
+});
+
+it("restores the original attempt on mount and retries it even if a fresh list could not be loaded", async () => {
+  hook.initialRead = {};
+  const attempt = {
+    change: { kind: "invite", email: "guest@example.test", role: "viewer" },
+    receipt: { key: "original-key", generation: "original-generation" },
+    dispatched: true,
+    failure: { message: "mobileSharing.writeUncertain", retry: "write" },
+  } satisfies Partial<ShareAttempt>;
+  hook.pendingAttempt.mockResolvedValue(attempt);
+  hook.refresh.mockResolvedValue(undefined);
+  hook.send.mockResolvedValue({ result: undefined });
+  const cache = { context: async () => undefined, subscribe: () => () => {} } as unknown as SharingCache;
+  const client = { groups: async () => [] } as unknown as SharingClient;
+  const sync = vi.fn().mockResolvedValue(undefined);
+  const permission = { role: "full", guest: false, online: true } as const;
+  useSharing(client, cache, pageId, permission, sync);
+  await vi.waitFor(() => expect(hook.setWrite).toHaveBeenCalledOnce());
+  hook.initialWrite = hook.setWrite.mock.calls[0]![0]({});
+  expect(hook.initialWrite).toEqual({ attempt, failure: attempt.failure });
+
+  hook.state = 0;
+  const reopened = useSharing(client, cache, pageId, permission, sync);
+  await expect(reopened.retry(attempt.failure)).resolves.toBe(true);
+  expect(hook.send).toHaveBeenCalledExactlyOnceWith(attempt, [], true, expect.any(AbortSignal), true);
+  expect(hook.prepare).not.toHaveBeenCalled();
 });

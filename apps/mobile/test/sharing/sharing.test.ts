@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import type { RequestOptions } from "../../src/connection/client";
 import { apiError, ConnectionError } from "../../src/connection/errors";
 import { tIn } from "../../src/reuse/i18n";
 import { SharingCache } from "../../src/sharing/cache";
-import { parseShareList, sharingClient } from "../../src/sharing/client";
+import { parseShareList, sharingClient, sharingClientForSession } from "../../src/sharing/client";
 import {
   allowsChange,
   canReadShares,
@@ -21,7 +22,7 @@ import {
   type ShareChange,
 } from "../../src/sharing/model";
 import { SharingFlight } from "../../src/sharing/flight";
-import { createSharingOperation, sharingFailure } from "../../src/sharing/operation";
+import { createSharingOperation, sharingFailure, sharingOptions } from "../../src/sharing/operation";
 import { pageActions } from "../../src/sidebar/model";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, type SyncTransport } from "../../src/sync";
@@ -281,6 +282,19 @@ describe("sharing request and reply guards", () => {
     expect(sharingFailure(apiError(404, { error: "not_found" }), true).hide).toBeUndefined();
   });
 
+  it("keeps only a validated role from a typed 409 sharing conflict", () => {
+    const body = { error: "sharing_role_conflict", message: "Role changed", currentRole: "viewer" };
+    expect(apiError(409, body).details.currentSharingRole).toBe("viewer");
+    expect(apiError(400, body).details.currentSharingRole).toBeUndefined();
+    expect(apiError(409, { ...body, currentRole: "owner" }).details.currentSharingRole).toBeUndefined();
+  });
+
+  it("replays a malformed success reply only when the write has a receipt", () => {
+    const error = new ConnectionError("malformed", { status: 200 });
+    expect(sharingFailure(error, true, person, true)).toEqual({ message: "mobileSharing.writeUncertain", retry: "write" });
+    expect(sharingFailure(error, true, person)).toEqual({ message: "mobileSharing.refused", retry: "read" });
+  });
+
   it("rejects malformed or incomplete write, invitation, and group replies", async () => {
     const invalid = (data: unknown) => sharingClient(async <T>() => ({ status: 200, notModified: false, data: data as T }));
     const notModified = sharingClient(async () => ({ status: 304, notModified: true }));
@@ -353,6 +367,158 @@ describe("sharing request and reply guards", () => {
       vi.restoreAllMocks();
     }
     expect(writes).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps one key, generation, target and body on an uncertain retry, then mints a fresh key for a new change", async () => {
+    const { cache, snapshot, context } = await fixture();
+    const writes = vi.fn().mockImplementationOnce(() => {
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    });
+    const client = mockResponse(shareList, writes);
+    const entropy = vi.fn((length: number) => randomBytes(length));
+    const options = sharingOptions({ writeReceipts: true, expectedRoles: true }, { randomBytes: entropy, pin: async () => client });
+    const operation = createSharingOperation(client, cache, pageId, false, options);
+    const signal = new AbortController().signal;
+    const change = { kind: "person", id: "editor", role: "viewer" } as const;
+    const input = { ...change } satisfies ShareChange;
+    const before = Date.now();
+    const attempt = await operation.prepare(input, snapshot, groups, owner);
+    expect(attempt.receipt?.key).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+    const timestamp = Number.parseInt(attempt.receipt!.key.slice(0, 13).replace("-", ""), 16);
+    expect(timestamp).toBeGreaterThanOrEqual(before);
+    expect(timestamp).toBeLessThanOrEqual(Date.now());
+    Object.assign(input, { id: "other", role: "full" });
+    await expect(operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
+    expect(await operation.pendingAttempt()).toBe(attempt);
+    await expect(operation.prepare(change, snapshot, groups, owner)).rejects.toMatchObject({ code: "forbidden" });
+    const otherPage = createSharingOperation(client, cache, "other-page", false, options);
+    await expect(otherPage.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(operation.send(attempt, groups, true, signal, true)).resolves.toEqual({ result: undefined });
+    expect(entropy).toHaveBeenCalledExactlyOnceWith(16);
+    expect(writes.mock.calls[0]).toEqual(writes.mock.calls[1]);
+    expect(writes).toHaveBeenLastCalledWith(
+      `/api/pages/${pageId}/shares`,
+      expect.objectContaining({
+        body: { userId: change.id, role: change.role, expectedRole: "editor" },
+        generation: context.generation,
+        idempotencyKey: attempt.receipt?.key,
+      }),
+    );
+    expect(await operation.pendingAttempt()).toBeUndefined();
+    const next = await operation.prepare(change, snapshot, groups, owner);
+    expect(next.receipt?.key).not.toBe(attempt.receipt?.key);
+    expect(entropy).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers a dismissed write in the same live cache and reads the list after restarting", async () => {
+    const { cache, replica, snapshot } = await fixture();
+    const dismissal = new AbortController();
+    const writes = vi.fn(() => {
+      dismissal.abort();
+      throw new ConnectionError("cancelled");
+    });
+    const client = mockResponse(shareList, writes);
+    const options = sharingOptions({ writeReceipts: true }, { randomBytes, pin: async () => client });
+    const operation = createSharingOperation(client, cache, pageId, false, options);
+    const attempt = await operation.prepare(person, snapshot, groups, owner);
+    await expect(operation.send(attempt, groups, true, dismissal.signal)).rejects.toMatchObject({ code: "cancelled" });
+    expect(attempt.failure?.retry).toBe("write");
+    const reopened = createSharingOperation(client, cache, pageId, false, options);
+    expect(await reopened.pendingAttempt()).toBe(attempt);
+    const restarted = createSharingOperation(client, new SharingCache(replica), pageId, false, options);
+    expect(await restarted.pendingAttempt()).toBeUndefined();
+    expect((await restarted.refresh()).list).toEqual(shareList);
+    expect(writes).toHaveBeenCalledTimes(1);
+  });
+
+  it("binds a receipt write to the live device session even if the cached catalog is unchanged", async () => {
+    const { cache, snapshot, context } = await fixture();
+    const writes = vi.fn();
+    const client = mockResponse(shareList, writes);
+    const request = async <T>(path: string) => {
+      if (path !== "/api/mobile/v1/sessions/current") writes(path);
+      return { status: 200, notModified: false as const, data: { session: { id: "replacement-session" } } as T };
+    };
+    const operation = createSharingOperation(client, cache, pageId, false, {
+      receipts: { randomBytes, pin: (session, signal) => sharingClientForSession(request, session, signal) },
+    });
+    const attempt = await operation.prepare(person, snapshot, groups, owner);
+    expect(attempt.context.session).toBe(context.session);
+    await expect(operation.send(attempt, groups, true, new AbortController().signal)).rejects.toMatchObject({ code: "signed_out" });
+    expect(writes).not.toHaveBeenCalled();
+    expect(await operation.pendingAttempt()).toBeUndefined();
+  });
+
+  it("fences an overlapping receipt write and a receipt retry when discovery withdraws support", async () => {
+    const { cache, snapshot } = await fixture();
+    const writes = vi.fn();
+    let reject!: (error: ConnectionError) => void;
+    const client = sharingClient(async <T>(path: string, options?: RequestOptions) => {
+      if (options?.method) {
+        writes(path);
+        if (writes.mock.calls.length > 1) throw new ConnectionError("server_error", { status: 500 });
+        return new Promise<never>((_resolve, onReject) => {
+          reject = onReject;
+        });
+      }
+      return { status: 200, notModified: false, data: shareList as T };
+    });
+    const options = { receipts: { randomBytes, pin: async () => client } };
+    const operation = createSharingOperation(client, cache, pageId, false, options);
+    const attempt = await operation.prepare(person, snapshot, groups, owner);
+    const competing = await operation.prepare(person, snapshot, groups, owner);
+    const signal = new AbortController().signal;
+    const send = operation.send(attempt, groups, true, signal);
+    await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce());
+    await expect(operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(operation.send(competing, groups, true, signal)).rejects.toMatchObject({ code: "forbidden" });
+    reject(new ConnectionError("timeout", { delivery: "unknown" }));
+    await expect(send).rejects.toMatchObject({ code: "timeout" });
+    const legacy = createSharingOperation(client, cache, pageId, false);
+    await expect(legacy.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ details: { serverCode: "expired" } });
+    expect(attempt.failure?.retry).toBe("read");
+    expect(await legacy.pendingAttempt()).toBeUndefined();
+    expect(writes).toHaveBeenCalledOnce();
+  });
+
+  it("sends a group DELETE expectation when only expected roles are advertised", async () => {
+    const { cache, snapshot } = await fixture();
+    const writes = vi.fn();
+    const client = mockResponse(shareList, writes);
+    const entropy = vi.fn((length: number) => randomBytes(length));
+    const operation = createSharingOperation(
+      client,
+      cache,
+      pageId,
+      false,
+      sharingOptions({ expectedRoles: true }, { randomBytes: entropy, pin: async () => client }),
+    );
+    const attempt = await operation.prepare({ kind: "removeGroup", id: "study" }, snapshot, groups, owner);
+    await operation.send(attempt, groups, true, new AbortController().signal);
+    expect(writes).toHaveBeenCalledExactlyOnceWith(
+      `/api/pages/${pageId}/group-shares/study`,
+      expect.objectContaining({
+        method: "DELETE",
+        body: { expectedRole: "editor" },
+        idempotencyKey: undefined,
+        generation: undefined,
+      }),
+    );
+    expect(entropy).not.toHaveBeenCalled();
+  });
+
+  it("only treats the typed unknown-person response as permission to fall back to a guest invitation", async () => {
+    const { cache, snapshot } = await fixture();
+    const writes = vi.fn();
+    const client = sharingClient(async <T>(path: string, options?: RequestOptions) => {
+      if (path.startsWith("/api/users/lookup")) throw apiError(404, { error: "not_found" });
+      if (options?.method) writes(path);
+      return { status: 200, notModified: false, data: shareList as T };
+    });
+    const operation = createSharingOperation(client, cache, pageId, false, { emailLookup: true });
+    const attempt = await operation.prepare(invitation, snapshot, groups, owner);
+    await expect(operation.send(attempt, groups, true, new AbortController().signal)).rejects.toMatchObject({ details: { serverCode: "not_found" } });
+    expect(writes).not.toHaveBeenCalled();
   });
 
   it("refuses a generation reset during preparation and a generation change before dispatch", async () => {

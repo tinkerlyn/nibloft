@@ -4,7 +4,7 @@ import type { ShareSnapshot, SharingCache } from "./cache";
 import type { InvitationResult, SharingClient } from "./client";
 import { SharingFlight } from "./flight";
 import { canManageShares, type GroupChoice, type ShareChange, type SharingPermission } from "./model";
-import { createSharingOperation, SharingConflict, sharingFailure, type ShareAttempt, type SharingFailure } from "./operation";
+import { createSharingOperation, SharingConflict, sharingFailure, type ShareAttempt, type SharingFailure, type SharingOptions } from "./operation";
 
 type ReadState = { snapshot?: ShareSnapshot; live?: boolean; failure?: SharingFailure };
 type WriteState = {
@@ -15,9 +15,16 @@ type WriteState = {
   result?: InvitationResult;
 };
 
-export function useSharing(client: SharingClient, cache: SharingCache, pageId: string, permission: SharingPermission, sync: () => Promise<unknown>) {
+export function useSharing(
+  client: SharingClient,
+  cache: SharingCache,
+  pageId: string,
+  permission: SharingPermission,
+  sync: () => Promise<unknown>,
+  options?: SharingOptions,
+) {
   const { guest, online, role } = permission;
-  const operation = useMemo(() => createSharingOperation(client, cache, pageId, guest), [client, cache, pageId, guest]);
+  const operation = useMemo(() => createSharingOperation(client, cache, pageId, guest, options), [client, cache, pageId, guest, options]);
   const [read, setRead] = useState<ReadState>({});
   const [write, setWrite] = useState<WriteState>({});
   const [groupChoices, setGroupChoices] = useState<{ groups?: GroupChoice[]; failure?: SharingFailure }>({});
@@ -97,17 +104,31 @@ export function useSharing(client: SharingClient, cache: SharingCache, pageId: s
 
   useEffect(() => () => writing.cancel(), [writing]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void operation.pendingAttempt().then(
+      (attempt) => {
+        if (!controller.signal.aborted && attempt?.failure) {
+          setWrite((previous) => (previous.failure || previous.result || previous.notice ? previous : { attempt, failure: attempt.failure }));
+        }
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [operation, online, role, read.live]);
+
   async function send(change: ShareChange, attempt?: ShareAttempt) {
     const snapshot = read.snapshot;
-    const controller = writing.start(!!snapshot && online && !!read.live && manage);
-    if (!snapshot || !controller) return false;
+    const replay = !!attempt?.receipt && attempt.dispatched === true;
+    const controller = writing.start(online && manage && (replay || (!!snapshot && !!read.live && (!write.attempt?.receipt || !!attempt))));
+    if (!controller) return false;
     const { signal } = controller;
     const retrying = attempt !== undefined;
     setBusy(true);
     setWrite({});
     try {
       const groups = groupChoices.groups ?? [];
-      attempt ??= await operation.prepare(change, snapshot, groups, permission);
+      attempt ??= await operation.prepare(change, snapshot!, groups, permission);
       const { result } = await operation.send(attempt, groups, currentPermission.current.online, signal, retrying);
       if (signal.aborted) return false;
       const confirmed = await refresh(signal);
@@ -133,7 +154,7 @@ export function useSharing(client: SharingClient, cache: SharingCache, pageId: s
         } else if (failure.message === "mobileSharing.manageDenied") {
           denyManage(true);
           void sync().catch(() => undefined);
-        } else if (failure.message === "mobileSharing.writeUncertain") {
+        } else if (failure.message === "mobileSharing.writeUncertain" || failure.message === "mobileSharing.changedMeanwhile") {
           await refresh(signal);
         }
       }
@@ -146,8 +167,7 @@ export function useSharing(client: SharingClient, cache: SharingCache, pageId: s
 
   const retry = (failure: SharingFailure) => {
     if (failure.retry === "write" && write.attempt) {
-      void send(write.attempt.change, write.attempt);
-      return;
+      return send(write.attempt.change, write.attempt);
     }
     if (failure.retry === "sync") {
       void sync().then(

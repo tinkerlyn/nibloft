@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { getRandomValues } from "expo-crypto";
+import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { AccessibilityInfo, Alert, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { nibloftCore } from "../../modules/nibloft-core";
-import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton, SettingsInput, SettingsText, styles as controlStyles } from "../account/preferences/SettingsUI";
+import { connection } from "../connection";
 import { colors, hitTarget, layout, lockBadge, optionChip, radius, space, typography } from "../design/tokens";
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
 import { inviteGuestInput, type GuestPageRole, type PageRole } from "../reuse/sharing";
 import type { SharingCache } from "./cache";
-import type { SharingClient } from "./client";
+import { sharingClientForSession, type SharingClient } from "./client";
 import {
   changesOwnShare,
   guestRoleForMenu,
@@ -21,7 +23,7 @@ import {
   type SharingPermission,
 } from "./model";
 import { SharingHost, SharingMenu, SharingTitleBar, type SharingMenuHandle } from "./native";
-import type { SharingFailure } from "./operation";
+import { sharingOptions, type SharingFailure } from "./operation";
 import { useSharing } from "./useSharing";
 
 type Props = {
@@ -49,15 +51,23 @@ type Recipient = {
 
 function Failure({ failure, online, retry, email }: { failure: SharingFailure; online: boolean; retry: () => void; email?: string }) {
   const { t } = useAccountPresentation();
-  const [, updateClock] = useState(0);
-  const message = t(failure.message, email === undefined ? undefined : { email });
+  const [clock, updateClock] = useState(0);
+  const { currentRole, retryAfter } = failure;
+  const message = [
+    t(failure.message, email === undefined ? undefined : { email }),
+    currentRole === null ? t("mobileSharing.noDirectRole") : currentRole && t("mobileSharing.currentRole", { role: t(roleLabel[currentRole]) }),
+  ]
+    .filter(Boolean)
+    .join(" ");
   useEffect(() => {
     AccessibilityInfo.announceForAccessibility(message);
-    const wait = (failure.retryAfter ?? 0) - Date.now();
+  }, [message]);
+  useEffect(() => {
+    const wait = (retryAfter ?? 0) - Date.now();
     if (wait <= 0) return;
-    const timer = setTimeout(() => updateClock((value) => value + 1), wait);
+    const timer = setTimeout(() => updateClock((value) => value + 1), Math.min(wait, 2_147_483_647));
     return () => clearTimeout(timer);
-  }, [failure, message]);
+  }, [clock, retryAfter]);
   return (
     <View style={styles.section}>
       <SettingsText>{message}</SettingsText>
@@ -112,10 +122,24 @@ function Badge({ type }: { type: "group" | "guest" }) {
 
 export function SharingSheet({ title, pageId, accountId, client, cache, permission, sync, close }: Props) {
   const { locale, dateOrder, scheme, t } = useAccountPresentation();
+  const { account, profile } = useAccountPreferences();
+  const identity = account?.identity;
+  const { writeReceipts, expectedRoles, emailLookup } = profile?.profile.descriptor.operations.sharing ?? {};
+  const options = useMemo(
+    () =>
+      sharingOptions(
+        { writeReceipts, expectedRoles, emailLookup },
+        identity && {
+          randomBytes: (length) => getRandomValues(new Uint8Array(length)),
+          pin: async (session, signal) => sharingClientForSession((await connection.pinAccount(identity)).request, session, signal),
+        },
+      ),
+    [writeReceipts, expectedRoles, emailLookup, identity],
+  );
   const { fontScale } = useWindowDimensions();
   const stackRole = fontScale > 1.5;
   const { online } = permission;
-  const sharing = useSharing(client, cache, pageId, permission, sync);
+  const sharing = useSharing(client, cache, pageId, permission, sync, options);
   const [groupId, setGroupId] = useState<string>();
   const [groupRole, setGroupRole] = useState<PageRole>("viewer");
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -129,12 +153,18 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
   const snapshot = sharing.snapshot;
   const model =
     snapshot &&
-    sharingModel(snapshot.list, sharing.groupChoices.groups ?? [], {
-      ...permission,
-      role: sharing.manage ? permission.role : "viewer",
-    });
+    sharingModel(
+      snapshot.list,
+      sharing.groupChoices.groups ?? [],
+      {
+        ...permission,
+        role: sharing.manage ? permission.role : "viewer",
+      },
+      options.emailLookup,
+    );
   const showActions = !!model?.writable && sharing.live;
-  const disabled = !showActions || sharing.busy;
+  const disabled = !showActions || sharing.busy || !!sharing.write.attempt?.receipt;
+  const shareByEmail = options.emailLookup ? "mobileSharing.shareByEmail" : "guest.invite";
   const selectedGroup = model?.candidates.find(({ id }) => id === groupId);
   const invitation = inviteGuestInput.safeParse({ email, role: guestRole });
   const invalidEmail = emailTouched && !invitation.success;
@@ -195,10 +225,19 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
     if (disabled || !invitation.success) return;
     setCopied(false);
     void sharing.send({ kind: "invite", ...invitation.data }).then((sent) => {
-      if (sent) {
-        setEmail("");
-        setEmailTouched(false);
-      }
+      if (sent) clearEmail();
+    });
+  }
+
+  function clearEmail() {
+    setEmail("");
+    setEmailTouched(false);
+  }
+
+  function retryWrite(failure: SharingFailure) {
+    const change = sharing.write.attempt?.change;
+    void sharing.retry(failure)?.then((sent) => {
+      if (sent && change?.kind === "invite") clearEmail();
     });
   }
 
@@ -271,7 +310,7 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
                   failure={sharing.write.failure}
                   email={sharing.write.person?.email}
                   online={online && !sharing.busy}
-                  retry={() => sharing.retry(sharing.write.failure!)}
+                  retry={() => retryWrite(sharing.write.failure!)}
                 />
               )}
               {sharing.write.notice && <SettingsText>{t(sharing.write.notice)}</SettingsText>}
@@ -286,11 +325,11 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
                 <View style={styles.section}>
                   {model.invite ? (
                     !inviteOpen ? (
-                      <SettingsButton label={t("guest.invite")} disabled={disabled} onPress={() => setInviteOpen(true)} />
+                      <SettingsButton label={t(shareByEmail)} disabled={disabled} onPress={() => setInviteOpen(true)} />
                     ) : (
                       <>
-                        <SettingsText kind="header">{t("guest.invite")}</SettingsText>
-                        <SettingsText kind="detail">{t("guest.inviteHelp")}</SettingsText>
+                        <SettingsText kind="header">{t(shareByEmail)}</SettingsText>
+                        {(!options.emailLookup || snapshot?.list.guestsAllowed) && <SettingsText kind="detail">{t("guest.inviteHelp")}</SettingsText>}
                         <View style={styles.field}>
                           <SettingsInput
                             label={t("auth.email")}
@@ -320,7 +359,7 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
                               if (role) setGuestRole(role);
                             }}
                           />
-                          <SettingsButton label={t("guest.send")} disabled={disabled} onPress={sendInvitation} />
+                          <SettingsButton label={t(options.emailLookup ? "share.button" : "guest.send")} disabled={disabled} onPress={sendInvitation} />
                         </View>
                       </>
                     )

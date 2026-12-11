@@ -1,15 +1,18 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { MAX_SHARING_RECEIPTS_PER_SESSION } from "../../../server/src/mobile/parity/sharing/write.ts";
 import { catalogGuest, catalogMember, catalogSpace, ok } from "../../../server/test/fixtures/mobile-catalog.ts";
 import { Client } from "../../../server/test/helpers.ts";
+import { preferenceCommandId } from "../../src/account/preferences/sync";
 import { ConnectionError } from "../../src/connection/errors";
 import { ConnectionClient } from "../../src/connection/client";
-import { sharingClient } from "../../src/sharing/client";
+import { MOBILE_COMMAND_RETENTION_MS } from "../../src/reuse/contracts";
+import { sharingClient, sharingClientForSession } from "../../src/sharing/client";
 import { allowsChange, sharingModel } from "../../src/sharing/model";
-import { createSharingOperation, sharingFailure } from "../../src/sharing/operation";
+import { createSharingOperation, sharingOptions } from "../../src/sharing/operation";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { connectionTransport } from "../../src/sync/wire";
@@ -19,10 +22,13 @@ import { fixtureRoles } from "./fixtures";
 
 const cleanup = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const stop of cleanup.splice(0).reverse()) await stop();
 });
 
-async function fixture() {
+const newKey = (time = Date.now()) => preferenceCommandId(time, randomBytes(16));
+
+async function fixture({ legacy = false } = {}) {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const instance = local.instances[0];
@@ -53,6 +59,7 @@ async function fixture() {
 
   let catalog = { profiles: [], accounts: [] };
   const secrets = new Map();
+  const control = { writes: [], lookups: [], dropReply: false, afterWrite: undefined };
   const client = new ConnectionClient({
     vault: {
       loadCatalog: async () => structuredClone(catalog),
@@ -69,7 +76,44 @@ async function fixture() {
         secrets.delete(key);
       },
     },
-    transport: local.transport,
+    transport: async (request) => {
+      const { pathname, search } = new URL(request.url);
+      const write = pathname.startsWith(path + "/") && request.method !== "GET";
+      if (pathname === "/api/users/lookup") control.lookups.push(pathname + search);
+      if (write) {
+        control.writes.push({
+          path: pathname,
+          method: request.method,
+          body: request.body,
+          key: request.headers["idempotency-key"],
+          generation: request.headers["x-nibloft-generation"],
+        });
+      }
+      let response;
+      if (legacy && write) {
+        // The pre-receipt device writes used the browser handler without the receipt wrapper.
+        const reply = await owner.request(request.method, pathname, request.body ? JSON.parse(request.body) : undefined);
+        response = { status: reply.statusCode, headers: {}, body: reply.body };
+      } else {
+        // Node's HTTPS client needs explicit framing for a DELETE with a JSON body.
+        const headers = request.body ? { ...request.headers, "content-length": String(Buffer.byteLength(request.body)) } : request.headers;
+        response = await local.transport({ ...request, headers });
+      }
+      if (legacy && pathname === "/api/mobile/discovery" && response.status === 200) {
+        const descriptor = JSON.parse(response.body);
+        for (const flag of ["writeReceipts", "expectedRoles", "emailLookup"]) delete descriptor.operations.sharing[flag];
+        return { ...response, body: JSON.stringify(descriptor) };
+      }
+      if (write) {
+        await control.afterWrite?.(response);
+        if (control.dropReply) {
+          control.dropReply = false;
+          expect(response.status, response.body).toBe(200);
+          throw new ConnectionError("timeout", { delivery: "unknown" });
+        }
+      }
+      return response;
+    },
     crypto: {
       randomToken: () => randomBytes(32).toString("base64url"),
       pkceChallenge: async (value) => createHash("sha256").update(value).digest("base64url"),
@@ -91,21 +135,31 @@ async function fixture() {
       randomBytes,
     });
     expect((await engine.sync()).phase).toBe("idle");
-    const request = client.forAccount(identity).request;
-    const control = { writes: 0, dropReply: false };
-    const api = sharingClient(async (path, options) => {
-      if (options?.method) control.writes++;
-      const result = await request(path, options);
-      if (options?.method && control.dropReply) {
-        control.dropReply = false;
-        throw new ConnectionError("timeout", { delivery: "unknown" });
-      }
-      return result;
+    const api = sharingClient(client.forAccount(identity).request);
+    const options = sharingOptions(pinned.descriptor.operations.sharing, {
+      randomBytes,
+      pin: async (session, signal) => sharingClientForSession((await client.pinAccount(identity)).request, session, signal),
     });
-    return { replica, engine, api, control, operation: createSharingOperation(api, engine.sharing, page, role === "guest") };
+    const open = () => createSharingOperation(api, engine.sharing, page, role === "guest", options);
+    return { replica, engine, api, open, operation: open() };
   }
   const browser = async () => ok(await owner.get(path + "/shares"));
-  return { accounts, device, page, path, groupId, inheritedGroup, targetId, owner, pinned, browser, db: instance.app.db.$client };
+  return {
+    accounts,
+    device,
+    page,
+    path,
+    groupId,
+    inheritedGroup,
+    targetId,
+    owner,
+    pinned,
+    browser,
+    control,
+    admin,
+    app: instance.app,
+    db: instance.app.db.$client,
+  };
 }
 
 it("P4 keeps device writes, browser grants and offline lists in step across the five roles", async () => {
@@ -116,7 +170,6 @@ it("P4 keeps device writes, browser grants and offline lists in step across the 
   const signal = new AbortController().signal;
   const permission = { role: "full", guest: false, online: true };
   const { generation } = await owner.engine.sharing.context(f.page);
-  const rawWrite = (change) => owner.api.change(f.page, change, { generation, key: randomUUID() }, signal);
   const groups = await owner.api.groups();
   async function send(change) {
     const snapshot = await owner.operation.refresh();
@@ -126,17 +179,13 @@ it("P4 keeps device writes, browser grants and offline lists in step across the 
     return response.result;
   }
 
-  // With the member directory unavailable to devices, the email route grants
-  // a verified account access. The regular person PUT can then change it.
+  // The exact email lookup resolves a verified account without a member directory.
   expect(await send({ kind: "invite", email: "target@example.com", role: "editor" })).toEqual({ shared: true });
   expect((await browserShares()).shares).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "editor" }));
   await send({ kind: "person", id: f.targetId, role: "viewer" });
   expect((await browserShares()).shares).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "viewer" }));
   await send({ kind: "removePerson", id: f.targetId });
   expect((await browserShares()).shares.some(({ userId }) => userId === f.targetId)).toBe(false);
-  await rawWrite({ kind: "person", id: f.targetId, role: "commenter" });
-  expect((await browserShares()).shares).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "commenter" }));
-  await send({ kind: "removePerson", id: f.targetId });
 
   await send({ kind: "group", id: f.groupId, role: "editor" });
   expect((await browserShares()).groupShares).toContainEqual(expect.objectContaining({ groupId: f.groupId, role: "editor" }));
@@ -169,13 +218,13 @@ it("P4 keeps device writes, browser grants and offline lists in step across the 
       ];
       for (const change of changes) {
         expect(allowsChange(change, observed.list, groups, { role: pageRole, guest, online: true })).toBe(false);
-        await expect(current.api.change(f.page, change)).rejects.toMatchObject({ details: { status: guest ? 403 : 404 } });
+        await expect(current.api.change(f.page, change, { generation, key: newKey() })).rejects.toMatchObject({ details: { status: guest ? 403 : 404 } });
       }
     }
     if (role === "viewer") viewer = current;
   }
 
-  await expect(viewer.api.change(f.page, { kind: "group", id: f.groupId, role: "viewer" }, { generation, key: randomUUID() }, signal)).rejects.toMatchObject({
+  await expect(viewer.api.change(f.page, { kind: "group", id: f.groupId, role: "viewer" }, { generation, key: newKey() }, signal)).rejects.toMatchObject({
     details: { status: 404, serverCode: "not_found" },
   });
   await send({ kind: "withdraw", id: invitation.invitation.id });
@@ -195,61 +244,132 @@ const signal = new AbortController().signal;
 const full = { role: "full", guest: false, online: true };
 const observed = async (device, change, groups) => device.operation.prepare(change, await device.operation.refresh(), groups, full);
 
-it("P1 the legacy sharing routes do not enforce generation or idempotency headers", async () => {
-  const f = await fixture();
-  const owner = await f.device("owner");
-  const count = () => f.db.prepare("SELECT count(*) AS n FROM audit_events WHERE action = 'page.shared'").get().n;
-  const before = count();
-  const headers = { generation: "f".repeat(32), key: randomUUID() };
-  const change = { kind: "person", id: f.targetId, role: "viewer" };
-  await owner.api.change(f.page, change, headers);
-  await owner.api.change(f.page, change, headers);
-  expect(count()).toBe(before + 2);
-  const invite = { kind: "invite", email: "new@example.test", role: "viewer" };
-  const first = await owner.api.change(f.page, invite, headers);
-  const second = await owner.api.change(f.page, invite, headers);
-  expect(second.invitation.id).not.toBe(first.invitation.id);
-}, 120_000);
+const auditCount = (f, action) => f.db.prepare("SELECT count(*) FROM audit_events WHERE action = ? AND target_id = ?").pluck().get(action, f.page);
+const receiptCount = (f) => f.db.prepare("SELECT count(*) FROM mobile_command_receipts WHERE command_id GLOB 'sharing:*'").pluck().get();
 
-it("P2 an open sheet cannot re-grant access the browser removed", async () => {
+it("keeps the previous write and uncertainty behavior when discovery omits the three flags", async () => {
+  const f = await fixture({ legacy: true });
+  const owner = await f.device("owner");
+  const groups = await owner.api.groups();
+  const invite = { kind: "invite", email: "target@example.com", role: "viewer" };
+  const attempt = await observed(owner, invite, groups);
+  f.control.dropReply = true;
+  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
+  expect(attempt.failure).toMatchObject({ message: "mobileSharing.writeUncertain", retry: "read" });
+  expect(await owner.open().pendingAttempt()).toBeUndefined();
+  await expect(owner.operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "forbidden" });
+  expect(f.control.lookups).toEqual([]);
+  expect(f.control.writes).toEqual([
+    {
+      path: f.path + "/guests",
+      method: "POST",
+      body: JSON.stringify({ email: invite.email, role: "viewer" }),
+      key: undefined,
+      generation: undefined,
+    },
+  ]);
+  expect((await f.browser()).shares).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "viewer" }));
+  expect(receiptCount(f)).toBe(0);
+});
+
+it("shows a server role conflict when the browser removes access before a send", async () => {
   const f = await fixture();
   const owner = await f.device("owner");
   const groups = await owner.api.groups();
   const id = await f.accounts.editor.id();
   const attempt = await observed(owner, { kind: "person", id, role: "viewer" }, groups);
   ok(await f.owner.delete(`${f.path}/shares/${id}`));
-  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ details: { serverCode: "shares_changed" } });
-  expect(owner.control.writes).toBe(0);
+  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({
+    details: { serverCode: "sharing_role_conflict", currentSharingRole: null },
+  });
+  expect(attempt.failure).toEqual({ message: "mobileSharing.changedMeanwhile", retry: false, currentRole: null });
+  expect(JSON.parse(f.control.writes[0].body)).toEqual({ userId: id, role: "viewer", expectedRole: "editor" });
   expect((await f.browser()).shares.some(({ userId }) => userId === id)).toBe(false);
-}, 120_000);
+});
 
-it("P3 a lost reply never resends a group grant, widening, removal, or invitation", async () => {
+it("replays lost replies for grants, widening, removal and invitation with one audit each and one mail", async () => {
   const f = await fixture();
   const owner = await f.device("owner");
+  vi.spyOn(f.app.mailer, "enabled").mockReturnValue(true);
+  const mail = vi.spyOn(f.app.mailer, "send").mockResolvedValue(undefined);
   const groups = await owner.api.groups();
-  const editor = await f.accounts.editor.id();
-  const commenter = await f.accounts.commenter.id();
   const cases = [
-    [{ kind: "group", id: f.groupId, role: "editor" }, () => f.owner.delete(`${f.path}/group-shares/${f.groupId}`)],
-    [{ kind: "person", id: editor, role: "full" }, () => f.owner.put(`${f.path}/shares`, { userId: editor, role: "editor" })],
-    [{ kind: "removePerson", id: commenter }, () => f.owner.put(`${f.path}/shares`, { userId: commenter, role: "commenter" })],
-    [{ kind: "invite", email: "lost@example.test", role: "viewer" }, async () => {}],
+    {
+      change: { kind: "invite", email: " TARGET@Example.com ", role: "viewer" },
+      route: "/shares",
+      body: { userId: f.targetId, role: "viewer", expectedRole: null },
+      action: "page.shared",
+      check: (list) => expect(list.shares).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "viewer" })),
+    },
+    {
+      change: { kind: "person", id: f.targetId, role: "editor" },
+      route: "/shares",
+      body: { userId: f.targetId, role: "editor", expectedRole: "viewer" },
+      action: "page.shared",
+      check: (list) => expect(list.shares).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "editor" })),
+    },
+    {
+      change: { kind: "removePerson", id: f.targetId },
+      route: "/shares/" + f.targetId,
+      body: { expectedRole: "editor" },
+      action: "page.unshared",
+      check: (list) => expect(list.shares.some(({ userId }) => userId === f.targetId)).toBe(false),
+    },
+    {
+      change: { kind: "group", id: f.groupId, role: "editor" },
+      route: "/group-shares",
+      body: { groupId: f.groupId, role: "editor", expectedRole: null },
+      action: "page.shared",
+      check: (list) => expect(list.groupShares).toContainEqual(expect.objectContaining({ groupId: f.groupId, role: "editor" })),
+    },
+    {
+      change: { kind: "invite", email: "lost@example.test", role: "viewer" },
+      route: "/guests",
+      body: { email: "lost@example.test", role: "viewer", expectedRole: null },
+      action: "page.guest_invited",
+      check: (list) => expect(list.pendingGuests).toEqual([expect.objectContaining({ email: "lost@example.test", role: "viewer" })]),
+    },
   ];
-  for (const [change, restore] of cases) {
+  const { generation } = await owner.engine.sharing.context(f.page);
+  const keys = new Set();
+  for (const { change, route, body, action, check } of cases) {
+    const before = auditCount(f, action);
     const attempt = await observed(owner, change, groups);
-    owner.control.dropReply = true;
+    f.control.dropReply = true;
     await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
-    expect(attempt.failure).toMatchObject({ message: "mobileSharing.writeUncertain", retry: "read" });
-    await restore();
-    const browser = await f.browser();
-    expect((await owner.operation.refresh()).list).toEqual(browser);
-    const writes = owner.control.writes;
-    await expect(owner.operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "forbidden" });
-    expect(owner.control.writes).toBe(writes);
-    expect(await f.browser()).toEqual(browser);
+    expect(attempt.failure).toMatchObject({ message: "mobileSharing.writeUncertain", retry: "write" });
+    expect(auditCount(f, action)).toBe(before + 1);
+    const list = await f.browser();
+    check(list);
+    const first = f.control.writes.at(-1);
+    expect(first).toMatchObject({
+      path: f.path + route,
+      generation,
+      key: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+    });
+    expect(JSON.parse(first.body)).toEqual(body);
+
+    const reopened = owner.open();
+    await reopened.refresh();
+    const saved = await reopened.pendingAttempt();
+    expect(saved).toBe(attempt);
+    const { result } = await reopened.send(saved, [], true, signal, true);
+    expect(f.control.writes.at(-1)).toEqual(first);
+    expect(auditCount(f, action)).toBe(before + 1);
+    expect(await f.browser()).toEqual(list);
+    expect(await reopened.pendingAttempt()).toBeUndefined();
+    if (route === "/guests") {
+      expect(result).toMatchObject({ shared: false, emailed: true, invitation: { id: list.pendingGuests[0].id }, url: expect.stringContaining("/invite/") });
+    } else if (change.kind === "invite") {
+      expect(result).toEqual({ shared: true });
+    }
+    keys.add(first.key);
   }
-  expect(owner.control.writes).toBe(4);
-}, 120_000);
+  expect(f.control.lookups).toEqual(["/api/users/lookup?email=target%40example.com", "/api/users/lookup?email=lost%40example.test"]);
+  expect(keys.size).toBe(cases.length);
+  expect(receiptCount(f)).toBe(cases.length);
+  expect(mail).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ to: "lost@example.test" }));
+});
 
 it("P5 an email invite cannot overwrite a direct grant, including when the casing differs", async () => {
   const f = await fixture();
@@ -270,7 +390,7 @@ it("P5 an email invite cannot overwrite a direct grant, including when the casin
   });
   expect((await f.browser()).shares).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "editor" }));
   expect((await f.browser()).shares).toContainEqual(expect.objectContaining({ userId: manager, role: "full" }));
-  expect(owner.control.writes).toBe(1);
+  expect(f.control.writes).toHaveLength(1);
 }, 120_000);
 
 it("P6 inherited group grants can be overridden and demoted managers keep their read access", async () => {
@@ -291,22 +411,38 @@ it("P6 inherited group grants can be overridden and demoted managers keep their 
   expect(readonly.list).toEqual(ok(await f.accounts.manager.get(f.path + "/shares")));
 }, 120_000);
 
-it("P7 the invitation rate limit maps to an online retry", async () => {
+it("maps the actual sharing receipt quota to an online retry and honors Retry-After", async () => {
   const f = await fixture();
   const owner = await f.device("owner");
-  let limited;
-  for (let i = 0; i < 30 && !limited; i++) {
-    try {
-      await owner.api.change(f.page, { kind: "invite", email: `rate-${i}@example.test`, role: "viewer" });
-    } catch (error) {
-      limited = error;
+  const groups = await owner.api.groups();
+  const { session, generation } = await owner.engine.sharing.context(f.page);
+  const id = await f.owner.id();
+  const issuedAt = Date.now() - MOBILE_COMMAND_RETENTION_MS + 60_000;
+  const insert = f.db.prepare("INSERT INTO mobile_command_receipts VALUES (?, ?, ?, ?, ?, ?, ?)");
+  f.db.transaction(() => {
+    for (let i = 0; i < MAX_SHARING_RECEIPTS_PER_SESSION; i++) {
+      insert.run(id, session, generation, "sharing:" + newKey(issuedAt), "fixture", issuedAt, '"fixture"');
     }
-  }
-  expect(limited).toMatchObject({ code: "throttled", details: { status: 429, serverCode: "too_many_requests" } });
-  expect(sharingFailure(limited, true)).toMatchObject({ message: "mobileSharing.rateLimited", retry: "write" });
-}, 120_000);
+  })();
+  const change = { kind: "group", id: f.groupId, role: "editor" };
+  const attempt = await observed(owner, change, groups);
+  const before = auditCount(f, "page.shared");
+  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({
+    code: "throttled",
+    details: { status: 429, serverCode: "too_many_requests", retryAfterMs: expect.any(Number) },
+  });
+  expect(attempt.failure).toMatchObject({ message: "mobileSharing.rateLimited", retry: "write" });
+  expect(attempt.failure.retryAfter).toBeGreaterThan(Date.now());
+  expect(auditCount(f, "page.shared")).toBe(before);
+  await expect(owner.operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "forbidden" });
+  expect(f.control.writes).toHaveLength(1);
+  vi.spyOn(Date, "now").mockReturnValue(attempt.failure.retryAfter + 1);
+  await owner.operation.send(attempt, groups, true, signal, true);
+  expect(f.control.writes[1]).toEqual(f.control.writes[0]);
+  expect(auditCount(f, "page.shared")).toBe(before + 1);
+});
 
-it("P8 a second device cannot widen a role the first device just downgraded", async () => {
+it("uses the role shown on the sheet when a second device changes it before dispatch", async () => {
   const f = await fixture();
   const owner = await f.device("owner");
   const manager = await f.device("manager");
@@ -315,7 +451,81 @@ it("P8 a second device cannot widen a role the first device just downgraded", as
   const a = await observed(owner, { kind: "person", id, role: "viewer" }, groups);
   const b = await observed(manager, { kind: "person", id, role: "full" }, groups);
   await owner.operation.send(a, groups, true, signal);
-  await expect(manager.operation.send(b, groups, true, signal)).rejects.toMatchObject({ details: { serverCode: "shares_changed" } });
-  expect(manager.control.writes).toBe(0);
-  expect((await f.browser()).shares).toContainEqual(expect.objectContaining({ userId: id, role: "viewer" }));
-}, 120_000);
+  // Change the list again after the server replies. Show the role the refusal carried.
+  f.control.afterWrite = async () => {
+    ok(await f.owner.put(f.path + "/shares", { userId: id, role: "commenter" }));
+  };
+  await expect(manager.operation.send(b, groups, true, signal)).rejects.toMatchObject({
+    details: { serverCode: "sharing_role_conflict", currentSharingRole: "viewer" },
+  });
+  expect(b.failure).toEqual({ message: "mobileSharing.changedMeanwhile", retry: false, currentRole: "viewer" });
+  expect(f.control.writes).toHaveLength(2);
+  expect((await f.browser()).shares).toContainEqual(expect.objectContaining({ userId: id, role: "commenter" }));
+});
+
+it("requires a fresh catalog and a new confirmed attempt after a server generation change", async () => {
+  const f = await fixture();
+  const owner = await f.device("owner");
+  const groups = await owner.api.groups();
+  const change = { kind: "group", id: f.groupId, role: "editor" };
+  const attempt = await observed(owner, change, groups);
+  const next = randomBytes(16).toString("hex");
+  f.db.prepare("UPDATE sync_instance SET incarnation = ? WHERE id = 1").run(next);
+  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({
+    details: { status: 409, serverCode: "mobile_generation_changed" },
+  });
+  expect(attempt.failure).toEqual({ message: "mobileSharing.generationChanged", retry: "sync", hide: true });
+  expect(await owner.engine.sharing.read(f.page)).toBeUndefined();
+  expect(await owner.open().pendingAttempt()).toBeUndefined();
+  expect(receiptCount(f)).toBe(0);
+  expect((await owner.engine.sync()).phase).toBe("idle");
+  const fresh = await observed(owner, change, groups);
+  await owner.operation.send(fresh, groups, true, signal);
+  expect(fresh.receipt.key).not.toBe(attempt.receipt.key);
+  expect(f.control.writes[1]).toMatchObject({ generation: next, key: fresh.receipt.key });
+});
+
+it("retires a receipt the server marks expired and only offers to read the list", async () => {
+  const f = await fixture();
+  const owner = await f.device("owner");
+  const groups = await owner.api.groups();
+  const attempt = await observed(owner, { kind: "group", id: f.groupId, role: "editor" }, groups);
+  f.control.dropReply = true;
+  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
+  f.db.prepare("UPDATE mobile_command_receipts SET outcome = ? WHERE command_id = ?").run('"damaged"', "sharing:" + attempt.receipt.key);
+  await expect(owner.operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ details: { status: 409, serverCode: "expired" } });
+  expect(attempt.failure).toEqual({ message: "mobileSharing.writeUncertain", retry: "read" });
+  expect(await owner.open().pendingAttempt()).toBeUndefined();
+  await expect(owner.operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "forbidden" });
+  expect(f.control.writes).toHaveLength(2);
+  expect((await owner.operation.refresh()).list.groupShares).toContainEqual(expect.objectContaining({ groupId: f.groupId, role: "editor" }));
+});
+
+it("reports reuse with different content as a refusal and never retries it", async () => {
+  const f = await fixture();
+  const owner = await f.device("owner");
+  const groups = await owner.api.groups();
+  const change = { kind: "group", id: f.groupId, role: "editor" };
+  const attempt = await observed(owner, change, groups);
+  await owner.api.change(f.page, { ...change, role: "viewer" }, { ...attempt.receipt, expectedRole: null });
+  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ details: { serverCode: "idempotency_key_reused" } });
+  expect(attempt.failure).toEqual({ message: "mobileSharing.refused", retry: false });
+  expect(await owner.open().pendingAttempt()).toBeUndefined();
+  expect((await f.browser()).groupShares).toContainEqual(expect.objectContaining({ groupId: f.groupId, role: "viewer" }));
+  expect(receiptCount(f)).toBe(1);
+});
+
+it("uses scoped lookup to share with a verified account when guest invitations are off", async () => {
+  const f = await fixture();
+  const owner = await f.device("owner");
+  const groups = await owner.api.groups();
+  ok(await f.admin.put("/api/admin/settings", { allowGuests: false }));
+  const change = { kind: "invite", email: "target@example.com", role: "viewer" };
+  const attempt = await observed(owner, change, groups);
+  expect(await owner.operation.send(attempt, groups, true, signal)).toEqual({ result: { shared: true } });
+  expect(f.control.writes[0]).toMatchObject({ path: f.path + "/shares", method: "PUT" });
+  const missing = await observed(owner, { ...change, email: "missing@example.test" }, groups);
+  await expect(owner.operation.send(missing, groups, true, signal)).rejects.toMatchObject({ details: { serverCode: "guests_off" } });
+  expect(f.control.writes).toHaveLength(1);
+  expect((await f.browser()).pendingGuests).toEqual([]);
+});

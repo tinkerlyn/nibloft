@@ -1,9 +1,10 @@
-import type { RequestOptions, RequestResult } from "../connection/client";
+import { mobileApiPrefix, type RequestOptions, type RequestResult } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
-import { inviteGuestInput, sharePageGroupInput, sharePageInput, type PendingGuest } from "../reuse/sharing";
+import { inviteGuestInput, sharePageGroupInput, sharePageInput, type PageRole, type PendingGuest } from "../reuse/sharing";
 import type { GroupChoice, ShareChange, ShareList } from "./model";
 
 type AccountRequest = <T>(path: string, options?: RequestOptions) => Promise<RequestResult<T>>;
+export type ShareWriteOptions = { key?: string; generation?: string; expectedRole?: PageRole | null };
 export type InvitationResult = { shared: true } | { shared: false; invitation: PendingGuest; url: string; emailed: boolean };
 
 function malformed(): never {
@@ -88,6 +89,16 @@ export function sharingClient(request: AccountRequest) {
   }
 
   return {
+    async lookup(email: string, signal?: AbortSignal): Promise<string | undefined> {
+      try {
+        const { user } = record(await json(`/api/users/lookup?email=${encodeURIComponent(email)}`, { signal }));
+        const id = string(record(user).id);
+        return id || malformed();
+      } catch (error) {
+        if (error instanceof ConnectionError && error.details.status === 404 && error.details.serverCode === "unknown_person") return;
+        throw error;
+      }
+    },
     async read(pageId: string, signal?: AbortSignal) {
       return parseShareList(await json(`/api/pages/${encodeURIComponent(pageId)}/shares`, { signal }));
     },
@@ -100,32 +111,34 @@ export function sharingClient(request: AccountRequest) {
         ...(typeof mine === "boolean" && { mine }),
       }));
     },
-    async change(
-      pageId: string,
-      change: ShareChange,
-      attempt?: { key: string; generation: string },
-      signal?: AbortSignal,
-    ): Promise<InvitationResult | undefined> {
+    async change(pageId: string, change: ShareChange, attempt?: ShareWriteOptions, signal?: AbortSignal): Promise<InvitationResult | undefined> {
       const page = `/api/pages/${encodeURIComponent(pageId)}`;
       const options = { signal, idempotencyKey: attempt?.key, generation: attempt?.generation };
+      const expectation = attempt?.expectedRole === undefined ? undefined : { expectedRole: attempt.expectedRole };
       switch (change.kind) {
         case "person":
-          await write(page + "/shares", { ...options, method: "PUT", body: input(sharePageInput.safeParse({ userId: change.id, role: change.role })) });
+          await write(page + "/shares", {
+            ...options,
+            method: "PUT",
+            body: { ...input(sharePageInput.safeParse({ userId: change.id, role: change.role })), ...expectation },
+          });
           return;
         case "group":
           await write(page + "/group-shares", {
             ...options,
             method: "PUT",
-            body: input(sharePageGroupInput.safeParse({ groupId: change.id, role: change.role })),
+            body: { ...input(sharePageGroupInput.safeParse({ groupId: change.id, role: change.role })), ...expectation },
           });
           return;
         case "invite":
-          return invitationResult(await json(page + "/guests", { ...options, method: "POST", body: input(inviteGuestInput.safeParse(change)) }));
+          return invitationResult(
+            await json(page + "/guests", { ...options, method: "POST", body: { ...input(inviteGuestInput.safeParse(change)), ...expectation } }),
+          );
         case "removePerson":
-          await write(page + "/shares/" + encodeURIComponent(change.id), { ...options, method: "DELETE" });
+          await write(page + "/shares/" + encodeURIComponent(change.id), { ...options, method: "DELETE", body: expectation });
           return;
         case "removeGroup":
-          await write(page + "/group-shares/" + encodeURIComponent(change.id), { ...options, method: "DELETE" });
+          await write(page + "/group-shares/" + encodeURIComponent(change.id), { ...options, method: "DELETE", body: expectation });
           return;
         case "withdraw":
           await write(page + "/guests/" + encodeURIComponent(change.id), { ...options, method: "DELETE" });
@@ -135,3 +148,11 @@ export function sharingClient(request: AccountRequest) {
 }
 
 export type SharingClient = ReturnType<typeof sharingClient>;
+
+/** Use the same authorization for the session check and the write. */
+export async function sharingClientForSession(request: AccountRequest, sessionId: string, signal: AbortSignal) {
+  const response = await request<unknown>(mobileApiPrefix + "/sessions/current", { signal });
+  const id = "data" in response ? string(record(record(response.data).session).id) : malformed();
+  if (id !== sessionId) throw new ConnectionError("signed_out");
+  return sharingClient(request);
+}

@@ -2,6 +2,7 @@ export {
   atLeast,
   GUEST_PAGE_ROLES,
   inviteGuestInput,
+  mobileSharingConflictSchema,
   PAGE_ROLES,
   sharePageGroupInput,
   sharePageInput,

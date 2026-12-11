@@ -2,6 +2,7 @@ import type { PageRole } from "../reuse/sharing";
 import type { ReadTransaction, Replica, Task } from "../storage";
 import { parseShareList } from "./client";
 import { canReadShares, type ShareList } from "./model";
+import type { ShareAttempt } from "./operation";
 
 export type ShareSnapshot = { list: ShareList; readAt: number };
 export type ShareContext = { role: PageRole; session: string; generation: string; frame: string; reset: string | null };
@@ -24,6 +25,9 @@ export function sameSharingScope(a: ShareContext, b: ShareContext) {
 }
 
 export class SharingCache {
+  /** One unresolved receipted write per page in this account's live replica. */
+  readonly pendingWrites = new Map<string, ShareAttempt>();
+
   constructor(
     private readonly replica: Replica,
     private readonly available: () => boolean = () => true,

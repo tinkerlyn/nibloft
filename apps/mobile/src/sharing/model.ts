@@ -59,7 +59,7 @@ export function visibleShares(list: ShareList, permission: SharingPermission): S
 }
 
 /** Matches the server's write permissions and the ShareDialog's closest-grant display. */
-export function sharingModel(list: ShareList, groups: readonly GroupChoice[], permission: SharingPermission) {
+export function sharingModel(list: ShareList, groups: readonly GroupChoice[], permission: SharingPermission, emailLookup = false) {
   const visible = visibleShares(list, permission);
   const manage = canManageShares(permission);
   const writable = manage && permission.online;
@@ -67,7 +67,7 @@ export function sharingModel(list: ShareList, groups: readonly GroupChoice[], pe
   return {
     manage,
     writable,
-    invite: manage && visible.guestsAllowed,
+    invite: manage && (visible.guestsAllowed || emailLookup),
     groups: visible.groupShares.map((grant) => ({ grant, editable: manage && !grant.inheritedFrom, roles: pageRoles })),
     people: visible.shares.map((grant) => ({ grant, editable: manage && !grant.inheritedFrom, roles: grant.guest ? guestRoles : pageRoles })),
     pending: visible.pendingGuests,
@@ -75,8 +75,8 @@ export function sharingModel(list: ShareList, groups: readonly GroupChoice[], pe
   };
 }
 
-export function allowsChange(change: ShareChange, list: ShareList, groups: readonly GroupChoice[], permission: SharingPermission) {
-  const model = sharingModel(list, groups, permission);
+export function allowsChange(change: ShareChange, list: ShareList, groups: readonly GroupChoice[], permission: SharingPermission, emailLookup = false) {
+  const model = sharingModel(list, groups, permission, emailLookup);
   if (!model.writable) return false;
   switch (change.kind) {
     case "person":
@@ -99,6 +99,19 @@ export function allowsChange(change: ShareChange, list: ShareList, groups: reado
 export function directShareForEmail(list: ShareList, email: string) {
   const normalized = email.trim().toLowerCase();
   return list.shares.find((grant) => !grant.inheritedFrom && grant.email.toLowerCase() === normalized);
+}
+
+export function expectedDirectRole(change: ShareChange, list: ShareList): PageRole | null | undefined {
+  switch (change.kind) {
+    case "person":
+    case "removePerson":
+      return list.shares.find((grant) => !grant.inheritedFrom && grant.userId === change.id)?.role ?? null;
+    case "group":
+    case "removeGroup":
+      return list.groupShares.find((grant) => !grant.inheritedFrom && grant.groupId === change.id)?.role ?? null;
+    case "invite":
+      return null;
+  }
 }
 
 export function changesOwnShare(change: ShareChange, ownId: string, list: ShareList, groups: readonly GroupChoice[]) {
@@ -133,9 +146,8 @@ export function changeTarget(change: ShareChange, list: ShareList): string | und
       return list.pendingGuests.find(({ id }) => id === change.id)?.id;
     case "person":
     case "removePerson":
-      return list.shares.find((grant) => !grant.inheritedFrom && grant.userId === change.id)?.role;
     case "group":
     case "removeGroup":
-      return list.groupShares.find((grant) => !grant.inheritedFrom && grant.groupId === change.id)?.role;
+      return expectedDirectRole(change, list) ?? undefined;
   }
 }
