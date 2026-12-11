@@ -59,6 +59,13 @@ export const NativeSearchField = requireNativeView<
   }
 >("NibloftShell", "SearchFieldView");
 
+export const NativeTaskKeys = requireNativeView<
+  ViewProps & {
+    ref?: Ref<{ focus(): Promise<void> }>;
+    onTaskKey: (event: { nativeEvent: { key: "previous" | "next" | "toggle" | "open" } }) => void;
+  }
+>("NibloftShell", "TaskKeysView");
+
 export const NativeSearchGlyph = requireNativeView<ViewProps & { symbol: string }>("NibloftShell", "SearchGlyphView");
 
 type SheetEvent = { nativeEvent: { command: "close" | "submit" } };

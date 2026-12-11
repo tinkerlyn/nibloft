@@ -32,6 +32,8 @@ export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCo
 export type CommandContext = { session: string; generation: string };
 export type RevisionObservation = CommandContext & { target: Pick<MobileCommandTarget, "id" | "fields">; editVersion?: number };
 export type LocalEffect = {
+  /** Identity observed at the tap, plus any immutable attempt a later tap follows. */
+  task?: { date: string | null; repeat: string | null; after?: string };
   timer?: TimerEffect;
   /** Database projection values to check before obtaining signed row revisions. */
   rowBase?: { createdAt: number; updatedAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
@@ -57,6 +59,8 @@ export type NotSent = {
   reason: string;
   outcome: MobileCommandOutcome | null;
   values: EditComparison;
+  currentTaskText?: string;
+  taskDates?: { intended: string | null; current: string | null; repeated: boolean };
   personal?: LocalEffect["personal"];
 };
 

@@ -13,3 +13,9 @@ The personal stream stages a batch in memory. An interruption keeps the last com
 A changed comment head restarts the page from its first fragment. The page cache changes only after the full read succeeds. An unavailable page loses its threads, receipts and sequence. Its retained registration remains eligible for rechecking so restored access can fetch a fresh page.
 
 The engine replays discussion work before reading full threads. A lost write reply reuses its command ID and payload. The receipt gives the server's comment ID. The next authoritative page read or matching head retires the receipt with the page cache update. The catalog leaves these receipts available through its own commits. The shared queued-command classifier maps the journal to the personal route and command schema.
+
+## Tasks
+
+The iPad can check or reopen a repeating task and schedule its next occurrence, just like the web Tasks list. The recurring task rolls over only while a browser editor has its page open. The browser unchecks it and advances its due date when the next occurrence is due.
+
+Optional task frames carry an `order` key with the page's `updatedAt` in epoch milliseconds and the task's `position` in that page. A personal stream can also include `tasksTruncated` when the server caps the open list. With older frames the iPad keeps each page's last known task order until the next snapshot, and assumes the list has reached the cap at 2,000 open tasks.

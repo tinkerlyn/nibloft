@@ -5,6 +5,8 @@ import type { MobileCatalogTrashPage } from "../reuse/contracts";
 import { CaptureQueue } from "../capture/queue";
 import { resumeSearchIndex } from "../search/indexing";
 import { querySearch, readSearchPassage, type SearchLocator, type SearchResponse } from "../search/query";
+import { differentTaskOccurrence, taskReviewValues, type TaskRow } from "../tasks/model";
+import { needsTaskRefresh, queueTaskIn, readTasks, reconcileTaskChecks, taskToday } from "../tasks/replica";
 import { readDiscussion } from "./personal/discussion";
 import { isInboxCommand } from "../reminders/model";
 import { queueInboxAction, readDownloadedReminders, readReminderInbox } from "../reminders/replica";
@@ -37,7 +39,7 @@ import {
   type Entry,
   uuid7,
 } from "./outbox";
-import { readLocalFields, readPageTree } from "./view";
+import { pendingTrashedPages, readLocalFields, readPageTree } from "./view";
 import type {
   CatalogState,
   ChangesRequest,
@@ -203,6 +205,15 @@ export class SyncEngine {
   readPageTree = () => readPageTree(this.replica, this.frozen);
   /** Read the page and its scoped journal from the same SQLite snapshot. */
   readDiscussion = (id: string) => readDiscussion(this.replica, id, () => !this.frozen);
+  supportsTasks = () => this.services.transport.personal?.support().tasks === true;
+
+  readTasks = () => readTasks(this.replica, this.personalDataAvailable);
+
+  queueTask(observed: TaskRow, checked: boolean | undefined, at = new Date(this.now()), active = () => true) {
+    const intent = { id: observed.id, observed, checked, today: taskToday(at) };
+    return this.replica.write((tx) => queueTaskIn(tx, this.services, intent, () => active() && this.personalDataAvailable()));
+  }
+
   readReminderInbox = () => readReminderInbox(this.replica, () => !this.frozen && !this.replica.restoredFromBackup);
   readDownloadedReminders = () => readDownloadedReminders(this.replica, () => !this.frozen && !this.replica.restoredFromBackup, this.now());
 
@@ -212,6 +223,10 @@ export class SyncEngine {
     if (this.frozen || this.replica.restoredFromBackup) return Promise.reject(new Error("Finish account recovery before editing."));
     return this.replica.write((tx) => queueDiscussionIn(tx, this.services, pageId, threadId, author, action));
   }
+
+  syncTaskChanges = () => (this.running ? this.running.then(() => this.sync()) : this.sync());
+
+  subscribeTasks = (listener: () => void) => this.subscribePersonalProjection(listener);
 
   subscribeDiscussion = (listener: () => void) => this.subscribePersonalProjection(listener);
   subscribeReminders = (listener: () => void) => this.subscribePersonalProjection(listener, true);
@@ -254,7 +269,14 @@ export class SyncEngine {
       ? Promise.resolve([])
       : this.replica.readSnapshot(function* (tx) {
           if (yield* recoveryLocked(tx)) return [];
-          return notSent(yield* readOutbox(tx, true), yield* readFrames(tx));
+          const entries = yield* readOutbox(tx);
+          const catalog = yield* readCatalogState(tx);
+          const frames = yield* readFrames(tx);
+          const trashed = pendingTrashedPages(frames, entries);
+          return notSent(
+            entries.filter(({ command }) => command.type !== "task.check" || (!catalog?.reset && !trashed.has(command.payload.pageId))),
+            frames,
+          );
         });
 
   readNotSentCount = () =>
@@ -324,7 +346,21 @@ export class SyncEngine {
   /** Return null when the live values already satisfy the held intent. */
   async resubmitNotSent(
     id: string,
-    { overwrite = false, expectedResolved, expectedBody }: { overwrite?: boolean; expectedResolved?: boolean; expectedBody?: string } = {},
+    {
+      overwrite = false,
+      expectedResolved,
+      expectedBody,
+      expectedTaskText,
+      expectedTaskChecked,
+      expectedTaskDate,
+    }: {
+      overwrite?: boolean;
+      expectedResolved?: boolean;
+      expectedBody?: string;
+      expectedTaskText?: string;
+      expectedTaskChecked?: boolean;
+      expectedTaskDate?: string | null;
+    } = {},
   ): Promise<string | null> {
     if (this.frozen) throw new Error("Finish account recovery before editing.");
     const { entry, frames } = await this.replica.readSnapshot(function* (tx) {
@@ -333,6 +369,38 @@ export class SyncEngine {
     });
     if (!entry) throw new Error("The edit is no longer available for review.");
     const { command } = entry;
+    if (command.type === "task.check") {
+      if (this.running) await this.running;
+      const session = await this.services.transport.session();
+      const catalog = await this.replica.readSnapshot(readCatalogState);
+      if (!catalog || catalog.reset || catalog.session !== session || !this.personal || !this.supportsTasks())
+        throw new Error("Refresh Tasks before retrying.");
+      const at = new Date(this.now());
+      await this.personal.pullStream({ session, generation: catalog.watermark.incarnation });
+      const { rows } = await this.readTasks();
+      const observed = rows.find((row) => row.id === command.payload.id && row.pageId === command.payload.pageId);
+      const original = entry.effect.task;
+      const repeated = !!(observed && original && differentTaskOccurrence(original, observed.value));
+      if (
+        !observed ||
+        repeated ||
+        observed.value.date !== (expectedTaskDate === undefined ? original?.date : expectedTaskDate) ||
+        observed.value.text !== (expectedTaskText ?? command.payload.text) ||
+        (expectedTaskChecked !== undefined && observed.value.checked !== expectedTaskChecked)
+      ) {
+        if (observed)
+          await this.replica.write(function* (tx) {
+            if (yield* recoveryLocked(tx)) return;
+            yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET review_values = ? WHERE id = ? AND state = 'not_sent'", [
+              JSON.stringify(taskReviewValues(observed.value)),
+              id,
+            ]);
+          });
+        throw new Error(repeated ? "The task already repeated." : "The task changed again. Review it before retrying.");
+      }
+      const intent = { id: observed.id, observed, checked: command.payload.checked, today: command.payload.today ?? taskToday(at) };
+      return this.replica.write((tx) => queueTaskIn(tx, this.services, intent, this.personalDataAvailable, id));
+    }
     if (isInboxCommand(command) && entry.reason === "inbox_unavailable") {
       // Automatic replay will use its original command once discovery permits it.
       await this.sync();
@@ -820,12 +888,19 @@ export class SyncEngine {
       let pulledAfterSend = true;
       let probe: ReturnType<typeof rowAccessProbe> | undefined;
       let probeGeneration: string | undefined;
+      let streamRead = false;
+      let taskWriteSincePull = false;
+      let otherPersonalWriteSincePull = false;
+      let taskPullFailure: { error: unknown } | undefined;
       for (; batches < (singles ? MOBILE_COMMAND_BATCH_MAX + 4 : 4) && !this.frozen; batches++) {
         const state = await this.replica.readSnapshot(readCatalogState);
         const context = { session, generation: state!.watermark.incarnation };
         if (!probe || probeGeneration !== context.generation) {
           probe = rowAccessProbe(this.services.transport, context);
           probeGeneration = context.generation;
+          streamRead = false;
+          taskWriteSincePull = false;
+          otherPersonalWriteSincePull = false;
         }
         const observeTarget = async (entry: Entry) => {
           const id = targetId(entry.command);
@@ -845,7 +920,32 @@ export class SyncEngine {
           }
         };
         const personal = this.services.transport.personal;
-        const batch = await planBatch(this.replica, context, probe, deferred, this.services, observeTarget, singles ? 1 : undefined, personal?.support());
+        let readyTasks: ReadonlySet<string> | undefined;
+        if (this.personal && this.supportsTasks() && !taskPullFailure && (await this.replica.readSnapshot(needsTaskRefresh))) {
+          if (!streamRead || taskWriteSincePull || otherPersonalWriteSincePull) {
+            try {
+              await this.personal.pullStream(context);
+              streamRead = true;
+              taskWriteSincePull = false;
+              otherPersonalWriteSincePull = false;
+            } catch (error) {
+              // Keep draining other routes even when the Tasks preflight cannot reach its stream.
+              taskPullFailure = { error };
+            }
+          }
+          if (!taskPullFailure) readyTasks = await this.replica.write((tx) => reconcileTaskChecks(tx, this.services, context));
+        }
+        const batch = await planBatch(
+          this.replica,
+          context,
+          probe,
+          deferred,
+          this.services,
+          observeTarget,
+          singles ? 1 : undefined,
+          personal?.support(),
+          readyTasks,
+        );
         if (!batch.length || this.frozen) break;
         this.publish({ phase: "sending" });
         try {
@@ -863,6 +963,8 @@ export class SyncEngine {
                 );
           if (!response) throw new ConnectionError("malformed");
           await acknowledge(this.replica, batch, context, response, deferred, this.now(), () => newCommandId(this.services));
+          taskWriteSincePull ||= commands.some(({ type }) => type === "task.check");
+          otherPersonalWriteSincePull ||= commands.some((command) => command.type !== "task.check" && (isPersonalCommand(command) || isTimerCommand(command)));
           pulledAfterSend = false;
         } catch (error) {
           if (!(error instanceof ConnectionError)) throw error;
@@ -895,13 +997,20 @@ export class SyncEngine {
       // receipt maps the local reply to its server ID before either can render twice.
       if (this.personal && !delay && !this.frozen) {
         const catalog = await this.replica.readSnapshot(readCatalogState);
-        if (catalog) await this.personal.pull({ session, generation: catalog.watermark.incarnation });
+        // An applied Task receipt projects its checked state until the next regular stream pull.
+        // Pulling it immediately costs a second batch on every tap.
+        const generation = catalog?.watermark.incarnation;
+        if (generation) {
+          const skipStream = !!taskPullFailure || (generation === probeGeneration && streamRead && !otherPersonalWriteSincePull);
+          await this.personal.pull({ session, generation }, skipStream);
+        }
       }
       if (!delay && !this.frozen && this.services.transport.sidebarProjection?.()) {
         await primePageActionRevisions(this.replica, this.services.transport, session, () => !this.frozen, this.now(), this.recentPageActions).catch(
           () => undefined,
         );
       }
+      if (taskPullFailure) throw taskPullFailure.error;
       this.attempts = 0;
       if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });
       else if (deferred.size) this.publish({ phase: "retry", reason: "receipt_deferred", retryAt: this.now() + 30_000 });

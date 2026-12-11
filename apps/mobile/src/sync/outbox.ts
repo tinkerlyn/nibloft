@@ -7,6 +7,8 @@ import { isTimerCommand, parseTimerCommand, usesTimerSync } from "../plugins/tim
 import { mobilePersonalCommandSchema, mobileTimerPreferences } from "../reuse/personal";
 import { isCommentWrite, isDiscussionCommand, isPersonalCommand } from "./personal/commands";
 import { hasCommentHead, readCommentHead } from "./personal/store";
+import { differentTaskOccurrence } from "../tasks/model";
+import { hasDocumentBody } from "../reuse/sidebar";
 import { isInboxCommand } from "../reminders/model";
 import type { PersonalTransport } from "./personal/wire";
 import {
@@ -103,18 +105,31 @@ export const pendingSyncWork = {
 export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent[] {
   return entries.flatMap((entry) => {
     if (entry.state !== "not_sent" && !(pending(entry) && entry.reason === "clock_skew")) return [];
+    if (entry.command.type === "task.check" && !frames.some((frame) => frame.type === "page" && frame.id === entry.effect.personal?.pageId)) return [];
     const receiptTarget = entry.receipt && "current" in entry.receipt ? entry.receipt.current : undefined;
     const current = {
       ...fieldValues(receiptTarget),
       ...projectedFields(frames, targetId(entry.command)),
       ...entry.review_values,
     };
+    const task = entry.command.type === "task.check" ? entry.effect.task : undefined;
+    const date = current.date;
+    const taskDates =
+      task && (date === null || typeof date === "string")
+        ? {
+            intended: task.date,
+            current: date,
+            repeated: differentTaskOccurrence(task, { date, repeat: typeof current.repeat === "string" ? current.repeat : null }),
+          }
+        : undefined;
     return [
       {
-        command: entry.command,
+        command: entry.command.type === "task.check" ? { ...entry.command, id: entry.id } : entry.command,
         reason: entry.reason!,
         outcome: entry.receipt,
         values: compareEdit(entry.command, entry.base_values, current),
+        ...(entry.command.type === "task.check" && typeof current.taskText === "string" && { currentTaskText: current.taskText }),
+        ...(taskDates && { taskDates }),
         ...(entry.effect.personal && { personal: entry.effect.personal }),
       },
     ];
@@ -208,7 +223,7 @@ export function* enqueueIn(
       : isSidebarCommand(candidate)
         ? mobileSidebarCommandSchema.parse(candidate)
         : mobileCommandSchema.parse(candidate);
-  if (isPersonalCommand(command) && (!(isDiscussionCommand(command) || isInboxCommand(command)) || !effect.personal?.pageId)) {
+  if (isPersonalCommand(command) && (!(isDiscussionCommand(command) || isInboxCommand(command) || command.type === "task.check") || !effect.personal?.pageId)) {
     throw new Error("The personal command needs a supported local scope.");
   }
   const serializedEffect = JSON.stringify({
@@ -305,6 +320,10 @@ async function canReplay(
 
   if (isSidebarCommand(command)) return true;
   switch (command.type) {
+    case "task.check": {
+      const frame = page(command.payload.pageId);
+      return !!frame && pageWritable(frame) && !frame.locked && hasDocumentBody(frame);
+    }
     case "reminder.dismiss":
     case "notification.read": {
       const id = entry.effect.personal?.pageId;
@@ -456,6 +475,7 @@ export async function planBatch(
   observeTarget: (entry: Entry) => Promise<MobileCommandTarget | undefined>,
   limit = MOBILE_COMMAND_BATCH_MAX,
   personalSupport?: ReturnType<PersonalTransport["support"]>,
+  readyTasks?: ReadonlySet<string>,
   replans = 0,
 ): Promise<Dispatch[]> {
   const now = (services.now ?? Date.now)();
@@ -465,10 +485,10 @@ export async function planBatch(
       entries: yield* readOutbox(tx),
       frames: new Map((yield* readFrames(tx)).map((frame) => [frameKey(frame), frame])),
       generationProofs: new Map(
-        (yield* tx.all<CommandProof>("SELECT * FROM sync_command_proofs WHERE generation = ? AND expires_at > ?", [
-          context.generation,
-          now,
-        ])).map((proof) => [proof.id, proof]),
+        (yield* tx.all<CommandProof>("SELECT * FROM sync_command_proofs WHERE generation = ? AND expires_at > ?", [context.generation, now])).map((proof) => [
+          proof.id,
+          proof,
+        ]),
       ),
     };
   });
@@ -493,13 +513,17 @@ export async function planBatch(
     const { command, id } = entry;
     const inbox = isInboxCommand(command);
     const supported =
-      command.type === "reminder.dismiss"
-        ? personalSupport?.reminders
-        : command.type === "notification.read"
-          ? personalSupport?.notifications
-          : personalSupport?.comments;
+      command.type === "task.check"
+        ? personalSupport?.tasks
+        : command.type === "reminder.dismiss"
+          ? personalSupport?.reminders
+          : command.type === "notification.read"
+            ? personalSupport?.notifications
+            : personalSupport?.comments;
     const retryUnavailable = inbox && supported && entry.state === "not_sent" && entry.reason === "inbox_unavailable";
     if ((!pending(entry) && !retryUnavailable) || deferred.has(id)) continue;
+    // A later tap waits while its earlier wire envelope is still in flight.
+    if (command.type === "task.check" && supported && (entry.effect.task?.after || !sameContext(entry, context) || !readyTasks?.has(id))) continue;
     const commentWrite = isCommentWrite(command);
     const lineageChanged = !sameContext(entry, context);
     const rebindComment =
@@ -554,7 +578,16 @@ export async function planBatch(
     }
 
     if (isPersonalCommand(command) && (!supported || (commentWrite && !personalSupport?.commentWrites))) {
-      rejected.set(id, inbox ? "inbox_unavailable" : entry.state === "sent" && !entry.receipt ? "comment_delivery_unconfirmed" : "comments_unavailable");
+      rejected.set(
+        id,
+        inbox
+          ? "inbox_unavailable"
+          : command.type === "task.check"
+            ? "tasks_unavailable"
+            : entry.state === "sent" && !entry.receipt
+              ? "comment_delivery_unconfirmed"
+              : "comments_unavailable",
+      );
       continue;
     }
     if (timer && (personalSupport?.timer === false || (personalSupport?.timerSync === false && usesTimerSync(command)))) {
@@ -603,9 +636,7 @@ export async function planBatch(
       usesTimerSync(command)
         ? entry.wire_command
         : null;
-    let rebased = dependencies.length !== command.dependsOn.length
-      ? { ...entry, command: { ...command, dependsOn: dependencies }, wire_command: null }
-      : entry;
+    let rebased = dependencies.length !== command.dependsOn.length ? { ...entry, command: { ...command, dependsOn: dependencies }, wire_command: null } : entry;
     if (entry.effect.personal?.replyId) continue; // The prerequisite receipt replaces the provisional ID in this queued command.
     if (command.type === "comment.edit" && entry.effect.personal?.awaitBody !== undefined) {
       // Creation and reply receipts describe the thread. Their command IDs are
@@ -629,8 +660,12 @@ export async function planBatch(
       }
       rebased = { ...entry, command: { ...command, base: { body: base } } };
     }
-    if (lineageChanged && timerCanRebind && command.type === "timer.prefs.set" &&
-      (typeof command.base.prefs === "string" || (command.base.prefs && !dependencies.includes(command.base.prefs.commandId)))) {
+    if (
+      lineageChanged &&
+      timerCanRebind &&
+      command.type === "timer.prefs.set" &&
+      (typeof command.base.prefs === "string" || (command.base.prefs && !dependencies.includes(command.base.prefs.commandId)))
+    ) {
       const observedPrefs = (await observeTarget(entry))?.fields.prefs;
       const base = entry.effect.timer?.prefsBase;
       const signed = typeof command.base.prefs === "string" && observedPrefs && revisionBody(command.base.prefs) === revisionBody(observedPrefs.revision);
@@ -765,7 +800,7 @@ export async function planBatch(
     // transaction must invalidate the entire stale plan, including its dependents.
     for (const id of [...rejected.keys(), ...batch.map(({ entry }) => entry.id)]) {
       const entry = byId.get(id)!;
-      if (!isDiscussionCommand(entry.command)) continue;
+      if (!isDiscussionCommand(entry.command) && entry.command.type !== "task.check") continue;
       const [current] = yield* tx.all(
         `SELECT 1 FROM sync_outbox WHERE id = ? AND state = ? AND json(command) = json(?) AND json(effect) = json(?)
           AND json(base_values) = json(?)`,
@@ -773,7 +808,7 @@ export async function planBatch(
       );
       if (!current) return false;
       const pageId = entry.effect.personal?.pageId;
-      if (!rejected.has(id) && pageId && (yield* readCommentHead(tx, pageId))?.unavailable) return false;
+      if (isDiscussionCommand(entry.command) && !rejected.has(id) && pageId && (yield* readCommentHead(tx, pageId))?.unavailable) return false;
     }
     yield* tx.run({ table: "sync_command_proofs" }, "DELETE FROM sync_command_proofs WHERE expires_at <= ?", [now]);
     for (const id of delivered) {
@@ -826,8 +861,8 @@ export async function planBatch(
     return true;
   });
   if (!planned) {
-    if (replans === 3) throw new Error("The discussion changed while preparing commands.");
-    return planBatch(replica, context, probeRow, deferred, services, observeTarget, limit, personalSupport, replans + 1);
+    if (replans === 3) throw new Error("A personal action changed while preparing commands.");
+    return planBatch(replica, context, probeRow, deferred, services, observeTarget, limit, personalSupport, readyTasks, replans + 1);
   }
   return batch.filter(({ entry }) => !cancelled.has(entry.id));
 }
@@ -902,7 +937,8 @@ export async function acknowledge(
         if (decision && newId) {
           const command = { ...dispatch.entry.command, id: newId(), base: { prefs: decision.revision } };
           const effect = { ...dispatch.entry.effect, timer: { prefsBase: decision.prefs } };
-          yield* tx.run(change,
+          yield* tx.run(
+            change,
             "UPDATE sync_outbox SET command = ?, effect = ?, state = 'queued', wire_command = NULL, reason = NULL, receipt = NULL, receipt_visible = 0 WHERE id = ? AND state = 'sent'",
             [JSON.stringify(command), JSON.stringify(effect), id],
           );

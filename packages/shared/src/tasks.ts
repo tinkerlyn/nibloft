@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { dateFromString } from "./dates.js";
+import { currentDateOrder, currentLocale, intlLocale, tIn } from "./i18n/index.js";
 import { shiftDate } from "./views.js";
 
 /**
@@ -64,4 +66,29 @@ export function taskDateGroup(date: string | null, today: string): TaskDateGroup
   if (day === today) return "today";
   if (day <= shiftDate(today, 7)) return "week";
   return "later";
+}
+
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+/** "Tomorrow at 9:00 AM", "Fri, Nov 6", "Jan 5, 2027": a date written in a page. */
+export function formatMentionDate(date: string, now = new Date(), locale = currentLocale(), dateOrder = currentDateOrder()): string {
+  const d = dateFromString(date);
+  const days = Math.round((startOfDay(d) - startOfDay(now)) / 86_400_000);
+  let day: string;
+  if (Math.abs(days) <= 1) {
+    if (typeof Intl.RelativeTimeFormat !== "function") {
+      day = tIn(locale, days === 0 ? "filter.relative.today" : days === -1 ? "filter.relative.yesterday" : "filter.relative.tomorrow");
+    } else {
+      const rel = new Intl.RelativeTimeFormat(intlLocale(locale, dateOrder), { numeric: "auto" }).format(days, "day");
+      day = rel.charAt(0).toUpperCase() + rel.slice(1);
+    }
+  } else {
+    const sameYear = d.getFullYear() === now.getFullYear();
+    day = d.toLocaleDateString(
+      intlLocale(locale, dateOrder),
+      sameYear ? { weekday: "short", day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" },
+    );
+  }
+  if (!date.includes("T")) return day;
+  return tIn(locale, "date.atTime", { day, time: d.toLocaleTimeString(intlLocale(locale, dateOrder), { hour: "2-digit", minute: "2-digit" }) });
 }

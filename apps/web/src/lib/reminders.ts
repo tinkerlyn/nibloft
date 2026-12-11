@@ -1,28 +1,9 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { appName, dateFromString, intlLocale, t, type Reminder } from "@nibloft/shared";
+import { appName, formatMentionDate, t, type Reminder } from "@nibloft/shared";
 import { api } from "./api";
 
-const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-
-/** "Tomorrow at 9:00 AM", "Fri, Nov 6", "Jan 5, 2027": a date written in a page. */
-export function formatMentionDate(date: string, now = new Date()): string {
-  const d = dateFromString(date);
-  const days = Math.round((startOfDay(d) - startOfDay(now)) / 86_400_000);
-  let day: string;
-  if (Math.abs(days) <= 1) {
-    const rel = new Intl.RelativeTimeFormat(intlLocale(), { numeric: "auto" }).format(days, "day");
-    day = rel.charAt(0).toUpperCase() + rel.slice(1);
-  } else {
-    const sameYear = d.getFullYear() === now.getFullYear();
-    day = d.toLocaleDateString(
-      intlLocale(),
-      sameYear ? { weekday: "short", day: "numeric", month: "short" } : { day: "numeric", month: "short", year: "numeric" },
-    );
-  }
-  if (!date.includes("T")) return day;
-  return t("date.atTime", { day, time: d.toLocaleTimeString(intlLocale(), { hour: "2-digit", minute: "2-digit" }) });
-}
+export { formatMentionDate } from "@nibloft/shared";
 
 /** How a reminder is set, in words: "15 minutes before", "On the day (9:00)". */
 export function reminderLabel(minutes: number, withTime: boolean): string {

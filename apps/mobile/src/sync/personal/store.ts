@@ -6,7 +6,13 @@ import { readCatalogState } from "../catalog";
 import type { CommandContext } from "../types";
 import type { PersonalThread } from "./wire";
 
-export type PersonalState = { session: string; cursor: MobilePersonalPage["cursor"]; limited: MobilePersonalLimit[] };
+export type PersonalState = {
+  session: string;
+  cursor: MobilePersonalPage["cursor"];
+  limited: MobilePersonalLimit[];
+  fetchedAt?: number;
+  tasksTruncated?: boolean;
+};
 export type CommentHead = {
   page_id: string;
   unavailable: number;
@@ -23,7 +29,10 @@ const outbox = { table: "sync_outbox" };
 
 export function* readPersonalState(tx: ReadTransaction): Task<PersonalState | undefined> {
   const [row] = yield* tx.all<{ session: string; cursor: string; limited: string }>("SELECT session, cursor, limited FROM personal_sync");
-  if (row) return { session: row.session, cursor: JSON.parse(row.cursor), limited: JSON.parse(row.limited) };
+  if (row) {
+    const { fetchedAt, tasksTruncated, ...cursor } = JSON.parse(row.cursor) as PersonalState["cursor"] & Pick<PersonalState, "fetchedAt" | "tasksTruncated">;
+    return { session: row.session, cursor, limited: JSON.parse(row.limited), fetchedAt, tasksTruncated };
+  }
 }
 
 export function* readPersonalFrames(tx: ReadTransaction, kind?: MobilePersonalFrame["kind"], pageId?: string): Task<MobilePersonalFrame[]> {
@@ -41,22 +50,41 @@ export function* writePersonalBatch(
   upserts: MobilePersonalFrame[],
 ): Task<void> {
   if (!previous) yield* tx.run(frames, "DELETE FROM personal_frames");
-  for (const { kind, id } of removed) yield* tx.run(frames, "DELETE FROM personal_frames WHERE kind = ? AND id = ?", [kind, id]);
+  const replacements = new Set(upserts.filter(({ kind }) => kind === "task").map(({ id }) => id));
+  for (const { kind, id } of removed) {
+    // Older servers omit positions. Keep the existing task's rowid under a delta replacement.
+    if (kind !== "task" || !replacements.has(id)) yield* tx.run(frames, "DELETE FROM personal_frames WHERE kind = ? AND id = ?", [kind, id]);
+  }
   for (const frame of upserts) {
     // The page index uses an empty key for account-wide frames. The frame keeps its wire value.
-    yield* tx.run(frames, "INSERT OR REPLACE INTO personal_frames VALUES (?, ?, ?, ?)", [frame.kind, frame.id, frame.pageId ?? "", JSON.stringify(frame)]);
+    yield* tx.run(
+      frames,
+      `INSERT INTO personal_frames VALUES (?, ?, ?, ?)
+      ON CONFLICT(kind, id) DO UPDATE SET page_id = excluded.page_id, frame = excluded.frame`,
+      [frame.kind, frame.id, frame.pageId ?? "", JSON.stringify(frame)],
+    );
   }
-  if (!previous || state.cursor.position !== previous.cursor.position || JSON.stringify(state.limited) !== JSON.stringify(previous.limited)) {
+  if (
+    !previous ||
+    state.cursor.position !== previous.cursor.position ||
+    state.fetchedAt !== previous.fetchedAt ||
+    state.tasksTruncated !== previous.tasksTruncated ||
+    JSON.stringify(state.limited) !== JSON.stringify(previous.limited)
+  ) {
     yield* tx.run(sync, "INSERT OR REPLACE INTO personal_sync VALUES (1, ?, ?, ?)", [
       state.session,
-      JSON.stringify(state.cursor),
+      JSON.stringify({ ...state.cursor, fetchedAt: state.fetchedAt, tasksTruncated: state.tasksTruncated }),
       JSON.stringify(state.limited),
     ]);
   }
   yield* tx.run(
     outbox,
     `DELETE FROM sync_outbox WHERE state = 'applied'
-    AND json_extract(command, '$.type') IN ('reminder.dismiss', 'notification.read')`,
+    AND (json_extract(command, '$.type') IN ('reminder.dismiss', 'notification.read')
+      OR (json_extract(command, '$.type') = 'task.check' AND NOT EXISTS (
+        SELECT 1 FROM sync_outbox successor WHERE successor.state = 'queued'
+        AND json_extract(successor.effect, '$.task.after') = sync_outbox.id
+      )))`,
   );
 }
 
@@ -165,6 +193,9 @@ export function* scrubPersonal(tx: WriteTransaction): Task<void> {
 
 export function* removePersonalPage(tx: WriteTransaction, pageId: string): Task<void> {
   yield* pageUnavailable(tx, pageId);
+  yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE json_extract(command, '$.type') = 'task.check' AND json_extract(effect, '$.personal.pageId') = ?", [
+    pageId,
+  ]);
   yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') = ?", [pageId]);
   const result = yield* tx.run(frames, "DELETE FROM personal_frames WHERE page_id = ?", [pageId]);
   // The committed cursor expects the exact old fingerprint set.

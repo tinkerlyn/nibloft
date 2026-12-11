@@ -26,6 +26,8 @@ export function fieldValues(target?: Pick<MobileCommandTarget, "fields">): Field
 
 export function editedValues(command: JournalCommand, base: FieldValues): FieldValues {
   switch (command.type) {
+    case "task.check":
+      return { checked: command.payload.checked };
     case "comment.resolve":
       return { resolved: command.payload.resolved };
     case "comment.edit":

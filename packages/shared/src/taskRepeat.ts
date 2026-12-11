@@ -1,3 +1,4 @@
+import { currentLocale, intlLocale, tIn } from "./i18n/index.js";
 import { dayString } from "./dates.js";
 
 /**
@@ -96,4 +97,24 @@ export function nextTaskDay(repeat: TaskRepeat, from: string): string {
     case "y":
       return addMonths(from, 12 * n, d);
   }
+}
+
+/** A weekday's name, 0 = Sunday, in the interface language. */
+export function weekdayName(day: number, width: "long" | "short" = "long", locale = currentLocale()) {
+  // 2023-01-01 was a Sunday.
+  return new Date(Date.UTC(2023, 0, 1 + day)).toLocaleDateString(intlLocale(locale), { weekday: width, timeZone: "UTC" });
+}
+
+/** "Every week", "Every 2 weeks on Monday and Thursday", "Every month on the 10th": how a to-do repeats, in words. */
+export function taskRepeatLabel(repeat: TaskRepeat, locale = currentLocale()): string {
+  const key = { d: "task.repeatDays", w: "task.repeatWeeks", m: "task.repeatMonths", y: "task.repeatYears" } as const;
+  const every = tIn(locale, key[repeat.unit], { count: repeat.every });
+  if (repeat.unit === "w" && repeat.weekdays.length) {
+    // Monday first.
+    const days = [...repeat.weekdays].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => weekdayName(d, "long", locale));
+    const labels = typeof Intl.ListFormat === "function" ? new Intl.ListFormat(intlLocale(locale), { type: "conjunction" }).format(days) : days.join(", ");
+    return tIn(locale, "task.repeatOnDays", { every, days: labels });
+  }
+  if (repeat.unit === "m" && repeat.monthDay) return tIn(locale, "task.repeatOnMonthDay", { every, day: repeat.monthDay });
+  return every;
 }

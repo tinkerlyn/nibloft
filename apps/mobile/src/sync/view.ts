@@ -124,6 +124,12 @@ function overlay(frames: MobileCatalogEntry[], entries: Entry[]) {
   return pages;
 }
 
+export function pendingTrashedPages(frames: MobileCatalogEntry[], entries: Entry[]) {
+  if (!entries.some(({ command }) => command.type === "page.trash")) return new Set<string>();
+  const pages = overlay(frames, entries);
+  return projectPageActions(frames, pages, entries).trashed;
+}
+
 function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, commands: Entry[] = []): PageTree {
   const lifecycle = projectPageActions(frames, pages, commands);
   const spaces = frames.filter((frame): frame is SpaceFrame => frame.type === "space").sort((a, b) => a.order - b.order);

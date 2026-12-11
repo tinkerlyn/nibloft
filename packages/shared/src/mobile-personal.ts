@@ -72,7 +72,7 @@ export type MobilePersonalTimer = {
   target: MobileCommandTarget;
 };
 export type MobilePersonalItem =
-  | (Item<"task", TaskEntry> & Editable)
+  | (Item<"task", TaskEntry> & Editable & { order?: { updatedAt: number; position: number } })
   | (Item<"reminder", Reminder> & Editable & { tieOrder?: number })
   | (Item<"thread", Thread> & Editable)
   | (Item<"comment", CommentInfo & { threadId: string }> & Editable)
@@ -88,6 +88,7 @@ export type MobilePersonalPage = {
   changes: MobilePersonalOperation[];
   limited: MobilePersonalLimit[];
   reminderBadge?: number;
+  tasksTruncated?: boolean;
 };
 
 const comment = z.object({
@@ -158,6 +159,7 @@ const personalFrame = z.discriminatedUnion("kind", [
     ...frame,
     kind: z.literal("task"),
     target,
+    order: z.object({ updatedAt: z.int().nonnegative(), position: z.int().nonnegative() }).optional(),
     value: z.object({
       ...pageLabel,
       workspaceId: z.string(),
@@ -198,6 +200,7 @@ const personalFrame = z.discriminatedUnion("kind", [
 export const mobilePersonalPageSchema: z.ZodType<MobilePersonalPage> = z.object({
   cursor: mobilePersonalCursor,
   more: z.boolean(),
+  tasksTruncated: z.boolean().optional(),
   limited: z.array(z.object({ category: z.enum(MOBILE_PERSONAL_CATEGORIES), reason: z.literal("projection_limit") })).max(4),
   changes: z
     .array(

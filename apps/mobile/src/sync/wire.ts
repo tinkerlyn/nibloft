@@ -53,6 +53,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           pages: !!personal?.commentPages,
           comments: !!personal?.comments,
           commentWrites: personal?.commentWrites === true && personal.comments === true && personal.commentPages === true,
+          tasks: personal?.tasks,
           reminders: personal?.reminders,
           notifications: personal?.notifications,
           timer: personal && (personal.timer === true || personal.timerSync === true),

@@ -22,6 +22,39 @@ function location(catalog: Catalog, value: Value | undefined, t: Translate) {
 
 export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Catalog, t: Translate, format?: FailureFormat) {
   const { command, values, reason, outcome, personal } = record;
+  if (command.type === "task.check") {
+    const page = catalog.pages.get(command.payload.pageId);
+    const repeated = !!page && "taskDates" in record && record.taskDates?.repeated;
+    return {
+      title: page ? pageTitle(page, t) : t("tasks.title"),
+      label: t(command.payload.checked ? "mobileTasks.complete" : "mobileTasks.reopen"),
+      intent: page ? command.payload.text : undefined,
+      current: page && "currentTaskText" in record ? record.currentTaskText : undefined,
+      message: t(
+        repeated
+          ? "mobileTasks.alreadyRepeated"
+          : reason === "locked"
+            ? "error.pageLocked"
+            : reason === "access_changed" || reason === "no_permission"
+              ? "tasks.readOnly"
+              : reason === "tasks_unavailable"
+                ? "mobileTasks.unavailable"
+                : reason === "task_not_listed"
+                  ? "mobileTasks.notListed"
+                  : reason === "clock_skew"
+                    ? "mobileAccount.checkClock"
+                    : "tasks.changed",
+      ),
+      canRetry:
+        !!page &&
+        !repeated &&
+        !page.locked &&
+        (page.role === "full" || page.role === "editor") &&
+        reason !== "target_deleted" &&
+        reason !== "tasks_unavailable",
+      copyText: undefined,
+    };
+  }
   if (isInboxCommand(command)) {
     const page = personal && catalog.pages.get(personal.pageId);
     return {

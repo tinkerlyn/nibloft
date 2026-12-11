@@ -100,7 +100,7 @@ export class PersonalReplica {
     };
   }
 
-  async pull(context: CommandContext) {
+  async pull(context: CommandContext, skipStream = false) {
     const support = this.transport.support();
     let pageError: unknown;
     let priority: Set<string> | undefined;
@@ -111,7 +111,7 @@ export class PersonalReplica {
         pageError = error;
       }
     }
-    if (support.stream) await this.pullStream(context);
+    if (support.stream && !skipStream) await this.pullStream(context);
     if (pageError) throw pageError;
     if (priority) await this.pullBackfill(context, priority);
   }
@@ -134,7 +134,7 @@ export class PersonalReplica {
     this.backfillRetryAt = 0;
   }
 
-  private async pullStream(context: CommandContext) {
+  async pullStream(context: CommandContext) {
     const { state, frames } = await this.replica.readSnapshot(function* (tx) {
       return { state: yield* readPersonalState(tx), frames: yield* readPersonalFrames(tx) };
     });
@@ -157,9 +157,9 @@ export class PersonalReplica {
     }
   }
 
-  private async applyBatch(context: CommandContext, previous: MobilePersonalFrame[], state?: PersonalState) {
+  private async applyBatch(context: CommandContext, previous: MobilePersonalFrame[], state: PersonalState | undefined) {
     const { session, generation } = context;
-    const timer = this.transport.support().timerSync;
+    const { timerSync: timer, tasks } = this.transport.support();
     const flags = timer ? { includeTimer: true as const } : {};
     let page = state
       ? await this.transport.changes({ cursor: state.cursor, baseline: baseline(previous), ...flags }, session)
@@ -169,6 +169,7 @@ export class PersonalReplica {
     const upserts = new Map<string, MobilePersonalFrame>();
     const seen = new Set<string>();
     const limited = page.limited;
+    let tasksTruncated = page.tasksTruncated;
     for (;;) {
       if (!this.active()) throw new ConnectionError("cancelled");
       if (page.cursor.generation !== generation) throw refreshGeneration();
@@ -191,6 +192,7 @@ export class PersonalReplica {
       if (!page.changes.length) throw new ConnectionError("malformed");
       seen.add(page.cursor.position);
       page = await (state ? this.transport.changes({ cursor: page.cursor }, session) : this.transport.snapshot({ cursor: page.cursor }, session));
+      tasksTruncated = page.tasksTruncated ?? tasksTruncated;
     }
     const kept = new Set(previous.map(frameKey));
     for (const frame of removed) kept.delete(frameKey(frame));
@@ -203,9 +205,10 @@ export class PersonalReplica {
     const previousTimer = previous.find((frame) => frame.kind === "timer");
     const timerFrame = upserts.get(timerKey) ?? (kept.has(timerKey) ? previousTimer : undefined);
     if (timerFrame && !timerClock) throw new ConnectionError("malformed");
+    const fetchedAt = tasks ? this.now() : undefined;
     await this.replica.write(function* (tx) {
       yield* assertPersonalContext(tx, context, active);
-      yield* writePersonalBatch(tx, { session, cursor: page.cursor, limited }, state, removed, [...upserts.values()]);
+      yield* writePersonalBatch(tx, { session, cursor: page.cursor, limited, fetchedAt, tasksTruncated }, state, removed, [...upserts.values()]);
       if (timerFrame?.kind === "timer" && timerClock) yield* applyTimerFrame(tx, timerFrame, context, timerClock);
       else if (timer || previousTimer || !state) {
         const current = yield* readTimer(tx);

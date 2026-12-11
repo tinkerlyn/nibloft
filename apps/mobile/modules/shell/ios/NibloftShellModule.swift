@@ -86,6 +86,13 @@ public final class NibloftShellModule: Module {
       }
     }
 
+    View(TaskKeysView.self) {
+      Events("onTaskKey")
+      AsyncFunction("focus") { (view: TaskKeysView) in
+        if view.window != nil { _ = view.becomeFirstResponder() }
+      }.runOnQueue(.main)
+    }
+
     View(SearchGlyphView.self) {
       Prop("symbol") { (view: SearchGlyphView, value: String) in
         view.glyph.image = UIImage(systemName: value)

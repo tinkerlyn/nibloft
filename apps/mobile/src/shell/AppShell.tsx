@@ -25,6 +25,8 @@ import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { notifications } from "../../modules/notifications";
 import { presentationTarget } from "../notifications/delivery";
 import { openNotificationTarget, useNotificationTarget } from "../notifications/navigation";
+import { formatMentionDate } from "../reuse/tasks";
+import { TasksView } from "../tasks/TasksView";
 import { ReminderInbox } from "../reminders/ReminderInbox";
 import { connection, partitionId } from "../connection/runtime";
 import type { AccountConnection, ServerProfile } from "../connection/types";
@@ -1045,6 +1047,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           {replica.held.map((record) => {
             const { command } = record;
             const write = isCommentWrite(command);
+            const readableTask = command.type === "task.check" && catalog.pages.has(command.payload.pageId);
+            const taskChecked = readableTask ? record.values.checked?.current : undefined;
+            const taskState = typeof taskChecked === "boolean" ? t(taskChecked ? "mobileTasks.currentChecked" : "mobileTasks.currentUnchecked") : undefined;
+            const taskDates = readableTask ? record.taskDates : undefined;
+            const dueLabel = (date: string | null) =>
+              date ? formatMentionDate(date, new Date(), presentation.locale, presentation.dateOrder) : t("tasks.group.none");
+            const intendedDue = taskDates && t("mobileTasks.intendedDue", { date: dueLabel(taskDates.intended) });
+            const currentDue = taskDates && t("mobileTasks.currentDue", { date: dueLabel(taskDates.current) });
             const { title, label, intent, current, message, canRetry, copyText } = describeNotSent(
               databaseFailures.get(command.id) ?? record,
               catalog,
@@ -1058,6 +1068,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 <Text style={foreground}>{message}</Text>
                 {intent && <Text style={foreground}>{intent}</Text>}
                 {current && current !== intent && <Text style={foreground}>{current}</Text>}
+                {taskState && <Text style={foreground}>{taskState}</Text>}
+                {intendedDue && <Text style={foreground}>{intendedDue}</Text>}
+                {currentDue && <Text style={foreground}>{currentDue}</Text>}
                 {canRetry &&
                   (!write || replica.engine?.supportsCommentWrites()) &&
                   button(
@@ -1065,6 +1078,28 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                     () => {
                       if (record.reason === "clock_skew") {
                         replica.send();
+                        return;
+                      }
+                      if (command.type === "task.check" && record.currentTaskText !== undefined) {
+                        Alert.alert(
+                          t("surfaceSync.retry"),
+                          [record.currentTaskText || t("common.untitled"), taskState, currentDue].filter(Boolean).join("\n"),
+                          [
+                            { text: t("common.cancel"), style: "cancel" },
+                            {
+                              text: t("surfaceSync.retry"),
+                              onPress: () =>
+                                void replica.engine
+                                  ?.resubmitNotSent(command.id, {
+                                    expectedTaskText: record.currentTaskText,
+                                    expectedTaskChecked: typeof taskChecked === "boolean" ? taskChecked : undefined,
+                                    expectedTaskDate: taskDates?.current,
+                                  })
+                                  .then(replica.send)
+                                  .catch(editError),
+                            },
+                          ],
+                        );
                         return;
                       }
                       if (command.type === "comment.edit" && current !== undefined) {
@@ -1226,6 +1261,21 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (target.type === "destination" && target.id === "reminders") {
       return (
         <ReminderInbox key={key} account={account.identity} open={(id) => go({ type: "page", id })} contentStyle={styles.content} accessibilityLabel={label} />
+      );
+    }
+    if (target.type === "destination" && target.id === "tasks") {
+      return (
+        <TasksView
+          key={key}
+          engine={replica.engine}
+          supported={server?.descriptor.operations.personal?.tasks === true}
+          needsSignIn={account.state === "needs_sign_in"}
+          available={["online", "offline", "connecting"].includes(account.state) && !account.recoveryPending && !account.deletionIntent}
+          offline={replica.offline}
+          spaces={replica.tree.spaces.map(({ space }) => space)}
+          open={(id, locator) => go({ type: "page", id, locator })}
+          contentStyle={styles.content}
+        />
       );
     }
     return databaseBody(target) ?? (

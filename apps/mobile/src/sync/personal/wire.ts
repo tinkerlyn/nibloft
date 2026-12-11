@@ -19,7 +19,17 @@ type PageRequest = { incarnation: string; id: string; cursor?: string };
 export type PersonalThread = ReturnType<typeof mobilePersonalCommentPageResult.parse>["threads"][number];
 
 export interface PersonalTransport {
-  support(): { stream: boolean; pages: boolean; comments: boolean; commentWrites?: boolean; reminders?: boolean; notifications?: boolean; timer?: boolean; timerSync?: boolean };
+  support(): {
+    stream: boolean;
+    pages: boolean;
+    comments: boolean;
+    commentWrites?: boolean;
+    tasks?: boolean;
+    reminders?: boolean;
+    notifications?: boolean;
+    timer?: boolean;
+    timerSync?: boolean;
+  };
   revalidateTimer?(): Promise<unknown>;
   snapshot(input: StreamRequest, session: string): Promise<PersonalStreamPage>;
   changes(input: StreamRequest & { cursor: Cursor; baseline?: string }, session: string): Promise<PersonalStreamPage>;

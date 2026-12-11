@@ -68,6 +68,7 @@ export function projectPageActions(frames: MobileCatalogEntry[], pages: Map<stri
   }
   return {
     pendingTrash,
+    trashed,
     favorites: [...favoriteIds].flatMap((id) => pages.get(id) ?? []),
     sidebar: sidebar && trash ? { ...sidebar, trash: { ...trash, pages: trash.pages.filter((page) => !restoring.has(page.id)) } } : sidebar,
   };

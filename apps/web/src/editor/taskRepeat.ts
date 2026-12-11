@@ -4,26 +4,9 @@ import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Mapping, ReplaceStep } from "@tiptap/pm/transform";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import { dayString, intlLocale, nextTaskDay, parseTaskRepeat, reminderTime, t, type TaskRepeat } from "@nibloft/shared";
+import { dayString, nextTaskDay, parseTaskRepeat, reminderTime, taskRepeatLabel, type TaskRepeat } from "@nibloft/shared";
 
-/** A weekday's name, 0 = Sunday, in the interface language. */
-export function weekdayName(day: number, width: "long" | "short" = "long") {
-  // 2023-01-01 was a Sunday.
-  return new Date(Date.UTC(2023, 0, 1 + day)).toLocaleDateString(intlLocale(), { weekday: width, timeZone: "UTC" });
-}
-
-/** "Every week", "Every 2 weeks on Monday and Thursday", "Every month on the 10th": how a to-do repeats, in words. */
-export function taskRepeatLabel(repeat: TaskRepeat): string {
-  const key = { d: "task.repeatDays", w: "task.repeatWeeks", m: "task.repeatMonths", y: "task.repeatYears" } as const;
-  const every = t(key[repeat.unit], { count: repeat.every });
-  if (repeat.unit === "w" && repeat.weekdays.length) {
-    // Monday first.
-    const days = [...repeat.weekdays].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => weekdayName(d));
-    return t("task.repeatOnDays", { every, days: new Intl.ListFormat(intlLocale(), { type: "conjunction" }).format(days) });
-  }
-  if (repeat.unit === "m" && repeat.monthDay) return t("task.repeatOnMonthDay", { every, day: repeat.monthDay });
-  return every;
-}
+export { taskRepeatLabel, weekdayName } from "@nibloft/shared";
 
 /**
  * To-dos, with how they repeat (`repeat`, see parseTaskRepeat) and, once checked, the day they uncheck (`repeatAt`).
