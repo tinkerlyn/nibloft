@@ -420,7 +420,9 @@ $client.close();`,
 it("applies the operator migration on the current journal and on older installations with S16 arriving later", () => {
   const operatorSlot = "0030_s17_operator_admission";
   const journal = readMobileMigrationJournal(mobileDir);
-  expect(journal.slice(-2)).toEqual([spaceAdminSlot, operatorSlot]);
+  const operatorIndex = journal.indexOf(operatorSlot);
+  expect(journal.slice(operatorIndex - 1, operatorIndex + 1)).toEqual([spaceAdminSlot, operatorSlot]);
+  const laterSlots = journal.slice(operatorIndex + 1);
   const stage = (name: string, excluded: string[]) => {
     const target = path.join(dir, name);
     fs.cpSync(mobileDir, target, { recursive: true, filter: (source) => !excluded.some((slot) => path.basename(source).startsWith(slot)) });
@@ -428,8 +430,8 @@ it("applies the operator migration on the current journal and on older installat
     return target;
   };
   const columns = (db: Database.Database, table: string) => (db.pragma(`table_info(${table})`) as { name: string }[]).map(({ name }) => name);
-  const old = stage("before-operator", [spaceAdminSlot, operatorSlot]);
-  const preview = stage("operator-preview", [spaceAdminSlot]);
+  const old = stage("before-operator", [spaceAdminSlot, operatorSlot, ...laterSlots]);
+  const preview = stage("operator-preview", [spaceAdminSlot, ...laterSlots]);
   migrate(drizzle(sqlite), { migrationsFolder: migrations });
   migrateMobile(sqlite, old, { strict: true });
   expect(columns(sqlite, "mobile_step_up_grants")).not.toContain("request_digest");
@@ -437,14 +439,15 @@ it("applies the operator migration on the current journal and on older installat
   expect(columns(sqlite, "mobile_step_up_grants")).toEqual(expect.arrayContaining(["request_route", "request_digest"]));
   migrateMobile(sqlite, mobileDir, { strict: true });
   migrateMobile(sqlite, mobileDir, { strict: true });
-  const sequence = (db: Database.Database) => db.prepare("SELECT tag FROM _nibloft_mobile_migrations ORDER BY rowid").pluck().all();
-  expect(sequence(sqlite).slice(-2)).toEqual([operatorSlot, spaceAdminSlot]);
+  const sequence = (db: Database.Database) =>
+    db.prepare("SELECT tag FROM _nibloft_mobile_migrations WHERE tag IN (?, ?) ORDER BY rowid").pluck().all(spaceAdminSlot, operatorSlot);
+  expect(sequence(sqlite)).toEqual([operatorSlot, spaceAdminSlot]);
 
   const fresh = new Database(":memory:");
   try {
     migrate(drizzle(fresh), { migrationsFolder: migrations });
     migrateMobile(fresh, mobileDir, { strict: true });
-    expect(sequence(fresh).slice(-2)).toEqual([spaceAdminSlot, operatorSlot]);
+    expect(sequence(fresh)).toEqual([spaceAdminSlot, operatorSlot]);
     expect(columns(fresh, "mobile_step_up_flows")).toEqual(expect.arrayContaining(["request_route", "request_digest", "request_effect"]));
   } finally {
     fresh.close();
