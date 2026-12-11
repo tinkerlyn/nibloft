@@ -1,4 +1,4 @@
-import { documentEntries } from "../search/document";
+import { indexableDocument } from "../search/document";
 import { finishSearchPurges, indexDocumentEntries } from "../search/indexing";
 import { ConnectionError } from "../connection/errors";
 import { ReplicaError, type Replica, type Task, type WriteTransaction } from "../storage";
@@ -571,7 +571,7 @@ export class DownloadQueue {
     const size = adapter.bytes(result);
     if (!result.version || !Number.isSafeInteger(size) || size < 0 || !adapter.verify(result)) throw new DownloadFailure("integrity");
     guard();
-    const entries = kind === "document" ? documentEntries(result.bytes) : undefined;
+    const entries = kind === "document" ? indexableDocument(result.bytes) : undefined;
     try {
       await this.reserve(key, input.pageId, Math.max(0, size - (state?.bodyBytes ?? 0)), size);
     } catch (error) {
@@ -585,7 +585,7 @@ export class DownloadQueue {
         bytes = ?, body_estimate = ?, dependencies = ?, required_assets = ?, manifest_due = 1, manifest_retry_at = 0, attempts = 0, retry_at = 0, reason = NULL WHERE page_id = ?`,
         [result.version, result.bytes, size, size, JSON.stringify(result.dependencies), JSON.stringify(result.requiredAssets), input.pageId],
       );
-      if (entries) yield* indexDocumentEntries(tx, input.pageId, entries);
+      if (entries) yield* indexDocumentEntries(tx, input.pageId, entries.passages, entries.targets);
     };
   }
 

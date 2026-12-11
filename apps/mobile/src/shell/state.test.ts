@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { layoutClass } from "../design/tokens";
-import { columnModes, escapeShell, initialHistory, sidebarToggle, step, visit } from "./state";
+import { canOpenTarget, columnModes, escapeShell, initialHistory, sidebarToggle, step, visit } from "./state";
 
 it("collapses inspector, sidebar and detail in the specified order and restores window preferences", () => {
   expect(columnModes(layoutClass(1220), true, false, true, false)).toEqual({ sidebar: "docked", inspector: "docked" });
@@ -42,4 +42,13 @@ it("keeps independent histories, reclicks the current page and prunes the forwar
   expect(visit(step(result, -1), third).entries).toEqual([initialHistory.entries[0], first, third]);
   expect(initialHistory.current).toBe(0);
   expect(initialHistory.entries).toHaveLength(1);
+});
+
+it("admits discovery destinations only to known members, keeping ordinary page routes open", () => {
+  for (const id of ["library", "graph"]) {
+    expect(canOpenTarget({ type: "destination", id }, false)).toBe(false);
+    expect(canOpenTarget({ type: "destination", id }, true)).toBe(true);
+    expect(canOpenTarget({ type: "page", id }, false)).toBe(true);
+  }
+  expect(canOpenTarget({ type: "destination", id: "home" }, false)).toBe(true);
 });

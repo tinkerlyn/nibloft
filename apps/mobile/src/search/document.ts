@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { documentTargets } from "../library/document";
 import { drawingText, linkCards } from "../reuse/content";
 import { DOCUMENT_FIELD } from "../reuse/document";
 
@@ -25,12 +26,16 @@ function relativeRef(node: Y.XmlElement) {
 
 /** Project the downloaded Yjs body with the search text rules in the server's prosemirrorToText. */
 export function documentEntries(bytes: Uint8Array): DocumentPassage[] {
+  return indexableDocument(bytes).passages;
+}
+
+export function indexableDocument(bytes: Uint8Array): { passages: DocumentPassage[]; targets: string[] } {
   const doc = new Y.Doc();
   try {
     try {
       Y.applyUpdate(doc, bytes);
     } catch {
-      return [];
+      return { passages: [], targets: [] };
     }
     const passages: DocumentPassage[] = [];
     const keys = new Set<string>();
@@ -99,7 +104,7 @@ export function documentEntries(bytes: Uint8Array): DocumentPassage[] {
     for (const node of doc.getXmlFragment(DOCUMENT_FIELD).toArray()) {
       if (node instanceof Y.XmlElement) passage(node);
     }
-    return passages.filter(({ parts }) => parts.length);
+    return { passages: passages.filter(({ parts }) => parts.length), targets: documentTargets(doc) };
   } finally {
     doc.destroy();
   }

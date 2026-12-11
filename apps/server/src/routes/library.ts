@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { inArray } from "drizzle-orm";
-import type { LibraryPage, PageGraph } from "@nibloft/shared";
+import { documentLinkedIds, type LibraryPage, type PageGraph } from "@nibloft/shared";
 import type { Db } from "../db/index.js";
 import { pages, users, workspaces } from "../db/schema.js";
 import { requireUser } from "../http.js";
@@ -27,18 +27,6 @@ export function readablePages(db: Db, userId: string): PageMeta[] {
   if (home) byId.delete(home);
   // With a personal token: its spaces only.
   return [...byId.values()].filter((p) => scopeAllows(p.workspaceId));
-}
-
-const PAGE_HREF = /\/page\/([0-9a-f-]{36})/g;
-
-/** The pages a page's content links to or mentions. */
-function linkedIds(node: ProseMirrorNode, found = new Set<string>()): Set<string> {
-  if ((node.type === "pageLink" || node.type === "pageMention") && typeof node.attrs?.pageId === "string") found.add(node.attrs.pageId);
-  for (const m of node.marks ?? []) {
-    if (m.type === "link" && typeof m.attrs?.href === "string") for (const [, id] of m.attrs.href.matchAll(PAGE_HREF)) found.add(id!);
-  }
-  for (const c of node.content ?? []) linkedIds(c, found);
-  return found;
 }
 
 /** "All pages" and the graph of the links between them. */
@@ -106,7 +94,7 @@ export const libraryRoutes: FastifyPluginAsync = async (app) => {
         .all();
       for (const row of rows) {
         if (!row.content) continue;
-        for (const target of linkedIds(row.content as ProseMirrorNode)) {
+        for (const target of documentLinkedIds(row.content as ProseMirrorNode)) {
           // A subpage's link in its parent is already its "child" line.
           if (target === row.id || !ids.has(target) || seen.has(`${row.id} ${target}`)) continue;
           seen.add(`${row.id} ${target}`);

@@ -5,7 +5,7 @@ import type {} from "@fastify/websocket";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
 import type { WebSocket } from "ws";
-import { atLeast, drawingText, linkCards } from "@nibloft/shared";
+import { atLeast, prosemirrorToText, type ProseMirrorNode } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pageSnapshots } from "./db/schema.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
@@ -21,15 +21,9 @@ import { closeDeviceTransport, createMobileCollabAccess, isDeviceCollabRequest, 
 /** Name of the Y.XmlFragment holding the page body (TipTap's default). */
 export const CONTENT_FIELD = "default";
 
-type CollabContext = { userId: string; device?: undefined } | { userId?: undefined; device: DeviceCollabSocket };
+export { prosemirrorToText, type ProseMirrorNode };
 
-export interface ProseMirrorNode {
-  type: string;
-  text?: string;
-  attrs?: Record<string, unknown>;
-  marks?: { type: string; attrs?: Record<string, unknown> }[];
-  content?: ProseMirrorNode[];
-}
+type CollabContext = { userId: string; device?: undefined } | { userId?: undefined; device: DeviceCollabSocket };
 
 /** Converts the Yjs representation written by y-prosemirror back to ProseMirror JSON, without needing the editor schema. */
 function yToJson(item: Y.XmlElement | Y.XmlText | Y.XmlFragment): ProseMirrorNode[] {
@@ -107,31 +101,6 @@ export function setProsemirrorJSON(doc: Y.Doc, json: ProseMirrorNode, field = CO
     fragment.delete(0, fragment.length);
     fillY(fragment, json.content ?? []);
   });
-}
-
-const BLOCK_TYPES = new Set(["paragraph", "heading", "listItem", "taskItem", "blockquote", "codeBlock", "tableCell", "tableHeader", "callout", "detailsSummary"]);
-
-/** Plain text of a document, one line per block. Used for search. */
-export function prosemirrorToText(node: ProseMirrorNode): string {
-  if (node.type === "text") return node.text ?? "";
-  if (node.type === "pageLink" || node.type === "pageMention") return String(node.attrs?.title ?? "");
-  if (node.type === "linkChip") return String(node.attrs?.title ?? "");
-  if (node.type === "linkCards")
-    return linkCards(node.attrs?.cards)
-      .map((c) => [c.title, c.description].filter(Boolean).join(" "))
-      .join("\n");
-  if (node.type === "dateMention") return String(node.attrs?.date ?? "").replace("T", " ");
-  if (node.type === "userMention") return `@${String(node.attrs?.name ?? "")}`;
-  if (node.type === "drawing") return drawingText(node.attrs?.strokes);
-  if (node.type === "mathInline" || node.type === "mathBlock") return String(node.attrs?.latex ?? "");
-  // A passage quoted from a file: its text is the page's own, for search.
-  if (node.type === "fileQuote") return String(node.attrs?.quote ?? "");
-  if (node.type === "buttonBlock") return String((node.attrs?.config as { label?: string } | undefined)?.label ?? "");
-  // A tab's title is found too, on its own line before the tab's content.
-  const title = node.type === "tabsPanel" && typeof node.attrs?.title === "string" ? node.attrs.title.trim() : "";
-  const lines = (node.content ?? []).map(prosemirrorToText);
-  const inner = (title ? [title, ...lines] : lines).join(BLOCK_TYPES.has(node.type) ? "" : "\n");
-  return inner.replace(/\n{2,}/g, "\n");
 }
 
 export function encodeContent(doc: Y.Doc) {

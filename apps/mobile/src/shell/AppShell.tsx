@@ -1,3 +1,6 @@
+import { BacklinksButton, BacklinksPanel } from "../library/BacklinksPanel";
+import { LibraryScreen } from "../library/LibraryScreen";
+import { GraphScreen } from "../graph/GraphScreen";
 import { PageActions, type LifecycleResult } from "../page-actions/edits";
 import { headerMenu, lifecycleMessages, offersPageAction, trashUnavailableMessage } from "../page-actions/model";
 import { TrashView } from "../page-actions/TrashView";
@@ -73,7 +76,7 @@ import { describeNotSent } from "../sidebar/notSent";
 import { isCommentWrite } from "../sync/personal/commands";
 import { useReplicaSidebar } from "../sidebar/useReplicaSidebar";
 import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } from "./context";
-import { columnModes, escapeShell, initialHistory, sameTarget, sidebarToggle, step, visit } from "./state";
+import { canOpenTarget, columnModes, escapeShell, initialHistory, sameTarget, sidebarToggle, step, visit } from "./state";
 
 export { useShell } from "./context";
 
@@ -163,6 +166,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }, [account.identity, replica.held]);
   const selected = focusedPane === "side" && side ? side : main;
   const page = selected.type === "page" ? catalog.pages.get(selected.id) : undefined;
+  const guest = replica.profile
+    ? replica.profile.role === "guest"
+    : Boolean(replica.tree.sidebar && !replica.tree.spaces.some(({ space }) => space.kind === "personal"));
+  const allowDiscovery = !guest && (!!replica.profile || !!replica.tree.sidebar);
+  const canShowBacklinks = (frame: PageFrame) => frame.id !== replica.tree.sidebar?.homePageId;
   const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : "destination";
   const registeredTabs = registeredInspectors.get(inspectorType);
   const discussionTab = useDiscussionInspector(
@@ -186,9 +194,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     const outline = expanded.get("outline") ?? placeholder("outline", t("reader.outline"));
     return [details, expanded.get("comments")!, outline, ...[...expanded.values()].filter(({ id }) => !["details", "comments", "outline"].includes(id))];
   }, [registeredTabs, discussionTab, inspectorType, scheme, t]);
-  const activeTab = tabs?.find(({ id }) => id === inspectorTabs[inspectorType]) ?? tabs?.[0];
+  const inspectorTabItems = page && canShowBacklinks(page) ? [...(tabs ?? []), { id: "backlinks", title: t("mobileDiscovery.backlinks") }] : tabs;
+  const activeTab = inspectorTabItems?.find(({ id }) => id === inspectorTabs[inspectorType]) ?? inspectorTabItems?.[0];
   const tab = activeTab?.id ?? inspectorTabs[inspectorType];
-  const InspectorContent = activeTab?.Content;
+  const InspectorContent = tabs?.find(({ id }) => id === tab)?.Content;
   const inspectedRow = selected.type === "page" && rowInspector?.databaseId === selected.id ? rowInspector : undefined;
   const commands = server?.descriptor.operations.commands?.pages === true;
   const sidebarCommands = server?.descriptor.operations.commands?.sidebar === true;
@@ -224,9 +233,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     () => (server?.descriptor.pageTypes.creatable ?? []).filter((id) => id === "document" || id === "notebook" || id === "whiteboard" || id === "file"),
     [server],
   );
-  const guest = replica.profile
-    ? replica.profile.role === "guest"
-    : Boolean(replica.tree.sidebar && !replica.tree.spaces.some(({ space }) => space.kind === "personal"));
   function openSharing(frame: PageFrame) {
     const destination = pageShareDestination(frame.role, guest, sharing);
     if (destination === "private") setSharingId(frame.id);
@@ -274,7 +280,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         sidebarCommands,
         trash: trashSupported,
         creatable: types,
-        hidden,
+        hidden: allowDiscovery ? hidden : [...(hidden ?? []), "library", "graph"],
       }),
     [
       replica.tree,
@@ -293,6 +299,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       trashSupported,
       types,
       hidden,
+      allowDiscovery,
       importMenus,
     ],
   );
@@ -332,6 +339,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function go(target: Target, keepFocus = false) {
+    if (!canOpenTarget(target, allowDiscovery)) return;
     if (target.type === "destination") {
       if (target.id === "search") return setSearch(true);
       if (target.id === "capture") {
@@ -391,6 +399,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function openBeside(target: Target) {
+    if (!canOpenTarget(target, allowDiscovery)) return;
     prime(target);
     setSide(target);
     setFocusedPane("side");
@@ -1138,6 +1147,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>
             {targetTitle(target)}
           </Text>
+          {frame && canShowBacklinks(frame) && layoutClass === "compact" && (
+            <BacklinksButton key={frame.id} pageId={frame.id} source={replica.engine?.discovery} open={(id) => go({ type: "page", id })} />
+          )}
           {frame && target.locator?.block && hasDocumentBody(frame) ? (
             <SearchPassage key={JSON.stringify(target.locator)} engine={replica.engine} locator={target.locator} />
           ) : frame && needsDownload ? (
@@ -1207,6 +1219,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function paneContent(target: Target, key: string, label: string) {
+    if (canOpenTarget(target, allowDiscovery) && target.type === "destination" && (target.id === "library" || target.id === "graph")) {
+      const Screen = target.id === "library" ? LibraryScreen : GraphScreen;
+      return <Screen key={key} source={replica.engine?.discovery} open={(id) => go({ type: "page", id })} />;
+    }
     if (target.type === "destination" && target.id === "reminders") {
       return (
         <ReminderInbox key={key} account={account.identity} open={(id) => go({ type: "page", id })} contentStyle={styles.content} accessibilityLabel={label} />
@@ -1252,9 +1268,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           )}
         </View>
         <View collapsable={false} style={[styles.slot, styles.content, { width: size.inspectorWidth, height: size.inspectorHeight }]}>
-          {tabs && (tabs.length > 1 || inspectedRow) && (
+          {inspectorTabItems && (inspectorTabItems.length > 1 || inspectedRow) && (
             <View style={styles.paneHeader}>
-              {tabs.map(({ id, title }) => (
+              {inspectorTabItems.map(({ id, title }) => (
                 <Pressable
                   key={id}
                   accessibilityRole="tab"
@@ -1284,6 +1300,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               canEdit={canEditRow(inspectedRow.rowId)}
               send={replica.send}
               openFull={() => openDatabaseRow(inspectedRow.databaseId, inspectedRow.rowId)}
+            />
+          ) : page && canShowBacklinks(page) && tab === "backlinks" ? (
+            <BacklinksPanel
+              key={page.id}
+              pageId={page.id}
+              source={replica.engine?.discovery}
+              open={(id) => go({ type: "page", id })}
+              showTitle={inspectorTabItems?.length === 1}
             />
           ) : InspectorContent ? (
             <InspectorContent target={selected} />

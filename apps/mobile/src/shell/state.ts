@@ -54,3 +54,8 @@ export function escapeShell(state: { rename: boolean; overlay: boolean; inspecto
   if (state.inspector) return "inspector";
   if (state.focus) return "focus";
 }
+
+
+export function canOpenTarget(target: Target, allowDiscovery: boolean): boolean {
+  return allowDiscovery || target.type !== "destination" || (target.id !== "library" && target.id !== "graph");
+}

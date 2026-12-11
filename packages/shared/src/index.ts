@@ -92,3 +92,6 @@ export {
   type EvaluationRowResult,
   type IncrementalDatabaseEvaluationInput,
 } from "./database-evaluation.js";
+
+export * from "./library.js";
+export * from "./document-references.js";

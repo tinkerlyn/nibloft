@@ -1,3 +1,4 @@
+import { DiscoveryReplica } from "../library/replica";
 import { isSidebarCommand } from "../page-actions/commands";
 import { primePageActionRevisions, readLifecycleRevision, readRemoteLifecycle, rememberLifecycle } from "../page-actions/revisions";
 import type { MobileCatalogTrashPage } from "../reuse/contracts";
@@ -90,6 +91,7 @@ export class SyncEngine {
   private retryStartedAt = 0;
   private frozen = false;
   readonly capture: CaptureQueue;
+  readonly discovery: DiscoveryReplica;
   private readonly now: () => number;
   private readonly jitter: () => number;
 
@@ -99,6 +101,7 @@ export class SyncEngine {
   ) {
     this.now = services.now ?? Date.now;
     this.jitter = services.jitter ?? Math.random;
+    this.discovery = new DiscoveryReplica(replica, () => !this.frozen, this.subscribeStatus);
     this.capture = new CaptureQueue(replica, () => !this.frozen);
     this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
     if (services.transport.personal)

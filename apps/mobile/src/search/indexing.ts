@@ -1,7 +1,7 @@
 import type { MobileCatalogEntry } from "../reuse/contracts";
 import type { Replica, Task, WriteTransaction } from "../storage";
 import { storageTransaction } from "../storage/transaction";
-import { documentEntries, type DocumentPassage } from "./document";
+import { indexableDocument, type DocumentPassage } from "./document";
 import { purgeBatchSize } from "./migration";
 import { fold, searchMask } from "./text";
 
@@ -69,7 +69,18 @@ export function* indexEntries(tx: WriteTransaction, source: EntrySource, entries
   yield* clearBackfill(tx, source);
 }
 
-export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, passages: readonly DocumentPassage[]): Task<void> {
+export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, passages: readonly DocumentPassage[], targets?: readonly string[]): Task<void> {
+  if (targets) {
+    yield* tx.run({ table: "discovery_links", key: pageId }, "DELETE FROM discovery_links WHERE page_id = ?", [pageId]);
+    if (targets.length) {
+      yield* tx.run(
+        { table: "discovery_links", key: pageId },
+        `INSERT INTO discovery_links SELECT ?, j.value FROM json_each(?) j
+         JOIN sync_frames f ON f.key = 'page:' || j.value`,
+        [pageId, JSON.stringify(targets)],
+      );
+    }
+  }
   const ids = new Set(passages.flatMap(({ parts }) => parts.flatMap((part) => (typeof part === "string" ? [] : [part.pageId]))));
   const readable = new Map(
     ids.size
@@ -81,7 +92,9 @@ export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, pass
       : [],
   );
   const entries: IndexEntry[] = [];
-  const links: [string, string][] = [];
+  // The downloaded body can mention an unreadable target. Keep the opaque dependency in the
+  // search ledger so discovery can rebuild its authorized edge if that target later arrives.
+  const links: [string, string][] = (targets ?? []).map((target) => ["discovery", target]);
   for (const { key, locator, parts } of passages) {
     const targets = new Set<string>();
     const text = parts
@@ -119,7 +132,7 @@ export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, pass
 export function* refreshLinkedDocuments(tx: WriteTransaction, targets: readonly string[]): Task<void> {
   if (!targets.length) return;
   const ids = JSON.stringify(targets);
-  const references = "SELECT l.page_id, l.entry_key FROM json_each(?) j JOIN search_links l ON l.target_id = j.value";
+  const references = "SELECT l.page_id, l.entry_key FROM json_each(?) j JOIN search_links l ON l.target_id = j.value WHERE l.entry_key <> 'discovery'";
   yield* tx.run({ table: "search_backfill" }, `INSERT OR IGNORE INTO search_backfill SELECT 'document', page_id FROM (${references})`, [ids]);
   yield* storageTransaction(tx).runInternal(
     { table: "replica_search_entries", key: "linked-title" },
@@ -198,7 +211,10 @@ export function resumeSearchIndex(replica: Replica, active: () => boolean): Prom
               [pageId, frame, frame],
             );
             if (!active() || replica.restoredFromBackup) return false;
-            if (download) yield* indexDocumentEntries(tx, pageId, documentEntries(download.body));
+            if (download) {
+              const { passages, targets } = indexableDocument(download.body);
+              yield* indexDocumentEntries(tx, pageId, passages, targets);
+            }
           }
           yield* tx.run({ table: "search_backfill", key: pageId }, "DELETE FROM search_backfill WHERE source = ? AND page_id = ?", [source, pageId]);
         }

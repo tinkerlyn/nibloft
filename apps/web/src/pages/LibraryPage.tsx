@@ -2,45 +2,27 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { FileText, Search } from "lucide-react";
-import { intlLocale, t, type LibraryPage as Entry } from "@nibloft/shared";
+import { intlLocale, librarySpaces, selectLibraryPages, t, type LibrarySort, type LibraryPage as Entry } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { RowGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { Select } from "../components/ui";
 
-type Sort = "updated" | "created" | "title";
-
-const fold = (s: string) =>
-  s
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLocaleLowerCase();
 const dateFmt = () => new Intl.DateTimeFormat(intlLocale(), { dateStyle: "medium" });
 
 /** Every page and database the reader can open, to search, sort and filter. */
 export function LibraryPage() {
   const all = useQuery({ queryKey: ["library"], queryFn: async () => (await api<{ pages: Entry[] }>("/pages/all")).pages });
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<Sort>("updated");
+  const [sort, setSort] = useState<LibrarySort>("updated");
   const [kind, setKind] = useState<"all" | "page" | "database">("all");
   const [space, setSpace] = useState<string>("all");
 
-  const spaces = useMemo(() => {
-    const seen = new Map<string, string>();
-    for (const p of all.data ?? []) seen.set(p.workspaceId, p.workspaceName ?? t("workspace.personal"));
-    return [...seen];
-  }, [all.data]);
-
-  const shown = useMemo(() => {
-    const q = fold(query.trim());
-    const list = (all.data ?? []).filter(
-      (p) => (kind === "all" || p.kind === kind) && (space === "all" || p.workspaceId === space) && (!q || fold(pageTitle(p.title)).includes(q)),
-    );
-    if (sort === "title") list.sort((a, b) => pageTitle(a.title).localeCompare(pageTitle(b.title), intlLocale()));
-    else if (sort === "created") list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    else list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return list;
-  }, [all.data, query, sort, kind, space]);
+  const spaces = useMemo(() => librarySpaces(all.data ?? [], () => t("workspace.personal")), [all.data]);
+  const shown = useMemo(
+    () => selectLibraryPages(all.data ?? [], { query, sort, kind, space }, pageTitle, intlLocale()),
+    [all.data, query, sort, kind, space],
+  );
 
   return (
     <div className="mx-auto max-w-5xl px-5 py-8 sm:px-8 sm:py-12">
@@ -72,7 +54,7 @@ export function LibraryPage() {
             ))}
           </Select>
         )}
-        <Select value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label={t("library.sort")}>
+        <Select value={sort} onChange={(e) => setSort(e.target.value as LibrarySort)} aria-label={t("library.sort")}>
           <option value="updated">{t("library.sortUpdated")}</option>
           <option value="created">{t("library.sortCreated")}</option>
           <option value="title">{t("library.sortTitle")}</option>

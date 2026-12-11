@@ -1,4 +1,5 @@
 import { preloadBudgetMigration } from "../page-actions/migration";
+import { discoveryMigration } from "../library/migration";
 import { captureMigration } from "../capture/migration";
 import { databaseMigration, databaseViewingMigration } from "../database/model/migration";
 import { searchMigration } from "../search/migration";
@@ -24,12 +25,13 @@ export const migrationRanges = {
   D02: 500,
   Document: 600,
   Surface: 700,
-  Annotations: 800,
+  Discovery: 800,
   Push: 900,
   A03: 1000,
   A02: 1100,
   Personal: 1200,
   Sharing: 1300,
+  Annotations: 1400,
 } as const;
 
 export interface Migration {
@@ -59,6 +61,7 @@ export const replicaMigrations: readonly Migration[] = [
   captureMigration,
   preloadBudgetMigration,
   databaseViewingMigration,
+  discoveryMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

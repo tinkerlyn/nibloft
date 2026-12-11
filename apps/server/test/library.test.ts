@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
+import { graphEdges } from "../../../packages/shared/test/fixtures/discovery.json";
 import { pages } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -59,4 +60,21 @@ describe("all pages and the graph", () => {
     expect(hers.nodes.map((n: { title: string }) => n.title).sort()).toEqual(["Cuisine", "Projets"]);
     expect(hers.links).toEqual([{ source: projets, target: cuisine, kind: "child" }]);
   });
+});
+
+it("deduplicates child links and recognizes both an inline href and a mention in the shared fixture", async () => {
+  const ws = await boris.personalWorkspace();
+  const root = await boris.createPage(ws, "Root");
+  const child = await boris.createPage(ws, "Child", root);
+  const source = await boris.createPage(ws, "Source");
+  app.db.update(pages).set({ contentJson: { type: "doc", content: [link(child)] } }).where(eq(pages.id, root)).run();
+  app.db.update(pages).set({
+    contentJson: { type: "doc", content: [
+      { type: "paragraph", content: [{ type: "text", text: "Root", marks: [{ type: "link", attrs: { href: "/page/" + root } }] }] },
+      { type: "paragraph", content: [{ type: "pageMention", attrs: { pageId: child, title: "Child" } }] },
+    ] },
+  }).where(eq(pages.id, source)).run();
+  const ids = { root, child, source } as Record<string, string>;
+  const expected = graphEdges.map(({ source, target, kind }) => ({ source: ids[source], target: ids[target], kind }));
+  expect((await boris.get("/api/pages/graph")).json().links).toEqual(expect.arrayContaining(expected));
 });
