@@ -11,6 +11,7 @@ export type ServerProfile = Readonly<{
   instanceId: string;
   contractVersion: number;
   descriptor: MobileDiscovery;
+  spaceTour?: true;
 }>;
 
 export type AccountIdentity = Readonly<{

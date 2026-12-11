@@ -1,8 +1,8 @@
 import { LOCALES, LOCALE_NAMES, type MessageKey } from "../../reuse/i18n";
-import { useLinkTo, useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useLinkTo, useNavigation } from "@react-navigation/native";
 import { DATE_ORDERS, EMAIL_KINDS, SIDEBAR_ITEMS } from "../../reuse/account";
 import Constants from "expo-constants";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AccessibilityInfo, KeyboardAvoidingView, Linking, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { nibloftAbout } from "../../../modules/nibloft-about";
@@ -14,6 +14,8 @@ import { colors, layout, space } from "../../design/tokens";
 import { AccountImport } from "../../import/AccountImport";
 import { AccountSecurity } from "../../security/AccountSecurity";
 import { supportsSecurity } from "../../security/api";
+import { SpaceSettingsSheet } from "../../spaces/SpaceSettingsSheet";
+import { showAccountSpaces } from "../../spaces/presentation";
 import { AccountDeletionRow } from "../deletion/AccountDeletionRow";
 import { ProfileSection } from "../profile/ProfileSection";
 import type { Profile } from "../profile/api";
@@ -128,9 +130,12 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
     view: { preferences, store, error, updateNeeded },
     session,
     profile: discovered,
+    account,
   } = useAccountPreferences();
   const { values, notices, unknown, reset } = preferences;
   const [profile, setProfile] = useState<Profile>();
+  const [showSpaces, setShowSpaces] = useState(false);
+  useFocusEffect(useCallback(() => () => setShowSpaces(false), []));
   const [emailEnabled, setEmailEnabled] = useState<boolean>();
   const [saveError, setSaveError] = useState(false);
   const [linkError, setLinkError] = useState(false);
@@ -203,6 +208,16 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
         </View>
       )}
       <ProfileSection identity={identity} online={online} onProfile={setProfile} />
+      {showAccountSpaces(account) && (
+        <>
+          <View style={controlStyles.actions}>
+            <SettingsButton label={t("workspace.settings")} onPress={() => setShowSpaces(true)} />
+          </View>
+          {showSpaces && (
+            <SpaceSettingsSheet account={account} server={discovered?.profile} guest={profile && profile.role === "guest"} close={() => setShowSpaces(false)} />
+          )}
+        </>
+      )}
       <NotificationSettings identity={identity} />
       <SettingsGroup title={t("account.appearance")}>
         <Choices

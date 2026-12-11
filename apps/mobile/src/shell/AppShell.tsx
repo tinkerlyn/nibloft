@@ -8,6 +8,7 @@ import { useTimer } from "../plugins/timer/core/TimerProvider";
 import { sharingClient } from "../sharing/client";
 import { canReadShares, pageShareDestination, supportsSharing } from "../sharing/model";
 import { SharingSheet } from "../sharing/SharingSheet";
+import { SpaceSettingsSheet } from "../spaces/SpaceSettingsSheet";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, Modal, Share, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
@@ -15,9 +16,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { NativeShell, copyShellLink, copyShellText, smokeShellWidth, type NativeShellHandle, type ShellEvent } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { notifications } from "../../modules/notifications";
-import { accountKey } from "../connection/types";
 import { presentationTarget } from "../notifications/delivery";
-import { clearNotificationTarget, useNotificationTarget } from "../notifications/navigation";
+import { openNotificationTarget, useNotificationTarget } from "../notifications/navigation";
 import { ReminderInbox } from "../reminders/ReminderInbox";
 import { connection, partitionId } from "../connection/runtime";
 import type { AccountConnection, ServerProfile } from "../connection/types";
@@ -119,6 +119,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [restored, setRestored] = useState(false);
   const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
   const [sharingId, setSharingId] = useState<string>();
+  const [spaceSettings, setSpaceSettings] = useState<{ id?: string }>();
   const [move, setMove] = useState<PageFrame>();
   const [newPageAt, setNewPageAt] = useState<Placement>();
   const [query, setQuery] = useState("");
@@ -256,6 +257,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         return;
       }
       if (target.id === "account") return openAccount();
+      if (target.id === "newSpace") return setSpaceSettings({});
       if (target.id === "offline") return openOffline();
       if (target.id === "logout") {
         void countUnfinishedImports(account.identity)
@@ -324,16 +326,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const notificationTarget = useNotificationTarget();
   const isFocused = useIsFocused();
   useEffect(() => {
-    if (
-      !isFocused ||
-      !notificationTarget ||
-      accountKey(notificationTarget.account) !== accountKey(account.identity) ||
-      account.recoveryPending ||
-      account.deletionIntent
-    )
-      return;
-    handlers.current.go({ type: "page", id: notificationTarget.destination.pageId });
-    clearNotificationTarget(notificationTarget);
+    openNotificationTarget(
+      notificationTarget,
+      account,
+      isFocused,
+      () => setSpaceSettings(undefined),
+      (id) => handlers.current.go({ type: "page", id }),
+    );
   }, [account, isFocused, notificationTarget]);
   useEffect(() => {
     if (!notifications || !isFocused) return;
@@ -591,7 +590,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         const parent = row.target?.type === "page" ? catalog.pages.get(row.target.id) : undefined;
         return openImport(action, parent?.workspaceId ?? row.workspaceId, parent?.id);
       }
-      if (action === "spaceSettings") return go({ type: "destination", id: row.id });
+      if (action === "spaceSettings" && row.workspaceId) return setSpaceSettings({ id: row.workspaceId });
       if (action === "spaceNew" && row.workspaceId) return beginCreate({ workspaceId: row.workspaceId, parentId: null });
       const source = row.target?.type === "page" ? catalog.pages.get(row.target.id) : undefined;
       if (!source) {
@@ -1049,6 +1048,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           <TimerWidget onOpen={() => setTimerOpen(true)} />
         </View>
       </NativeShell>
+      {spaceSettings && (
+        <SpaceSettingsSheet
+          account={account}
+          server={server}
+          initialSpace={spaceSettings.id}
+          engine={replica.engine}
+          guest={guest}
+          close={() => setSpaceSettings(undefined)}
+        />
+      )}
       {search && (
         <SearchSheet
           engine={replica.engine}

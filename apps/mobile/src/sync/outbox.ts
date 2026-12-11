@@ -127,7 +127,7 @@ function creation(command: JournalCommand) {
   return command.type === "page.create" || command.type === "row.create";
 }
 
-function uuid7(bytes: Uint8Array, time: number) {
+export function uuid7(bytes: Uint8Array, time: number) {
   if (bytes.length !== 16 || !Number.isSafeInteger(time) || time < 0 || time >= 2 ** 48) throw new RangeError("Invalid command clock or random data.");
   for (let i = 5; i >= 0; i--) {
     bytes[i] = time % 256;

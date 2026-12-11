@@ -89,6 +89,11 @@ describe("sidebar model", () => {
     expect(model.rows.slice(model.footerStart).map(({ id }) => id)).toEqual(["offline", "account", "logout"]);
   });
 
+  it("shows space settings in the personal space menu", () => {
+    const row = buildSidebar(options(tree([]))).rows.find(({ id }) => id === "space:s");
+    expect(row?.actions).toContainEqual({ id: "spaceSettings", title: t("workspace.settings") });
+  });
+
   it("omits member destinations and New space for guests", () => {
     const rows = buildSidebar({ ...options(tree([])), guest: true }).rows.map(({ id }) => id);
     for (const id of ["capture", "tasks", "library", "graph", "newSpace"]) expect(rows).not.toContain(id);

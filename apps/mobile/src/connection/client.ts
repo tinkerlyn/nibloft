@@ -72,7 +72,7 @@ export type RequestOptions = {
   signal?: AbortSignal;
   timeoutMs?: number;
   maxResponseBytes?: number;
-  beforeSend?: () => void;
+  beforeSend?: () => void | Promise<void>;
 };
 
 type InternalRequestOptions = RequestOptions & { pushWire?: { body?: string; signature?: string } };
@@ -669,7 +669,7 @@ export class ConnectionClient {
     for (let attempt = 0; ; attempt++) {
       try {
         this.assertRevision(key, revision);
-        const response = await this.send(profile, path, method, access, options, asset);
+        const response = await this.send(profile, path, method, access, options, () => this.assertRevision(key, revision), asset);
         this.assertRevision(key, revision);
         if (response.status >= 500) this.revalidateInBackground(profile, true);
         if (!options.pushWire && (response.status === 429 || response.status >= 500)) throw responseError(response);
@@ -684,12 +684,13 @@ export class ConnectionClient {
     }
   }
 
-  private send(
+  private async send(
     profile: ServerProfile,
     path: string,
     method: string,
     accessToken: string,
     options: InternalRequestOptions,
+    assertRevision?: () => void,
     asset?: AssetOperation,
   ): Promise<AssetResponse> {
     this.assertUsable(profile);
@@ -717,7 +718,11 @@ export class ConnectionClient {
       signal: options.signal,
     };
     assertActive(options.signal);
-    options.beforeSend?.();
+    const guard = options.beforeSend?.();
+    if (guard) {
+      await abortable(guard, options.signal);
+      assertRevision?.();
+    }
     if (asset) {
       if (!this.deps.assetTransport) throw new ConnectionError("invalid_request");
       if (asset.kind === "binary") {

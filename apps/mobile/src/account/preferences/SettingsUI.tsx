@@ -34,6 +34,7 @@ export function SettingsButton({
   label,
   accessibilityLabel,
   accessibilityHint,
+  accessibilityValue,
   onPress,
   disabled,
   checked,
@@ -44,6 +45,7 @@ export function SettingsButton({
   label: string;
   accessibilityLabel?: string;
   accessibilityHint?: string;
+  accessibilityValue?: string;
   onPress: () => void;
   disabled?: boolean;
   checked?: boolean;
@@ -58,6 +60,7 @@ export function SettingsButton({
     <Pressable
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={accessibilityHint}
+      accessibilityValue={accessibilityValue ? { text: accessibilityValue } : undefined}
       accessibilityRole={checked === undefined ? "button" : "radio"}
       accessibilityState={{ disabled, checked }}
       disabled={disabled}

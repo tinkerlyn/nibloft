@@ -14,6 +14,7 @@ import {
 } from "../connection";
 import { allowsCustomScheme, AuthorizationFlow } from "./authorization";
 import { receiveSecurityCallback } from "../security/browserCallback";
+import { FirstSignInTour } from "../setup/FirstSignInTour";
 import { SignInScreen } from "./SignInScreen";
 
 const scheme = "nibloft://";
@@ -44,6 +45,7 @@ export function SignInRoute() {
       reconnect={reconnect}
       startup={{ ready, error: startupError, retry: retryConnectionInitialization }}
       focused={focused}
+      FirstSignInTour={FirstSignInTour}
       onClose={navigation.canGoBack() ? () => navigation.goBack() : undefined}
     />
   );

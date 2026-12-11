@@ -28,6 +28,7 @@ import {
   rowAccessProbe,
   targetId,
   type Entry,
+  uuid7,
 } from "./outbox";
 import { readLocalFields, readPageTree } from "./view";
 import type {
@@ -40,6 +41,8 @@ import type {
   RevisionObservation,
   SyncServices,
   SyncState,
+  SpaceCatalog,
+  SpaceFrame,
 } from "./types";
 
 const stopping = new Set(["session_expired", "session_revoked", "needs_sign_in", "signed_out", "server_identity_changed", "identity_mismatch"]);
@@ -76,6 +79,7 @@ export class SyncEngine {
   private readonly listeners = new Set<() => void>();
   private running?: Promise<SyncState>;
   private checkingDiscussion?: Promise<void>;
+  private checkingSpaces?: Promise<SpaceCatalog>;
   private attempts = 0;
   private retryStartedAt = 0;
   private frozen = false;
@@ -259,7 +263,7 @@ export class SyncEngine {
         });
 
   /** Invalidate the sidebar for data changes and when the catalog becomes hidden or readable again. */
-  subscribeSidebar = (listener: () => void) => {
+  subscribeSidebar = (listener: () => void, catalog = false) => {
     let hidden = this.frozen || this.replica.restoredFromBackup;
     const recoveryChanged = () => {
       const current = this.frozen || this.replica.restoredFromBackup;
@@ -269,7 +273,8 @@ export class SyncEngine {
     };
     this.listeners.add(recoveryChanged);
     const detach = this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table }) => table === "sync_frames" || table === "sync_outbox" || table === "sync_recovery")) listener();
+      if (changes.some(({ table }) => table === "sync_frames" || table === "sync_outbox" || table === "sync_recovery" || (catalog && table === "sync_catalog")))
+        listener();
     });
     return () => {
       this.listeners.delete(recoveryChanged);
@@ -435,14 +440,14 @@ export class SyncEngine {
   }
 
   drain() {
-    return this.running ?? this.checkingDiscussion?.catch(() => undefined);
+    return this.running ?? (this.checkingDiscussion ?? this.checkingSpaces)?.catch(() => undefined);
   }
 
   /** Opening the comments inspector refreshes its page without polling other streams. */
   async refreshDiscussion(id: string): Promise<void> {
     if (!this.personal) return;
-    while (this.running || this.checkingDiscussion) {
-      await (this.running ?? this.checkingDiscussion)!.catch(() => undefined);
+    while (this.running || this.checkingDiscussion || this.checkingSpaces) {
+      await this.drain()?.catch(() => undefined);
     }
     if (this.frozen || this.replica.restoredFromBackup) return;
     this.checkingDiscussion = (async () => {
@@ -466,12 +471,79 @@ export class SyncEngine {
     return this.checkingDiscussion;
   }
 
+  readSpaceCatalog = async (): Promise<SpaceCatalog | undefined> => {
+    if (this.frozen || this.replica.restoredFromBackup) return;
+    const snapshot = await this.replica.readSnapshot(function* (tx) {
+      if (yield* recoveryLocked(tx)) return;
+      const state = yield* readCatalogState(tx);
+      if (!state) return;
+      const rows = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key GLOB 'space:*'");
+      const spaces = rows.map(({ frame }) => JSON.parse(frame) as SpaceFrame).sort((a, b) => a.order - b.order);
+      return { session: state.session, generation: state.watermark.incarnation, reset: state.reset, readAt: state.readAt, spaces };
+    });
+    if (!this.frozen && !this.replica.restoredFromBackup) return snapshot;
+  };
+
+  private async assertSpaceAccess() {
+    const recovering = await this.replica.readSnapshot(recoveryLocked);
+    if (recovering || this.frozen || this.replica.restoredFromBackup) throw new ConnectionError("cancelled");
+  }
+
+  private waitingToRetry() {
+    const now = this.now();
+    return this.state.phase === "retry" && now < this.state.retryAt && (this.state.reason !== "receipt_deferred" || now >= this.retryStartedAt);
+  }
+
+  /** Refresh scope for an online sidebar action without dispatching the outbox. */
+  refreshSpaceCatalog = async (): Promise<SpaceCatalog> => {
+    while (this.running || this.checkingDiscussion) await this.drain()?.catch(() => undefined);
+    if (this.checkingSpaces) return this.checkingSpaces;
+    const work = (async () => {
+      await this.assertSpaceAccess();
+      if (this.waitingToRetry()) {
+        const cached = await this.readSpaceCatalog();
+        if (!cached || cached.reset || cached.readAt === undefined) throw new ConnectionError("cancelled");
+        return { ...cached, refreshDeferred: true };
+      }
+      const session = await this.services.transport.session();
+      const delay = await this.pull(session, false);
+      if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });
+      const catalog = await this.readSpaceCatalog();
+      if (!catalog || catalog.reset || catalog.session !== session) throw new ConnectionError("cancelled");
+      return catalog;
+    })();
+    this.checkingSpaces = work.finally(() => {
+      this.checkingSpaces = undefined;
+    });
+    return this.checkingSpaces;
+  };
+
+  /** Space order uses the same sidebar command envelope and receipts as sync, without an outbox entry. */
+  sendSpaceOrder = async (workspaceIds: string[], { session, generation }: CommandContext, signal: AbortSignal, beforeSend: () => Promise<void>) => {
+    await this.assertSpaceAccess();
+    if (!this.services.transport.sidebarCommands) throw new ConnectionError("forbidden");
+    const id = uuid7(this.services.randomBytes(16), this.now());
+    const result = await this.services.transport.sidebarCommands(
+      { incarnation: generation, commands: [{ id, type: "spaces.reorder", payload: { workspaceIds }, base: {}, dependsOn: [] }] },
+      session,
+      {
+        signal,
+        beforeSend: async () => {
+          await this.assertSpaceAccess();
+          await beforeSend();
+        },
+      },
+    );
+    const [outcome] = result.outcomes;
+    if (result.incarnation !== generation || result.outcomes.length !== 1 || outcome?.id !== id) throw new ConnectionError("malformed");
+    return outcome;
+  };
+
   sync(): Promise<SyncState> {
     if (this.running) return this.running;
-    if (this.checkingDiscussion) return this.checkingDiscussion.catch(() => undefined).then(() => this.sync());
-    const now = this.now();
-    const waiting = this.state.phase === "retry" && now < this.state.retryAt && (this.state.reason !== "receipt_deferred" || now >= this.retryStartedAt);
-    if (this.frozen || waiting) return Promise.resolve(this.state);
+    const checking = this.checkingDiscussion ?? this.checkingSpaces;
+    if (checking) return checking.catch(() => undefined).then(() => this.sync());
+    if (this.frozen || this.waitingToRetry()) return Promise.resolve(this.state);
     this.running = this.pass().finally(() => {
       this.running = undefined;
     });
@@ -485,8 +557,8 @@ export class SyncEngine {
     return this.running ? this.running.then(() => this.sync()) : this.sync();
   }
 
-  private async snapshot(session: string, reauthenticated = false): Promise<void> {
-    this.publish({ phase: "snapshot" });
+  private async snapshot(session: string, reauthenticated = false, announce = true): Promise<void> {
+    if (announce) this.publish({ phase: "snapshot" });
     const entries: MobileCatalogEntry[] = [];
     const seen = new Set<string>();
     const transport = this.services.transport;
@@ -554,12 +626,12 @@ export class SyncEngine {
     return this.services.transport.changes({ ...input, baseline }, session);
   }
 
-  private async reset(reason: string) {
-    this.publish({ phase: "reset", reason });
+  private async reset(reason: string, announce = true) {
+    if (announce) this.publish({ phase: "reset", reason });
     await this.replica.write((tx) => markReset(tx, reason));
   }
 
-  private async pull(session: string): Promise<number> {
+  private async pull(session: string, announce = true): Promise<number> {
     let retryAfter = 0;
     for (let attempt = 0; attempt < 4; attempt++) {
       const { state, frames } = await this.replica.readSnapshot(function* (tx) {
@@ -567,14 +639,14 @@ export class SyncEngine {
       });
       try {
         const needsSnapshot = !state || state.reset || this.replica.restoredFromBackup;
-        if (needsSnapshot) await this.snapshot(session);
+        if (needsSnapshot) await this.snapshot(session, false, announce);
         if (retryAfter) return retryAfter;
         const current = needsSnapshot
           ? await this.replica.readSnapshot(function* (tx) {
               return { state: (yield* readCatalogState(tx))!, frames: yield* readFrames(tx) };
             })
           : { state, frames };
-        this.publish({ phase: "pulling" });
+        if (announce) this.publish({ phase: "pulling" });
         const batch = await this.delta(current.state, current.frames, session);
         const verify = await applyChanges(this.replica, session, current.frames, batch, this.now());
         await finishFilePurges(this.replica);
@@ -582,12 +654,12 @@ export class SyncEngine {
           void this.resumeSearch().catch(() => undefined);
           return 0;
         }
-        this.publish({ phase: "reset", reason: "access_changed" });
+        if (announce) this.publish({ phase: "reset", reason: "access_changed" });
       } catch (error) {
         const code = error instanceof ConnectionError ? error.details.serverCode : undefined;
         if (error instanceof ResetRequired || code === "catalog_changes_reset" || code === "catalog_reset" || code === "catalog_snapshot_only") {
           const reason = error instanceof ResetRequired ? error.reason : ((error as ConnectionError).details.reason ?? code!);
-          await this.reset(reason);
+          await this.reset(reason, announce);
           if (code === "catalog_snapshot_only") retryAfter = (error as ConnectionError).details.retryAfterMs ?? 300_000;
           continue;
         }

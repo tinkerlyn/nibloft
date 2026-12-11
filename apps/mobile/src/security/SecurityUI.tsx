@@ -1,9 +1,9 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { AccessibilityInfo, Alert, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, Alert, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { nibloftCore } from "../../modules/nibloft-core";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton, SettingsText, styles as controlStyles } from "../account/preferences/SettingsUI";
-import { colors, layout, radius, space, typography } from "../design/tokens";
+import { colors, layout, radius, space, typeScale, typography } from "../design/tokens";
 import { dateTimeFormat, intlLocale, type MessageKey } from "../reuse/i18n";
 import type { useSecurityAction } from "./controls";
 
@@ -72,11 +72,12 @@ export function SecuritySheet({
   done?: MessageKey;
 }) {
   const { t, scheme } = useAccountPresentation();
+  const { fontScale } = useWindowDimensions();
   return (
     <Modal animationType="slide" presentationStyle="formSheet" allowSwipeDismissal={swipe} onRequestClose={dismiss}>
       <KeyboardAvoidingView accessibilityViewIsModal behavior="padding" style={[styles.sheet, { backgroundColor: colors.background[scheme] }]}>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheetBody}>
-          <View style={styles.sheetHeader}>
+          <View style={[styles.sheetHeader, fontScale >= typeScale.accessibility && styles.stackedSheetHeader]}>
             <View style={styles.sheetTitle}>
               <SettingsText kind="title">{title}</SettingsText>
             </View>
@@ -139,6 +140,7 @@ const styles = StyleSheet.create({
   divider: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: space[3] },
   sheet: { flex: 1 },
   sheetHeader: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: space[2] },
+  stackedSheetHeader: { flexDirection: "column", flexWrap: "nowrap", alignItems: "stretch" },
   sheetTitle: { flexGrow: 1, flexShrink: 1 },
   secretBlock: { padding: space[3], borderRadius: radius.control },
   secret: { fontSize: typography.propertyValue.size, fontFamily: "Menlo", flexShrink: 1 },

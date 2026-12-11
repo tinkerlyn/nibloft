@@ -234,7 +234,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     const id = "space:" + space.id;
     const editable = canOrganize(space);
     const actions: RowAction[] = [];
-    if (space.kind === "shared") actions.unshift({ id: "spaceSettings", title: t("workspace.settings") });
+    actions.push({ id: "spaceSettings", title: t("workspace.settings") });
     if (editable && options.creatable.length)
       actions.push({ id: "spaceNew", title: t("page.new"), reason: options.commands ? undefined : t("mobileSidebar.commandUnavailable") });
     actions.push(...(options.importActions?.spaces.get(space.id) ?? []));

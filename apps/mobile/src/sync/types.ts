@@ -1,3 +1,4 @@
+import type { RequestOptions } from "../connection/client";
 import type { PersonalTransport } from "./personal/wire";
 import type { TimerCommand } from "../plugins/timer/core/wire";
 import type { MobilePersonalCommand } from "../reuse/personal";
@@ -11,6 +12,7 @@ import type {
   MobileChangeCursor,
   MobileCommand,
   MobileCommandBatch,
+  MobileSidebarCommand,
   MobileCommandOutcome,
   MobileCommandTarget,
 } from "../reuse/contracts";
@@ -59,6 +61,11 @@ export interface SyncTransport {
   snapshot(cursor?: string, session?: string): Promise<MobileCatalogSnapshot>;
   changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
   commands(input: MobileCommandBatch, session?: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
+  sidebarCommands?(
+    input: { incarnation: string; commands: MobileSidebarCommand[] },
+    session: string,
+    guard: Pick<RequestOptions, "signal" | "beforeSend">,
+  ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   timerCommand?(input: { incarnation: string; command: TimerCommand }, session: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   revisions(id: string, session?: string): Promise<MobileCommandTarget & { incarnation: string }>;
 }
@@ -74,9 +81,12 @@ export type SyncServices = {
 export type CatalogState = {
   watermark: MobileCatalogWatermark;
   cursor: CatalogCursor | null;
+  readAt?: number;
   session: string;
   reset: string | null;
 };
+
+export type SpaceCatalog = CommandContext & { spaces: SpaceFrame[]; readAt?: number; reset: string | null; refreshDeferred?: boolean };
 
 export type CompleteChanges = {
   changes: MobileCatalogChange[];

@@ -28,7 +28,11 @@ export function frameKey(frame: MobileCatalogEntry): string {
 
 export function* readCatalogState(tx: ReadTransaction): Task<CatalogState | undefined> {
   const [row] = yield* tx.all<{ watermark: string; cursor: string | null; session: string; reset: string | null }>("SELECT * FROM sync_catalog");
-  if (row) return { ...row, watermark: JSON.parse(row.watermark), cursor: row.cursor ? JSON.parse(row.cursor) : null };
+  if (row) {
+    // Older replicas have a watermark without a local observation time.
+    const { readAt, ...watermark } = JSON.parse(row.watermark) as MobileCatalogWatermark & { readAt?: number };
+    return { ...row, watermark, readAt, cursor: row.cursor ? JSON.parse(row.cursor) : null };
+  }
 }
 
 export function* readFrames(tx: ReadTransaction): Task<MobileCatalogEntry[]> {
@@ -43,12 +47,12 @@ export function* markReset(tx: WriteTransaction, reason: string): Task<void> {
   if (reason === "generation_changed") yield* fencePersonal(tx);
 }
 
-function* saveCatalogState(tx: WriteTransaction, session: string, watermark: MobileCatalogWatermark, cursor: CatalogCursor | null): Task<void> {
+function* saveCatalogState(tx: WriteTransaction, session: string, watermark: MobileCatalogWatermark, cursor: CatalogCursor | null, readAt: number): Task<void> {
   yield* tx.run(
     { table: "sync_catalog" },
     `INSERT INTO sync_catalog VALUES (1, ?, ?, ?, NULL)
      ON CONFLICT(singleton) DO UPDATE SET watermark = excluded.watermark, cursor = excluded.cursor, session = excluded.session, reset = NULL`,
-    [JSON.stringify(watermark), cursor ? JSON.stringify(cursor) : null, session],
+    [JSON.stringify({ ...watermark, readAt }), cursor ? JSON.stringify(cursor) : null, session],
   );
 }
 
@@ -154,7 +158,7 @@ export async function replaceCatalog(
     for (const frame of frames) yield* putFrame(tx, frame);
     const priorTitles = new Map(before.map(({ id, title }) => [id, title]));
     yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id, title }) => priorTitles.get(id) !== title).map(({ id }) => id)]);
-    yield* saveCatalogState(tx, session, watermark, null);
+    yield* saveCatalogState(tx, session, watermark, null, now);
     yield* clearVisibleReceipts(tx);
     if (reauthenticated) {
       yield* tx.run({ table: "sync_recovery" }, "DELETE FROM sync_recovery WHERE reason IN ('session_expired', 'needs_sign_in')");
@@ -270,7 +274,7 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
       yield* putFrame(tx, frame);
     }
     yield* refreshLinkedDocuments(tx, titlesChanged);
-    yield* saveCatalogState(tx, session, batch.watermark, batch.cursor);
+    yield* saveCatalogState(tx, session, batch.watermark, batch.cursor, now);
     yield* clearVisibleReceipts(tx);
     if (verifyGrants) yield* markReset(tx, "access_changed");
   });

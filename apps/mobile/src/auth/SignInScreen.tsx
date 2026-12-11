@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ComponentRef } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentRef, type ComponentType } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -18,6 +18,8 @@ import { colors, hitTarget, layout, radius, space, themed, typography, type Sche
 import { t } from "../reuse/i18n";
 import { accountKey, HOSTED_ISSUER, type AccountIdentity, type ConnectionErrorCode, type ServerProfile } from "../connection";
 import type { AuthorizationFlow, SignInSource } from "./authorization";
+import { BrowserSetup } from "../setup/BrowserSetup";
+import { firstSignInTour } from "../setup/browser";
 import { authErrorMessage, authProgressMessage } from "./messages";
 
 type Reauthentication = { profile: ServerProfile; account: AccountIdentity };
@@ -40,6 +42,7 @@ export type SignInScreenProps = {
   onSignedIn?: (account: AccountIdentity) => void;
   onSignOut?: (account: AccountIdentity) => void;
   expiredAccount?: ExpiredAccount;
+  FirstSignInTour?: ComponentType<{ identity: AccountIdentity }>;
 };
 
 export function SignInScreen({
@@ -53,6 +56,7 @@ export function SignInScreen({
   onSignedIn,
   onSignOut,
   expiredAccount,
+  FirstSignInTour,
 }: SignInScreenProps) {
   const scheme: Scheme = useColorScheme() === "dark" ? "dark" : "light";
   const { width } = useWindowDimensions();
@@ -65,6 +69,7 @@ export function SignInScreen({
   const [adding, setAdding] = useState(false);
   const [localError, setLocalError] = useState<string>();
   const [selectedReconnect, setSelectedReconnect] = useState<Reauthentication>();
+  const knownAccounts = useRef(accounts);
   const busy = state.kind === "busy" || state.kind === "ready" || state.kind === "otherWindow";
   const signedIn = state.kind === "signedIn" ? state.account : undefined;
   const signedInElsewhere = expiredAccount && signedIn && accountKey(signedIn) !== accountKey(expiredAccount.identity);
@@ -105,6 +110,7 @@ export function SignInScreen({
   }
 
   function enter(source: SignInSource) {
+    knownAccounts.current = accounts;
     withAnchor((anchorTag) => {
       void flow.start({ owner, source, accounts, anchorTag });
     });
@@ -214,6 +220,7 @@ export function SignInScreen({
             </>
           ) : account ? (
             <>
+              {FirstSignInTour && firstSignInTour(account, knownAccounts.current, !!expiredAccount || !!target) && <FirstSignInTour identity={account} />}
               {onSignedIn && <AuthButton title={t("mobileAuth.continue")} scheme={scheme} primary onPress={() => onSignedIn(account)} />}
               <AuthButton title={t("mobileAuth.addAccount")} scheme={scheme} onPress={addAnother} />
               {onSignOut && <AuthButton title={t("mobileAuth.signOut")} scheme={scheme} onPress={() => onSignOut(account)} />}
@@ -282,6 +289,7 @@ export function SignInScreen({
                 ]}
               />
               <AuthButton title={t("mobileAuth.continue")} scheme={scheme} primary disabled={!address.trim()} onPress={() => enter({ address })} />
+              <BrowserSetup address={address} />
               <AuthButton title={t("common.back")} scheme={scheme} onPress={backToServers} />
             </>
           ) : (

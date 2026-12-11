@@ -5,6 +5,7 @@ import { ConnectionError, record } from "../connection/errors";
 import type { AccountIdentity } from "../connection/types";
 import { personalTransport } from "./personal/wire";
 import type { SyncTransport } from "./types";
+import type { MobileDeviceCommand } from "../reuse/contracts";
 
 export function connectionTransport(connection: ConnectionClient, identity: AccountIdentity): SyncTransport {
   type Pinned = Awaited<ReturnType<ConnectionClient["pinAccount"]>>;
@@ -20,6 +21,14 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     if (response.notModified || response.data === undefined) throw new ConnectionError("malformed");
     return response.data;
   }
+  async function commands(
+    input: { incarnation: string; commands: MobileDeviceCommand[] },
+    session?: string,
+    guard?: Pick<RequestOptions, "signal" | "beforeSend">,
+  ) {
+    return mobileCommandResultsSchema.parse(await request(pinned(session), "/commands", { ...guard, method: "POST", body: input }));
+  }
+
   return {
     personal: personalTransport(
       (session, path, options) => request(pinned(session), path, options),
@@ -51,9 +60,8 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     async changes(input, session) {
       return mobileCatalogChangesSchema.parse(await request(pinned(session), "/catalog/changes", { method: "POST", body: input }));
     },
-    async commands(input, session) {
-      return mobileCommandResultsSchema.parse(await request(pinned(session), "/commands", { method: "POST", body: input }));
-    },
+    commands,
+    sidebarCommands: commands,
     async timerCommand(input, session) {
       const operation = input.command.type === "timer.start" ? "start" : "stop";
       return mobileCommandResultsSchema.parse(await request(pinned(session), "/personal/timer/" + operation, { method: "POST", body: input }));

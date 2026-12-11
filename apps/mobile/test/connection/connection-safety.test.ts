@@ -726,3 +726,60 @@ it.each(["timeout", "offline"] as const)("keeps the original recovery deadline a
   await expect(api.request(current)).rejects.toMatchObject({ code: "needs_sign_in" });
   expect(f.server.refreshPosts).toHaveLength(1);
 });
+
+it("cancels a request while its asynchronous wire guard is still pending", async () => {
+  const f = setup();
+  const account = await f.signIn();
+  const begin = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const path = "/api/mobile/v1/commands";
+  const request = f.client.forAccount(account).request(path, {
+    method: "POST",
+    signal: controller.signal,
+    beforeSend: () => {
+      begin.resolve();
+      return finish.promise;
+    },
+  });
+  await begin.promise;
+  controller.abort();
+  let deadline: ReturnType<typeof setTimeout>;
+  const timed = new Promise((resolve) => {
+    deadline = setTimeout(() => resolve("guard still waiting"), 1000);
+  });
+  try {
+    await expect(Promise.race([request, timed])).rejects.toMatchObject({ code: "cancelled" });
+  } finally {
+    clearTimeout(deadline!);
+    finish.resolve();
+    await request.catch(() => undefined);
+  }
+  expect(f.calls.some(({ url }) => url.endsWith(path))).toBe(false);
+});
+
+it("rechecks the sign-in revision after an asynchronous wire guard yields", async () => {
+  const f = setup();
+  const account = await f.signIn();
+  const pinned = await f.client.pinAccount(account);
+  const path = "/api/mobile/v1/commands";
+  await expect(
+    pinned.request(path, {
+      method: "POST",
+      beforeSend: () => f.client.signOut(account),
+    }),
+  ).rejects.toMatchObject({ code: "cancelled" });
+  expect(f.calls.some(({ url }) => url.endsWith(path))).toBe(false);
+});
+
+it.each([true, false, "true", undefined])("preserves only an explicit space-tour advertisement (%s)", async (tour) => {
+  const server = new Server("https://notes.example.test", "a".repeat(32));
+  const discovery = new Discovery(async () => {
+    const descriptor = server.descriptor();
+    return reply(200, { ...descriptor, operations: { ...descriptor.operations, spaceAdmin: { tour } } });
+  }, false);
+  const profile = await discovery.probe(server.issuer);
+  const catalog = decodeCatalog(JSON.stringify({ version: 1, profiles: [{ profile, retired: false }], accounts: [] }));
+  expect(profile.spaceTour).toBe(tour === true ? true : undefined);
+  expect(catalog.profiles[0]?.profile.spaceTour).toBe(tour === true ? true : undefined);
+});

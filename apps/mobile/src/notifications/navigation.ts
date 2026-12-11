@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { dispatchLink } from "../connection/links";
-import { accountKey, type AccountIdentity, type ConnectionSnapshot } from "../connection/types";
+import { accountKey, type AccountConnection, type AccountIdentity, type ConnectionSnapshot } from "../connection/types";
 import type { Destination } from "./protocol";
 import type { TapFailure } from "./delivery";
 
@@ -32,6 +32,19 @@ export function queueNotificationTarget(next: OpenTarget) {
   target = next;
   publish();
 }
+export function openNotificationTarget(
+  next: OpenTarget | undefined,
+  account: AccountConnection,
+  focused: boolean,
+  closeSheet: () => void,
+  goToPage: (pageId: string) => void,
+) {
+  if (!focused || !next || accountKey(next.account) !== accountKey(account.identity) || account.recoveryPending || account.deletionIntent) return;
+  closeSheet();
+  goToPage(next.destination.pageId);
+  clearNotificationTarget(next);
+}
+
 export function clearNotificationTarget(opened: OpenTarget) {
   if (target === opened) {
     target = undefined;

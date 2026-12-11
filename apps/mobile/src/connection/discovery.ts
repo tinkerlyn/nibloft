@@ -101,7 +101,10 @@ export class Discovery {
       if (issuer === HOSTED_ISSUER) throw new ConnectionError("issuer_mismatch");
       throw new ConnectionError("redirect_confirmation", { target: canonical });
     }
-    return { issuer: canonical, instanceId: descriptor.instanceId, contractVersion: version, descriptor };
+    // Keep the advertised tour bit while the shared discovery schema and the
+    // server admission for this capability are being released independently.
+    const spaceAdmin = record(record(record(payload).operations).spaceAdmin);
+    return { issuer: canonical, instanceId: descriptor.instanceId, contractVersion: version, descriptor, ...(spaceAdmin.tour === true && { spaceTour: true as const }) };
   }
 
   private redirectTarget(issuer: string, from: string, response: WireResponse): string {

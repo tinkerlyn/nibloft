@@ -24,7 +24,7 @@ export function decodeCatalog(raw: string | null): Catalog {
   if (!Array.isArray(value.profiles) || !Array.isArray(value.accounts)) throw new ConnectionError("catalog_corrupt");
   const profiles: Catalog["profiles"] = value.profiles.map((entry: unknown) => {
     const { profile, retired } = record(entry);
-    const { issuer, instanceId, contractVersion, descriptor: rawDescriptor } = record(profile);
+    const { issuer, instanceId, contractVersion, descriptor: rawDescriptor, spaceTour } = record(profile);
     const descriptor = record(rawDescriptor);
     if (
       !validIssuer(issuer) ||
@@ -48,7 +48,10 @@ export function decodeCatalog(raw: string | null): Catalog {
     } catch {
       throw new ConnectionError("catalog_corrupt");
     }
-    return { profile: { issuer, instanceId, contractVersion, descriptor: { ...parsed.data, issuer: descriptor.issuer } }, retired };
+    return {
+      profile: { issuer, instanceId, contractVersion, descriptor: { ...parsed.data, issuer: descriptor.issuer }, ...(spaceTour === true && { spaceTour: true as const }) },
+      retired,
+    };
   });
   const keys = new Set(profiles.map(({ profile }) => profileKey(profile)));
   const accounts: Catalog["accounts"] = value.accounts.map((entry: unknown) => {
