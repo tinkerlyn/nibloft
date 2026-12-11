@@ -115,6 +115,7 @@ export function placeRow(tx: DbLike, databaseId: string, rowId: string, after: s
   if (after !== null && at === 0) throw new HttpError(400, "unknown_row", t("error.rowNotInDatabase"));
   others.splice(at, 0, moved);
   catalogReorder(tx, (batch) => {
+    batch.run(sql`INSERT INTO mobile_database_row_reorder VALUES (1)`);
     const setPosition = batch
       .update(pages)
       .set({ position: sql`${placeholder("position")}` })
@@ -123,6 +124,13 @@ export function placeRow(tx: DbLike, databaseId: string, rowId: string, after: s
     others.forEach((r, i) => {
       if (r.position !== i) setPosition.run({ id: r.id, position: i });
     });
+    batch.run(sql`DELETE FROM mobile_database_row_reorder WHERE id = 1`);
+    if (rows.indexOf(moved) !== at) {
+      batch.run(sql`
+        INSERT INTO mobile_database_row_order_fields VALUES (${rowId}, 1)
+        ON CONFLICT(row_id) DO UPDATE SET version = version + 1
+      `);
+    }
   });
 }
 

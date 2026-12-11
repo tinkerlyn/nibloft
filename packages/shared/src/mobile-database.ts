@@ -65,6 +65,8 @@ export interface MobileDatabasePage {
   /** Stage a fresh copy for this selector and replace all previous frames after the final page. */
   replace?: true;
   changes: MobileDatabaseChange[];
+  /** Applied IDs from the caller's pendingCommands query, present on the final page. */
+  settledCommands?: string[];
 }
 
 export function mobileDatabaseRows(frames: Iterable<MobileDatabaseFrame>): Extract<MobileDatabaseFrame, { type: "row" }>[] {

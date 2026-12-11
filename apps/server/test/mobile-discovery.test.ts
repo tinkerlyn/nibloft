@@ -101,7 +101,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         sessions: { signIn: true, refresh: true, revoke: true },
         catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true },
         changes: { deltas: true },
-        commands: { pages: true, rows: true, sidebar: true, inboxCapture: true },
+        commands: { pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true },
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
         assets: { manifest: true, resumableUpload: true },
         annotations: { reconcile: true },
@@ -114,7 +114,15 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           forms: true,
           automations: true,
           revisions: true,
-          queueing: { press: "definition", submit: "definition", run: "definition", pause: "queueable", resume: "queueable", templateCopies: "online_only", stepsAfterWebhooks: "online_only" },
+          queueing: {
+            press: "definition",
+            submit: "definition",
+            run: "definition",
+            pause: "queueable",
+            resume: "queueable",
+            templateCopies: "online_only",
+            stepsAfterWebhooks: "online_only",
+          },
         },
       },
       pageTypes: { supported: ["document", "file", "notebook", "whiteboard"], creatable: ["document"] },
@@ -141,7 +149,9 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     expect(head.headers.etag).toBe(publicResponse.headers.etag);
     expect(head.body).toBe("");
 
-    expect((await admin.put("/api/admin/settings", { appName: "Example Notes", pageTypes: { file: true, notebook: true, whiteboard: true } })).statusCode).toBe(200);
+    expect((await admin.put("/api/admin/settings", { appName: "Example Notes", pageTypes: { file: true, notebook: true, whiteboard: true } })).statusCode).toBe(
+      200,
+    );
     const auditCount = () => app.db.$client.prepare("SELECT count(*) FROM audit_events").pluck().get();
     const before = auditCount();
     const changed = await app.inject({ url: discovery, headers: condition });

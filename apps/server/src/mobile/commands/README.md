@@ -134,3 +134,53 @@ Favourite add and remove touch one personal entry. Favourite reorder updates at 
 The server claims an effect in SQLite before dispatch. A lost HTTP reply, retry or concurrent submit cannot schedule it again. Startup and periodic dispatch recover intents that were committed before a process stopped. If a process stops after claiming an effect, delivery may be incomplete. Effects pending under a previous restore generation are discarded. The iPad sees the reset and refreshes the restored catalog. If an automation was edited between commit and delivery, its captured webhook is skipped and the user still sees the committed row edit. External recipients can use the webhook key to deduplicate delivery.
 
 A row-created hint reaches browsers connected to the server process that delivers it. Clients on other processes can see the row when their database view refreshes. The iPad reconciles committed data through the catalog and row projections.
+
+## Database views, properties and row order
+
+Enable these editors when discovery advertises `operations.commands.views`, `properties` or `rowOrder`. Use the same command envelope and retention rules as for pages. View and property creations take a client-generated lowercase UUID as `payload.id`. Other targets accept existing IDs.
+
+| Command | Payload | Base fields |
+| --- | --- | --- |
+| `view.create` | `id`, `databaseId`, `name`, optional `type`, `duplicateOf`, `owner` | Empty. |
+| `view.update` | `id`, `databaseId`, optional `owner`, `name`, `type`, `position`, `config` patch and `unsetConfig` keys | Each changed field, with `config:<setting>` for each supplied or unset configuration key. |
+| `view.delete` | `id`, `databaseId`, optional `owner` | `view`. |
+| `property.create` | `id`, `databaseId`, `name`, `type`, optional browser `config` and `twoWay` | Empty, or `order` if a queued reorder will depend on this creation. |
+| `property.update` | `id`, `databaseId`, optional `name`, `type` and browser `config` | `property`. Also `cells` for a type change or a write of select, multi-select or status options. |
+| `property.delete` | `id`, `databaseId` | `property` and `cells`. |
+| `properties.reorder` | `id` (database ID), `propertyIds` (complete order, each property once) | `order`. |
+| `row.move` | `id`, `databaseId`, optional `after` (null moves first) and optional `parentId` (null detaches) | `position` for the moved row. For a non-null `after`, also supply that row's `position` proof under `anchor`. Send at least one move field. |
+
+Capture these signed fields on `GET /api/mobile/v1/commands/revisions` using one of these selectors.
+
+| Target | Query |
+| --- | --- |
+| View | `kind=view&id=<view>&databaseId=<database>`. Include `pageId` and `blockId` for a linked placement. |
+| Property | `kind=property&id=<property>&databaseId=<database>` |
+| Property order | `kind=propertyOrder&id=<database>` |
+| Row position | `kind=rowPosition&id=<row>&databaseId=<database>` |
+
+A view's owner is `{ pageId, blockId }`, with the block's browser `linkId` in `blockId`. Use the same owner for reads and commands. An inherited source view keeps its source ID. To customize an inherited view in a linked placement, create a placement view with that `duplicateOf` ID, then update the created view. Duplicating a linked view requires read access to its host. The last view of each placement cannot be deleted.
+
+These commands require an exact revision for the fields they write, regardless of the UUID timestamp. The server compares saved settings individually because changing a sort should leave an independent filter or column edit intact. A device update merges the supplied config keys into the currently saved configuration. Each array or object within a setting is treated as one value. A `config:<setting>` field has `value: null` for an absent setting or `value: { value: ... }` for a saved setting. Clearing a saved key uses `unsetConfig`. The `view` field covers the whole view for deletion. A browser-deleted view or property returns a conflict whose `view` or `property` value is null. A revision mismatch leaves the entire command unapplied.
+
+Property config is replaced and normalized by the browser's property service. A destructive edit also checks the column's cell-change revision, including the paired column for sub-items and dependencies. Its `cells` value contains change counters. Refresh the database projection to read the current cells. An earlier cell edit that still validates against a retyped column returns a conflict. A cell value rejected by the new type receives a final `validation` refusal with `cell: { rowId, propertyId }`. Cell edits on the same type keep their existing merge rules. A successful type change returns a `cellType` proof. A later `row.setCells` can use `{ commandId }` for that property's `p:<propertyId>` base and declare the type change in `dependsOn`. The proof conflicts if the column's cells change before the edit is applied. Read a fresh row base for subsequent edits.
+
+The property-order revision covers property IDs and numeric positions. A property definition revision covers its name, type and config. A row position proof covers explicit movement and the sub-item parent. Renumbering other rows during an insertion or move leaves their proofs valid. A move after another row also checks the anchor's proof, live membership and access. An anchor moved, reparented or removed since capture produces a conflict on the anchor.
+
+For an offline create followed by a reorder, pass the last observed `order` revision to `property.create`. Its receipt supplies the post-insert `order` field. Reference that field in the reorder with `{ commandId }` and declare the create in `dependsOn`. To place the property in a new view, use its generated property ID in the view settings and use the view creation receipt as the base for those settings. These dependencies work in one batch or across requests.
+
+An exact repeat of a view or property creation after signing in again returns `already_created` with the current target and revisions signed for the new session. The account-scoped create record expires with the command replay window. A different payload under that command ID receives `id_reused`. A deleted or replaced item returns `target_deleted`. A dependent edit uses the proof from the original creation, so a browser edit made since creation can still conflict. Refreshing a token preserves the session and its original receipts.
+
+| Write | Access at commit time |
+| --- | --- |
+| Source views and properties | Database editor or full access and an unlocked database. |
+| Linked views | Read both pages and edit either the database or the host page. The host must be unlocked. |
+| Two-way relation creation | Also edit the unlocked related database. One-way creation requires read access to the related database. |
+| Manual row order | Edit both the database and row. The database and row may be locked. |
+| Sub-item parent | Edit both the database and row, with the row unlocked. Sub-items must be enabled. The browser's relation validation and backlink updates apply. |
+
+Roles can come from the space or a page share. Viewer, commenter, row-only access and lost grants do not authorize a database edit. A guest with the required page grants can use the same commands as a member. Access and lock refusals use `no_permission` and `locked`. An invalid base, payload, move or unsupported size uses `validation`.
+
+The browser input bounds apply, including flat filter lists of up to 50 entries, 500 submitted select options and a 5,000-character formula. Devices can create up to 64 views per placement and up to 128 properties per database. Row-wide writes are limited to 5,000 affected database rows. Unique-ID assignments include trashed rows in the limit because the browser consults them when allocating IDs. Batches still allow up to 50 commands and 256 KiB.
+
+After a write, existing database versions invalidate the projection and related evaluator inputs. Other following devices get the resulting frame changes. To reconcile a lost command response while pulling, include up to 16 comma-separated UUIDs as `pendingCommands` on a database projection or changes read. The final page returns `settledCommands` containing the applied IDs from that list for the current device lineage and database selection. A placement only acknowledges its own view commands. Outstanding commands that conflicted or were refused can recover their terminal outcome through an exact POST retry. Requests without `pendingCommands` keep the existing response shape.

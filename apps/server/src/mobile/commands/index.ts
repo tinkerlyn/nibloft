@@ -11,6 +11,7 @@ import { recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
 import { PrepareCaptureCommand, prepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { actionHandler } from "../parity/actions/execute.js";
+import { databaseCommandRevision } from "./database.js";
 import { commandEffects } from "./effects.js";
 import { mobileGeneration } from "./generation.js";
 import { createRevisions } from "./revisions.js";
@@ -18,7 +19,7 @@ import { excessSidebarReorders, prepareSidebarCommand, requireLifecyclePage, typ
 import { createCommandStore } from "./store.js";
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { commands: { pages: true, rows: true, sidebar: true, inboxCapture: true } } }),
+  describe: () => ({ operations: { commands: { pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true } } }),
   routes: async (app) => {
     const { db } = app;
     const store = createCommandStore(db, app.config.appSecret, actionHandler(app));
@@ -31,7 +32,7 @@ export const mobileArea: MobileArea = {
         if (error) return done(error);
         if (
           body.length > MOBILE_COMMAND_BATCH_MAX_BYTES &&
-          !(Array.isArray(value?.commands) && value.commands.some((command) => command?.type === "inbox.capture"))
+          !(Array.isArray(value?.commands) && value.commands.length > 0 && value.commands.every((command) => command?.type === "inbox.capture"))
         ) {
           return done(new HttpError(413, "payload_too_large", t("error.requestTooLarge")));
         }
@@ -65,12 +66,15 @@ export const mobileArea: MobileArea = {
         },
       },
       async (req) => {
-        const { id, field } = parseBody(mobileCommandRevisionQuery, req.query);
+        const query = parseBody(mobileCommandRevisionQuery, req.query);
         return db.transaction((tx) => {
           recheckMobileAccess(tx, req);
           const { user, sessionId } = req.mobilePrincipal!;
           const incarnation = mobileGeneration(tx);
-          const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, app.config.appSecret);
+          const actor = { userId: user.id, sessionId, incarnation };
+          const revisions = createRevisions(actor, app.config.appSecret);
+          if ("kind" in query) return { incarnation, ...databaseCommandRevision({ tx, actor, revisions }, query) };
+          const { id, field } = query;
           if (field === "lifecycle") requireLifecyclePage(tx, user.id, id);
           else if (field === "location") revisions.currentPage(tx, id, "full");
           else revisions.currentPage(tx, id, "editor");

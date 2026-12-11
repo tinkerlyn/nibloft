@@ -17,10 +17,12 @@ import { guestForbidden, isGuest } from "../../guests.js";
 import { HttpError } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { expirePersonalReceipts } from "../personal/retention.js";
+import { expireDatabaseCreates } from "./database-receipts.js";
+import { recoverDatabaseCreate, recoverDatabaseDependency } from "./database.js";
 import { assertCommandGeneration } from "./generation.js";
 import { PrepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { applyCommand, type ActionHandler, type CommandApplication, type CommandContext } from "./handlers.js";
-import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, invalidCommand, type Actor } from "./revisions.js";
+import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { PrepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
 
 type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
@@ -39,6 +41,8 @@ type CommandRequest = {
 type ReceiptHooks<C extends Command> = {
   replay?: Replay<C>;
   encode?: (command: C, outcome: MobileCommandOutcome) => MobileCommandOutcome;
+  recoverCreate?: typeof recoverDatabaseCreate;
+  recoverDependency?: typeof recoverDatabaseDependency;
   accountCaptures?: boolean;
 };
 
@@ -48,6 +52,9 @@ function refuse(id: string, reason: Exclude<Refused["reason"], "already_created"
 
 function outcomeForError(id: string, error: unknown): MobileCommandOutcome {
   if (error instanceof CommandAlreadyCreated) return { id, outcome: "refused", reason: "already_created", message: error.message, current: error.current };
+  if (error instanceof InvalidCommandCell) {
+    return { id, outcome: "refused", reason: "validation", message: error.message, cell: { rowId: error.rowId, propertyId: error.propertyId } };
+  }
   if (error instanceof CommandConflict) return { id, outcome: "conflicted", current: error.current };
   if (!(error instanceof HttpError) || error.statusCode >= 500) throw error;
   if (
@@ -80,7 +87,13 @@ export function advanceCommandRetention(tx: DbLike, now: number) {
   if (commands !== null) tx.run(sql`DELETE FROM mobile_command_receipts WHERE issued_at <= ${cutoff}`);
   if (annotations !== null) tx.run(sql`DELETE FROM mobile_annotation_receipts WHERE issued_at <= ${cutoff}`);
   if (captures !== null) tx.run(sql`DELETE FROM mobile_capture_receipts WHERE issued_at <= ${cutoff}`);
-  const expired = Math.max(commands ?? saved, annotations ?? saved, captures ?? saved, expirePersonalReceipts(tx, cutoff) ?? saved);
+  const expired = Math.max(
+    commands ?? saved,
+    annotations ?? saved,
+    captures ?? saved,
+    expirePersonalReceipts(tx, cutoff) ?? saved,
+    expireDatabaseCreates(tx, cutoff) ?? saved,
+  );
   if (expired > saved) tx.run(sql`UPDATE mobile_command_retention SET cutoff = ${expired} WHERE id = 1`);
   return cutoff;
 }
@@ -136,7 +149,7 @@ function applyBatch<C extends Command>(
   hashes: Map<C, string>,
   now: number,
   apply: Apply<C>,
-  { replay, encode, accountCaptures }: ReceiptHooks<C>,
+  { replay, encode, accountCaptures, recoverCreate, recoverDependency }: ReceiptHooks<C>,
   request?: CommandRequest,
 ) {
   const cutoff = advanceCommandRetention(tx, now);
@@ -194,6 +207,13 @@ function applyBatch<C extends Command>(
     }
 
     if (!previous && issuedAt > now + MOBILE_COMMAND_FUTURE_MS) return refuse(id, "clock_skew", "Correct this device's clock before retrying.");
+    try {
+      recoverCreate?.({ tx, actor, revisions }, id, payloadHash);
+    } catch (error) {
+      const outcome = outcomeForError(id, error);
+      save(id, issuedAt, payloadHash, outcome);
+      return outcome;
+    }
     if (capture && !previous && captures?.atCapacity()) {
       return refuse(id, "receipt_limit", "This account has reached its quick capture receipt limit. Retry after receipts expire.");
     }
@@ -211,6 +231,13 @@ function applyBatch<C extends Command>(
         // The stored result is stable across devices. Its field proofs are signed for the original session.
         dependencies.set(dependencyId, found.capture ? { ...found, target: revisions.reissue(found.target) } : found);
         continue;
+      }
+      if (!found || (found.outcome === "refused" && found.reason === "already_created")) {
+        const recovered = recoverDependency?.({ tx, actor, revisions }, dependencyId);
+        if (recovered) {
+          dependencies.set(dependencyId, { id: dependencyId, outcome: "applied", target: recovered });
+          continue;
+        }
       }
       const reason =
         found?.outcome === "blocked" && found.reason === "dependency_cycle"
@@ -294,5 +321,9 @@ export function createScopedCommandStore<C extends Command>(db: Db, secret: stri
 }
 
 export function createCommandStore(db: Db, secret: string, action?: ActionHandler) {
-  return createScopedCommandStore<MobileDeviceCommand>(db, secret, (ctx, command) => applyCommand(ctx, command, action), { accountCaptures: true });
+  return createScopedCommandStore<MobileDeviceCommand>(db, secret, (ctx, command) => applyCommand(ctx, command, action), {
+    accountCaptures: true,
+    recoverCreate: recoverDatabaseCreate,
+    recoverDependency: recoverDatabaseDependency,
+  });
 }

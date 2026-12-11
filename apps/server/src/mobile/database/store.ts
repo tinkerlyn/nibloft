@@ -16,6 +16,7 @@ import { catalogCursors } from "../changes/cursor.js";
 import { observeMobileWatermark } from "../changes/generation.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { databaseCheckpoints } from "./checkpoints.js";
+import { settledDatabaseCommands } from "../commands/database-receipts.js";
 import { databaseFrameIndex, type IndexedFrame } from "./frame-index.js";
 import { MAX_BYTES, MAX_DATABASES, PAGE_BYTES, tooLarge } from "./limits.js";
 import { projectDatabase, selectionAccess, type DatabaseSelection } from "./projection.js";
@@ -257,6 +258,7 @@ export function createDatabaseStore(db: Db, secret: string) {
     mode: Mode,
     limit: number,
     cursor?: MobileDatabaseCursor,
+    pendingCommands?: string[],
   ): MobileDatabasePage {
     return db.transaction((tx) => {
       const principal = authorize(tx);
@@ -269,6 +271,11 @@ export function createDatabaseStore(db: Db, secret: string) {
       const selectionKey = createHash("sha256").update(JSON.stringify(selection)).digest("base64url");
       const key: [string, string] = [principal.sessionId, selectionKey];
       const codec = catalogCursors(JSON.stringify([secret, "database", selection]));
+      function withReceipts(page: MobileDatabasePage, seq: string) {
+        if (!pendingCommands || page.more) return page;
+        const { user, sessionId } = principal;
+        return { ...page, settledCommands: settledDatabaseCommands(tx, selection, user.id, sessionId, generation, seq, [...new Set(pendingCommands)]) };
+      }
       let batch: Batch | undefined;
       let checkpoint: Checkpoint | undefined;
       let id: string | undefined;
@@ -348,7 +355,7 @@ export function createDatabaseStore(db: Db, secret: string) {
               checkpoint.locale === currentLocale() &&
               checkpoint.timeZone === new Intl.DateTimeFormat().resolvedOptions().timeZone
             )
-              return replyPage(checkpoint, cursor!);
+              return withReceipts(replyPage(checkpoint, cursor!), position.seq);
             const built = build(tx, principal, selection, scope, watermark, position, now, mode, key, { checkpoint, id: applied });
             observeMobileWatermark(db, catalog);
             if (!built.checkpoint.count) {
@@ -357,7 +364,7 @@ export function createDatabaseStore(db: Db, secret: string) {
               const advanced = { ...checkpoint, locale, timeZone, revisions };
               checkpoints.update(applied, principal.sessionId, JSON.stringify(advanced));
               if (batch) batch.checkpoint = advanced;
-              return replyPage(advanced, cursor!);
+              return withReceipts(replyPage(advanced, cursor!), position.seq);
             }
             id = cache(built, now);
             batch = built;
@@ -403,12 +410,15 @@ export function createDatabaseStore(db: Db, secret: string) {
         after = selected.checkpoint.count;
       }
       const next = codec.issue(principal, generation, { batchId: id!, after: after + 1 });
-      return {
-        ...replyPage(selected.checkpoint, { ...next, stream: "database" }, changes),
-        ...(selected.replace ? { replace: true } : {}),
-        staleDependencies: selected.visibleDependencies.filter((id) => versions.version(id) !== selected.originalRevisions.dependencies[id]),
-        more: after < selected.checkpoint.count,
-      };
+      return withReceipts(
+        {
+          ...replyPage(selected.checkpoint, { ...next, stream: "database" }, changes),
+          ...(selected.replace ? { replace: true } : {}),
+          staleDependencies: selected.visibleDependencies.filter((id) => versions.version(id) !== selected.originalRevisions.dependencies[id]),
+          more: after < selected.checkpoint.count,
+        },
+        selected.checkpoint.watermark.seq,
+      );
     });
   }
   return {

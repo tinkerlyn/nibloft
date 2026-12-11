@@ -1,4 +1,4 @@
-import { MOBILE_DATABASE_MAX_LIMIT, mobileDatabaseCursorSchema, t, viewOwnerSchema } from "@nibloft/shared";
+import { MOBILE_DATABASE_MAX_LIMIT, mobileCommandIdSchema, mobileDatabaseCursorSchema, t, viewOwnerSchema } from "@nibloft/shared";
 import { z } from "zod";
 import { HttpError, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
@@ -15,6 +15,12 @@ const query = z
     blockId: viewOwnerSchema.shape.blockId.optional(),
     generation: mobileDatabaseCursorSchema.shape.generation.optional(),
     position: mobileDatabaseCursorSchema.shape.position.optional(),
+    pendingCommands: z
+      .string()
+      .max(591)
+      .transform((ids) => ids.split(","))
+      .pipe(z.array(mobileCommandIdSchema).max(16))
+      .optional(),
     limit: z
       .string()
       .regex(/^[1-9]\d{0,2}$/)
@@ -62,8 +68,9 @@ export const mobileArea: MobileArea = {
           },
         },
         async (req, reply) => {
-          if (req.url.length > 1024) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
-          const { databaseId, rowId, pageId, blockId, generation, position, limit } = parseBody(query, req.query);
+          if (req.url.length > 1024 + (Object.hasOwn(req.query as object, "pendingCommands") ? 640 : 0))
+            throw new HttpError(400, "invalid_input", t("error.invalidInput"));
+          const { databaseId, rowId, pageId, blockId, generation, position, limit, pendingCommands } = parseBody(query, req.query);
           if (mode === "changes" && !position) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
           await budget.call(app, req, reply);
           try {
@@ -76,6 +83,7 @@ export const mobileArea: MobileArea = {
               mode,
               limit,
               generation && position ? { stream: "database", generation, position } : undefined,
+              pendingCommands,
             );
           } catch (error) {
             if (error instanceof HttpError && error.statusCode === 429) reply.header("retry-after", error.data?.retryAfter ?? 60);

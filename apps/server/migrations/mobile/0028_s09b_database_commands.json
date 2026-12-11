@@ -1,0 +1,7 @@
+{
+  "sha256": "60f7fcbe937e65bef87acf2f2fd3aef4c090e29330cf1f978147a504809a9f4b",
+  "dependsOn": [
+    "0006_s06_commands",
+    "0011_s09_database"
+  ]
+}

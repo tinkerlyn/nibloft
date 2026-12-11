@@ -1,5 +1,15 @@
 import { z } from "zod";
-import { createRowInput, rowInput } from "./databases.js";
+import {
+  createPropertyInput,
+  createRowInput,
+  createViewInput,
+  moveRowInput,
+  rowInput,
+  updatePropertyInput,
+  updateViewInput,
+  viewConfigSchema,
+  viewOwnerSchema,
+} from "./databases.js";
 import { mobileCatalogWatermarkSchema, mobileCommandFieldRevisionSchema as revision } from "./mobile-catalog.js";
 import { updateMeInput } from "./auth.js";
 import { emailPrefsInput } from "./mail.js";
@@ -22,7 +32,8 @@ export const MOBILE_COMMAND_REORDER_IDS_MAX = 1000;
 
 const id = z.string().min(1).max(128);
 const targetId = z.uuid().regex(/^[a-f0-9-]+$/);
-const commandId = z.uuidv7().regex(/^[a-f0-9-]+$/);
+export const mobileCommandIdSchema = z.uuidv7().regex(/^[a-f0-9-]+$/);
+const commandId = mobileCommandIdSchema;
 const field = z.string().min(1).max(132);
 const base = z.union([revision, z.strictObject({ commandId })]);
 const envelope = {
@@ -42,6 +53,35 @@ const sidebarCommands = [
   command("page.restore", z.strictObject({ id })),
   command("page.duplicate", z.strictObject({ id, copyId: targetId })),
 ] as const;
+
+const viewTarget = { id, databaseId: id, owner: viewOwnerSchema.strict().optional() };
+const propertyTarget = { id, databaseId: id };
+const settings = z.enum(Object.keys(viewConfigSchema.shape) as [keyof typeof viewConfigSchema.shape, ...(keyof typeof viewConfigSchema.shape)[]]);
+
+export const mobileDatabaseCommandSchema = z.discriminatedUnion("type", [
+  command("view.create", createViewInput.strict().extend({ ...viewTarget, id: targetId })),
+  command(
+    "view.update",
+    updateViewInput.strict().extend({
+      ...viewTarget,
+      config: viewConfigSchema.strict().optional(),
+      unsetConfig: z.array(settings).max(settings.options.length).optional(),
+    }),
+  ),
+  command("view.delete", z.strictObject(viewTarget)),
+  command("property.create", createPropertyInput.strict().extend({ ...propertyTarget, id: targetId })),
+  command("property.update", updatePropertyInput.omit({ position: true }).strict().extend(propertyTarget)),
+  command("property.delete", z.strictObject(propertyTarget)),
+  command("properties.reorder", z.strictObject({ id, propertyIds: z.array(id).min(1).max(128) })),
+  command(
+    "row.move",
+    moveRowInput
+      .partial()
+      .strict()
+      .extend({ ...propertyTarget, parentId: id.nullable().optional() }),
+  ),
+]);
+export type MobileDatabaseCommand = z.infer<typeof mobileDatabaseCommandSchema>;
 
 export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("page.create", createPageInput.omit({ templateId: true }).strict().extend({ id: targetId })),
@@ -112,12 +152,20 @@ export const mobileSidebarCommandSchema = z.discriminatedUnion("type", sidebarCo
 export const mobileCaptureCommandSchema = command("inbox.capture", captureInput.strict().safeExtend({ id: targetId }));
 export const mobileDeviceCommandBatchSchema = mobileCommandBatchSchema.extend({
   commands: z
-    .array(z.discriminatedUnion("type", [...mobileCommandSchema.options, ...sidebarCommands, mobileCaptureCommandSchema]))
+    .array(
+      z.discriminatedUnion("type", [...mobileCommandSchema.options, ...sidebarCommands, ...mobileDatabaseCommandSchema.options, mobileCaptureCommandSchema]),
+    )
     .min(1)
     .max(MOBILE_COMMAND_BATCH_MAX),
 });
 
-export const mobileCommandRevisionQuery = z.strictObject({ id, field: z.enum(["location", "lifecycle"]).optional() });
+export const mobileCommandRevisionQuery = z.union([
+  z.strictObject({ id, field: z.enum(["location", "lifecycle"]).optional() }),
+  z.strictObject({ id, kind: z.literal("view"), databaseId: id, ...viewOwnerSchema.partial().shape }).refine(({ pageId, blockId }) => !!pageId === !!blockId),
+  z.strictObject({ ...propertyTarget, kind: z.enum(["property", "rowPosition"]) }),
+  z.strictObject({ id, kind: z.literal("propertyOrder") }),
+]);
+export type MobileCommandRevisionQuery = z.infer<typeof mobileCommandRevisionQuery>;
 const fieldState = z.strictObject({ revision, value: z.json() });
 export const mobileCommandTargetSchema = z.strictObject({
   id,
@@ -158,6 +206,7 @@ export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
         "online_only",
       ]),
       message: z.string(),
+      cell: z.strictObject({ rowId: id, propertyId: id }).optional(),
     }),
     z.strictObject({
       id: commandId,
@@ -187,7 +236,7 @@ export type MobileCommand = z.infer<typeof mobileCommandSchema>;
 export type MobileSidebarCommand = z.infer<typeof mobileSidebarCommandSchema>;
 export type MobileCaptureCommand = z.infer<typeof mobileCaptureCommandSchema>;
 export type MobileCaptureResult = z.infer<typeof mobileCaptureResultSchema>;
-export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand | MobileCaptureCommand;
+export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand | MobileDatabaseCommand | MobileCaptureCommand;
 export type MobileActionCommand = Extract<MobileCommand, { type: MobileActionType }>;
 export type MobileStructuredCommand = Exclude<MobileCommand, MobileActionCommand>;
 export type MobileCommandBatch = z.infer<typeof mobileCommandBatchSchema>;

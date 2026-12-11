@@ -1,0 +1,1122 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import {
+  MOBILE_CLIENT_ID,
+  mobileCommandResultsSchema,
+  mobileCommandRevisionSchema,
+  type DatabaseData,
+  type MobileCommandTarget,
+  type MobileDatabaseCommand,
+} from "@nibloft/shared";
+import { eq } from "drizzle-orm";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { newToken } from "../src/auth/tokens.js";
+import { databaseProperties, databaseViews, pagePermissions, pages, workspaceMembers, workspaces } from "../src/db/schema.js";
+import { deviceCredential } from "../src/mobile/sessions/store.js";
+import { createCommandStore } from "../src/mobile/commands/store.js";
+import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { applyPage, collect, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
+import { bearer, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
+
+const PATH = "/api/mobile/v1/commands";
+let app: FastifyInstance;
+let owner: Client;
+let anon: Client;
+let headers: Record<string, string>;
+let space: string;
+let incarnation: string;
+
+function uuidAt(time: number) {
+  const clock = time.toString(16).padStart(12, "0");
+  const entropy = randomBytes(9).toString("hex");
+  return `${clock.slice(0, 8)}-${clock.slice(8)}-7${entropy.slice(0, 3)}-8${entropy.slice(3, 6)}-${entropy.slice(6)}`;
+}
+
+function command(
+  type: MobileDatabaseCommand["type"] | "row.setCells" | "page.create",
+  payload: Record<string, unknown>,
+  base: MobileDatabaseCommand["base"] = {},
+  dependsOn: string[] = [],
+) {
+  return { id: uuidAt(Date.now()), type, payload, base, dependsOn };
+}
+
+function ok<T>(response: LightMyRequestResponse) {
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json<T>();
+}
+
+async function device(client: Client) {
+  return bearer((await signInDevice(anon, client)).access_token);
+}
+
+const webDatabase = async (id: string) => ok<{ database: DatabaseData }>(await owner.get(web(id))).database;
+const web = (databaseId: string, suffix = "") => `/api/databases/${databaseId}${suffix}`;
+const send = (commands: unknown[], auth = headers) => anon.post(PATH, { incarnation, commands }, auth);
+const outcomes = async (commands: unknown[], auth = headers) => mobileCommandResultsSchema.parse(ok(await send(commands, auth))).outcomes;
+const getRevision = (id: string, selector: Record<string, string> = {}, auth = headers) =>
+  anon.request("GET", `${PATH}/revisions?${new URLSearchParams({ id, ...selector })}`, undefined, auth);
+const revise = async (id: string, selector: Record<string, string> = {}, auth = headers) =>
+  mobileCommandRevisionSchema.parse(ok(await getRevision(id, selector, auth)));
+const bases = (state: MobileCommandTarget, ...fields: string[]) => Object.fromEntries(fields.map((field) => [field, state.fields[field]!.revision]));
+const database = async (client = owner, workspaceId = space) =>
+  ok<{ database: { id: string } }>(await client.post("/api/databases", { workspaceId, title: "Test" })).database.id;
+const properties = async (databaseId: string) =>
+  ok<{ properties: { id: string; name: string; type: string }[] }>(await owner.get(web(databaseId, "/properties"))).properties;
+const property = async (databaseId: string, body: Record<string, unknown>) =>
+  ok<{ property: { id: string } }>(await owner.post(web(databaseId, "/properties"), body)).property.id;
+const view = async (databaseId: string, body: Record<string, unknown>) =>
+  ok<{ view: { id: string } }>(await owner.post(web(databaseId, "/views"), body)).view.id;
+const row = async (databaseId: string, title: string, values = {}) =>
+  ok<{ row: { id: string } }>(await owner.post(web(databaseId, "/rows"), { title, values })).row.id;
+const viewRevision = (id: string, databaseId: string, owner?: { pageId: string; blockId: string }, auth = headers) =>
+  revise(id, { kind: "view", databaseId, ...owner }, auth);
+const propertyRevision = (id: string, databaseId: string) => revise(id, { kind: "property", databaseId });
+const orderRevision = (id: string) => revise(id, { kind: "propertyOrder" });
+const positionRevision = (id: string, databaseId: string) => revise(id, { kind: "rowPosition", databaseId });
+const seq = () => app.db.$client.prepare("SELECT seq FROM mobile_database_clock WHERE id=1").pluck().get();
+
+async function applied(input: ReturnType<typeof command>) {
+  // Drop the reply. A duplicate request must reconstruct the first receipt without
+  // a second write, even for a move that would otherwise be an idempotent no-op.
+  const first = await send([input]);
+  const position = seq();
+  const [replay] = await outcomes([input]);
+  expect(replay).toEqual(mobileCommandResultsSchema.parse(ok(first)).outcomes[0]);
+  expect(seq()).toBe(position);
+  expect(replay).toMatchObject({ outcome: "applied" });
+  if (replay?.outcome !== "applied") throw new Error(JSON.stringify(replay));
+  return replay.target;
+}
+
+function paired(databaseIds: [string, string]) {
+  const mappings = new Map<string, string>([databaseIds]);
+  return {
+    add(deviceId: string, browserId: string) {
+      mappings.set(deviceId, browserId);
+    },
+    normalize(value: unknown) {
+      let json = JSON.stringify(value, (key, value: unknown) => (["createdAt", "updatedAt", "lastEditedAt"].includes(key) ? undefined : value));
+      for (const [deviceId, browserId] of mappings) json = json.replaceAll(deviceId, browserId);
+      return JSON.parse(json);
+    },
+  };
+}
+
+async function pairProperties(ids: [string, string], pair: ReturnType<typeof paired>) {
+  const a = await properties(ids[0]);
+  const b = await properties(ids[1]);
+  a.forEach((p, index) => pair.add(p.id, b[index]!.id));
+}
+
+async function equalProjections(ids: [string, string], pair: ReturnType<typeof paired>, selector = {}) {
+  const read = deviceDatabase(app, headers);
+  const a = await collect(read, { ...selector, databaseId: ids[0] });
+  const b = await collect(read, { ...selector, databaseId: ids[1] });
+  expect(pair.normalize([...a.frames.values()])).toEqual(pair.normalize([...b.frames.values()]));
+}
+
+beforeEach(async () => {
+  app = await makeApp();
+  owner = await setupAdmin(app);
+  anon = new Client(app);
+  space = await owner.personalWorkspace();
+  headers = await device(owner);
+  incarnation = ok<{ watermark: { incarnation: string } }>(await anon.request("GET", "/api/mobile/v1/catalog/snapshot", undefined, headers)).watermark
+    .incarnation;
+});
+
+afterEach(async () => {
+  await app.close();
+  app.db.$client.close();
+});
+
+it("matches browser view create, settings replacement and delete for a linked placement, with one write per command", async () => {
+  const ids = await Promise.all([database(), database()]);
+  const pair = paired(ids);
+  const host = { pageId: await owner.createPage(space, "Placement"), blockId: "linked" };
+  const existing = [];
+  for (const db of ids) existing.push(await view(db, { name: "Existing", owner: host }));
+  pair.add(existing[0]!, existing[1]!);
+  const first = (await properties(ids[0]))[0]!.id;
+  await pairProperties(ids, pair);
+  const p = { id: randomUUID(), databaseId: ids[0], owner: host };
+  const browser = await view(ids[1], { name: "New view", type: "calendar", owner: host, duplicateOf: existing[1] });
+  pair.add(p.id, browser);
+  const created = await applied(command("view.create", { ...p, name: "New view", type: "calendar", duplicateOf: existing[0] }));
+  await equalProjections(ids, pair, host);
+  const config = {
+    filters: [{ propertyId: first, operator: "contains", value: "Hello" }],
+    simpleFilters: [{ propertyId: first, operator: "is_not_empty" }],
+    filterMode: "or",
+    sorts: [{ propertyId: first, direction: "desc" }],
+    groupBy: first,
+    collapsedGroups: ["folded"],
+    groupOrder: ["A", "B"],
+    subGroupBy: first,
+    collapsedSubGroups: ["A"],
+    subGroupOrder: ["B", "A"],
+    columns: [{ propertyId: first, width: 140, hidden: false }],
+    calculations: { [first]: "count_all" },
+    dateProperty: null,
+    calendarMode: "week",
+    timelineScale: "month",
+    showPreview: false,
+    cardSize: "large",
+  };
+  const fields = ["name", "type", "position", ...Object.keys(config).map((field) => `config:${field}`)];
+  const patch = { name: "Configured", type: "table", position: 2, config };
+  ok(await owner.patch(web(ids[1], `/views/${browser}`), pair.normalize(patch)));
+  const updated = await applied(command("view.update", { ...p, ...patch }, bases(created, ...fields)));
+  const saved = app.db.select().from(databaseViews).where(eq(databaseViews.id, p.id)).get()!;
+  expect(pair.normalize({ name: saved.name, type: saved.type, position: saved.position, config: saved.config })).toEqual(pair.normalize(patch));
+  await equalProjections(ids, pair, host);
+  ok(await owner.delete(web(ids[1], `/views/${browser}`)));
+  await applied(command("view.delete", p, bases(updated, "view")));
+  expect(app.db.select().from(databaseViews).where(eq(databaseViews.id, p.id)).get()).toBeUndefined();
+  await equalProjections(ids, pair, host);
+});
+
+it("matches browser property create, conversion, formula rename, reorder and delete in storage and projection", async () => {
+  const ids = await Promise.all([database(), database()]);
+  const pair = paired(ids);
+  const [source, twin] = ids;
+  await pairProperties(ids, pair);
+  pair.add((await webDatabase(source)).views[0]!.id, (await webDatabase(twin)).views[0]!.id);
+  const input = { name: "Amount", type: "text" };
+  const p = { id: randomUUID(), databaseId: source };
+  const twinProp = await property(twin, input);
+  pair.add(p.id, twinProp);
+  await applied(command("property.create", { ...p, ...input }));
+  await equalProjections(ids, pair);
+  const formula = { name: "Twice", type: "formula", config: { expression: 'prop("Amount") * 2' } };
+  pair.add(await property(source, formula), await property(twin, formula));
+  const rowId = await row(source, "Row", { [p.id]: "12.5" });
+  pair.add(rowId, await row(twin, "Row", { [twinProp]: "12.5" }));
+  const payload = { name: "Price", type: "currency", config: { currency: "EUR", decimals: 2 } };
+  const state = await propertyRevision(p.id, source);
+  ok(await owner.patch(web(twin, `/properties/${twinProp}`), payload));
+  await applied(command("property.update", { ...p, ...payload }, bases(state, "property", "cells")));
+  expect(app.db.select().from(pages).where(eq(pages.id, rowId)).get()?.props).toEqual({ [p.id]: 12.5 });
+  expect((await properties(source)).map((p) => p.name).slice(-2)).toEqual(["Price", "Twice"]);
+  await equalProjections(ids, pair);
+  const propertyIds = (await properties(source)).map((p) => p.id).reverse();
+  for (const [position, id] of (pair.normalize(propertyIds) as string[]).entries()) ok(await owner.patch(web(twin, `/properties/${id}`), { position }));
+  await applied(command("properties.reorder", { id: source, propertyIds }, bases(await orderRevision(source), "order")));
+  expect((await properties(source)).map((p) => p.id)).toEqual(propertyIds);
+  await equalProjections(ids, pair);
+  ok(await owner.delete(web(twin, `/properties/${twinProp}`)));
+  await applied(command("property.delete", p, bases(await propertyRevision(p.id, source), "property", "cells")));
+  expect(app.db.select().from(pages).where(eq(pages.id, rowId)).get()?.props).toEqual({});
+  await equalProjections(ids, pair);
+});
+
+it("matches browser row placement and parent-cell edits, including backlinks, detach and manual order", async () => {
+  const ids = await Promise.all([database(), database()]);
+  const pair = paired(ids);
+  for (const db of ids) ok(await owner.put(web(db, "/structure"), { subItems: true }));
+  const original = await properties(ids[0]);
+  const twin = await properties(ids[1]);
+  original.forEach((p, index) => pair.add(p.id, twin[index]!.id));
+  pair.add((await webDatabase(ids[0])).views[0]!.id, (await webDatabase(ids[1])).views[0]!.id);
+  const parents: string[][] = [[], []];
+  for (const [index, databaseId] of ids.entries()) {
+    for (const name of ["Parent A", "Parent B", "Child"]) parents[index]!.push(await row(databaseId, name));
+  }
+  parents[0]!.forEach((id, i) => pair.add(id, parents[1]![i]!));
+  const [a, b, child] = parents[0]!;
+  const [, , twinChild] = parents[1]!;
+  const p = { id: child!, databaseId: ids[0] };
+  const parentCol = app.db
+    .select()
+    .from(databaseProperties)
+    .where(eq(databaseProperties.databaseId, ids[0]))
+    .all()
+    .find((p) => p.config.role === "parent")!.id;
+  const setParent = async (parentId: string | null, after: string | null) => {
+    const rev = await positionRevision(p.id, ids[0]);
+    const pairs = pair.normalize({ parentId, after, parentCol });
+    ok(await owner.patch(web(ids[1], `/rows/${twinChild}`), { values: { [pairs.parentCol]: pairs.parentId ? [pairs.parentId] : [] } }));
+    ok(await owner.post(web(ids[1], `/rows/${twinChild}/move`), { after: pairs.after }));
+    const base = bases(rev, "position");
+    if (after) base.anchor = (await positionRevision(after, ids[0])).fields.position!.revision;
+    await applied(command("row.move", { ...p, after, parentId }, base));
+    for (const [pos, id] of parents[0]!.entries()) {
+      const rowA = app.db.select().from(pages).where(eq(pages.id, id)).get()!;
+      const rowB = app.db.select().from(pages).where(eq(pages.id, parents[1]![pos]!)).get()!;
+      expect(pair.normalize({ props: rowA.props, position: rowA.position })).toEqual({ props: rowB.props, position: rowB.position });
+    }
+  };
+  await setParent(a!, a!);
+  await setParent(b!, b!);
+  await setParent(null, null);
+  await equalProjections(ids, pair);
+});
+
+it.each([false, true])("replays the property, view and reorder dependency chain in separate batches=%s", async (separate) => {
+  const db = await database();
+  const initialIds = (await properties(db)).map((p) => p.id);
+  const order = await orderRevision(db);
+  const field = randomUUID();
+  const id = randomUUID();
+  const add = command("property.create", { id: field, databaseId: db, name: "Offline", type: "date" }, bases(order, "order"));
+  const newView = command("view.create", { id, databaseId: db, name: "Offline view" }, {}, [add.id]);
+  const configure = command(
+    "view.update",
+    { id, databaseId: db, config: { columns: [{ propertyId: field, width: 300 }] } },
+    { "config:columns": { commandId: newView.id } },
+    [newView.id],
+  );
+  const reorder = command("properties.reorder", { id: db, propertyIds: [field, ...initialIds] }, { order: { commandId: add.id } }, [configure.id, add.id]);
+  expect((await outcomes([reorder]))[0]).toMatchObject({ outcome: "blocked", reason: "dependency_missing" });
+  const queue = [reorder, configure, newView, add];
+  const result = separate ? [...(await outcomes([add, newView])), ...(await outcomes([configure])), ...(await outcomes([reorder]))] : await outcomes(queue);
+  expect(result.map((outcome) => outcome.outcome)).toEqual(queue.map(() => "applied"));
+  expect((await properties(db)).map((p) => p.id)).toEqual([field, ...initialIds]);
+  expect(app.db.select().from(databaseViews).where(eq(databaseViews.id, id)).get()?.config).toEqual({ columns: [{ propertyId: field, width: 300 }] });
+});
+
+it("conflicts on the same view setting even after an ABA edit, merges independent settings, and reports a deleted view as null", async () => {
+  const db = await database();
+  const id = await view(db, { name: "Original" });
+  const p = { id, databaseId: db };
+  const original = await viewRevision(id, db);
+  ok(await owner.patch(web(db, `/views/${id}`), { name: "Browser", config: { cardSize: "small" } }));
+  const [conflict] = await outcomes([command("view.update", { ...p, name: "Device" }, bases(original, "name"))]);
+  expect(conflict).toMatchObject({ outcome: "conflicted", current: { fields: { name: { value: "Browser" } } } });
+  await applied(command("view.update", { ...p, config: { showPreview: true } }, bases(original, "config:showPreview")));
+  ok(await owner.patch(web(db, `/views/${id}`), { config: { showPreview: true } }));
+  const [aba] = await outcomes([command("view.update", { ...p, config: { cardSize: "large" } }, bases(original, "config:cardSize"))]);
+  expect(aba).toMatchObject({ outcome: "conflicted", current: { fields: { "config:cardSize": { value: null } } } });
+  const fresh = await viewRevision(id, db);
+  await applied(command("view.update", { ...p, unsetConfig: ["showPreview"] }, bases(fresh, "config:showPreview")));
+  const beforeDelete = await viewRevision(id, db);
+  ok(await owner.delete(web(db, `/views/${id}`)));
+  expect((await outcomes([command("view.update", { ...p, name: "Device" }, bases(beforeDelete, "name"))]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: { fields: { view: { value: null } } },
+  });
+});
+
+it("fences both sides of a column type race and reports a browser-deleted column as null", async () => {
+  const db = await database();
+  const field = await property(db, { name: "Number", type: "text" });
+  const id = await row(db, "Row", { [field]: "2" });
+  const p = { id: field, databaseId: db };
+  const initial = await propertyRevision(field, db);
+  const cell = `p:${field}`;
+  const cellState = await revise(id);
+  const convert = command("property.update", { ...p, type: "number" }, bases(initial, "property", "cells"));
+  await applied(command("row.setCells", { id, databaseId: db, values: { [field]: "3" } }, bases(cellState, cell)));
+  expect((await outcomes([convert]))[0]).toMatchObject({ outcome: "conflicted", current: { fields: { cells: {} } } });
+  const oldType = await revise(id);
+  const oldTypeEdit = {
+    ...command("row.setCells", { id, databaseId: db, values: { [field]: 4 } }, bases(oldType, cell)),
+    id: uuidAt(Date.now() + 60_000),
+  };
+  ok(await owner.patch(web(db, `/properties/${field}`), { type: "number" }));
+  expect((await outcomes([oldTypeEdit]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: { fields: { [cell]: { value: 3 } } },
+  });
+  const fresh = await propertyRevision(field, db);
+  ok(await owner.delete(web(db, `/properties/${field}`)));
+  expect((await outcomes([command("property.update", { ...p, name: "Device" }, bases(fresh, "property"))]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: { fields: { property: { value: null } } },
+  });
+});
+
+it("invalidates the projection and returns applied IDs only to the sender on a final page", async () => {
+  const db = await database();
+  const second = await device(owner);
+  const readA = deviceDatabase(app, headers);
+  const readB = deviceDatabase(app, second);
+  const selector = { databaseId: db };
+  const [a, b] = await Promise.all([collect(readA, selector), collect(readB, selector)]);
+  const id = randomUUID();
+  const create = command("property.create", { id, databaseId: db, type: "formula", name: "Computed", config: { expression: "1 + 1" } });
+  await row(db, "Another");
+  await applied(create);
+  const pending = { ...selector, pendingCommands: create.id, limit: "1" };
+  let reply = responsePage(await readA("changes", pending, a.page.cursor));
+  expect(reply.more).toBe(true);
+  expect(reply.settledCommands).toBeUndefined();
+  while (reply.more) reply = responsePage(await readA("changes", pending, reply.cursor));
+  expect(reply.settledCommands).toEqual([create.id]);
+  const other = responsePage(await readB("changes", { ...selector, pendingCommands: create.id }, b.page.cursor));
+  applyPage(b.frames, other);
+  expect(other.settledCommands).toEqual([]);
+  expect([...b.frames.values()]).toContainEqual(
+    expect.objectContaining({
+      type: "row",
+      computed: { [id]: { value: { kind: "number", value: 2 } } },
+    }),
+  );
+  expect(responsePage(await readA("changes", selector, reply.cursor)).settledCommands).toBeUndefined();
+});
+
+it("rechecks space, page and row-only grants after revisions were captured", async () => {
+  const shared = "command-shared";
+  app.db.insert(workspaces).values({ id: shared, name: "Shared", kind: "shared" }).run();
+  app.db
+    .insert(workspaceMembers)
+    .values({ workspaceId: shared, userId: await owner.id(), role: "owner" })
+    .run();
+  const db = await database(owner, shared);
+  const id = await row(db, "Shared row");
+  const field = await property(db, { name: "Name to edit", type: "text" });
+  const member = await inviteUser(app, owner, { name: "Member", email: "db-member@example.test", password: "db-password" });
+  const userId = await member.id();
+  const auth = await device(member);
+  const grant = (role: "editor" | "viewer" | "commenter") =>
+    app.db
+      .insert(workspaceMembers)
+      .values({ workspaceId: shared, userId, role })
+      .onConflictDoUpdate({ target: [workspaceMembers.workspaceId, workspaceMembers.userId], set: { role } })
+      .run();
+  grant("editor");
+  let base = bases(await revise(field, { kind: "property", databaseId: db }, auth), "property");
+  ok(await owner.patch(web(db, `/properties/${field}`), { name: "Browser edit after queueing" }));
+  const rename = () => command("property.update", { id: field, databaseId: db, name: "Queued" }, base);
+  for (const role of ["viewer", "commenter"] as const) {
+    grant(role);
+    expect((await outcomes([rename()], auth))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  }
+  app.db.$client.prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?").run(shared, userId);
+  expect((await outcomes([rename()], auth))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  app.db.insert(pagePermissions).values({ pageId: id, userId, role: "editor" }).run();
+  expect(await outcomes([rename(), command("row.move", { id, databaseId: db, after: null })], auth)).toMatchObject([
+    { outcome: "refused", reason: "no_permission" },
+    { outcome: "refused", reason: "no_permission" },
+  ]);
+  expect((await getRevision(field, { kind: "property", databaseId: db }, auth)).statusCode).toBe(404);
+  expect((await getRevision(id, { kind: "rowPosition", databaseId: db }, auth)).statusCode).toBe(404);
+  app.db.insert(pagePermissions).values({ pageId: db, userId, role: "commenter" }).run();
+  expect((await outcomes([rename()], auth))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  app.db.$client.prepare("UPDATE page_permissions SET role = 'editor' WHERE page_id = ? AND user_id = ?").run(db, userId);
+  base = bases(await revise(field, { kind: "property", databaseId: db }, auth), "property");
+  expect((await outcomes([rename()], auth))[0]).toMatchObject({ outcome: "applied" });
+});
+
+it("keeps a linked placement separate and enforces the guest's current host grant and lock", async () => {
+  const db = await database();
+  const host = { pageId: await owner.createPage(space, "Host"), blockId: "linked" };
+  const sibling = { pageId: host.pageId, blockId: "sibling" };
+  const hidden = { pageId: await owner.createPage(space, "Hidden placement"), blockId: "hidden" };
+  const hiddenView = await view(db, { name: "Hidden", owner: hidden });
+  const guest = new Client(app);
+  const { url } = ok<{ url: string }>(await owner.post(`/api/pages/${host.pageId}/guests`, { email: "db-guest@example.test", role: "editor" }));
+  ok(
+    await guest.post(`/api/invitations/${url.split("/invite/")[1]}/accept`, {
+      name: "Guest",
+      email: "db-guest@example.test",
+      password: "db-password",
+      locale: "en",
+    }),
+  );
+  const guestId = await guest.id();
+  const auth = await device(guest);
+  const id = randomUUID();
+  const create = (owner?: typeof host, extra = {}) => command("view.create", { id, databaseId: db, name: "Guest view", owner, ...extra });
+  expect((await outcomes([create(host)], auth))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  app.db.insert(pagePermissions).values({ pageId: db, userId: guestId, role: "viewer" }).run();
+  expect(await outcomes([create(), create(host, { duplicateOf: hiddenView })], auth)).toMatchObject([
+    { outcome: "refused", reason: "no_permission" },
+    { outcome: "refused", reason: "no_permission" },
+  ]);
+  const [created] = await outcomes([create(host)], auth);
+  expect(created).toMatchObject({ outcome: "applied" });
+  const rev = await viewRevision(id, db, host, auth);
+  expect((await getRevision(id, { kind: "view", databaseId: db, ...sibling }, auth)).statusCode).toBe(404);
+  const update = (owner: typeof host) => command("view.update", { id, databaseId: db, owner, name: "Queued" }, bases(rev, "name"));
+  const siblingReply = await outcomes([update(sibling)], auth);
+  expect(siblingReply[0]).toMatchObject({ outcome: "refused", reason: "validation" });
+  ok(await owner.patch(web(db, `/views/${id}`), { name: "Browser edit after queueing" }));
+  app.db.update(pages).set({ locked: true }).where(eq(pages.id, host.pageId)).run();
+  expect((await outcomes([update(host)], auth))[0]).toMatchObject({ outcome: "refused", reason: "locked" });
+  app.db.update(pages).set({ locked: false }).where(eq(pages.id, host.pageId)).run();
+  app.db.$client.prepare("DELETE FROM page_permissions WHERE page_id = ? AND user_id = ?").run(host.pageId, guestId);
+  expect((await outcomes([update(host)], auth))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  const ownerRead = deviceDatabase(app, headers);
+  const main = await collect(ownerRead, { databaseId: db });
+  const linked = await collect(ownerRead, { databaseId: db, ...host });
+  expect([...main.frames.values()]).not.toContainEqual(expect.objectContaining({ type: "view", view: expect.objectContaining({ id }) }));
+  expect([...linked.frames.values()]).toContainEqual(
+    expect.objectContaining({ type: "view", view: expect.objectContaining({ id, name: "Browser edit after queueing" }) }),
+  );
+});
+
+it("uses the browser lock rules for schema, linked placements, manual order and parent edits", async () => {
+  const db = await database();
+  const host = { pageId: await owner.createPage(space, "Host"), blockId: "linked" };
+  const id = await view(db, { name: "Linked", owner: host });
+  ok(await owner.put(web(db, "/structure"), { subItems: true }));
+  const a = await row(db, "A");
+  const b = await row(db, "B");
+  const linked = await viewRevision(id, db, host);
+  const pos = await positionRevision(b, db);
+  app.db.update(pages).set({ locked: true }).where(eq(pages.id, db)).run();
+  const create = (type: "view.create" | "property.create") =>
+    command(type, { id: randomUUID(), databaseId: db, name: "Locked", type: type === "view.create" ? "table" : "text" });
+  expect(await outcomes([create("view.create"), create("property.create")])).toMatchObject([
+    { outcome: "refused", reason: "locked" },
+    { outcome: "refused", reason: "locked" },
+  ]);
+  await applied(command("view.update", { id, databaseId: db, owner: host, name: "Editable placement" }, bases(linked, "name")));
+  app.db.update(pages).set({ locked: true }).where(eq(pages.id, b)).run();
+  expect((await outcomes([command("row.move", { id: b, databaseId: db, parentId: a }, bases(pos, "position"))]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "locked",
+  });
+  await applied(command("row.move", { id: b, databaseId: db, after: null }, bases(pos, "position")));
+});
+
+it("rejects stale property order and row positions and validates an exact reorder permutation", async () => {
+  const db = await database();
+  const initialIds = (await properties(db)).map((p) => p.id);
+  const field = await property(db, { type: "text", name: "Other" });
+  const order = await orderRevision(db);
+  ok(await owner.patch(web(db, `/properties/${field}`), { position: 4 }));
+  expect((await outcomes([command("properties.reorder", { id: db, propertyIds: [field, ...initialIds] }, bases(order, "order"))]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: { fields: { order: { value: [...initialIds, field] } } },
+  });
+  const fresh = bases(await orderRevision(db), "order");
+  for (const propertyIds of [[field], [field, field, ...initialIds.slice(1)], [field, randomUUID(), ...initialIds.slice(1)]]) {
+    expect((await outcomes([command("properties.reorder", { id: db, propertyIds }, fresh)]))[0]).toMatchObject({ outcome: "refused", reason: "validation" });
+  }
+  const a = await row(db, "A");
+  const b = await row(db, "B");
+  const pos = await positionRevision(b, db);
+  ok(await owner.post(web(db, `/rows/${b}/move`), { after: null }));
+  expect((await outcomes([command("row.move", { id: b, databaseId: db, after: a }, bases(pos, "position"))]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: { fields: { position: { value: { position: 0 } } } },
+  });
+  const missingParent = command("row.move", { id: b, databaseId: db, parentId: a }, bases(await positionRevision(b, db), "position"));
+  expect((await outcomes([missingParent]))[0]).toMatchObject({ outcome: "refused", reason: "validation" });
+  ok(await owner.put(web(db, "/structure"), { subItems: true }));
+  const old = await positionRevision(a, db);
+  await applied(command("row.move", { id: b, databaseId: db, parentId: a }, bases(await positionRevision(b, db), "position")));
+  expect((await outcomes([command("row.move", { id: a, databaseId: db, parentId: b, after: null }, bases(old, "position"))]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "validation",
+  });
+});
+
+it("uses signed and scoped bases and refuses a create ID collision, empty patches and last-view deletion", async () => {
+  const db = await database();
+  const [only] = (await webDatabase(db)).views;
+  const target = { id: only!.id, databaseId: db };
+  const rev = await viewRevision(target.id, db);
+  const fake = rev.fields.name!.revision.replace(/[0-9a-f]$/, (digit) => (digit === "0" ? "1" : "0"));
+  const array = [
+    command("view.update", { ...target, name: "Invalid" }, { name: fake }),
+    command("view.update", { ...target, name: "Invalid" }, bases(rev, "type")),
+    command("view.update", target),
+    command("view.update", { ...target, config: { showPreview: true }, unsetConfig: ["showPreview"] }, bases(rev, "config:showPreview")),
+    command("view.create", { ...target, name: "Collision" }),
+    command("view.create", { ...target, id: randomUUID(), name: "Has a base" }, bases(rev, "name")),
+    command("view.delete", target, bases(rev, "view")),
+  ];
+  expect(await outcomes(array)).toMatchObject(array.map(() => ({ outcome: "refused", reason: "validation" })));
+  const field = (await properties(db))[0]!.id;
+  const p = { id: field, databaseId: db };
+  const fieldRevision = await propertyRevision(field, db);
+  expect(
+    await outcomes([
+      command("property.update", p, bases(fieldRevision, "property")),
+      command("property.delete", p, bases(fieldRevision, "property", "cells")),
+      command("property.create", { ...p, name: "Collision", type: "text" }),
+    ]),
+  ).toMatchObject(Array.from({ length: 3 }, () => ({ outcome: "refused", reason: "validation" })));
+  expect((await webDatabase(db)).views).toHaveLength(1);
+});
+
+it("keeps two-way relation changes in both projections and rechecks write permission on the twin database", async () => {
+  const sources = await Promise.all([database(), database()]);
+  const targets = await Promise.all([database(), database()]);
+  const pair = paired(sources);
+  pair.add(targets[0], targets[1]);
+  for (const [a, b] of [sources, targets]) {
+    await pairProperties([a, b], pair);
+    pair.add((await webDatabase(a)).views[0]!.id, (await webDatabase(b)).views[0]!.id);
+  }
+  const payload = { name: "Related", type: "relation", twoWay: true, config: { databaseId: targets[0] } };
+  const p = { id: randomUUID(), databaseId: sources[0] };
+  const editor = await inviteUser(app, owner, { name: "Related editor", email: "related@example.test", password: "db-password" });
+  const userId = await editor.id();
+  const auth = await device(editor);
+  app.db
+    .insert(pagePermissions)
+    .values([
+      { pageId: sources[0], userId, role: "editor" },
+      { pageId: targets[0], userId, role: "viewer" },
+    ])
+    .run();
+  expect((await outcomes([command("property.create", { ...p, ...payload })], auth))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  const read = deviceDatabase(app, headers);
+  const before = await collect(read, { databaseId: targets[0] });
+  const browser = await property(sources[1], { ...payload, config: { databaseId: targets[1] } });
+  pair.add(p.id, browser);
+  await applied(command("property.create", { ...p, ...payload }));
+  const twin = (await properties(targets[0])).find((p) => p.type === "relation")!.id;
+  const webTwin = (await properties(targets[1])).find((p) => p.type === "relation")!.id;
+  pair.add(twin, webTwin);
+  expect(responsePage(await read("changes", { databaseId: targets[0] }, before.page.cursor)).changes).toContainEqual(
+    expect.objectContaining({
+      op: "upsert",
+      frame: expect.objectContaining({ type: "schema", properties: expect.arrayContaining([expect.objectContaining({ id: twin })]) }),
+    }),
+  );
+  await equalProjections(sources, pair);
+  await equalProjections(targets, pair);
+  ok(await owner.delete(web(sources[1], `/properties/${browser}`)));
+  await applied(command("property.delete", p, bases(await propertyRevision(p.id, sources[0]), "property", "cells")));
+  expect(app.db.select().from(databaseProperties).where(eq(databaseProperties.id, twin)).get()?.config.twinPropertyId).toBeNull();
+  await equalProjections(sources, pair);
+  await equalProjections(targets, pair);
+});
+
+it("bounds incoming view filters, property options, formula length, batch count and row-wide writes", async () => {
+  const db = await database();
+  const id = await row(db, "Row");
+  const field = await property(db, { name: "Other", type: "text" });
+  const v = (await webDatabase(db)).views[0]!.id;
+  const p = { id: field, databaseId: db };
+  const option = { id: "red", name: "Red", color: "red" };
+  const invalid = [
+    command("view.update", { id: v, databaseId: db, config: { filters: Array(51).fill({ propertyId: field, operator: "is_empty" }) } }),
+    command("view.update", { id: v, databaseId: db, config: { filters: [{ filters: [{ propertyId: field, operator: "is_empty" }] }] } }),
+    command("property.update", { ...p, config: { options: Array(501).fill(option) } }),
+    command("property.update", { ...p, config: { expression: "a".repeat(5001) } }),
+  ];
+  for (const input of invalid) expect((await send([input])).statusCode).toBe(400);
+  expect((await send(Array(51).fill(invalid[0]))).statusCode).toBe(400);
+  const large = command("view.update", { id: v, databaseId: db, config: { calculations: { ["k".repeat(262_144)]: "count_all" } } });
+  expect((await send([large])).statusCode).toBe(413);
+  app.db.$client
+    .prepare(
+      `
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+    INSERT INTO pages (id, kind, workspace_id, parent_id, title, created_at, updated_at)
+    SELECT 'bound-row-' || i, 'row', ?, ?, '', 0, 0 FROM n
+  `,
+    )
+    .run(space, db);
+  const rev = await propertyRevision(field, db);
+  const pos = await positionRevision(id, db);
+  const refusals = [
+    command("property.update", { ...p, type: "number" }, bases(rev, "property", "cells")),
+    command("property.delete", p, bases(rev, "property", "cells")),
+    command("property.create", { id: randomUUID(), databaseId: db, name: "ID", type: "unique_id" }),
+    command("row.move", { id, databaseId: db, after: null }, bases(pos, "position")),
+  ];
+  expect(await outcomes(refusals)).toMatchObject(refusals.map(() => ({ outcome: "refused", reason: "validation", message: expect.stringContaining("5000") })));
+  expect((await properties(db)).map((p) => p.id)).toContain(field);
+});
+
+it("uses the browser's option cleanup, date format, formula and rollup edits", async () => {
+  const sources = await Promise.all([database(), database()]);
+  const targets = await Promise.all([database(), database()]);
+  const pair = paired(sources);
+  pair.add(targets[0], targets[1]);
+  for (const [a, b] of [sources, targets]) {
+    await pairProperties([a, b], pair);
+    pair.add((await webDatabase(a)).views[0]!.id, (await webDatabase(b)).views[0]!.id);
+  }
+  const options = [
+    { id: "red", name: "Red", color: "red", group: "todo" },
+    { id: "blue", name: "Blue", color: "blue", group: "done" },
+  ];
+  const sample = [];
+  for (const [index, db] of sources.entries()) {
+    const target = targets[index]!;
+    const numeric = await property(target, { name: "Points", type: "number" });
+    const targetRow = await row(target, "Linked row", { [numeric]: 12 });
+    const relation = await property(db, { name: "Relation", type: "relation", config: { databaseId: target } });
+    const rollup = await property(db, {
+      name: "Rollup",
+      type: "rollup",
+      config: { relationPropertyId: relation, targetPropertyId: numeric, rollupFunction: "sum" },
+    });
+    const formula = await property(db, { name: "Formula", type: "formula", config: { expression: "1 + 1" } });
+    const date = await property(db, { name: "Date", type: "date" });
+    const status = await property(db, { name: "Status", type: "status", config: { options } });
+    const sourceRow = await row(db, "Test row", { [status]: "red", [relation]: [targetRow], [date]: { start: "2009-01-03", end: null } });
+    sample.push({ numeric, targetRow, relation, rollup, formula, date, status, sourceRow });
+  }
+  const [a, b] = sample;
+  for (const key of Object.keys(a!) as (keyof NonNullable<typeof a>)[]) pair.add(a![key], b![key]);
+  const updates = {
+    status: { options: options.slice(1) },
+    date: { includeTime: true },
+    formula: { expression: "4 * 3", formulaFormat: "percent", decimals: 1 },
+    rollup: { relationPropertyId: a!.relation, targetPropertyId: a!.numeric, rollupFunction: "max" },
+    relation: { databaseId: targets[1], twinPropertyId: randomUUID() },
+  };
+  for (const [key, config] of Object.entries(updates) as [keyof typeof updates, unknown][]) {
+    const id = a![key];
+    const rev = await propertyRevision(id, sources[0]);
+    const edit = { id, databaseId: sources[0], config };
+    ok(await owner.patch(web(sources[1], `/properties/${b![key]}`), { config: pair.normalize(config) }));
+    await applied(command("property.update", edit, bases(rev, ...(key === "status" ? ["property", "cells"] : ["property"]))));
+  }
+  expect(app.db.select().from(pages).where(eq(pages.id, a!.sourceRow)).get()?.props).not.toHaveProperty(a!.status);
+  expect(app.db.select().from(databaseProperties).where(eq(databaseProperties.id, a!.relation)).get()?.config).toEqual({
+    databaseId: targets[0],
+    twinPropertyId: null,
+  });
+  await equalProjections(sources, pair);
+});
+
+it("limits new views and properties to projection capacity, including self-relation twins", async () => {
+  const db = await database();
+  app.db.$client
+    .prepare(
+      `
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<63)
+    INSERT INTO database_views (id, database_id, name) SELECT 'bound-view-' || i, ?, 'Bound' FROM n
+  `,
+    )
+    .run(db);
+  app.db.$client
+    .prepare(
+      `
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<125)
+    INSERT INTO database_properties (id, database_id, name, type) SELECT 'bound-property-' || i, ?, 'Bound', 'text' FROM n
+  `,
+    )
+    .run(db);
+  const createView = command("view.create", { id: randomUUID(), databaseId: db, name: "Too many views" });
+  const twin = command("property.create", { id: randomUUID(), databaseId: db, name: "Self", type: "relation", config: { databaseId: db }, twoWay: true });
+  const scalar = () => command("property.create", { id: randomUUID(), databaseId: db, name: "Scalar", type: "number" });
+  expect(await outcomes([createView, twin])).toMatchObject([
+    { outcome: "refused", reason: "validation", message: expect.stringContaining("too many views") },
+    { outcome: "refused", reason: "validation", message: expect.stringContaining("too many properties") },
+  ]);
+  await applied(scalar());
+  expect((await outcomes([scalar()]))[0]).toMatchObject({ outcome: "refused", reason: "validation", message: expect.stringContaining("too many properties") });
+});
+
+it("checks parent, anchor and template constraints inside the row-move savepoint", async () => {
+  const db = await database();
+  const other = await database();
+  ok(await owner.put(web(db, "/structure"), { subItems: true }));
+  const r = await row(db, "Move me");
+  const parent = await row(db, "Parent");
+  const foreign = await row(other, "Foreign");
+  const template = await row(db, "Template");
+  app.db.update(pages).set({ template: true }).where(eq(pages.id, template)).run();
+  const base = bases(await positionRevision(r, db), "position");
+  const move = (patch: Record<string, unknown>) => command("row.move", { id: r, databaseId: db, ...patch }, base);
+  expect(
+    await outcomes([
+      move({}),
+      move({ parentId: foreign }),
+      move({ parentId: r }),
+      move({ parentId: parent, after: foreign }),
+      move({ parentId: parent, after: template }),
+      move({ after: parent }),
+      command("row.move", { id: template, databaseId: db, after: null }, base),
+    ]),
+  ).toMatchObject([
+    { outcome: "refused", reason: "validation" },
+    { outcome: "refused", reason: "no_permission" },
+    { outcome: "refused", reason: "validation" },
+    { outcome: "refused", reason: "no_permission" },
+    { outcome: "refused", reason: "validation" },
+    { outcome: "refused", reason: "validation" },
+    { outcome: "refused", reason: "validation" },
+  ]);
+  expect((await positionRevision(r, db)).fields.position?.value).toMatchObject({ parentId: null });
+  expect((await getRevision(template, { kind: "rowPosition", databaseId: db })).statusCode).toBe(400);
+});
+
+it("binds an offline reorder to its original property order and database", async () => {
+  const db = await database();
+  const other = await database();
+  const original = (await properties(db)).map((p) => p.id);
+  const order = await orderRevision(db);
+  ok(await owner.patch(web(db, `/properties/${original[0]}`), { position: 5 }));
+  const addOne = (databaseId: string, base: MobileDatabaseCommand["base"]) =>
+    command("property.create", { id: randomUUID(), databaseId, name: "Queued", type: "text" }, base);
+  const stale = addOne(db, bases(order, "order"));
+  expect((await outcomes([stale]))[0]).toMatchObject({ outcome: "conflicted", current: { fields: { order: { value: [...original].reverse() } } } });
+  const unrelated = addOne(other, bases(await orderRevision(other), "order"));
+  await applied(unrelated);
+  expect(
+    (await outcomes([command("properties.reorder", { id: db, propertyIds: original }, { order: { commandId: unrelated.id } }, [unrelated.id])]))[0],
+  ).toMatchObject({ outcome: "refused", reason: "validation" });
+  expect((await outcomes([command("properties.reorder", { id: db, propertyIds: original }, { order: { commandId: unrelated.id } })]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "validation",
+  });
+});
+
+it("keeps a view receipt out of an older checkpoint and other selections", async () => {
+  const db = await database();
+  const host = { pageId: await owner.createPage(space, "Host"), blockId: "linked" };
+  const id = randomUUID();
+  const create = command("view.create", { id, databaseId: db, owner: host, name: "Linked view" });
+  const read = deviceDatabase(app, headers);
+  const selector = { databaseId: db, ...host, pendingCommands: create.id, limit: "1" };
+  let reply = responsePage(await read("projection", selector));
+  expect(reply.more).toBe(true);
+  await applied(create);
+  while (reply.more) reply = responsePage(await read("projection", selector, reply.cursor));
+  expect(reply.settledCommands).toEqual([]);
+  const main = await collect(read, { databaseId: db, pendingCommands: create.id });
+  expect(main.page.settledCommands).toEqual([]);
+  const foreign = await collect(read, { databaseId: await database(), pendingCommands: create.id });
+  expect(foreign.page.settledCommands).toEqual([]);
+  do {
+    reply = responsePage(await read("changes", selector, reply.cursor));
+  } while (reply.more);
+  expect(reply.settledCommands).toEqual([create.id]);
+});
+
+it("treats a browser sub-item parent change and revert as a newer row move", async () => {
+  const db = await database();
+  ok(await owner.put(web(db, "/structure"), { subItems: true }));
+  const id = await row(db, "Child");
+  const parent = await row(db, "Parent");
+  const column = app.db
+    .select()
+    .from(databaseProperties)
+    .where(eq(databaseProperties.databaseId, db))
+    .all()
+    .find((property) => property.config.role === "parent")!.id;
+  const position = await positionRevision(id, db);
+  ok(await owner.patch(web(db, `/rows/${id}`), { values: { [column]: [parent] } }));
+  ok(await owner.patch(web(db, `/rows/${id}`), { values: { [column]: [] } }));
+  expect((await outcomes([command("row.move", { id, databaseId: db, parentId: parent }, bases(position, "position"))]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: { fields: { position: { value: { parentId: null } } } },
+  });
+});
+
+it("recovers both creates across sessions with current proofs and preserves original dependency proofs", async () => {
+  const db = await database();
+  const original = (await properties(db)).map((p) => p.id);
+  const viewId = randomUUID();
+  const propId = randomUUID();
+  const v = command("view.create", { id: viewId, databaseId: db, name: "Mine" });
+  const p = command("property.create", { id: propId, databaseId: db, name: "Mine", type: "text" }, bases(await orderRevision(db), "order"));
+  const page = command("page.create", { id: randomUUID(), workspaceId: space, title: "Mine" });
+  expect((await outcomes([v, p, page])).map((o) => o.outcome)).toEqual(["applied", "applied", "applied"]);
+  ok(await owner.patch(web(db, `/views/${viewId}`), { name: "Current name" }));
+  ok(await owner.patch(web(db, `/properties/${propId}`), { name: "Current property" }));
+  const firstSession = deviceCredential(app.db, headers.authorization!.slice("Bearer ".length)).principal!.sessionId;
+  app.db.$client.prepare("DELETE FROM mobile_device_sessions WHERE id = ?").run(firstSession);
+  const auth = await device(owner);
+  const revision = await viewRevision(viewId, db, undefined, auth);
+  const propertyRev = await revise(propId, { kind: "property", databaseId: db }, auth);
+  const update = command("view.update", { id: viewId, databaseId: db, name: "Queued" }, { name: { commandId: v.id } }, [v.id]);
+  const configure = command(
+    "view.update",
+    { id: viewId, databaseId: db, config: { columns: [{ propertyId: propId }] } },
+    { "config:columns": { commandId: v.id } },
+    [v.id, p.id],
+  );
+  const reorder = command("properties.reorder", { id: db, propertyIds: [propId, ...original] }, { order: { commandId: p.id } }, [p.id]);
+  const result = await outcomes([v, p, page, update, configure, reorder], auth);
+  expect(result).toMatchObject([
+    { outcome: "refused", reason: "already_created", current: { id: viewId, fields: { name: revision.fields.name } } },
+    { outcome: "refused", reason: "already_created", current: { id: propId, fields: { property: propertyRev.fields.property } } },
+    { outcome: "refused", reason: "already_created" },
+    { outcome: "conflicted", current: { fields: { name: { value: "Current name" } } } },
+    { outcome: "applied" },
+    { outcome: "applied" },
+  ]);
+  const third = await device(owner);
+  const swapped = (c: typeof v) => ({ ...c, payload: { ...c.payload, id: randomUUID() } });
+  expect(await outcomes([swapped(v), swapped(p)], third)).toMatchObject([
+    { outcome: "refused", reason: "id_reused" },
+    { outcome: "refused", reason: "id_reused" },
+  ]);
+  const member = await inviteUser(app, owner, { name: "Another editor", email: "other-create@example.test", password: "db-password" });
+  app.db
+    .insert(pagePermissions)
+    .values({ pageId: db, userId: await member.id(), role: "editor" })
+    .run();
+  expect(await outcomes([v, p], await device(member))).toMatchObject([
+    { outcome: "refused", reason: "validation" },
+    { outcome: "refused", reason: "validation" },
+  ]);
+  incarnation = randomBytes(16).toString("hex");
+  app.db.$client.prepare("UPDATE sync_instance SET incarnation = ? WHERE id = 1").run(incarnation);
+  expect(await outcomes([v, p], third)).toMatchObject([
+    { outcome: "refused", reason: "validation" },
+    { outcome: "refused", reason: "validation" },
+  ]);
+});
+
+it("retains the original command receipt across access-token refresh and expires account create receipts", async () => {
+  const first = await signInDevice(anon, owner);
+  const db = await database();
+  const input = command("property.create", { id: randomUUID(), databaseId: db, name: "Mine", type: "text" });
+  const original = await outcomes([input], bearer(first.access_token));
+  expect(original).toMatchObject([{ outcome: "applied" }]);
+  const second = ok<TokenPair>(
+    await anon.post("/api/oauth/token", {
+      grant_type: "refresh_token",
+      client_id: MOBILE_CLIENT_ID,
+      refresh_token: first.refresh_token,
+      refresh_request_id: newToken(),
+    }),
+  );
+  const sessionId = deviceCredential(app.db, second.access_token).principal!.sessionId;
+  expect(app.db.$client.prepare("SELECT session_id FROM mobile_command_receipts WHERE command_id = ?").pluck().get(input.id)).toBe(sessionId);
+  expect(await outcomes([input], bearer(second.access_token))).toEqual(original);
+  createCommandStore(app.db, app.config.appSecret).expire(Date.now() + 31 * 86400_000);
+  expect(app.db.$client.prepare("SELECT count(*) FROM mobile_database_create_receipts WHERE command_id = ?").pluck().get(input.id)).toBe(0);
+  expect(await outcomes([input], await device(owner))).toMatchObject([{ outcome: "refused", reason: "expired" }]);
+});
+
+it.each(["property", "view"] as const)("refuses recovery of a deleted or replaced %s", async (kind) => {
+  const db = await database();
+  const id = randomUUID();
+  const create = command(`${kind}.create`, { id, databaseId: db, name: "Original", ...(kind === "property" && { type: "text" }) });
+  await applied(create);
+  ok(await owner.delete(web(db, `/${kind === "view" ? "views" : "properties"}/${id}`)));
+  expect(await outcomes([create], await device(owner))).toMatchObject([{ outcome: "refused", reason: "target_deleted" }]);
+  await applied(command(`${kind}.create`, { ...create.payload, name: "Replacement" }));
+  expect(await outcomes([create], await device(owner))).toMatchObject([{ outcome: "refused", reason: "target_deleted" }]);
+});
+
+it("rechecks the creator's current database grant before recovering a receipt", async () => {
+  const db = await database();
+  const editor = await inviteUser(app, owner, { name: "Editor", email: "recover-grant@example.test", password: "db-password" });
+  const userId = await editor.id();
+  app.db.insert(pagePermissions).values({ pageId: db, userId, role: "editor" }).run();
+  const create = command("property.create", { id: randomUUID(), databaseId: db, name: "Original", type: "text" });
+  expect(await outcomes([create], await device(editor))).toMatchObject([{ outcome: "applied" }]);
+  app.db.$client.prepare("DELETE FROM page_permissions WHERE page_id = ? AND user_id = ?").run(db, userId);
+  expect(await outcomes([create], await device(editor))).toMatchObject([{ outcome: "refused", reason: "no_permission" }]);
+});
+
+it("keeps a property rename valid when browser column reordering changes its numeric position", async () => {
+  const db = await database();
+  const p = await property(db, { name: "P", type: "text" });
+  const q = await property(db, { name: "Q", type: "text" });
+  const base = await propertyRevision(p, db);
+  const order = [q, ...(await properties(db)).map(({ id }) => id).filter((id) => id !== q)];
+  for (const [position, id] of order.entries()) ok(await owner.patch(web(db, `/properties/${id}`), { position }));
+  await applied(command("property.update", { id: p, databaseId: db, name: "Renamed" }, bases(base, "property")));
+  expect((await properties(db)).find(({ id }) => id === p)?.name).toBe("Renamed");
+});
+
+it("keeps a row move valid after a browser insertion shifts its numeric index", async () => {
+  const db = await database();
+  const a = await row(db, "A");
+  await row(db, "B");
+  const c = await row(db, "C");
+  const base = await positionRevision(c, db);
+  ok(await owner.post(web(db, "/rows"), { title: "New", values: {}, after: a }));
+  await applied(command("row.move", { id: c, databaseId: db, after: null }, bases(base, "position")));
+});
+
+it.each(["manual move", "new parent", "trash"])("conflicts if a captured anchor changes by %s", async (change) => {
+  const db = await database();
+  ok(await owner.put(web(db, "/structure"), { subItems: true }));
+  const a = await row(db, "A");
+  const b = await row(db, "B");
+  const c = await row(db, "C");
+  const position = await positionRevision(c, db);
+  const anchor = (await positionRevision(b, db)).fields.position!.revision;
+  if (change === "manual move") ok(await owner.post(web(db, `/rows/${b}/move`), { after: null }));
+  if (change === "new parent") {
+    const parent = (await webDatabase(db)).properties.find((p) => p.config.role === "parent")!;
+    ok(await owner.patch(web(db, `/rows/${b}`), { values: { [parent.id]: [a] } }));
+  }
+  if (change === "trash") ok(await owner.post(web(db, "/rows/delete"), { ids: [b] }));
+  expect(await outcomes([command("row.move", { id: c, databaseId: db, after: b }, { ...bases(position, "position"), anchor })])).toMatchObject([
+    { outcome: "conflicted", current: { id: b } },
+  ]);
+});
+
+it("uses a retype receipt for a following cell edit and reports invalid values with their cell IDs", async () => {
+  const db = await database();
+  const propertyId = await property(db, { name: "Text", type: "text" });
+  const rowId = await row(db, "Row", { [propertyId]: "1" });
+  const field = `p:${propertyId}`;
+  const rev = await propertyRevision(propertyId, db);
+  const convert = command("property.update", { id: propertyId, databaseId: db, type: "number" }, bases(rev, "property", "cells"));
+  const set = (value: string | number) =>
+    command("row.setCells", { id: rowId, databaseId: db, values: { [propertyId]: value } }, { [field]: { commandId: convert.id } }, [convert.id]);
+  expect(await outcomes([set(12), convert])).toMatchObject([
+    { outcome: "applied", target: { fields: { [field]: { value: 12 } } } },
+    { outcome: "applied", target: { fields: { cellType: { revision: expect.any(String) } } } },
+  ]);
+  expect(await outcomes([set("not a number")])).toMatchObject([{ outcome: "refused", reason: "validation", cell: { rowId, propertyId } }]);
+  expect(await outcomes([set(13)])).toMatchObject([{ outcome: "conflicted", current: { id: rowId, fields: { [field]: { value: 12 } } } }]);
+  const select = await property(db, { name: "Options", type: "text" });
+  const queued = await revise(rowId);
+  ok(await owner.patch(web(db, `/properties/${select}`), { type: "select" }));
+  expect(
+    await outcomes([command("row.setCells", { id: rowId, databaseId: db, values: { [select]: "unknown option" } }, bases(queued, `p:${select}`))]),
+  ).toMatchObject([{ outcome: "refused", reason: "validation", cell: { rowId, propertyId: select } }]);
+  const other = await property(db, { name: "Other", type: "text" });
+  const base = await propertyRevision(other, db);
+  const bad = command("property.update", { id: other, databaseId: db, type: "title" }, bases(base, "property", "cells"));
+  const after = command("row.setCells", { id: rowId, databaseId: db, values: { [other]: "still text" } }, { [`p:${other}`]: { commandId: bad.id } }, [bad.id]);
+  expect(await outcomes([bad, after])).toMatchObject([
+    { outcome: "refused", reason: "validation" },
+    { outcome: "blocked", reason: "dependency_failed" },
+  ]);
+  const rename = command("property.update", { id: other, databaseId: db, name: "Renamed" }, bases(base, "property"));
+  const notRetyped = command("row.setCells", { id: rowId, databaseId: db, values: { [other]: "still text" } }, { [`p:${other}`]: { commandId: rename.id } }, [
+    rename.id,
+  ]);
+  expect(await outcomes([rename, notRetyped])).toMatchObject([{ outcome: "applied" }, { outcome: "refused", reason: "validation" }]);
+});
+
+it("requires the whole-view and property bases for deletes", async () => {
+  const db = await database();
+  const id = await view(db, { name: "Second" });
+  const v = await viewRevision(id, db);
+  ok(await owner.patch(web(db, `/views/${id}`), { config: { filters: [] } }));
+  expect(await outcomes([command("view.delete", { id, databaseId: db }, bases(v, "view"))])).toMatchObject([{ outcome: "conflicted" }]);
+  const field = await property(db, { name: "Original", type: "text" });
+  const p = await propertyRevision(field, db);
+  ok(await owner.patch(web(db, `/properties/${field}`), { name: "New" }));
+  expect(await outcomes([command("property.delete", { id: field, databaseId: db }, bases(p, "property", "cells"))])).toMatchObject([{ outcome: "conflicted" }]);
+});
+
+it("fences a deletion when a browser insert populated the column after capture", async () => {
+  const db = await database();
+  const field = await property(db, { name: "Status", type: "text" });
+  const base = await propertyRevision(field, db);
+  await row(db, "New row", { [field]: "new" });
+  expect(await outcomes([command("property.delete", { id: field, databaseId: db }, bases(base, "property", "cells"))])).toMatchObject([
+    { outcome: "conflicted", current: { fields: { cells: { value: [1, 0] } } } },
+  ]);
+});
+
+it.each([
+  ["subItems", "parent", "children"],
+  ["dependencies", "blockedBy", "blocks"],
+])("fences deletion of either side of %s after the paired column changes", async (feature, role, pairedRole) => {
+  const db = await database();
+  ok(await owner.put(web(db, "/structure"), { [feature]: true }));
+  const props = (await webDatabase(db)).properties;
+  const field = props.find((p) => p.config.role === role)!.id;
+  const twin = props.find((p) => p.config.role === pairedRole)!.id;
+  const a = await row(db, "A");
+  const b = await row(db, "B");
+  const base = await propertyRevision(field, db);
+  // A one-sided sync write isolates the paired counter from the source counter.
+  app.db
+    .update(pages)
+    .set({ props: { [twin]: [b] } })
+    .where(eq(pages.id, a))
+    .run();
+  expect(await outcomes([command("property.delete", { id: field, databaseId: db }, bases(base, "property", "cells"))])).toMatchObject([
+    { outcome: "conflicted", current: { fields: { cells: { value: [0, 1] } } } },
+  ]);
+});
+
+it("tracks ABA edits to a view setting across removal and reinsertion", async () => {
+  const db = await database();
+  const id = await view(db, { name: "Second" });
+  ok(await owner.patch(web(db, `/views/${id}`), { config: { showPreview: true } }));
+  const v = await viewRevision(id, db);
+  ok(await owner.patch(web(db, `/views/${id}`), { config: {} }));
+  ok(await owner.patch(web(db, `/views/${id}`), { config: { showPreview: true } }));
+  expect(await outcomes([command("view.update", { id, databaseId: db, config: { showPreview: false } }, bases(v, "config:showPreview"))])).toMatchObject([
+    { outcome: "conflicted", current: { fields: { "config:showPreview": { value: { value: true } } } } },
+  ]);
+});
+
+it("returns a property conflict before selecting base fields for a retyped option edit", async () => {
+  const db = await database();
+  const field = await property(db, { name: "Status", type: "select", config: { options: [] } });
+  const base = await propertyRevision(field, db);
+  ok(await owner.patch(web(db, `/properties/${field}`), { type: "text" }));
+  expect(await outcomes([command("property.update", { id: field, databaseId: db, config: { options: [] } }, bases(base, "property", "cells"))])).toMatchObject([
+    { outcome: "conflicted", current: { fields: { property: { value: { type: "text" } } } } },
+  ]);
+});
+
+it("requires database access for property-order revisions and a live property for property revisions", async () => {
+  const db = await database();
+  const member = await inviteUser(app, owner, { name: "No access", email: "order-revisions@example.test", password: "db-password" });
+  expect((await getRevision(db, { kind: "propertyOrder" }, await device(member))).statusCode).toBe(404);
+  expect((await getRevision(randomUUID(), { kind: "property", databaseId: db })).statusCode).toBe(404);
+});
+
+it("requires the exact base keys even when all required proofs are valid", async () => {
+  const db = await database();
+  const id = await view(db, { name: "Second" });
+  const v = await viewRevision(id, db);
+  expect(
+    await outcomes([
+      command("view.update", { id, databaseId: db, name: "Device" }, bases(v, "name", "type")),
+      command("view.update", { id, databaseId: db, config: { showPreview: false }, unsetConfig: ["showPreview"] }, bases(v, "config:showPreview", "type")),
+    ]),
+  ).toMatchObject([
+    { outcome: "refused", reason: "validation" },
+    { outcome: "refused", reason: "validation" },
+  ]);
+});
+
+it("guards twin capacity and oversized property-order revisions without exposing the target schema", async () => {
+  const source = await database();
+  const twin = await database();
+  const add = app.db.$client.prepare("INSERT INTO database_properties (id, database_id, type, name) VALUES (?, ?, 'text', 'Column')");
+  app.db.transaction(() => {
+    for (let i = 0; i < 126; i++) add.run(`capacity-${i}`, twin);
+  });
+  const makeTwin = () =>
+    command("property.create", { id: randomUUID(), databaseId: source, name: "Twin", type: "relation", twoWay: true, config: { databaseId: twin } });
+  expect(await outcomes([makeTwin()])).toMatchObject([{ outcome: "refused", reason: "validation" }]);
+  const member = await inviteUser(app, owner, { name: "No twin access", email: "twin-limit@example.test", password: "db-password" });
+  app.db
+    .insert(pagePermissions)
+    .values({ pageId: source, userId: await member.id(), role: "editor" })
+    .run();
+  expect(await outcomes([makeTwin()], await device(member))).toMatchObject([{ outcome: "refused", reason: "no_permission" }]);
+  const order = await orderRevision(twin);
+  const propertyIds = order.fields.order!.value as string[];
+  add.run("overflow", twin);
+  expect((await getRevision(twin, { kind: "propertyOrder" })).statusCode).toBe(400);
+  expect(await outcomes([command("properties.reorder", { id: twin, propertyIds }, bases(order, "order"))])).toMatchObject([
+    { outcome: "refused", reason: "validation" },
+  ]);
+});
+
+it("queues the browser automation effect once for a sub-item parent change", async () => {
+  const db = await database();
+  ok(await owner.put(web(db, "/structure"), { subItems: true }));
+  const parentCol = (await webDatabase(db)).properties.find((p) => p.config.role === "parent")!.id;
+  const parentId = await row(db, "Parent");
+  const id = await row(db, "Child");
+  ok(
+    await owner.post(web(db, "/automations"), {
+      trigger: { type: "property_changed", propertyId: parentCol },
+      steps: [{ type: "webhook", url: "https://example.test/parent" }],
+    }),
+  );
+  const spy = vi.spyOn(app.automations, "runCommandEvent").mockResolvedValue();
+  try {
+    await applied(command("row.move", { id, databaseId: db, parentId }, bases(await positionRevision(id, db), "position")));
+    expect(spy).toHaveBeenCalledExactlyOnceWith(expect.any(String), db, id, expect.arrayContaining([expect.anything()]));
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("does not settle a database command in another database or a single-row selection", async () => {
+  const db = await database();
+  const other = await database();
+  const rowId = await row(db, "Visible");
+  const create = command("property.create", { id: randomUUID(), databaseId: db, name: "New", type: "text" });
+  await applied(create);
+  const read = deviceDatabase(app, headers);
+  const selections: Record<string, string>[] = [{ databaseId: other }, { databaseId: db, rowId }];
+  for (const selection of selections) {
+    expect((await collect(read, { ...selection, pendingCommands: create.id })).page.settledCommands).toEqual([]);
+  }
+});

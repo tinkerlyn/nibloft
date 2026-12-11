@@ -30,8 +30,21 @@ export class CommandConflict extends Error {
 }
 
 export class CommandAlreadyCreated extends Error {
-  constructor(readonly current: MobileCommandTarget) {
-    super("A page you created already uses this ID.");
+  constructor(
+    readonly current: MobileCommandTarget,
+    message = "A page you created already uses this ID.",
+  ) {
+    super(message);
+  }
+}
+
+export class InvalidCommandCell extends HttpError {
+  constructor(
+    message: string,
+    readonly rowId: string,
+    readonly propertyId: string,
+  ) {
+    super(400, "validation", message);
   }
 }
 
@@ -58,9 +71,16 @@ export function createRevisions(actor: Actor, secret: string) {
     return `${body}.${sign(id, field, body)}`;
   }
 
-  function fieldVersion(clocks: Record<string, number>, value: unknown, order: { state: string; clock: number } | undefined, clockKeys: string[]) {
+  function fieldVersion(
+    clocks: Record<string, number>,
+    value: unknown,
+    order: { state: string; clock: number } | undefined,
+    clockKeys: string[],
+    epoch?: string,
+  ) {
     const desktopClock = Math.max(0, ...clockKeys.map((key) => clocks[key] ?? 0));
-    const hash = canonicalPayloadHash(value);
+    const digest = canonicalPayloadHash(value);
+    const hash = epoch ? epoch + digest.slice(epoch.length) : digest;
     const state = canonicalPayloadHash([desktopClock, hash]);
     // A newer browser or desktop write changes the observed field's value or clock.
     const clock = order?.state === state ? Math.max(order.clock, desktopClock) : desktopClock;
@@ -93,10 +113,16 @@ export function createRevisions(actor: Actor, secret: string) {
     };
   }
 
-  function project(id: string, created: number, clock: number, cells: ReadonlyMap<string, { clock: number; hash: string; value: FieldState["value"] }>) {
+  function project(
+    id: string,
+    created: number,
+    clock: number,
+    cells: ReadonlyMap<string, { clock: number; hash: string; value: FieldState["value"] }>,
+    binding = id,
+  ) {
     function fieldState(field: string): FieldState {
       const { clock, hash, value } = cells.get(field)!;
-      return { revision: revisionFor(id, field, created, clock, hash), value };
+      return { revision: revisionFor(binding, field, created, clock, hash), value };
     }
 
     function snapshot(fields?: Iterable<string>): MobileCommandTarget {
@@ -104,7 +130,7 @@ export function createRevisions(actor: Actor, secret: string) {
       const body = `${clock}.${created}.${hash}`;
       return {
         id,
-        revision: `${body}.${sign(id, null, body)}`,
+        revision: `${body}.${sign(binding, null, body)}`,
         fields: Object.fromEntries([...(fields ?? cells.keys())].map((field) => [field, fieldState(field)])),
       };
     }
@@ -154,26 +180,27 @@ export function createRevisions(actor: Actor, secret: string) {
       }
     >();
 
-    function add(field: string, orderKey: string, value: FieldState["value"] | CellValue, ...clockKeys: string[]) {
-      const { hash, state, clock } = fieldVersion(clocks, value, orders.get(orderKey), clockKeys);
+    function add(field: string, orderKey: string, value: FieldState["value"] | CellValue, clockKeys: string[], epoch?: string) {
+      const { hash, state, clock } = fieldVersion(clocks, value, orders.get(orderKey), clockKeys, epoch);
       cells.set(field, { value: value as FieldState["value"], hash, orderKey, clockKeys, state, clock });
     }
 
-    add("title", "title", row.title, "title");
-    add("icon", "icon", row.icon, "icon");
-    add("pageType", "pageType", row.pageType ?? (row.kind === "database" ? null : "document"), "pageType");
-    add("location", "location", { parentId: row.parentId, workspaceId: row.workspaceId, position: row.position }, "parentId", "position");
-    add("lifecycle", "lifecycle", row.deletedAt?.getTime() ?? null, "deletedAt");
+    add("title", "title", row.title, ["title"]);
+    add("icon", "icon", row.icon, ["icon"]);
+    add("pageType", "pageType", row.pageType ?? (row.kind === "database" ? null : "document"), ["pageType"]);
+    add("location", "location", { parentId: row.parentId, workspaceId: row.workspaceId, position: row.position }, ["parentId", "position"]);
+    add("lifecycle", "lifecycle", row.deletedAt?.getTime() ?? null, ["deletedAt"]);
 
     if (includeRowCells && row.kind === "row" && row.parentId) {
       const stored = getRowPage(db, row.parentId, id);
       if (stored) {
         const properties = listProperties(db, row.parentId);
         const { values } = toRow(stored, properties);
+        const epochs = cellEpochs(db, row.parentId);
         for (const property of properties) {
           const field = `p:${property.id}`;
           const clockKey = property.type === "title" ? "title" : field;
-          add(field, clockKey, values[property.id] ?? null, clockKey);
+          add(field, clockKey, values[property.id] ?? null, [clockKey], epochs.get(property.id));
         }
       }
     }
@@ -205,12 +232,12 @@ export function createRevisions(actor: Actor, secret: string) {
     return live.page;
   }
 
-  function bases(command: Write, dependency: ReadDependency) {
+  function bases(command: Write, dependency: ReadDependency, allowOrder = false) {
     return Object.fromEntries(
       Object.entries(command.base).map(([field, reference]) => {
         if (typeof reference === "string") return [field, reference];
         const target = dependency(reference.commandId)?.target;
-        const revision = target?.id === command.payload.id ? target.fields[field]?.revision : undefined;
+        const revision = target?.id === command.payload.id || (allowOrder && field === "order") ? target?.fields[field]?.revision : undefined;
         if (!revision) throw invalidCommand("A base dependency must supply this field on the same target.");
         return [field, revision];
       }),
@@ -281,6 +308,45 @@ export function createRevisions(actor: Actor, secret: string) {
     };
   }
 
+  function compareCellTypes(db: DbLike, databaseId: string, id: string, base: Record<string, string>, fields: string[]) {
+    const epochs = cellEpochs(db, databaseId);
+    const changed = fields.filter((field) => {
+      const revision = base[field];
+      const epoch = epochs.get(field.slice(2));
+      return !!epoch && !!revision && verified(id, field, revision) && !revision.split(".")[2]?.startsWith(epoch);
+    });
+    if (changed.length) throw new CommandConflict(snapshot(db, id, changed));
+  }
+
+  function boundRevision(id: string, scope: readonly unknown[], field: string, body: string) {
+    return `${body}.${sign(databaseBinding(id, scope), field, body)}`;
+  }
+
+  function exact(
+    id: string,
+    scope: readonly unknown[],
+    identity: number,
+    values: Record<string, { value: FieldState["value"]; basis?: FieldState["value"]; version?: number }>,
+  ) {
+    const binding = databaseBinding(id, scope);
+    const cells = new Map(
+      Object.entries(values).map(([field, { value, basis = value, version }]) => [field, { value, clock: version ?? 0, hash: canonicalPayloadHash(basis) }]),
+    );
+    const state = project(id, identity, 0, cells, binding);
+    return {
+      snapshot: state.snapshot,
+      compare(base: Record<string, string>, fields: string[]) {
+        if (Object.keys(base).length !== fields.length) throw invalidCommand("Supply a base revision for each field being edited.");
+        const lost = fields.filter((field) => {
+          const revision = base[field];
+          if (!revision || !verified(binding, field, revision)) throw invalidCommand("The base revision is invalid for this field.");
+          return !cells.has(field) || revision !== state.fieldState(field).revision;
+        });
+        if (lost.length) throw new CommandConflict(state.snapshot(lost.every((field) => cells.has(field)) ? lost : undefined));
+      },
+    };
+  }
+
   function compareLifecycle(db: DbLike, id: string, base: Record<string, string>) {
     const field = "lifecycle";
     const revision = base[field];
@@ -289,5 +355,40 @@ export function createRevisions(actor: Actor, secret: string) {
     if (revision !== current.fields[field]!.revision) throw new CommandConflict(current);
   }
 
-  return { snapshot, frameSnapshot, currentPage, assertIdentity, bases, compare, compareLifecycle, project, compareFields, reissue, catalogPage };
+  return {
+    snapshot,
+    frameSnapshot,
+    currentPage,
+    assertIdentity,
+    bases,
+    compare,
+    compareLifecycle,
+    project,
+    compareFields,
+    compareCellTypes,
+    exact,
+    reissue,
+    boundRevision,
+    catalogPage,
+  };
+}
+
+// Keep the existing wire format and cell merge clocks. A changed column type
+// stamps the value digest so a signed edit to an old type can be identified.
+function cellEpochs(db: DbLike, databaseId: string) {
+  return new Map(
+    db
+      .all<{ id: string; epoch: number }>(
+        sql`
+    SELECT p.id, v.type_epoch AS epoch
+    FROM database_properties p JOIN mobile_database_property_versions v ON p.id = v.property_id
+    WHERE p.database_id = ${databaseId} AND v.type_epoch <> 0
+  `,
+      )
+      .map(({ id, epoch }) => [id, epoch.toString(16).padStart(13, "0")]),
+  );
+}
+
+function databaseBinding(id: string, scope: readonly unknown[]) {
+  return JSON.stringify(["database-command", scope, id]);
 }

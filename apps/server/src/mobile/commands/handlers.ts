@@ -5,6 +5,7 @@ import {
   type MobileActionResult,
   type MobileCommand,
   type MobileDeviceCommand,
+  type MobileDatabaseCommand,
   type MobileCommandOutcome,
   type MobileCommandTarget,
   type MobileStructuredCommand,
@@ -13,6 +14,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { rowSnapshot } from "../../automations.js";
+import { InvalidDatabaseCell } from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
@@ -23,10 +25,11 @@ import { initJsonBody } from "../../page-types.js";
 import { insertRow, prepareRow, prepareRowEdit, requireRow, writeRowEdit } from "../../row-creation.js";
 import { getChain, isTrashed, roleFromChain } from "../../permissions.js";
 import { reservedPageId } from "../../surface-creation.js";
+import { databaseHandlers, retypedCellBases } from "./database.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
 import { onlineOnly } from "../parity/actions/definitions.js";
 import { preferenceCommands } from "../parity/account-admin/preferences.js";
-import { CommandAlreadyCreated, createRevisions, invalidCommand, type Actor } from "./revisions.js";
+import { CommandAlreadyCreated, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { sidebarHandlers, type SidebarPreparation } from "./sidebar.js";
 import { applyCapture, type CapturePreparation } from "./capture.js";
 
@@ -42,7 +45,7 @@ export type CommandContext = {
   preparation?: SidebarPreparation;
   capturePreparation?: CapturePreparation;
 };
-type CoreCommand = MobileStructuredCommand | MobileSidebarCommand;
+type CoreCommand = MobileStructuredCommand | MobileSidebarCommand | MobileDatabaseCommand;
 type Handlers = { [K in CoreCommand["type"]]: (ctx: CommandContext, command: Extract<CoreCommand, { type: K }>) => MobileCommandTarget };
 export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult; capture?: MobileCaptureResult };
 export type ActionHandler = (ctx: CommandContext, command: MobileActionCommand) => CommandApplication;
@@ -67,6 +70,7 @@ const handlers: Handlers = {
   "content.export": requireOnline,
   ...preferenceCommands,
   ...sidebarHandlers,
+  ...databaseHandlers,
   "page.create": (ctx, { id, payload, base }) => {
     const { tx, actor, revisions } = ctx;
     assertAvailable(ctx, payload.id, base, "page");
@@ -126,16 +130,27 @@ const handlers: Handlers = {
     if (after) enqueueRowEffect(tx, actor, id, { databaseId: payload.databaseId, rowId: row.id, before: null, after });
     return revisions.snapshot(tx, row.id);
   },
-  "row.setCells": ({ tx, actor, revisions, dependency }, command) => {
+  "row.setCells": (ctx, command) => {
+    const { tx, actor, revisions } = ctx;
     const { id, databaseId, values } = command.payload;
-    const base = revisions.bases(command, dependency);
-    revisions.currentPage(tx, id, "editor", base);
+    const directProof = Object.fromEntries(Object.entries(command.base).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+    revisions.currentPage(tx, id, "editor", directProof);
     const { page: row } = requireRow(tx, actor.userId, databaseId, id, "editor");
     if (row.template) throw new HttpError(400, "validation", t("error.invalidInput"));
     assertUnlocked(row);
     const fields = Object.keys(values).map((key) => `p:${key}`);
     if (fields.length === 0) throw invalidCommand("Supply at least one cell to edit.");
-    const edit = prepareRowEdit(tx, actor.userId, databaseId, id, { values }, true);
+    const edit = (() => {
+      try {
+        return prepareRowEdit(tx, actor.userId, databaseId, id, { values }, true);
+      } catch (error) {
+        if (error instanceof InvalidDatabaseCell) throw new InvalidCommandCell(error.message, id, error.propertyId);
+        throw error;
+      }
+    })();
+    const base = retypedCellBases(ctx, command);
+    revisions.assertIdentity(tx, id, base);
+    revisions.compareCellTypes(tx, databaseId, id, base, fields);
     const stamp = revisions.compare(tx, command, base, fields);
     const before = rowSnapshot(tx, databaseId, id);
     writeRowEdit(tx, actor.userId, databaseId, id, edit);

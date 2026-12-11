@@ -10,24 +10,15 @@ import {
   updatePropertyInput,
   updateViewInput,
   createViewInput,
-  STRUCTURAL_TYPES,
-  renameFormulaReference,
   atLeast,
   type CellValue,
-  type DatabaseProperty,
   type DatabaseSummary,
-  type PropertyConfig,
-  type PropertyType,
   applyView,
   PAGE_TYPE_FILTER_ID,
   viewFilterSchema,
   viewSortSchema,
-  hasOptions,
-  isSingleOption,
-  normalizeOptions,
   viewOwnerSchema,
   type DatabaseData,
-  type ViewOwner,
 } from "@nibloft/shared";
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, databaseViews, pages } from "../db/schema.js";
@@ -43,17 +34,13 @@ import { recordAgentVersion } from "../history.js";
 import { parseMarkdown } from "../markdown-in.js";
 import {
   collectPeople,
-  convertColumn,
   assignUniqueIds,
   createDatabase,
-  defaultConfig,
-  checkFormula,
   enrichRows,
   listProperties,
   listRowPages,
   rowResponse,
   findView,
-  viewScope,
   findRowTemplate,
   loadDatabase,
   syncTwin,
@@ -61,7 +48,7 @@ import {
   canReadAs,
   databaseVersion,
 } from "../databases.js";
-import type { Db, DbLike } from "../db/index.js";
+import type { DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, safeName } from "../export.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "../import.js";
 import { t } from "@nibloft/shared";
@@ -80,44 +67,22 @@ import {
   valuesByIds,
 } from "../row-creation.js";
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
-import { roleTwin, setStructure } from "../subitems.js";
+import { setStructure } from "../subitems.js";
 import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
+import {
+  createDatabaseProperty,
+  createDatabaseView,
+  deleteDatabaseProperty,
+  deleteDatabaseView,
+  updateDatabaseProperty,
+  updateDatabaseView,
+} from "../database-mutations.js";
 import { contentWrite } from "../mobile/parity/content-admin/requests.js";
 import { checkDatabaseExport, mobileExport } from "../mobile/parity/content-admin/interchange.js";
 
 /** Content-Disposition header of a download, with a non-ASCII-safe file name. */
 export function attachmentHeader(filename: string) {
   return `attachment; filename="${filename.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
-}
-
-/** The linked view a view belongs to, if any. */
-const ownerOf = (v: { ownerPageId: string | null; ownerBlockId: string | null } | undefined): ViewOwner | null =>
-  v?.ownerPageId && v.ownerBlockId ? { pageId: v.ownerPageId, blockId: v.ownerBlockId } : null;
-
-/**
- * Who may change views: the database's editors; for a linked view, also the editors of the page showing it, as long as
- * they can read the database (filtering rows one can read changes nothing for others).
- */
-function requireViewEditor(db: Db, userId: string, databaseId: string, owner: ViewOwner | null) {
-  if (!owner) return requireDatabase(db, userId, databaseId, "editor", { structure: true });
-  const access = requireDatabase(db, userId, databaseId, "viewer");
-  // They belong to the page showing them: its lock counts, not the database's.
-  const host = atLeast(access.role, "editor") ? requirePageRole(db, userId, owner.pageId, "viewer") : requirePageRole(db, userId, owner.pageId, "editor");
-  assertUnlocked(host.page);
-  return access;
-}
-
-/** Checks the settings of a rollup against the columns of its database. */
-function checkRollupConfig(db: Db, properties: DatabaseProperty[], config: PropertyConfig) {
-  if (!config.relationPropertyId) return;
-  const relation = properties.find((p) => p.id === config.relationPropertyId);
-  if (relation?.type !== "relation") throw new HttpError(400, "bad_rollup", t("error.rollupRelation"));
-  if (config.targetPropertyId) {
-    const target = listProperties(db, relation.config.databaseId!).find((p) => p.id === config.targetPropertyId);
-    if (!target || target.type === "rollup" || target.type === "relation") {
-      throw new HttpError(400, "bad_rollup", t("error.rollupProperty"));
-    }
-  }
 }
 
 const queryInput = z.object({
@@ -253,190 +218,18 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string } }>("/:id/properties", async (req) => {
     const user = requireUser(req);
     const input = parseBody(createPropertyInput, req.body);
-    const { page: database } = requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
-    const config: PropertyConfig = {
-      ...defaultConfig(input.type),
-      ...input.config,
-    };
-    delete config.twinPropertyId;
-    // Sub-items and dependencies are turned on with PUT /:id/structure.
-    delete config.role;
-    delete config.shiftDependents;
-    if (config.options) config.options = normalizeOptions(input.type, config.options);
-    let twin: { databaseId: string; id: string } | null = null;
-    if (input.type === "relation") {
-      if (!config.databaseId) throw new HttpError(400, "relation_target", t("error.relationTarget"));
-      // Linking needs to see the other database; a two-way link also adds a column there.
-      requireDatabase(db, user.id, config.databaseId, input.twoWay ? "editor" : "viewer", { structure: input.twoWay });
-      if (input.twoWay) twin = { databaseId: config.databaseId, id: randomUUID() };
-    } else {
-      delete config.databaseId;
-    }
-    if (input.type === "plugin") {
-      if (!config.plugin || !app.plugins.propertyType(config.plugin.id, config.plugin.type)) throw new HttpError(400, "plugin_type", t("error.pluginType"));
-    } else {
-      delete config.plugin;
-    }
-    if (input.type === "rollup") checkRollupConfig(db, listProperties(db, req.params.id), config);
-    if (input.type === "formula" && config.expression?.trim()) checkFormula(listProperties(db, req.params.id), null, config.expression);
-    const nextPos = (databaseId: string) =>
-      (db
-        .select({ max: max(databaseProperties.position) })
-        .from(databaseProperties)
-        .where(eq(databaseProperties.databaseId, databaseId))
-        .get()?.max ?? -1) + 1;
-    const id = randomUUID();
-    db.transaction((tx) => {
-      tx.insert(databaseProperties)
-        .values({
-          id,
-          databaseId: req.params.id,
-          name: input.name,
-          type: input.type,
-          config: input.type === "relation" ? { ...config, twinPropertyId: twin?.id ?? null } : config,
-          position: nextPos(req.params.id),
-        })
-        .run();
-      if (twin) {
-        tx.insert(databaseProperties)
-          .values({
-            id: twin.id,
-            databaseId: twin.databaseId,
-            name: (database.title || t("common.untitled")).slice(0, 100),
-            type: "relation",
-            config: { databaseId: req.params.id, twinPropertyId: id },
-            position: nextPos(twin.databaseId),
-          })
-          .run();
-      }
-    });
-    if (input.type === "unique_id") assignUniqueIds(db, req.params.id);
-    return {
-      property: listProperties(db, req.params.id).find((p) => p.id === id),
-    };
+    return createDatabaseProperty(db, user.id, req.params.id, randomUUID(), input, (plugin, type) => app.plugins.propertyType(plugin, type));
   });
 
   app.patch<{ Params: { id: string; propId: string } }>("/:id/properties/:propId", async (req) => {
     const user = requireUser(req);
     const input = parseBody(updatePropertyInput, req.body);
-    requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
-    const properties = listProperties(db, req.params.id);
-    const prop = properties.find((p) => p.id === req.params.propId);
-    if (!prop) throw notFound();
-    if (input.type && input.type !== prop.type && (prop.type === "title" || input.type === "title")) {
-      throw new HttpError(400, "title_type", t("error.titleType"));
-    }
-    if (input.type && input.type !== prop.type && (STRUCTURAL_TYPES.includes(prop.type) || STRUCTURAL_TYPES.includes(input.type))) {
-      throw new HttpError(400, "structural_type", t("error.structuralType"));
-    }
-    if (input.config && prop.type === "relation") {
-      // The related database and the twin column are fixed once created.
-      input.config = {
-        ...input.config,
-        databaseId: prop.config.databaseId,
-        twinPropertyId: prop.config.twinPropertyId ?? null,
-        role: prop.config.role,
-        // Only the rows a row blocks can move with it.
-        shiftDependents: prop.config.role === "blocks" ? input.config.shiftDependents : undefined,
-      };
-      if (!input.config.role) delete input.config.role;
-      if (input.config.shiftDependents === undefined) delete input.config.shiftDependents;
-    }
-    // So is a plugin column's type.
-    if (input.config && prop.type === "plugin") input.config = { ...input.config, plugin: prop.config.plugin };
-    if (input.config && prop.type === "rollup") checkRollupConfig(db, properties, input.config);
-    if (input.config?.expression?.trim() && prop.type === "formula" && input.config.expression !== prop.config.expression) {
-      checkFormula(properties, prop.id, input.config.expression);
-    }
-
-    db.transaction((tx) => {
-      const rows = listRowPages(tx, req.params.id);
-      const set: Partial<typeof databaseProperties.$inferInsert> = {};
-      if (input.name && input.name !== prop.name) {
-        set.name = input.name;
-        // Formulas refer to columns by name: follow the rename.
-        for (const f of properties) {
-          if (f.type !== "formula" || !f.config.expression || f.id === prop.id) continue;
-          const expression = renameFormulaReference(f.config.expression, prop.name, input.name);
-          if (expression !== f.config.expression)
-            tx.update(databaseProperties)
-              .set({ config: { ...f.config, expression } })
-              .where(eq(databaseProperties.id, f.id))
-              .run();
-        }
-      }
-      if (input.position !== undefined) set.position = input.position;
-
-      if (input.type && input.type !== prop.type) {
-        // Re-type every value, then store the new type and its (possibly generated) options.
-        const current = rows.map((r) => toRow(r, properties).values[prop.id]);
-        const target = input.type as PropertyType;
-        const { values, config } = convertColumn(current, prop, target, {
-          ...defaultConfig(target),
-          ...(input.config ?? {}),
-        });
-        rows.forEach((r, i) => {
-          const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
-          if (values[i] === null || ["created_time", "last_edited_time", "created_by", "last_edited_by", "unique_id"].includes(target)) delete props[prop.id];
-          else props[prop.id] = values[i];
-          tx.update(pages).set({ props }).where(eq(pages.id, r.id)).run();
-        });
-        set.type = target;
-        set.config = config;
-      } else if (input.config) {
-        set.config = input.config.options ? { ...input.config, options: normalizeOptions(prop.type, input.config.options) } : input.config;
-        // Removing select options clears the cells that used them.
-        if (hasOptions(prop.type) && input.config.options) {
-          const kept = new Set(input.config.options.map((o) => o.id));
-          for (const r of rows) {
-            const props = { ...(r.props ?? {}) } as Record<string, CellValue>;
-            const v = props[prop.id];
-            if (v == null) continue;
-            const next = isSingleOption(prop.type) ? (kept.has(v as string) ? v : null) : (v as string[]).filter((x) => kept.has(x));
-            if (JSON.stringify(next) === JSON.stringify(v)) continue;
-            if (next === null || (Array.isArray(next) && next.length === 0)) delete props[prop.id];
-            else props[prop.id] = next;
-            tx.update(pages).set({ props }).where(eq(pages.id, r.id)).run();
-          }
-        }
-      }
-      if (Object.keys(set).length) tx.update(databaseProperties).set(set).where(eq(databaseProperties.id, prop.id)).run();
-    });
-    if (input.type === "unique_id") assignUniqueIds(db, req.params.id);
-    return {
-      property: listProperties(db, req.params.id).find((p) => p.id === prop.id),
-    };
+    return updateDatabaseProperty(db, user.id, req.params.id, req.params.propId, input);
   });
 
   app.delete<{ Params: { id: string; propId: string } }>("/:id/properties/:propId", async (req) => {
     const user = requireUser(req);
-    requireDatabase(db, user.id, req.params.id, "editor", { structure: true });
-    const properties = listProperties(db, req.params.id);
-    const prop = properties.find((p) => p.id === req.params.propId);
-    if (!prop) throw notFound();
-    if (prop.type === "title") throw new HttpError(400, "title_delete", t("error.titleDelete"));
-    // The columns of sub-items and dependencies go in pairs: deleting one turns the option off.
-    const pair = roleTwin(properties, prop);
-    db.transaction((tx) => {
-      for (const r of listRowPages(tx, req.params.id)) {
-        if (!r.props || !(prop.id in r.props || (pair && pair.id in r.props))) continue;
-        const { [prop.id]: _removed, ...rest } = r.props;
-        if (pair) delete rest[pair.id];
-        tx.update(pages).set({ props: rest }).where(eq(pages.id, r.id)).run();
-      }
-      tx.delete(databaseProperties).where(eq(databaseProperties.id, prop.id)).run();
-      if (pair) tx.delete(databaseProperties).where(eq(databaseProperties.id, pair.id)).run();
-      // The other side of a two-way relation stays, as a one-way relation.
-      else if (prop.type === "relation" && prop.config.twinPropertyId) {
-        const twin = tx.select().from(databaseProperties).where(eq(databaseProperties.id, prop.config.twinPropertyId)).get();
-        if (twin)
-          tx.update(databaseProperties)
-            .set({ config: { ...twin.config, twinPropertyId: null } })
-            .where(eq(databaseProperties.id, twin.id))
-            .run();
-      }
-    });
-    return { ok: true };
+    return deleteDatabaseProperty(db, user.id, req.params.id, req.params.propId);
   });
 
   // Turns sub-items (a parent and its sub-items) or dependencies (blocked by / blocking) on or off.
@@ -597,63 +390,18 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.patch<{ Params: { id: string; viewId: string } }>("/:id/views/:viewId", async (req) => {
     const user = requireUser(req);
     const input = parseBody(updateViewInput, req.body);
-    const view = db
-      .select()
-      .from(databaseViews)
-      .where(and(eq(databaseViews.id, req.params.viewId), eq(databaseViews.databaseId, req.params.id)))
-      .get();
-    requireViewEditor(db, user.id, req.params.id, ownerOf(view));
-    if (!view) throw notFound();
-    db.update(databaseViews)
-      .set({
-        ...(input.name ? { name: input.name } : {}),
-        ...(input.type ? { type: input.type } : {}),
-        ...(input.config ? { config: input.config } : {}),
-        ...(input.position !== undefined ? { position: input.position } : {}),
-      })
-      .where(eq(databaseViews.id, view.id))
-      .run();
-    return { ok: true };
+    return updateDatabaseView(db, user.id, req.params.id, req.params.viewId, input);
   });
 
   app.post<{ Params: { id: string } }>("/:id/views", async (req) => {
     const user = requireUser(req);
     const input = parseBody(createViewInput, req.body);
-    const owner = input.owner ?? null;
-    requireViewEditor(db, user.id, req.params.id, owner);
-    let config: Record<string, unknown> = {};
-    if (input.duplicateOf) {
-      // Any view of the database: a linked view may start from one of the original's.
-      const source = findView(db, req.params.id, input.duplicateOf);
-      if (!source) throw notFound();
-      config = source.config as Record<string, unknown>;
-    }
-    const last = db
-      .select({ p: max(databaseViews.position) })
-      .from(databaseViews)
-      .where(viewScope(req.params.id, owner))
-      .get();
-    const view = { id: randomUUID(), databaseId: req.params.id, name: input.name, type: input.type, config, position: (last?.p ?? -1) + 1 };
-    db.insert(databaseViews)
-      .values({ ...view, ownerPageId: owner?.pageId ?? null, ownerBlockId: owner?.blockId ?? null })
-      .run();
-    return { view: { id: view.id, name: view.name, type: view.type, config: view.config, position: view.position } };
+    return createDatabaseView(db, user.id, req.params.id, randomUUID(), input);
   });
 
   app.delete<{ Params: { id: string; viewId: string } }>("/:id/views/:viewId", async (req) => {
     const user = requireUser(req);
-    const view = db
-      .select()
-      .from(databaseViews)
-      .where(and(eq(databaseViews.id, req.params.viewId), eq(databaseViews.databaseId, req.params.id)))
-      .get();
-    const owner = ownerOf(view);
-    requireViewEditor(db, user.id, req.params.id, owner);
-    if (!view) throw notFound();
-    const views = db.select({ id: databaseViews.id }).from(databaseViews).where(viewScope(req.params.id, owner)).all();
-    if (views.length === 1) throw new HttpError(400, "last_view", t("error.lastView"));
-    db.delete(databaseViews).where(eq(databaseViews.id, req.params.viewId)).run();
-    return { ok: true };
+    return deleteDatabaseView(db, user.id, req.params.id, req.params.viewId);
   });
 
   // --- Export / import ---

@@ -574,6 +574,12 @@ export function checkFormula(properties: DatabaseProperty[], propId: string | nu
  * Checks values sent for a row and returns those to store. Throws 400 on anything invalid:
  * unknown or computed column, wrong type, unknown option, unknown person, file of another page.
  */
+export class InvalidDatabaseCell extends HttpError {
+  constructor(readonly propertyId: string, code: string, message: string) {
+    super(400, code, message);
+  }
+}
+
 export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId: string | null, input: Record<string, unknown>) {
   const byId = new Map(properties.map((p) => [p.id, p]));
   const out: Record<string, CellValue> = {};
@@ -581,9 +587,9 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
   for (const [propId, raw] of Object.entries(input)) {
     const prop = byId.get(propId);
     if (!prop) throw new HttpError(400, "unknown_property", t("error.unknownProperty"));
-    if (COMPUTED_TYPES.includes(prop.type)) throw new HttpError(400, "computed_property", t("error.computedProperty", { name: prop.name }));
+    if (COMPUTED_TYPES.includes(prop.type)) throw new InvalidDatabaseCell(propId, "computed_property", t("error.computedProperty", { name: prop.name }));
     const parsed = valueSchema(prop.type).safeParse(raw);
-    if (!parsed.success) throw new HttpError(400, "invalid_value", t("error.invalidValue", { name: prop.name }));
+    if (!parsed.success) throw new InvalidDatabaseCell(propId, "invalid_value", t("error.invalidValue", { name: prop.name }));
     let value = parsed.data;
     if (typeof value === "string" && value === "" && prop.type !== "title") value = null;
     if (Array.isArray(value) && value.length === 0) value = null;
@@ -593,17 +599,17 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
       continue;
     }
     if (isSingleOption(prop.type) && value !== null && !(prop.config.options ?? []).some((o) => o.id === value)) {
-      throw new HttpError(400, "unknown_option", t("error.unknownOption", { name: prop.name }));
+      throw new InvalidDatabaseCell(propId, "unknown_option", t("error.unknownOption", { name: prop.name }));
     }
     if (prop.type === "multi_select" && value !== null) {
       const ids = new Set((prop.config.options ?? []).map((o) => o.id));
-      if ((value as string[]).some((v) => !ids.has(v))) throw new HttpError(400, "unknown_option", t("error.unknownOption", { name: prop.name }));
+      if ((value as string[]).some((v) => !ids.has(v))) throw new InvalidDatabaseCell(propId, "unknown_option", t("error.unknownOption", { name: prop.name }));
       value = [...new Set(value as string[])];
     }
     if (prop.type === "person" && value !== null) {
       const ids = [...new Set(value as string[])];
       const found = db.select({ id: users.id }).from(users).where(inArray(users.id, ids)).all();
-      if (found.length !== ids.length) throw new HttpError(400, "unknown_user", t("error.unknownPerson", { name: prop.name }));
+      if (found.length !== ids.length) throw new InvalidDatabaseCell(propId, "unknown_user", t("error.unknownPerson", { name: prop.name }));
       value = ids;
     }
     if (prop.type === "relation" && value !== null) {
@@ -615,7 +621,7 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
             .where(and(inArray(pages.id, ids), liveRowOf(prop.config.databaseId)))
             .all()
         : [];
-      if (found.length !== ids.length) throw new HttpError(400, "unknown_row", t("error.unknownRow", { name: prop.name }));
+      if (found.length !== ids.length) throw new InvalidDatabaseCell(propId, "unknown_row", t("error.unknownRow", { name: prop.name }));
       value = ids;
     }
     if (prop.type === "file" && value !== null) {
@@ -627,7 +633,7 @@ export function validateValues(db: DbLike, properties: DatabaseProperty[], rowId
             .where(and(eq(attachments.pageId, rowId), inArray(attachments.id, files.map((f) => f.id))))
             .all()
         : [];
-      if (owned.length !== new Set(files.map((f) => f.id)).size) throw new HttpError(400, "unknown_file", t("error.unknownFile"));
+      if (owned.length !== new Set(files.map((f) => f.id)).size) throw new InvalidDatabaseCell(propId, "unknown_file", t("error.unknownFile"));
     }
     out[propId] = value;
   }

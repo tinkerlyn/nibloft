@@ -1,0 +1,452 @@
+import {
+  hasOptions,
+  subItemProps,
+  viewConfigSchema,
+  type MobileDatabaseCommand,
+  type MobileCommandTarget,
+  type ViewOwner,
+  type MobileCommandRevisionQuery,
+  type MobileCommand,
+} from "@nibloft/shared";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import {
+  createDatabaseProperty,
+  createDatabaseView,
+  deleteDatabaseProperty,
+  deleteDatabaseView,
+  ownerOf,
+  requireViewEditor,
+  updateDatabaseProperty,
+  updateDatabaseView,
+  writePropertyDefinition,
+} from "../../database-mutations.js";
+import { rowSnapshot } from "../../automations.js";
+import { getRowPage, listProperties, liveRowOf, toProperty, viewScope } from "../../databases.js";
+import type { DbLike } from "../../db/index.js";
+import { databaseProperties, databaseViews, pages } from "../../db/schema.js";
+import { HttpError, notFound } from "../../http.js";
+import { assertUnlocked } from "../../locks.js";
+import { requirePageRole } from "../../permissions.js";
+import { placeRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../row-creation.js";
+import { MAX_PROPERTIES, MAX_ROWS, MAX_VIEWS } from "../database/limits.js";
+import { readDatabaseCreate, recordDatabaseCreate, recordDatabaseReceipt, type CreateReceipt } from "./database-receipts.js";
+import { enqueueRowEffect } from "./effects.js";
+import type { CommandContext } from "./handlers.js";
+import { CommandAlreadyCreated, CommandConflict, invalidCommand } from "./revisions.js";
+
+type StateContext = Pick<CommandContext, "tx" | "actor" | "revisions">;
+type DatabaseHandlers = {
+  [K in MobileDatabaseCommand["type"]]: (ctx: CommandContext, command: Extract<MobileDatabaseCommand, { type: K }>) => MobileCommandTarget;
+};
+type Value = MobileCommandTarget["fields"][string]["value"];
+type Scoped = { id: string; databaseId: string };
+type ViewTarget = Scoped & { owner?: ViewOwner };
+
+const asValue = (value: unknown) => value as Value;
+const settings = Object.keys(viewConfigSchema.shape);
+const propertyRow = (tx: DbLike, { id, databaseId }: Scoped) =>
+  tx
+    .select()
+    .from(databaseProperties)
+    .where(and(eq(databaseProperties.id, id), eq(databaseProperties.databaseId, databaseId)))
+    .get();
+const viewRow = (tx: DbLike, { id, databaseId, owner }: ViewTarget) =>
+  tx
+    .select()
+    .from(databaseViews)
+    .where(and(eq(databaseViews.id, id), viewScope(databaseId, owner)))
+    .get();
+const viewScopeKey = ({ databaseId, owner }: ViewTarget) => ["view", databaseId, owner?.pageId ?? null, owner?.blockId ?? null];
+
+function viewState({ tx, revisions }: StateContext, target: ViewTarget) {
+  const view = viewRow(tx, target);
+  const versions = view
+    ? new Map(
+        tx
+          .all<{ field: string; version: number }>(sql`SELECT field, version FROM mobile_database_view_fields WHERE view_id = ${target.id}`)
+          .map(({ field, version }) => [field, version]),
+      )
+    : new Map<string, number>();
+  const field = (name: string, value: unknown) => ({ value: asValue(value), version: versions.get(name) });
+  const identity = versions.get("identity") ?? 0;
+  const state = revisions.exact(target.id, viewScopeKey(target), identity, {
+    view: field("view", view ? { name: view.name, type: view.type, position: view.position, config: view.config } : null),
+    ...(view && {
+      name: field("name", view.name),
+      type: field("type", view.type),
+      position: field("position", view.position),
+      ...Object.fromEntries(
+        settings.map((setting) => {
+          const name = `config:${setting}`;
+          // Presence is part of the revision even for settings that accept null.
+          return [name, field(name, Object.hasOwn(view.config, setting) ? { value: view.config[setting] } : null)];
+        }),
+      ),
+    }),
+  });
+  return { view, identity, ...state };
+}
+
+function propertyState({ tx, revisions }: StateContext, target: Scoped) {
+  const row = propertyRow(tx, target);
+  const property = row && toProperty(row);
+  const versions = (id: string) =>
+    tx.get<{ identity: number; definition: number; cells: number; epoch: number }>(sql`
+      SELECT identity, definition, cells, type_epoch AS epoch FROM mobile_database_property_versions WHERE property_id = ${id}
+    `);
+  const version = property && versions(property.id);
+  const twin = property?.config.role ? property.config.twinPropertyId : undefined;
+  const twinVersion = twin ? versions(twin) : undefined;
+  const identity = version?.identity ?? 0;
+  const definition = property && { id: property.id, name: property.name, type: property.type, config: property.config };
+  const cellType =
+    property &&
+    revisions.exact(target.id, ["cellType", target.databaseId], identity, {
+      cellType: { value: [version?.epoch ?? 0, version?.cells ?? 0] },
+    });
+  const state = revisions.exact(target.id, ["property", target.databaseId], identity, {
+    property: { value: definition ? asValue(definition) : null, version: version?.definition },
+    ...(property && { cells: { value: [version?.cells ?? 0, twinVersion?.cells ?? 0] } }),
+  });
+  return { property, identity, cellType, ...state };
+}
+
+function orderState({ tx, revisions }: StateContext, id: string) {
+  const properties = listProperties(tx, id, MAX_PROPERTIES + 1);
+  if (properties.length > MAX_PROPERTIES) throw invalidCommand("This database has too many properties for device reordering.");
+  const version = tx.get<{ version: number }>(sql`SELECT version FROM mobile_database_property_order WHERE database_id = ${id}`)?.version;
+  return {
+    properties,
+    ...revisions.exact(id, ["propertyOrder"], 0, {
+      order: { value: properties.map((p) => p.id), version },
+    }),
+  };
+}
+
+function positionState({ tx, revisions }: StateContext, { id, databaseId }: Scoped) {
+  const row = tx
+    .select({ position: pages.position, props: pages.props, createdAt: pages.createdAt })
+    .from(pages)
+    .where(and(eq(pages.id, id), liveRowOf(databaseId)))
+    .get();
+  const sub = subItemProps(listProperties(tx, databaseId, MAX_PROPERTIES + 1));
+  const links = sub && row?.props?.[sub.parent.id];
+  const version = tx.get<{ version: number }>(sql`SELECT version FROM mobile_database_row_order_fields WHERE row_id = ${id}`)?.version;
+  const parent = row ? { parentId: Array.isArray(links) ? (links[0] ?? null) : null, parentPropertyId: sub?.parent.id ?? null } : null;
+  return {
+    sub,
+    ...revisions.exact(id, ["rowPosition", databaseId], row?.createdAt.getTime() ?? 0, {
+      position: { value: row ? { position: row.position, ...parent } : null, basis: parent, version },
+    }),
+  };
+}
+
+function requireStructure({ tx, actor }: StateContext, databaseId: string) {
+  return requireDatabase(tx, actor.userId, databaseId, "editor", { structure: true });
+}
+
+function requireMove({ tx, actor }: StateContext, { databaseId, id }: Scoped) {
+  requireDatabase(tx, actor.userId, databaseId, "editor");
+  const { page } = requireRow(tx, actor.userId, databaseId, id, "editor");
+  if (page.template) throw invalidCommand("A template has no manual row position.");
+  return page;
+}
+
+type RevisionQuery = Extract<MobileCommandRevisionQuery, { kind: string }>;
+export function databaseCommandRevision(ctx: StateContext, query: RevisionQuery) {
+  if (query.kind === "view") {
+    const owner = query.pageId && query.blockId ? { pageId: query.pageId, blockId: query.blockId } : undefined;
+    requireViewEditor(ctx.tx, ctx.actor.userId, query.databaseId, owner ?? null);
+    const state = viewState(ctx, { ...query, owner });
+    if (!state.view) throw notFound();
+    return state.snapshot();
+  }
+  if (query.kind === "rowPosition") {
+    requireMove(ctx, query);
+    return positionState(ctx, query).snapshot();
+  }
+  if (query.kind === "property") {
+    requireStructure(ctx, query.databaseId);
+    const state = propertyState(ctx, query);
+    if (!state.property) throw notFound();
+    return state.snapshot();
+  }
+  requireStructure(ctx, query.id);
+  return orderState(ctx, query.id).snapshot();
+}
+
+function currentCreation(ctx: StateContext, saved: CreateReceipt) {
+  const { databaseId, targetId: id } = saved;
+  const owner = saved.pageId && saved.blockId ? { pageId: saved.pageId, blockId: saved.blockId } : undefined;
+  if (saved.kind === "view") {
+    requireViewEditor(ctx.tx, ctx.actor.userId, databaseId, owner ?? null);
+    const state = viewState(ctx, { id, databaseId, owner });
+    if (state.view && state.identity === saved.identity) return state.snapshot();
+  } else {
+    requireStructure(ctx, databaseId);
+    const state = propertyState(ctx, { id, databaseId });
+    if (state.property && state.identity === saved.identity) {
+      const current = state.snapshot();
+      return Object.hasOwn(JSON.parse(saved.revisions), "order")
+        ? { ...current, fields: { ...current.fields, ...orderState(ctx, databaseId).snapshot().fields } }
+        : current;
+    }
+  }
+  throw new HttpError(404, "target_deleted", "The created database item no longer exists.");
+}
+
+export function recoverDatabaseCreate(ctx: StateContext, commandId: string, hash: string) {
+  const saved = readDatabaseCreate(ctx.tx, ctx.actor, commandId);
+  if (!saved) return;
+  if (saved.payloadHash !== hash) throw new HttpError(409, "id_reused", "This command ID was already used.");
+  throw new CommandAlreadyCreated(currentCreation(ctx, saved), "You already created this database item.");
+}
+
+export function recoverDatabaseDependency(ctx: StateContext, commandId: string) {
+  const saved = readDatabaseCreate(ctx.tx, ctx.actor, commandId);
+  if (!saved) return;
+  let current: MobileCommandTarget;
+  try {
+    current = currentCreation(ctx, saved);
+  } catch (error) {
+    if (error instanceof HttpError && error.statusCode < 500) return;
+    throw error;
+  }
+  const { databaseId, targetId } = saved;
+  const owner = saved.pageId && saved.blockId ? { pageId: saved.pageId, blockId: saved.blockId } : undefined;
+  const scope = saved.kind === "view" ? viewScopeKey({ databaseId, owner, id: targetId }) : ["property", databaseId];
+  const fields = Object.fromEntries(
+    Object.entries(JSON.parse(saved.revisions) as Record<string, string>).map(([field, body]) => [
+      field,
+      {
+        value: current.fields[field]?.value ?? null,
+        revision: ctx.revisions.boundRevision(field === "order" ? databaseId : targetId, field === "order" ? ["propertyOrder"] : scope, field, body),
+      },
+    ]),
+  );
+  return { ...current, fields };
+}
+
+export function retypedCellBases(ctx: CommandContext, command: Extract<MobileCommand, { type: "row.setCells" }>) {
+  const { id, databaseId, values } = command.payload;
+  const base = { ...command.base };
+  for (const [field, reference] of Object.entries(base)) {
+    if (typeof reference === "string" || !field.startsWith("p:")) continue;
+    const propertyId = field.slice(2);
+    const target = ctx.dependency(reference.commandId)?.target;
+    if (target?.id !== propertyId || !target.fields.cellType || !Object.hasOwn(values, propertyId)) continue;
+    const state = propertyState(ctx, { id: propertyId, databaseId }).cellType;
+    if (!state) throw invalidCommand("The retyped property no longer exists.");
+    try {
+      state.compare({ cellType: target.fields.cellType.revision }, ["cellType"]);
+    } catch (error) {
+      if (error instanceof CommandConflict) throw new CommandConflict(ctx.revisions.snapshot(ctx.tx, id, [field]));
+      throw error;
+    }
+    base[field] = ctx.revisions.snapshot(ctx.tx, id, [field]).fields[field]!.revision;
+  }
+  return ctx.revisions.bases({ ...command, base }, ctx.dependency);
+}
+
+function checkRowWork(tx: DbLike, databaseId: string, includeTrash = false) {
+  const extra = tx
+    .select({ id: pages.id })
+    .from(pages)
+    .where(and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, false), includeTrash ? undefined : isNull(pages.deletedAt)))
+    .offset(MAX_ROWS)
+    .limit(1)
+    .get();
+  if (extra) throw invalidCommand(`This edit supports up to ${MAX_ROWS} rows on a device.`);
+}
+
+function assertFree(tx: DbLike, table: typeof databaseViews | typeof databaseProperties, id: string) {
+  if (tx.select({ id: table.id }).from(table).where(eq(table.id, id)).get()) throw invalidCommand("This ID is already in use.");
+}
+
+function noBase(base: MobileDatabaseCommand["base"]) {
+  if (Object.keys(base).length) throw invalidCommand("A creation has no base fields.");
+}
+
+function viewCapacity(tx: DbLike, databaseId: string, owner?: ViewOwner) {
+  if (
+    tx
+      .select({ id: databaseViews.id })
+      .from(databaseViews)
+      .where(viewScope(databaseId, owner))
+      .offset(MAX_VIEWS - 1)
+      .limit(1)
+      .get()
+  ) {
+    throw invalidCommand("This placement has too many views.");
+  }
+}
+
+function propertyCapacity(tx: DbLike, databaseId: string, added = 1) {
+  const extra = tx
+    .select({ id: databaseProperties.id })
+    .from(databaseProperties)
+    .where(eq(databaseProperties.databaseId, databaseId))
+    .offset(MAX_PROPERTIES - added)
+    .limit(1)
+    .get();
+  if (extra) throw invalidCommand("This database has too many properties.");
+}
+
+export const databaseHandlers: DatabaseHandlers = {
+  "view.create": (ctx, { id, payload, base }) => {
+    const { tx, actor } = ctx;
+    const { databaseId, owner, duplicateOf } = payload;
+    requireViewEditor(tx, actor.userId, databaseId, owner ?? null);
+    noBase(base);
+    assertFree(tx, databaseViews, payload.id);
+    viewCapacity(tx, databaseId, owner);
+    if (duplicateOf) {
+      const source = tx
+        .select()
+        .from(databaseViews)
+        .where(and(eq(databaseViews.id, duplicateOf), eq(databaseViews.databaseId, databaseId)))
+        .get();
+      const host = ownerOf(source);
+      if (host) requirePageRole(tx, actor.userId, host.pageId, "viewer");
+    }
+    createDatabaseView(tx, actor.userId, databaseId, payload.id, payload);
+    recordDatabaseReceipt(ctx, id, databaseId, true, owner);
+    const state = viewState(ctx, payload);
+    const target = state.snapshot();
+    recordDatabaseCreate(ctx, id, "view", databaseId, target, state.identity, owner);
+    return target;
+  },
+  "view.update": (ctx, command) => {
+    const { tx, actor, revisions, dependency } = ctx;
+    const { id, databaseId, owner, name, type, position, config, unsetConfig } = command.payload;
+    requireViewEditor(tx, actor.userId, databaseId, owner ?? null);
+    const state = viewState(ctx, command.payload);
+    const unset = unsetConfig ?? [];
+    const settings = [...Object.keys(config ?? {}), ...unset];
+    if (new Set(settings).size !== settings.length) throw invalidCommand("Each view setting can be changed once.");
+    const fields = [
+      ...Object.keys({ ...(name !== undefined && { name }), ...(type !== undefined && { type }), ...(position !== undefined && { position }) }),
+      ...settings.map((setting) => `config:${setting}`),
+    ];
+    if (!fields.length) throw invalidCommand("Supply a view setting to edit.");
+    state.compare(revisions.bases(command, dependency), fields);
+    if (!state.view) throw notFound();
+    const merged = settings.length ? { ...state.view.config, ...config } : undefined;
+    for (const setting of unset) delete merged![setting];
+    updateDatabaseView(tx, actor.userId, databaseId, id, { name, type, position, config: merged });
+    recordDatabaseReceipt(ctx, command.id, databaseId, true, owner);
+    return viewState(ctx, command.payload).snapshot();
+  },
+  "view.delete": (ctx, command) => {
+    const { tx, actor, revisions, dependency } = ctx;
+    const { id, databaseId, owner } = command.payload;
+    requireViewEditor(tx, actor.userId, databaseId, owner ?? null);
+    const state = viewState(ctx, command.payload);
+    state.compare(revisions.bases(command, dependency), ["view"]);
+    if (!state.view) throw notFound();
+    deleteDatabaseView(tx, actor.userId, databaseId, id);
+    recordDatabaseReceipt(ctx, command.id, databaseId, true, owner);
+    return viewState(ctx, command.payload).snapshot();
+  },
+  "property.create": (ctx, command) => {
+    const { tx, actor, revisions, dependency, request } = ctx;
+    const { payload } = command;
+    const { id, databaseId } = payload;
+    requireStructure(ctx, databaseId);
+    assertFree(tx, databaseProperties, id);
+    const twin = payload.type === "relation" && payload.twoWay ? payload.config.databaseId : undefined;
+    if (twin && twin !== databaseId) {
+      requireStructure(ctx, twin);
+      propertyCapacity(tx, twin);
+    }
+    propertyCapacity(tx, databaseId, twin === databaseId ? 2 : 1);
+    const needsOrder = Object.keys(command.base).length > 0;
+    if (needsOrder) orderState(ctx, databaseId).compare(revisions.bases(command, dependency, true), ["order"]);
+    if (payload.type === "unique_id") checkRowWork(tx, databaseId, true);
+    createDatabaseProperty(tx, actor.userId, databaseId, id, payload, (plugin, type) => request?.server.plugins.propertyType(plugin, type));
+    recordDatabaseReceipt(ctx, command.id, databaseId, false);
+    const state = propertyState(ctx, payload);
+    const target = state.snapshot();
+    if (needsOrder) Object.assign(target.fields, orderState(ctx, databaseId).snapshot().fields);
+    recordDatabaseCreate(ctx, command.id, "property", databaseId, target, state.identity);
+    return target;
+  },
+  "property.update": (ctx, command) => {
+    const { tx, actor, revisions, dependency } = ctx;
+    const { id, databaseId, name, type, config } = command.payload;
+    requireStructure(ctx, databaseId);
+    const state = propertyState(ctx, command.payload);
+    if (!name && !type && !config) throw invalidCommand("Supply a property setting to edit.");
+    const base = revisions.bases(command, dependency);
+    // Compare the definition first so a removed or retyped column returns a conflict
+    // even if its current type would require a different set of bases.
+    state.compare({ property: base.property! }, ["property"]);
+    const destructive = (!!type && type !== state.property?.type) || (!!config?.options && !!state.property && hasOptions(state.property.type));
+    state.compare(base, destructive ? ["property", "cells"] : ["property"]);
+    if (destructive || type === "unique_id") checkRowWork(tx, databaseId, type === "unique_id");
+    updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config });
+    recordDatabaseReceipt(ctx, command.id, databaseId, false);
+    const updated = propertyState(ctx, command.payload);
+    const target = updated.snapshot();
+    if (state.property?.type !== updated.property?.type) Object.assign(target.fields, updated.cellType?.snapshot().fields);
+    return target;
+  },
+  "property.delete": (ctx, command) => {
+    const { tx, actor, revisions, dependency } = ctx;
+    const { id, databaseId } = command.payload;
+    requireStructure(ctx, databaseId);
+    const state = propertyState(ctx, command.payload);
+    state.compare(revisions.bases(command, dependency), ["property", "cells"]);
+    if (!state.property) throw notFound();
+    checkRowWork(tx, databaseId);
+    deleteDatabaseProperty(tx, actor.userId, databaseId, id);
+    recordDatabaseReceipt(ctx, command.id, databaseId, false);
+    return propertyState(ctx, command.payload).snapshot();
+  },
+  "properties.reorder": (ctx, command) => {
+    const { tx, revisions, dependency } = ctx;
+    const { id, propertyIds } = command.payload;
+    requireStructure(ctx, id);
+    const state = orderState(ctx, id);
+    state.compare(revisions.bases(command, dependency, true), ["order"]);
+    const positions = new Map(state.properties.map((p) => [p.id, p.position]));
+    if (positions.size !== propertyIds.length || new Set(propertyIds).size !== positions.size || propertyIds.some((id) => !positions.has(id))) {
+      throw invalidCommand("Supply every property in the database exactly once.");
+    }
+    // The browser saves each position via PATCH. Apply those same writes as one command.
+    propertyIds.forEach((propertyId, position) => {
+      if (positions.get(propertyId) !== position) writePropertyDefinition(tx, propertyId, { position });
+    });
+    recordDatabaseReceipt(ctx, command.id, id, false);
+    return orderState(ctx, id).snapshot();
+  },
+  "row.move": (ctx, command) => {
+    const { tx, actor, revisions, dependency } = ctx;
+    const { id, databaseId, after, parentId } = command.payload;
+    const row = requireMove(ctx, command.payload);
+    if (after === undefined && parentId === undefined) throw invalidCommand("Supply a row order or parent.");
+    const state = positionState(ctx, command.payload);
+    const { anchor, ...sourceBase } = command.base;
+    state.compare(revisions.bases({ ...command, base: sourceBase }, dependency), ["position"]);
+    checkRowWork(tx, databaseId);
+    if (parentId !== undefined) {
+      if (!state.sub) throw invalidCommand("Enable sub-items before setting a parent.");
+      assertUnlocked(row);
+      if (parentId !== null) requireRow(tx, actor.userId, databaseId, parentId, "viewer");
+      const edit = prepareRowEdit(tx, actor.userId, databaseId, id, { values: { [state.sub.parent.id]: parentId === null ? [] : [parentId] } }, true);
+      const before = rowSnapshot(tx, databaseId, id);
+      writeRowEdit(tx, actor.userId, databaseId, id, edit);
+      const afterEdit = rowSnapshot(tx, databaseId, id);
+      if (before && afterEdit) enqueueRowEffect(tx, actor, command.id, { databaseId, rowId: id, before, after: afterEdit });
+    }
+    if (typeof after === "string") {
+      const anchorRow = getRowPage(tx, databaseId, after);
+      if (anchorRow || anchor === undefined) requireRow(tx, actor.userId, databaseId, after, "viewer");
+      const anchorBase = revisions.bases({ ...command, payload: { id: after }, base: anchor === undefined ? {} : { position: anchor } }, dependency);
+      positionState(ctx, { id: after, databaseId }).compare(anchorBase, ["position"]);
+    } else if (anchor !== undefined) throw invalidCommand("An anchor revision requires an anchor row.");
+    if (after !== undefined) placeRow(tx, databaseId, id, after);
+    recordDatabaseReceipt(ctx, command.id, databaseId, false);
+    return positionState(ctx, command.payload).snapshot();
+  },
+};
