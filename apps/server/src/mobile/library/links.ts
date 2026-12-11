@@ -16,6 +16,7 @@ const maxAccountStreams = 3;
 const maxSeen = 100_000;
 const maxReplayBytes = 2 * 1024 * 1024;
 const position = () => randomBytes(16).toString("base64url");
+const busy = () => new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
 const reset = (reason: "cursor_unavailable" | "access_changed" | "projection_limit") =>
   new HttpError(409, "library_links_reset", "Start a new Library links snapshot.", { reason });
 
@@ -26,6 +27,7 @@ type State = {
   userId: string;
   generation: string;
   lastUsed: number;
+  lastProgress: number;
   cursor: string;
   scope: bigint;
   through: bigint;
@@ -205,11 +207,35 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
     for (const [session, state] of states) if (state.lastUsed + ttl <= now || !active.get({ session, now, guests })) drop(session);
   }
 
-  function touch(session: string, state: State, now: number) {
+  function touch(state: State, now: number) {
     state.lastUsed = now;
     keepReader.run({ until: now + ttl });
-    states.delete(session);
-    states.set(session, state);
+  }
+
+  function admit(userId: string, now: number) {
+    const accountSlots = new Map<string, number>();
+    for (const state of states.values()) accountSlots.set(state.userId, (accountSlots.get(state.userId) ?? 0) + 1);
+    const ownSlots = accountSlots.get(userId) ?? 0;
+    if (ownSlots >= maxAccountStreams) throw busy();
+    if (states.size < maxStreams) return;
+
+    let idle: { session: string; since: number } | undefined;
+    let fair: { session: string; slots: number; lastProgress: number } | undefined;
+    for (const [session, state] of states) {
+      const since = state.plan ? state.lastProgress : state.lastUsed;
+      if (since + capacityIdle <= now && (!idle || since < idle.since)) idle = { session, since };
+      if (state.plan) continue;
+      const slots = accountSlots.get(state.userId)!;
+      // A one-slot difference would swap the imbalance and let the next start take the slot back.
+      if (slots < ownSlots + 2) continue;
+      if (!fair || slots > fair.slots || (slots === fair.slots && state.lastProgress < fair.lastProgress)) {
+        fair = { session, slots, lastProgress: state.lastProgress };
+      }
+    }
+
+    const replacement = idle?.session ?? fair?.session;
+    if (!replacement) throw busy();
+    return replacement;
   }
 
   function readPage(principal: MobilePrincipal, { cursor, limit }: MobileLibraryLinksInput): MobileLibraryLinksPage {
@@ -230,14 +256,7 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
       return clock.get(bind)!;
     };
     if (!cursor) {
-      if (!state && [...states.values()].filter((item) => item.userId === user.id).length >= maxAccountStreams) {
-        throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
-      }
-      if (!state && states.size >= maxStreams) {
-        const idle = [...states].find(([, candidate]) => !candidate.plan && candidate.lastUsed + capacityIdle <= now);
-        if (!idle) throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
-        replaced = idle[0];
-      }
+      if (!state) replaced = admit(user.id, now);
       clearSeen.run(session);
       const scope = start();
       high = head.get(session)!;
@@ -245,6 +264,7 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
         userId: user.id,
         generation: incarnation,
         lastUsed: now,
+        lastProgress: now,
         cursor: "",
         scope,
         through: high,
@@ -256,7 +276,7 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
       const scope = clock.get(bind)!;
       if (state.replay && state.replay.from === from) {
         if (state.scope !== scope) throw reset("access_changed");
-        touch(session, state, now);
+        touch(state, now);
         const { indexing: _previous, ...cached } = state.replay.result;
         return { ...cached, ...indexStatus() };
       }
@@ -269,7 +289,8 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
       }
     }
 
-    const plan = state.plan ?? (state.through < high ? { kind: "delta" as const, after: 0n, source: "", high, upper: 0n, removals: false } : undefined);
+    const pending = state.plan;
+    const plan = pending ?? (state.through < high ? { kind: "delta" as const, after: 0n, source: "", high, upper: 0n, removals: false } : undefined);
     state.plan = plan;
     const changes: MobileLibraryLinksPage["changes"] = [];
     const revalidating = plan?.kind === "revalidate";
@@ -327,10 +348,12 @@ export function createLibraryLinks(db: Db, secret: string, replayBudget = maxRep
     // A wholly invisible index update does not even rotate the caller's cursor.
     const advance = !state.cursor || changes.length > 0 || revalidating;
     if (advance) state.cursor = position();
+    if (advance || (pending && !more)) state.lastProgress = now;
     const result = { cursor: positions.issue(principal, incarnation, state.cursor), more, revalidating, changes, ...indexStatus() };
     if (advance && typeof from === "string") state.replay = { from, result };
+    touch(state, now);
     if (replaced) drop(replaced);
-    touch(session, state, now);
+    states.set(session, state);
     return result;
   }
 
