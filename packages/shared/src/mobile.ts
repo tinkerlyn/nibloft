@@ -10,7 +10,8 @@ export const mobileIssuerSchema = httpUrl.refine((value) => value === value.trim
 export const mobileOperationsSchema = z.object({
   sessions: z.object({ signIn: flag, refresh: flag, revoke: flag }).optional(),
   access: z.object({ scopedRequests: flag }).optional(),
-  catalog: z.object({ snapshot: flag, sidebarVersion: z.literal(1).optional(), sidebarExtras: flag, trash: flag, lifecycleRevisions: flag, coverRevisions: flag }).optional(),
+  library: z.object({ pageLinks: flag }).optional(),
+  catalog: z.object({ snapshot: flag, libraryMetadata: flag, sidebarVersion: z.literal(1).optional(), sidebarExtras: flag, trash: flag, lifecycleRevisions: flag, coverRevisions: flag }).optional(),
   changes: z.object({ deltas: flag }).optional(),
   commands: z.object({
     pages: flag, rows: flag, sidebar: flag, inboxCapture: flag, views: flag, properties: flag, rowOrder: flag,
@@ -26,6 +27,7 @@ export const mobileOperationsSchema = z.object({
   personal: z
     .object({
       tasks: flag,
+      savedSearches: flag,
       reminders: flag,
       comments: flag,
       commentPages: flag,

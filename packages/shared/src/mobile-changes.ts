@@ -31,11 +31,20 @@ export const mobileChangeEnvelopeSchema = z.strictObject({
 const baseline = z.string().max(maxBaselineLength).optional();
 const fingerprintVersion = z.int().positive();
 const limit = z.int().positive().max(MOBILE_CATALOG_MAX_LIMIT).default(MOBILE_CATALOG_DEFAULT_LIMIT);
+const libraryMetadata = z.literal(1).optional();
 const sidebarVersion = z.union([z.literal(1), z.literal(2)]).optional();
 const extendedRevisions = z.literal(true).optional();
 export const mobileCatalogChangesInput = z.union([
-  z.strictObject({ watermark: mobileCatalogWatermarkSchema, baseline, limit, fingerprintVersion, sidebarVersion, extendedRevisions }),
-  z.strictObject({ cursor: mobileChangeCursorSchema.extend({ stream: z.literal("catalog") }), baseline, limit, fingerprintVersion, sidebarVersion, extendedRevisions }),
+  z.strictObject({ watermark: mobileCatalogWatermarkSchema, baseline, limit, fingerprintVersion, sidebarVersion, libraryMetadata, extendedRevisions }),
+  z.strictObject({
+    cursor: mobileChangeCursorSchema.extend({ stream: z.literal("catalog") }),
+    baseline,
+    limit,
+    fingerprintVersion,
+    sidebarVersion,
+    libraryMetadata,
+    extendedRevisions,
+  }),
 ]);
 
 export const mobileCatalogChangeSchema = z.discriminatedUnion("type", [

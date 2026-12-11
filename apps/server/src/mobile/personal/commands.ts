@@ -29,6 +29,7 @@ import {
   threadAccess,
   threadState,
 } from "./targets.js";
+import { applySavedSearch } from "../library/saved-searches.js";
 import { applyTimer, checkTimerReplay, type TimerLogWrite } from "./timer.js";
 
 type TaskCommand = Extract<MobilePersonalCommand, { type: "task.check" }>;
@@ -90,6 +91,11 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveUpdate[]
     const at = new Date(now);
 
     switch (command.type) {
+      case "savedSearch.create":
+      case "savedSearch.rename":
+      case "savedSearch.reorder":
+      case "savedSearch.delete":
+        return { target: applySavedSearch(ctx, command, app.config.appSecret) };
       case "task.check":
         return { target: applyTask(app, ctx, command, liveUpdates) };
       case "comment.create":
@@ -164,6 +170,11 @@ export function personalReplay(app: FastifyInstance) {
   return (tx: DbLike, actor: Actor, command: MobilePersonalCommand, payloadHash: string, outcome: CheckedCommandOutcome) => {
     const { id } = command.payload;
     switch (command.type) {
+      case "savedSearch.create":
+      case "savedSearch.rename":
+      case "savedSearch.reorder":
+      case "savedSearch.delete":
+        return;
       case "task.check":
         taskPage(tx, actor, app.config.appSecret, command);
         return;

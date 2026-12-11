@@ -17,7 +17,7 @@ import { sidebarInput } from "./sidebar.js";
 import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
 import { commentBodyInput, resolveThreadInput } from "./comments.js";
 import { checkTaskInput } from "./tasks.js";
-import { createPageInput, movePageInput, reorderFavoritesInput, updatePageInput } from "./pages.js";
+import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput, updatePageInput } from "./pages.js";
 import { mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
 import { captureInput } from "./inbox.js";
@@ -107,7 +107,16 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("automation.resume", mobileActionPayloads["automation.resume"]),
 ]);
 
+const savedSearchCommands = [
+  command("savedSearch.create", savedSearchInput.strict().extend({ id: targetId })),
+  command("savedSearch.rename", z.strictObject({ id, name: savedSearchInput.shape.name })),
+  command("savedSearch.reorder", z.strictObject({ id: z.literal("savedSearches"), ids: z.array(id).max(100) })),
+  command("savedSearch.delete", z.strictObject({ id })),
+] as const;
+export type MobileSavedSearchCommand = z.infer<(typeof savedSearchCommands)[number]>;
+
 const personalCommands = [
+  ...savedSearchCommands,
   command("task.check", checkTaskInput.strict().extend({ id })),
   command("comment.create", commentBodyInput.strict().extend({ id: targetId, pageId: id, commentId: targetId })),
   command("comment.reply", commentBodyInput.strict().extend({ id })),
@@ -124,14 +133,25 @@ const timerStart = timerCommand("timer.start");
 const timerStop = timerCommand("timer.stop");
 const timerLog = timerCommand("timer.log");
 
-const baseRev = z.int().min(0).max(Number.MAX_SAFE_INTEGER - 1);
+const baseRev = z
+  .int()
+  .min(0)
+  .max(Number.MAX_SAFE_INTEGER - 1);
 const durationMs = z.int().min(0).max(8_640_000_000_000_000);
 const timerPause = command("timer.pause", z.strictObject({ id: commandId, input: z.strictObject({ baseRev, runningMs: durationMs }) }));
 const timerResume = command("timer.resume", z.strictObject({ id: commandId, input: z.strictObject({ baseRev, pausedMs: durationMs }) }));
 const timerPrefs = command("timer.prefs.set", z.strictObject({ id: z.literal("timer"), input: mobileTimerPreferencesPatch }));
 
 const incarnation = mobileCatalogWatermarkSchema.shape.incarnation;
-export const mobilePersonalCommandSchema = z.discriminatedUnion("type", [...personalCommands, timerStart, timerStop, timerLog, timerPause, timerResume, timerPrefs]);
+export const mobilePersonalCommandSchema = z.discriminatedUnion("type", [
+  ...personalCommands,
+  timerStart,
+  timerStop,
+  timerLog,
+  timerPause,
+  timerResume,
+  timerPrefs,
+]);
 export const mobilePersonalCommandBatch = z.strictObject({ incarnation, commands: z.array(mobilePersonalCommandSchema).min(1).max(MOBILE_COMMAND_BATCH_MAX) });
 export type MobilePersonalCommand = z.infer<typeof mobilePersonalCommandSchema>;
 export const mobileTimerRequest = {

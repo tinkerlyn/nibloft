@@ -68,6 +68,7 @@ export const mobileArea: MobileArea = {
       operations: {
         personal: {
           tasks: true,
+          savedSearches: true,
           reminders: true,
           comments: true,
           commentPages: true,
@@ -164,6 +165,7 @@ export const mobileArea: MobileArea = {
         const store = createScopedCommandStore(db, secret, personalHandlers(app, updates, writeLog), {
           replay: personalReplay(app),
           encode: encodeCommentReceipt,
+          accountSavedSearches: true,
           retryRefusal: (command, reason) =>
             retryLog && command.type === "timer.log" && ["no_permission", "locked", "target_deleted", "target_trashed", "validation"].includes(reason),
         });

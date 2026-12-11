@@ -1,12 +1,14 @@
 import { z } from "zod";
 import type { CommentInfo, CommentNotification, CommentThread } from "./comments.js";
+import { mobileCommandFieldRevisionSchema } from "./mobile-catalog.js";
+import { savedSearchInput, type SavedSearch } from "./pages.js";
 import type { Reminder } from "./dates.js";
 import type { TaskEntry } from "./tasks.js";
 import { mobileCommandTargetSchema, type MobileCommandTarget } from "./mobile-commands.js";
 import { mobileTimerPreferences, mobileTimerState, type MobileTimerPreferences, type MobileTimerState } from "./mobile-timer.js";
 
 export const MOBILE_PERSONAL_PAGE_MAX = 200;
-export const MOBILE_PERSONAL_FRAME_MAX = 16_201;
+export const MOBILE_PERSONAL_FRAME_MAX = 16_301;
 export const MOBILE_PERSONAL_BASELINE_MAX = Math.ceil((MOBILE_PERSONAL_FRAME_MAX * 32 * 4) / 3);
 
 export const mobilePersonalCursor = z.strictObject({
@@ -17,12 +19,14 @@ export const mobilePersonalCursor = z.strictObject({
 
 const limit = z.int().min(1).max(MOBILE_PERSONAL_PAGE_MAX).default(100);
 const includeTimer = z.literal(true).optional();
+const includeSavedSearches = z.literal(true).optional();
 const reminderBadge = z.literal(true).optional();
-export const mobilePersonalSnapshot = z.strictObject({ cursor: mobilePersonalCursor.optional(), limit, includeTimer, reminderBadge });
+export const mobilePersonalSnapshot = z.strictObject({ cursor: mobilePersonalCursor.optional(), limit, includeTimer, includeSavedSearches, reminderBadge });
 export const mobilePersonalChanges = z.strictObject({
   cursor: mobilePersonalCursor,
   limit,
   includeTimer,
+  includeSavedSearches,
   reminderBadge,
   baseline: z
     .string()
@@ -71,7 +75,9 @@ export type MobilePersonalTimer = {
   value: { state: MobileTimerState; prefs: MobileTimerPreferences };
   target: MobileCommandTarget;
 };
+export type MobileSavedSearch = SavedSearch & { order: number; revision: string };
 export type MobilePersonalItem =
+  | { kind: "savedSearch"; id: string; pageId: null; value: MobileSavedSearch }
   | (Item<"task", TaskEntry> & Editable & { order?: { updatedAt: number; position: number } })
   | (Item<"reminder", Reminder> & Editable & { tieOrder?: number })
   | (Item<"thread", Thread> & Editable)
@@ -134,6 +140,12 @@ const target = mobileCommandTargetSchema.nullable();
 const pageLabel = { pageId, pageTitle: z.string(), pageIcon: z.string().nullable() };
 
 const personalFrame = z.discriminatedUnion("kind", [
+  z.object({
+    ...frame,
+    kind: z.literal("savedSearch"),
+    pageId: z.null(),
+    value: savedSearchInput.extend({ id: pageId, createdAt: z.iso.datetime(), order: z.int().nonnegative(), revision: mobileCommandFieldRevisionSchema }),
+  }),
   z.object({
     ...frame,
     kind: z.literal("timer"),

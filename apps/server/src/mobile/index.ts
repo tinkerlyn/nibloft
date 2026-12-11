@@ -10,6 +10,7 @@ export const mobileRoutes: FastifyPluginAsync = async (app) => {
   const areas: MobileArea[] = [
     (await import("./sessions/index.js")).mobileArea,
     (await import("./catalog/index.js")).mobileArea,
+    (await import("./library/index.js")).mobileArea,
     (await import("./changes/index.js")).mobileArea,
     (await import("./commands/index.js")).mobileArea,
     (await import("./documents/index.js")).mobileArea,

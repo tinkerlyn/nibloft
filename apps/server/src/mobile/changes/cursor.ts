@@ -3,9 +3,10 @@ import type { MobileCatalogChanges } from "@nibloft/shared";
 import type { MobilePrincipal } from "../sessions/store.js";
 
 type Cursor = MobileCatalogChanges["cursor"];
-type Position = { seq: string; frameCount: number } | { batchId: string; after: number };
+type Position = { seq: string; frameCount: number; metadataRevision?: string } | { batchId: string; after: number };
 
 const committed = /^c\.(0|[1-9]\d{0,18})\.([1-9]\d{0,15})$/;
+const library = /^m\.(0|[1-9]\d{0,18})\.([1-9]\d{0,15})\.([A-Za-z0-9_-]{43})$/;
 const pending = /^p\.([A-Za-z0-9_-]{22})\.([1-9]\d{0,4})$/;
 
 export function streamPositions<S extends string>(stream: S, secret: string) {
@@ -35,7 +36,9 @@ export function catalogCursors(secret: string) {
   const positions = streamPositions("catalog", secret);
   return {
     issue(principal: MobilePrincipal, generation: string, position: Position): Cursor {
-      const value = "seq" in position ? `c.${position.seq}.${position.frameCount}` : `p.${position.batchId}.${position.after}`;
+      if ("batchId" in position) return positions.issue(principal, generation, `p.${position.batchId}.${position.after}`);
+      const { seq, frameCount, metadataRevision } = position;
+      const value = metadataRevision ? `m.${seq}.${frameCount}.${metadataRevision}` : `c.${seq}.${frameCount}`;
       return positions.issue(principal, generation, value);
     },
     read(principal: MobilePrincipal, cursor: Cursor): Position | null {
@@ -43,6 +46,8 @@ export function catalogCursors(secret: string) {
       if (value === null) return null;
       const checkpoint = committed.exec(value);
       if (checkpoint) return { seq: checkpoint[1]!, frameCount: Number(checkpoint[2]) };
+      const metadata = library.exec(value);
+      if (metadata) return { seq: metadata[1]!, frameCount: Number(metadata[2]), metadataRevision: metadata[3]! };
       const batch = pending.exec(value);
       return batch ? { batchId: batch[1]!, after: Number(batch[2]) } : null;
     },

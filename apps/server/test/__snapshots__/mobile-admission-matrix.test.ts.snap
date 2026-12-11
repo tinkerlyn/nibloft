@@ -49,6 +49,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/database/changes",
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
+    "GET /api/mobile/v1/library/saved-searches",
     "GET /api/mobile/v1/personal/comments/page",
     "GET /api/mobile/v1/personal/timer/context/:databaseId",
     "GET /api/mobile/v1/personal/timer/databases",
@@ -84,6 +85,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/covers/upload",
     "POST /api/mobile/v1/documents/changes",
     "POST /api/mobile/v1/documents/updates",
+    "POST /api/mobile/v1/library/links",
     "POST /api/mobile/v1/personal/changes",
     "POST /api/mobile/v1/personal/commands",
     "POST /api/mobile/v1/personal/comments/pages",
@@ -1715,6 +1717,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "viewer",
     "target": "self",
   },
+  "GET /api/mobile/v1/library/saved-searches": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/search/saved",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
   "GET /api/mobile/v1/personal/comments/page": {
     "credentials": "device",
     "guests": {
@@ -2990,6 +3005,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "POST /api/mobile/v1/library/links": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/databases/:id/query",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
   "POST /api/mobile/v1/personal/changes": {
     "credentials": "device",
     "guests": {
@@ -4109,6 +4137,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/database/changes",
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
+    "GET /api/mobile/v1/library/saved-searches",
     "GET /api/mobile/v1/personal/comments/page",
     "GET /api/mobile/v1/personal/timer/context/:databaseId",
     "GET /api/mobile/v1/personal/timer/databases",
@@ -4163,6 +4192,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/covers/upload",
     "POST /api/mobile/v1/documents/changes",
     "POST /api/mobile/v1/documents/updates",
+    "POST /api/mobile/v1/library/links",
     "POST /api/mobile/v1/personal/changes",
     "POST /api/mobile/v1/personal/commands",
     "POST /api/mobile/v1/personal/comments/pages",

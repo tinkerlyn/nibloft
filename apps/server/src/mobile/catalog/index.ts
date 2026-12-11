@@ -6,13 +6,27 @@ import { createCatalogStore } from "./store.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import { catalogClockQuery, type CatalogClock } from "../changes/generation.js";
 import { catalogRevisionReader } from "./revisions.js";
+import { libraryMetadataPublisher } from "../library/metadata.js";
 import { catalogTrash } from "./trash.js";
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true, lifecycleRevisions: true, coverRevisions: true } } }),
+  describe: () => ({
+    operations: {
+      catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true, lifecycleRevisions: true, coverRevisions: true, libraryMetadata: true },
+    },
+  }),
   routes: async (app) => {
     const store = createCatalogStore(app.db, app.config.appSecret);
     const revisions = catalogRevisionReader(app.db, app.config.appSecret);
+    const flushMetadata = libraryMetadataPublisher(app.db);
+    const metadataTimer = setInterval(() => {
+      try {
+        flushMetadata();
+      } catch (error) {
+        app.log.warn({ err: error }, "Could not publish mobile Library metadata");
+      }
+    }, 5000).unref();
+    app.addHook("onClose", async () => clearInterval(metadataTimer));
     const trash = catalogTrash(app.db, app.config.appSecret);
     const clock = app.db.$client.prepare<[], CatalogClock>(catalogClockQuery);
     const cleanup = setInterval(() => {
@@ -54,10 +68,11 @@ export const mobileArea: MobileArea = {
         },
       },
       async (req, reply) => {
-        const { cursor, limit, sidebarVersion } = parseBody(mobileCatalogSnapshotQuery, req.query);
+        const { cursor, limit, sidebarVersion, libraryMetadata, extendedRevisions } = parseBody(mobileCatalogSnapshotQuery, req.query);
         if (!cursor) await startLimit.call(app, req, reply);
         let result;
         try {
+          if (libraryMetadata) flushMetadata();
           result = store.read(
             (tx) => {
               recheckMobileAccess(tx, req);
@@ -67,6 +82,8 @@ export const mobileArea: MobileArea = {
             cursor,
             true,
             sidebarVersion === "2" ? 2 : sidebarVersion === "1" ? 1 : 0,
+            libraryMetadata === "1",
+            extendedRevisions === "1",
           );
         } catch (error) {
           return catalogPublicationError(reply, error);

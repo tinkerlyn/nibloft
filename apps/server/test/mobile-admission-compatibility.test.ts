@@ -135,6 +135,8 @@ it("checks device admission alongside the legacy compatibility table", async () 
     ["GET /api/mobile/v1/commands/revisions", "device"],
     ["GET /api/mobile/v1/database/changes", "device"],
     ["GET /api/mobile/v1/database/projection", "device"],
+    ["GET /api/mobile/v1/library/saved-searches", "device"],
+    ["POST /api/mobile/v1/library/links", "device"],
     ["GET /api/mobile/v1/actions/revisions", "device"],
     ["GET /api/mobile/v1/annotations", "device"],
     ["POST /api/mobile/v1/annotations", "device"],

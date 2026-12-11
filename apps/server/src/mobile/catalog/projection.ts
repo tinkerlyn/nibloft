@@ -49,16 +49,20 @@ const personal = `
     SELECT page_id, position, created_at FROM favorites WHERE user_id = @userId
   )`;
 
-const visibility = (ancestorBudget?: string, candidateBudget?: string) => {
+const visibility = (ancestorBudget?: string, candidateBudget?: string, allPages = false) => {
   // CASE guarantees the work counter runs only for actual candidates, regardless of WHERE evaluation order.
-  const countedCandidate = candidateBudget ? `CASE WHEN ${candidate} THEN ${candidateBudget}(p.id) ELSE 0 END` : candidate;
+  const eligible = allPages ? "1" : candidate;
+  const countedCandidate = candidateBudget ? `CASE WHEN ${eligible} THEN ${candidateBudget}(p.id) ELSE 0 END` : eligible;
   return `
 WITH RECURSIVE
 ${members},
   grants AS MATERIALIZED (
     SELECT page_id, max(${pageRank}) AS rank FROM effective_page_permissions WHERE user_id = @userId GROUP BY page_id
   ),
-${personal},
+${
+  allPages
+    ? ""
+    : `${personal},
   reference_candidates(id) AS MATERIALIZED (
     SELECT page_id FROM grants
     UNION SELECT page_id FROM favorite_candidates
@@ -67,7 +71,8 @@ ${personal},
     UNION SELECT @inbox
     UNION SELECT @capture
     UNION SELECT page_id FROM mobile_catalog_dependencies WHERE snapshot_id = @snapshotId AND is_row
-  ),
+  ),`
+}
   shared_descendants(id) AS (
     SELECT page_id FROM grants WHERE ${candidateBudget ? `${candidateBudget}(page_id)` : "1"}
     UNION
@@ -144,6 +149,18 @@ ${personal},
   )`;
 };
 
+// Includes readable rows and synced bodies even when they have no sidebar frame. An inaccessible
+// ancestor remains a dependency while it can change a readable descendant's lifecycle.
+export const stageLibraryReach = `${visibility(undefined, undefined, true)}
+  , graph_pages AS MATERIALIZED (SELECT value FROM json_each(@graph))
+INSERT INTO mobile_library_reach(session, id, allowed, graph, kind, parent)
+SELECT @session, p.id, v.role_rank > 0 AND NOT v.trashed, g.value IS NOT NULL, p.kind, p.parent_id
+FROM visibility v JOIN pages p ON p.id = v.id
+LEFT JOIN graph_pages g ON g.value = p.id
+UNION ALL
+SELECT @session, a.id, 0, 0, NULL, NULL FROM above a
+WHERE NOT EXISTS (SELECT 1 FROM visibility v WHERE v.id = a.id)`;
+
 /** Bulk live reauthorization following a structural move. Deletion or trash alone leaves a frozen snapshot intact. */
 export const accessLost = `${visibility()}
 SELECT 1
@@ -170,7 +187,7 @@ SELECT p.id, p.rowid, p.workspace_id, p.parent_id, p.kind, p.title, p.icon, p.po
 FROM visibility v JOIN pages p ON p.id = v.id
 WHERE v.role_rank > 0 AND NOT v.trashed AND p.kind <> 'block'`;
 
-export const catalogEntriesFor = (sidebar: MobileCatalogSidebarVersion = 0) => `
+export const catalogEntriesFor = (sidebar: MobileCatalogSidebarVersion = 0, metadata = false) => `
 WITH ${members}, ${personal},
   recent AS MATERIALIZED (
     SELECT visit.page_id, visit.visited_at, visit.visit_order
@@ -186,13 +203,39 @@ WITH ${members}, ${personal},
       OR id IN (SELECT page_id FROM recent)
       OR (NOT @guest AND (id = @home OR id = @inbox OR (id = @capture AND ${captureDestination})))
   ),
+  ${
+    metadata
+      ? `library_pages AS MATERIALIZED (SELECT value AS id FROM json_each(@libraryPages)),
+  library_directory AS MATERIALIZED (SELECT value AS id FROM json_each(@directory)),`
+      : ""
+  }
   ordered_pages AS (
     SELECT p.*,
+      ${
+        metadata
+          ? `coalesce(edit.updated_at, live.updated_at) AS updated_at,
+      creator.name AS creator_name, editor.name AS editor_name,
+      live.created_by AS creator_actor,
+      coalesce(CASE WHEN edit.page_id IS NULL THEN live.updated_by ELSE edit.updated_by END, live.created_by) AS editor_actor,`
+          : ""
+      }
       parent.id AS visible_parent,
       CASE WHEN parent.section = p.section AND
         ((p.section = 'space' AND parent.workspace_id = p.workspace_id) OR (p.section = 'shared' AND p.shared_depth > 0))
         THEN parent.id END AS tree_parent
     FROM visible_pages visible JOIN mobile_catalog_projection p ON p.id = visible.id
+    ${
+      metadata
+        ? `JOIN pages live ON live.id = p.id
+    LEFT JOIN mobile_library_page_metadata edit ON edit.page_id = p.id
+    LEFT JOIN users creator ON creator.id = live.created_by AND (
+      p.id IN (SELECT id FROM library_pages) OR
+      (NOT creator.disabled AND (@directory IS NULL OR creator.id IN (SELECT id FROM library_directory)))
+    )
+    LEFT JOIN users editor ON editor.id = coalesce(CASE WHEN edit.page_id IS NULL THEN live.updated_by ELSE edit.updated_by END, live.created_by)
+      AND ((NOT editor.disabled AND (@directory IS NULL OR editor.id IN (SELECT id FROM library_directory))) OR editor.id = creator.id)`
+        : ""
+    }
     LEFT JOIN mobile_catalog_projection parent ON parent.id = p.parent_id
       AND parent.id IN (SELECT id FROM visible_pages)
   ),
@@ -234,6 +277,15 @@ WITH ${members}, ${personal},
         'spaceRow', CASE WHEN section = 'space' THEN source_order END,
         'sharedGrant', CASE WHEN section = 'shared' AND tree_parent IS NULL THEN grant_order END
       ) END)${sidebar ? ", 'locked', json(CASE WHEN locked THEN 'true' ELSE 'false' END), 'editVersion', coalesce(edit_version, 0)" : ""}
+      ${
+        metadata
+          ? `, 'library', json_object(
+        'createdAt', strftime('%Y-%m-%dT%H:%M:%fZ', created_at / 1000.0, 'unixepoch'),
+        'updatedAt', strftime('%Y-%m-%dT%H:%M:%fZ', updated_at / 1000.0, 'unixepoch'),
+        'createdByName', creator_name, 'updatedByName', editor_name
+      )`
+          : ""
+      }
     )
     FROM ordered_pages
     UNION ALL
@@ -250,6 +302,6 @@ WITH ${members}, ${personal},
   )`;
 
 export const catalogEntries = catalogEntriesFor();
-export const materializeCatalog = (sidebar: MobileCatalogSidebarVersion = 0) => `${catalogEntriesFor(sidebar)}
+export const materializeCatalog = (sidebar: MobileCatalogSidebarVersion = 0, metadata = false) => `${catalogEntriesFor(sidebar, metadata)}
 INSERT INTO mobile_catalog_entries (snapshot_id, ordinal, page_id, role_rank, payload)
 SELECT @snapshotId, row_number() OVER (), page_id, role_rank, payload FROM entries`;

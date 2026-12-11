@@ -117,7 +117,14 @@ it("accounts for every registered route with a device owner or a legacy reason",
     await app.ready();
     expect(routes.size).toBeGreaterThan(450);
     for (const key of ["GET /api/desktop/ready", "POST /api/desktop/ticket", "GET /api/desktop/session"]) expect(routes.has(key), key).toBe(true);
-    const supplemental = new Map([...supplementalInventory, ...personalInventory, ...pushInventory].map((row) => [row.key, row]));
+    const libraryInventory = ["GET /api/mobile/v1/library/saved-searches", "POST /api/mobile/v1/library/links"].map((key) => ({
+      key,
+      owner: "Library",
+      role: "Device",
+      online: "Yes",
+      reason: "Account-scoped Library reads",
+    }));
+    const supplemental = new Map([...supplementalInventory, ...personalInventory, ...pushInventory, ...libraryInventory].map((row) => [row.key, row]));
     const surfaces = new Set(newSurfaceRoutes.map(({ key }) => key));
     const spaceAdmin = new Map(spaceAdminInventory.map((row) => [row.key, row]));
     for (const key of spaceAdmin.keys()) expect(routes.has(key), key).toBe(true);
@@ -125,7 +132,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
     const exact = new Map(inventory.filter((row) => row.method !== "ALL").map((row) => [row.key, row]));
     const anyMethod = new Map(inventory.filter((row) => row.method === "ALL").map((row) => [row.url, row]));
     expect(exact.size + anyMethod.size).toBe(inventory.length);
-    expect(supplemental.size).toBe(supplementalInventory.length + personalInventory.length + pushInventory.length);
+    expect(supplemental.size).toBe(supplementalInventory.length + personalInventory.length + pushInventory.length + libraryInventory.length);
     expect([...exact.keys(), ...supplemental.keys(), ...assetRoutes].filter((key) => !routes.has(key))).toEqual([]);
     expect([...exact.keys()].filter((key) => supplemental.has(key))).toEqual([]);
     expect([...anyMethod.keys()].filter((url) => ![...routes].some((key) => key.slice(key.indexOf(" ") + 1) === url))).toEqual([]);
@@ -187,9 +194,11 @@ it("accounts for every registered route with a device owner or a legacy reason",
                           ? "Personal"
                           : url.startsWith("/api/mobile/v1/push/")
                             ? "Push"
-                            : url === "/api/mobile/v1/actions/revisions"
-                              ? "Actions"
-                              : undefined;
+                            : url.startsWith("/api/mobile/v1/library/")
+                              ? "Library"
+                              : url === "/api/mobile/v1/actions/revisions"
+                                ? "Actions"
+                                : undefined;
         expect(entry?.credentials === "public" || devicePolicy(entry) !== undefined, key).toBe(true);
         expect(other.owner, key).toBe(owner);
         expect(other.role, key).toBe(owner === "Discovery" ? "Public" : owner === "Access" ? "Account" : "Device");

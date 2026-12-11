@@ -8,6 +8,7 @@ import {
 import { HttpError, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
+import { libraryMetadataPublisher } from "../library/metadata.js";
 import { catalogPublicationError } from "./publication.js";
 import { createCatalogChangesStore } from "./store.js";
 
@@ -22,6 +23,7 @@ const retryMessages: Record<MobileCatalogChangesRetry["reason"], string> = {
 export const mobileArea: MobileArea = {
   describe: () => ({ operations: { changes: { deltas: true } } }),
   routes: async (app) => {
+    const flushMetadata = libraryMetadataPublisher(app.db);
     const store = createCatalogChangesStore(app.db, app.config.appSecret);
     const cleanup = setInterval(store.expire, 60_000).unref();
     app.addHook("onClose", async () => clearInterval(cleanup));
@@ -55,6 +57,7 @@ export const mobileArea: MobileArea = {
         }
         let result;
         try {
+          if (input.libraryMetadata) flushMetadata();
           result = store.read((tx) => {
             recheckMobileAccess(tx, req);
             return req.mobilePrincipal!;

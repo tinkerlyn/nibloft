@@ -3,10 +3,16 @@ import type { MobileCatalogEntry, MobileCatalogReset, MobileCatalogSnapshot, Mob
 import type { Db, DbLike } from "../../db/index.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { accessLost, catalogBindings, materializeCatalog, stageCatalogPages } from "./projection.js";
-import { catalogSidebarSecrets } from "./revisions.js";
+import {
+  catalogProjection,
+  catalogProjectionSecrets,
+  catalogProjectionVariants,
+  libraryMetadataCheckpoints,
+  libraryMetadataBindings,
+} from "../library/metadata.js";
 import { catalogSidebarExtras } from "./extras.js";
 import { catalogTrash } from "./trash.js";
-import { catalogWatermarks } from "../changes/watermark.js";
+import { catalogWatermarks, type CatalogProjectionClock } from "../changes/watermark.js";
 import { catalogClockQuery, observeMobileWatermark, type CatalogClock } from "../changes/generation.js";
 
 const SNAPSHOT_TTL = 30 * 60_000;
@@ -17,13 +23,14 @@ export const SNAPSHOTS_PER_PROCESS = 40;
 
 interface Snapshot extends MobileCatalogClock {
   checkedThrough: string;
+  metadataRevision: string | null;
 }
 
 type Result = MobileCatalogSnapshot | { reset: MobileCatalogReset["reason"] } | { retryAfter: number } | { invalidCursor: true };
 
 export function createCatalogStore(db: Db, secret: string) {
   const sqlite = db.$client;
-  const watermarks = catalogSidebarSecrets(secret).map(catalogWatermarks);
+  const watermarks = catalogProjectionSecrets(secret).map(catalogWatermarks);
   const extras = catalogSidebarExtras(db, catalogTrash(db, secret));
   const signPosition = (position: string) => createHmac("sha256", secret).update(`nibloft:catalog:cursor:v1:${position}`).digest("base64url");
   function decodeCursor(cursor: string) {
@@ -42,6 +49,7 @@ export function createCatalogStore(db: Db, secret: string) {
       incarnation TEXT NOT NULL,
       seq TEXT NOT NULL,
       checked_through TEXT NOT NULL,
+      library_revision TEXT,
       sidebar_version INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS temp.mobile_catalog_snapshots_session_idx ON mobile_catalog_snapshots(session_id, expires_at);
@@ -99,6 +107,7 @@ export function createCatalogStore(db: Db, secret: string) {
   `,
     )
     .pluck();
+  const authors = libraryMetadataCheckpoints(db);
   const hierarchyChanged = sqlite
     .prepare<{ since: string; snapshotId: string }, number>(
       `
@@ -147,11 +156,12 @@ export function createCatalogStore(db: Db, secret: string) {
     SELECT ?, id, is_row, CASE WHEN is_row THEN workspace_id END, CASE WHEN is_row THEN parent_id END FROM ancestors
   `);
   const readSnapshot = sqlite.prepare<[string, string, string, number, number], Snapshot>(`
-    SELECT incarnation, seq, checked_through AS checkedThrough FROM mobile_catalog_snapshots
+    SELECT incarnation, seq, checked_through AS checkedThrough, library_revision AS metadataRevision FROM mobile_catalog_snapshots
     WHERE id = ? AND session_id = ? AND user_id = ? AND expires_at > ? AND sidebar_version = ?
   `);
   const deleteSnapshot = sqlite.prepare("DELETE FROM mobile_catalog_snapshots WHERE id = ?");
   const advanceCheck = sqlite.prepare("UPDATE mobile_catalog_snapshots SET checked_through = ? WHERE id = ?");
+  const setLibraryRevision = sqlite.prepare("UPDATE mobile_catalog_snapshots SET library_revision = ? WHERE id = ?");
   const registerSnapshot = sqlite.prepare(`
     INSERT INTO mobile_catalog_snapshots (id, session_id, user_id, expires_at, incarnation, seq, checked_through, sidebar_version)
     VALUES (@snapshotId, @sessionId, @userId, @expiresAt, @incarnation, @seq, @seq, @sidebarVersion)
@@ -171,29 +181,39 @@ export function createCatalogStore(db: Db, secret: string) {
   const legacyProjection = sqlite.prepare(stageCatalogPages());
   const sidebarProjection = sqlite.prepare(stageCatalogPages(undefined, undefined, true));
   const clearProjection = sqlite.prepare("DELETE FROM mobile_catalog_projection");
-  const saveEntries = ([0, 1, 2] as const).map((version) => sqlite.prepare(materializeCatalog(version)));
+  const saveEntries = catalogProjectionVariants.map(({ sidebar, metadata }) => sqlite.prepare(materializeCatalog(sidebar, metadata)));
   const checkHierarchy = sqlite.prepare(accessLost);
   const frameCount = sqlite.prepare<[string], number>("SELECT max(ordinal) FROM mobile_catalog_entries WHERE snapshot_id = ?").pluck();
   const readEntries = sqlite.prepare<[string, number, number], { ordinal: number; payload: string }>(`
     SELECT ordinal, payload FROM mobile_catalog_entries WHERE snapshot_id = ? AND ordinal > ? ORDER BY ordinal LIMIT ?
   `);
 
-  function read(authorize: (tx: DbLike) => MobilePrincipal, limit: number, cursor?: string, publish = false, sidebar: MobileCatalogSidebarVersion = 0): Result {
+  function read(
+    authorize: (tx: DbLike) => MobilePrincipal,
+    limit: number,
+    cursor?: string,
+    publish = false,
+    sidebar: MobileCatalogSidebarVersion = 0,
+    metadata = false,
+    extended = false,
+  ): Result {
     return db.transaction(
       (tx) => {
         const now = Date.now();
         const principal = authorize(tx);
         const { sessionId, user } = principal;
         const current = clock.get()!;
+        if (extended && !sidebar) return { invalidCursor: true };
+        const projection = catalogProjection(sidebar, metadata, extended);
         const bindings = catalogBindings(user);
         let snapshotId: string;
-        let watermark: MobileCatalogClock;
+        let watermark: CatalogProjectionClock;
         let after = 0;
         if (cursor) {
           const position = decodeCursor(cursor);
           if (!position) return { invalidCursor: true };
           ({ snapshotId, after } = position);
-          const snapshot = readSnapshot.get(snapshotId, sessionId, user.id, now, sidebar);
+          const snapshot = readSnapshot.get(snapshotId, sessionId, user.id, now, projection);
           if (!snapshot) return { reset: "snapshot_unavailable" };
           if (
             snapshot.incarnation !== current.incarnation ||
@@ -205,7 +225,13 @@ export function createCatalogStore(db: Db, secret: string) {
           }
           const since = snapshot.checkedThrough;
           const journalAdvanced = since !== current.seq;
-          if (journalAdvanced && (grantsChanged.get({ ...bindings, since }) || (sidebar && lifecycleChanged.get({ since, snapshotId })))) {
+          watermark = { incarnation: snapshot.incarnation, seq: snapshot.seq, metadataRevision: snapshot.metadataRevision ?? undefined };
+          const authorProof = metadata && authors.read(sessionId, projection, watermark);
+          if (metadata && !authorProof) return { reset: "snapshot_unavailable" };
+          if (
+            (journalAdvanced && (grantsChanged.get({ ...bindings, since }) || ((sidebar || metadata) && lifecycleChanged.get({ since, snapshotId })))) ||
+            (authorProof && authors.changed(user, since, authorProof))
+          ) {
             deleteSnapshot.run(snapshotId);
             return { reset: "grants_changed" };
           }
@@ -219,7 +245,6 @@ export function createCatalogStore(db: Db, secret: string) {
             saveDependencies.run(snapshotId, snapshotId);
           }
           if (journalAdvanced) advanceCheck.run(current.seq, snapshotId);
-          watermark = { incarnation: snapshot.incarnation, seq: snapshot.seq };
         } else {
           expire.run(now);
           const instance = processCapacity.get()!;
@@ -232,9 +257,22 @@ export function createCatalogStore(db: Db, secret: string) {
           if (replacements) capDevice.run(sessionId, SNAPSHOTS_PER_DEVICE - 1);
           snapshotId = randomBytes(24).toString("base64url");
           watermark = { incarnation: current.incarnation, seq: current.seq };
-          registerSnapshot.run({ ...bindings, ...watermark, snapshotId, sessionId, expiresAt: now + SNAPSHOT_TTL, sidebarVersion: sidebar });
+          registerSnapshot.run({ ...bindings, ...watermark, snapshotId, sessionId, expiresAt: now + SNAPSHOT_TTL, sidebarVersion: projection });
           (sidebar ? sidebarProjection : legacyProjection).run({ ...bindings, snapshotId });
-          saveEntries[sidebar]!.run({ ...bindings, snapshotId, sidebarExtras: sidebar === 2 ? JSON.stringify(extras(principal)) : undefined });
+          const metadataBindings = metadata ? libraryMetadataBindings(db, user) : undefined;
+          if (metadata) {
+            authors.subscribe(sessionId);
+            const proof = authors.proof(user, metadataBindings);
+            watermark.metadataRevision = proof.metadataRevision;
+            setLibraryRevision.run(proof.metadataRevision, snapshotId);
+            authors.remember(sessionId, projection, watermark, proof);
+          }
+          saveEntries[catalogProjection(sidebar, metadata)]!.run({
+            ...bindings,
+            ...metadataBindings,
+            snapshotId,
+            sidebarExtras: sidebar === 2 ? JSON.stringify(extras(principal)) : undefined,
+          });
           clearProjection.run();
           saveDependencies.run(snapshotId, snapshotId);
         }
@@ -243,7 +281,7 @@ export function createCatalogStore(db: Db, secret: string) {
         const more = rows.length > limit;
         if (more) rows.pop();
         const lastPosition = more ? `${snapshotId}.${rows.at(-1)!.ordinal}` : null;
-        const issued = watermarks[sidebar]!.issue(user.id, watermark, frameCount.get(snapshotId)!);
+        const issued = watermarks[projection]!.issue(user.id, watermark, frameCount.get(snapshotId)!);
         if (publish) observeMobileWatermark(db, issued);
         return {
           watermark: issued,

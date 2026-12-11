@@ -46,6 +46,7 @@ type ReceiptHooks<C extends Command> = {
   recoverCreate?: typeof recoverDatabaseCreate;
   recoverDependency?: typeof recoverDatabaseDependency;
   accountCaptures?: boolean;
+  accountSavedSearches?: boolean;
   retryRefusal?: (command: C, reason: Refused["reason"]) => boolean;
 };
 
@@ -129,11 +130,12 @@ export function commandReceipts(tx: DbLike, actor: Actor) {
   return { read, save, insert };
 }
 
-function captureReceipts(tx: DbLike, actor: Actor) {
+function accountReceipts(tx: DbLike, actor: Actor, tableName: "mobile_capture_receipts" | "mobile_saved_search_receipts") {
+  const table = sql.identifier(tableName);
   const key = sql`user_id = ${actor.userId} AND incarnation = ${actor.incarnation}`;
   const read = (id: string) =>
     tx.get<Receipt>(sql`
-    SELECT payload_hash AS payloadHash, outcome FROM mobile_capture_receipts WHERE ${key} AND command_id = ${id}
+    SELECT payload_hash AS payloadHash, outcome FROM ${table} WHERE ${key} AND command_id = ${id}
   `);
   const usedOnAnotherDevice = (id: string) =>
     tx.get(sql`
@@ -141,11 +143,11 @@ function captureReceipts(tx: DbLike, actor: Actor) {
   `);
   const atCapacity = () =>
     tx.get(sql`
-    SELECT 1 FROM mobile_capture_receipts WHERE user_id = ${actor.userId} LIMIT 1 OFFSET ${MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT - 1}
+    SELECT 1 FROM ${table} WHERE user_id = ${actor.userId} LIMIT 1 OFFSET ${MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT - 1}
   `) !== undefined;
   function save(id: string, issuedAt: number, payloadHash: string, outcome: MobileCommandOutcome) {
     tx.run(sql`
-      INSERT INTO mobile_capture_receipts (user_id, incarnation, command_id, payload_hash, issued_at, outcome)
+      INSERT INTO ${table} (user_id, incarnation, command_id, payload_hash, issued_at, outcome)
       VALUES (${actor.userId}, ${actor.incarnation}, ${id}, ${payloadHash}, ${issuedAt}, ${JSON.stringify(outcome)})
       ON CONFLICT (user_id, incarnation, command_id) DO UPDATE SET outcome = excluded.outcome
     `);
@@ -161,14 +163,15 @@ function applyBatch<C extends Command>(
   hashes: Map<C, string>,
   now: number,
   apply: Apply<C>,
-  { replay, encode, accountCaptures, recoverCreate, recoverDependency, retryRefusal }: ReceiptHooks<C>,
+  { replay, encode, accountCaptures, accountSavedSearches, recoverCreate, recoverDependency, retryRefusal }: ReceiptHooks<C>,
   request?: CommandRequest,
 ) {
   const cutoff = advanceCommandRetention(tx, now);
   const revisions = createRevisions(actor, secret);
   const { read, save } = commandReceipts(tx, actor);
   const captureGuest = accountCaptures && isGuest(tx.select({ role: users.role }).from(users).where(eq(users.id, actor.userId)).get());
-  const captures = accountCaptures && !captureGuest ? captureReceipts(tx, actor) : undefined;
+  const captures = accountCaptures && !captureGuest ? accountReceipts(tx, actor, "mobile_capture_receipts") : undefined;
+  const searches = accountSavedSearches ? accountReceipts(tx, actor, "mobile_saved_search_receipts") : undefined;
   const stored = (receipt: Receipt) => JSON.parse(receipt.outcome) as MobileCommandOutcome;
   const byId = new Map<string, C>();
   for (const command of batch.commands) if (!byId.has(command.id)) byId.set(command.id, command);
@@ -196,13 +199,14 @@ function applyBatch<C extends Command>(
 
   function evaluate(command: C, payloadHash: string): MobileCommandOutcome {
     const { id, dependsOn } = command;
+    const search = searches && command.type?.startsWith("savedSearch.");
     const capture = accountCaptures && command.type === "inbox.capture";
     if (capture && captureGuest) return outcomeForError(id, guestForbidden());
     const issuedAt = commandTime(id);
     if (issuedAt <= cutoff) return refuse(id, "expired", "This edit is outside the command replay window.");
-    const previous = captures?.read(id) ?? read(id);
+    const previous = captures?.read(id) ?? searches?.read(id) ?? read(id);
     if (previous && previous.payloadHash !== payloadHash) return reused(id);
-    if (capture && !previous && captures?.usedOnAnotherDevice(id)) return reused(id);
+    if (!previous && ((capture && captures?.usedOnAnotherDevice(id)) || (search && searches.usedOnAnotherDevice(id)))) return reused(id);
     if (previous) {
       const outcome = stored(previous);
       const retrying = outcome.outcome === "refused" && retryRefusal?.(command, outcome.reason);
@@ -230,12 +234,15 @@ function applyBatch<C extends Command>(
     if (capture && !previous && captures?.atCapacity()) {
       return refuse(id, "receipt_limit", "This account has reached its quick capture receipt limit. Retry after receipts expire.");
     }
+    if (search && !previous && searches.atCapacity()) {
+      return refuse(id, "receipt_limit", "This account has reached its saved-search receipt limit. Retry after receipts expire.");
+    }
     const dependencies = new Map<string, Extract<MobileCommandOutcome, { outcome: "applied" }>>();
     let outcome: MobileCommandOutcome | undefined;
     for (const dependencyId of dependsOn) {
       let found = evaluated.get(dependencyId)?.outcome;
       if (!found) {
-        const receipt = captures?.read(dependencyId) ?? read(dependencyId);
+        const receipt = captures?.read(dependencyId) ?? searches?.read(dependencyId) ?? read(dependencyId);
         found = receipt && stored(receipt);
         const pending = byId.get(dependencyId);
         if ((!found || found.outcome === "blocked") && pending) found = visit(pending);
@@ -292,6 +299,7 @@ function applyBatch<C extends Command>(
       }
     }
     if (capture && captures) captures.save(id, issuedAt, payloadHash, outcome);
+    else if (search) searches.save(id, issuedAt, payloadHash, outcome);
     else save(id, issuedAt, payloadHash, encode?.(command, outcome) ?? outcome);
     return outcome;
   }

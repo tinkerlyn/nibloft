@@ -111,7 +111,8 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         },
         sharing: { grants: true, publicLinks: true, forms: true, writeReceipts: true, expectedRoles: true, emailLookup: true },
         sessions: { signIn: true, refresh: true, revoke: true },
-        catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true, lifecycleRevisions: true, coverRevisions: true },
+        library: { pageLinks: true },
+        catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true, lifecycleRevisions: true, coverRevisions: true, libraryMetadata: true },
         changes: { deltas: true },
         commands: { pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true, deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true },
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
@@ -121,6 +122,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         surfaces: { read: true, commands: true },
         personal: {
           tasks: true,
+          savedSearches: true,
           reminders: true,
           comments: true,
           commentPages: true,

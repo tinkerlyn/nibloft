@@ -9,6 +9,7 @@ import {
 import type { Db } from "../../db/index.js";
 import { catalogBindings, catalogEntriesFor, stageCatalogPages } from "../catalog/projection.js";
 import { pageRevisionAccess } from "../catalog/revisions.js";
+import { catalogProjection, catalogProjectionVariants, libraryMetadataBindings, libraryMetadataCheckpoints } from "../library/metadata.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
 // The existing SQLite projection serializes catalog frames. Only a bounded delta survives this transaction.
@@ -32,7 +33,8 @@ export function decodeBaseline(baseline: string) {
   return keys;
 }
 
-export function createCatalogReconciler(sqlite: Db["$client"]) {
+export function createCatalogReconciler(db: Db) {
+  const sqlite = db.$client;
   const budgetExceeded = new Error("Catalog projection work budget exceeded.");
   let ancestorVisits = 0;
   let candidateVisits = 0;
@@ -44,16 +46,17 @@ export function createCatalogReconciler(sqlite: Db["$client"]) {
     if (++candidateVisits > maxCandidateVisits) throw budgetExceeded;
     return 1;
   });
-  const projectors = ([0, 1, 2] as const).map((sidebar) => ({
+  const projectors = catalogProjectionVariants.map(({ sidebar, metadata }) => ({
     stage: sqlite.prepare(stageCatalogPages("mobile_changes_ancestor_step", "mobile_changes_candidate_step", sidebar > 0)),
     read: sqlite
       .prepare<ReturnType<typeof catalogBindings> & { sidebarExtras?: string }, string>(
         `
-      ${catalogEntriesFor(sidebar)} SELECT payload FROM entries LIMIT ${MOBILE_CATALOG_MAX_BASELINE_FRAMES + 1}
+      ${catalogEntriesFor(sidebar, metadata)} SELECT payload FROM entries LIMIT ${MOBILE_CATALOG_MAX_BASELINE_FRAMES + 1}
     `,
       )
       .pluck(),
   }));
+  const authors = libraryMetadataCheckpoints(db);
   const clear = sqlite.prepare("DELETE FROM mobile_catalog_projection");
 
   return (
@@ -61,10 +64,15 @@ export function createCatalogReconciler(sqlite: Db["$client"]) {
     baseline: Map<string, number>,
     sidebar: MobileCatalogSidebarVersion,
     sidebarExtras?: string,
+    metadata = false,
     extended = false,
-  ): { operations: string[]; count: number } | "catalog_too_large" | "projection_budget" | "change_too_large" => {
+  ):
+    | { operations: string[]; count: number; authorProof?: ReturnType<typeof authors.proof> }
+    | "catalog_too_large"
+    | "projection_budget"
+    | "change_too_large" => {
     const bindings = catalogBindings(user);
-    const { stage, read } = projectors[sidebar]!;
+    const { stage, read } = projectors[catalogProjection(sidebar, metadata)]!;
     // All real snapshot IDs are non-empty. A changes read has no pinned row dependencies.
     ancestorVisits = 0;
     candidateVisits = 0;
@@ -76,7 +84,9 @@ export function createCatalogReconciler(sqlite: Db["$client"]) {
       let count = 0;
       let upsertBytes = 0;
       const upserts: string[] = [];
-      for (const payload of read.iterate({ ...bindings, sidebarExtras })) {
+      const metadataBindings = metadata ? libraryMetadataBindings(db, user) : undefined;
+      const authorProof = metadata ? authors.proof(user, metadataBindings) : undefined;
+      for (const payload of read.iterate({ ...bindings, ...metadataBindings, sidebarExtras })) {
         if (++count > MOBILE_CATALOG_MAX_BASELINE_FRAMES) return "catalog_too_large";
         const entry = JSON.parse(payload) as MobileCatalogEntry;
         const fingerprint = hash("sha256", mobileCatalogFingerprintInput(entry));
@@ -101,8 +111,8 @@ export function createCatalogReconciler(sqlite: Db["$client"]) {
         upserts.push(operation);
       }
       if (count !== upserts.length + baseline.size - removed) return "change_too_large";
-      if (!removed) return { operations: upserts, count };
-      return { operations: [JSON.stringify({ type: "remove", mask: mask.toString("base64url") }), ...upserts], count };
+      if (!removed) return { operations: upserts, count, authorProof };
+      return { operations: [JSON.stringify({ type: "remove", mask: mask.toString("base64url") }), ...upserts], count, authorProof };
     } catch (error) {
       if (error === budgetExceeded) return "projection_budget";
       throw error;

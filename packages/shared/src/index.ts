@@ -70,6 +70,7 @@ export * from "./mobile-assets.js";
 export * from "./mobile-annotations.js";
 export * from "./mobile-database.js";
 export * from "./mobile-personal.js";
+export * from "./mobile-library.js";
 export * from "./mobile-timer.js";
 export * from "./mobile-actions.js";
 

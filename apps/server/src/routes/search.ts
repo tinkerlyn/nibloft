@@ -9,7 +9,6 @@ import {
   savedSearchInput,
   searchFiltersSchema,
   t,
-  type SavedSearch,
   type SearchDatabase,
   type SearchFilters,
   type SearchResult,
@@ -20,6 +19,7 @@ import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getChain, getPageChains, isTrashed, memberWorkspaceIds, pageReader, pageRolesFromChains, roleFromChain } from "../permissions.js";
 import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
+import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
 import type { Db } from "../db/index.js";
 import { refreshCellsText } from "../search-index.js";
 import { prosemirrorToText, type ProseMirrorNode } from "../collab.js";
@@ -38,7 +38,7 @@ export function ftsQuery(input: string): string | null {
 const CANDIDATES = 300;
 /** Up to this many pages in reach, full-text matches are checked against their list first (see reach). */
 const FEW_PAGES = 5000;
-const MAX_SAVED = 100;
+
 const MARK = /\u0001/;
 
 /** Reads the filters from the query string; unknown values are refused (400). */
@@ -424,18 +424,15 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Saved searches: the user's own, by name.
-  const toSaved = (r: typeof savedSearches.$inferSelect): SavedSearch => ({
-    id: r.id,
-    name: r.name,
-    query: r.query,
-    filters: searchFiltersSchema.catch({}).parse(r.filters),
-    createdAt: r.createdAt.toISOString(),
-  });
-
   app.get("/saved", async (req) => {
     const user = requireUser(req);
-    const rows = db.select().from(savedSearches).where(eq(savedSearches.userId, user.id)).orderBy(asc(sql`${savedSearches.name} COLLATE NOCASE`)).all();
-    return { searches: rows.map(toSaved) };
+    const rows = db
+      .select()
+      .from(savedSearches)
+      .where(eq(savedSearches.userId, user.id))
+      .orderBy(asc(sql`${savedSearches.name} COLLATE NOCASE`))
+      .all();
+    return { searches: rows.map(toSavedSearch) };
   });
 
   app.post("/saved", async (req, reply) => {
@@ -450,13 +447,13 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       .get();
     if (existing) {
       db.update(savedSearches).set({ name: input.name, query: input.query, filters: input.filters }).where(eq(savedSearches.id, existing.id)).run();
-      return toSaved(db.select().from(savedSearches).where(eq(savedSearches.id, existing.id)).get()!);
+      return toSavedSearch(db.select().from(savedSearches).where(eq(savedSearches.id, existing.id)).get()!);
     }
-    if (count.n >= MAX_SAVED) throw new HttpError(400, "too_many_saved_searches", t("search.tooManySaved", { count: MAX_SAVED }));
+    if (count.n >= MAX_SAVED_SEARCHES) throw new HttpError(400, "too_many_saved_searches", t("search.tooManySaved", { count: MAX_SAVED_SEARCHES }));
     const id = randomUUID();
     db.insert(savedSearches).values({ id, userId: user.id, name: input.name, query: input.query, filters: input.filters }).run();
     reply.code(201);
-    return toSaved(db.select().from(savedSearches).where(eq(savedSearches.id, id)).get()!);
+    return toSavedSearch(db.select().from(savedSearches).where(eq(savedSearches.id, id)).get()!);
   });
 
   app.patch<{ Params: { id: string } }>("/saved/:id", async (req) => {
@@ -469,10 +466,14 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
     if (!row) throw notFound();
     const input = parseBody(updateSavedSearchInput, req.body);
     db.update(savedSearches)
-      .set({ ...(input.name !== undefined ? { name: input.name } : {}), ...(input.query !== undefined ? { query: input.query } : {}), ...(input.filters !== undefined ? { filters: input.filters } : {}) })
+      .set({
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.query !== undefined ? { query: input.query } : {}),
+        ...(input.filters !== undefined ? { filters: input.filters } : {}),
+      })
       .where(eq(savedSearches.id, row.id))
       .run();
-    return toSaved(db.select().from(savedSearches).where(eq(savedSearches.id, row.id)).get()!);
+    return toSavedSearch(db.select().from(savedSearches).where(eq(savedSearches.id, row.id)).get()!);
   });
 
   app.delete<{ Params: { id: string } }>("/saved/:id", async (req, reply) => {

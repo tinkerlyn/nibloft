@@ -5,6 +5,7 @@ import {
   MOBILE_PERSONAL_CATEGORIES,
   TASKS_DONE_DAYS,
   type Locale,
+  type MobileSavedSearch,
   type MobilePersonalCategory,
   type MobilePersonalFrame,
   type MobilePersonalItem,
@@ -130,6 +131,7 @@ export function projectPersonal(
   secret: string,
   now: number,
   timer?: { handlers: MobileTimerHandlers; prefsRev: number },
+  searches?: MobileSavedSearch[],
 ) {
   const { user, sessionId } = principal;
   const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, secret);
@@ -198,5 +200,6 @@ export function projectPersonal(
     }
   }
   if (timer) frames.push(frame(projectTimer(revisions, timer.handlers, user, timer.prefsRev)).value);
+  for (const search of searches ?? []) frames.push(frame({ kind: "savedSearch", id: search.id, pageId: null, value: search }).value);
   return { frames, limited, next, references };
 }

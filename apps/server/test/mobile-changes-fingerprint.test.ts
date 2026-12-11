@@ -21,7 +21,7 @@ it("matches the language-neutral fingerprint vectors regardless of JSON key orde
   expect(mobileCatalogFingerprintInput({ ...page, title: page.title.normalize("NFC") })).not.toBe(mobileCatalogFingerprintInput(page));
 });
 
-it("includes every frame field and nested tree field in the fingerprint", () => {
+it("includes every frame field and nested page field in the fingerprint", () => {
   function change(value: unknown): unknown {
     if (value === null) return "";
     if (typeof value === "boolean") return !value;
@@ -39,11 +39,14 @@ it("includes every frame field and nested tree field in the fingerprint", () => 
     for (const [key, value] of Object.entries(entry)) {
       expect(mobileCatalogFingerprintInput({ ...entry, [key]: change(value) } as MobileCatalogEntry), key).not.toBe(initial);
     }
-    if ("tree" in variant.shape && entry.type === "page" && entry.tree) {
-      expect(Object.keys(entry.tree).sort()).toEqual(Object.keys(variant.shape.tree.unwrap().shape).sort());
-      for (const [key, value] of Object.entries(entry.tree)) {
-        const updated = { ...entry, tree: { ...entry.tree, [key]: change(value) } };
-        expect(mobileCatalogFingerprintInput(updated), key).not.toBe(initial);
+    if ("tree" in variant.shape && entry.type === "page") {
+      for (const field of ["tree", "library"] as const) {
+        const nested = entry[field]!;
+        expect(Object.keys(nested).sort()).toEqual(Object.keys(variant.shape[field].unwrap().shape).sort());
+        for (const [key, value] of Object.entries(nested)) {
+          const updated = { ...entry, [field]: { ...nested, [key]: change(value) } };
+          expect(mobileCatalogFingerprintInput(updated), `${field}.${key}`).not.toBe(initial);
+        }
       }
     }
   }

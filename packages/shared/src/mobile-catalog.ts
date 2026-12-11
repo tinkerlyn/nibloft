@@ -12,6 +12,8 @@ const id = z.string().min(1);
 
 export const mobileCatalogSnapshotQuery = z.strictObject({
   cursor: cursor.optional(),
+  libraryMetadata: z.literal("1").optional(),
+  extendedRevisions: z.literal("1").optional(),
   sidebarVersion: z.enum(["1", "2"]).optional(),
   limit: z
     .string()
@@ -29,6 +31,10 @@ export const mobileCatalogClockSchema = z.strictObject({
 export const mobileCatalogWatermarkSchema = mobileCatalogClockSchema.extend({
   frameCount: z.int().positive(),
   proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  metadataRevision: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{43}$/)
+    .optional(),
 });
 
 export type MobileCatalogSidebarVersion = 0 | 1 | 2;
@@ -91,6 +97,14 @@ export const mobileCatalogEntrySchema = z.discriminatedUnion("type", [
     icon: z.string().nullable(),
     position: z.int(),
     role: z.enum(PAGE_ROLES),
+    library: z
+      .strictObject({
+        createdAt: z.iso.datetime(),
+        updatedAt: z.iso.datetime(),
+        createdByName: z.string().nullable(),
+        updatedByName: z.string().nullable(),
+      })
+      .optional(),
     locked: z.boolean().optional(),
     // This advances when one of the offline command bases changes.
     editVersion: z.int().nonnegative().optional(),
@@ -124,7 +138,10 @@ export const mobileCatalogSnapshotSchema = z.strictObject({
   nextCursor: cursor.nullable(),
 });
 
-export const mobileCatalogRevisionsInput = z.strictObject({ ids: z.array(id).min(1).max(MOBILE_CATALOG_MAX_LIMIT), extendedRevisions: z.literal(true).optional() });
+export const mobileCatalogRevisionsInput = z.strictObject({
+  ids: z.array(id).min(1).max(MOBILE_CATALOG_MAX_LIMIT),
+  extendedRevisions: z.literal(true).optional(),
+});
 export const mobileCommandFieldRevisionSchema = z.string().regex(/^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.[a-f0-9]{64}\.[a-f0-9]{64}$/);
 export const mobileCoverValueSchema = z.strictObject({
   cover: z.string().nullable(),

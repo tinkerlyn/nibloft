@@ -11,6 +11,7 @@ export function catalogRelevance(sqlite: Db["$client"]) {
       {
         since: string;
         sidebarVersion: number;
+        metadataSince: string | null;
         userId: string;
         guest: number;
         administrator: number;
@@ -59,6 +60,7 @@ export function catalogRelevance(sqlite: Db["$client"]) {
     metadata(id) AS MATERIALIZED (
       SELECT DISTINCT entity_id FROM mobile_catalog_changes
       WHERE seq > @since AND (entity = 'shared_order' OR (@sidebarVersion >= 1 AND entity = 'page_sidebar') OR (entity = 'page' AND NOT structural))
+      UNION SELECT entity_id FROM mobile_library_metadata_changes WHERE entity = 'library_metadata' AND seq > @metadataSince
     ),
     ranks(parent_id, space_id) AS MATERIALIZED (
       SELECT DISTINCT parent_id, scope_id FROM mobile_catalog_changes WHERE seq > @since AND entity = 'children_order'
@@ -158,11 +160,12 @@ export function catalogRelevance(sqlite: Db["$client"]) {
   `,
     )
     .pluck();
-  return ({ user }: MobilePrincipal, since: string, seq: string, sidebarVersion: number) =>
-    since !== seq &&
+  return ({ user }: MobilePrincipal, since: string, seq: string, sidebarVersion: number, metadataSince?: string) =>
+    (since !== seq || metadataSince !== undefined) &&
     relevant.get({
       since,
       sidebarVersion,
+      metadataSince: metadataSince ?? null,
       userId: user.id,
       guest: Number(user.role === "guest"),
       administrator: Number(user.role === "admin"),
