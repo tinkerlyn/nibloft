@@ -26,6 +26,7 @@ export type Inline =
       readonly text: string;
       readonly marks: readonly ProjectedMark[];
       readonly protected?: Protection;
+      readonly unknownMarks?: readonly string[];
     }
   | { readonly kind: "hard-break"; readonly from: number; readonly to: number }
   | { readonly kind: "inline-atom"; readonly from: number; readonly to: number; readonly name: InlineAtomName; readonly attrs: Attributes }
@@ -177,7 +178,13 @@ function readText(y: Y.XmlText, start: number): Segment & { kind: "text" } {
       continue;
     }
     const raw = Object.entries(delta.attributes ?? {});
-    const valid = raw.map(([key, value]) => readMark(key, value)).filter((mark): mark is Mark => !!mark);
+    const unknownMarks: string[] = [];
+    const valid = raw.flatMap(([key, value]) => {
+      const mark = readMark(key, value);
+      if (mark) return [mark];
+      unknownMarks.push(key);
+      return [];
+    });
     const compatible = valid.reduce<readonly Mark[]>((set, mark) => mark.addToSet(set), []);
     if (valid.length !== raw.length) reason ??= "unknown-mark";
     if (compatible.length !== valid.length || !validUnicode(delta.insert)) reason ??= "invalid-content";
@@ -185,7 +192,12 @@ function readText(y: Y.XmlText, start: number): Segment & { kind: "text" } {
     pieces.push({
       size: delta.insert.length,
       marks,
-      view: { kind: "text", text: delta.insert, marks: marks.map((mark) => ({ type: mark.type.name as MarkName, attrs: { ...mark.attrs } })) },
+      view: {
+        kind: "text",
+        text: delta.insert,
+        marks: marks.map((mark) => ({ type: mark.type.name as MarkName, attrs: { ...mark.attrs } })),
+        ...(unknownMarks.length && { unknownMarks }),
+      },
     });
   }
   if (pieces.reduce((length, piece) => length + piece.size, 0) !== y.length) {
@@ -325,6 +337,7 @@ function freezeView(view: Block): Block {
           Object.freeze(mark);
         }
         Object.freeze(part.marks);
+        if (part.unknownMarks) Object.freeze(part.unknownMarks);
       }
       Object.freeze(part);
     }
@@ -344,6 +357,8 @@ function sameInline(a: Inline, b: Inline): boolean {
     return (
       a.text === b.text &&
       a.protected === b.protected &&
+      a.unknownMarks?.length === b.unknownMarks?.length &&
+      (a.unknownMarks?.every((mark, index) => mark === b.unknownMarks?.[index]) ?? true) &&
       a.marks.length === b.marks.length &&
       a.marks.every((mark, index) => mark.type === b.marks[index].type && sameAttributes(mark.attrs, b.marks[index].attrs))
     );

@@ -4,8 +4,13 @@ import type { CellValue } from "../reuse/database";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
 import { colors, hitTarget, space, typography } from "../design/tokens";
-import { Cell, CellEditor, type CellEditorHandle } from "./cells/core/Cell";
-import { cellFormat, cellValue, cellWriteReason } from "./cells/core/value";
+import { CellEditor, type CellEditorHandle } from "./cells/core/Cell";
+import { cellFormat, cellValue, cellWriteReason, writeReason } from "./cells/core/value";
+import { DatabaseCell } from "../plugins/DatabaseCell";
+import { DownloadedPluginDocument } from "../plugins/fallback/PluginDocument";
+import { PluginPage } from "../plugins/fallback/PluginPage";
+import { fallbackPageType } from "../plugins/fallback/page";
+import { hasDocumentBody } from "../reuse/sidebar";
 import { commitDatabaseCell } from "./writes";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
 
@@ -39,6 +44,8 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
       </Text>
     );
   const { schema, rollupTargets } = window.info;
+  const typedRow = { kind: "row", pageType: row.row.pageType };
+  const pluginType = fallbackPageType(typedRow);
   const format = cellFormat(locale, dateOrder, { people: window.people, related: window.related, rollupTargets });
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -57,8 +64,8 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
         const value = cellValue(row, prop);
         const mark = row.marks[prop.id];
         const reason = cellWriteReason(window.info, canEdit, prop, value, mark);
-        const commit = async (value: CellValue) => {
-          await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop));
+        const commit = async (value: CellValue, expected?: CellValue) => {
+          await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop), expected);
           send();
         };
         return (
@@ -83,12 +90,15 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
                   }}
                 />
               ) : (
-                <Cell
+                <DatabaseCell
+                  rowId={rowId}
                   prop={prop}
                   value={value}
                   format={format}
                   mark={mark}
                   reason={reason}
+                  writeReason={writeReason(window.info, canEdit)}
+                  commit={commit}
                   rowTitle={row.row.title}
                   onEdit={
                     reason
@@ -104,6 +114,8 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
           </View>
         );
       })}
+      {!openFull &&
+        (pluginType ? <PluginPage type={pluginType} pageId={rowId} /> : hasDocumentBody(typedRow) ? <DownloadedPluginDocument pageId={rowId} otherwise={null} /> : null)}
     </ScrollView>
   );
 }

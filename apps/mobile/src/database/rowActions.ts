@@ -9,7 +9,7 @@ export type RowActions = {
   open(rowId: string): void;
   inspect(rowId: string): void;
   create(after?: string, group?: string): Promise<void>;
-  commit(rowId: string, prop: DatabaseProperty, value: CellValue): Promise<void>;
+  commit(rowId: string, prop: DatabaseProperty, value: CellValue, expected?: CellValue): Promise<void>;
   canEdit(rowId: string): boolean;
   retainDraft?: () => () => void;
   draft?: (rowId: string, propertyId: string) => CellDraftSlot | undefined;

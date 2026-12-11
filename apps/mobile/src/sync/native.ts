@@ -8,7 +8,8 @@ import { databaseTransport } from "../database/model/wire";
 import { type AccountRecoveryReason } from "../connection/client";
 import { connection, onConnectionPathChanged, partitionId } from "../connection/runtime";
 import { nativeCellDrafts } from "../database/nativeDrafts";
-import { accountKey, isReauthentication, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
+import { accountKey, isReauthentication, profileKey, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
+import { pluginsForProfile } from "../plugins/fallback/catalog";
 import { countUnfinishedImports, endImports } from "../import/native";
 import { expoReplicaFiles, replicaStorage } from "../storage/expo";
 import { child } from "../storage/layout";
@@ -107,6 +108,7 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       sync: engine,
       transport: databaseTransport(connection, identity),
       canRead,
+      plugins: () => pluginsForProfile(connection.getSnapshot().profiles.find(({ profile }) => profileKey(profile) === profileKey(identity))),
       cellDraft: nativeCellDrafts(replica, canRead),
     });
   }

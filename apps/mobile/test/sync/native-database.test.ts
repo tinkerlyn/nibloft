@@ -6,7 +6,7 @@ import type { DatabaseTransport } from "../../src/database/model";
 import { nativeCellDrafts } from "../../src/database/nativeDrafts";
 import type { Replica } from "../../src/storage";
 import { openAccountDatabaseModel } from "../../src/sync/native";
-import { dataset, device, fakeProjection, follow, selection } from "../database/fixture";
+import { dataset, device, fakeProjection, follow, property, selection } from "../database/fixture";
 import { testIdentity } from "../storage/storage.corpus";
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   beginCellSave: vi.fn<() => Promise<number>>(),
   endCellSave: vi.fn<(_task: number) => Promise<void>>(),
   copy: vi.fn(),
+  snapshot: vi.fn<() => { accounts: []; profiles: unknown[] }>(() => ({ accounts: [], profiles: [] })),
 }));
 
 vi.mock("../../modules/nibloft-core", () => ({
@@ -30,11 +31,11 @@ vi.mock("../../modules/nibloft-core", () => ({
     copyAccountSecret: mocks.copy,
   },
 }));
-vi.mock("expo-crypto", () => ({ randomUUID: () => "unused" }));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "unused", getRandomValues: (bytes: Uint8Array) => bytes.fill(7) }));
 vi.mock("react-native", () => ({ AppState: { currentState: "active" } }));
 vi.mock("../../src/account/recovery/native", () => ({ fileJournal: () => ({ load: async () => null, save: mocks.save }) }));
 vi.mock("../../src/connection/runtime", () => ({
-  connection: { configureAccountRecovery: mocks.configure, getSnapshot: () => ({ accounts: [], profiles: [] }) },
+  connection: { configureAccountRecovery: mocks.configure, getSnapshot: mocks.snapshot },
   partitionId: async () => "account",
 }));
 vi.mock("../../src/database/model/wire", () => ({ databaseTransport: mocks.transport }));
@@ -110,6 +111,45 @@ it("keeps the native background assertion until the database command is durable"
     });
     expect(mocks.endCellSave).toHaveBeenCalledExactlyOnceWith(7);
   } finally {
+    await d.close();
+  }
+});
+
+it("uses refreshed enablement for the existing native model and only reads the matching instance profile", async () => {
+  const identity = { issuer: testIdentity.canonicalOrigin, userId: "rating-account", instanceId: testIdentity.instanceId };
+  const frames = dataset(1, 5);
+  const schema = frames[0]!;
+  if (schema.type !== "schema") throw new Error("Missing test schema");
+  schema.properties.push(property("stars", "plugin", "Rating", { plugin: { id: "rating", type: "stars" } }));
+  const server = fakeProjection(frames);
+  const d = await device(server.transport);
+  mocks.open.mockResolvedValue(d.replica);
+  mocks.transport.mockReturnValue(server.transport);
+  const entry = (issuer: string, enabled: boolean) => ({
+    profile: { issuer, instanceId: identity.instanceId, plugins: [{ id: "rating", name: "Rating", enabled, blocks: [] }] },
+    state: "online",
+  });
+  const refresh = (enabled: boolean) =>
+    mocks.snapshot.mockReturnValue({
+      accounts: [],
+      profiles: [entry("https://other.example", !enabled), entry(identity.issuer, enabled)],
+    });
+  try {
+    refresh(false);
+    const model = await openAccountDatabaseModel(identity);
+    await follow(model);
+    const set = () => model.setCells(selection, "row-0", { stars: "4" }, { expected: { stars: null } });
+    await expect(set()).rejects.toThrow("plugin property cannot be edited");
+    refresh(true);
+    await expect(set()).resolves.toBeTypeOf("string");
+    const view = model.openView(selection);
+    try {
+      expect((await view.readRow("row-0"))?.row.values.stars).toBe("4");
+    } finally {
+      view.close();
+    }
+  } finally {
+    mocks.snapshot.mockReset();
     await d.close();
   }
 });

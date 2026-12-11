@@ -1,4 +1,5 @@
 import type { MobileDiscovery } from "../reuse/contracts";
+import type { PluginCatalog } from "../plugins/fallback/catalog";
 import { ConnectionError, type ConnectionErrorCode } from "./errors";
 import { normalizeServerUrl } from "./urls";
 
@@ -12,6 +13,7 @@ export type ServerProfile = Readonly<{
   contractVersion: number;
   descriptor: MobileDiscovery;
   spaceTour?: true;
+  plugins?: PluginCatalog;
 }>;
 
 export type AccountIdentity = Readonly<{

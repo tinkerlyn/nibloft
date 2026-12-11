@@ -1,7 +1,15 @@
 import { COMPUTED_TYPES, dateFromString, dayIn, newRowValues, valueSchema, type CellValue } from "../reuse/database";
 import type { RowCreate, ViewInfo } from "./model";
+import type { PluginCatalog } from "../plugins/fallback/catalog";
+import { canWritePluginCell } from "../plugins/registry";
 
-export function rowDefaults(info: ViewInfo, accountId: string, weekStartsOn: 0 | 1, group?: string): Pick<RowCreate, "values" | "pageType"> {
+export function rowDefaults(
+  info: ViewInfo,
+  accountId: string,
+  weekStartsOn: 0 | 1,
+  group?: string,
+  plugins?: PluginCatalog,
+): Pick<RowCreate, "values" | "pageType"> {
   if (info.ordering === "disabled" || !info.view) return {};
   const { config } = info.view;
   const properties = info.schema.properties;
@@ -18,6 +26,7 @@ export function rowDefaults(info: ViewInfo, accountId: string, weekStartsOn: 0 |
   for (const [id, value] of Object.entries(prefill.values)) {
     const property = properties.find((item) => item.id === id);
     if (!property || COMPUTED_TYPES.includes(property.type)) continue;
+    if (property.type === "plugin" && !canWritePluginCell(property, value, plugins)) continue;
     const parsed = valueSchema(property.type).safeParse(value);
     if (!parsed.success) continue;
     const optionIds = Array.isArray(parsed.data) ? parsed.data : [parsed.data];

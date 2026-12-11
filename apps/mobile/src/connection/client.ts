@@ -214,10 +214,11 @@ export class ConnectionClient {
   /** A redirect or canonical address is confirmed by an explicit new call with the proposed target. */
   async connectServer(input: string, options: { acceptReplacement?: string; signal?: AbortSignal } = {}): Promise<ServerProfile> {
     await this.initialize();
-    const profile = await this.discovery.probe(input, options.signal);
+    const probed = await this.discovery.probe(input, options.signal);
     return this.mutate(async () => {
       assertActive(options.signal);
-      const current = this.catalog.profiles.find((entry) => !entry.retired && entry.profile.issuer === profile.issuer)?.profile;
+      const current = this.catalog.profiles.find((entry) => !entry.retired && entry.profile.issuer === probed.issuer)?.profile;
+      const profile = current?.instanceId === probed.instanceId && probed.plugins === undefined ? { ...probed, plugins: current.plugins } : probed;
       if (current && current.instanceId !== profile.instanceId) {
         this.setProfileState(current, "server_identity_changed");
         if (options.acceptReplacement !== profile.instanceId) throw this.changed(profile);
@@ -891,10 +892,21 @@ export class ConnectionClient {
     const running = this.checks.get(key);
     if (running) return running;
     const operation = this.probeProfile(identity)
-      .then((profile) => {
-        this.cacheProfile(profile);
+      .then(async (profile) => {
+        const effectiveProfile = await this.mutate(async () => {
+          const saved = this.assertRegistered(identity);
+          const plugins = profile.plugins ?? saved.plugins;
+          if (JSON.stringify(saved.plugins) !== JSON.stringify(plugins)) {
+            await this.save({
+              ...this.catalog,
+              profiles: this.catalog.profiles.map((entry) => (entry.profile === saved ? { ...entry, profile: { ...saved, plugins } } : entry)),
+            }).catch(() => undefined);
+          }
+          return plugins === undefined ? profile : { ...profile, plugins };
+        });
+        this.cacheProfile(effectiveProfile);
         this.setProfileState(identity, "online");
-        return profile;
+        return effectiveProfile;
       })
       .catch((error: unknown) => {
         if (error instanceof ConnectionError) {

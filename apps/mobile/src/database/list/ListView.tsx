@@ -3,8 +3,9 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-nati
 import { formatCalc } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
-import { Cell, CellEditor, type CellEditorHandle } from "../cells/core/Cell";
-import { cellFormat, cellValue, cellWriteReason } from "../cells/core/value";
+import { CellEditor, type CellEditorHandle } from "../cells/core/Cell";
+import { cellFormat, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
+import { DatabaseCell } from "../../plugins/DatabaseCell";
 import { rowMenu } from "../rowActions";
 import { tableColumns } from "../table/columns";
 import { RecyclingRows } from "../table/RecyclingRows";
@@ -133,11 +134,12 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
               )}
               <ScrollView horizontal keyboardShouldPersistTaps="handled" style={styles.properties} showsHorizontalScrollIndicator={false}>
                 {properties
-                  .filter(
-                    (prop) =>
-                      prop.type !== "title" &&
-                      (row.marks[prop.id] || cellValue(row, prop) != null || (editing?.propertyId === prop.id && editing.rowId === id)),
-                  )
+                  .filter((prop) => {
+                    if (prop.type === "title") return false;
+                    if (cellValue(row, prop) != null) return true;
+                    if (prop.type === "plugin") return false;
+                    return row.marks[prop.id] || (editing?.propertyId === prop.id && editing.rowId === id);
+                  })
                   .map((prop) => {
                     const value = cellValue(row, prop);
                     const mark = row.marks[prop.id];
@@ -156,13 +158,16 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                             done={() => setEditing((current) => (current === editing ? undefined : current))}
                           />
                         ) : (
-                          <Cell
+                          <DatabaseCell
+                            rowId={id}
                             lines={scale >= 1.6 ? 2 : 1}
                             prop={prop}
                             value={value}
                             format={format}
                             mark={mark}
                             reason={reason}
+                            writeReason={writeReason(info, canEdit)}
+                            commit={(next, expected) => rowActions.commit(id, prop, next, expected)}
                             rowTitle={row.row.title}
                             onMenu={menu.show}
                             onEdit={

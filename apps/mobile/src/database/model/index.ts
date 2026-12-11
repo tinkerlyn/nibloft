@@ -3,7 +3,10 @@ import type { Replica, Task, WriteTransaction } from "../../storage";
 import type { SyncEngine } from "../../sync/engine";
 import type { CommandDraft, LocalEffect } from "../../sync/types";
 import type { CellDraftSlot } from "../cells/core/drafts";
-import { pending, rowCommands, sameCell } from "./overlay";
+import { overlayRow, pending, rowCommands, sameCell } from "./overlay";
+import type { PluginCatalog } from "../../plugins/fallback/catalog";
+import { canWritePluginCell } from "../../plugins/registry";
+import { RatingConflict } from "../../plugins/rating/conflict";
 import { DatabaseReplica, frameBodies, frameKey, readableProjection, selectionFromKey, type ProjectionState } from "./replica";
 import { selectionKey } from "./selection";
 import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RowCreate, RowFrame } from "./types";
@@ -19,7 +22,9 @@ type Dependencies = {
   now?: () => number;
   canRead?: () => boolean;
   cellDraft?: (databaseId: string, rowId: string, propertyId: string) => CellDraftSlot;
+  plugins?: () => PluginCatalog | undefined;
 };
+type WriteCheck = (tx: WriteTransaction, current: ProjectionState) => Task<void> | void;
 
 function writable(schema: DatabaseSchema) {
   return schema.role === "full" || schema.role === "editor";
@@ -225,20 +230,30 @@ export class DatabaseModel {
     if (selection.rowId) throw new Error("Open the database to create a row.");
     const { state, schema } = await this.writeInputs(selection, input.id);
     const { id, title, pageType, after } = input;
+    const values = input.values ?? {};
+    const pluginProperties = schema.properties.filter((prop) => prop.type === "plugin" && Object.hasOwn(values, prop.id));
+    const plugins = this.dependencies.plugins;
+    function checkPluginDefaults() {
+      const catalog = plugins?.();
+      if (pluginProperties.some((prop) => !canWritePluginCell(prop, values[prop.id], catalog))) {
+        throw new Error("This plugin property cannot be edited.");
+      }
+    }
     const draft: CommandDraft = {
       type: "row.create",
-      payload: { id, databaseId: selection.databaseId, title, pageType, after, values: cleanValues(schema.properties, input.values ?? {}) },
+      payload: { id, databaseId: selection.databaseId, title, pageType, after, values: cleanValues(schema.properties, values) },
       base: {},
       dependsOn: [],
     };
-    return this.submit(state, schema, draft);
+    return this.submit(state, schema, draft, {}, pluginProperties.length ? [checkPluginDefaults] : []);
   }
 
-  async setCells(selection: DatabaseSelection, rowId: string, input: CellEdits): Promise<string> {
+  async setCells(selection: DatabaseSelection, rowId: string, input: CellEdits, { expected }: { expected?: CellEdits } = {}): Promise<string> {
     if (selection.rowId && selection.rowId !== rowId) throw new Error("This row is outside the database selection.");
     const { state, schema, frame, entries } = await this.writeInputs(selection, rowId);
     if (!frame && !entries.some(({ command }) => command.type === "row.create")) throw new Error("The row is unavailable offline.");
     const values = cleanValues(schema.properties, input);
+    const pluginProperties = schema.properties.filter((prop) => prop.type === "plugin" && Object.hasOwn(values, prop.id));
     if (!Object.keys(values).length) throw new Error("Supply at least one cell to edit.");
     const base: CommandDraft["base"] = {};
     const dependsOn = new Set<string>();
@@ -265,7 +280,21 @@ export class DatabaseModel {
           }
         : {};
     const draft: CommandDraft = { type: "row.setCells", payload: { id: rowId, databaseId: selection.databaseId, values }, base, dependsOn: [...dependsOn] };
-    return this.submit(state, schema, draft, effect);
+    const { plugins, accountId } = this.dependencies;
+    function* checkPluginEdits(tx: WriteTransaction, current: ProjectionState): Task<void> {
+      const catalog = plugins?.();
+      const [liveFrame] = yield* frameBodies(tx, current.key, [frameKey("row", rowId)]);
+      const [overlay] = yield* rowCommands(tx, selection.databaseId, current, [rowId]);
+      const live = overlayRow(schema.properties, liveFrame?.type === "row" ? liveFrame : undefined, overlay?.entries ?? [], accountId);
+      for (const prop of pluginProperties) {
+        if (!expected || !Object.hasOwn(expected, prop.id) || !canWritePluginCell(prop, input[prop.id], catalog)) {
+          throw new Error("This plugin property cannot be edited.");
+        }
+        const actual = live?.row.values[prop.id] ?? null;
+        if (!sameCell(actual, expected[prop.id])) throw new RatingConflict(actual);
+      }
+    }
+    return this.submit(state, schema, draft, effect, pluginProperties.length ? [checkPluginEdits] : []);
   }
 
   private writeInputs(selection: DatabaseSelection, id: string) {
@@ -284,7 +313,7 @@ export class DatabaseModel {
     });
   }
 
-  private submit(state: ProjectionState, schema: DatabaseSchema, draft: CommandDraft, effect: LocalEffect = {}) {
+  private submit(state: ProjectionState, schema: DatabaseSchema, draft: CommandDraft, effect: LocalEffect = {}, checks: readonly WriteCheck[] = []) {
     const { canRead } = this;
     const guard = function* (tx: WriteTransaction): Task<void> {
       const current = yield* readableProjection(tx, state.key);
@@ -313,6 +342,10 @@ export class DatabaseModel {
             throw new Error("The row is unavailable offline.");
           }
         }
+      }
+      for (const check of checks) {
+        const work = check(tx, current);
+        if (work) yield* work;
       }
     };
     return this.dependencies.sync.enqueue(draft, effect, { session: state.session!, generation: state.generation! }, undefined, guard);

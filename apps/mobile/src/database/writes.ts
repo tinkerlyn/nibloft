@@ -1,8 +1,9 @@
 import type { CellValue, DatabaseProperty } from "../reuse/database";
-import { cellWriteReason, createReason } from "./cells/core/value";
+import { cellWriteReason, createReason, writeReason } from "./cells/core/value";
 import { rowDefaults } from "./defaults";
 import type { DatabaseModel, DatabaseSelection, ViewInfo } from "./model";
 import type { PageFrame } from "../sync/types";
+import type { PluginCatalog } from "../plugins/fallback/catalog";
 
 export function canEditCatalogRow(frame: Pick<PageFrame, "locked" | "role"> | undefined) {
   return !frame?.locked && (!frame || frame.role === "full" || frame.role === "editor");
@@ -17,11 +18,16 @@ export async function commitDatabaseCell(
   prop: DatabaseProperty,
   value: CellValue,
   previous: CellValue = value,
+  expected?: CellValue,
 ) {
-  if (cellWriteReason(info, canEdit, prop, previous)) throw new Error("This cell cannot be edited.");
+  if (prop.type === "plugin" ? writeReason(info, canEdit) || expected === undefined : cellWriteReason(info, canEdit, prop, previous)) {
+    throw new Error("This cell cannot be edited.");
+  }
   const release = model.protectViewing?.(selection);
   try {
-    await model.setCells(selection, rowId, { [prop.id]: value });
+    const values = { [prop.id]: value };
+    if (expected === undefined) await model.setCells(selection, rowId, values);
+    else await model.setCells(selection, rowId, values, { expected: { [prop.id]: expected } });
   } finally {
     release?.();
   }
@@ -36,9 +42,10 @@ export async function createDatabaseRow(
   makeId: () => string,
   after?: string,
   group?: string,
+  plugins?: PluginCatalog,
 ) {
   if (createReason(info)) return;
   const id = makeId();
-  await model.createRow(selection, { id, ...rowDefaults(info, accountId, weekStartsOn, group), after });
+  await model.createRow(selection, { id, ...rowDefaults(info, accountId, weekStartsOn, group, plugins), after });
   return id;
 }

@@ -1,3 +1,4 @@
+import { pluginDocumentCorpus } from "../plugins/document.corpus";
 import { contentCorpus } from "./content.corpus";
 import { contractsCorpus } from "./contracts.corpus";
 import { databaseEvaluationCorpus } from "./database-evaluation.corpus";
@@ -19,6 +20,7 @@ export const corpora = [
   ...contentCorpus,
   ...yjsCorpus,
   ...documentCorpus,
+  ...pluginDocumentCorpus,
   ...documentProjectionBenchmarkCases,
 ];
 

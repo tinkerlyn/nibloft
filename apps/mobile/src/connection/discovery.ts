@@ -1,4 +1,5 @@
 import { negotiateMobileContract, type MobileContractRange } from "../reuse/contracts";
+import { discoverPlugins } from "../plugins/fallback/catalog";
 import { ConnectionError, record } from "./errors";
 import {
   assertActive,
@@ -78,7 +79,8 @@ export class Discovery {
           this.cache.set(url, { etag, payload });
         } else this.cache.delete(url);
       }
-      return profile;
+      const plugins = await discoverPlugins(this.transport, profile.issuer, signal);
+      return plugins ? { ...profile, plugins } : profile;
     }
     throw new ConnectionError("redirect_blocked");
   }

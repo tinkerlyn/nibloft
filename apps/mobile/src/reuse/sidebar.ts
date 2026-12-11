@@ -1,4 +1,5 @@
 export {
+  PAGE_TYPES,
   SIDEBAR_ITEMS,
   canDuplicateTypes,
   canEditPageTitle,

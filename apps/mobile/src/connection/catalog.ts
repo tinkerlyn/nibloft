@@ -1,4 +1,5 @@
 import { mobileDiscoverySchema } from "../reuse/contracts";
+import { readPluginCatalog } from "../plugins/fallback/catalog";
 import { boundedText } from "./authorization";
 import type { Catalog } from "./credentials";
 import { ConnectionError, record } from "./errors";
@@ -24,7 +25,7 @@ export function decodeCatalog(raw: string | null): Catalog {
   if (!Array.isArray(value.profiles) || !Array.isArray(value.accounts)) throw new ConnectionError("catalog_corrupt");
   const profiles: Catalog["profiles"] = value.profiles.map((entry: unknown) => {
     const { profile, retired } = record(entry);
-    const { issuer, instanceId, contractVersion, descriptor: rawDescriptor, spaceTour } = record(profile);
+    const { issuer, instanceId, contractVersion, descriptor: rawDescriptor, spaceTour, plugins: rawPlugins } = record(profile);
     const descriptor = record(rawDescriptor);
     if (
       !validIssuer(issuer) ||
@@ -48,8 +49,9 @@ export function decodeCatalog(raw: string | null): Catalog {
     } catch {
       throw new ConnectionError("catalog_corrupt");
     }
+    const plugins = readPluginCatalog(rawPlugins);
     return {
-      profile: { issuer, instanceId, contractVersion, descriptor: { ...parsed.data, issuer: descriptor.issuer }, ...(spaceTour === true && { spaceTour: true as const }) },
+      profile: { issuer, instanceId, contractVersion, descriptor: { ...parsed.data, issuer: descriptor.issuer }, ...(spaceTour === true && { spaceTour: true as const }), ...(plugins && { plugins }) },
       retired,
     };
   });

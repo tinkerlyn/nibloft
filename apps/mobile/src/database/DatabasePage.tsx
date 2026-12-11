@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import type { DatabaseViewInfo } from "../reuse/database";
+import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
 import { colors, hitTarget, radius, space, typography } from "../design/tokens";
@@ -56,6 +57,7 @@ function DatabaseView({
   refreshing: boolean;
 }) {
   const { scheme, t } = useAccountPresentation();
+  const plugins = usePluginCatalog();
   const { fontScale } = useWindowDimensions();
   const [subFolds, setSubFolds] = useState<ReadonlySet<string>>(() => new Set());
   const [groupFolds, setGroupFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -101,14 +103,14 @@ function DatabaseView({
     draft: (rowId, propertyId) => model?.cellDraft(selection, rowId, propertyId),
     async create(after, group) {
       if (!model) return;
-      const id = await createDatabaseRow(model, selection, info!, identity.userId, weekStartsOn, nativePageId, after, group);
+      const id = await createDatabaseRow(model, selection, info!, identity.userId, weekStartsOn, nativePageId, after, group, plugins);
       if (!id) return;
       send();
       if (info?.view?.type === "list") inspectRow(id);
     },
-    async commit(rowId, prop, value) {
+    async commit(rowId, prop, value, expected) {
       if (!model) return;
-      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value);
+      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, undefined, expected);
       send();
     },
   };

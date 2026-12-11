@@ -58,6 +58,9 @@ import { useWeekStart } from "../database/useWeekStart";
 import { DatabaseRowPage } from "../database/DatabaseRowPage";
 import { collectDatabaseFailures, isRowFailure, type DatabaseFailure } from "../database/notSent";
 import { canEditCatalogRow } from "../database/writes";
+import { DownloadedPluginDocument } from "../plugins/fallback/PluginDocument";
+import { PluginPage } from "../plugins/fallback/PluginPage";
+import { fallbackPageType } from "../plugins/fallback/page";
 import {
   buildSidebar,
   breadcrumb,
@@ -78,7 +81,7 @@ import { describeNotSent } from "../sidebar/notSent";
 import { isCommentWrite } from "../sync/personal/commands";
 import { useReplicaSidebar } from "../sidebar/useReplicaSidebar";
 import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } from "./context";
-import { canOpenTarget, columnModes, escapeShell, initialHistory, sameTarget, sidebarToggle, step, visit } from "./state";
+import { canOpenTarget, columnModes, databaseRowParent, escapeShell, initialHistory, sameTarget, sidebarToggle, step, visit } from "./state";
 
 export { useShell } from "./context";
 
@@ -1177,6 +1180,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       const readiness = downloads.get(target.id);
       // A block locator was produced from a cached body, even if its attachments are still incomplete.
       const needsDownload = replica.offline && !target.locator?.block && readiness !== "ready" && readiness !== "stale";
+      const pluginType = frame && fallbackPageType(frame);
+      const unavailable =
+        frame && needsDownload ? (
+          <>
+            <Text style={[styles.title, foreground]}>{t("mobileSidebar.notDownloaded")}</Text>
+            <Text style={[styles.message, foreground]}>{t("mobileSidebar.notDownloadedMessage")}</Text>
+          </>
+        ) : (
+          <Text style={[styles.message, foreground]}>{t(frame ? "mobileSidebar.notAvailable" : "mobileSidebar.accessLost")}</Text>
+        );
       return (
         <>
           <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>
@@ -1185,15 +1198,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           {frame && canShowBacklinks(frame) && layoutClass === "compact" && (
             <BacklinksButton key={frame.id} pageId={frame.id} source={replica.engine?.discovery} open={(id) => go({ type: "page", id })} />
           )}
-          {frame && target.locator?.block && hasDocumentBody(frame) ? (
+          {frame && pluginType ? (
+            <PluginPage type={pluginType} pageId={frame.id} />
+          ) : frame && target.locator?.block && hasDocumentBody(frame) ? (
             <SearchPassage key={JSON.stringify(target.locator)} engine={replica.engine} locator={target.locator} />
-          ) : frame && needsDownload ? (
-            <>
-              <Text style={[styles.title, foreground]}>{t("mobileSidebar.notDownloaded")}</Text>
-              <Text style={[styles.message, foreground]}>{t("mobileSidebar.notDownloadedMessage")}</Text>
-            </>
+          ) : frame && hasDocumentBody(frame) ? (
+            <DownloadedPluginDocument key={frame.id} pageId={frame.id} otherwise={unavailable} />
           ) : (
-            <Text style={[styles.message, foreground]}>{t(frame ? "mobileSidebar.notAvailable" : "mobileSidebar.accessLost")}</Text>
+            unavailable
           )}
         </>
       );
@@ -1236,7 +1248,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         />
       );
     }
-    const databaseId = target.databaseId ?? (frame?.kind === "row" ? frame.parentId : undefined);
+    const databaseId = databaseRowParent(target, frame);
     if (databaseId) {
       return (
         <DatabaseRowPage
@@ -1278,10 +1290,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         />
       );
     }
-    return databaseBody(target) ?? (
-      <ScrollView key={key} style={styles.shell} contentContainerStyle={styles.content} accessibilityLabel={label}>
-        {body(target)}
-      </ScrollView>
+    return (
+      databaseBody(target) ?? (
+        <ScrollView key={key} style={styles.shell} contentContainerStyle={styles.content} accessibilityLabel={label}>
+          {body(target)}
+        </ScrollView>
+      )
     );
   }
 

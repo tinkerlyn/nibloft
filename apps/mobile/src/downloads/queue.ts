@@ -960,14 +960,15 @@ export class DownloadQueue {
     this.wake();
   }
 
-  async readDocument(pageId: string) {
+  async readDocument(pageId: string, pluginCandidate = false) {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return null;
     const [result] = await this.replica.read<{ body: Uint8Array; version: string }>(
       `SELECT p.body, p.version FROM download_pages p
        JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
        JOIN sync_frames f ON f.key = 'page:' || p.page_id WHERE p.page_id = ? AND p.kind = 'document' AND p.body IS NOT NULL
        AND p.reason IS NOT 'body_unavailable' AND coalesce(json_extract(f.frame, '$.pageType'), 'document') = 'document'
-       AND json_extract(f.frame, '$.kind') <> 'database' AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)`,
+       AND json_extract(f.frame, '$.kind') <> 'database' AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)
+       ${pluginCandidate ? "AND instr(p.body, CAST('plugin_' AS BLOB)) > 0" : ""}`,
       [pageId],
     );
     return this.accountAllowed() ? (result ?? null) : null;

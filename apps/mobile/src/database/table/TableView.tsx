@@ -3,8 +3,13 @@ import { AccessibilityInfo, Alert, Animated, Pressable, ScrollView, StyleSheet, 
 import { formatCalc } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
-import { Cell, CellEditor, type CellEditorHandle } from "../cells/core/Cell";
-import { cellFormat, cellValue, cellWriteReason, type CellFormat } from "../cells/core/value";
+import { CellEditor, type CellEditorHandle } from "../cells/core/Cell";
+import { cellFormat, cellValue, cellWriteReason, writeReason, type CellFormat } from "../cells/core/value";
+import { DatabaseCell } from "../../plugins/DatabaseCell";
+import { propertyPlugin } from "../../plugins/registry";
+import { ratingGridAction } from "../../plugins/rating/keyboard";
+import { ratingEdits } from "../../plugins/rating/save";
+import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import type { ViewInfo } from "../model";
 import { rowMenu, type RowActions } from "../rowActions";
 import { tableColumns } from "./columns";
@@ -33,11 +38,13 @@ type Column = Columns[number];
 
 export function TableView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale }: RendererProps) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
+  const plugins = usePluginCatalog();
   const [width, setWidth] = useState(375);
   const [height, setHeight] = useState(0);
   const [horizontalBand, setHorizontalBand] = useState(0);
   const [focus, setFocus] = useState<Focus>();
   const [editing, setEditing] = useState<Editing>();
+  const [adjusting, setAdjusting] = useState<Editing & { edit: ReturnType<typeof ratingEdits> }>();
   const [horizontal] = useState(() => new Animated.Value(0));
   const offsetX = useRef(0);
   const offsetY = useRef(0);
@@ -88,20 +95,27 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
   function begin(position: GridPosition, item: WindowRow, column: Column) {
     setFocus({ ...position, rowId: item.row.row.id });
     const row = item.row;
-    const value = cellValue(row, column.prop);
-    const reason = cellWriteReason(info, rowActions.canEdit(row.row.id), column.prop, value, row.marks[column.prop.id]);
+    const { prop } = column;
+    const value = cellValue(row, prop);
+    const mark = row.marks[prop.id];
+    const rating = propertyPlugin(prop, plugins);
+    const canEdit = rowActions.canEdit(row.row.id);
+    const reason =
+      rating?.cell?.kind === "rating" && rating.enabled === true && !mark ? writeReason(info, canEdit) : cellWriteReason(info, canEdit, prop, value, mark);
     if (reason) {
       AccessibilityInfo.announceForAccessibility(t(reason));
       return;
     }
-    if (column.prop.type === "checkbox") {
-      void rowActions.commit(row.row.id, column.prop, value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+    if (rating?.cell?.kind === "rating") return;
+    if (prop.type === "checkbox") {
+      void rowActions.commit(row.row.id, prop, value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
       return;
     }
     setEditing({ rowId: row.row.id, propertyId: column.prop.id });
   }
 
   function select(position: GridPosition) {
+    setAdjusting(undefined);
     const rowId = rows.get(position.slot)?.row.row.id;
     setFocus({ ...position, rowId });
     const column = columns[position.column];
@@ -139,7 +153,9 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
 
   function onKey(key: GridKey) {
     if (key === "escape") {
-      if (editing) {
+      if (adjusting) {
+        setAdjusting(undefined);
+      } else if (editing) {
         if (editor.current) editor.current.cancel();
         stopEditing();
       } else setFocus(undefined);
@@ -161,11 +177,36 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
         stopEditing();
         select(nextCell(current, key, source.count, columns.length, source.slotAt));
       });
-    } else if (key === "return") {
+    } else {
       const item = rows.get(current.slot);
       const column = columns[current.column];
-      if (item && column) begin(current, item, column);
-    } else select(nextCell(current, key, source.count, columns.length, source.slotAt));
+      if (item && column) {
+        const { prop } = column;
+        const row = item.row;
+        const rowId = row.row.id;
+        const active = adjusting?.rowId === rowId && adjusting.propertyId === prop.id ? adjusting : undefined;
+        const action = ratingGridAction(key, !!active, prop, plugins, !writeReason(info, rowActions.canEdit(rowId)), !!row.marks[prop.id]);
+        if (action === "enter") {
+          setAdjusting({ rowId, propertyId: prop.id, edit: ratingEdits() });
+          AccessibilityInfo.announceForAccessibility(t("mobilePlugins.ratingAdjust"));
+          return;
+        }
+        if (action === "exit") {
+          setAdjusting(undefined);
+          return;
+        }
+        if (active && typeof action === "number") {
+          void active.edit(cellValue(row, prop), { step: action }, (value, expected) => rowActions.commit(rowId, prop, value, expected), t);
+          return;
+        }
+        if (key === "return") {
+          setAdjusting(undefined);
+          begin(current, item, column);
+          return;
+        }
+      }
+      select(nextCell(current, key, source.count, columns.length, source.slotAt));
+    }
   }
 
   const handleCell = useRef<(index: number, item: WindowRow, column: Column, editable: boolean) => void>(() => undefined);
@@ -378,7 +419,8 @@ const TableCell = memo(function TableCell({
   const menu = rowMenu(t, info, row, rowActions, group);
   const press = () => activate(index, item, column, !reason);
   return (
-    <Cell
+    <DatabaseCell
+      rowId={row.row.id}
       prop={prop}
       value={cellValue(row, prop)}
       rowTitle={row.row.title}
@@ -386,6 +428,8 @@ const TableCell = memo(function TableCell({
       mark={row.marks[prop.id]}
       selected={selected}
       reason={reason}
+      writeReason={writeReason(info, rowActions.canEdit(row.row.id))}
+      commit={(next, expected) => rowActions.commit(row.row.id, prop, next, expected)}
       lines={lines}
       onFocus={press}
       onEdit={reason ? undefined : press}
