@@ -5,7 +5,8 @@ import type { AccountIdentity } from "../../src/connection/types";
 import type { DatabaseTransport } from "../../src/database/model";
 import { nativeCellDrafts } from "../../src/database/nativeDrafts";
 import type { Replica } from "../../src/storage";
-import { openAccountDatabaseModel } from "../../src/sync/native";
+import { SyncEngine } from "../../src/sync";
+import { openAccountDatabaseModel, openAccountSync, retainCoverPreparation, startAccountSync } from "../../src/sync/native";
 import { dataset, device, fakeProjection, follow, property, selection } from "../database/fixture";
 import { testIdentity } from "../storage/storage.corpus";
 
@@ -21,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   copy: vi.fn(),
   dismissDatabaseFile: vi.fn(async () => {}),
   snapshot: vi.fn<() => { accounts: []; profiles: unknown[] }>(() => ({ accounts: [], profiles: [] })),
+  appListener: vi.fn(),
+  networkListener: vi.fn(),
 }));
 
 vi.mock("../../modules/nibloft-core", () => ({
@@ -34,14 +37,27 @@ vi.mock("../../modules/nibloft-core", () => ({
   },
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "unused", getRandomValues: (bytes: Uint8Array) => bytes.fill(7) }));
-vi.mock("react-native", () => ({ AppState: { currentState: "active" } }));
+vi.mock("react-native", () => ({ AppState: {
+  currentState: "active",
+  addEventListener: mocks.appListener.mockReturnValue({ remove() {} }),
+} }));
 vi.mock("../../src/account/recovery/native", () => ({ fileJournal: () => ({ load: async () => null, save: mocks.save }) }));
 vi.mock("../../src/connection/runtime", () => ({
-  connection: { configureAccountRecovery: mocks.configure, getSnapshot: mocks.snapshot },
+  connection: {
+    configureAccountRecovery: mocks.configure,
+    getSnapshot: mocks.snapshot,
+    initialize: async () => undefined,
+    subscribe: () => () => undefined,
+    subscribeAuthorization: () => () => undefined,
+  },
+  onConnectionPathChanged: mocks.networkListener.mockReturnValue({ remove() {} }),
   partitionId: async () => "account",
 }));
 vi.mock("../../src/database/model/wire", () => ({ databaseTransport: mocks.transport }));
-vi.mock("../../src/storage/expo", () => ({ replicaStorage: { registerUnsentWork() {}, open: mocks.open } }));
+vi.mock("../../src/storage/expo", () => ({
+  replicaStorage: { registerUnsentWork() {}, open: mocks.open, initialize: async () => [] },
+  expoReplicaFiles: { root: async () => "/replicas", remove: async () => undefined },
+}));
 vi.mock("../../src/import/native", () => ({ countUnfinishedImports: async () => 0, endImports: async () => {} }));
 vi.mock("../../src/notifications/cleanup", () => ({ retireAccountNotifications: async () => {} }));
 
@@ -95,6 +111,47 @@ it("hides the native database view as soon as its account session starts ending"
       view.close();
     }
   } finally {
+    await d.close();
+  }
+});
+
+it("keeps hidden accounts from preparing covers and suspends transfers on background, network loss, or closing the last view", async () => {
+  const { canonicalOrigin, instanceId } = testIdentity;
+  const identity: AccountIdentity = { issuer: canonicalOrigin, userId: "cover-scope", instanceId };
+  const server = fakeProjection(dataset(1, 5));
+  const d = await device(server.transport);
+  mocks.open.mockResolvedValue(d.replica);
+  mocks.transport.mockReturnValue(server.transport);
+  const open = vi.spyOn(SyncEngine, "open");
+  const stop = startAccountSync();
+  try {
+    const engine = await openAccountSync(identity);
+    const suspend = vi.spyOn(engine, "suspendCoverPreparation");
+    const change = mocks.appListener.mock.lastCall?.[1];
+    const network = mocks.networkListener.mock.lastCall?.[0];
+    const allowed = open.mock.lastCall?.[1].coverPreparationAllowed;
+    expect(typeof change).toBe("function");
+    expect(typeof network).toBe("function");
+    expect(allowed?.()).toBe(false);
+    change("background");
+    expect(suspend).toHaveBeenCalledTimes(1);
+    const releaseFirst = retainCoverPreparation(identity);
+    const releaseSecond = retainCoverPreparation(identity);
+    change("active");
+    expect(allowed?.()).toBe(true);
+    network(false);
+    expect(allowed?.()).toBe(false);
+    expect(suspend).toHaveBeenCalledTimes(2);
+    network(true);
+    expect(allowed?.()).toBe(true);
+    releaseFirst();
+    expect(suspend).toHaveBeenCalledTimes(2);
+    releaseSecond();
+    expect(suspend).toHaveBeenCalledTimes(3);
+    expect(allowed?.()).toBe(false);
+  } finally {
+    open.mockRestore();
+    stop();
     await d.close();
   }
 });

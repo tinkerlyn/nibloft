@@ -180,16 +180,19 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
   const page = id ? catalog.pages.get(id) : undefined;
   const database = describeDatabaseFailure(record, page && pageTitle(page, t), t, format);
   if (database) return { ...database, canRetry: true, copyText: undefined };
-  const title = page ? pageTitle(page, t) : t("common.untitled");
+  const title = page ? pageTitle(page, t) : ("pageActionTitle" in record && record.pageActionTitle?.trim()) || t("common.untitled");
   if (Object.hasOwn(lifecycleLabels, command.type)) {
     const key = command.type as PageAction;
     return {
       title: key === "favorites.reorder" ? t("favorites.title") : title,
       label: t(lifecycleLabels[key]),
-      intent: undefined,
-      current: undefined,
-      message: t(pageActionRefusal(reason, outcome?.outcome === "refused")),
-      canRetry: false,
+      intent: command.type === "page.setIcon" ? command.payload.icon ?? t("icon.remove") :
+        "coverDraft" in record && record.coverDraft?.kind === "file" ? record.coverDraft.filename : undefined,
+      current: key === "page.setIcon" && typeof values.icon?.current === "string" ? values.icon.current : undefined,
+      message: t(record.coverPageTrashed
+        ? "mobilePageActions.coverPageTrashed"
+        : pageActionRefusal(reason === "cover_missing" && record.coverDraft?.kind === "file" ? "cover_page_unavailable" : reason, outcome?.outcome === "refused")),
+      canRetry: record.coverCanRetry === true,
       copyText: undefined,
     };
   }
@@ -399,6 +402,25 @@ function pageActionRefusal(reason: string, refused: boolean): Parameters<Transla
     case "delivery_unconfirmed_after_expiry":
     case "sidebar_delivery_unconfirmed":
       return "mobilePageActions.unconfirmed";
+    case "cover_not_image":
+      return "cover.notImage";
+    case "cover_too_large":
+      return "mobilePageActions.coverTooLarge";
+    case "cover_missing":
+      return "cover.photoNotFound";
+    case "cover_page_unavailable":
+      return "mobilePageActions.coverPageUnavailable";
+    case "cover_draft_limit":
+      return "mobilePageActions.coverUploadQuota";
+    case "cover_retry_exhausted":
+      return "mobilePageActions.coverRetryExhausted";
+    case "cover_stage_failed":
+    case "cover_local_missing":
+    case "cover_refused":
+      return "mobilePageActions.coverNotSent";
+    case "expired":
+      return "mobilePageActions.expired";
+    case "cover_unavailable":
     case "sidebar_commands_unavailable":
       return "mobileSidebar.commandUnavailable";
     default:

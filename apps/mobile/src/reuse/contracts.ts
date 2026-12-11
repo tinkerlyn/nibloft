@@ -12,6 +12,8 @@ export {
   mobileDeviceCommandBatchSchema,
   mobileDeviceDetailsInput,
   mobileSidebarCommandSchema,
+  mobilePageCommandSchema,
+  type MobilePageCommand,
   type MobileCatalogTrashedPage,
   type MobileCatalogTrashPage,
   MOBILE_DOCUMENT_VECTOR_LIMIT,

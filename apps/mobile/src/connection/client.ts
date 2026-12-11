@@ -1,3 +1,4 @@
+import { coverUploadTimeoutMs, type CoverUpload } from "./assets";
 import { emailSchema, setupInput, type SetupInput } from "../reuse/account";
 import { mobileDeviceDetailsInput } from "../reuse/contracts";
 import {
@@ -515,6 +516,14 @@ export class ConnectionClient {
     const revision = this.revisions.get(accountKey(account)) ?? 0;
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
+      postCoverImage: (query: string, file: CoverUpload, signal?: AbortSignal) =>
+        this.request<unknown>(
+          account,
+          mobileApiPrefix + "/covers/upload" + query,
+          { method: "POST", timeoutMs: coverUploadTimeoutMs(file.size), singleAttempt: true, signal },
+          { kind: "cover", upload: file },
+          revision,
+        ),
       postStagedImport: <T>(upload: StagedImport, options: Pick<RequestOptions, "signal" | "contentWrite" | "timeoutMs">) =>
         this.request<T>(
           account,

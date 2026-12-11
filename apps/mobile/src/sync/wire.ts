@@ -1,3 +1,4 @@
+import { coverPreparation } from "../page-actions/covers";
 import { mobileLibraryLinksPageSchema } from "../reuse/discovery";
 import { viewRevisionQuery } from "../database/view-config/command";
 import {
@@ -31,6 +32,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     if (response.notModified || response.data === undefined) throw new ConnectionError("malformed");
     return response.data;
   }
+  const extended = () => operations()?.catalog?.lifecycleRevisions === true || operations()?.catalog?.coverRevisions === true;
   const operations = () =>
     connection.getSnapshot().profiles.find(({ profile }) => profile.issuer === identity.issuer && profile.instanceId === identity.instanceId)?.profile
       .descriptor.operations;
@@ -65,6 +67,14 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     async viewRevisions(target, session) {
       return mobileCommandRevisionSchema.parse(await request(pinned(session), viewRevisionQuery(target)));
     },
+    supportsPageAction: (capability) => operations()?.commands?.[capability] === true,
+    lifecycleRevisions: () => operations()?.catalog?.lifecycleRevisions === true,
+    coverRevisions: () => operations()?.catalog?.coverRevisions === true,
+    prepareCover: (id, context, draft, file, signal) => coverPreparation(
+      pinned(context.session),
+      operations()?.assets?.coverUpload === true,
+      operations()?.assets?.coverGallery === true,
+    )(id, context, draft, file, signal),
     supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
     supportsPropertyCommands: () => operations()?.commands?.properties === true,
     supportsExactCellDependencies: () => operations()?.commands?.exactCellDependencies === true,
@@ -112,14 +122,14 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       return mobileCatalogSnapshotSchema.parse(await request(pinned(session), "/catalog/snapshot" + (search ? "?" + search : "")));
     },
     async catalogRevisions(ids, session) {
-      return mobileCatalogRevisionsSchema.parse(await request(pinned(session), "/catalog/revisions", { method: "POST", body: { ids } }));
+      return mobileCatalogRevisionsSchema.parse(await request(pinned(session), "/catalog/revisions", { method: "POST", body: { ids, ...(extended() && { extendedRevisions: true }) } }));
     },
     async trash(cursor, session) {
       const query = cursor ? "?cursor=" + encodeURIComponent(JSON.stringify(cursor)) : "";
       return mobileCatalogTrashPage.parse(await request(pinned(session), "/catalog/trash" + query));
     },
     async changes(input, session) {
-      return mobileCatalogChangesSchema.parse(await request(pinned(session), "/catalog/changes", { method: "POST", body: input }));
+      return mobileCatalogChangesSchema.parse(await request(pinned(session), "/catalog/changes", { method: "POST", body: { ...input, ...(extended() && { extendedRevisions: true }) } }));
     },
     commands,
     sidebarCommands: commands,

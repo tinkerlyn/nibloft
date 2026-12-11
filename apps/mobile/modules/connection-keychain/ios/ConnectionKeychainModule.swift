@@ -9,7 +9,7 @@ public final class ConnectionKeychainModule: Module {
   private let storage = ConnectionKeychain()
   private let http = ConnectionHTTP()
   private let owner = UUID()
-  private var picker: AccountFilePicker?
+  private var picker: (any UIDocumentPickerDelegate)?
   private var importPicker: ImportFilePicker?
   private var backupPicker: OperatorBackupPicker?
   private var monitor: NWPathMonitor?
@@ -142,18 +142,34 @@ public final class ConnectionKeychainModule: Module {
 
     AsyncFunction("requestMultipart") { (id: String, url: String, headers: [String: String], file: [String: String],
                                          fields: [String: String], timeoutMs: Double, promise: Promise) in
-      guard (1 ... 120_000).contains(timeoutMs) else { promise.resolve(["error": "invalid_request"]); return }
-      guard var request = ConnectionHTTP.request(url, method: "POST", headers: headers, body: nil, timeoutMs: timeoutMs) else {
-        promise.resolve(["error": "invalid_url"])
-        return
+      self.sendMultipart(id: id, url: url, headers: headers, file: file, fields: fields,
+                         timeoutMs: timeoutMs, limit: ConnectionHTTP.accountAssetLimit, promise: promise)
+    }
+
+    AsyncFunction("prepareCoverMultipart") { (file: [String: String]) -> [String: String] in
+      do {
+        let (upload, contentType) = try CoverMultipart.build(file)
+        return ["path": upload.path, "contentType": contentType]
+      } catch ImportMultipart.Failure.changedCopy {
+        return ["error": "cover_local_missing"]
+      } catch {
+        return ["error": "cover_stage_failed"]
       }
-      guard let part = ConnectionHTTP.multipart(file, fields: fields) else {
+    }
+
+    AsyncFunction("requestCoverMultipart") { (id: String, url: String, headers: [String: String], path: String, contentType: String,
+                                              timeoutMs: Double, promise: Promise) in
+      guard (1 ... 900_000).contains(timeoutMs),
+        var request = ConnectionHTTP.request(url, method: "POST", headers: headers, body: nil, timeoutMs: timeoutMs) else {
         promise.resolve(["error": "invalid_request", "delivery": "unsent"])
         return
       }
-      request.setValue(part.contentType, forHTTPHeaderField: "Content-Type")
-      request.httpBody = part.body
-      self.http.start(id: id, request: request, limit: ConnectionHTTP.accountAssetLimit) { promise.resolve($0) }
+      request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+      let upload = URL(fileURLWithPath: path)
+      self.http.start(id: id, request: request, limit: ConnectionHTTP.accountAssetLimit, upload: upload) { result in
+        try? FileManager.default.removeItem(at: upload)
+        promise.resolve(result)
+      }
     }
 
     AsyncFunction("pickAccountFile") { (mimeTypes: [String], promise: Promise) in
@@ -163,6 +179,23 @@ public final class ConnectionKeychainModule: Module {
         return
       }
       let picker = AccountFilePicker { [weak self] result in
+        self?.picker = nil
+        promise.resolve(result)
+      }
+      self.picker = picker
+      let controller = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+      controller.delegate = picker
+      presenter.present(controller, animated: true)
+    }.runOnQueue(.main)
+
+    AsyncFunction("pickCoverImage") { (path: String, limit: Int, promise: Promise) in
+      let types = CoverMultipart.types.keys.compactMap { UTType(filenameExtension: $0) }
+      guard (1 ... CoverMultipart.limit).contains(limit), !types.isEmpty, self.picker == nil, self.importPicker == nil,
+        let presenter = self.appContext?.utilities?.currentViewController() else {
+        promise.resolve(["error": "invalid_request"])
+        return
+      }
+      let picker = CoverImagePicker(path: path, limit: limit) { [weak self] result in
         self?.picker = nil
         promise.resolve(result)
       }
@@ -228,6 +261,22 @@ public final class ConnectionKeychainModule: Module {
     }
 
     AsyncFunction("cancelRequest") { (id: String) in self.http.cancel(id) }
+  }
+
+  private func sendMultipart(id: String, url: String, headers: [String: String], file: [String: String],
+                             fields: [String: String], timeoutMs: Double, limit: Int, promise: Promise) {
+    guard (1 ... 120_000).contains(timeoutMs) else { promise.resolve(["error": "invalid_request"]); return }
+    guard var request = ConnectionHTTP.request(url, method: "POST", headers: headers, body: nil, timeoutMs: timeoutMs) else {
+      promise.resolve(["error": "invalid_url"])
+      return
+    }
+    guard let part = ConnectionHTTP.multipart(file, fields: fields, limit: limit) else {
+      promise.resolve(["error": "invalid_request", "delivery": "unsent"])
+      return
+    }
+    request.setValue(part.contentType, forHTTPHeaderField: "Content-Type")
+    request.httpBody = part.body
+    http.start(id: id, request: request, limit: ConnectionHTTP.accountAssetLimit) { promise.resolve($0) }
   }
 
   private func stopMonitor() {

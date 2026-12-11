@@ -1,7 +1,7 @@
 import { Share } from "react-native";
 import { expoReplicaFiles } from "../../storage/expo";
 import { child } from "../../storage/layout";
-import type { RecoveryIntent, RecoveryJournal } from "./flow";
+import type { RecoveryFile, RecoveryIntent, RecoveryJournal } from "./flow";
 
 export function fileJournal(key: string): RecoveryJournal {
   const path = async () => child(await expoReplicaFiles.root(), "recovery-" + key + ".json");
@@ -26,7 +26,7 @@ export function fileJournal(key: string): RecoveryJournal {
   };
 }
 
-export async function shareWork(content: string): Promise<boolean> {
+export async function shareWork(content: string, files: readonly RecoveryFile[] = []): Promise<boolean> {
   const root = child(await expoReplicaFiles.root(), "recovery-exports");
   await expoReplicaFiles.mkdir(root, true);
   const directory = child(root, expoReplicaFiles.randomId());
@@ -34,6 +34,12 @@ export async function shareWork(content: string): Promise<boolean> {
   const file = child(directory, "Nibloft-unsent-work.txt");
   try {
     await expoReplicaFiles.writeText(file, content, true);
+    for (const attachment of files) {
+      const copy = child(directory, attachment.name);
+      await expoReplicaFiles.copy(attachment.path, copy, true);
+      const result = await Share.share({ url: "file://" + encodeURI(copy) });
+      if (result.action !== Share.sharedAction) return false;
+    }
     const result = await Share.share({ url: "file://" + encodeURI(file) });
     return result.action === Share.sharedAction;
   } finally {

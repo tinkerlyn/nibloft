@@ -69,6 +69,7 @@ export class Replica {
   #inCallback = false;
   #callbackViolation?: ReplicaError;
   #closed = false;
+  #lifetime = new AbortController();
   #deleting = false;
   #activeReader?: ReaderState;
   #restoreStatus: RestoreStatus;
@@ -98,6 +99,10 @@ export class Replica {
 
   get installMarkerLost(): boolean {
     return this.#restoreStatus.installMarkerLost;
+  }
+
+  get closeSignal(): AbortSignal {
+    return this.#lifetime.signal;
   }
 
   /** Private, account-scoped files owned by a feature. */
@@ -364,6 +369,7 @@ export class Replica {
   /** Manager only. Stops new admissions, then drains queued reads/writes before releasing the file lease. */
   [shutdownReplica](): Promise<void> {
     this.#closed = true;
+    this.#lifetime.abort();
     this.#shutdown ??= (async () => {
       // Accepted file jobs may still need to publish their registry transaction.
       await this.#blobOperations.drain();
@@ -429,6 +435,36 @@ export class Replica {
     );
   }
 
+  /** A picker copy is disposable until its feature commits a publication. */
+  createAuthoredFile(): Promise<{ id: string; path: string }> {
+    return this.#blob(() => this.#file(async () => {
+      const id = this.#files.randomId();
+      const path = this.#stage(id);
+      await this.#files.create(path + ".provisional", true);
+      await this.#files.sync(this.#layout.staging);
+      await this.#files.create(path, true);
+      return { id, path };
+    }));
+  }
+
+  async hasProvisionalStage(id: string): Promise<boolean> {
+    return !this.#closed && (await this.#file(() => this.#files.exists(this.#stage(id) + ".provisional"))) && !this.#closed;
+  }
+
+  /** The picker owns this copy until it becomes eligible for publication, even after the replica closes. */
+  async discardPickerStage(id: string): Promise<void> {
+    const path = this.#stage(id);
+    await this.#file(async () => {
+      await this.#files.remove(path);
+      await this.#files.remove(path + ".provisional");
+    });
+  }
+
+  async authoredUploadSource(hash: string) {
+    const path = await this.originalPath(hash);
+    return path ? { path, temporaryDirectory: this.#layout.caches } : undefined;
+  }
+
   async appendStaging(id: string, bytes: Uint8Array): Promise<void> {
     const path = this.#stage(id);
     return this.#blob(async () => {
@@ -449,6 +485,7 @@ export class Replica {
       this.#file(async () => {
         await this.#files.remove(path);
         await this.#files.remove(this.#authoredStage(id));
+        await this.#files.remove(path + ".provisional");
       }),
     );
   }
@@ -475,7 +512,7 @@ export class Replica {
           }
         }
         for (const file of await this.#files.list(this.#layout.staging)) {
-          if (file.endsWith(".authored")) continue;
+          if (file.endsWith(".authored") || file.endsWith(".provisional")) continue;
           if (!stagingId.test(file) || !(await this.#files.exists(this.#authoredStage(file)))) {
             await this.#files.remove(child(this.#layout.staging, file));
           }
@@ -499,6 +536,7 @@ export class Replica {
     await this.#file(async () => {
       await this.#files.remove(this.#stage(id));
       await this.#files.remove(this.#authoredStage(id));
+      await this.#files.remove(this.#stage(id) + ".provisional");
     });
     await this.#enqueue(this.#writes, () =>
       this.#write((tx) =>
@@ -510,25 +548,65 @@ export class Replica {
   /** Called under the startup lease, before a handle is exposed. */
   async [reconcilePublications](): Promise<void> {
     const leftovers = await this.#file(() => this.#files.list(this.#layout.staging));
-    for (const name of leftovers) {
-      if (/^\.[a-f0-9]{32}\.publish$/.test(name)) await this.#file(() => this.#files.remove(child(this.#layout.staging, name)));
-    }
     const rows = await this.#writer.all<{ stage_id: string; hash: string; size: number }>(
       `SELECT p.stage_id, p.hash, b.size FROM replica_blob_publications p JOIN replica_blobs b ON b.hash = p.hash`,
     );
+    const registered = new Set((await this.#writer.all<{ hash: string }>("SELECT hash FROM replica_blobs")).map(({ hash }) => hash));
+    const publications = new Set(rows.map(({ stage_id }) => stage_id));
+    const names = new Set(leftovers);
+    const bare = leftovers.filter((id) => stagingId.test(id) && !names.has(id + ".authored") && !names.has(id + ".provisional"));
+    const modifiedAt = this.#files.modifiedAt?.bind(this.#files);
+    const referenced = new Set(publications);
+    if (bare.length && modifiedAt) {
+      const tables = new Set((await this.#writer.all<{ name: string }>("SELECT name FROM sqlite_schema WHERE type = 'table'")).map(({ name }) => name));
+      for (const [table, column] of [["download_assets", "stage"], ["sync_page_staging", "stage_id"], ["page_cover_drafts", "upload_id"]] as const) {
+        if (!tables.has(table)) continue;
+        for (const { id } of await this.#writer.all<{ id: string }>(`SELECT ${column} AS id FROM ${table} WHERE ${column} IS NOT NULL`)) referenced.add(id);
+      }
+    }
+    for (const name of leftovers) {
+      if (/^\.[a-f0-9]{32}\.publish$/.test(name)) await this.#file(() => this.#files.remove(child(this.#layout.staging, name)));
+    }
     for (const row of rows) {
       const original = this.#original(row.hash);
       const staged = this.#stage(row.stage_id);
       if (await this.#file(() => this.#files.exists(staged))) {
-        if (!(await this.#file(() => this.#files.exists(original)))) continue;
-        const verified = await this.#file(() => this.#files.digest(original));
-        if (verified.hash !== row.hash || verified.size !== row.size) continue;
+        const verified = await this.#file(async () => (await this.#files.exists(original)) ? this.#files.digest(original) : undefined);
+        if (verified?.hash !== row.hash || verified.size !== row.size) {
+          // The committed stage is still the recoverable input if its original is damaged.
+          await this.#file(() => this.#files.remove(staged + ".provisional"));
+          continue;
+        }
       }
       await this.#clearPublication(row.stage_id, row.hash);
     }
+    for (const name of leftovers) {
+      const id = name.slice(0, 32);
+      if (/^[a-f0-9]{32}\.provisional$/.test(name) && !publications.has(id)) await this.discardStaging(id);
+    }
+    await this.#file(async () => {
+      if (modifiedAt) {
+        const cutoff = Date.now() - 86_400_000;
+        for (const id of bare) {
+          if (referenced.has(id)) continue;
+          const path = this.#stage(id);
+          if (await modifiedAt(path) < cutoff) await this.#files.remove(path);
+        }
+      }
+      for (const directory of [this.#layout.originals, this.#layout.authored]) {
+        for (const name of await this.#files.list(directory)) {
+          if (originalHash.test(name) && !registered.has(name)) await this.#files.remove(child(directory, name));
+        }
+      }
+    });
   }
 
-  async publishBlob(id: string, manifest: BlobManifest, commit?: (tx: WriteTransaction, fingerprint?: FileFingerprint) => Task<void>): Promise<void> {
+  async publishBlob(
+    id: string,
+    manifest: BlobManifest,
+    commit?: (tx: WriteTransaction, fingerprint?: FileFingerprint) => Task<void>,
+    options?: { onCleanupError: (error: unknown) => void },
+  ): Promise<void> {
     const staged = this.#stage(id);
     const { hash, size, owner, pendingUploadId, hold } = manifest;
     const original = this.#original(hash);
@@ -619,7 +697,14 @@ export class Replica {
           }
         }),
       );
-      if (hasStage || publication) await this.#clearPublication(id, hash);
+      if (hasStage || publication) {
+        try {
+          await this.#clearPublication(id, hash);
+        } catch (error) {
+          if (!options) throw error;
+          options.onCleanupError(error);
+        }
+      }
     });
   }
 

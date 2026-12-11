@@ -120,6 +120,24 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
   yield* schedulePurge(tx, "cache", "");
 }
 
+export function* purgeConfirmedPermanentDelete(tx: WriteTransaction, id: string, now: number): Task<void> {
+  const pages = yield* tx.all<{ id: string }>(
+    `WITH RECURSIVE descendants(id) AS (
+      SELECT ? UNION SELECT json_extract(frame, '$.id') FROM sync_frames JOIN descendants ON json_extract(frame, '$.parentId') = descendants.id
+    ) SELECT id FROM descendants`,
+    [id],
+  );
+  for (const page of pages) {
+    yield* tx.run(
+      { table: "page_cover_drafts", key: page.id },
+      `DELETE FROM page_cover_drafts WHERE command_id IN (
+        SELECT id FROM sync_outbox WHERE json_extract(command, '$.type') = 'page.setCover' AND json_extract(command, '$.payload.id') = ?
+      )`, [page.id],
+    );
+    yield* purgePage(tx, page.id, true, now, pages.length > 1);
+  }
+}
+
 export async function finishFilePurges(replica: Replica) {
   await finishSearchPurges(replica);
   const jobs = await replica.read<FilePurge>("SELECT kind, id FROM sync_file_purges ORDER BY kind, id");
@@ -204,6 +222,13 @@ export async function replaceCatalog(
       ]);
       yield* fencePersonal(tx);
     }
+    if (replica.restoredFromBackup) {
+      // The backup may predate a receipt observed by the previous installation, even on the same session.
+      yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET state = 'not_sent', receipt_visible = 0,
+        reason = CASE WHEN wire_command IS NOT NULL AND receipt IS NULL THEN 'delivery_unconfirmed_after_reset' ELSE 'edit_base_requires_review' END
+        WHERE state IN ('queued', 'sent') AND json_extract(command, '$.type') IN
+          ('page.deletePermanently', 'page.setIcon', 'page.setCover', 'row.duplicate')`);
+    }
     const departed = yield* tx.all<{ frame: string }>("SELECT frame FROM space_departed_pages");
     const hidden = new Set(departed.map(({ frame }) => (JSON.parse(frame) as { id: string }).id));
     const previousFrames = yield* readFrames(tx);
@@ -237,7 +262,10 @@ export async function replaceCatalog(
 
 function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
   // Database and personal receipts are covered by their own projections.
-  const other = `(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR ${viewCommandSql} OR ${propertyCommandSql}
+  const other = `(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR (json_extract(command, '$.type') = 'page.deletePermanently' AND EXISTS (
+      SELECT 1 FROM sync_frames, json_each(frame, '$.trash.pages') AS entry
+      WHERE sync_frames.key = 'sidebar' AND json_extract(entry.value, '$.id') = json_extract(command, '$.payload.id')
+    )) OR ${viewCommandSql} OR ${propertyCommandSql}
     OR json_extract(command, '$.type') GLOB 'savedSearch.*'
     OR json_extract(effect, '$.personal.pageId') IS NOT NULL)`;
   yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE state = 'applied' AND NOT ${other}`);

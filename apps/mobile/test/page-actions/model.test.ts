@@ -2,7 +2,15 @@ import { projectPageActions } from "../../src/page-actions/projection";
 import { describeNotSent } from "../../src/sidebar/notSent";
 import type { Entry } from "../../src/sync/outbox";
 import { describe, expect, it } from "vitest";
-import { headerMenu, lifecycleMenu, lifecycleMessages, moveFavorite, offersPageAction, trashUnavailableMessage } from "../../src/page-actions/model";
+import {
+  canDuplicateRow,
+  headerMenu,
+  lifecycleMenu,
+  lifecycleMessages,
+  moveFavorite,
+  offersPageAction,
+  trashUnavailableMessage,
+} from "../../src/page-actions/model";
 import { tIn } from "../../src/reuse/i18n";
 import type { Translate } from "../../src/sidebar/model";
 import type { PageFrame } from "../../src/sync/types";
@@ -120,11 +128,64 @@ it("describes a refused change and its failed prerequisite with the correct mess
     ).message;
   expect(held("dependency_failed")).toBe("An earlier change this depended on was refused.");
   expect(held("validation", { id: favorite.id, outcome: "refused", reason: "validation", message: "Failed" })).toBe("The server refused this change.");
-  expect(held("expired")).toBe("This change couldn’t be saved.");
+  expect(held("expired")).toBe("This change expired before it could be sent.");
   expect(t(lifecycleMessages.refreshTrash)).toBe("Trash changed on the server. Refresh it and try again.");
 });
 
 it("asks to connect once when Trash has no offline catalog", () => {
   expect(t(trashUnavailableMessage(false))).toBe("Connect to the server once to load Trash.");
   expect(trashUnavailableMessage(true)).toBe("common.loading");
+});
+
+const appearance = { commands: { setIcon: true, setCover: true, duplicateRow: true } } as const;
+
+it("offers icon and cover only with the separately advertised capabilities", () => {
+  expect(ids(headerMenu(options, undefined, { commands: { setCover: true } }))).toContain("page.setCover");
+  expect(ids(headerMenu(options, undefined, { commands: { setCover: true } }))).not.toContain("page.setIcon");
+  expect(ids(headerMenu(options, undefined, { commands: { setIcon: true } }))).toContain("page.setIcon");
+  expect(ids(headerMenu(options, undefined, { commands: { setIcon: true } }))).not.toContain("page.setCover");
+});
+
+it("uses the browser's lock and role rule for appearance", () => {
+  expect(ids(headerMenu({ ...options, page: { ...page, role: "editor" } }, undefined, appearance))).toEqual(
+    expect.arrayContaining(["page.setCover", "page.setIcon"]),
+  );
+  for (const blocked of [
+    { ...page, role: "viewer" as const },
+    { ...page, locked: true },
+  ]) {
+    const menu = ids(headerMenu({ ...options, page: blocked }, undefined, appearance));
+    expect(menu).not.toContain("page.setIcon");
+    expect(menu).not.toContain("page.setCover");
+  }
+  expect(ids(headerMenu({ ...options, page: { ...page, locked: true } }, undefined, appearance))).toContain("move");
+});
+
+it("matches browser appearance options on Home, databases and typed surfaces", () => {
+  const home = ids(headerMenu({ ...options, home: true }, undefined, appearance));
+  expect(home).not.toContain("page.setIcon");
+  expect(home).not.toContain("page.setCover");
+  const typed = ids(headerMenu({ ...options, page: { ...page, pageType: "notebook" } }, undefined, appearance));
+  expect(typed).toContain("page.setIcon");
+  expect(typed).not.toContain("page.setCover");
+  const database = ids(headerMenu({ ...options, page: { ...page, kind: "database" } }, undefined, appearance));
+  expect(database).toContain("page.setCover");
+});
+
+it("uses database editor rights and the browser's enabled row types, including unlocked or locked sources", () => {
+  const database = { ...page, kind: "database" as const, role: "editor" as const, locked: true };
+  const row = { ...page, kind: "row" as const, role: "viewer" as const, pageType: "file", locked: true };
+  expect(canDuplicateRow(true, database, row, ["file"])).toBe(true);
+  expect(canDuplicateRow(false, database, row, ["file"])).toBe(false);
+  expect(canDuplicateRow(true, { ...database, role: "viewer" }, row, ["file"])).toBe(false);
+  expect(canDuplicateRow(true, { ...database, kind: "page" }, row, ["file"])).toBe(false);
+  expect(canDuplicateRow(true, database, row, ["document"])).toBe(false);
+  expect(ids(headerMenu({ ...options, page: row }, database, appearance))).toContain("row.duplicate");
+});
+
+it("requires both the shared Move rule and rights to organise the source space", () => {
+  expect(ids(lifecycleMenu({ ...options, editable: false }))).not.toContain("move");
+  expect(ids(lifecycleMenu({ ...options, page: { ...page, role: "editor" } }))).not.toContain("move");
+  expect(ids(lifecycleMenu({ ...options, page: { ...page, kind: "row" } }))).not.toContain("move");
+  expect(ids(lifecycleMenu(options))).toContain("move");
 });

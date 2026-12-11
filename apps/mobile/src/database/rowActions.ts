@@ -1,5 +1,5 @@
 import { ActionSheetIOS, Alert } from "react-native";
-import type { CellValue, DatabaseProperty } from "../reuse/database";
+import type { CellValue, DatabaseProperty, DatabaseRow } from "../reuse/database";
 import type { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { createReason, reorderReason } from "./cells/core/value";
 import type { RelatedRowDraft, ViewInfo, ViewRow } from "./model";
@@ -11,6 +11,7 @@ export type RowActions = {
   create(after?: string, group?: string): Promise<void>;
   commit(rowId: string, prop: DatabaseProperty, value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[]): Promise<void>;
   canEdit(rowId: string): boolean;
+  duplicate?: (row: DatabaseRow) => (() => void) | undefined;
   retainDraft?: () => () => void;
   draft?: (rowId: string, propertyId: string) => CellDraftSlot | undefined;
 };
@@ -27,12 +28,14 @@ export function rowMenu(
   editTitle?: MenuAction,
 ) {
   const { id } = row.row;
+  const duplicate = actions.duplicate?.(row.row);
   const createDisabled = createReason(info);
   const reorderDisabled = reorderReason(info);
   const items: MenuItem[] = [
     { label: t("database.openFull"), run: () => actions.open(id) },
     { label: t("mobileDatabase.openInspector"), run: () => actions.inspect(id) },
     ...(editTitle ? [editTitle] : []),
+    ...(duplicate ? [{ label: t("page.duplicate"), run: duplicate }] : []),
     {
       label: t("table.addRowBelow"),
       disabled: !!createDisabled,

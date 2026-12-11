@@ -1,6 +1,6 @@
 import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash } from "node:crypto";
-import { mkdtemp, stat } from "node:fs/promises";
+import { mkdtemp, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -342,6 +342,7 @@ describe("migrations", () => {
       { id: 1101, owner: "A02", checksum: "370615aeb8ac7a007ce3ecb50099337382613081dea7caf7ad68d822b5d351e3" },
       { id: 103, owner: "R02", checksum: "9ca0025952ba6b3fb2b357592b34a282d9aac47b02eed0d308f4115de68e7f65" },
       { id: 801, owner: "Discovery", checksum: "2f60721024885b7c825bad3da4264ee1a0b91d771373a5083800bd3aff7d4545" },
+      { id: 202, owner: "R03", checksum: "7c1c06139809b1d3c994d82da6b8695824743d904845dc62492c52f3d204c57c" },
     ]);
   });
 
@@ -607,6 +608,83 @@ describe("FTS", () => {
 });
 
 describe("publication recovery", () => {
+  test("keeps a committed publication's authored stage when its original is damaged", async () => {
+    const { files } = await fixture();
+    const bytes = new TextEncoder().encode("Recoverable cover bytes");
+    const hash = sha(bytes);
+    let stagePath = "";
+    const store = await new ReplicaManager(nodeSql, {
+      ...files,
+      async remove(path) {
+        if (path === stagePath) throw new Error("Cleanup interrupted");
+        await files.remove(path);
+      },
+    }).open(identity);
+    const stage = await store.createAuthoredFile();
+    stagePath = stage.path;
+    await store.appendStaging(stage.id, bytes);
+    await expect(store.publishBlob(stage.id, { hash, size: bytes.length, owner: "cover", pendingUploadId: stage.id })).rejects.toThrow();
+    const original = await store.originalPath(hash);
+    expect(original).not.toBeNull();
+    await writeFile(original!, new Uint8Array(bytes.length));
+    await store.close();
+
+    const reopened = await new ReplicaManager(nodeSql, files).open(identity);
+    expect(await reopened.read("SELECT stage_id, hash FROM replica_blob_publications")).toEqual([{ stage_id: stage.id, hash }]);
+    expect(await reopened.stagingSize(stage.id)).toBe(bytes.length);
+    expect(new Uint8Array(await readFile(stage.path))).toEqual(bytes);
+    expect(await reopened.countAuthoredStaging()).toBe(1);
+    await reopened.close();
+  });
+
+  test("sweeps only day-old bare staging files without download or draft references", async () => {
+    const { files } = await fixture();
+    const store = await new ReplicaManager(nodeSql, files).open(identity);
+    const [download, draft, orphan, recent] = await Promise.all(Array.from({ length: 4 }, () => store.createStaging()));
+    const staging = (id: string) => join(store.accountDirectory, "staging", id);
+    for (const id of [download!, draft!, orphan!]) {
+      const before = new Date(Date.now() - 172_800_000);
+      await utimes(staging(id), before, before);
+    }
+    await store.write(function* (tx) {
+      yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages(page_id, kind, generation) VALUES ('page', 'document', 'generation')");
+      yield* tx.run({ table: "download_assets" }, "INSERT INTO download_assets(page_id, asset_id, size, stage) VALUES ('page', 'asset', 1, ?)", [download!]);
+      yield* tx.run({ table: "sync_outbox" }, "INSERT INTO sync_outbox(id, command, effect, generation, session, state) VALUES ('draft', '{}', '{}', 'generation', 'session', 'queued')");
+      yield* tx.run({ table: "page_cover_drafts" }, "INSERT INTO page_cover_drafts(command_id, upload_id) VALUES ('draft', ?)", [draft!]);
+    });
+    const paths = [download!, draft!, orphan!, recent!].map(staging);
+    await store.close();
+    const reopened = await new ReplicaManager(nodeSql, files).open(identity);
+    expect(await Promise.all(paths.map((path) => files.exists(path)))).toEqual([true, true, false, true]);
+    await reopened.close();
+  });
+
+  test("leaves provisional copies and orphan originals alone when startup cannot read their registry", async () => {
+    const { files } = await fixture();
+    const store = await new ReplicaManager(nodeSql, files).open(identity);
+    const stage = await store.createAuthoredFile();
+    const bytes = new TextEncoder().encode("Interrupted publication");
+    await store.appendStaging(stage.id, bytes);
+    const original = join(store.accountDirectory, "originals", sha(bytes));
+    await writeFile(original, bytes);
+    await store.close();
+    const unreadable: SqlDriver = {
+      ...nodeSql,
+      async open(directory) {
+        const db = await nodeSql.open(directory);
+        return { ...db, all: async (sql, args) => {
+          if (sql === "SELECT hash FROM replica_blobs") throw new ReplicaError("busy", "Registry busy");
+          return await db.all(sql, args);
+        } };
+      },
+    };
+    const warnings: unknown[] = [];
+    const reopened = await new ReplicaManager(unreadable, files, replicaMigrations, { onPublicationCleanupError: (error) => warnings.push(error) }).open(identity);
+    expect(warnings).toMatchObject([{ code: "busy" }]);
+    expect(await Promise.all([stage.path, stage.path + ".provisional", original].map((path) => files.exists(path)))).toEqual([true, true, true]);
+    await reopened.close();
+  });
+
   test.each(["clone", "rename", "owner", "commit", "committed", "remove-stage", "removed-stage"] as const)(
     "reconciles an interruption at %s without losing authored bytes",
     async (point) => {

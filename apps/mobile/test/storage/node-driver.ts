@@ -118,6 +118,7 @@ export function nodeFiles(root: string): ReplicaFiles & { invalidate(): void } {
       await sync(dirname(path));
     },
     size: async (path) => (await lstat(path)).size,
+    modifiedAt: async (path) => (await lstat(path)).mtimeMs,
   async fingerprint(path) {
     const info = await lstat(path, { bigint: true });
     if (!info.isFile()) throw new Error("Expected a regular original");

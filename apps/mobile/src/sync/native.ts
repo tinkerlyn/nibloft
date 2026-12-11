@@ -31,6 +31,7 @@ type Slot = {
   queue: Queue;
   timer?: ReturnType<typeof setTimeout>;
   ending: boolean;
+  coverUsers: number;
 };
 
 type RecoveryNotice = { identity: AccountIdentity; unfinishedImports?: number; phase: "choice" | "confirm" | "reauth" | "deferred" };
@@ -49,6 +50,7 @@ function slotFor(identity: AccountIdentity): Slot {
       recovery: partitionId(identity).then((partition) => new AccountRecovery(replicaStorage, replicaIdentity(identity), fileJournal(partition))),
       queue: new Queue(),
       ending: false,
+      coverUsers: 0,
     };
     slots.set(key, slot);
   }
@@ -80,6 +82,14 @@ export function subscribeRecovery(listener: () => void) {
 
 export const nativePageId = randomUUID;
 
+export function retainCoverPreparation(identity: AccountIdentity) {
+  const slot = slotFor(identity);
+  if (++slot.coverUsers === 1 && foreground && available) updateAccount(identity, slot.state ?? "online");
+  return () => {
+    if (--slot.coverUsers === 0) slot.engine?.suspendCoverPreparation();
+  };
+}
+
 export async function openAccountSync(identity: AccountIdentity): Promise<SyncEngine> {
   const slot = slotFor(identity);
   if (
@@ -101,6 +111,8 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       transport: connectionTransport(connection, identity),
       digest: async (value) => new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new TextEncoder().encode(value))),
       randomBytes: (length) => getRandomValues(new Uint8Array(length)),
+      coverPreparationAllowed: () => foreground && available && !slot.ending && slot.coverUsers > 0,
+      coverPreparationFinished: () => updateAccount(identity, slot.state ?? "online"),
     });
     const engine = slot.engine;
     const canRead = () => !slot.ending && slot.engine === engine;
@@ -248,7 +260,7 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
       const engine = await openAccountSync(identity);
       const result = await (justSignedIn ? engine.signedIn() : engine.sync());
       if (slot.ending || !foreground) return;
-      if (result.phase === "idle") {
+      if (result.phase === "idle" || (result.phase === "retry" && result.reason === "cover_preparation")) {
         slot.database?.setClock();
         void slot.database?.refreshFollowed().catch(() => undefined);
       }
@@ -286,12 +298,15 @@ export function startAccountSync() {
     if (foreground) {
       void replicaStorage.initialize().catch(() => undefined);
       check(false);
-    }
+    } else for (const slot of slots.values()) slot.engine?.suspendCoverPreparation();
   });
   const network = onConnectionPathChanged((connected) => {
     available = connected;
     if (connected) check(false);
-    else for (const slot of slots.values()) slot.engine?.libraryLinks?.stop();
+    else for (const slot of slots.values()) {
+      slot.engine?.suspendCoverPreparation();
+      slot.engine?.libraryLinks?.stop();
+    }
   });
   void expoReplicaFiles
     .root()
@@ -307,6 +322,9 @@ export function startAccountSync() {
     authorize();
     app.remove();
     network.remove();
-    for (const slot of slots.values()) clearTimeout(slot.timer);
+    for (const slot of slots.values()) {
+      clearTimeout(slot.timer);
+      slot.engine?.suspendCoverPreparation();
+    }
   };
 }

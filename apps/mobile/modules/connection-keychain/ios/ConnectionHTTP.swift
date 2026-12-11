@@ -230,14 +230,13 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
   static let accountAssetLimit = 2 * 1024 * 1024
 
-  static func multipart(_ file: [String: String], fields: [String: String]) -> (body: Data, contentType: String)? {
+  static func multipart(_ file: [String: String], fields: [String: String], limit: Int) -> (body: Data, contentType: String)? {
     let boundary = UUID().uuidString
     func validName(_ value: String) -> Bool {
       !value.isEmpty && value.utf8.count <= 200 && !value.unicodeScalars.contains {
         CharacterSet.controlCharacters.contains($0) || $0 == "\"" || $0 == "\\"
       }
     }
-    let limit = accountAssetLimit
     guard let name = file["filename"], validName(name),
       let type = file["contentType"], type.range(of: #"^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$"#, options: .regularExpression) != nil,
       let encoded = file["base64"], encoded.utf8.count <= (limit + 2) / 3 * 4,

@@ -3,10 +3,11 @@ import type { Entry } from "../sync/outbox";
 import type { PageFrame } from "../sync/types";
 import { isFavoriteCommand } from "./commands";
 
-type PageActionEntry = Pick<Entry, "command" | "state" | "receipt" | "receipt_visible">;
+type PageActionEntry = Pick<Entry, "command" | "state" | "receipt" | "receipt_visible"> & Partial<Pick<Entry, "effect" | "wire_command">>;
 
 const visible = (entry: PageActionEntry) =>
-  entry.receipt?.outcome !== "refused" && (entry.state === "queued" || entry.state === "sent" || (entry.state === "applied" && entry.receipt_visible));
+  (entry.receipt?.outcome !== "refused" || (entry.command.type === "page.deletePermanently" && entry.receipt.reason === "target_deleted")) &&
+  (entry.state === "queued" || entry.state === "sent" || (entry.state === "applied" && entry.receipt_visible));
 
 export function projectPageActions(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, entries: PageActionEntry[]) {
   const favoriteIds = new Set(
@@ -18,7 +19,11 @@ export function projectPageActions(frames: MobileCatalogEntry[], pages: Map<stri
   const sidebar = frames.find((entry) => entry.type === "sidebar");
   const trash = sidebar?.trash;
   const restoring = new Set<string>();
+  const deleted = new Set<string>();
+  const cancellable = new Set<string>();
+  const deleting = new Map<string, NonNullable<Entry["effect"]["permanentDelete"]>>();
   const trashed = new Set<string>();
+  const pendingRowCopies: { id: string; databaseId: string; title: string }[] = [];
   for (const entry of entries) {
     if (!visible(entry)) continue;
     const { command } = entry;
@@ -43,6 +48,14 @@ export function projectPageActions(frames: MobileCatalogEntry[], pages: Map<stri
       trashed.add(command.payload.id);
     } else if (command.type === "page.restore") {
       restoring.add(command.payload.id);
+    } else if (command.type === "row.duplicate" && !pages.has(command.payload.copyId) && pages.has(command.payload.databaseId)) {
+      pendingRowCopies.push({ id: command.payload.copyId, databaseId: command.payload.databaseId, title: entry.effect?.rowCopyTitle ?? "" });
+    } else if (command.type === "page.deletePermanently") {
+      if (entry.state === "applied") deleted.add(command.payload.id);
+      else if (entry.effect?.permanentDelete) {
+        deleting.set(command.payload.id, entry.effect.permanentDelete);
+        if (entry.state === "queued" && !entry.wire_command) cancellable.add(command.payload.id);
+      }
     }
   }
 
@@ -68,8 +81,13 @@ export function projectPageActions(frames: MobileCatalogEntry[], pages: Map<stri
   }
   return {
     pendingTrash,
+    pendingRowCopies,
+    deleting: [...deleting.values()].filter((page) => spaceIds.has(page.workspaceId)),
+    deleted: [...deleted],
+    cancellable: [...cancellable],
     trashed,
     favorites: [...favoriteIds].flatMap((id) => pages.get(id) ?? []),
-    sidebar: sidebar && trash ? { ...sidebar, trash: { ...trash, pages: trash.pages.filter((page) => !restoring.has(page.id)) } } : sidebar,
+    sidebar:
+      sidebar && trash ? { ...sidebar, trash: { ...trash, pages: trash.pages.filter((page) => !restoring.has(page.id) && !deleted.has(page.id)) } } : sidebar,
   };
 }

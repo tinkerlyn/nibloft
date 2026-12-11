@@ -1,4 +1,4 @@
-import { MOBILE_CATALOG_MAX_LIMIT, type MobileCommandOutcome } from "../reuse/contracts";
+import { MOBILE_CATALOG_MAX_LIMIT, type MobileCatalogTrashedPage, type MobileCommandOutcome } from "../reuse/contracts";
 import { canEditPageTitle } from "../reuse/sidebar";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { readCatalogState, readFrames } from "../sync/catalog";
@@ -35,16 +35,25 @@ function location(page: PageFrame) {
 export function* saveDeltaRevisions(tx: WriteTransaction, batch: CompleteChanges, session: string): Task<void> {
   const context = { session, generation: batch.watermark.incarnation };
   for (const change of batch.changes) {
-    if (change.type !== "upsert" || change.entry.type !== "page" || !change.revisions) continue;
+    if (change.type !== "upsert") continue;
     const { entry, revisions } = change;
-    const savedLocation =
-      entry.locked && entry.role === "full" && !revisions.location ? (yield* readRevision(tx, entry.id))?.target.fields.location : undefined;
+    if (entry.type === "sidebar" && change.trashRevisions) {
+      for (const page of entry.trash?.pages ?? []) {
+        const revision = change.trashRevisions[page.id];
+        if (revision) yield* saveLifecycle(tx, context, page.id, Date.parse(page.deletedAt), revision);
+      }
+    }
+    if (entry.type !== "page" || !revisions) continue;
+    if (revisions.lifecycle) yield* saveLifecycle(tx, context, entry.id, null, revisions.lifecycle);
+    const saved = (yield* readRevision(tx, entry.id))?.target.fields;
+    const savedLocation = entry.locked && entry.role === "full" ? saved?.location : undefined;
     const locationField = revisions.location
       ? { value: location(entry), revision: revisions.location }
       : savedLocation && equalValue(savedLocation.value, location(entry))
         ? savedLocation
         : undefined;
-    if (!revisions.title && !revisions.icon && !locationField) continue;
+    // Cover values are not in catalog frames. Keep one only if its signed proof still matches.
+    const cover = saved?.cover && saved.cover.revision === revisions.cover ? saved.cover : undefined;
     yield* saveRevision(tx, entry.id, {
       ...context,
       editVersion: entry.editVersion,
@@ -54,10 +63,17 @@ export function* saveDeltaRevisions(tx: WriteTransaction, batch: CompleteChanges
           ...(revisions.title && { title: { value: entry.title, revision: revisions.title } }),
           ...(revisions.icon && { icon: { value: entry.icon, revision: revisions.icon } }),
           ...(locationField && { location: locationField }),
+          ...(cover && { cover }),
         },
       },
     });
   }
+}
+
+function* saveLifecycle(tx: WriteTransaction, context: CommandContext, id: string, value: number | null, revision: string) {
+  const observation = { ...context, target: { id, fields: { lifecycle: { value, revision } } } };
+  yield* saveRevision(tx, lifecycleKey(id), observation);
+  return observation;
 }
 
 function* hasLifecycleTarget(tx: ReadTransaction, id: string, expected: number | null): Task<boolean> {
@@ -72,10 +88,10 @@ function* hasLifecycleTarget(tx: ReadTransaction, id: string, expected: number |
   return !!row;
 }
 
-export async function readLifecycleRevision(replica: Replica, id: string, expected: number | null) {
+export async function readLifecycleRevision(replica: Replica, id: string, expected: number | null, listedOnly = true) {
   return replica.readSnapshot(function* (tx) {
     const observation = yield* readRevision(tx, lifecycleKey(id));
-    if (observation?.target.fields.lifecycle?.value === expected && (yield* hasLifecycleTarget(tx, id, expected))) return observation;
+    if (observation?.target.fields.lifecycle?.value === expected && (!listedOnly || (yield* hasLifecycleTarget(tx, id, expected)))) return observation;
   });
 }
 
@@ -90,6 +106,20 @@ export async function rememberLifecycle(replica: Replica, observation: RevisionO
   await replica.write(function* (tx) {
     if (yield* hasLifecycleTarget(tx, observation.target.id, expected)) {
       yield* saveRevision(tx, lifecycleKey(observation.target.id), observation);
+    }
+  });
+}
+
+export async function rememberPagedTrashRevisions(replica: Replica, transport: SyncTransport, context: CommandContext, pages: MobileCatalogTrashedPage[]) {
+  if (!pages.length || !transport.catalogRevisions || !transport.lifecycleRevisions?.()) return;
+  const expected = new Map(pages.map((page) => [page.id, Date.parse(page.deletedAt)]));
+  const result = await transport.catalogRevisions([...expected.keys()], context.session);
+  if (result.incarnation !== context.generation) return;
+  await replica.write(function* (tx) {
+    for (const { id, fields } of result.pages) {
+      if (fields.lifecycle && fields.lifecycle.value === expected.get(id)) {
+        yield* saveLifecycle(tx, context, id, fields.lifecycle.value, fields.lifecycle.revision);
+      }
     }
   });
 }
@@ -121,39 +151,61 @@ export async function primePageActionRevisions(
   if (!active() || catalog?.session !== session || catalog.reset || !sidebar?.trash) return;
   const context = { session, generation: catalog.watermark.incarnation };
   const pages = frames.filter((entry): entry is PageFrame => entry.type === "page");
-  const targets = pages.filter((page) => canEditPageTitle(page) && (page.editVersion === undefined || saved.get(page.id)?.editVersion !== page.editVersion));
-  for (let offset = 0; offset < targets.length && active() && transport.catalogRevisions; offset += MOBILE_CATALOG_MAX_LIMIT) {
-    const chunk = targets.slice(offset, offset + MOBILE_CATALOG_MAX_LIMIT);
-    const requested = new Map(chunk.map((page) => [page.id, page]));
-    const reply = await transport.catalogRevisions(
-      chunk.map(({ id }) => id),
-      session,
-    );
+  const supportsLifecycle = transport.supportsSidebarCommands?.() || transport.supportsPageAction?.("deletePermanently");
+  const bulkLifecycle = supportsLifecycle && transport.lifecycleRevisions?.();
+  const bulkCover = transport.coverRevisions?.();
+  const targets = new Map<string, { page?: PageFrame; expected?: number | null }>();
+  for (const page of pages) {
+    const observation = saved.get(page.id);
+    const lifecycle = page.role === "full" && page.id !== sidebar.homePageId && saved.get(lifecycleKey(page.id))?.target.fields.lifecycle?.value !== null;
+    const metadata =
+      (canEditPageTitle(page) && (page.editVersion === undefined || observation?.editVersion !== page.editVersion)) ||
+      (bulkCover && canEditPageTitle(page) && !observation?.target.fields.cover) ||
+      (bulkLifecycle && page.locked && page.role === "full" && page.kind !== "row" && !observation?.target.fields.location);
+    if (metadata || (bulkLifecycle && lifecycle)) targets.set(page.id, { page, expected: lifecycle ? null : undefined });
+  }
+  if (bulkLifecycle) {
+    for (const page of sidebar.trash.pages) {
+      const expected = Date.parse(page.deletedAt);
+      if (saved.get(lifecycleKey(page.id))?.target.fields.lifecycle?.value !== expected) targets.set(page.id, { expected });
+    }
+  }
+  const ids = [...targets.keys()];
+  for (let offset = 0; offset < ids.length && active() && transport.catalogRevisions; offset += MOBILE_CATALOG_MAX_LIMIT) {
+    const chunk = ids.slice(offset, offset + MOBILE_CATALOG_MAX_LIMIT);
+    const reply = await transport.catalogRevisions(chunk, session);
     if (!active() || reply.incarnation !== context.generation) return;
     await replica.write(function* (tx) {
       for (const { id, fields } of reply.pages) {
-        const page = requested.get(id);
-        if (!page) continue;
-        if (fields.lifecycle?.value === null && page.role === "full" && id !== sidebar.homePageId) {
-          const observation = { ...context, target: { id, fields: { lifecycle: fields.lifecycle } } };
-          yield* saveRevision(tx, lifecycleKey(id), observation);
-          saved.set(lifecycleKey(id), observation);
+        const requested = targets.get(id);
+        if (!requested) continue;
+        const { page, expected } = requested;
+        if (fields.lifecycle && fields.lifecycle.value === expected && (yield* hasLifecycleTarget(tx, id, expected))) {
+          saved.set(lifecycleKey(id), yield* saveLifecycle(tx, context, id, expected, fields.lifecycle.revision));
         }
-        if (fields.title?.value !== page.title || fields.icon?.value !== page.icon || (fields.location && !equalValue(fields.location.value, location(page))))
+        if (!page) continue;
+        const [row] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + id]);
+        if (!row || (JSON.parse(row.frame) as PageFrame).editVersion !== page.editVersion) continue;
+        if (
+          (fields.title && fields.title.value !== page.title) ||
+          (fields.icon && fields.icon.value !== page.icon) ||
+          (fields.location && !equalValue(fields.location.value, location(page)))
+        )
           continue;
-        yield* saveRevision(tx, id, { ...context, editVersion: page.editVersion, target: { id, fields } });
+        const observation = { ...context, editVersion: page.editVersion, target: { id, fields } };
+        yield* saveRevision(tx, id, observation);
+        saved.set(id, observation);
       }
     });
   }
 
-  const supportsLifecycle = transport.supportsSidebarCommands?.();
   const recent = frames
     .filter((entry) => entry.type === "recent")
     .sort((a, b) => a.order - b.order)
     .map(({ pageId }) => pageId);
   const priority = new Map([...new Set([...preferred, ...recent])].map((id, rank) => [id, rank]));
   const candidates: PreloadTarget[] = [];
-  if (supportsLifecycle) {
+  if (supportsLifecycle && !bulkLifecycle) {
     for (const page of sidebar.trash.pages) {
       const expected = Date.parse(page.deletedAt);
       if (saved.get(lifecycleKey(page.id))?.target.fields.lifecycle?.value !== expected) {
@@ -163,10 +215,10 @@ export async function primePageActionRevisions(
   }
   for (const page of pages) {
     if (page.role !== "full" || page.id === sidebar.homePageId) continue;
-    if (supportsLifecycle && saved.get(lifecycleKey(page.id))?.target.fields.lifecycle?.value !== null) {
+    if (supportsLifecycle && !bulkLifecycle && saved.get(lifecycleKey(page.id))?.target.fields.lifecycle?.value !== null) {
       candidates.push({ key: "live:" + page.id, id: page.id, field: "lifecycle", expected: null });
     }
-    if (page.locked && page.kind !== "row") {
+    if (!bulkLifecycle && page.locked && page.kind !== "row") {
       const observation = saved.get(page.id);
       if (observation?.editVersion !== page.editVersion || !equalValue(observation?.target.fields.location?.value, location(page))) {
         candidates.push({ key: "location:" + page.id, id: page.id, field: "location", page });

@@ -34,6 +34,7 @@ export interface ReplicaFiles {
   create(path: string, excluded: boolean): Promise<void>;
   append(path: string, bytes: Uint8Array): Promise<void>;
   size(path: string): Promise<number>;
+  modifiedAt?(path: string): Promise<number>;
   fingerprint?(path: string): Promise<FileFingerprint>;
   digest(path: string): Promise<{ hash: string; size: number }>;
   sync(path: string): Promise<void>;

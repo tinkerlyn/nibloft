@@ -1,3 +1,5 @@
+import { canRetryCoverPreparation, coverRetryDelay, readCoverDraft, readPreparedCover, type CoverPreparation } from "../page-actions/covers";
+import { canEditPageTitle } from "../reuse/sidebar";
 import { isSavedSearchCommand } from "../library/savedSearchCommands";
 import { propertyCommandSql } from "../database/schema/definition";
 import { mobileTimerLogReuseFieldsSchema } from "../reuse/timer";
@@ -5,7 +7,7 @@ import { confirmTimerLogPrerequisite, hasTimerLogRun, releaseTimerRun } from "..
 import { isViewCommand, viewCommandSql, viewScopeKey, viewScopeSql } from "../database/view-config/command";
 import { hasUnsentTrashDocument } from "../page-actions/trashGuard";
 import { saveLifecycleReceipt } from "../page-actions/revisions";
-import { isSidebarCommand } from "../page-actions/commands";
+import { isPageActionCommand, isSidebarCommand, pageActionCapabilities } from "../page-actions/commands";
 import { receiveTimerOutcome, reviewTimerConflict } from "../plugins/timer/core/store";
 import { patchesUnchanged } from "../plugins/timer/core/preferences";
 import { isTimerCommand, parseTimerCommand, usesTimerSync } from "../plugins/timer/core/wire";
@@ -24,13 +26,14 @@ import {
   mobileCommandSchema,
   mobileDatabaseCommandSchema,
   mobileSidebarCommandSchema,
+  mobilePageCommandSchema,
   type MobileCatalogEntry,
   type MobileCommandOutcome,
   type MobileCommandTarget,
 } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
-import { frameKey, readCatalogState, readFrames } from "./catalog";
+import { frameKey, purgeConfirmedPermanentDelete, readCatalogState, readFrames } from "./catalog";
 import { compareEdit, editedValues, equalValue, fieldValues, matchesIntent, projectedFields, type FieldValues } from "./editValues";
 import type { CommandContext, CommandDraft, JournalCommand, LocalEffect, NotSent, PageFrame, RevisionObservation, SyncServices, SyncTransport } from "./types";
 
@@ -100,7 +103,7 @@ export function decodeOutbox(rows: EntryRow[]): Entry[] {
 
 const unsent =
   `state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR ${propertyCommandSql}
-    OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete')
+    OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete', 'page.setCover', 'page.setIcon')
     OR json_extract(command, '$.type') GLOB 'savedSearch.*'))`;
 export const notSentFilter = "(state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')) AND json_extract(effect, '$.timer.log.promptSession') IS NULL";
 
@@ -109,11 +112,13 @@ export const pendingSyncWork = {
   query: `SELECT 1 FROM sync_outbox WHERE ${unsent} UNION ALL SELECT 1 FROM sync_detached_updates LIMIT 1`,
   salvage: [
     { table: "sync_outbox", columns: ["command", "effect", "reason"], where: unsent },
+    { table: "page_cover_drafts", columns: ["command_id", "hash", "size", "filename", "content_type"], where: "hash IS NOT NULL" },
     { table: "sync_detached_updates", columns: ["page_id", "operation_id", "bytes"] },
   ],
 };
 
 export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent[] {
+  const trash = new Set(frames.find((frame) => frame.type === "sidebar")?.trash?.pages.map(({ id }) => id));
   return entries.flatMap((entry) => {
     if ((entry.state !== "not_sent" && !(pending(entry) && entry.reason === "clock_skew")) || entry.effect.timer?.log?.promptSession !== undefined) return [];
     if (entry.command.type === "task.check" && !frames.some((frame) => frame.type === "page" && frame.id === entry.effect.personal?.pageId)) return [];
@@ -133,6 +138,10 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
             repeated: differentTaskOccurrence(task, { date, repeat: typeof current.repeat === "string" ? current.repeat : null }),
           }
         : undefined;
+    const coverPage = entry.command.type === "page.setCover" && entry.effect.coverDraft && canRetryCoverPreparation(entry.reason, entry.effect.coverDraft.kind)
+      ? entry.command.payload.id
+      : undefined;
+    const liveCoverPage = coverPage ? frames.find((frame) => frame.type === "page" && frame.id === coverPage) : undefined;
     return [
       {
         command: entry.command.type === "task.check" || entry.command.type === "timer.log" ? { ...entry.command, id: entry.id } : entry.command,
@@ -142,6 +151,10 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
         ...(entry.command.type === "task.check" && typeof current.taskText === "string" && { currentTaskText: current.taskText }),
         ...(taskDates && { taskDates }),
         ...(entry.effect.personal && { personal: entry.effect.personal }),
+        ...(entry.effect.permanentDelete && { pageActionTitle: entry.effect.permanentDelete.title }),
+        ...(entry.effect.coverDraft && { coverDraft: entry.effect.coverDraft }),
+        ...(coverPage && trash.has(coverPage) && { coverPageTrashed: true }),
+        ...(liveCoverPage?.type === "page" && canEditPageTitle(liveCoverPage) && { coverCanRetry: true }),
         ...(entry.effect.propertyName && { propertyName: entry.effect.propertyName }),
         ...(entry.effect.timer?.log && {
           timerLog: {
@@ -252,9 +265,11 @@ export function* enqueueIn(
       ? mobilePersonalCommandSchema.parse(candidate)
       : isSidebarCommand(candidate)
         ? mobileSidebarCommandSchema.parse(candidate)
-        : isViewCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
-          ? parseDatabaseEdit(candidate, context?.generation)
-          : mobileCommandSchema.parse(candidate);
+        : isPageActionCommand(candidate)
+          ? mobilePageCommandSchema.parse(candidate)
+          : isViewCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
+            ? parseDatabaseEdit(candidate, context?.generation)
+            : mobileCommandSchema.parse(candidate);
   if (
     isPersonalCommand(command) &&
     !isSavedSearchCommand(command) &&
@@ -280,7 +295,7 @@ export function* enqueueIn(
   const guarded = guard?.(tx);
   if (guarded) yield* guarded;
   const catalog = yield* readCatalogState(tx);
-  if (!catalog || (catalog.reset && isSidebarCommand(command))) throw new Error("Refresh the account before editing.");
+  if (!catalog || (catalog.reset && (isSidebarCommand(command) || isPageActionCommand(command)))) throw new Error("Refresh the account before editing.");
   const {
     session,
     watermark: { incarnation },
@@ -328,6 +343,24 @@ export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean>
   return result.changes > 0;
 }
 
+export type CancelPermanentDelete = "cancelled" | "sent" | "unavailable";
+const deleteDispatchUnsent = "delete_dispatch_unsent";
+
+export function* cancelPermanentDelete(tx: WriteTransaction, pageId: string): Task<CancelPermanentDelete> {
+  const result = yield* tx.run(change,
+    `DELETE FROM sync_outbox WHERE json_extract(command, '$.type') = 'page.deletePermanently'
+      AND json_extract(command, '$.payload.id') = ? AND state = 'queued' AND wire_command IS NULL`,
+    [pageId],
+  );
+  if (result.changes) return "cancelled";
+  const [dispatched] = yield* tx.all(
+    `SELECT 1 FROM sync_outbox WHERE json_extract(command, '$.type') = 'page.deletePermanently'
+      AND json_extract(command, '$.payload.id') = ? AND wire_command IS NOT NULL AND reason IS NOT ?`,
+    [pageId, deleteDispatchUnsent],
+  );
+  return dispatched ? "sent" : "unavailable";
+}
+
 export function* discardCommentEdits(tx: WriteTransaction, pageId: string, id: string): Task<void> {
   yield* tx.run(
     change,
@@ -338,7 +371,7 @@ export function* discardCommentEdits(tx: WriteTransaction, pageId: string, id: s
   );
 }
 
-function* report(tx: WriteTransaction, id: string, reason: string, command: JournalCommand): Task<void> {
+export function* report(tx: WriteTransaction, id: string, reason: string, command: JournalCommand): Task<void> {
   yield* tx.run(outboxChange(command), "UPDATE sync_outbox SET state = 'not_sent', reason = ?, receipt_visible = 0 WHERE id = ?", [reason, id]);
 }
 
@@ -363,7 +396,7 @@ async function canReplay(
   };
   const row = (id: string) => (page(id) || local(id) ? editor(id) : probeRow(id));
 
-  if (isSidebarCommand(command) || isSavedSearchCommand(command)) return true;
+  if (isSidebarCommand(command) || isPageActionCommand(command) || isSavedSearchCommand(command)) return true;
   switch (command.type) {
     case "task.check": {
       const frame = page(command.payload.pageId);
@@ -540,6 +573,7 @@ export async function planBatch(
   personalSupport?: ReturnType<PersonalTransport["support"]>,
   readyTasks?: ReadonlySet<string>,
   replans = 0,
+  scheduleCover?: (request: CoverPreparation) => void,
 ): Promise<Dispatch[]> {
   const now = (services.now ?? Date.now)();
   const { entries, frames, generationProofs } = await replica.readSnapshot(function* (tx) {
@@ -570,6 +604,10 @@ export async function planBatch(
   const boundBases = new Map<string, FieldValues>();
   const rowConflicts = new Map<string, MobileCommandTarget>();
   const delivered = new Set<string>();
+  const earlierCovers = new Set<string>();
+  const coverAncestors = new Set<string>();
+  let unresolvedCoverAncestry = false;
+  let coverToPrepare: CoverPreparation | undefined;
   const newId = () => uuid7(services.randomBytes(16), now);
   const exactCellDependencies = services.transport?.supportsExactCellDependencies?.() === true;
   const atomicRowWires = new Set<string>();
@@ -599,7 +637,34 @@ export async function planBatch(
       entry.reason !== "dependency_failed" &&
       ((!entry.wire_command && !entry.receipt && !!logPrerequisite && entry.generation === context.generation && entry.reason !== "timer_log_expired") ||
         (entry.generation !== context.generation && entry.reason !== "timer_log_generation_changed" && entry.reason !== "delivery_unconfirmed_after_reset"));
-    if ((!pending(entry) && !retryUnavailable && !checkHeldLog) || deferred.has(id)) continue;
+    if (!pending(entry) && !retryUnavailable && !checkHeldLog) continue;
+    // Copies and removals affect the whole subtree. A later cover only depends on its own page.
+    if (entry.state === "queued" && !entry.wire_command) {
+      if (command.type === "page.setCover" && earlierCovers.has(command.payload.id)) continue;
+      if ((command.type === "page.duplicate" || command.type === "row.duplicate" || command.type === "page.trash" ||
+        command.type === "page.deletePermanently") && (unresolvedCoverAncestry || coverAncestors.has(command.payload.id))) continue;
+    }
+    if (command.type === "page.setCover" && pending(entry)) {
+      earlierCovers.add(command.payload.id);
+      let ancestor: string | null = command.payload.id;
+      const visited = new Set<string>();
+      while (ancestor !== null) {
+        if (visited.has(ancestor)) {
+          unresolvedCoverAncestry = true;
+          break;
+        }
+        if (coverAncestors.has(ancestor)) break;
+        visited.add(ancestor);
+        coverAncestors.add(ancestor);
+        const page = frames.get("page:" + ancestor);
+        if (page?.type !== "page") {
+          unresolvedCoverAncestry = true;
+          break;
+        }
+        ancestor = page.parentId;
+      }
+    }
+    if (deferred.has(id)) continue;
     // A later tap waits while its earlier wire envelope is still in flight.
     if (command.type === "task.check" && supported && (entry.effect.task?.after || !sameContext(entry, context) || !readyTasks?.has(id))) continue;
     const commentWrite = isCommentWrite(command);
@@ -627,6 +692,7 @@ export async function planBatch(
     // The device server looks up a receipt before checking current page access.
     const sidebar = isSidebarCommand(command);
     const view = isViewCommand(command);
+    const pageAction = isPageActionCommand(command);
     const property = command.type === "property.create" || command.type === "property.update";
     const rowEdit = command.type === "row.setCells";
     const cellDependencies = rowEdit ? Object.values(command.base).flatMap((base) => (typeof base === "string" ? [] : [base.commandId])) : [];
@@ -636,7 +702,7 @@ export async function planBatch(
       (exactCellDependencies ||
         (previousWire && (entry.effect.atomicRowWire === previousWire.id || Object.values(previousWire.base).every((base) => typeof base === "string"))));
     const uncertain =
-      (((sidebar || view || property || replayRow) && !lineageChanged) || (savedSearch && entry.generation === context.generation)) &&
+      (((sidebar || view || property || pageAction || replayRow) && !lineageChanged) || (savedSearch && entry.generation === context.generation)) &&
       entry.state === "sent" &&
       !entry.receipt
         ? entry.wire_command
@@ -649,8 +715,16 @@ export async function planBatch(
       rejected.set(id, uncertain ? "sidebar_delivery_unconfirmed" : "sidebar_commands_unavailable");
       continue;
     }
+    if (pageAction && services.transport?.supportsPageAction?.(pageActionCapabilities[command.type]) !== true) {
+      rejected.set(id, uncertain ? "sidebar_delivery_unconfirmed" : "sidebar_commands_unavailable");
+      continue;
+    }
     if (view && services.transport?.supportsViewCommands?.() !== true) {
       rejected.set(id, uncertain ? "delivery_unconfirmed_after_reset" : "view_commands_unavailable");
+      continue;
+    }
+    if (pageAction && lineageChanged) {
+      rejected.set(id, entry.wire_command && !entry.receipt ? "delivery_unconfirmed_after_reset" : "edit_base_requires_review");
       continue;
     }
     const knownUnapplied =
@@ -727,7 +801,7 @@ export async function planBatch(
     const legacyFreshChain = !exactCellDependencies && !uncertain && cellDependencies.some((dependency) => !proofs.has(dependency));
     // Keep an unconfirmed legacy chain within one transaction. Other commands
     // can commit a prefix of the request before preparing files.
-    if (legacyFreshChain && batch.some(({ command }) => command.type === "page.restore" || command.type === "page.duplicate")) continue;
+    if (legacyFreshChain && batch.some(({ command }) => command.type === "page.restore" || command.type === "page.duplicate" || command.type === "row.duplicate")) continue;
     if (!uncertain && command.type === "page.trash" && (await replica.readSnapshot((tx) => hasUnsentTrashDocument(tx, command.payload.id)))) {
       rejected.set(id, "trash_unsent_document");
       continue;
@@ -970,7 +1044,29 @@ export async function planBatch(
 
     const savedSearchReplay = accountScopedSearch && lineageChanged ? (entry.wire_command ?? command) : undefined;
     const resolved = uncertain ?? savedSearchReplay ?? recoverTimer ?? resolveCommand(rebased, context, selected, proofs, newId, now);
-    const wire = resolved && !savedSearchReplay && rebased !== entry && lineageChanged ? withCommandId(resolved, newId()) : resolved;
+    let wire = resolved && !savedSearchReplay && rebased !== entry && lineageChanged ? withCommandId(resolved, newId()) : resolved;
+    if (wire?.type === "page.setCover" && entry.effect.coverDraft && !uncertain) {
+      // Let the server settle a preceding cover before reserving another attachment.
+      if (dependencies.some((dependency) => !proofs.has(dependency))) continue;
+      try {
+        const draft = await readCoverDraft(replica, id);
+        if (!draft) {
+          rejected.set(id, "cover_local_missing");
+          continue;
+        }
+        if (draft.retry_at > now) continue;
+        if (!draft.prepared) {
+          coverToPrepare ??= { id, pageId: wire.payload.id, draft: entry.effect.coverDraft };
+          continue;
+        }
+        const prepared = readPreparedCover(draft.prepared);
+        wire = { ...wire, payload: { ...wire.payload, cover: prepared.cover, coverCredit: prepared.credit } };
+      } catch (error) {
+        if (coverRetryDelay(error) !== undefined) coverToPrepare ??= { id, pageId: wire.payload.id, draft: entry.effect.coverDraft, readFailure: error };
+        else rejected.set(id, "cover_local_missing");
+        continue;
+      }
+    }
     if (!wire) {
       rejected.set(id, "edit_base_requires_review");
       continue;
@@ -996,9 +1092,11 @@ export async function planBatch(
     yield* assertEditable(tx);
     // Planning can await network and SQLite reads. A fold that wins this
     // transaction must invalidate the entire stale plan, including its dependents.
-    for (const id of [...rejected.keys(), ...batch.map(({ entry }) => entry.id)]) {
+    const plannedIds = [...rejected.keys(), ...batch.map(({ entry }) => entry.id)];
+    if (coverToPrepare) plannedIds.push(coverToPrepare.id);
+    for (const id of plannedIds) {
       const entry = byId.get(id)!;
-      if (!isDiscussionCommand(entry.command) && entry.command.type !== "task.check" && entry.command.type !== "timer.log") continue;
+      if (!isDiscussionCommand(entry.command) && !isPageActionCommand(entry.command) && entry.command.type !== "task.check" && entry.command.type !== "timer.log") continue;
       const [current] = yield* tx.all(
         `SELECT 1 FROM sync_outbox WHERE id = ? AND state = ? AND json(command) = json(?) AND json(effect) = json(?)
           AND json(base_values) = json(?)`,
@@ -1072,7 +1170,7 @@ export async function planBatch(
           context.generation,
           context.session,
           JSON.stringify(command),
-          replaced || entry.reason === "inbox_unavailable" ? null : entry.reason,
+          replaced || entry.reason === "inbox_unavailable" || entry.reason === deleteDispatchUnsent ? null : entry.reason,
           replaced || !entry.receipt ? null : JSON.stringify(entry.receipt),
           JSON.stringify(boundBases.get(entry.id) ?? entry.base_values),
           entry.id,
@@ -1087,9 +1185,10 @@ export async function planBatch(
     return true;
   });
   if (!planned) {
-    if (replans === 3) throw new Error("A personal action changed while preparing commands.");
-    return planBatch(replica, context, probeRow, deferred, services, observeTarget, limit, personalSupport, readyTasks, replans + 1);
+    if (replans === 3) throw new Error("A queued action changed while preparing commands.");
+    return planBatch(replica, context, probeRow, deferred, services, observeTarget, limit, personalSupport, readyTasks, replans + 1, scheduleCover);
   }
+  if (coverToPrepare) scheduleCover?.(coverToPrepare);
   return batch.filter(({ entry }) => !cancelled.has(entry.id));
 }
 
@@ -1179,7 +1278,8 @@ export async function acknowledge(
           continue;
         }
       }
-      const applied = outcome.outcome === "applied" || Boolean(adopted);
+      const alreadyDeleted = dispatch.command.type === "page.deletePermanently" && outcome.outcome === "refused" && outcome.reason === "target_deleted";
+      const applied = outcome.outcome === "applied" || Boolean(adopted) || alreadyDeleted;
       const expired = outcome.outcome === "refused" && outcome.reason === "expired";
       const alreadySaved = dispatch.command.type === "timer.log" && dispatch.entry.effect.timer?.log?.reviewEdited &&
         outcome.outcome === "applied" && mobileTimerLogReuseFieldsSchema.safeParse(outcome.target.fields).success;
@@ -1199,6 +1299,18 @@ export async function acknowledge(
           continue;
         }
       }
+      if (dispatch.command.type === "page.deletePermanently" && outcome.outcome === "applied") {
+        if (outcome.target.id !== dispatch.command.payload.id) throw new ConnectionError("malformed");
+        yield* purgeConfirmedPermanentDelete(tx, outcome.target.id, now);
+      }
+      if (alreadyDeleted && dispatch.command.type === "page.deletePermanently") {
+        // A signed proof can also refer to an older creation of the same ID. Leave a live replacement alone.
+        const [live] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ?", ["page:" + dispatch.command.payload.id]);
+        if (!live) yield* purgeConfirmedPermanentDelete(tx, dispatch.command.payload.id, now);
+      }
+      if (dispatch.command.type === "page.setCover" && applied && dispatch.entry.effect.coverDraft) {
+        yield* tx.run({ table: "page_cover_drafts", key: id }, "DELETE FROM page_cover_drafts WHERE command_id = ?", [id]);
+      }
       const visible = (applied && !alreadySaved) || outcome.outcome === "conflicted";
       yield* tx.run(outboxChange(dispatch.command), "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = ? WHERE id = ?", [
         applied && !alreadySaved ? "applied" : "not_sent",
@@ -1207,7 +1319,7 @@ export async function acknowledge(
         visible ? 1 : 0,
         id,
       ]);
-      if (dispatch.command.type === "page.trash" || dispatch.command.type === "page.restore") {
+      if (dispatch.command.type === "page.trash" || dispatch.command.type === "page.restore" || dispatch.command.type === "page.deletePermanently") {
         yield* saveLifecycleReceipt(tx, dispatch.command.payload.id, context, outcome);
       }
       if (isTimerCommand(dispatch.command))
@@ -1271,11 +1383,16 @@ export async function reportContentFailure(replica: Replica, { entry }: Dispatch
   });
 }
 
-export async function restoreRejectedDispatch(replica: Replica, batch: Dispatch[]) {
+export async function restoreRejectedDispatch(replica: Replica, batch: Dispatch[], knownUnsent = false) {
   await replica.write(function* (tx) {
     for (const {
-      entry: { id, session, generation, state, wire_command, reason, receipt },
+      entry: { id, session, generation, state, wire_command, reason, receipt }, command,
     } of batch) {
+      // Even an unsent 401 leaves the confirmed delete reserved until sign-in can reconcile its original envelope.
+      if (command.type === "page.deletePermanently") {
+        if (knownUnsent) yield* tx.run(change, "UPDATE sync_outbox SET reason = ? WHERE id = ? AND state = 'sent'", [deleteDispatchUnsent, id]);
+        continue;
+      }
       yield* tx.run(change, "UPDATE sync_outbox SET state = ?, generation = ?, session = ?, wire_command = ?, reason = ?, receipt = ? WHERE id = ?", [
         state,
         generation,

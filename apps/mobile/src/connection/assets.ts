@@ -2,9 +2,12 @@ import { ConnectionError } from "./errors";
 import { assertActive, isRedirect, type WireRequest, type WireResponse } from "./http";
 
 export const accountAssetLimit = 2 * 1024 * 1024;
+export const coverAssetLimit = 50 * 1024 * 1024;
 export type AccountAsset = { base64: string; contentType: string };
 export type AssetChunk = AccountAsset & { contentRange?: string };
 export type AccountAssetFile = AccountAsset & { filename: string };
+export type CoverImage = { filename: string; contentType: string; size: number; hash: string };
+export type CoverUpload = CoverImage & { path: string; temporaryDirectory: string };
 export type AccountMultipart = { file: AccountAssetFile; fields?: Readonly<Record<string, string>> };
 export type StagedImport = {
   directory: string;
@@ -18,11 +21,13 @@ export type StagedImport = {
 export type AssetOperation =
   | { kind: "binary"; range?: { start: number; end: number; etag: string } }
   | { kind: "multipart"; upload: AccountMultipart }
+  | { kind: "cover"; upload: CoverUpload }
   | { kind: "import"; upload: StagedImport }
   | { kind: "backup"; archiveId: string };
 export type AssetRequest = WireRequest & { asset: AssetOperation };
 export type AssetResponse = WireResponse & { asset?: AssetChunk };
 export type AssetTransport = (request: AssetRequest) => Promise<AssetResponse>;
+export const coverUploadTimeoutMs = (size: number) => Math.min(900_000, 60_000 + Math.ceil(size / (64 * 1024)) * 1000);
 export const backupTotalTimeoutMs = 2 * 60 * 60 * 1000;
 
 function decodedSize(base64: string) {
@@ -34,10 +39,13 @@ export async function exchangeAsset(transport: AssetTransport, request: AssetReq
   if (
     !Number.isFinite(request.timeoutMs) ||
     request.timeoutMs < 1 ||
-    request.timeoutMs > (request.asset.kind === "backup" ? backupTotalTimeoutMs : request.asset.kind === "import" ? 900_000 : 120_000)
+    request.timeoutMs > (request.asset.kind === "backup" ? backupTotalTimeoutMs : request.asset.kind === "import" || request.asset.kind === "cover" ? 900_000 : 120_000)
   )
     throw new ConnectionError("invalid_request");
   if (request.asset.kind === "multipart" && decodedSize(request.asset.upload.file.base64) > accountAssetLimit) {
+    throw new ConnectionError("request_too_large", { delivery: "unsent" });
+  }
+  if (request.asset.kind === "cover" && (!Number.isSafeInteger(request.asset.upload.size) || request.asset.upload.size < 1 || request.asset.upload.size > coverAssetLimit)) {
     throw new ConnectionError("request_too_large", { delivery: "unsent" });
   }
   const response = await transport(request);

@@ -154,7 +154,7 @@ export async function* authoredStages(files: ReplicaFiles, layout: ReturnType<ty
     if (!/^[a-f0-9]{32}\.authored$/.test(name)) continue;
     const id = name.slice(0, 32);
     const path = child(layout.staging, id);
-    if (await files.exists(path)) yield { id, path };
+    if (!(await files.exists(path + ".provisional")) && (await files.exists(path))) yield { id, path };
   }
 }
 

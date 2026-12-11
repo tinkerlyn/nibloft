@@ -34,6 +34,8 @@ export function editedValues(command: JournalCommand, base: FieldValues): FieldV
       return { resolved: command.payload.resolved };
     case "comment.edit":
       return { body: command.payload.body };
+    case "page.setIcon":
+      return { icon: command.payload.icon };
     case "page.rename":
       return { title: command.payload.title };
     case "property.update": {

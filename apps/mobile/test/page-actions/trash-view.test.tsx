@@ -5,7 +5,7 @@ import type { MobileCatalogTrashPage, MobileCatalogTrashedPage } from "../../src
 import { tIn } from "../../src/reuse/i18n";
 import type { Translate } from "../../src/sidebar/model";
 
-const hooks = vi.hoisted(() => ({ values: [] as unknown[], next: 0, effects: [] as (() => unknown)[] }));
+const hooks = vi.hoisted(() => ({ values: [] as unknown[], next: 0, effects: [] as (() => unknown)[], alert: vi.fn() }));
 vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useState: (initial: unknown) => {
@@ -22,6 +22,7 @@ vi.mock("react", async (importOriginal) => ({
   },
 }));
 vi.mock("react-native", () => ({
+  Alert: { alert: hooks.alert },
   Pressable: "Pressable",
   Text: "Text",
   View: "View",
@@ -92,4 +93,71 @@ it("keeps loaded rows visible and reloads their extent when the catalog changes"
   expect(elements(view).map(({ accessibilityLabel }) => accessibilityLabel)).toContain("Restore “Later”");
   for (const effect of hooks.effects) effect();
   await vi.waitFor(() => expect(hooks.values[0]).toMatchObject({ page: { pages: [first, secondPage] }, stamp: "2" }));
+});
+
+it.each(["light", "dark"] as const)("names the page and files in the destructive confirmation in %s mode", (scheme) => {
+  const deletePermanently = vi.fn();
+  const view = TrashView({ ...props, scheme, deletePermanently });
+  const button = elements(view).find(({ accessibilityLabel }) => accessibilityLabel === "Permanently delete “Read me”");
+  expect(button?.accessibilityRole).toBe("button");
+  button?.onPress?.();
+  expect(deletePermanently).not.toHaveBeenCalled();
+  expect(hooks.alert).toHaveBeenLastCalledWith(
+    "Delete permanently",
+    "Permanently delete “Read me”, including nested pages, database rows, and their files? This cannot be undone.",
+    [expect.objectContaining({ style: "cancel" }), expect.objectContaining({ style: "destructive", onPress: expect.any(Function) })],
+  );
+  hooks.alert.mock.lastCall?.[2][1].onPress();
+  expect(deletePermanently).toHaveBeenCalledExactlyOnceWith(firstPage);
+});
+
+it("keeps a pending delete visible and suppresses both destructive and restore controls", () => {
+  const view = TrashView({ ...props, trash: { pages: [], more: false }, deleting: [firstPage], deletePermanently: vi.fn() });
+  const contents = elements(view);
+  expect(contents.some(({ children }) => Children.toArray(children).includes("Read me"))).toBe(true);
+  expect(contents.some(({ children }) => children === t("mobilePageActions.sendingDelete"))).toBe(true);
+  expect(contents.some(({ accessibilityRole }) => accessibilityRole === "button")).toBe(false);
+});
+
+it("hides controls for unadvertised permanent delete and hides receipt-confirmed rows even in stale remote pages", () => {
+  expect(elements(TrashView(props)).some(({ accessibilityLabel }) => accessibilityLabel?.startsWith("Permanently"))).toBe(false);
+  hooks.next = 0;
+  hooks.values = [{ page: { pages: [firstPage], cursor: null }, stamp: "1" }];
+  const contents = elements(TrashView({ ...props, deleted: [firstPage.id], deletePermanently: vi.fn() }));
+  expect(contents.some(({ children }) => Children.toArray(children).includes("Read me"))).toBe(false);
+});
+
+it("names the offline timing and irreversibility before offering a cancellable delete", () => {
+  const confirm = vi.fn();
+  const cancel = vi.fn();
+  const offline = { ...props, online: false, deletePermanently: confirm };
+  elements(TrashView(offline))
+    .find(({ accessibilityLabel }) => accessibilityLabel === "Permanently delete “Read me”")
+    ?.onPress?.();
+  expect(hooks.alert.mock.lastCall?.[1]).toBe(
+    "When this iPad reconnects, it will permanently delete “Read me”, including nested pages, database rows, and their files. This cannot be undone.",
+  );
+  expect(confirm).not.toHaveBeenCalled();
+  hooks.next = 0;
+  const queued = elements(TrashView({ ...offline, deleting: [firstPage], cancellable: [firstPage.id], cancelDelete: cancel }));
+  queued.find(({ accessibilityLabel }) => accessibilityLabel === "Cancel deleting “Read me”")?.onPress?.();
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(firstPage.id);
+  hooks.next = 0;
+  const sent = elements(TrashView({ ...offline, deleting: [firstPage], cancelDelete: cancel }));
+  expect(sent.some(({ accessibilityLabel }) => accessibilityLabel?.startsWith("Cancel deleting"))).toBe(false);
+  expect(sent.some(({ children }) => children === t("mobilePageActions.sendingDelete"))).toBe(true);
+});
+
+it.each([
+  ["sent", "mobilePageActions.deleteAlreadySent"],
+  ["unavailable", "mobilePageActions.deleteCancelUnavailable"],
+  ["cancelled", null],
+] as const)("reports the actual delete cancellation result (%s)", async (result, message) => {
+  hooks.alert.mockClear();
+  const pending = elements(TrashView({
+    ...props, deleting: [firstPage], cancellable: [firstPage.id], cancelDelete: async () => result,
+  }));
+  await pending.find(({ accessibilityLabel }) => accessibilityLabel === "Cancel deleting “Read me”")?.onPress?.();
+  if (message) expect(hooks.alert).toHaveBeenCalledExactlyOnceWith(t(message));
+  else expect(hooks.alert).not.toHaveBeenCalled();
 });

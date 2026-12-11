@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Catalog } from "../../src/connection/credentials";
 import { accountKey } from "../../src/connection/types";
-import { accountAssetLimit } from "../../src/connection/assets";
+import { accountAssetLimit, coverAssetLimit } from "../../src/connection/assets";
 
 const native = vi.hoisted(() => ({
   clock: vi.fn(() => ({ wallMs: 1000, elapsedMs: 1000, bootId: null })),
@@ -11,6 +11,9 @@ const native = vi.hoisted(() => ({
   request: vi.fn(),
   requestBinary: vi.fn(),
   requestMultipart: vi.fn(),
+  prepareCoverMultipart: vi.fn(),
+  requestCoverMultipart: vi.fn(),
+  replicaRemove: vi.fn(async () => {}),
   cancelRequest: vi.fn(async () => {}),
 }));
 vi.mock("expo", () => ({ requireNativeModule: () => native }));
@@ -84,6 +87,27 @@ describe("account assets through the native bridge", () => {
     );
   });
 
+  it("passes only file metadata and a size-based deadline to the native cover upload", async () => {
+    const cover = { filename: file.filename, contentType: file.contentType, size: 50 * 1024 * 1024,
+      path: "/replica/originals/cover", temporaryDirectory: "/replica/caches", hash: "a".repeat(64) };
+    const pinned = await createNativeConnection().pinAccount(identity);
+    const query = "?pageId=page&incarnation=" + "0".repeat(32);
+    native.prepareCoverMultipart.mockResolvedValueOnce({ path: "/replica/caches/request", contentType: "multipart/form-data; boundary=example" });
+    native.requestCoverMultipart.mockResolvedValueOnce(json(200, { cover: "/api/attachments/cover" }));
+    expect(await pinned.postCoverImage(query, cover)).toMatchObject({ data: { cover: "/api/attachments/cover" } });
+    expect(native.requestMultipart).not.toHaveBeenCalled();
+    expect(native.prepareCoverMultipart).toHaveBeenCalledExactlyOnceWith({ ...cover, size: String(cover.size) });
+    expect(native.requestCoverMultipart).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      identity.issuer + "/api/mobile/v1/covers/upload" + query,
+      expect.objectContaining({ authorization: "Bearer test-access" }),
+      "/replica/caches/request",
+      "multipart/form-data; boundary=example",
+      860_000,
+    );
+    expect(native.replicaRemove).toHaveBeenCalledWith("/replica/caches/request");
+  });
+
   it("refuses oversized binary replies and oversized multipart files", async () => {
     native.requestBinary.mockResolvedValueOnce({ error: "response_too_large" });
     await expect(client.getSmallAsset(endpoint)).rejects.toMatchObject({ code: "response_too_large" });
@@ -92,6 +116,16 @@ describe("account assets through the native bridge", () => {
     await expect(client.getSmallAsset(endpoint)).rejects.toMatchObject({ code: "response_too_large" });
     await expect(client.postSmallAsset(endpoint, { file: { ...file, base64 } })).rejects.toMatchObject({ code: "request_too_large" });
     expect(native.requestMultipart).not.toHaveBeenCalled();
+  });
+
+  it("rejects a cover over 50 MiB before invoking the multipart file bridge", async () => {
+    const pinned = await createNativeConnection().pinAccount(identity);
+    await expect(pinned.postCoverImage("?pageId=page", {
+      filename: "large.png", contentType: "image/png", size: coverAssetLimit + 1,
+      path: "/replica/originals/cover", temporaryDirectory: "/replica/caches", hash: "a".repeat(64),
+    })).rejects.toMatchObject({ code: "request_too_large", details: { delivery: "unsent" } });
+    expect(native.prepareCoverMultipart).not.toHaveBeenCalled();
+    expect(native.requestCoverMultipart).not.toHaveBeenCalled();
   });
 
   it("preserves typed server errors and blocks redirects", async () => {

@@ -1,3 +1,5 @@
+import { assertCoverImage, canRetryCoverPreparation, coverFailure, coverRetryDelay, coverRoom, deferCover, keepCoverDraft, latestCover, nextCoverRetry, uploadCoverDraft, type CoverPreparation, type StagedCover } from "../page-actions/covers";
+import { coverAssetLimit, type CoverImage } from "../connection/assets";
 import type { SearchFilters } from "../reuse/search";
 import { SavedSearches } from "../library/savedSearches";
 import { LibraryLinkSync } from "../library/links";
@@ -16,9 +18,10 @@ import {
   type ClaimTimerLog,
 } from "../plugins/timer/tracking/journal";
 import { isViewCommand, type ViewDraft } from "../database/view-config/command";
-import { isSidebarCommand } from "../page-actions/commands";
-import { primePageActionRevisions, readLifecycleRevision, readRemoteLifecycle, rememberLifecycle } from "../page-actions/revisions";
-import type { MobileCatalogTrashPage } from "../reuse/contracts";
+import { isPageActionCommand, isSidebarCommand, pageActionCapabilities } from "../page-actions/commands";
+import { primePageActionRevisions, readLifecycleRevision, readRemoteLifecycle, rememberLifecycle, rememberPagedTrashRevisions } from "../page-actions/revisions";
+import type { MobileCatalogTrashPage, MobileCommandTarget } from "../reuse/contracts";
+import { canEditPageTitle } from "../reuse/sidebar";
 import { CaptureQueue } from "../capture/queue";
 import { resumeSearchIndex } from "../search/indexing";
 import { querySearch, readSearchPassage, type SearchLocator, type SearchResponse } from "../search/query";
@@ -54,12 +57,15 @@ import {
   discardNotSent,
   enqueue,
   enqueueIn,
+  cancelPermanentDelete,
+  type CancelPermanentDelete,
   newCommandId,
   notSent,
   notSentFilter,
   recoveryLocked,
   planBatch,
   readOutbox,
+  report,
   reportContentFailure,
   ResetRequired,
   restoreRejectedDispatch,
@@ -117,6 +123,7 @@ export class SyncEngine {
   }
 
   readonly personal?: PersonalReplica;
+  private coverTask?: { abort: AbortController; work: Promise<void> };
   private state: SyncState = { phase: "idle" };
   private readonly listeners = new Set<() => void>();
   private running?: Promise<SyncState>;
@@ -352,7 +359,7 @@ export class SyncEngine {
           return yield* tx.all<{ id: string; type: CommandDraft["type"]; target: string }>(
             `SELECT id, json_extract(command, '$.type') AS type, coalesce(json_extract(command, '$.payload.id'), 'favorites') AS target
              FROM sync_outbox WHERE state IN ('queued', 'sent') AND type IN
-               ('page.create', 'page.rename', 'page.move', 'page.trash', 'page.restore', 'page.duplicate', 'favorite.add', 'favorite.remove', 'favorites.reorder')
+               ('page.create', 'page.rename', 'page.move', 'page.trash', 'page.restore', 'page.duplicate', 'page.deletePermanently', 'page.setIcon', 'page.setCover', 'row.duplicate', 'favorite.add', 'favorite.remove', 'favorites.reorder')
              AND (? = 0 OR type IN ('page.create', 'page.rename', 'page.move'))
              ORDER BY sequence`,
             [Number(resetting)],
@@ -373,7 +380,8 @@ export class SyncEngine {
       if (
         changes.some(
           ({ table, key }) =>
-            table === "sync_frames" || table === "sync_outbox" || table === "sync_recovery" || (table === "sync_catalog" && (catalog || key === "reset")),
+            table === "sync_frames" || table === "sync_outbox" || table === "sync_recovery" ||
+            (catalog && table === "sidebar_revisions") || (table === "sync_catalog" && (catalog || key === "reset")),
         )
       )
         listener();
@@ -395,6 +403,9 @@ export class SyncEngine {
       : this.replica.write(function* (tx) {
           if (yield* recoveryLocked(tx)) return false;
           return yield* discardNotSent(tx, id);
+        }).then(async (discarded) => {
+          if (discarded) await finishFilePurges(this.replica).catch(() => undefined);
+          return discarded;
         });
 
   /** Return null when the live values already satisfy the held intent. */
@@ -423,6 +434,7 @@ export class SyncEngine {
     });
     if (!entry) throw new Error("The edit is no longer available for review.");
     const { command } = entry;
+    if (command.type === "page.setCover" && canRetryCoverPreparation(entry.reason, entry.effect.coverDraft?.kind)) return this.retryCoverPreparation(entry);
     if (command.type === "timer.log") return this.reviewTimerLog(id);
     if (command.type === "task.check") {
       if (this.running) await this.running;
@@ -479,7 +491,7 @@ export class SyncEngine {
     ) {
       throw new Error("Refresh the action definition in its feature before submitting it again.");
     }
-    if (isViewCommand(command) || isSidebarCommand(command)) throw new Error("Review the current page before performing the action again.");
+    if (isViewCommand(command) || isSidebarCommand(command) || isPageActionCommand(command)) throw new Error("Review the current page before performing the action again.");
     const edited = Object.keys(compareEdit(command, entry.base_values, {}));
     const fields = edited.length ? edited : Object.keys(command.base);
     let observation: RevisionObservation | undefined;
@@ -573,10 +585,215 @@ export class SyncEngine {
     if (isSidebarCommand(command) && !this.services.transport.supportsSidebarCommands?.()) {
       return Promise.reject(new Error("Page commands are unavailable on this server."));
     }
+    if (isPageActionCommand(command) && !this.services.transport.supportsPageAction?.(pageActionCapabilities[command.type])) {
+      return Promise.reject(new Error("This page action is unavailable."));
+    }
     if ((command.type === "property.create" || command.type === "property.update") && !this.supportsPropertyCommands()) {
       return Promise.reject(new Error("Property commands are unavailable on this server."));
     }
     return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
+  }
+
+  async stageCoverImage(pageId: string, pick: (path: string, limit: number) => Promise<CoverImage | null>): Promise<StagedCover | undefined> {
+    if (this.frozen || this.replica.restoredFromBackup || !this.services.transport.supportsPageAction?.("setCover")) throw new ConnectionError("cancelled");
+    const limit = await this.replica.readSnapshot(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) throw new ConnectionError("cancelled");
+      const latest = yield* latestCover(tx, pageId);
+      return yield* coverRoom(tx, latest?.replaceable ? latest.id : undefined);
+    });
+    if (!limit) throw new ConnectionError("request_too_large", { serverCode: "cover_storage_limit" });
+    const stage = await this.replica.createAuthoredFile();
+    let keep = false;
+    try {
+      if (this.frozen) return;
+      let file;
+      try {
+        file = await pick(stage.path, limit);
+      } catch (error) {
+        if (error instanceof ConnectionError && error.code === "request_too_large" && limit < coverAssetLimit) {
+          throw new ConnectionError("request_too_large", { serverCode: "cover_storage_limit" });
+        }
+        throw error;
+      }
+      if (!file || this.frozen) return;
+      assertCoverImage(file, limit);
+      if (!(await this.replica.hasProvisionalStage(stage.id))) return;
+      keep = true;
+      return { ...file, stageId: stage.id };
+    } finally {
+      if (!keep) await this.replica.discardPickerStage(stage.id).catch(() => undefined);
+    }
+  }
+
+  discardCoverStage = async (id: string) => {
+    await this.replica.discardStaging(id).catch(() => undefined);
+  };
+
+  async enqueueCover(
+    draft: Extract<CommandDraft, { type: "page.setCover" }>,
+    effect: LocalEffect,
+    observation?: RevisionObservation,
+    file?: StagedCover,
+  ) {
+    if (this.frozen || this.replica.restoredFromBackup || !this.services.transport.supportsPageAction?.("setCover")) {
+      throw new Error("This page action is unavailable.");
+    }
+    const { services, replica } = this;
+    const commit = function* (tx: WriteTransaction): Task<string> {
+      if (replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
+      const old = yield* latestCover(tx, draft.payload.id);
+      if (old?.replaceable && draft.dependsOn.includes(old.id)) {
+        const previous = JSON.parse(old.command) as typeof draft;
+        const previousValues = JSON.parse(old.base_values) as Record<string, MobileCommandTarget["fields"][string]["value"]>;
+        const revision = previous.base.cover;
+        const target: RevisionObservation["target"] = { id: draft.payload.id, fields: typeof revision === "string" && Object.hasOwn(previousValues, "cover")
+          ? { cover: { revision, value: previousValues.cover! } }
+          : {} };
+        observation = { session: old.session, generation: old.generation, target };
+        draft = { ...draft, base: previous.base, dependsOn: previous.dependsOn };
+        yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE id = ? AND state = 'queued' AND wire_command IS NULL", [old.id]);
+      }
+      const id = yield* enqueueIn(tx, services, draft, effect, observation);
+      if (effect.coverDraft) yield* keepCoverDraft(tx, id, file);
+      return id;
+    };
+    if (file) {
+      assertCoverImage(file);
+      try {
+        await replica.publishBlob(file.stageId, {
+          hash: file.hash, size: file.size, owner: "cover:" + file.stageId, pendingUploadId: file.stageId,
+        }, function* (tx) {
+          yield* commit(tx);
+        }, {
+          onCleanupError: () => console.warn("Committed cover stage cleanup deferred"),
+        });
+      } catch (error) {
+        await replica.collectBlob(file.hash).catch(() => undefined);
+        throw error;
+      }
+    } else await replica.write(commit);
+    // Replacement and explicit cleanup persist their unlink intent before touching disk.
+    await finishFilePurges(replica).catch(() => undefined);
+  }
+
+  private async retryCoverPreparation(entry: Entry) {
+    await this.replica.write(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      if (!catalog || catalog.reset || catalog.session !== entry.session || catalog.watermark.incarnation !== entry.generation || (yield* recoveryLocked(tx))) {
+        throw new Error("Refresh the account before retrying this cover.");
+      }
+      const [current] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + targetId(entry.command)]);
+      if (!current || !canEditPageTitle(JSON.parse(current.frame))) throw new Error("The page is not available for editing.");
+      const result = yield* tx.run(
+        { table: "sync_outbox", key: entry.id },
+        `UPDATE sync_outbox SET state = 'queued', reason = NULL
+         WHERE id = ? AND state = 'not_sent' AND reason = ? AND wire_command IS NULL`,
+        [entry.id, entry.reason],
+      );
+      if (!result.changes) throw new Error("The edit is no longer available for review.");
+      yield* tx.run({ table: "page_cover_drafts", key: entry.id }, "UPDATE page_cover_drafts SET attempts = 0, retry_at = 0 WHERE command_id = ?", [entry.id]);
+    });
+    return entry.id;
+  }
+
+  private coverPreparationAllowed() {
+    return !this.frozen && !this.replica.restoredFromBackup && !this.replica.closeSignal.aborted &&
+      (this.services.coverPreparationAllowed?.() ?? true);
+  }
+
+  suspendCoverPreparation = () => this.coverTask?.abort.abort();
+  drainCoverPreparation = () => this.coverTask?.work;
+
+  private prepareNextCover(context: CommandContext, request: CoverPreparation) {
+    if (this.coverTask || !this.coverPreparationAllowed()) return;
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    this.replica.closeSignal.addEventListener("abort", cancel, { once: true });
+    const unsubscribe = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table, key }) => (table === "sync_catalog" && key === "reset") || table === "sync_recovery")) cancel();
+    });
+    const allowed = () => !abort.signal.aborted && this.coverPreparationAllowed();
+    let requestSync = false;
+    const work = (async () => {
+      let prepared: Awaited<ReturnType<typeof uploadCoverDraft>>;
+      let failure: unknown;
+      try {
+        if (request.readFailure !== undefined) throw request.readFailure;
+        prepared = await uploadCoverDraft(this.replica, this.services.transport.prepareCover, context, request, this.now(), abort.signal);
+        if (!prepared) {
+          requestSync = allowed();
+          return;
+        }
+      } catch (error) {
+        if (error instanceof ConnectionError && stopping.has(error.code)) return;
+        failure = error;
+      }
+      if (!allowed()) return;
+      const id = request.id;
+      const now = this.now();
+      const readBackoff = await this.replica.write(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        if (!catalog || catalog.reset || catalog.session !== context.session || catalog.watermark.incarnation !== context.generation ||
+          (yield* recoveryLocked(tx)) || !allowed()) return;
+        const [current] = yield* tx.all<{ command: string; retry_at: number }>(
+          `SELECT o.command, d.retry_at FROM sync_outbox AS o JOIN page_cover_drafts AS d ON d.command_id = o.id
+           WHERE o.id = ? AND o.session = ? AND o.generation = ? AND o.state = 'queued' AND o.wire_command IS NULL AND (d.prepared IS NULL OR ? = 1)`,
+          [id, context.session, context.generation, Number(request.readFailure !== undefined)],
+        );
+        if (!current || !allowed()) return;
+        if (current.retry_at > now) return true;
+        if (prepared) {
+          yield* tx.run({ table: "page_cover_drafts", key: id }, "UPDATE page_cover_drafts SET prepared = ?, retry_at = 0 WHERE command_id = ?", [JSON.stringify(prepared), id]);
+        } else if (failure instanceof ConnectionError && failure.details.serverCode === "mobile_generation_changed") {
+          yield* markReset(tx, "generation_changed");
+        } else {
+          const retryAfter = coverRetryDelay(failure);
+          if (retryAfter !== undefined && (yield* deferCover(tx, id, now, retryAfter))) return;
+          const reason = retryAfter === undefined ? coverFailure(failure, request.draft.kind) : "cover_retry_exhausted";
+          yield* report(tx, id, reason ?? "cover_refused", JSON.parse(current.command));
+        }
+      });
+      requestSync = !readBackoff;
+    })().catch(() => undefined).finally(() => {
+      unsubscribe();
+      this.replica.closeSignal.removeEventListener("abort", cancel);
+      this.coverTask = undefined;
+      if ((!requestSync && !abort.signal.aborted) || !this.coverPreparationAllowed()) return;
+      void Promise.resolve(this.running).then(() => {
+        if (!this.coverPreparationAllowed()) return;
+        if (this.services.coverPreparationFinished) this.services.coverPreparationFinished();
+        else return this.sync();
+      }).catch(() => undefined);
+    });
+    this.coverTask = { abort, work };
+  }
+
+  async cancelPermanentDelete(id: string): Promise<CancelPermanentDelete> {
+    const available = () => !this.frozen && !this.replica.restoredFromBackup && !this.replica.closeSignal.aborted;
+    if (!available()) return "unavailable";
+    return this.replica.write(function* (tx) {
+      if ((yield* recoveryLocked(tx)) || !available()) return "unavailable";
+      return yield* cancelPermanentDelete(tx, id);
+    });
+  }
+
+  async pendingCover(pageId: string) {
+    if (this.frozen || this.replica.restoredFromBackup) return;
+    const draft = await this.replica.readSnapshot(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return;
+      const [row] = yield* tx.all<{ draft: string }>(
+        `SELECT json_extract(effect, '$.coverDraft') AS draft FROM sync_outbox
+        WHERE json_extract(command, '$.type') = 'page.setCover' AND json_extract(command, '$.payload.id') = ?
+          AND state IN ('queued', 'sent') AND session = ? AND generation = ? ORDER BY sequence DESC LIMIT 1`,
+        [pageId, catalog.session, catalog.watermark.incarnation],
+      );
+      return row?.draft ? JSON.parse(row.draft) as NonNullable<LocalEffect["coverDraft"]> : undefined;
+    });
+    if (!draft || this.frozen) return;
+    const path = draft.kind === "file" ? await this.replica.originalPath(draft.hash) : undefined;
+    if (!this.frozen) return { uri: path ? "file://" + encodeURI(path) : draft.kind === "photo" ? draft.thumb : undefined };
   }
 
   markUnsupportedTimerReviewShown(id: string) {
@@ -787,7 +1004,7 @@ export class SyncEngine {
     return (await this.propertyRevisionReader())(databaseId, id);
   }
 
-  async revisions(id: string, field?: "location") {
+  async revisions(id: string, field?: "location" | "icon" | "cover") {
     if (this.frozen) throw new Error("Finish account recovery before loading revisions.");
     const session = await this.services.transport.session();
     const target = await this.services.transport.revisions(id, session, field);
@@ -860,12 +1077,14 @@ export class SyncEngine {
     const current = await this.onlineWriteContext();
     if (current?.session !== context.session || current.generation !== context.generation || (result.cursor && result.cursor.generation !== context.generation))
       return;
-    return result;
+    await rememberPagedTrashRevisions(this.replica, transport, context, result.pages).catch(() => undefined);
+    if (!this.frozen) return result;
   }
 
   /** Fences the next replay and lets accepted work drain. Recovery owns the replica from here. */
   freeze() {
     this.frozen = true;
+    this.suspendCoverPreparation();
     this.personal?.cancelBackfill();
     this.libraryLinks?.stop();
     this.publish({ phase: "paused", reason: "account_recovery" });
@@ -933,7 +1152,7 @@ export class SyncEngine {
 
   private waitingToRetry() {
     const now = this.now();
-    return this.state.phase === "retry" && now < this.state.retryAt && (this.state.reason !== "receipt_deferred" || now >= this.retryStartedAt);
+    return this.state.phase === "retry" && now < this.state.retryAt && (this.state.reason !== "receipt_deferred" || now >= this.retryStartedAt) && this.state.reason !== "cover_preparation";
   }
 
   /** Refresh scope for an online sidebar action without dispatching the outbox. */
@@ -1022,6 +1241,7 @@ export class SyncEngine {
   }
 
   private async snapshot(session: string, reauthenticated = false, announce = true): Promise<void> {
+    this.suspendCoverPreparation();
     if (announce) this.publish({ phase: "snapshot" });
     const entries: MobileCatalogEntry[] = [];
     const seen = new Set<string>();
@@ -1237,6 +1457,8 @@ export class SyncEngine {
           singles ? 1 : undefined,
           personal?.support(),
           readyTasks,
+          0,
+          (request) => this.prepareNextCover(context, request),
         );
         if (!batch.length || this.frozen) break;
         this.publish({ phase: "sending" });
@@ -1262,6 +1484,7 @@ export class SyncEngine {
                 );
           if (!response) throw new ConnectionError("malformed");
           await acknowledge(this.replica, batch, context, response, deferred, this.now(), () => newCommandId(this.services));
+          if (commands.some(({ type }) => type === "page.deletePermanently" || type === "page.setCover")) await finishFilePurges(this.replica);
           taskWriteSincePull ||= commands.some(({ type }) => type === "task.check");
           otherPersonalWriteSincePull ||= commands.some((command) => command.type !== "task.check" && (isPersonalCommand(command) || isTimerCommand(command)));
           pulledAfterSend = false;
@@ -1270,7 +1493,7 @@ export class SyncEngine {
           const badContent = contentFailure(error);
           if (badContent) {
             if (batch.length > 1) {
-              await restoreRejectedDispatch(this.replica, batch);
+              await restoreRejectedDispatch(this.replica, batch, error.details.delivery === "unsent");
               singles = true;
             } else {
               await reportContentFailure(this.replica, batch[0]!, badContent, this.now());
@@ -1279,7 +1502,7 @@ export class SyncEngine {
           }
           const changedGeneration = ["commands_reset", "mobile_generation_changed"].includes(error.details.serverCode ?? "");
           if (changedGeneration || stopping.has(error.code) || ["unauthorized", "forbidden", "upgrade_required"].includes(error.code)) {
-            await restoreRejectedDispatch(this.replica, batch);
+            await restoreRejectedDispatch(this.replica, batch, error.details.delivery === "unsent");
           }
           if (!changedGeneration) throw error;
           await this.reset("generation_changed");
@@ -1311,9 +1534,11 @@ export class SyncEngine {
       }
       if (taskPullFailure) throw taskPullFailure.error;
       this.attempts = 0;
+      const coverRetry = await nextCoverRetry(this.replica, this.now());
       if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });
       else if (deferred.size) this.publish({ phase: "retry", reason: "receipt_deferred", retryAt: this.now() + 30_000 });
       else if (batches === (singles ? MOBILE_COMMAND_BATCH_MAX + 4 : 4)) this.publish({ phase: "retry", reason: "queue_remaining", retryAt: this.now() });
+      else if (coverRetry) this.publish({ phase: "retry", reason: "cover_preparation", retryAt: coverRetry });
       else this.publish({ phase: "idle" });
     } catch (error) {
       if (error instanceof ResetRequired) await this.reset(error.reason);

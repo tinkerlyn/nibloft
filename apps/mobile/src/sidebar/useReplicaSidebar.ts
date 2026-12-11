@@ -3,7 +3,7 @@ import { profileApi, type Profile } from "../account/profile/api";
 import { connection, onConnectionPathChanged } from "../connection/runtime";
 import type { AccountConnection } from "../connection/types";
 import type { NotSent, PageTree, SyncEngine } from "../sync";
-import { openAccountSync } from "../sync/native";
+import { openAccountSync, retainCoverPreparation } from "../sync/native";
 import { sidebarOffline } from "./connectivity";
 import { SidebarEdits } from "./edits";
 import { emptyTree } from "./model";
@@ -35,6 +35,7 @@ export function useReplicaSidebar(account: AccountConnection) {
   const canPrefetch = account.state === "online" && !offline;
 
   useEffect(() => {
+    const releaseCover = retainCoverPreparation(identity);
     let current = true;
     let detach: (() => void) | undefined;
     void openAccountSync(identity).then(
@@ -78,6 +79,7 @@ export function useReplicaSidebar(account: AccountConnection) {
     );
     return () => {
       current = false;
+      releaseCover();
       detach?.();
     };
   }, [identity]);

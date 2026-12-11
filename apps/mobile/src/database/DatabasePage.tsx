@@ -3,7 +3,7 @@ import { canConfigureForms } from "../forms/admin/projection";
 import { ViewControls } from "./view-config/ViewControls";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import type { DatabaseViewInfo } from "../reuse/database";
+import type { DatabaseRow, DatabaseViewInfo } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -33,6 +33,8 @@ export type DatabasePageProps = {
   openRow: (id: string) => void;
   inspectRow: (id: string) => void;
   canEditRow: (id: string) => boolean;
+  pendingCopies?: readonly { id: string; title: string }[];
+  duplicateRow?: (row: DatabaseRow) => (() => void) | undefined;
   send: () => void;
 };
 
@@ -54,6 +56,8 @@ function DatabaseView({
   openRow,
   inspectRow,
   canEditRow,
+  duplicateRow,
+  pendingCopies,
   send,
   selection,
   model,
@@ -116,6 +120,7 @@ function DatabaseView({
     open: openRow,
     inspect: inspectRow,
     canEdit: canEditRow,
+    duplicate: duplicateRow,
     retainDraft,
     draft: (rowId, propertyId) => model?.cellDraft(selection, rowId, propertyId),
     async create(after, group) {
@@ -227,7 +232,16 @@ function DatabaseView({
           {t("mobileDatabase.fallback", { view: t(viewLabel(info.view!.type)) })}
         </Text>
       )}
-      {!info.count && <Text style={[styles.note, secondary]}>{t("view.noRows")}</Text>}
+      {!!pendingCopies?.length && (
+        <ScrollView style={{ maxHeight: 180 }} contentContainerStyle={styles.tabContent}>
+          {pendingCopies.map((copy) => (
+            <Text key={copy.id} accessibilityLiveRegion="polite" style={[styles.note, secondary]}>
+              {copy.title || t("common.untitled")} · {t("sync.pending", { count: 1 })}
+            </Text>
+          ))}
+        </ScrollView>
+      )}
+      {!info.count && !pendingCopies?.length && <Text style={[styles.note, secondary]}>{t("view.noRows")}</Text>}
       <AdvancedCellContext.Provider value={{ model, selection, weekStartsOn, online }}>
         <Renderer
           info={info}

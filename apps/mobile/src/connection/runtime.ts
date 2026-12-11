@@ -115,6 +115,21 @@ const assetTransport: AssetTransport = async (request) => {
   if (asset.kind === "backup") {
     return nativeRequest<WireResponse>(request, (id) => connectionKeychain.requestBackup(id, url, headers, asset.archiveId, timeoutMs));
   }
+  if (asset.kind === "cover") {
+    const file = { ...asset.upload, size: String(asset.upload.size) };
+    const prepared = await connectionKeychain.prepareCoverMultipart(file);
+    if ("error" in prepared) {
+      throw new ConnectionError("storage", { delivery: "unsent", serverCode: prepared.error });
+    }
+    try {
+      return await nativeRequest<WireResponse>(request, (id) =>
+        connectionKeychain.requestCoverMultipart(id, url, headers, prepared.path, prepared.contentType, timeoutMs),
+      );
+    } finally {
+      // The native upload removes the spool after completion. This also covers cancellation before it starts.
+      await nibloftCore.replicaRemove(prepared.path).catch(() => undefined);
+    }
+  }
   if (asset.kind === "multipart") {
     const { file, fields = {} } = asset.upload;
     return nativeRequest<WireResponse>(request, (id) => connectionKeychain.requestMultipart(id, url, headers, file, fields, timeoutMs));

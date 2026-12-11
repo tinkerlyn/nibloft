@@ -41,6 +41,10 @@ export const connectionKeychain = requireNativeModule<{
     fields: Readonly<Record<string, string>>,
     timeoutMs: number,
   ): Promise<Response | Failure>;
+  prepareCoverMultipart(file: { path: string; temporaryDirectory: string; filename: string; contentType: string; size: string; hash: string }):
+    Promise<{ path: string; contentType: string } | { error: "cover_local_missing" | "cover_stage_failed" }>;
+  requestCoverMultipart(id: string, url: string, headers: Record<string, string>, path: string, contentType: string, timeoutMs: number): Promise<Response | Failure>;
+  pickCoverImage(path: string, limit: number): Promise<{ filename: string; contentType: string; size: number; hash: string } | Failure | null>;
   pickAccountFile(mimeTypes: readonly string[]): Promise<FilePart | Failure | null>;
   pickImportFiles(
     directory: string,

@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 import { ConnectionError } from "../connection/errors";
 import { colors, hitTarget, space, typography, type Scheme } from "../design/tokens";
 import type { MobileCatalogTrashPage, MobileCatalogTrashedPage } from "../reuse/contracts";
 import type { Translate } from "../sidebar/model";
 import type { PageTree } from "../sync";
+import type { CancelPermanentDelete } from "../sync/outbox";
 import { readTrashExtent, type LoadTrash } from "./trashPaging";
 
 type Props = {
@@ -12,6 +13,10 @@ type Props = {
   trash: NonNullable<NonNullable<PageTree["sidebar"]>["trash"]>;
   pending: NonNullable<PageTree["pendingTrash"]>;
   restoring: ReadonlySet<string>;
+  deleting?: readonly MobileCatalogTrashedPage[];
+  deleted?: readonly string[];
+  cancellable?: readonly string[];
+  cancelDelete?: (id: string) => void | CancelPermanentDelete | Promise<void | CancelPermanentDelete>;
   spaces: ReadonlyMap<string, { name: string }>;
   scheme: Scheme;
   locale: string;
@@ -19,9 +24,27 @@ type Props = {
   online: boolean;
   load: LoadTrash;
   restore?: (page: MobileCatalogTrashedPage) => void;
+  deletePermanently?: (page: MobileCatalogTrashedPage) => void;
 };
 
-export function TrashView({ stamp, trash, pending, restoring, spaces, scheme, locale, t, online, load, restore }: Props) {
+export function TrashView({
+  stamp,
+  trash,
+  pending,
+  restoring,
+  deleting = [],
+  deleted = [],
+  cancellable = [],
+  cancelDelete,
+  spaces,
+  scheme,
+  locale,
+  t,
+  online,
+  load,
+  restore,
+  deletePermanently,
+}: Props) {
   const [remote, setRemote] = useState<{ page: MobileCatalogTrashPage; stamp: string }>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -75,7 +98,11 @@ export function TrashView({ stamp, trash, pending, restoring, spaces, scheme, lo
     }
   }
 
-  const pages = ((online && remote?.page.pages) || trash.pages).filter((page) => !restoring.has(page.id) && spaces.has(page.workspaceId));
+  const cached = (online && remote?.page.pages) || trash.pages;
+  const deletingIds = new Set(deleting.map(({ id }) => id));
+  const pages = [...cached, ...deleting.filter(({ id }) => !cached.some((page) => page.id === id))].filter(
+    (page) => !restoring.has(page.id) && !deleted.includes(page.id) && spaces.has(page.workspaceId),
+  );
   const pendingRows = pending.filter((page) => !pages.some(({ id }) => id === page.id));
   const moreAvailable = online && remote ? !!remote.page.cursor : trash.more;
   return (
@@ -93,6 +120,7 @@ export function TrashView({ stamp, trash, pending, restoring, spaces, scheme, lo
         </View>
       ))}
       {pages.map((page) => {
+        const canCancel = cancellable.includes(page.id) && cancelDelete;
         const title = page.title.trim() || t("common.untitled");
         return (
           <View key={page.id} style={[styles.row, { borderColor: colors.separator[scheme] }]}>
@@ -108,7 +136,26 @@ export function TrashView({ stamp, trash, pending, restoring, spaces, scheme, lo
             <Text dynamicTypeRamp="subheadline" style={[styles.details, { color: secondary }]}>
               {t("trash.deletedOn", { date: date.format(new Date(page.deletedAt)) })}
             </Text>
-            {restore && (
+            {deletingIds.has(page.id) && (
+              <Text accessibilityLiveRegion="polite" style={{ color: secondary }}>
+                {canCancel ? t("sync.pending", { count: 1 }) : t("mobilePageActions.sendingDelete")}
+              </Text>
+            )}
+            {deletingIds.has(page.id) && canCancel && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("mobilePageActions.cancelDeleteLabel", { title })}
+                onPress={async () => {
+                  const result = await canCancel(page.id);
+                  if (result === "sent") Alert.alert(t("mobilePageActions.deleteAlreadySent"));
+                  if (result === "unavailable") Alert.alert(t("mobilePageActions.deleteCancelUnavailable"));
+                }}
+                style={styles.button}
+              >
+                <Text style={{ color: colors.tint[scheme], fontSize: typography.button.size }}>{t("mobilePageActions.cancelDelete")}</Text>
+              </Pressable>
+            )}
+            {restore && !deletingIds.has(page.id) && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={t("mobilePageActions.restoreLabel", { title })}
@@ -117,6 +164,21 @@ export function TrashView({ stamp, trash, pending, restoring, spaces, scheme, lo
                 style={styles.button}
               >
                 <Text style={{ color: colors.tint[scheme], fontSize: typography.button.size }}>{t("trash.restore")}</Text>
+              </Pressable>
+            )}
+            {deletePermanently && !deletingIds.has(page.id) && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("mobilePageActions.deleteLabel", { title })}
+                onPress={() =>
+                  Alert.alert(t("trash.deleteForever"), t(online ? "mobilePageActions.confirmDelete" : "mobilePageActions.confirmDeleteOffline", { title }), [
+                    { text: t("common.cancel"), style: "cancel" },
+                    { text: t("trash.deleteForever"), style: "destructive", onPress: () => deletePermanently(page) },
+                  ])
+                }
+                style={styles.button}
+              >
+                <Text style={{ color: colors.danger[scheme], fontSize: typography.button.size }}>{t("trash.deleteForever")}</Text>
               </Pressable>
             )}
           </View>

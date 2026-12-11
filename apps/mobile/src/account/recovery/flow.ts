@@ -24,6 +24,23 @@ export interface RecoveryJournal {
   remove(): Promise<void>;
 }
 
+type CoverExportRow = { command_id: string; hash: string; filename: string; size: number; content_type: string };
+export type RecoveryFile = { name: string; path: string };
+
+type ShareRecovery = (content: string, files?: readonly RecoveryFile[]) => Promise<boolean>;
+
+function coverAttachmentExport(rows: readonly CoverExportRow[], paths: ReadonlyMap<string, string>) {
+  const files = new Map<string, RecoveryFile>();
+  const metadata = rows.map(({ command_id, hash, filename, size, content_type }) => {
+    const path = paths.get(hash);
+    const extension = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif" }[content_type];
+    const name = extension && /^[a-f0-9]{64}$/.test(hash) ? `Cover-${hash}.${extension}` : undefined;
+    if (path && name) files.set(hash, { name, path });
+    return { commandId: command_id, hash, filename, size, contentType: content_type, separateFile: path && name ? name : null };
+  });
+  return { metadata, files: [...files.values()] };
+}
+
 export class AccountRecovery {
   constructor(
     private readonly manager: ReplicaManager,
@@ -147,7 +164,7 @@ export class AccountRecovery {
     return this.finish();
   }
 
-  async export(share: (content: string) => Promise<boolean>, summary: (count: number) => string) {
+  async export(share: ShareRecovery, summary: (count: number) => string) {
     const intent = await this.journal.load();
     if (intent?.phase !== "choice") return false;
     if (intent.scrubbed && !intent.personalScrubbed) await this.prepareChoice(intent);
@@ -160,7 +177,7 @@ export class AccountRecovery {
   }
 
   /** Export before an account deletion is sent, without changing the replica. */
-  async exportBeforeDeletion(share: (content: string) => Promise<boolean>, summary: (count: number) => string) {
+  async exportBeforeDeletion(share: ShareRecovery, summary: (count: number) => string) {
     return (await this.sharePendingWork(share, summary, true)).shared;
   }
 
@@ -182,12 +199,19 @@ export class AccountRecovery {
     };
   }
 
-  private async sharePendingWork(share: (content: string) => Promise<boolean>, summary: (count: number) => string, includeUpdatesInCount = false) {
+  private async sharePendingWork(share: ShareRecovery, summary: (count: number) => string, includeUpdatesInCount = false) {
     let data;
+    let coverExport: ReturnType<typeof coverAttachmentExport>;
     let canPurge = false;
     try {
       const replica = await this.manager.open(this.identity);
-      data = await readPendingWork(replica);
+      data = await readPendingWork(replica, true);
+      const paths = new Map<string, string>();
+      for (const { hash } of data.coverDrafts) {
+        const path = await replica.originalPath(hash);
+        if (path) paths.set(hash, path);
+      }
+      coverExport = coverAttachmentExport(data.coverDrafts, paths);
       // The manager also recognizes authored staging files and future features.
       // Keep that work until explicit confirmation if we cannot include it.
       canPurge =
@@ -200,6 +224,16 @@ export class AccountRecovery {
       const recovered = await this.manager.salvageQuarantined(this.identity);
       const rows = recovered.featureWork.R02?.sync_outbox?.rows ?? [];
       const captures = (recovered.featureWork.R05?.capture_queue?.rows ?? []).map((row) => captureFromRow(row as Parameters<typeof captureFromRow>[0]));
+      const coverDrafts = (recovered.featureWork.R02?.page_cover_drafts?.rows ?? []).flatMap((row) =>
+        typeof row.command_id === "string" &&
+        typeof row.hash === "string" &&
+        typeof row.size === "number" &&
+        typeof row.filename === "string" &&
+        typeof row.content_type === "string"
+          ? [row as CoverExportRow]
+          : [],
+      );
+      const covers = coverAttachmentExport(coverDrafts, new Map(recovered.authoredOriginals.map(({ hash, path }) => [hash, path])));
       const updates = [...recovered.documentUpdates, ...(recovered.featureWork.R02?.sync_detached_updates?.rows ?? [])];
       const shared = await share(
         formatExport(summary(rows.length + captures.length + (includeUpdatesInCount ? updates.length : 0)), {
@@ -226,8 +260,10 @@ export class AccountRecovery {
               : [],
           ),
           ...(captures.length && { captures }),
+          ...(covers.metadata.length && { coverDrafts: covers.metadata }),
           unreadable: recovered.unreadable,
         }),
+        covers.files,
       );
       return { shared, canPurge: false };
     }
@@ -243,21 +279,28 @@ export class AccountRecovery {
         commands,
         documentUpdates,
         ...(captures.length && { captures }),
+        ...(coverExport.metadata.length && { coverDrafts: coverExport.metadata }),
       }),
+      coverExport.files,
     );
     return { shared, canPurge };
   }
 }
 
-function readPendingWork(replica: Replica) {
+function readPendingWork(replica: Replica, includeCoverFiles = false) {
   return replica.readSnapshot(function* (tx) {
-    const entries = (yield* readOutbox(tx, true)).filter((entry) => entry.reason !== "conflicted");
+    const entries = (yield* readOutbox(tx, true)).filter(
+      (entry) => entry.reason !== "conflicted" || entry.command.type === "page.setCover" || entry.command.type === "page.setIcon",
+    );
     const updates = yield* tx.all<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
       `SELECT page_id, operation_id, bytes FROM document_updates WHERE origin = 'local' AND acknowledged = 0
        UNION SELECT page_id, operation_id, bytes FROM sync_detached_updates`,
     );
     const [assets] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM replica_blob_holds WHERE reason = 'pending_upload'");
-    return { entries, updates, captures: yield* readCaptures(tx), pendingUploads: assets!.count };
+    const coverDrafts = includeCoverFiles
+      ? yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL")
+      : [];
+    return { entries, updates, captures: yield* readCaptures(tx), pendingUploads: assets!.count, coverDrafts };
   });
 }
 

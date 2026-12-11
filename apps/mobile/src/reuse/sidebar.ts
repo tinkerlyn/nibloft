@@ -8,6 +8,7 @@ export {
   canOrganise,
   compareMobileCatalogSiblings,
   hasDocumentBody,
+  iconSchema,
   resolvePageType,
   type SidebarItem,
 } from "@nibloft/shared";

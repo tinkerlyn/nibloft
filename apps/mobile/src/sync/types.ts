@@ -1,3 +1,5 @@
+import type { CoverDraft, PrepareCover } from "../page-actions/covers";
+import type { PageActionCapability } from "../page-actions/commands";
 import type { ViewCommand, ViewTarget } from "../database/view-config/command";
 import type { DatabaseViewInfo } from "../reuse/database";
 import type { RequestOptions } from "../connection/client";
@@ -16,6 +18,8 @@ import type {
   MobileCommand,
   MobileDatabaseCommand,
   MobileSidebarCommand,
+  MobilePageCommand,
+  MobileCatalogTrashedPage,
   mobileCatalogRevisionsSchema,
   MobileCatalogTrashPage,
   MobileCommandOutcome,
@@ -35,7 +39,7 @@ export type ChangesRequest = CatalogProjection & {
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
 export type PropertyCommand = Extract<MobileDatabaseCommand, { type: "property.create" | "property.update" }>;
-export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePersonalCommand | PropertyCommand | ViewCommand;
+export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePageCommand | MobilePersonalCommand | PropertyCommand | ViewCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
 export type RowCommandWrite<T extends "row.create" | "row.setCells"> = {
@@ -45,6 +49,9 @@ export type RowCommandWrite<T extends "row.create" | "row.setCells"> = {
 };
 export type RevisionObservation = CommandContext & { target: Pick<MobileCommandTarget, "id" | "fields">; editVersion?: number };
 export type LocalEffect = {
+  rowCopyTitle?: string;
+  permanentDelete?: MobileCatalogTrashedPage;
+  coverDraft?: CoverDraft;
   /** The readable target of a locally configured rollup. */
   rollupTarget?: string;
   /** Identity observed at the tap, plus any immutable attempt a later tap follows. */
@@ -85,6 +92,10 @@ export type NotSent = {
   reason: string;
   outcome: MobileCommandOutcome | null;
   values: EditComparison;
+  pageActionTitle?: string;
+  coverDraft?: CoverDraft;
+  coverPageTrashed?: boolean;
+  coverCanRetry?: boolean;
   timerLog?: TimerEffect["log"];
   currentTaskText?: string;
   taskDates?: { intended: string | null; current: string | null; repeated: boolean };
@@ -105,7 +116,7 @@ export interface SyncTransport {
   snapshot(cursor?: string, session?: string, sidebarVersion?: 1 | 2, options?: Omit<CatalogProjection, "sidebarVersion">): Promise<MobileCatalogSnapshot>;
   changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
   commands(
-    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | PropertyCommand | ViewCommand)[] },
+    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | PropertyCommand | ViewCommand)[] },
     session?: string,
   ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarCommands?(
@@ -121,6 +132,10 @@ export interface SyncTransport {
   libraryMetadata?(): boolean;
   libraryLinks?: import("../library/links").LinkTransport;
   supportsSidebarCommands?(): boolean;
+  supportsPageAction?(capability: PageActionCapability): boolean;
+  lifecycleRevisions?(): boolean;
+  coverRevisions?(): boolean;
+  prepareCover?: PrepareCover;
   supportsPropertyCommands?(): boolean;
   supportsExactCellDependencies?(): boolean;
   propertyRevision?(databaseId: string, id: string, session: string, signal?: AbortSignal): Promise<MobileCommandTarget & { incarnation: string }>;
@@ -128,7 +143,7 @@ export interface SyncTransport {
   viewRevisions?(target: ViewTarget, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   catalogRevisions?(ids: string[], session: string): Promise<ReturnType<typeof mobileCatalogRevisionsSchema.parse>>;
   trash?(cursor: MobileCatalogTrashPage["cursor"], session: string): Promise<MobileCatalogTrashPage>;
-  revisions(id: string, session?: string, field?: "lifecycle" | "location"): Promise<MobileCommandTarget & { incarnation: string }>;
+  revisions(id: string, session?: string, field?: "lifecycle" | "location" | "icon" | "cover"): Promise<MobileCommandTarget & { incarnation: string }>;
 }
 
 export type SyncServices = {
@@ -137,6 +152,8 @@ export type SyncServices = {
   randomBytes: (length: number) => Uint8Array;
   now?: () => number;
   jitter?: () => number;
+  coverPreparationAllowed?: () => boolean;
+  coverPreparationFinished?: () => void;
 };
 
 export type CatalogState = {

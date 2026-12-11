@@ -1,3 +1,8 @@
+import { connectionKeychain } from "../../modules/connection-keychain";
+import { ConnectionError } from "../connection/errors";
+import { CoverPreview } from "../page-actions/CoverPreview";
+import { CoverSheet } from "../page-actions/CoverSheet";
+import { coverGallery } from "../page-actions/covers";
 import { savedTimerEntry } from "../plugins/timer/tracking/journal";
 import { isSavedSearchCommand, savedSearchRefusalMessage } from "../library/savedSearchCommands";
 import { OPTIONAL_PAGE_TYPES, type Locale, type PaletteAction } from "../reuse/palette";
@@ -6,7 +11,7 @@ import { LibraryScreen } from "../library/LibraryScreen";
 import { GraphScreen } from "../graph/GraphScreen";
 import { isViewCommand } from "../database/view-config/command";
 import { PageActions, type LifecycleResult } from "../page-actions/edits";
-import { headerMenu, lifecycleMessages, offersPageAction, trashUnavailableMessage } from "../page-actions/model";
+import { canDuplicateRow, headerMenu, lifecycleMessages, offersPageAction, trashUnavailableMessage } from "../page-actions/model";
 import { TrashView } from "../page-actions/TrashView";
 import type { MobileCatalogTrashedPage } from "../reuse/contracts";
 import { CaptureSheet } from "../capture/CaptureSheet";
@@ -89,7 +94,7 @@ import { ImportSheet, type ImportEntry } from "../import/ImportSheet";
 import { countUnfinishedImports } from "../import/native";
 import { importActions } from "../import/entries";
 import { useImports } from "../import/useImports";
-import { hasDocumentBody } from "../reuse/sidebar";
+import { canEditPageTitle, canMovePage, hasDocumentBody, iconSchema } from "../reuse/sidebar";
 import type { PageFrame } from "../sync/types";
 import { nativePageId, openAccountDatabaseModel } from "../sync/native";
 import { DatabasePage } from "../database/DatabasePage";
@@ -174,6 +179,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [docked, setDocked] = useState(true);
   const [overlay, setOverlay] = useState(false);
   const [inspector, setInspector] = useState(false);
+  const [coverPageId, setCoverPageId] = useState<string>();
   const [rowInspector, setRowInspector] = useState<{ databaseId: string; rowId: string }>();
   const [databaseViews, setDatabaseViews] = useSavedViews(account.identity);
   const [databaseFailures, setDatabaseFailures] = useState<ReadonlyMap<string, DatabaseFailure>>(() => new Map());
@@ -318,6 +324,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const trashSupported = server?.descriptor.operations.catalog?.trash === true && server?.descriptor.operations.catalog?.sidebarExtras === true;
   const tasksSupported = server?.descriptor.operations.personal?.tasks === true;
   const pageEdits = replica.engine && PageActions.for(replica.engine);
+  const operations = server?.descriptor.operations;
+  const gallery = useMemo(
+    () => operations?.assets?.coverGallery && coverGallery(connection.forAccount(account.identity)) || undefined,
+    [account.identity, operations?.assets?.coverGallery],
+  );
+  const coverPage = coverPageId && catalog.pages.get(coverPageId);
   const loadTrash = useCallback(
     async (cursor: Parameters<NonNullable<typeof replica.engine>["loadTrash"]>[0]) => replica.engine?.loadTrash(cursor),
     [replica.engine],
@@ -336,6 +348,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           imports: importMenus.pages.get(page.id),
         },
         page.parentId ? catalog.pages.get(page.parentId) : undefined,
+        pageEdits ? operations : undefined,
       ).filter(({ id }) => visiblePageAction(id, replica.offline))
     : [];
   const sharing = supportsSharing(server?.descriptor.operations);
@@ -704,6 +717,19 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           .then(replica.send)
           .catch(editError);
         return;
+      case "page.setIcon":
+        Alert.prompt(t("icon.change"), t("mobilePageActions.enterIcon"), [
+          { text: t("common.cancel"), style: "cancel" },
+          { text: t("icon.remove"), style: "destructive", onPress: () => changeIcon(source, null) },
+          { text: t("common.save"), onPress: (value) => { if (value?.trim()) changeIcon(source, value.trim()); } },
+        ], "plain-text", source.icon && !source.icon.startsWith("/") ? source.icon : "");
+        return;
+      case "page.setCover":
+        setCoverPageId(source.id);
+        return;
+      case "row.duplicate":
+        if (source.parentId) duplicateRow(source.id, source.parentId, source.title);
+        return;
       case "page.duplicate":
         void pageEdits?.duplicate(source.id, nativePageId()).then(replica.send).catch(editError);
         return;
@@ -728,9 +754,29 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
   }
 
+  function changeIcon(source: PageFrame, icon: string | null) {
+    if (!iconSchema.safeParse(icon).success) return editError();
+    void pageEdits?.setIcon(source, icon, !replica.offline).then(finishLifecycle).catch(editError);
+  }
+
+  function duplicateRow(id: string, databaseId: string, title: string) {
+    void pageEdits?.duplicateRow(id, databaseId, nativePageId(), title).then(async () => {
+      if (replica.offline || !replica.engine) return;
+      if ((await replica.engine.sync()).phase === "idle") {
+        const model = await openAccountDatabaseModel(account.identity);
+        await model.refreshForViewing({ databaseId });
+      }
+    }).catch(editError);
+  }
+
   function finishLifecycle(result: LifecycleResult) {
     if (result === "queued" || result === "refreshTrash") replica.send();
     if (result !== "queued" && result !== "unchanged") Alert.alert(t(lifecycleMessages[result]));
+  }
+
+  function sendCover(result: LifecycleResult) {
+    if (result === "queued") replica.send();
+    return result;
   }
 
   function restorePage(entry: MobileCatalogTrashedPage) {
@@ -738,7 +784,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function moved(source: PageFrame, placement: Placement) {
-    if (!commands || source.role !== "full" || source.kind === "row" || source.id === replica.tree.sidebar?.homePageId) return;
+    if (!commands || !canMovePage(source.kind, source.role) || !canOrganize(catalog.spaces.get(source.workspaceId)) || source.id === replica.tree.sidebar?.homePageId) return;
     const destination = insertAtEnd(catalog, source, placement);
     const queue = () => {
       void replica.edits
@@ -1492,6 +1538,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           trash={trash}
           pending={replica.tree.pendingTrash ?? []}
           restoring={new Set(replica.pending.filter(({ type }) => type === "page.restore").map(({ target }) => target))}
+          deleting={replica.tree.deletingTrash}
+          deleted={replica.tree.deletedTrash}
+          cancellable={replica.tree.cancellableTrash}
+          cancelDelete={pageEdits ? (id) => pageEdits.cancelPermanentDelete(id).catch(editError) : undefined}
+          deletePermanently={pageEdits && operations?.commands?.deletePermanently
+            ? (entry) => void pageEdits.deletePermanently(entry, !replica.offline).then(finishLifecycle).catch(editError)
+            : undefined}
           spaces={catalog.spaces}
           scheme={scheme}
           locale={locale}
@@ -1519,6 +1572,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         );
       return (
         <>
+          {frame && replica.engine && operations?.catalog?.coverRevisions && (
+            <CoverPreview key={frame.id} engine={replica.engine} pageId={frame.id} online={!replica.offline} scheme={scheme} t={t} />
+          )}
           <Text accessibilityRole="header" dynamicTypeRamp={typography.pageTitle.textStyle} style={[styles.pageTitle, foreground]}>
             {targetTitle(target)}
           </Text>
@@ -1561,25 +1617,35 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (frame?.kind === "database") {
       const id = frame.id;
       return (
-        <DatabasePage
-          key={id}
-          identity={account.identity}
-          databaseId={id}
-          title={targetTitle(target)}
-          online={replica.canPrefetch}
-          send={replica.send}
-          weekStartsOn={weekStartsOn}
-          viewCommands={server?.descriptor.operations.commands?.views === true}
-          creatable={server?.descriptor.pageTypes.creatable}
-          viewId={databaseViews[id]}
-          selectView={(viewId) => setDatabaseViews((previous) => ({ ...previous, [id]: viewId }))}
-          openRow={(rowId) => openDatabaseRow(id, rowId)}
-          inspectRow={(rowId) => {
-            setRowInspector({ databaseId: id, rowId });
-            showInspector();
-          }}
-          canEditRow={canEditRow}
-        />
+        <View style={{ flex: 1 }}>
+          {replica.engine && operations?.catalog?.coverRevisions && (
+            <CoverPreview key={id} engine={replica.engine} pageId={id} online={!replica.offline} scheme={scheme} t={t} />
+          )}
+          <DatabasePage
+            key={id}
+            identity={account.identity}
+            databaseId={id}
+            title={targetTitle(target)}
+            online={replica.canPrefetch}
+            send={replica.send}
+            weekStartsOn={weekStartsOn}
+            viewCommands={server?.descriptor.operations.commands?.views === true}
+            creatable={server?.descriptor.pageTypes.creatable}
+            viewId={databaseViews[id]}
+            selectView={(viewId) => setDatabaseViews((previous) => ({ ...previous, [id]: viewId }))}
+            openRow={(rowId) => openDatabaseRow(id, rowId)}
+            inspectRow={(rowId) => {
+              setRowInspector({ databaseId: id, rowId });
+              showInspector();
+            }}
+            canEditRow={canEditRow}
+            pendingCopies={replica.tree.pendingRowCopies?.filter((copy) => copy.databaseId === id)}
+            duplicateRow={pageEdits && operations?.commands?.duplicateRow ? (row) => {
+              if (!canDuplicateRow(true, frame, row, server?.descriptor.pageTypes.creatable ?? [])) return;
+              return () => duplicateRow(row.id, id, row.title);
+            } : undefined}
+          />
+        </View>
       );
     }
     const databaseId = databaseRowParent(target, frame);
@@ -1817,6 +1883,24 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           cache={replica.engine.sharing}
           sync={syncSharing}
           close={() => setSharingId(undefined)}
+        />
+      )}
+      {coverPage && canEditPageTitle(coverPage) && pageEdits && operations?.commands?.setCover && (
+        <CoverSheet
+          key={coverPage.id}
+          t={t}
+          scheme={scheme}
+          online={!replica.offline}
+          canUpload={operations.assets?.coverUpload === true}
+          gallery={gallery}
+          setCover={(value) => pageEdits.setCover(coverPage, value, !replica.offline).then(sendCover)}
+          choosePhoto={(source, id, thumb) => pageEdits.galleryCover(coverPage, source, id, !replica.offline, thumb).then(sendCover)}
+          pickUpload={() => pageEdits.pickCover(coverPage, !replica.offline, async (path, limit) => {
+            const file = await connectionKeychain.pickCoverImage(path, limit);
+            if (file && "error" in file) throw new ConnectionError(file.error);
+            return file;
+          }).then((result) => result && sendCover(result))}
+          close={() => setCoverPageId(undefined)}
         />
       )}
       <Modal visible={!!move} onRequestClose={() => setMove(undefined)} presentationStyle="formSheet" animationType="none">

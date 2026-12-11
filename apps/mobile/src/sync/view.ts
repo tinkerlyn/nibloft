@@ -1,6 +1,6 @@
-import { isSidebarCommand } from "../page-actions/commands";
+import { isPageActionCommand, isSidebarCommand } from "../page-actions/commands";
 import { projectPageActions } from "../page-actions/projection";
-import { compareMobileCatalogSiblings, type MobileCatalogEntry, type MobileCommandTarget } from "../reuse/contracts";
+import { compareMobileCatalogSiblings, type MobileCatalogEntry, type MobileCatalogTrashedPage, type MobileCommandTarget } from "../reuse/contracts";
 import { readCatalogState, readFrames } from "./catalog";
 import { readOutbox, targetId, type Entry } from "./outbox";
 import type { Replica } from "../storage";
@@ -14,6 +14,10 @@ export type PageTree = {
   recents: PageFrame[];
   trashScope?: string;
   catalogStamp?: string;
+  pendingRowCopies?: { id: string; databaseId: string; title: string }[];
+  cancellableTrash?: string[];
+  deletingTrash?: MobileCatalogTrashedPage[];
+  deletedTrash?: string[];
   pendingTrash?: { id: string; title: string; workspaceId: string }[];
   unlisted?: PageFrame[];
   sidebar: Extract<MobileCatalogEntry, { type: "sidebar" }> | undefined;
@@ -186,6 +190,10 @@ function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, comma
     spaces: [...sections.values()],
     shared,
     favorites: lifecycle.favorites,
+    ...(lifecycle.pendingRowCopies.length && { pendingRowCopies: lifecycle.pendingRowCopies }),
+    ...(lifecycle.cancellable.length && { cancellableTrash: lifecycle.cancellable }),
+    ...(lifecycle.deleting.length && { deletingTrash: lifecycle.deleting }),
+    ...(lifecycle.deleted.length && { deletedTrash: lifecycle.deleted }),
     ...(lifecycle.pendingTrash.length && { pendingTrash: lifecycle.pendingTrash }),
     recents: orderedReferences("recent"),
     sidebar: lifecycle.sidebar,
@@ -209,7 +217,7 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
     return {
       catalogReady: true,
       frames: frames.map((frame) => (frame.type === "sidebar" ? { ...frame, trash: undefined } : frame)),
-      commands: commands.filter(({ command }) => !isSidebarCommand(command)),
+      commands: commands.filter(({ command }) => !isSidebarCommand(command) && !isPageActionCommand(command)),
     };
   });
   return { catalogReady, tree: { ...tree(frames, overlay(frames, commands), commands), ...(trashScope && { trashScope, catalogStamp }) } };
