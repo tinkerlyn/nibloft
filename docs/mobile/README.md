@@ -86,9 +86,10 @@ sequence for each item. An item without a schema change leaves its slots unused.
 | A03a | `accountAdmin` · `deletion`, session tombstone reason | `0019_a03a_tombstone_reason` |
 | S02d | `sessions` · revocation lookup | `0020_s02d_revocation_lookup` |
 | S11a | `personal` · comment command receipts | `0021_s11a_comment_commands` |
+| [S14](../../apps/server/src/mobile/personal/README.md#timer) | `personal` · `timerSync` | `0025_s14_timer_personal` |
 | [S06b](../../apps/server/src/mobile/commands/README.md#quick-capture) | `commands` · `inboxCapture` | `0027_s06b_capture_receipts` |
 
-Slots 0022–0026 have no entries in the current journal.
+Slots 0022 and 0024 have no entries in the current journal.
 
 Use the reserved basename for the first migration. For a follow-up, take the next free suffix from `.01`
 through `.99` and keep the original item identifier. For example, S02 owns `0002.01_s02_session_indexes`

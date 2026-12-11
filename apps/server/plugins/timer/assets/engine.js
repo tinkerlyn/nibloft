@@ -13,6 +13,15 @@ export const defaults = {
   durations: { focus: 25, short: 5, long: 15, rounds: 4, countdown: 10 },
 };
 
+function sameDurations(a, b) {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+export function followsUpdatedDurations(state, previous, next) {
+  return state.status === "idle" && sameDurations(state.durations, previous) && !sameDurations(state.durations, next);
+}
+
 export function initialState(durations = defaults.durations) {
   return {
     rev: 0,

@@ -1,5 +1,19 @@
 import { z } from "zod";
-import { defaults, durationLimits, HOUR, initialState, isLongEnough, localTime, MINUTE, MODES, PICKER_TYPES } from "./assets/engine.js";
+import {
+  defaults,
+  durationLimits,
+  followsUpdatedDurations,
+  HOUR,
+  initialState,
+  isLongEnough,
+  localTime,
+  MINUTE,
+  MODES,
+  pause,
+  PICKER_TYPES,
+  remaining,
+  resume,
+} from "./assets/engine.js";
 import { translator } from "./assets/strings.js";
 import { makeTemplate } from "./templates.js";
 
@@ -158,14 +172,37 @@ export function activate(nibloft) {
       throw invalidColumns();
   }
 
-  function writeState(user, body, status) {
-    const { baseRev, state } = parse(stateWrite, body);
-    if (status && state.status !== status) throw fail(400, "timer_input", "badInput");
+  function stateAtRevision(user, baseRev) {
     const current = timer(user);
     if (baseRev !== current.rev) throw fail(409, "timer_conflict", "conflict", { state: current });
-    const next = { ...state, rev: current.rev + 1 };
+    return current;
+  }
+  function saveState(user, rev, state) {
+    const next = { ...state, rev: rev + 1 };
     data.set(user.id, "state", next);
     return { state: next };
+  }
+  function writeState(user, body, status, latestInstant) {
+    const { baseRev, state } = parse(stateWrite, body);
+    if (status && state.status !== status) throw fail(400, "timer_input", "badInput");
+    if (status === "running" && Math.max(state.runningSince, state.phaseStartedAt ?? 0, state.updatedAt) > latestInstant) {
+      throw fail(400, "timer_input", "badInput");
+    }
+    const current = stateAtRevision(user, baseRev);
+    return saveState(user, current.rev, state);
+  }
+  function transition(user, { baseRev, action, elapsedMs, writeId, latestInstant }) {
+    const current = stateAtRevision(user, baseRev);
+    if (action === "pause" ? current.status !== "running" : current.status !== "paused") throw fail(400, "timer_input", "badInput");
+    const anchor =
+      action === "pause"
+        ? current.runningSince
+        : Math.max(current.sessionStart, current.pausedAt ?? current.updatedAt);
+    const at = anchor + elapsedMs;
+    if (at > latestInstant) throw fail(400, "timer_input", "badInput");
+    if (action === "pause" && current.mode !== "stopwatch" && remaining(current, at) === 0) throw fail(400, "timer_input", "badInput");
+    const state = action === "pause" ? pause(current, at) : resume(current, at);
+    return saveState(user, current.rev, parse(stateShape, { ...state, writeId }));
   }
   nibloft.route("GET", "/state", ({ user }) => ({ state: timer(user) }));
   nibloft.route("PUT", "/state", ({ user, body }) => {
@@ -174,12 +211,24 @@ export function activate(nibloft) {
     return result;
   });
   nibloft.route("GET", "/prefs", ({ user }) => ({ prefs: prefs(user) }));
-  nibloft.route("PUT", "/prefs", ({ user, body }) => {
+  function writePreferences(user, body, deviceWrite) {
     const current = prefs(user);
     const updated = parse(preferences, { ...current, ...body, durations: { ...current.durations, ...body?.durations } });
     data.set(user.id, "prefs", updated);
-    live.send(user.id, { kind: "prefs" });
+    if (deviceWrite) {
+      const state = data.get(user.id, "state");
+      if (state && followsUpdatedDurations(state, current.durations, updated.durations)) {
+        const { now, writeId } = deviceWrite;
+        const saved = saveState(user, state.rev, { ...state, durations: updated.durations, updatedAt: now, writeId });
+        return { prefs: updated, stateRev: saved.state.rev };
+      }
+    }
     return { prefs: updated };
+  }
+  nibloft.route("PUT", "/prefs", ({ user, body }) => {
+    const result = writePreferences(user, body);
+    live.send(user.id, { kind: "prefs" });
+    return result;
   });
   nibloft.route("GET", "/trackers", ({ user }) => ({ trackers: trackers(user) }));
   nibloft.route("PUT", "/trackers/:id", async ({ user, params, body }) => {
@@ -381,6 +430,9 @@ export function activate(nibloft) {
   nibloft.registerMobileTimer?.({
     state: timer,
     write: writeState,
+    transition,
+    preferences: prefs,
+    writePreferences,
     prepareLog(user, body, columns) {
       const entry = parse(logShape, body);
       const tracker = trackerFor(user, entry.trackerId);

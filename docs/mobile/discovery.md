@@ -42,6 +42,10 @@ Contract 2 introduces the current catalog wire shape. Servers using it advertise
 that understand only contract 1 report an app upgrade during discovery. The authenticated route prefix is
 always `/api/mobile/v1`, independent of the negotiated contract.
 
+`operations.personal.timerSync` enables Timer replication, preference writes, and pause and resume.
+Check it independently of `operations.personal.timer`, which also appears on servers that offer the
+original Timer state, start, stop, and log routes.
+
 Quick capture uses `operations.commands.inboxCapture`. Show the offline capture queue only when this flag
 is true. The flag is optional within contract 2.
 

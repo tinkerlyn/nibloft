@@ -9,11 +9,14 @@ export function expirePersonalReceipts(tx: DbLike, cutoff: number): number | nul
       SELECT max(issued_at) AS expired FROM mobile_personal_replies WHERE issued_at <= ${cutoff}
       UNION ALL
       SELECT max(issued_at) FROM mobile_personal_timer_logs WHERE issued_at <= ${cutoff}
+      UNION ALL
+      SELECT max(issued_at) FROM mobile_personal_timer_writes WHERE issued_at <= ${cutoff}
     )
   `)!;
   if (latest !== null) {
     tx.run(sql`DELETE FROM mobile_personal_replies WHERE issued_at <= ${cutoff}`);
     tx.run(sql`DELETE FROM mobile_personal_timer_logs WHERE issued_at <= ${cutoff}`);
+    tx.run(sql`DELETE FROM mobile_personal_timer_writes WHERE issued_at <= ${cutoff}`);
   }
   return latest;
 }

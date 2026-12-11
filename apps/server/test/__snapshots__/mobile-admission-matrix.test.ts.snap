@@ -74,6 +74,9 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/personal/comments/pages",
     "POST /api/mobile/v1/personal/snapshot",
     "POST /api/mobile/v1/personal/timer/log",
+    "POST /api/mobile/v1/personal/timer/pause",
+    "POST /api/mobile/v1/personal/timer/prefs",
+    "POST /api/mobile/v1/personal/timer/resume",
     "POST /api/mobile/v1/personal/timer/start",
     "POST /api/mobile/v1/personal/timer/stop",
     "POST /api/mobile/v1/push/pending",
@@ -2531,6 +2534,45 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "POST /api/mobile/v1/personal/timer/pause": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/personal/timer/prefs": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/personal/timer/resume": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
   "POST /api/mobile/v1/personal/timer/start": {
     "credentials": "device",
     "guests": {
@@ -3388,6 +3430,9 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/personal/comments/pages",
     "POST /api/mobile/v1/personal/snapshot",
     "POST /api/mobile/v1/personal/timer/log",
+    "POST /api/mobile/v1/personal/timer/pause",
+    "POST /api/mobile/v1/personal/timer/prefs",
+    "POST /api/mobile/v1/personal/timer/resume",
     "POST /api/mobile/v1/personal/timer/start",
     "POST /api/mobile/v1/personal/timer/stop",
     "POST /api/mobile/v1/push/pending",

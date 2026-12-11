@@ -54,23 +54,27 @@ function respond(reply: FastifyReply, run: () => unknown) {
 }
 
 export const mobileArea: MobileArea = {
-  describe: (app) => ({
-    operations: {
-      personal: {
-        tasks: true,
-        reminders: true,
-        comments: true,
-        commentPages: true,
-        notifications: true,
-        timer: !!app.plugins.mobileTimer(),
-        reminderBadge: true,
+  describe: (app) => {
+    const timer = !!app.plugins.mobileTimer();
+    return {
+      operations: {
+        personal: {
+          tasks: true,
+          reminders: true,
+          comments: true,
+          commentPages: true,
+          notifications: true,
+          timer,
+          timerSync: timer,
+          reminderBadge: true,
+        },
       },
-    },
-  }),
+    };
+  },
   routes: async (app) => {
     const { db } = app;
     const secret = app.config.appSecret;
-    const stream = createPersonalStream(db, secret);
+    const stream = createPersonalStream(db, secret, () => app.plugins.mobileTimer());
     const effects = commandEffects(app);
     const clock = db.$client.prepare<[], CatalogClock>(catalogClockQuery);
     const newBatchLimit = app.rateLimit({
@@ -87,9 +91,9 @@ export const mobileArea: MobileArea = {
         config: accountScope("POST", "/api/comments/notifications/read"),
       },
       async (req, reply) => {
-        const { cursor, limit, reminderBadge } = parseBody(mobilePersonalSnapshot, req.body ?? {});
-        if (!cursor) await newBatchLimit.call(app, req, reply);
-        return respond(reply, () => stream("snapshot", (tx) => authorize(tx, req), limit, cursor, undefined, reminderBadge));
+        const input = parseBody(mobilePersonalSnapshot, req.body ?? {});
+        if (!input.cursor) await newBatchLimit.call(app, req, reply);
+        return respond(reply, () => stream("snapshot", (tx) => authorize(tx, req), input));
       },
     );
 
@@ -100,9 +104,9 @@ export const mobileArea: MobileArea = {
         config: accountScope("POST", "/api/comments/notifications/read"),
       },
       async (req, reply) => {
-        const { cursor, limit, baseline, reminderBadge } = parseBody(mobilePersonalChanges, req.body);
-        if (baseline !== undefined) await newBatchLimit.call(app, req, reply);
-        return respond(reply, () => stream("changes", (tx) => authorize(tx, req), limit, cursor, baseline, reminderBadge));
+        const input = parseBody(mobilePersonalChanges, req.body);
+        if (input.baseline !== undefined) await newBatchLimit.call(app, req, reply);
+        return respond(reply, () => stream("changes", (tx) => authorize(tx, req), input));
       },
     );
 
@@ -197,7 +201,7 @@ export const mobileArea: MobileArea = {
       async (req) => db.transaction((tx) => readTimer(app, tx, authorize(tx, req).user.id)),
     );
 
-    for (const operation of ["start", "stop", "log"] as const) {
+    for (const operation of ["start", "stop", "log", "pause", "resume", "prefs"] as const) {
       app.post(
         prefix + "/timer/" + operation,
         {

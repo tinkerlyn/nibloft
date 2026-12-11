@@ -23,6 +23,8 @@ import {
   localized,
   currentLocale,
   type Locale,
+  type MobileTimerPreferences,
+  type MobileTimerState,
 } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { attachments, pluginUserData, pluginUserStore, plugins, users } from "./db/schema.js";
@@ -71,8 +73,14 @@ export interface PluginRequest {
 
 type TimerUser = NonNullable<PluginRequest["user"]>;
 export interface MobileTimerHandlers {
-  state: (user: TimerUser) => unknown;
-  write: (user: TimerUser, input: unknown, status: "running" | "idle") => { state: { rev: number } };
+  state: (user: TimerUser) => MobileTimerState;
+  write: (user: TimerUser, input: unknown, status: "running" | "idle", latestInstant: number) => { state: MobileTimerState };
+  transition: (
+    user: TimerUser,
+    input: { baseRev: number; action: "pause" | "resume"; elapsedMs: number; writeId: string; latestInstant: number },
+  ) => { state: MobileTimerState };
+  preferences: (user: TimerUser) => MobileTimerPreferences;
+  writePreferences: (user: TimerUser, patch: unknown, write: { now: number; writeId: string }) => { prefs: MobileTimerPreferences; stateRev?: number };
   prepareLog: (user: TimerUser, input: unknown, history: (databaseId: string) => ReturnType<typeof listProperties>) =>
     { trackerId: string; databaseId: string; entryId: string; title: string; values: Record<string, unknown> };
   rememberLog: (user: TimerUser, record: { entryId: string; rowId: string; trackerId: string; databaseId: string }) => void;

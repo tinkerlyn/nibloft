@@ -2,6 +2,7 @@ import {
   advance,
   clock,
   defaults,
+  followsUpdatedDurations,
   formatMinutes,
   initialState,
   isLongEnough,
@@ -721,9 +722,9 @@ export function createTimer(nibloft, user) {
       const updated = (await call("/prefs", { method: "PUT", body: prefs })).prefs;
       return exclusive(async () => {
         const state = snapshot.state;
-        const followsDefaults = canonical(state.durations) === canonical(snapshot.prefs.durations);
+        const previous = snapshot.prefs;
         persist({ prefs: updated });
-        if (state.status === "idle" && followsDefaults && canonical(state.durations) !== canonical(updated.durations)) {
+        if (followsUpdatedDurations(state, previous.durations, updated.durations)) {
           await write({ ...state, durations: updated.durations, updatedAt: Date.now() });
         }
       });

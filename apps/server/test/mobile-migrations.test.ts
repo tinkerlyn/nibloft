@@ -17,6 +17,7 @@ const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const mobileDir = path.join(migrations, "mobile");
 const deletionReasonSlot = "0019_a03a_tombstone_reason";
 const revocationLookupSlot = "0020_s02d_revocation_lookup";
+const timerSlot = "0025_s14_timer_personal";
 const sharingReceiptsSlot = "0026_s15_sharing_receipts";
 let dir: string;
 let sqlite: Database.Database;
@@ -56,6 +57,53 @@ it("checks allocations, dependencies and release checksums for all shipped mobil
   expect(applied()).toContain(deletionReasonSlot);
 });
 
+it("upgrades the main database with existing Timer data and clocks browser and device storage writes", () => {
+  const db = drizzle(sqlite, { schema });
+  migrate(db, { migrationsFolder: migrations });
+  fs.cpSync(mobileDir, dir, { recursive: true, filter: (source) => !path.basename(source).startsWith(timerSlot) });
+  writeJournal(...readMobileMigrationJournal(dir).filter((tag) => tag !== timerSlot));
+  migrateMobile(sqlite, dir, { strict: true });
+  const oldTags = applied();
+  expect(oldTags).toContain(sharingReceiptsSlot);
+  expect(oldTags).not.toContain(timerSlot);
+  db.insert(schema.users).values({ id: "timer-owner", email: "timer@example.test", name: "Timer", passwordHash: "fixture" }).run();
+  const storedPrefs = JSON.stringify({ sound: false, durations: { focus: 41, rounds: 6 } });
+  const storedState = JSON.stringify({
+    rev: 5, status: "paused", mode: "stopwatch", sessionStart: 1000, runningSince: null, pausedAt: 3500,
+    phaseElapsed: 2500, focusMs: 2500, phase: "focus", round: 1, durations: { focus: 41, short: 5, long: 15, rounds: 6, countdown: 10 },
+    trackerId: null, fields: {}, comment: "", updatedAt: 3500,
+  });
+  const writeKey = sqlite.prepare(`
+    INSERT INTO plugin_user_store (plugin_id, user_id, key, value, updated_at) VALUES ('timer', 'timer-owner', ?, ?, 3500)
+    ON CONFLICT (plugin_id, user_id, key) DO UPDATE SET value = excluded.value
+  `);
+  const values = () => sqlite.prepare("SELECT value FROM plugin_user_store ORDER BY key").pluck().all();
+  const clock = () => sqlite.prepare("SELECT seq, replica_seq AS replica FROM mobile_personal_clock WHERE id = 1").get() as { seq: number; replica: number };
+  const revision = () => sqlite.prepare("SELECT prefs_rev AS prefs, state_rev AS state FROM mobile_personal_timer_clocks WHERE user_id = 'timer-owner'").get();
+  writeKey.run("prefs", storedPrefs);
+  writeKey.run("state", storedState);
+  const previous = clock();
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  expect(applied()).toEqual([...oldTags, timerSlot].sort());
+  expect(values()).toEqual([storedPrefs, storedState]);
+  expect(clock()).toEqual(previous);
+  expect(revision()).toBeUndefined();
+
+  writeKey.run("prefs", storedPrefs);
+  writeKey.run("state", storedState);
+  writeKey.run("logged", "[]");
+  expect(clock()).toEqual({ seq: previous.seq + 3, replica: previous.replica });
+  expect(revision()).toEqual({ prefs: 1, state: 1 });
+  sqlite.prepare("DELETE FROM plugin_user_store WHERE key = 'prefs'").run();
+  writeKey.run("prefs", storedPrefs);
+  expect(clock()).toEqual({ seq: previous.seq + 5, replica: previous.replica });
+  expect(revision()).toEqual({ prefs: 3, state: 1 });
+  sqlite.prepare("DELETE FROM users WHERE id = 'timer-owner'").run();
+  expect(revision()).toBeUndefined();
+  expect(values()).toEqual([]);
+});
+
 it("adds the sharing quota index to a main database while preserving the original command receipts", () => {
   migrate(drizzle(sqlite), { migrationsFolder: migrations });
   fs.cpSync(mobileDir, dir, { recursive: true, filter: (source) => !path.basename(source).startsWith(sharingReceiptsSlot) });
@@ -83,6 +131,26 @@ it("adds the sharing quota index to a main database while preserving the origina
       .prepare("EXPLAIN QUERY PLAN SELECT count(*), min(issued_at) FROM mobile_command_receipts WHERE user_id = 'owner' AND command_id GLOB 'sharing:*'")
       .all(),
   ).toEqual([expect.objectContaining({ detail: expect.stringContaining("mobile_command_receipts_sharing_quota") })]);
+});
+
+it("keeps other plugins' preference and state inserts and updates out of the Timer clocks", () => {
+  migrate(drizzle(sqlite), { migrationsFolder: migrations });
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  sqlite.prepare("INSERT INTO users (id, email, name, password_hash) VALUES ('owner', 'owner@example.test', 'Owner', 'fixture')").run();
+  const write = sqlite.prepare(`
+    INSERT INTO plugin_user_store (plugin_id, user_id, key, value, updated_at) VALUES (?, 'owner', ?, '{}', 1)
+    ON CONFLICT (plugin_id, user_id, key) DO UPDATE SET value = excluded.value
+  `);
+  const revision = () => sqlite.prepare("SELECT prefs_rev AS prefs, state_rev AS state FROM mobile_personal_timer_clocks WHERE user_id = 'owner'").get();
+  write.run("other", "prefs");
+  write.run("other", "state");
+  expect(revision()).toBeUndefined();
+  write.run("timer", "prefs");
+  write.run("timer", "state");
+  expect(revision()).toEqual({ prefs: 1, state: 1 });
+  write.run("other", "prefs");
+  write.run("other", "state");
+  expect(revision()).toEqual({ prefs: 1, state: 1 });
 });
 
 it("preserves the generic terminal outcome of a tombstone written before the deletion-reason migration", () => {

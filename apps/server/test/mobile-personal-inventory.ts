@@ -9,6 +9,9 @@ export const personalInventory = [
   ["POST", "timer/start", "No", "Apply a queued timer start."],
   ["POST", "timer/stop", "No", "Apply a queued timer stop."],
   ["POST", "timer/log", "No", "Apply a queued timer log."],
+  ["POST", "timer/pause", "No", "Apply a queued timer pause."],
+  ["POST", "timer/resume", "No", "Apply a queued timer resume."],
+  ["POST", "timer/prefs", "No", "Apply queued timer preferences."],
 ].map(([method, path, online, reason]) => ({
   method,
   url: `${prefix}/${path}`,

@@ -3,9 +3,10 @@ import type { CommentInfo, CommentNotification, CommentThread } from "./comments
 import type { Reminder } from "./dates.js";
 import type { TaskEntry } from "./tasks.js";
 import { mobileCommandTargetSchema, type MobileCommandTarget } from "./mobile-commands.js";
+import { mobileTimerPreferences, mobileTimerState, type MobileTimerPreferences, type MobileTimerState } from "./mobile-timer.js";
 
 export const MOBILE_PERSONAL_PAGE_MAX = 200;
-export const MOBILE_PERSONAL_FRAME_MAX = 16_200;
+export const MOBILE_PERSONAL_FRAME_MAX = 16_201;
 export const MOBILE_PERSONAL_BASELINE_MAX = Math.ceil((MOBILE_PERSONAL_FRAME_MAX * 32 * 4) / 3);
 
 export const mobilePersonalCursor = z.strictObject({
@@ -15,11 +16,14 @@ export const mobilePersonalCursor = z.strictObject({
 });
 
 const limit = z.int().min(1).max(MOBILE_PERSONAL_PAGE_MAX).default(100);
-export const mobilePersonalSnapshot = z.strictObject({ cursor: mobilePersonalCursor.optional(), limit, reminderBadge: z.literal(true).optional() });
+const includeTimer = z.literal(true).optional();
+const reminderBadge = z.literal(true).optional();
+export const mobilePersonalSnapshot = z.strictObject({ cursor: mobilePersonalCursor.optional(), limit, includeTimer, reminderBadge });
 export const mobilePersonalChanges = z.strictObject({
   cursor: mobilePersonalCursor,
   limit,
-  reminderBadge: z.literal(true).optional(),
+  includeTimer,
+  reminderBadge,
   baseline: z
     .string()
     .max(MOBILE_PERSONAL_BASELINE_MAX)
@@ -60,13 +64,21 @@ type Event = {
   createdAt: string;
 };
 type Item<K extends string, V> = { kind: K; id: string; pageId: string; value: V };
+export type MobilePersonalTimer = {
+  kind: "timer";
+  id: "timer";
+  pageId: null;
+  value: { state: MobileTimerState; prefs: MobileTimerPreferences };
+  target: MobileCommandTarget;
+};
 export type MobilePersonalItem =
   | (Item<"task", TaskEntry> & Editable)
   | (Item<"reminder", Reminder> & Editable)
   | (Item<"thread", Thread> & Editable)
   | (Item<"comment", CommentInfo & { threadId: string }> & Editable)
   | Item<"event", Event>
-  | (Item<"notification", CommentNotification> & Editable);
+  | (Item<"notification", CommentNotification> & Editable)
+  | MobilePersonalTimer;
 
 export type MobilePersonalFrame = MobilePersonalItem & { fingerprint: string };
 export type MobilePersonalOperation = { op: "upsert"; frame: MobilePersonalFrame } | { op: "remove"; mask: string };
@@ -114,6 +126,14 @@ const target = mobileCommandTargetSchema.nullable();
 const pageLabel = { pageId, pageTitle: z.string(), pageIcon: z.string().nullable() };
 
 const personalFrame = z.discriminatedUnion("kind", [
+  z.object({
+    ...frame,
+    kind: z.literal("timer"),
+    id: z.literal("timer"),
+    pageId: z.null(),
+    target: mobileCommandTargetSchema,
+    value: z.object({ state: mobileTimerState, prefs: mobileTimerPreferences }),
+  }),
   z.object({ ...frame, kind: z.literal("thread"), value: thread, target }),
   z.object({ ...frame, kind: z.literal("comment"), value: comment.extend({ threadId: pageId }), target }),
   z.object({

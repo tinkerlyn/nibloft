@@ -149,6 +149,9 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveUpdate[]
       }
       case "timer.start":
       case "timer.stop":
+      case "timer.pause":
+      case "timer.resume":
+      case "timer.prefs.set":
       case "timer.log":
         return { target: applyTimer(app, ctx, command, writeLog) };
     }
@@ -179,6 +182,9 @@ export function personalReplay(app: FastifyInstance) {
         return;
       case "timer.start":
       case "timer.stop":
+      case "timer.pause":
+      case "timer.resume":
+      case "timer.prefs.set":
       case "timer.log":
         checkTimerReplay(app, tx, actor, command);
     }

@@ -26,10 +26,10 @@ Timer routes use the browser prefix `/api/plugins/timer`. The plugin must be ena
 
 | Browser method and suffix | Device equivalent | Browser right |
 | --- | --- | --- |
-| GET /state | Online | Own the timer. |
-| PUT /state | Queued start and stop | Own the timer and supply its current revision. |
-| GET /prefs | None | Own the preferences. |
-| PUT /prefs | None | Own the preferences. |
+| GET /state | Online and replicated | Own the timer. |
+| PUT /state | Queued start, stop, pause and resume | Own the timer and supply its current revision. |
+| GET /prefs | Replicated | Own the preferences. |
+| PUT /prefs | Queued | Own the preferences. |
 | GET /trackers | None | Own the tracker list. |
 | PUT /trackers/:id | None | Own the tracker and edit the database. |
 | DELETE /trackers/:id | None | Own the tracker. |
@@ -48,12 +48,12 @@ Fastify's generated HEAD routes follow the browser GET rights and are outside de
 
 ## Device routes
 
-All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.notifications` and `personal.timer`. Timer availability follows the built-in plugin. Admission is self-account. Each command checks the live page or database grant in its write transaction.
+All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.notifications`, `personal.timer` and `personal.timerSync`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
 
 | Method and suffix | Request | Result |
 | --- | --- | --- |
-| POST /snapshot | `{ limit?, cursor? }`. Omit the cursor to start. | Personal page. |
-| POST /changes | `{ cursor, baseline?, limit? }`. Include the baseline with a completed cursor. | Personal page. |
+| POST /snapshot | `{ limit?, cursor?, includeTimer?: true }`. Omit the cursor to start. | Personal page. |
+| POST /changes | `{ cursor, baseline?, limit?, includeTimer?: true }`. Include the baseline with a completed cursor. | Personal page. |
 | POST /comments/pages | `{ incarnation, pages: [{ id, sequence? }] }` | Changed heads and unavailable page IDs. |
 | GET /comments/page | `id`, `incarnation`, optional `cursor` and `limit` query | One page of thread fragments. |
 | POST /commands | `{ incarnation, commands }` | S06 command outcomes. |
@@ -61,6 +61,9 @@ All routes start with `/api/mobile/v1/personal`. Use a device access token. Disc
 | POST /timer/start | `{ incarnation, command }`. Use `timer.start`. | S06 command outcomes with one entry. |
 | POST /timer/stop | `{ incarnation, command }`. Use `timer.stop`. | S06 command outcomes with one entry. |
 | POST /timer/log | `{ incarnation, command }`. Use `timer.log`. | S06 command outcomes with one entry. |
+| POST /timer/pause | `{ incarnation, command }`. Use `timer.pause`. | S06 command outcomes with one entry. |
+| POST /timer/resume | `{ incarnation, command }`. Use `timer.resume`. | S06 command outcomes with one entry. |
+| POST /timer/prefs | `{ incarnation, command }`. Use `timer.prefs.set`. | S06 command outcomes with one entry. |
 
 ### Snapshot and changes
 
@@ -114,9 +117,36 @@ A create replay stays applied while the thread survives and the account can stil
 
 Task completion uses the browser recurrence rule. The document retains its next repeat day, and the reminder is updated when the document date moves. Notification dismissal is a personal Inbox preference for the mobile projection. The browser continues to list the notification with its read state. Use a fresh base when reconciling a conflict.
 
-For Timer commands, set `payload.id` to the command ID and use an empty base. For start and stop, send `payload.input: { baseRev, state }` using the browser's Timer state payload. Start requires the running state. Stop requires the idle state. The saved `writeId` is the command ID. The outcome returns `target.fields.state.value`. A stale Timer revision yields a conflict with its current state.
+### Timer
 
-For a log, use the browser's log payload without `entryId` as `payload.input`. The command ID becomes the entry ID. The outcome returns `target.fields.rowId.value`. One entry ID creates at most one row per account, including across device sessions. Mobile and browser logs share row creation, default templates and row-added automation delivery.
+When discovery has `operations.personal.timerSync === true`, add `includeTimer: true` to the initial snapshot and to every changes request that starts a batch with a completed cursor and baseline. Omit it when continuing a staged batch. Save the Timer frame in the same fingerprint baseline as the other frames. A Timer upsert has `kind: "timer"`, `id: "timer"`, `pageId: null`, and `value: { state, prefs }`. The state is the browser's saved state, including `rev`. Use `target.fields.prefs.revision` for preferences. The frame uses browser defaults for accounts with no saved values. Disabling Timer removes the frame from the next delta and resets a pending Timer batch. Revalidate discovery after removal and drop queued Timer actions if the plugin is unavailable. Older clients omit `includeTimer`. Older servers can advertise `personal.timer` without `personal.timerSync`.
+
+Post each Timer command to its specific route with the replica cursor's `generation` as `incarnation`. Use the usual S06 `id`, `base` and `dependsOn` fields and preserve the original envelope until the result is known.
+
+| Route suffix | Command | Payload | Base | Successful target |
+| --- | --- | --- | --- | --- |
+| `/timer/start` | `timer.start` | `{ id: commandId, input: { baseRev, state } }` with a running state | `{}` | `fields.state.value` |
+| `/timer/stop` | `timer.stop` | `{ id: commandId, input: { baseRev, state } }` with an idle state | `{}` | `fields.state.value` |
+| `/timer/pause` | `timer.pause` | `{ id: commandId, input: { baseRev, runningMs } }` | `{}` | `fields.state.value` |
+| `/timer/resume` | `timer.resume` | `{ id: commandId, input: { baseRev, pausedMs } }` | `{}` | `fields.state.value` |
+| `/timer/prefs` | `timer.prefs.set` | `{ id: "timer", input: patch }` | `{ prefs: revision }` | `fields.prefs.value` and `fields.prefs.revision` |
+| `/timer/log` | `timer.log` | `{ id: commandId, input }` with the browser log payload and no `entryId` | `{}` | `fields.rowId.value` |
+
+Preferences patches may include `sound`, `notify`, `autoStartBreaks`, `autoStartFocus`, and `askBeforeSaving` as booleans. `idleMinutes` is an integer from 0 to 1440. In the optional `durations` object, `focus`, `short`, `long`, `rounds`, and `countdown` are integers with minimum 1 and maxima of 240, 120, 240, 12, and 1440 respectively. Duration values are in minutes and `rounds` is a count. Omitted values retain the current browser settings. Preference edits use one revision for the whole object. The first accepted write from a shared base wins, even when patches touch different fields. Browser preferences writes have their usual patch behavior and advance that revision. Use the same device session's latest signed `prefs` revision or use `{ prefs: { commandId } }` and include that earlier preference command ID in `dependsOn`.
+
+When a duration patch changes the defaults, a saved idle Timer that follows the previous defaults adopts the new durations in the same write. Its state revision advances, and its `writeId` is the preferences command ID. Use the resulting revision from the next replica delta. A state command queued behind that preferences patch can use the predicted next revision and include the preferences command ID in `dependsOn`.
+
+Pause requires a running state. Send the additional time spent running since the base state's `runningSince` as nonnegative integer `runningMs`. The server adds it to `runningSince` to find the instant for the browser pause function. That function folds the interval into `phaseElapsed` and clears `runningSince`. Resume requires a paused state. Send the time spent paused since the base state's `pausedAt` as nonnegative integer `pausedMs`. Older states use `updatedAt` when `pausedAt` is absent, with the anchor floored at `sessionStart`. The server adds `pausedMs` to that anchor, retains accumulated elapsed time and starts a new running interval. These are manual transitions within the current session and phase.
+
+If a Pomodoro or countdown reaches the phase boundary before the user pauses, send the phase change first. Use `timer.stop` to save a finished countdown or a stopped session. Use `timer.start` with the next running phase's state to continue a Pomodoro, then send any pause against that write's new revision and include its ID in `dependsOn`. For a phase that should wait at its boundary, start it at the boundary and pause it with `runningMs: 0`. A pause at or past the current phase's end returns `refused` with reason `validation`.
+
+Measure locally initiated intervals on the device's monotonic clock. When adopting a remote state, estimate the elapsed time at observation as `max(0, estimatedServerTime - anchor)`, using the response's HTTP `Date` as a clock reference. Add monotonic time from observation to the action. Snapshot the duration at the action and use that value on every send, including after offline delays. The server uses the saved timeline. Transport delay and device wall-clock corrections do not change the supplied interval. The duration and resulting browser timestamps must fit within 0–8,640,000,000,000,000 ms. An instant more than five minutes ahead of the server clock in a device start, pause or resume returns `refused` with reason `validation`. UUIDv7 command IDs still use the S06 replay and clock-skew rules.
+
+For each state command, take `baseRev` from the saved state. To queue a transition behind a local state write, use its predicted next revision and include its ID in `dependsOn`. Each accepted state write increments `rev` by one and stores the command ID as `writeId`. A stale state revision returns `conflicted` with `current.fields.state.value`. A stale preferences revision returns `conflicted` with `current.fields.prefs`. Reconcile to the supplied state or preferences before deciding whether to queue a new edit with a fresh ID. The wrong source state or a malformed base returns `refused` with reason `validation`; a malformed request envelope returns `400 invalid_input`.
+
+For pause, resume, and preferences, replays in the same session return the saved outcome. The account keeps applied command IDs for the S06 retention window. A matching envelope replayed through another session can recover the applied target with revisions signed for that session, subject to the normal dependency checks. Reusing an applied ID with different input returns `id_reused`. A Timer write produces a single saved state or preference update under retries. Device writes and browser writes use the same storage and send the usual Timer live events to the account's browser tabs. Members, administrators, and admitted guests can change their own Timer.
+
+For logs the command ID becomes the entry ID. One entry ID creates at most one row per account, including across device sessions. Mobile and browser logs share row creation, default templates and row-added automation delivery.
 
 ### Limits and refusals
 

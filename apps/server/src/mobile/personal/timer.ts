@@ -1,20 +1,32 @@
 import { eq, sql } from "drizzle-orm";
-import { createRowInput, t, type MobileCommandTarget, type MobilePersonalCommand } from "@nibloft/shared";
+import {
+  createRowInput,
+  MOBILE_COMMAND_FUTURE_MS,
+  t,
+  type MobileCommandTarget,
+  type MobilePersonalCommand,
+  type MobilePersonalTimer,
+  type MobileTimerPreferences,
+  type MobileTimerState,
+} from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import { listProperties } from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
 import { users } from "../../db/schema.js";
 import { HttpError, notFound, parseBody } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
+import type { MobileTimerHandlers } from "../../plugins.js";
 import { requireDatabase } from "../../row-creation.js";
 import { standardRowTemplate, withStandardRowCreation } from "../../standard-row-creation.js";
 import { enqueueEffect } from "../commands/effects.js";
 import type { CommandContext } from "../commands/handlers.js";
-import { CommandConflict, commandTime, invalidCommand, type Actor } from "../commands/revisions.js";
+import { CommandConflict, commandTime, invalidCommand, type Actor, type createRevisions } from "../commands/revisions.js";
 import { deletedPersonalTarget } from "./targets.js";
 
 type TimerCommand = Extract<MobilePersonalCommand, { type: `timer.${string}` }>;
 type Value = MobileCommandTarget["fields"][string]["value"];
+type Revisions = ReturnType<typeof createRevisions>;
+type TimerWrite = Extract<TimerCommand, { type: "timer.prefs.set" | "timer.pause" | "timer.resume" }>;
 
 function timerService(app: FastifyInstance) {
   const handlers = app.plugins.mobileTimer();
@@ -28,6 +40,27 @@ function timerUser(tx: DbLike, userId: string) {
 
 export function readTimer(app: FastifyInstance, tx: DbLike, userId: string) {
   return { state: timerService(app).state(timerUser(tx, userId)) };
+}
+
+function timerTarget(revisions: Revisions, id: string, field: string, value: Value, clock = 0) {
+  return revisions.project(id, 0, clock, new Map([[field, { value, hash: canonicalPayloadHash(value), clock }]]));
+}
+
+export function timerClocks(tx: DbLike, userId: string) {
+  return tx.get<{ prefsRev: number; stateRev: number }>(sql`
+    SELECT prefs_rev AS prefsRev, state_rev AS stateRev FROM mobile_personal_timer_clocks WHERE user_id = ${userId}
+  `) ?? { prefsRev: 0, stateRev: 0 };
+}
+
+export function projectTimer(
+  revisions: Revisions,
+  handlers: MobileTimerHandlers,
+  user: Parameters<MobileTimerHandlers["state"]>[0],
+  prefsRev: number,
+): MobilePersonalTimer {
+  const prefs = handlers.preferences(user);
+  const target = timerTarget(revisions, "timer", "prefs", prefs, prefsRev).snapshot();
+  return { kind: "timer", id: "timer", pageId: null, target, value: { state: handlers.state(user), prefs } };
 }
 
 function logRecord(tx: DbLike, userId: string, id: string) {
@@ -92,25 +125,72 @@ export async function withTimerLog<T>(
   }
 }
 
-export function applyTimer(app: FastifyInstance, { tx, actor, revisions }: CommandContext, command: TimerCommand, writeLog?: TimerLogWrite) {
-  const { id, input } = command.payload;
-  if (id !== command.id || Object.keys(command.base).length) throw invalidCommand();
+function writeTimerState(ctx: CommandContext, id: string, write: () => { state: MobileTimerState }) {
+  const { tx, actor, revisions } = ctx;
+  try {
+    const { state } = write();
+    enqueueEffect(tx, actor, id, { type: "personal_timer", userId: actor.userId, data: { kind: "state", rev: state.rev } });
+    return timerTarget(revisions, id, "state", state, state.rev).snapshot();
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.code !== "timer_conflict") throw error;
+    const state = error.data?.state as MobileTimerState;
+    throw new CommandConflict(timerTarget(revisions, id, "state", state, state.rev).snapshot());
+  }
+}
+
+function writeTimer(ctx: CommandContext, handlers: MobileTimerHandlers, user: ReturnType<typeof timerUser>, command: TimerWrite) {
+  const { tx, actor, revisions, payloadHash, dependency, now } = ctx;
+  const { id } = command;
+  const previous = tx.get<{ hash: string; target: string }>(sql`
+    SELECT input_hash AS hash, target FROM mobile_personal_timer_writes WHERE user_id = ${user.id} AND command_id = ${id}
+  `);
+  if (previous) {
+    if (previous.hash !== payloadHash) throw new HttpError(409, "id_reused", t("error.commandIdReused"));
+    return revisions.reissue(JSON.parse(previous.target) as MobileCommandTarget);
+  }
+
+  let target: MobileCommandTarget;
+  if (command.type === "timer.prefs.set") {
+    const prefsTarget = (prefs: MobileTimerPreferences) => timerTarget(revisions, "timer", "prefs", prefs, timerClocks(tx, user.id).prefsRev);
+    const before = prefsTarget(handlers.preferences(user));
+    const base = revisions.bases(command, dependency);
+    revisions.compareFields(before, command, base, ["prefs"]);
+    if (base.prefs !== before.fieldState("prefs").revision) throw new CommandConflict(before.snapshot());
+    const { prefs, stateRev } = handlers.writePreferences(user, command.payload.input, { now, writeId: id });
+    target = prefsTarget(prefs).snapshot();
+    enqueueEffect(tx, actor, id, { type: "personal_timer", userId: user.id, data: { kind: "prefs" }, stateRev });
+  } else {
+    if (command.payload.id !== id || Object.keys(command.base).length) throw invalidCommand();
+    const action = command.type === "timer.pause" ? "pause" : "resume";
+    const elapsedMs = command.type === "timer.pause" ? command.payload.input.runningMs : command.payload.input.pausedMs;
+    target = writeTimerState(ctx, id, () =>
+      handlers.transition(user, { baseRev: command.payload.input.baseRev, action, elapsedMs, writeId: id, latestInstant: now + MOBILE_COMMAND_FUTURE_MS }),
+    );
+  }
+
+  tx.run(sql`
+    INSERT INTO mobile_personal_timer_writes (user_id, command_id, input_hash, target, issued_at)
+    VALUES (${user.id}, ${id}, ${payloadHash}, ${JSON.stringify(target)}, ${commandTime(id)})
+  `);
+  return target;
+}
+
+export function applyTimer(app: FastifyInstance, ctx: CommandContext, command: TimerCommand, writeLog?: TimerLogWrite) {
+  const { tx, actor, revisions } = ctx;
   const handlers = timerService(app);
   const user = timerUser(tx, actor.userId);
-  const target = (field: string, value: Value, clock = 0) =>
-    revisions.project(id, 0, clock, new Map([[field, { value, hash: canonicalPayloadHash(value), clock }]])).snapshot();
+  if (command.type === "timer.pause" || command.type === "timer.resume" || command.type === "timer.prefs.set") {
+    return writeTimer(ctx, handlers, user, command);
+  }
+
+  const { id, input } = command.payload;
+  if (id !== command.id || Object.keys(command.base).length) throw invalidCommand();
 
   if (command.type !== "timer.log") {
     const stateInput = typeof input.state === "object" && input.state && !Array.isArray(input.state) ? input.state : {};
-    try {
-      const { state } = handlers.write(user, { ...input, state: { ...stateInput, writeId: id } }, command.type === "timer.start" ? "running" : "idle");
-      enqueueEffect(tx, actor, id, { type: "personal_timer", userId: user.id, data: { kind: "state", rev: state.rev } });
-      return target("state", state, state.rev);
-    } catch (error) {
-      if (!(error instanceof HttpError) || error.code !== "timer_conflict") throw error;
-      const state = error.data?.state as { rev: number };
-      throw new CommandConflict(target("state", state, state.rev));
-    }
+    return writeTimerState(ctx, id, () =>
+      handlers.write(user, { ...input, state: { ...stateInput, writeId: id } }, command.type === "timer.start" ? "running" : "idle", ctx.now + MOBILE_COMMAND_FUTURE_MS),
+    );
   }
 
   const inputHash = canonicalPayloadHash(input);
@@ -118,7 +198,7 @@ export function applyTimer(app: FastifyInstance, { tx, actor, revisions }: Comma
   if (previous) {
     requireDatabase(tx, user.id, previous.databaseId, "editor");
     if (previous.inputHash !== inputHash) throw invalidCommand(t("error.creationKeyReused"));
-    return target("rowId", previous.rowId);
+    return timerTarget(revisions, id, "rowId", previous.rowId).snapshot();
   }
   const plan = logPlan(app, tx, user.id, command);
   const {
@@ -133,5 +213,5 @@ export function applyTimer(app: FastifyInstance, { tx, actor, revisions }: Comma
   `);
   handlers.rememberLog(user, { entryId: id, rowId, databaseId, trackerId });
   enqueueEffect(tx, actor, id, { type: "personal_timer", userId: user.id, data: { kind: "log", trackerId } });
-  return target("rowId", rowId);
+  return timerTarget(revisions, id, "rowId", rowId).snapshot();
 }

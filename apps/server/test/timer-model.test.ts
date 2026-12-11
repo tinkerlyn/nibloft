@@ -23,7 +23,7 @@ function browser(state = initialState(), seed = {}, prefs = defaults) {
   const window = Object.assign(new EventTarget(), { BroadcastChannel: FakeChannel });
   const document = Object.assign(new EventTarget(), { hidden: false, hasFocus: () => true });
   const navigator = { onLine: true };
-  const server = { state, logFailures: 0, logStatus: 503, logCode: "error", dropReply: false, unreachable: 0 };
+  const server = { state, prefs, logFailures: 0, logStatus: 503, logCode: "error", dropReply: false, unreachable: 0 };
   const put = vi.fn(async (_url: string, init: RequestInit) => {
     const { state: proposal, baseRev } = JSON.parse(String(init.body));
     if (server.state.rev !== baseRev) return Response.json({ state: server.state, error: "timer_conflict" }, { status: 409 });
@@ -49,9 +49,15 @@ function browser(state = initialState(), seed = {}, prefs = defaults) {
     locale: "en",
     navigate: vi.fn(),
     onLive: vi.fn(() => () => {}),
-    fetch: vi.fn(async (path: string, { body }: { body: unknown }) => {
+    fetch: vi.fn(async (path: string, { method, body }: { method: string; body: unknown }) => {
       if (path === "/state") return Response.json({ state: server.state });
-      if (path === "/prefs") return Response.json({ prefs });
+      if (path === "/prefs") {
+        if (method === "PUT") {
+          const patch = body as Partial<typeof defaults>;
+          server.prefs = { ...server.prefs, ...patch, durations: { ...server.prefs.durations, ...patch.durations } };
+        }
+        return Response.json({ prefs: server.prefs });
+      }
       if (path === "/trackers") return Response.json({ trackers: [tracker] });
       if (path === "/log") return postLog(body as { entryId: string });
       if (path === "/databases/sessions/columns") return Response.json({ title: "Sessions", properties: [] });
@@ -100,6 +106,18 @@ describe("timer client model", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("writes updated preference durations to the browser's idle default Timer", async () => {
+    const b = browser();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await b.model.updatePrefs({ durations: { focus: 50 } });
+      expect(b.server.prefs.durations.focus).toBe(50);
+      expect(b.server.state).toMatchObject({ status: "idle", rev: 1, durations: { ...defaults.durations, focus: 50 } });
+    } finally {
+      b.stop();
+    }
   });
 
   it("adopts another device's timer on a 409", async () => {

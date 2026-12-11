@@ -12,6 +12,7 @@ import {
 import type { Db } from "../../db/index.js";
 import { comments, commentThreads } from "../../db/schema.js";
 import { getPageRole } from "../../permissions.js";
+import type { MobileTimerHandlers } from "../../plugins.js";
 import { listReminders, ReminderProjectionLimit } from "../../reminders.js";
 import { commentNames, listPersonalNotifications, projectCommentThread } from "../../routes/comments.js";
 import { listTasks, TaskProjectionLimit } from "../../tasks.js";
@@ -19,6 +20,7 @@ import { createRevisions } from "../commands/revisions.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { taskTargetId } from "./revisions.js";
 import { commentState, notificationAccess, notificationState, reminderAccess, reminderState, taskStateFromList, threadState } from "./targets.js";
+import { projectTimer } from "./timer.js";
 
 type ThreadEvent = Extract<MobilePersonalItem, { kind: "event" }>["value"];
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -121,7 +123,14 @@ function activity(db: Db, principal: MobilePrincipal, revisions: ReturnType<type
   return { frames, limited };
 }
 
-export function projectPersonal(db: Db, principal: MobilePrincipal, incarnation: string, secret: string, now: number) {
+export function projectPersonal(
+  db: Db,
+  principal: MobilePrincipal,
+  incarnation: string,
+  secret: string,
+  now: number,
+  timer?: { handlers: MobileTimerHandlers; prefsRev: number },
+) {
   const { user, sessionId } = principal;
   const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, secret);
   const frames: MobilePersonalFrame[] = [];
@@ -183,5 +192,6 @@ export function projectPersonal(db: Db, principal: MobilePrincipal, incarnation:
       if (category === "tasks") transition(now + 60_000);
     }
   }
+  if (timer) frames.push(frame(projectTimer(revisions, timer.handlers, user, timer.prefsRev)).value);
   return { frames, limited, next };
 }

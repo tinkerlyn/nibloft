@@ -8,6 +8,7 @@ import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType }
 import { commentBodyInput, resolveThreadInput } from "./comments.js";
 import { checkTaskInput } from "./tasks.js";
 import { createPageInput, movePageInput, reorderFavoritesInput, updatePageInput } from "./pages.js";
+import { mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
 import { captureInput } from "./inbox.js";
 
@@ -83,14 +84,23 @@ const timerStart = timerCommand("timer.start");
 const timerStop = timerCommand("timer.stop");
 const timerLog = timerCommand("timer.log");
 
+const baseRev = z.int().min(0).max(Number.MAX_SAFE_INTEGER - 1);
+const durationMs = z.int().min(0).max(8_640_000_000_000_000);
+const timerPause = command("timer.pause", z.strictObject({ id: commandId, input: z.strictObject({ baseRev, runningMs: durationMs }) }));
+const timerResume = command("timer.resume", z.strictObject({ id: commandId, input: z.strictObject({ baseRev, pausedMs: durationMs }) }));
+const timerPrefs = command("timer.prefs.set", z.strictObject({ id: z.literal("timer"), input: mobileTimerPreferencesPatch }));
+
 const incarnation = mobileCatalogWatermarkSchema.shape.incarnation;
-export const mobilePersonalCommandSchema = z.discriminatedUnion("type", [...personalCommands, timerStart, timerStop, timerLog]);
+export const mobilePersonalCommandSchema = z.discriminatedUnion("type", [...personalCommands, timerStart, timerStop, timerLog, timerPause, timerResume, timerPrefs]);
 export const mobilePersonalCommandBatch = z.strictObject({ incarnation, commands: z.array(mobilePersonalCommandSchema).min(1).max(MOBILE_COMMAND_BATCH_MAX) });
 export type MobilePersonalCommand = z.infer<typeof mobilePersonalCommandSchema>;
 export const mobileTimerRequest = {
   start: z.strictObject({ incarnation, command: timerStart }),
   stop: z.strictObject({ incarnation, command: timerStop }),
   log: z.strictObject({ incarnation, command: timerLog }),
+  pause: z.strictObject({ incarnation, command: timerPause }),
+  resume: z.strictObject({ incarnation, command: timerResume }),
+  prefs: z.strictObject({ incarnation, command: timerPrefs }),
 };
 export const mobileCommandBatchSchema = z.strictObject({
   incarnation,
