@@ -23,7 +23,7 @@ afterEach(async () => {
 it("matches the route inventory to the registry and records each online policy", async () => {
   app = await makeApp();
   await app.ready();
-  expect(contentInventory).toHaveLength(26);
+  expect(contentInventory).toHaveLength(25);
   expect(admittedContent.size).toBe(20);
   expect(contentInventory.filter(({ deviceBehavior }) => deviceBehavior !== "—").map(({ browser }) => browser)).toEqual([
     "POST /api/databases/:id/rows",

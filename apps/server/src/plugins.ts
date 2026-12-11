@@ -225,6 +225,7 @@ interface Runtime {
   formulas: { info: PluginFormulaFunction; remove: () => void }[];
   account?: { describe: (userId: string) => string | null; disconnect: (userId: string) => unknown };
   deactivate?: () => unknown;
+  redact: (message: unknown) => string;
 }
 
 interface Installed {
@@ -355,7 +356,13 @@ export class PluginManager {
   // --- Lifecycle --------------------------------------------------------------------------------
 
   private async activate(p: Installed) {
-    const runtime: Runtime = { routes: [], timers: [], formulas: [] };
+    const settings = this.settingsOf(p);
+    const secrets = p.manifest.settings.flatMap(({ key, type }) => {
+      const value = settings[key];
+      return type === "password" && typeof value === "string" && value ? [value] : [];
+    }).sort((a, b) => b.length - a.length);
+    const redact = (message: unknown) => secrets.reduce((text, value) => text.replaceAll(value, "[redacted]"), String(message instanceof Error ? message.message : message));
+    const runtime: Runtime = { routes: [], timers: [], formulas: [], redact };
     this.setRuntime(p, runtime);
     p.error = null;
     const id = p.manifest.id;
@@ -364,12 +371,12 @@ export class PluginManager {
     const log = this.opts.log;
     const api: ServerPluginApi = {
       id,
-      settings: this.settingsOf(p),
+      settings,
       dataDir,
       log: {
-        info: (m) => log.info(`[plugin ${id}] ${m}`),
-        warn: (m) => log.warn(`[plugin ${id}] ${m}`),
-        error: (m) => log.error(`[plugin ${id}] ${m}`),
+        info: (m) => log.info(`[plugin ${id}] ${redact(m)}`),
+        warn: (m) => log.warn(`[plugin ${id}] ${redact(m)}`),
+        error: (m) => log.error(`[plugin ${id}] ${redact(m)}`),
       },
       route: (method, routePath, handler, opts) => {
         if (!routePath.startsWith("/")) throw new Error('A route path starts with "/".');
@@ -383,7 +390,7 @@ export class PluginManager {
           () => {
             Promise.resolve()
               .then(task)
-              .catch((e) => log.error(`[plugin ${id}] task: ${e instanceof Error ? e.message : e}`));
+              .catch((e) => log.error(`[plugin ${id}] task: ${redact(e)}`));
           },
           Math.max(1000, ms),
         );
@@ -442,7 +449,7 @@ export class PluginManager {
       const result = await activate(api);
       runtime.deactivate = typeof mod.deactivate === "function" ? mod.deactivate : typeof result === "function" ? result : undefined;
     } catch (e) {
-      p.error = e instanceof Error ? e.message : String(e);
+      p.error = redact(e);
       log.error(`Plugin ${id}: failed to start: ${p.error}`);
       await this.deactivate(p);
       p.error ??= "failed to start";
@@ -458,7 +465,7 @@ export class PluginManager {
     try {
       await r.deactivate?.();
     } catch (e) {
-      this.opts.log.warn(`Plugin ${p.manifest.id}: error while stopping: ${e instanceof Error ? e.message : e}`);
+      this.opts.log.warn(`Plugin ${p.manifest.id}: error while stopping: ${r.redact(e)}`);
     }
   }
 
@@ -628,7 +635,7 @@ export class PluginManager {
       try {
         account = spec.describe(userId);
       } catch (e) {
-        this.opts.log.warn(`Plugin ${p.manifest.id}: describing an account failed: ${e instanceof Error ? e.message : e}`);
+        this.opts.log.warn(`Plugin ${p.manifest.id}: describing an account failed: ${p.runtime?.redact(e)}`);
       }
       out.push({ pluginId: p.manifest.id, name: localized(p.manifest.name), account });
     }
@@ -746,7 +753,8 @@ export class PluginManager {
         reply.raw.on("close", () => {
           if (!stream.destroyed) stream.destroy();
         });
-        stream.on("error", (e) => this.opts.log.warn(`Plugin ${id}: stream: ${e instanceof Error ? e.message : e}`));
+        const { redact } = p.runtime;
+        stream.on("error", (e) => this.opts.log.warn(`Plugin ${id}: stream: ${redact(e)}`));
         return reply
           .header("content-type", result.contentType)
           .header("cache-control", "no-store")

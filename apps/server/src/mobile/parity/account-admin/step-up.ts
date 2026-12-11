@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { posix } from "node:path";
 import {
   MOBILE_STEP_UP_DECLINED,
   mobileAuthorizationInput,
@@ -17,16 +18,35 @@ import { HttpError, notFound, parseBody, requireAdmin, unauthorized } from "../.
 import { s256 } from "../../../oauth.js";
 import { mobileClient } from "../../sessions/client.js";
 import type { MobilePrincipal } from "../../sessions/store.js";
+import { describeOperatorRequest, OPERATOR_REQUEST, operatorRequestInput, type OperatorRoute } from "./operator.js";
 
 const STEP_UP_MS = 5 * 60_000;
 export const STEP_UP_PAGE = "/oauth/mobile-step-up";
+export const OPERATOR_STEP_UP_PAGE = "/api/auth/mobile-step-up/request";
+function isStepUpPagePath(path: string) {
+  // Match before normalization too, since a suffix such as /.. can remove the page segment.
+  return [path, posix.normalize(path)].some((candidate) =>
+    [STEP_UP_PAGE, OPERATOR_STEP_UP_PAGE].some((prefix) => candidate.startsWith(prefix)),
+  );
+}
+
+function isStepUpPageParent(path: string) {
+  const parent = posix.normalize(path).replace(/\/?$/, "/");
+  return [STEP_UP_PAGE, OPERATOR_STEP_UP_PAGE].some((page) => `${page}/`.startsWith(parent));
+}
+
 export function stepUpRequestHasFlow(path: string, url: string) {
-  if (path === STEP_UP_PAGE) return true;
+  if (isStepUpPagePath(path)) return true;
+  const queryStart = url.indexOf("?");
+  if (queryStart < 0) return false;
+  const query = new URLSearchParams(url.slice(queryStart + 1));
+  // Some clients normalize /.. before sending the request, leaving only a parent path and the live token.
+  // Any other route stays in the request log, whatever its query says.
+  if (isStepUpPageParent(path) && query.getAll("flow").some((value) => token.safeParse(value).success)) return true;
   if (path !== "/api/auth/sso/start") return false;
-  const query = url.slice(url.indexOf("?") + 1);
-  return new URLSearchParams(query).getAll("next").some((next) => {
+  return query.getAll("next").some((next) => {
     try {
-      return new URL(next, "http://nibloft.invalid").pathname === STEP_UP_PAGE;
+      return isStepUpPagePath(new URL(next, "http://nibloft.invalid").pathname);
     } catch {
       return false;
     }
@@ -36,31 +56,36 @@ export function stepUpRequestHasFlow(path: string, url: string) {
 const API = "/api/mobile/v1/account/step-up";
 const FLOW_COOKIE = "nibloft_step_up_flow";
 const PROOF_COOKIE = "nibloft_step_up_proof";
+const REQUEST_COOKIE = "nibloft_step_up_request";
 const token = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
-const startInput = mobileAuthorizationInput
-  .pick({ redirectUri: true, codeChallenge: true, codeChallengeMethod: true, state: true })
-  .extend({ actionClass: mobileStepUpActionClass })
-  .strict();
+const challengeInput = mobileAuthorizationInput.pick({ redirectUri: true, codeChallenge: true, codeChallengeMethod: true, state: true });
+const startInput = z.discriminatedUnion("actionClass", [
+  challengeInput.extend({ actionClass: mobileStepUpActionClass }).strict(),
+  challengeInput.extend({ actionClass: z.literal(OPERATOR_REQUEST), request: operatorRequestInput }).strict(),
+]);
 const exchangeInput = z.strictObject({
   code: token,
   codeVerifier: z.string().regex(/^[A-Za-z0-9._~-]{43,128}$/),
-  redirectUri: startInput.shape.redirectUri,
+  redirectUri: challengeInput.shape.redirectUri,
 });
-const browserInput = z.strictObject({ flow: token, action: z.enum(["details", "sign-in", "approve", "cancel"]) });
+const browserInput = z.strictObject({ flow: token, action: z.enum(["details", "confirm-request", "sign-in", "approve", "cancel"]) });
 type Flow = {
   session_id: string;
   user_id: string;
   flow_hash: string;
-  action_class: MobileStepUpActionClass;
+  action_class: MobileStepUpActionClass | typeof OPERATOR_REQUEST;
   code_hash: string | null;
   redirect_uri: string;
   state: string;
   challenge: string;
   started_at: number;
   expires_at: number;
+  request_route: OperatorRoute | null;
+  request_digest: string | null;
+  request_effect: string | null;
 };
 
-const stepUpRequired = (actionClass: MobileStepUpActionClass) => new HttpError(403, "step_up_required", t("error.mobileStepUpRequired"), { actionClass });
+const stepUpRequired = (actionClass: Flow["action_class"]) => new HttpError(403, "step_up_required", t("error.mobileStepUpRequired"), { actionClass });
 const invalidProof = () => new HttpError(400, "invalid_step_up", t("error.mobileStepUpInvalid"));
 
 function acceptableCallback(req: FastifyRequest, redirectUri: string) {
@@ -81,18 +106,23 @@ export function requireStepUp(db: DbLike, { sessionId, user }: MobilePrincipal, 
 export function startStepUp(req: FastifyRequest, db: DbLike, { sessionId, user }: MobilePrincipal) {
   const input = parseBody(startInput, req.body);
   if (!acceptableCallback(req, input.redirectUri)) throw invalidProof();
-  if (input.actionClass === "administration-users" || input.actionClass === "administration-settings") requireAdmin(req);
+  if (input.actionClass === "administration-users" || input.actionClass === "administration-settings" || input.actionClass === OPERATOR_REQUEST)
+    requireAdmin(req);
+  const request = input.actionClass === OPERATOR_REQUEST ? input.request : null;
+  const binding = request && describeOperatorRequest(req, db, request, user);
   const flow = newToken();
   const now = Date.now();
   const expiresAt = now + STEP_UP_MS;
   db.run(sql`DELETE FROM mobile_step_up_flows WHERE expires_at <= ${now} OR session_id = ${sessionId}`);
   db.run(sql`
-    INSERT INTO mobile_step_up_flows (session_id, user_id, action_class, flow_hash, redirect_uri, state, challenge, started_at, expires_at)
-    VALUES (${sessionId}, ${user.id}, ${input.actionClass}, ${hashToken(flow)}, ${input.redirectUri}, ${input.state}, ${input.codeChallenge}, ${now}, ${expiresAt})
+    INSERT INTO mobile_step_up_flows (session_id, user_id, action_class, flow_hash, redirect_uri, state, challenge, started_at, expires_at,
+      request_route, request_digest, request_effect)
+    VALUES (${sessionId}, ${user.id}, ${input.actionClass}, ${hashToken(flow)}, ${input.redirectUri}, ${input.state}, ${input.codeChallenge}, ${now}, ${expiresAt},
+      ${request?.route ?? null}, ${binding?.digest ?? null}, ${binding?.effect ?? null})
   `);
-  const url = new URL(STEP_UP_PAGE, req.server.config.appUrl);
+  const url = new URL(binding ? OPERATOR_STEP_UP_PAGE : STEP_UP_PAGE, req.server.config.appUrl);
   url.searchParams.set("flow", flow);
-  return { authorizationUrl: url.href, expiresAt: new Date(expiresAt).toISOString() };
+  return { authorizationUrl: url.href, expiresAt: new Date(expiresAt).toISOString(), ...(binding && { effect: binding.effect }) };
 }
 
 function signedCookie(req: FastifyRequest, name: string) {
@@ -102,12 +132,25 @@ function signedCookie(req: FastifyRequest, name: string) {
 }
 
 function readFlow(db: DbLike, flow: string, now: number) {
+  // Role loss deletes operator flows in SQLite. Check live eligibility here too before the browser sees the effect.
   return db.get<Flow & { device_name: string }>(sql`
     SELECT flow.*, session.device_name
     FROM mobile_step_up_flows flow
     JOIN mobile_device_sessions session ON session.id = flow.session_id
+    JOIN users u ON u.id = flow.user_id
     WHERE flow.flow_hash = ${hashToken(flow)} AND flow.started_at <= ${now} AND flow.expires_at > ${now}
+      AND (flow.action_class <> ${OPERATOR_REQUEST} OR
+        (u.role = 'admin' AND NOT u.disabled AND session.user_id = u.id AND
+          session.revoked_at IS NULL AND session.expires_at > ${now} AND session.absolute_expires_at > ${now}))
   `);
+}
+
+export function readOperatorConfirmation(req: FastifyRequest, value: unknown) {
+  const parsed = token.safeParse(value);
+  if (!parsed.success) throw notFound();
+  const flow = readFlow(req.server.db, parsed.data, Date.now());
+  if (!flow?.request_effect || flow.code_hash || !acceptableCallback(req, flow.redirect_uri)) throw notFound();
+  return { token: parsed.data, deviceName: flow.device_name, effect: flow.request_effect };
 }
 
 function setCookie(req: FastifyRequest, reply: FastifyReply, name: string, value: string, path: string, expiresAt: number) {
@@ -149,7 +192,18 @@ export function stepUpBrowser(req: FastifyRequest, reply: FastifyReply) {
       const now = Date.now();
       const flow = readFlow(tx, input.flow, now);
       if (!flow || flow.code_hash || !acceptableCallback(req, flow.redirect_uri)) throw notFound();
-      if (input.action === "details") return { deviceName: flow.device_name, actionClass: flow.action_class };
+      const operatorRequest = flow.action_class === OPERATOR_REQUEST;
+      if (input.action === "confirm-request") {
+        if (!operatorRequest || !flow.request_effect || req.headers.origin !== req.server.config.appUrl) throw notFound();
+        setCookie(req, reply, REQUEST_COOKIE, input.flow, API, flow.expires_at);
+        // The existing browser page supplies password, two-factor, passkey and SSO sign-in.
+        return { redirectUrl: `${STEP_UP_PAGE}?flow=${input.flow}` };
+      }
+      if (operatorRequest && input.action !== "cancel" && signedCookie(req, REQUEST_COOKIE) !== input.flow) throw notFound();
+      if (input.action === "details")
+        return operatorRequest
+          ? { deviceName: flow.device_name, actionClass: "administration-settings", effect: flow.request_effect }
+          : { deviceName: flow.device_name, actionClass: flow.action_class };
       const callback = new URL(flow.redirect_uri);
       callback.searchParams.set("state", flow.state);
       callback.searchParams.set("iss", req.server.config.appUrl);
@@ -157,6 +211,7 @@ export function stepUpBrowser(req: FastifyRequest, reply: FastifyReply) {
         tx.run(sql`DELETE FROM mobile_step_up_flows WHERE flow_hash = ${flow.flow_hash}`);
         reply.clearCookie(FLOW_COOKIE, { path: "/api/auth" });
         reply.clearCookie(PROOF_COOKIE, { path: API });
+        if (operatorRequest) reply.clearCookie(REQUEST_COOKIE, { path: API });
         callback.searchParams.set("error", MOBILE_STEP_UP_DECLINED);
         return { redirectUrl: callback.href };
       }
@@ -169,9 +224,12 @@ export function stepUpBrowser(req: FastifyRequest, reply: FastifyReply) {
       const cookie = req.cookies[SESSION_COOKIE];
       const sessionHash = cookie && hashToken(cookie);
       const browser = sessionHash && browserSessionCredential(tx, sessionHash);
+      // readFlow already verifies the device account's role. Verify the browser identity and role independently.
+      // The session timestamp and the per-flow proof cookie each require a fresh interactive sign-in.
       if (
         !browser ||
         browser.user.id !== flow.user_id ||
+        (operatorRequest && browser.user.role !== "admin") ||
         browser.authenticatedAt.getTime() < flow.started_at ||
         signedCookie(req, PROOF_COOKIE) !== `${input.flow}.${sessionHash}`
       )
@@ -181,6 +239,7 @@ export function stepUpBrowser(req: FastifyRequest, reply: FastifyReply) {
       tx.run(sql`UPDATE mobile_step_up_flows SET code_hash = ${hashToken(code)} WHERE flow_hash = ${flow.flow_hash}`);
       reply.clearCookie(FLOW_COOKIE, { path: "/api/auth" });
       reply.clearCookie(PROOF_COOKIE, { path: API });
+      if (operatorRequest) reply.clearCookie(REQUEST_COOKIE, { path: API });
       callback.searchParams.set("code", code);
       return { redirectUrl: callback.href };
     },
@@ -203,13 +262,16 @@ export function exchangeStepUp(req: FastifyRequest, db: DbLike, { sessionId, use
     !timingSafeEqual(Buffer.from(s256(input.codeVerifier)), Buffer.from(flow.challenge))
   )
     throw invalidProof();
+  // Device admission already checks the session and role loss invalidates the flow. Recheck the role at exchange.
+  if (flow.action_class === OPERATOR_REQUEST) requireAdmin(req);
 
   // Keep the entire ceremony and grant within five minutes of starting it.
   db.run(sql`DELETE FROM mobile_step_up_flows WHERE flow_hash = ${flow.flow_hash}`);
   db.run(sql`
-    INSERT INTO mobile_step_up_grants (session_id, user_id, action_class, authenticated_at, expires_at)
-    VALUES (${sessionId}, ${user.id}, ${flow.action_class}, ${now}, ${flow.expires_at})
-    ON CONFLICT (session_id, action_class) DO UPDATE SET authenticated_at = excluded.authenticated_at, expires_at = excluded.expires_at
+    INSERT INTO mobile_step_up_grants (session_id, user_id, action_class, authenticated_at, expires_at, request_route, request_digest)
+    VALUES (${sessionId}, ${user.id}, ${flow.action_class}, ${now}, ${flow.expires_at}, ${flow.request_route}, ${flow.request_digest})
+    ON CONFLICT (session_id, action_class) DO UPDATE SET authenticated_at = excluded.authenticated_at, expires_at = excluded.expires_at,
+      request_route = excluded.request_route, request_digest = excluded.request_digest
   `);
   return { actionClass: flow.action_class, expiresAt: new Date(flow.expires_at).toISOString() };
 }

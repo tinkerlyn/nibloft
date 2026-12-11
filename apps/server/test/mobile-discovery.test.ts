@@ -82,6 +82,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     expect(publicResponse.statusCode).toBe(200);
     expect(publicResponse.headers["cache-control"]).toBe("private, no-cache");
     expect(publicResponse.headers.etag).toMatch(/^W\//);
+    const { operatorAdmission, ...legacyDescriptor } = publicResponse.json();
     const descriptor = mobileDiscoverySchema.parse(publicResponse.json());
     const { version, sourceCodeUrl } = (await app.inject("/api/health")).json();
     const { issuer } = (await app.inject(oauthMetadata)).json();
@@ -140,7 +141,8 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     });
     const old = { ...descriptor, operations: { ...descriptor.operations, commands: { pages: true, rows: true, sidebar: true } } };
     expect(mobileDiscoverySchema.parse(old).operations.commands?.inboxCapture).toBeUndefined();
-    expect(publicResponse.json()).toEqual(descriptor);
+    expect(legacyDescriptor).toEqual(descriptor);
+    expect(operatorAdmission).toMatchObject({ requestStepUp: 1, families: { backupDownload: true, backupRestore: false } });
     expect((await app.inject("/api/capabilities")).statusCode).toBe(401);
     const admin = await setupAdmin(app);
     expect((await admin.get("/api/capabilities")).json().pageTypes).toEqual(descriptor.pageTypes);
@@ -149,6 +151,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     expect(initialized.statusCode).toBe(200);
     expect(initialized.json()).toEqual({
       ...descriptor,
+      operatorAdmission,
       operations: { ...descriptor.operations, spaceAdmin: { ...descriptor.operations.spaceAdmin, bootstrap: false } },
     });
 

@@ -416,3 +416,37 @@ $client.close();`,
   );
   expect(output.trim()).toMatch(/^[a-f0-9]{32}$/);
 });
+
+it("applies the operator migration on the current journal and on older installations with S16 arriving later", () => {
+  const operatorSlot = "0030_s17_operator_admission";
+  const journal = readMobileMigrationJournal(mobileDir);
+  expect(journal.slice(-2)).toEqual([spaceAdminSlot, operatorSlot]);
+  const stage = (name: string, excluded: string[]) => {
+    const target = path.join(dir, name);
+    fs.cpSync(mobileDir, target, { recursive: true, filter: (source) => !excluded.some((slot) => path.basename(source).startsWith(slot)) });
+    fs.writeFileSync(path.join(target, "journal.json"), JSON.stringify(journal.filter((tag) => !excluded.includes(tag))));
+    return target;
+  };
+  const columns = (db: Database.Database, table: string) => (db.pragma(`table_info(${table})`) as { name: string }[]).map(({ name }) => name);
+  const old = stage("before-operator", [spaceAdminSlot, operatorSlot]);
+  const preview = stage("operator-preview", [spaceAdminSlot]);
+  migrate(drizzle(sqlite), { migrationsFolder: migrations });
+  migrateMobile(sqlite, old, { strict: true });
+  expect(columns(sqlite, "mobile_step_up_grants")).not.toContain("request_digest");
+  migrateMobile(sqlite, preview, { strict: true });
+  expect(columns(sqlite, "mobile_step_up_grants")).toEqual(expect.arrayContaining(["request_route", "request_digest"]));
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  const sequence = (db: Database.Database) => db.prepare("SELECT tag FROM _nibloft_mobile_migrations ORDER BY rowid").pluck().all();
+  expect(sequence(sqlite).slice(-2)).toEqual([operatorSlot, spaceAdminSlot]);
+
+  const fresh = new Database(":memory:");
+  try {
+    migrate(drizzle(fresh), { migrationsFolder: migrations });
+    migrateMobile(fresh, mobileDir, { strict: true });
+    expect(sequence(fresh).slice(-2)).toEqual([spaceAdminSlot, operatorSlot]);
+    expect(columns(fresh, "mobile_step_up_flows")).toEqual(expect.arrayContaining(["request_route", "request_digest", "request_effect"]));
+  } finally {
+    fresh.close();
+  }
+});

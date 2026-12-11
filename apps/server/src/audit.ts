@@ -6,6 +6,7 @@ import { AUDIT_CATEGORIES, type AuditAction, type AuditEvent, type AuditQuery } 
 import type { Db, DbLike } from "./db/index.js";
 import { auditEvents, users } from "./db/schema.js";
 import { getInstanceSettings } from "./settings.js";
+import { isOperatorRequest } from "./mobile/parity/account-admin/operator.js";
 
 type Person = { id: string; name: string; email: string };
 
@@ -60,6 +61,7 @@ export function audit(db: DbLike, req: FastifyRequest | null, entry: AuditEntry,
   const details = { ...entry.details };
   // Done by an app with a personal token: the token's name says which one.
   if (req?.tokenScope) details.token = req.tokenScope.name;
+  if (req?.mobilePrincipal && isOperatorRequest(req)) details.deviceSessionId = req.mobilePrincipal.sessionId;
   try {
     const id = timeOrderedId();
     db.insert(auditEvents)

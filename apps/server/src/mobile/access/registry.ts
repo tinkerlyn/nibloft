@@ -2,6 +2,7 @@ import { PAGE_ROLES, atLeast, mobileStepUpActionClass } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { accountAdminCompatibility, type AccountAdminPolicy } from "../parity/account-admin/inventory.js";
+import { consumeOperatorApproval, isOperatorRequest } from "../parity/account-admin/operator.js";
 import { contentAdminCompatibility } from "../parity/content-admin/inventory.js";
 import { spaceAdminCompatibility } from "../parity/space-admin/inventory.js";
 import { sharingCompatibility } from "../parity/sharing/inventory.js";
@@ -245,6 +246,12 @@ export function registerMobileScopeRegistry(app: FastifyInstance) {
       const existing = compatibility.get(key);
       if (matches.length > 1 || (matches.length && existing)) throw new Error(`Duplicate mobile scope: ${key}`);
       const scope = existing ?? matches[0];
+      if (scope?.credentials === "legacy" && scope.accountAdmin?.operatorRequest) {
+        route.handler = function (req, reply) {
+          if (req.mobilePrincipal && isOperatorRequest(req)) consumeOperatorApproval(req, req.mobilePrincipal);
+          return handler.call(this, req, reply);
+        };
+      }
       if (devicePolicy(scope)) {
         for (const hook of ["onRequest", "preParsing", "preValidation"] as const) {
           if (route[hook] !== undefined) throw new Error(`Mobile route ${key} cannot use a route-level ${hook} hook`);

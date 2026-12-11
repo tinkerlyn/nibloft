@@ -267,6 +267,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/admin/sso",
     "GET /api/admin/update",
     "GET /api/auth/2fa",
+    "GET /api/auth/mobile-step-up/request",
     "GET /api/auth/passkeys",
     "GET /api/auth/reset/:token",
     "GET /api/auth/sso/callback",
@@ -646,6 +647,63 @@ exports[`snapshots device admission and every registered declaration > declared 
       "minimum": "viewer",
     },
   },
+  "DELETE /api/admin/sso": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/admin/sso",
+      },
+      "kind": "instance",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "viewer",
+    },
+  },
+  "DELETE /api/admin/sso/scim-token": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/admin/sso/scim-token",
+      },
+      "kind": "instance",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "viewer",
+    },
+  },
+  "DELETE /api/admin/users/:id/2fa": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/admin/users/:id/2fa",
+      },
+      "kind": "instance",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "viewer",
+    },
+  },
   "DELETE /api/auth/me/avatar": {
     "accountAdmin": {},
     "credentials": "legacy",
@@ -984,6 +1042,25 @@ exports[`snapshots device admission and every registered declaration > declared 
       "minimum": "viewer",
     },
   },
+  "GET /api/admin/backup": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/admin/backup",
+      },
+      "kind": "instance",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+    },
+  },
   "GET /api/admin/backups/schedule": {
     "accountAdmin": {
       "administrator": true,
@@ -994,6 +1071,25 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "GET",
         "route": "/api/admin/backups/schedule",
+      },
+      "kind": "instance",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+    },
+  },
+  "GET /api/admin/cover-search": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/admin/cover-search",
       },
       "kind": "instance",
       "methods": [
@@ -1954,6 +2050,7 @@ exports[`snapshots device admission and every registered declaration > declared 
   "PATCH /api/admin/plugins/:id": {
     "accountAdmin": {
       "administrator": true,
+      "operatorRequest": true,
       "stepUp": "administration-settings",
     },
     "credentials": "legacy",
@@ -2067,6 +2164,25 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/admin/backups/run": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/admin/backups/run",
+      },
+      "kind": "instance",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "viewer",
+    },
+  },
   "POST /api/admin/branding/logo": {
     "accountAdmin": {
       "administrator": true,
@@ -2124,6 +2240,25 @@ exports[`snapshots device admission and every registered declaration > declared 
       "minimum": "viewer",
     },
   },
+  "POST /api/admin/settings/revoke-device-sessions": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/admin/settings/revoke-device-sessions",
+      },
+      "kind": "instance",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "viewer",
+    },
+  },
   "POST /api/admin/setup/done": {
     "credentials": "legacy",
     "device": {
@@ -2138,6 +2273,25 @@ exports[`snapshots device admission and every registered declaration > declared 
       ],
       "minimum": "full",
       "target": "self",
+    },
+  },
+  "POST /api/admin/sso/scim-token": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/admin/sso/scim-token",
+      },
+      "kind": "instance",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "viewer",
     },
   },
   "POST /api/admin/update/check": {
@@ -2942,6 +3096,63 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "PUT /api/admin/backups/schedule": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/admin/backups/schedule",
+      },
+      "kind": "instance",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "viewer",
+    },
+  },
+  "PUT /api/admin/cover-search": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/admin/cover-search",
+      },
+      "kind": "instance",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "viewer",
+    },
+  },
+  "PUT /api/admin/mail": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/admin/mail",
+      },
+      "kind": "instance",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "viewer",
+    },
+  },
   "PUT /api/admin/settings": {
     "accountAdmin": {
       "administrator": true,
@@ -2953,6 +3164,25 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "PUT",
         "route": "/api/admin/settings",
+      },
+      "kind": "instance",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "viewer",
+    },
+  },
+  "PUT /api/admin/sso": {
+    "accountAdmin": {
+      "administrator": true,
+      "operatorRequest": true,
+    },
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/admin/sso",
       },
       "kind": "instance",
       "methods": [
@@ -3258,9 +3488,6 @@ exports[`snapshots device admission and every registered declaration > device ad
   "device=403:mobile_route_not_allowed deviceCookie=403:mobile_route_not_allowed": [
     "DELETE /api/admin/groups/:id",
     "DELETE /api/admin/groups/:id/members/:userId",
-    "DELETE /api/admin/sso",
-    "DELETE /api/admin/sso/scim-token",
-    "DELETE /api/admin/users/:id/2fa",
     "DELETE /api/attachments/:id/annotations/:annotationId",
     "DELETE /api/auth/me",
     "DELETE /api/automations/:id",
@@ -3286,8 +3513,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /.well-known/oauth-protected-resource",
     "GET /.well-known/oauth-protected-resource/mcp",
     "GET /.well-known/openid-configuration",
-    "GET /api/admin/backup",
-    "GET /api/admin/cover-search",
     "GET /api/admin/groups",
     "GET /api/attachments/:id",
     "GET /api/attachments/:id/annotations",
@@ -3296,6 +3521,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/attachments/:id/reading-state",
     "GET /api/attachments/:id/references",
     "GET /api/attachments/:id/thumbnail",
+    "GET /api/auth/mobile-step-up/request",
     "GET /api/auth/reset/:token",
     "GET /api/auth/sso/callback",
     "GET /api/auth/sso/start",
@@ -3382,10 +3608,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PATCH /api/scim/v2/Groups/:id",
     "PATCH /api/scim/v2/Users/:id",
     "PATCH /api/search/saved/:id",
-    "POST /api/admin/backups/run",
     "POST /api/admin/groups",
-    "POST /api/admin/settings/revoke-device-sessions",
-    "POST /api/admin/sso/scim-token",
     "POST /api/attachments/:id/annotations/batch",
     "POST /api/auth/confirm-email",
     "POST /api/auth/forgot",
@@ -3453,11 +3676,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/whats-new/seen",
     "POST /api/workspaces/order",
     "POST /mcp",
-    "PUT /api/admin/backups/schedule",
-    "PUT /api/admin/cover-search",
     "PUT /api/admin/groups/:id/members",
-    "PUT /api/admin/mail",
-    "PUT /api/admin/sso",
     "PUT /api/attachments/:id/annotations/:annotationId",
     "PUT /api/attachments/:id/reading-state",
     "PUT /api/automations/:id",
@@ -3478,16 +3697,24 @@ exports[`snapshots device admission and every registered declaration > device ad
     "DELETE /api/admin/branding/logo",
     "DELETE /api/admin/invitations/:id",
     "DELETE /api/admin/mail",
+    "DELETE /api/admin/sso",
+    "DELETE /api/admin/sso/scim-token",
+    "DELETE /api/admin/users/:id/2fa",
     "DELETE /api/auth/passkeys/:id",
     "DELETE /api/mobile/v1/account",
     "DELETE /api/plugins/accounts/:id",
     "DELETE /api/tokens/:id",
+    "GET /api/admin/backup",
+    "GET /api/admin/cover-search",
     "PATCH /api/admin/plugins/:id",
     "PATCH /api/admin/users/:id",
     "PATCH /api/auth/passkeys/:id",
+    "POST /api/admin/backups/run",
     "POST /api/admin/branding/logo",
     "POST /api/admin/invitations",
     "POST /api/admin/mail/test",
+    "POST /api/admin/settings/revoke-device-sessions",
+    "POST /api/admin/sso/scim-token",
     "POST /api/admin/update/check",
     "POST /api/admin/update/dismiss",
     "POST /api/auth/2fa/disable",
@@ -3499,7 +3726,11 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/auth/passkeys/options",
     "POST /api/oauth/authorize",
     "POST /api/tokens",
+    "PUT /api/admin/backups/schedule",
+    "PUT /api/admin/cover-search",
+    "PUT /api/admin/mail",
     "PUT /api/admin/settings",
+    "PUT /api/admin/sso",
   ],
   "device=404:not_found deviceCookie=404:not_found": [
     "DELETE /api/mobile/v1/sessions/:id",

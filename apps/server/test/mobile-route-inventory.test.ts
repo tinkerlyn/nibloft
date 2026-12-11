@@ -238,7 +238,7 @@ const requiredStepUp = {
   ],
 } as const;
 
-it("pins the step-up classes for all 27 sensitive routes independently of snapshots", async () => {
+it("pins the class and one-request step-up policies independently of snapshots", async () => {
   const app = await makeApp();
   try {
     const expected = new Map<string, string>(Object.entries(requiredStepUp).flatMap(([actionClass, keys]) => keys.map((key) => [key, actionClass])));
@@ -250,9 +250,31 @@ it("pins the step-up classes for all 27 sensitive routes independently of snapsh
         return actionClass ? [[key, actionClass]] : [];
       }),
     );
+    const requestRoutes = new Set([
+      "DELETE /api/admin/sso",
+      "DELETE /api/admin/sso/scim-token",
+      "DELETE /api/admin/users/:id/2fa",
+      "GET /api/admin/backup",
+      "GET /api/admin/cover-search",
+      "PATCH /api/admin/plugins/:id",
+      "POST /api/admin/backups/run",
+      "POST /api/admin/settings/revoke-device-sessions",
+      "POST /api/admin/sso/scim-token",
+      "PUT /api/admin/backups/schedule",
+      "PUT /api/admin/cover-search",
+      "PUT /api/admin/mail",
+      "PUT /api/admin/sso",
+    ]);
+    const registeredRequestRoutes = new Set(
+      [...app.mobileScopes].flatMap(([key, entry]) => entry.credentials === "legacy" && entry.accountAdmin?.operatorRequest ? [key] : []),
+    );
+    expect(registeredRequestRoutes).toEqual(requestRoutes);
     expect(expected.size).toBe(27);
-    expect(docs).toEqual(expected);
     expect(registry).toEqual(expected);
+    for (const key of requestRoutes) {
+      if (!expected.has(key)) expected.set(key, "operator-request");
+    }
+    expect(docs).toEqual(expected);
   } finally {
     await app.close();
     app.db.$client.close();

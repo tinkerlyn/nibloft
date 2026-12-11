@@ -111,7 +111,7 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     if (!target) throw notFound();
     const updated = clearTwoFactor(app, target.id);
     audit(app.db, req, { action: "user.two_factor_reset", target: personTarget(app.db, target.id) });
-    return { user: toPublicUser(updated) };
+    return { user: req.mobilePrincipal ? operatorUser(updated) : toPublicUser(updated) };
   });
 
   app.get("/invitations", async () => ({

@@ -317,5 +317,6 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET` | `/manifest.webmanifest` | Outside device scope | Legacy route policy | — | Browser app manifest. |
 | `HEAD` | `/manifest.webmanifest` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/mcp` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/auth/mobile-step-up/request` | Outside device scope | Legacy route policy | — | Browser confirmation for a pending one-request approval. |
 
 Generated browser assets are outside device scope. They are public browser resources and have no device online-only policy. The inventory test loads a browser build fixture and checks the generated GET and HEAD routes.

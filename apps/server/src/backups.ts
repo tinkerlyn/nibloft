@@ -43,6 +43,8 @@ export async function fullBackupZip(app: FastifyInstance) {
       // A database restore requires fresh push consent. Erase leases, grants and handles from the copied pages.
       copy.pragma("secure_delete = ON");
       copy.exec("DELETE FROM mobile_push_events; DELETE FROM mobile_push_installations; DELETE FROM mobile_push_sender;");
+      // Restoring an older snapshot must not make an already spent operator approval usable.
+      copy.exec("DELETE FROM mobile_step_up_flows WHERE request_route IS NOT NULL; DELETE FROM mobile_step_up_grants WHERE request_route IS NOT NULL;");
       copy.pragma("wal_checkpoint(TRUNCATE)");
     } finally {
       copy.close();

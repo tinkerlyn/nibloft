@@ -2005,6 +2005,7 @@ export const fr: Messages = {
   "oauth.mobile.stepUpAccountDeletion": "Reconnectez-vous pour supprimer votre compte depuis cet iPad.",
   "oauth.mobile.stepUpAdministrationUsers": "Reconnectez-vous pour gérer les utilisateurs, les rôles et les invitations depuis cet iPad.",
   "oauth.mobile.stepUpAdministrationSettings": "Reconnectez-vous pour modifier les réglages du serveur depuis cet iPad.",
+  "oauth.mobile.stepUpOperatorRequest": "Reconnectez-vous pour approuver cette demande une seule fois.",
   "oauth.mobile.device": "Appareil",
   "oauth.mobile.browserSignInRequired": "Déconnectez-vous de ce navigateur, puis reconnectez-vous pour autoriser cet appareil.",
   "oauth.mobile.account": "Compte",

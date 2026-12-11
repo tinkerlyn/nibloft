@@ -7,11 +7,18 @@ import { HttpError } from "../http.js";
 import { pageTypeCapabilities } from "../page-types.js";
 import { OAUTH_SERVER_METADATA_PATH } from "../routes/oauth.js";
 import { currentVersion } from "../updates.js";
+import { z } from "zod";
+import { operatorAdmission } from "./parity/account-admin/operator.js";
 
 export type MobileAdvertisement = Partial<Pick<MobileDiscovery, "operations" | "oauthClient">>;
 
-export function validateMobileDiscovery(descriptor: MobileDiscovery) {
-  const parsed = mobileDiscoverySchema.parse(descriptor);
+// Optional extension so version 2 clients can continue parsing their existing contract.
+const discoverySchema = mobileDiscoverySchema.safeExtend({
+  operatorAdmission: z.object({ requestStepUp: z.literal(1), families: z.record(z.string(), z.boolean()) }).optional(),
+});
+
+export function validateMobileDiscovery(descriptor: z.input<typeof discoverySchema>) {
+  const parsed = discoverySchema.parse(descriptor);
   if (!isDeepStrictEqual(parsed.operations, descriptor.operations)) {
     throw new Error("Mobile discovery advertises an area or operation missing from the shared schema.");
   }
@@ -61,6 +68,7 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
         sourceCodeUrl: app.config.sourceCodeUrl,
         branding: { name, logoUrl },
         operations: {},
+        operatorAdmission,
         ...advertisement,
         pageTypes: {
           ...pageTypes,

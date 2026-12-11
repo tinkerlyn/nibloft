@@ -1981,6 +1981,7 @@ export const en = {
   "oauth.mobile.stepUpAccountDeletion": "Sign in again to delete your account from this iPad.",
   "oauth.mobile.stepUpAdministrationUsers": "Sign in again to manage users, roles, and invitations on this iPad.",
   "oauth.mobile.stepUpAdministrationSettings": "Sign in again to change instance settings on this iPad.",
+  "oauth.mobile.stepUpOperatorRequest": "Sign in again to approve this request once.",
   "oauth.mobile.device": "Device",
   "oauth.mobile.browserSignInRequired": "Sign out of this browser, then sign in again to approve this device.",
   "oauth.mobile.account": "Account",

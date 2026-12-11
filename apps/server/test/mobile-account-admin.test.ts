@@ -154,6 +154,11 @@ it("checks browser parity or the documented narrower result for every inventorie
       expect(dead.statusCode, label).toBe(401);
       expect(dead.json().error, label).toBe("session_revoked");
 
+      // The dedicated device revocation tests exercise the browser action, which would end this fixture.
+      if (row.url.endsWith("revoke-device-sessions") && role === "administrator") {
+        expectError(response, 403, "step_up_required");
+        continue;
+      }
       const web = await browser.request(row.method, url, body, forwarded);
       if (row.role === "Device") {
         expect(web.statusCode, label).toBe(401);

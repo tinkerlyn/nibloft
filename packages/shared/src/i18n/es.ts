@@ -2001,6 +2001,7 @@ export const es: Catalogue = {
   "oauth.mobile.stepUpAccountDeletion": "Vuelve a iniciar sesión para eliminar tu cuenta desde este iPad.",
   "oauth.mobile.stepUpAdministrationUsers": "Vuelve a iniciar sesión para gestionar usuarios, roles e invitaciones desde este iPad.",
   "oauth.mobile.stepUpAdministrationSettings": "Vuelve a iniciar sesión para cambiar la configuración del servidor desde este iPad.",
+  "oauth.mobile.stepUpOperatorRequest": "Vuelve a iniciar sesión para aprobar esta solicitud una sola vez.",
   "oauth.mobile.device": "Dispositivo",
   "oauth.mobile.browserSignInRequired": "Cierra sesión en este navegador y vuelve a iniciarla para aprobar este dispositivo.",
   "oauth.mobile.account": "Cuenta",

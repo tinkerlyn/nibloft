@@ -31,9 +31,8 @@ Discovery advertises `operations.contentAdmin.history`, `templates`, `import` an
 | POST /api/import/notion | — | Member or administrator with space editor access and Notion credentials | — | Document | — |
 | DELETE /api/import/notion/connection | — | Member or administrator with space editor access | — | Document | — |
 | POST /api/import/surface | — | Account; currently unsupported | — | Notebook, Whiteboard | — |
-| GET /api/admin/backup | — | Instance administrator | — | Full instance, including credentials | — |
 
-The PATCH template marker belongs to page metadata. The Notion routes manage an external workspace connection. Full backup is an instance operation. HEAD aliases for the legacy GET routes keep their browser behavior and are outside device scope.
+The PATCH template marker belongs to page metadata. The Notion routes manage an external workspace connection. Full instance backup follows the [operator approval contract](../account-admin/README.md#step-up). HEAD aliases for the legacy GET routes keep their browser behavior and are outside device scope.
 
 ## Requests and retries
 

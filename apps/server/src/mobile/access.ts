@@ -14,6 +14,7 @@ import { getChain, getWorkspaceRole, isTrashed, roleFromChain } from "../permiss
 import { readScope, surfaceHead } from "../surface-store.js";
 import { authorizeMobileOperation, mobileOperations } from "./access/operations.js";
 import { requireStepUp } from "./parity/account-admin/step-up.js";
+import { isOperatorRequest } from "./parity/account-admin/operator.js";
 import { deviceSessions } from "./sessions/schema.js";
 import { deviceCredential, deviceRevocationRecorded, MOBILE_ACCESS_PREFIX, noteDeviceUse, type MobilePrincipal } from "./sessions/store.js";
 
@@ -104,7 +105,7 @@ export function recheckMobileAccess(db: DbLike, req: FastifyRequest): MobileGran
       const { administrator, stepUp, exceptSelfDevice } = entry.accountAdmin;
       if (administrator) requireAdmin(req);
       const target = (req.params as { id?: string }).id;
-      if (stepUp && (!exceptSelfDevice || target !== found.principal.sessionId)) requireStepUp(db, found.principal, stepUp);
+      if (stepUp && !isOperatorRequest(req) && (!exceptSelfDevice || target !== found.principal.sessionId)) requireStepUp(db, found.principal, stepUp);
     }
     if (scope.kind === "account" && scope.stepUp) requireStepUp(db, found.principal, scope.stepUp);
     return grant;

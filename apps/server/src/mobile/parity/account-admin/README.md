@@ -79,29 +79,29 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `GET /api/admin/users` | Yes | Administrator | No | Yes | Public account summaries. |
 | `GET /api/admin/guests` | Yes | Administrator | No | Yes | Guest summaries and page grants. |
 | `PATCH /api/admin/users/:id` | Yes | Administrator | `administration-users` | Yes | Can promote another account to administrator or disable an account. Email changes are browser-only. |
-| `DELETE /api/admin/users/:id/2fa` | No | Administrator | — | — | Changes another account's credentials. |
+| `DELETE /api/admin/users/:id/2fa` | Yes | Administrator | `operator-request` | Yes | Names the other account and clears both its authenticator and recovery codes. Use account security for your own two-factor. Replay refused. Check the account's status with its owner. |
 | `GET /api/admin/invitations` | Yes | Administrator | No | Yes | |
 | `POST /api/admin/invitations` | Yes | Administrator | `administration-users` | Yes | Can issue a member or administrator invitation. The link is valid for seven days and returned once. |
 | `DELETE /api/admin/invitations/:id` | Yes | Administrator | `administration-users` | Yes | |
-| `GET /api/admin/cover-search` | No | Administrator | — | — | Browser cover library settings. |
-| `PUT /api/admin/cover-search` | No | Administrator | — | — | Changes the browser cover library credentials. |
+| `GET /api/admin/cover-search` | Yes | Administrator | `operator-request` | Yes | Returns redacted provider settings. Replay refused. Request a fresh approval to read again. |
+| `PUT /api/admin/cover-search` | Yes | Administrator | `operator-request` | Yes | Names the provider and whether its key is being replaced or removed. Replay refused. Re-read the redacted cover settings. |
 | `GET /api/admin/settings` | Yes | Administrator | No | Yes | |
 | `PUT /api/admin/settings` | Yes | Administrator | `administration-settings` | Yes | Accepts every instance setting the web form does. Can turn off guests, which signs out guest browsers and revokes guest iPad sessions. Can allow button webhooks to reach private networks and shorten audit retention. Can also change the instance name, the external video origins that pages may embed, and whether setup is still pending. |
-| `POST /api/admin/settings/revoke-device-sessions` | No | Administrator | — | — | Ends other accounts' credentials. |
-| `GET /api/admin/backup` | No | Administrator | — | — | Contains credentials and private files. Restore uses server files. |
+| `POST /api/admin/settings/revoke-device-sessions` | Yes | Administrator | `operator-request` | Yes | Ends all iPad sessions, including the caller, and cancels outstanding sign-in approvals. Replay refused. Sign in again to check session state. |
+| `GET /api/admin/backup` | Yes | Administrator | `operator-request` | Yes | Streams a sensitive ZIP to the device and audits its session. Replay refused. A new download needs fresh approval. |
 | `GET /api/admin/backups/schedule` | Yes | Administrator | No | Yes | Redacted schedule. |
-| `PUT /api/admin/backups/schedule` | No | Administrator | — | — | Can redirect credential-bearing backups. |
+| `PUT /api/admin/backups/schedule` | Yes | Administrator | `operator-request` | Yes | Names the destination, schedule and retention. Replay refused. Re-read the schedule. |
 | `DELETE /api/admin/backups/schedule` | Yes | Administrator | `administration-settings` | Yes | Stops scheduled backups. |
-| `POST /api/admin/backups/run` | No | Administrator | — | — | Transfers a credential-bearing backup. |
+| `POST /api/admin/backups/run` | Yes | Administrator | `operator-request` | Yes | Names and binds the saved destination. Replay refused. Re-read the schedule for the last run before trying again. |
 | `GET /api/admin/mail` | Yes | Administrator | No | Yes | Redacted SMTP settings. |
-| `PUT /api/admin/mail` | No | Administrator | — | — | Can redirect account recovery mail. |
+| `PUT /api/admin/mail` | Yes | Administrator | `operator-request` | Yes | Names the relay or service and sender address. Replay refused. Re-read the redacted mail settings. |
 | `DELETE /api/admin/mail` | Yes | Administrator | `administration-settings` | Yes | Turns off mail. |
 | `POST /api/admin/mail/test` | Yes | Administrator | `administration-settings` | Yes | Sends the existing test message to the administrator, or to an address given in `to`, as on the web. Limited to 10 a minute. |
 | `GET /api/admin/sso` | Yes | Administrator | No | Yes | Redacted SSO settings. |
-| `PUT /api/admin/sso` | No | Administrator | — | — | Can replace the source of other accounts' credentials. |
-| `DELETE /api/admin/sso` | No | Administrator | — | — | Changes how other accounts authenticate. |
-| `POST /api/admin/sso/scim-token` | No | Administrator | — | — | Persistent instance-wide provisioning credential. See the table below. |
-| `DELETE /api/admin/sso/scim-token` | No | Administrator | — | — | Persistent instance-wide provisioning credential. See the table below. |
+| `PUT /api/admin/sso` | Yes | Administrator | `operator-request` | Yes | Names the issuer and describes account eligibility. Replay refused. Re-read the redacted SSO settings. |
+| `DELETE /api/admin/sso` | Yes | Administrator | `operator-request` | Yes | Names the provider being disconnected. Replay refused. Re-read the redacted SSO settings. |
+| `POST /api/admin/sso/scim-token` | Yes | Administrator | `operator-request` | Yes | Replaces the provisioning token. The response field `token` is show-once. Replay refused. Re-read provisioning status, then approve a new rotation if the token was lost. |
+| `DELETE /api/admin/sso/scim-token` | Yes | Administrator | `operator-request` | Yes | Revokes the provisioning token. Replay refused. Re-read provisioning status. |
 | `GET /api/scim/v2/ServiceProviderConfig` | No | SCIM token | — | — | Provisioning protocol. |
 | `GET /api/scim/v2/Users` | No | SCIM token | — | — | Provisioning protocol. |
 | `POST /api/scim/v2/Users` | No | SCIM token | — | — | Provisioning protocol. |
@@ -119,7 +119,7 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `GET /api/admin/audit/actors` | Yes | Administrator | No | Yes | |
 | `GET /api/admin/audit/export` | Yes | Administrator | No | Yes | |
 | `GET /api/admin/plugins` | Yes | Administrator | No | Yes | Plugin passwords are masked. |
-| `PATCH /api/admin/plugins/:id` | Yes | Administrator | `administration-settings` | Yes | Toggles installed plugins. Can only edit plugin settings on the web. |
+| `PATCH /api/admin/plugins/:id` | Yes | Administrator | `administration-settings` | Yes | A toggle alone uses the class grant. A request containing `values` uses `operator-request`. The confirmation names the plugin and settings. Replay of a settings write is refused. Re-read the masked plugin summary. |
 | `GET /api/plugins` | No | Public | — | — | Browser plugins. |
 | `GET /api/plugins/accounts` | Yes | Account | No | Yes | Owned external plugin connections. |
 | `DELETE /api/plugins/accounts/:id` | Yes | Account | `account-security` | Yes | Disconnects only the caller's connection. |
@@ -129,22 +129,30 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `GET /api/admin/update` | Yes | Administrator | No | Yes | |
 | `POST /api/admin/update/check` | Yes | Administrator | `administration-settings` | Yes | |
 | `POST /api/admin/update/dismiss` | Yes | Administrator | `administration-settings` | Yes | |
-| `GET /api/admin/groups` | No | Administrator | — | — | Group grants belong to sharing. |
-| `POST /api/admin/groups` | No | Administrator | — | — | Group grants belong to sharing. |
-| `PATCH /api/admin/groups/:id` | No | Administrator | — | — | Group grants belong to sharing. |
-| `DELETE /api/admin/groups/:id` | No | Administrator | — | — | Group grants belong to sharing. |
-| `PUT /api/admin/groups/:id/members` | No | Administrator | — | — | Group grants belong to sharing. |
-| `DELETE /api/admin/groups/:id/members/:userId` | No | Administrator | — | — | Group grants belong to sharing. |
+| `GET /api/admin/groups` | No | Administrator | — | — | Group administration remains in the browser. See the scope decision below. |
+| `POST /api/admin/groups` | No | Administrator | — | — | Group administration remains in the browser. See the scope decision below. |
+| `PATCH /api/admin/groups/:id` | No | Administrator | — | — | Group administration remains in the browser. See the scope decision below. |
+| `DELETE /api/admin/groups/:id` | No | Administrator | — | — | Group administration remains in the browser. See the scope decision below. |
+| `PUT /api/admin/groups/:id/members` | No | Administrator | — | — | Group administration remains in the browser. See the scope decision below. |
+| `DELETE /api/admin/groups/:id/members/:userId` | No | Administrator | — | — | Group administration remains in the browser. See the scope decision below. |
 
 ## Operator controls outside device scope
 
-| Family | Reason |
+| Family | Device policy |
 | --- | --- |
-| SMTP configuration | Replacing the relay can redirect account recovery and email changes. Devices can read the redacted settings, send a test, and turn off mail. |
-| SSO configuration | Replacing or disconnecting the provider changes the sign-in authority for linked accounts. Devices can read the redacted settings. |
-| SCIM provisioning | The token gives a long-lived provisioning client direct control of user and group records across the instance. Its replacement or removal can also interrupt directory sync. Administrator invitations are seven-day, single-redemption links for enrolling one account. |
-| Backup and restore | Changing destinations or running, downloading, or restoring an archive moves credential-bearing data outside the device's account. Devices can see the redacted schedule and stop automatic backups. Restore is a server filesystem operation. |
-| Plugin settings and web handlers | Settings can include instance service credentials, and plugin-specific web handlers have their own permissions. The device can read the masked operator summary and toggle an installed plugin. |
+| Mail | The new relay can redirect account recovery and email changes. The browser names the relay, sender and account and states what happens to the password or API key. |
+| Single sign-on | Changing providers can change how linked accounts sign in. The browser names the issuer, application, sign-in policy and session limits or the provider being disconnected. |
+| SCIM provisioning | An administrator can create or revoke the long-lived instance-wide credential with a one-request grant. The API returns a new token once, with `Cache-Control: no-store` and `Nibloft-Show-Once: token`. The app displays it once and keeps it out of persisted state, telemetry and receipts. Provisioning endpoints require the provisioning client's credential. OAuth protocol endpoints keep their existing client policies. |
+| SCIM token handling | The token is long-lived and equivalent to administrator access for account and group provisioning. Show the token once and never store it in the app. |
+| Backups | Schedule changes and a manual run name the folder or WebDAV destination. A change to the saved destination or credentials requires a new approval for a run. Archives omit pending one-request approvals so a restore cannot reintroduce a spent grant. Device download uses the web's streaming ZIP attachment with `Cache-Control: no-store` and records the device session in the export audit entry before sending the archive. The app streams it to a file chosen by the administrator. Restoring requires replacing files in the server's data directory while the server is stopped. There is no restore API. |
+| Another account's two-factor | The browser names the affected account and shows its email and user ID. A device uses the existing account-security routes for its own two-factor. |
+| Ending device sessions | The existing instance-wide action ends every device session, including the calling iPad. Its browser confirmation names that scope. |
+| Plugins | Saving settings requires approval for the named installed plugin. The browser shows non-secret values and describes credentials as replaced, kept or removed. Existing toggle-only requests retain their class grant. Settings responses mask password fields. Plugin web handlers stay browser-only because plugin code defines their routes, side effects and authorization. |
+| Cover library | The browser confirms the read or names the provider key operations on update. Reads and writes return only redacted settings. |
+| Setup assistant | S16 admits setup status and completion. See the [space administration and setup contract](../space-admin/README.md). |
+| Group administration | Current group membership and deletion workflows can change access across all spaces and pages shared with the group. The browser remains the management surface until device group administration can show the affected grants. Devices can list groups for existing sharing workflows. |
+
+All one-request operations are online-only. The SCIM creation response is the only show-once value in these operations. The device never retries an approved request automatically after a lost response.
 
 ## Step-up
 
@@ -156,6 +164,12 @@ A sensitive request without a grant for its class gets HTTP 403 with `error: "st
 4. The grant belongs to the account, device session, and action class that started the flow. It has no separate bearer token. A successful exchange consumes the code. Ending the device session deletes its flows and grants, including on refresh token reuse.
 
 The flow and grant share a five-minute deadline from the start request. This gives the user time to complete a second factor and keeps the window for sensitive changes short. Starting a new flow replaces the unfinished flow for that device. A normal access-token rotation keeps the existing grant until its deadline.
+
+`operator-request` is a one-request grant for administrators. Start the same ceremony with `actionClass: "operator-request"` and a `request` object containing `route` (the exact method and route template from the table), `targetId` for routes containing `:id`, and `body` when the action will send JSON. The server validates the proposal, computes its effect, and returns it with the authorization URL. The system browser first displays the device name and effect, then keeps that effect visible on the existing sign-in page. Updates to mail, single sign-on, backup schedules and plugin settings bind existing configuration as well as the submitted values. A saved credential change requires a new approval. A class grant cannot authorize these requests.
+
+Retry the same method, route, target and JSON value after exchanging the callback. Follow the same convention for absent bodies, empty objects and null. Object key order and JSON whitespace are immaterial. The grant stores a server-keyed digest and binds the active account and device session. Requests with another method, route, target, query, or body cannot consume it. A match consumes the grant before execution, even if the existing handler then fails. Only one exchanged one-request grant can be outstanding per device. Losing the administrator role, disabling the account or ending the device session invalidates approval. Relay and service secrets stay out of the effect, receipt and audit record. Device proposals for an issuer or WebDAV destination require HTTP(S) URLs without embedded credentials, query strings or fragments.
+
+Discovery at `GET /api/mobile/discovery` advertises `operatorAdmission.requestStepUp: 1` and the flags under `operatorAdmission.families`. A missing extension, version or family flag means the device should offer management in the browser. Older apps keep using their supported routes and step-up classes. Backup restore is explicitly false.
 
 The browser needs an exact callback from the same allowlist as iPad sign-in. Only HTTPS callbacks are accepted by default. Set `MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME=true` to enable configured custom schemes. Keep the browser URL, callback code, and verifier out of logs. API tokens, TOTP secrets, recovery codes, and invitation links are returned only in the online response. The app should show them once. Command receipts and logs omit those values.
 

@@ -2003,6 +2003,7 @@ export const it: Catalogue = {
   "oauth.mobile.stepUpAccountDeletion": "Accedi di nuovo per eliminare il tuo account da questo iPad.",
   "oauth.mobile.stepUpAdministrationUsers": "Accedi di nuovo per gestire utenti, ruoli e inviti da questo iPad.",
   "oauth.mobile.stepUpAdministrationSettings": "Accedi di nuovo per modificare le impostazioni del server da questo iPad.",
+  "oauth.mobile.stepUpOperatorRequest": "Accedi di nuovo per approvare questa richiesta una sola volta.",
   "oauth.mobile.device": "Dispositivo",
   "oauth.mobile.browserSignInRequired": "Esci da questo browser e accedi di nuovo per approvare il dispositivo.",
   "oauth.mobile.account": "Account",

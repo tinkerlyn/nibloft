@@ -43,10 +43,11 @@ export const ssoAdminRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // A new SCIM token replaces the old one; it is shown only now.
-  app.post("/scim-token", async (req) => {
+  app.post("/scim-token", async (req, reply) => {
     requireAdmin(req);
     const token = sso.newScimToken();
     audit(app.db, req, { action: "sso.scim_token_created" });
+    if (req.mobilePrincipal) reply.header("nibloft-show-once", "token");
     return { token };
   });
 

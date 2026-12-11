@@ -3,6 +3,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { updatePluginInput } from "@nibloft/shared";
 import { notFound, parseBody, requireAdmin, requireUser } from "../http.js";
 import { mobilePluginInput } from "../mobile/parity/account-admin/inputs.js";
+import { isOperatorRequest } from "../mobile/parity/account-admin/operator.js";
 import { audit, settingsTarget } from "../audit.js";
 
 /** Plugins as every page sees them, their browser code, and their own API routes. */
@@ -43,7 +44,7 @@ export const pluginAdminRoutes: FastifyPluginAsync = async (app) => {
   });
   app.get("/", async () => ({ plugins: app.plugins.adminList(), broken: app.plugins.broken }));
   app.patch<{ Params: { id: string } }>("/:id", async (req) => {
-    const input = parseBody(req.mobilePrincipal ? mobilePluginInput : updatePluginInput, req.body);
+    const input = parseBody(req.mobilePrincipal && !isOperatorRequest(req) ? mobilePluginInput : updatePluginInput, req.body);
     await app.plugins.update(req.params.id, input);
     audit(app.db, req, { action: "settings.changed", target: settingsTarget("plugins", req.params.id), details: { keys: Object.keys(input).sort() } });
     return { plugin: app.plugins.adminList().find((p) => p.id === req.params.id) };

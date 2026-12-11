@@ -85,6 +85,8 @@ import { auditRoutes } from "./routes/audit.js";
 import { admitMobileRequest, recheckMobileAccess, registerMobileScopeRegistry } from "./mobile/access.js";
 import { sidebarStatusStore } from "./mobile/catalog/extras.js";
 import { stepUpRequestHasFlow } from "./mobile/parity/account-admin/step-up.js";
+import { operatorConfirmationPage } from "./mobile/parity/account-admin/operator-page.js";
+import { isOperatorRequest } from "./mobile/parity/account-admin/operator.js";
 import { recheckActiveMobileOperation } from "./mobile/access/operations.js";
 import type { MobilePrincipal } from "./mobile/sessions/store.js";
 import { oauthDiscoveryRoutes, oauthRoutes } from "./routes/oauth.js";
@@ -372,7 +374,7 @@ export async function buildApp(opts: {
     // users allow apps not even inside Nibloft.
     // Decoded: the browser app's router decodes the address too. Public only as sent, as the browser app checks it.
     const decoded = decodedPath(req.url);
-    if (decoded.split("?", 1)[0] === "/oauth/mobile-step-up") reply.header("referrer-policy", "no-referrer");
+    if (stepUpRequestHasFlow(decoded, req.url)) reply.header("referrer-policy", "no-referrer");
     const frames = /^\/(p|f)\//.test(req.url) && /^\/(p|f)\//.test(decoded) ? null : decoded.startsWith("/oauth/") ? "'none'" : "'self'";
     if (frames) reply.header("x-frame-options", frames === "'none'" ? "DENY" : "SAMEORIGIN");
     // The interface only runs its own code and the plugins' (served by this server). Files and API answers set their own.
@@ -480,7 +482,8 @@ export async function buildApp(opts: {
   });
 
   app.setErrorHandler((err, req, reply) => {
-    if (err instanceof HttpError) {
+    const operatorRequest = req.mobilePrincipal && (isOperatorRequest(req) || req.routeOptions.url === "/api/mobile/v1/account/step-up/start");
+    if (err instanceof HttpError && (!operatorRequest || err.statusCode < 500)) {
       if (err instanceof PdfValidationUnavailable) reply.header("retry-after", err.retryAfter);
       return reply.status(err.statusCode).send({ ...err.data, error: err.code, message: err.message });
     }
@@ -504,7 +507,13 @@ export async function buildApp(opts: {
     if (statusCode && statusCode < 500) {
       return reply.status(statusCode).send({ error: "request_error", message });
     }
-    if (req.routeOptions.url?.startsWith("/api/mobile/v1/push/")) req.log.error("Native push request failed.");
+    if (operatorRequest) {
+      const { name, code, stack } = err as Error & { code?: string };
+      // V8 prefixes the frames with the complete error message, which may span several lines.
+      const header = message ? `${name}: ${message}\n` : `${name}\n`;
+      const frames = stack?.startsWith(header) ? stack.slice(header.length) : undefined;
+      req.log.error({ code, stack: frames }, "Device administrator request failed.");
+    } else if (req.routeOptions.url?.startsWith("/api/mobile/v1/push/")) req.log.error("Native push request failed.");
     else req.log.error(err);
     return reply.status(500).send({ error: "internal", message: withLocale(requestLocale(req), () => t("error.internal")) });
   });
@@ -536,6 +545,7 @@ export async function buildApp(opts: {
   await app.register(setupRoutes, { prefix: "/api" });
   await app.register(desktopRoutes, { prefix: "/api/desktop" });
   await app.register(mobileRoutes, { prefix: "/api/mobile" });
+  await app.register(operatorConfirmationPage);
   await app.register(syncRoutes, { prefix: "/api/sync" });
   await app.register(authRoutes, { prefix: "/api/auth" });
   await app.register(twoFactorRoutes, { prefix: "/api/auth" });

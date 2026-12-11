@@ -10,6 +10,7 @@ import { requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { attachmentHeader } from "./databases.js";
 import { mobileExport, workspaceExportRoots } from "../mobile/parity/content-admin/interchange.js";
 import { audit } from "../audit.js";
+import { recheckMobileAccess } from "../mobile/access.js";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -77,7 +78,17 @@ export const exportRoutes: FastifyPluginAsync = async (app) => {
   app.get("/admin/backup", async (req, reply) => {
     requireAdmin(req);
     const { stream } = await fullBackupZip(app);
-    audit(db, req, { action: "export.backup" });
+    try {
+      if (req.mobilePrincipal) {
+        recheckMobileAccess(db, req);
+        audit(db, req, { action: "export.backup" }, { atomic: true });
+      } else {
+        audit(db, req, { action: "export.backup" });
+      }
+    } catch (error) {
+      stream.destroy();
+      throw error;
+    }
     reply.raw.once("close", () => stream.destroy());
     if (reply.raw.destroyed) stream.destroy();
     return reply

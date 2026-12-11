@@ -23,7 +23,8 @@ export function MobileStepUpPage() {
   const complete = params.get("complete") === "1";
   const details = useQuery({
     queryKey: ["mobile-step-up", flow],
-    queryFn: () => api<{ actionClass: MobileStepUpActionClass; deviceName: string }>(endpoint, { method: "POST", body: { flow, action: "details" } }),
+    queryFn: () =>
+      api<{ actionClass: MobileStepUpActionClass; deviceName: string; effect?: string }>(endpoint, { method: "POST", body: { flow, action: "details" } }),
     enabled: !!flow,
     retry: false,
   });
@@ -57,7 +58,14 @@ export function MobileStepUpPage() {
           <bdi>{details.data.deviceName}</bdi>
         </dd>
       </dl>
-      <p>{t(sentences[details.data.actionClass])}</p>
+      {details.data.effect ? (
+        <>
+          <p>{t("oauth.mobile.stepUpOperatorRequest")}</p>
+          <p dir="auto">{details.data.effect}</p>
+        </>
+      ) : (
+        <p>{t(sentences[details.data.actionClass])}</p>
+      )}
     </div>
   );
   const cancel = (

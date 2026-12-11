@@ -1,10 +1,12 @@
 import type { MobileStepUpActionClass } from "@nibloft/shared";
 import type { DeviceRouteScope, RegisteredMobileScope } from "../../access/registry.js";
+import { operatorRoutes } from "./operator.js";
 
 export type AccountAdminPolicy = {
   administrator?: true;
   stepUp?: MobileStepUpActionClass;
   exceptSelfDevice?: true;
+  operatorRequest?: true;
 };
 
 const accountRoutes = {
@@ -59,7 +61,6 @@ const instanceRoutes = {
   "GET /api/admin/audit/actors": { administrator: true },
   "GET /api/admin/audit/export": { administrator: true },
   "GET /api/admin/plugins": { administrator: true },
-  "PATCH /api/admin/plugins/:id": { administrator: true, stepUp: "administration-settings" },
   "GET /api/admin/update": { administrator: true },
   "POST /api/admin/update/check": { administrator: true, stepUp: "administration-settings" },
   "POST /api/admin/update/dismiss": { administrator: true, stepUp: "administration-settings" },
@@ -81,4 +82,19 @@ function scope(key: string, policy: AccountAdminPolicy, instance: boolean): Regi
 export const accountAdminCompatibility = new Map([
   ...Object.entries(accountRoutes).map(([key, policy]) => [key, scope(key, policy, false)] as const),
   ...Object.entries(instanceRoutes).map(([key, policy]) => [key, scope(key, policy, true)] as const),
+  ...operatorRoutes.map(
+    (key) =>
+      [
+        key,
+        scope(
+          key,
+          {
+            administrator: true,
+            operatorRequest: true,
+            ...(key === "PATCH /api/admin/plugins/:id" && { stepUp: "administration-settings" }),
+          },
+          true,
+        ),
+      ] as const,
+  ),
 ]);

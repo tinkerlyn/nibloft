@@ -2005,6 +2005,7 @@ export const de: Catalogue = {
   "oauth.mobile.stepUpAccountDeletion": "Melde dich erneut an, um dein Konto von diesem iPad aus zu löschen.",
   "oauth.mobile.stepUpAdministrationUsers": "Melde dich erneut an, um Benutzer, Rollen und Einladungen auf diesem iPad zu verwalten.",
   "oauth.mobile.stepUpAdministrationSettings": "Melde dich erneut an, um die Servereinstellungen auf diesem iPad zu ändern.",
+  "oauth.mobile.stepUpOperatorRequest": "Melde dich erneut an, um diese Anfrage einmalig zu genehmigen.",
   "oauth.mobile.device": "Gerät",
   "oauth.mobile.browserSignInRequired": "Melde dich in diesem Browser ab und erneut an, um dieses Gerät zuzulassen.",
   "oauth.mobile.account": "Konto",
