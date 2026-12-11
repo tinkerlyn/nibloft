@@ -587,6 +587,6 @@ it("reports a layout reload when a delta changes only the evaluation environment
   expect(events).toEqual([{ rows: null, layout: true }]);
   await handle.read();
   await model.unfollow(selection);
-  expect(events.at(-1)).toEqual({ rows: null, layout: true });
+  expect(events.at(-1)).toEqual({ rows: null, layout: true, unavailable: true });
   handle.close();
 });

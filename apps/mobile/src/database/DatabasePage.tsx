@@ -1,0 +1,235 @@
+import { useCallback, useMemo, useState } from "react";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import type { DatabaseViewInfo } from "../reuse/database";
+import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import type { AccountIdentity } from "../connection/types";
+import { colors, hitTarget, radius, space, typography } from "../design/tokens";
+import { nativePageId } from "../sync/native";
+import { createReason } from "./cells/core/value";
+import { commitDatabaseCell, createDatabaseRow } from "./writes";
+import { ListView } from "./list/ListView";
+import type { DatabaseModel, DatabaseSelection } from "./model";
+import type { RowActions } from "./rowActions";
+import { TableView } from "./table/TableView";
+import { useDatabase, useViewport } from "./useDatabase";
+import type { Range } from "./table/window";
+
+export type DatabasePageProps = {
+  identity: AccountIdentity;
+  databaseId: string;
+  title: string;
+  online: boolean;
+  weekStartsOn: 0 | 1;
+  viewId?: string;
+  selectView: (id?: string) => void;
+  openRow: (id: string) => void;
+  inspectRow: (id: string) => void;
+  canEditRow: (id: string) => boolean;
+  send: () => void;
+};
+
+export function DatabasePage(props: DatabasePageProps) {
+  const selection = useMemo(() => ({ databaseId: props.databaseId }), [props.databaseId]);
+  const { model, failed, refreshing } = useDatabase(props.identity, selection, props.online);
+  return <DatabaseView {...props} selection={selection} model={model} failed={failed} refreshing={refreshing} />;
+}
+
+function DatabaseView({
+  identity,
+  title,
+  online,
+  weekStartsOn,
+  viewId,
+  selectView,
+  openRow,
+  inspectRow,
+  canEditRow,
+  send,
+  selection,
+  model,
+  failed,
+  refreshing,
+}: DatabasePageProps & {
+  selection: DatabaseSelection;
+  model?: DatabaseModel;
+  failed: boolean;
+  refreshing: boolean;
+}) {
+  const { scheme, t } = useAccountPresentation();
+  const { fontScale } = useWindowDimensions();
+  const [subFolds, setSubFolds] = useState<ReadonlySet<string>>(() => new Set());
+  const [groupFolds, setGroupFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const options = useMemo(() => ({ viewId, folded: subFolds, weekStartsOn }), [viewId, subFolds, weekStartsOn]);
+  const { viewport, snapshot } = useViewport(model, selection, options);
+  const { info, layout, rows, range, anchor, ready } = snapshot;
+  const foreground = { color: colors.labelPrimary[scheme] };
+  const secondary = { color: colors.labelSecondary[scheme] };
+  const accent = { color: colors.tint[scheme] };
+  const largeText = fontScale >= 1.6;
+  const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
+
+  if (!info || !layout) {
+    return (
+      <View style={styles.empty}>
+        <Text accessibilityRole="header" accessibilityLabel={title} maxFontSizeMultiplier={2} style={[styles.title, foreground]}>
+          {title}
+        </Text>
+        <Text style={secondary}>
+          {refreshing || (!failed && model && !ready)
+            ? t("common.loading")
+            : failed || snapshot.failed
+              ? t("mobileSidebar.loadFailed")
+              : online
+                ? t("database.notFound")
+                : t("mobileSidebar.notDownloaded")}
+        </Text>
+        {ready && viewId && (
+          <Pressable onPress={() => selectView(undefined)} accessibilityRole="button" style={styles.button}>
+            <Text style={accent}>{t("view.tabs")}</Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
+
+  const createDisabled = createReason(info);
+  const actions: RowActions = {
+    open: openRow,
+    inspect: inspectRow,
+    canEdit: canEditRow,
+    retainDraft,
+    draft: (rowId, propertyId) => model?.cellDraft(selection, rowId, propertyId),
+    async create(after, group) {
+      if (!model) return;
+      const id = await createDatabaseRow(model, selection, info!, identity.userId, weekStartsOn, nativePageId, after, group);
+      if (!id) return;
+      send();
+      if (info?.view?.type === "list") inspectRow(id);
+    },
+    async commit(rowId, prop, value) {
+      if (!model) return;
+      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value);
+      send();
+    },
+  };
+  const available = !info.view || info.view.type === "list" || info.view.type === "table";
+  const Renderer = info.view?.type === "list" ? ListView : TableView;
+
+  function groupFold(key: string, folded: boolean) {
+    const next = new Map(groupFolds).set(key, folded);
+    setGroupFolds(next);
+    viewport?.setFolds(next);
+  }
+  function subItemFold(id: string) {
+    const next = new Set(subFolds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSubFolds(next);
+  }
+  function changeRange(next: Range, anchorIndex?: number) {
+    viewport?.setFolds(groupFolds);
+    viewport?.setRange(next, anchorIndex);
+  }
+
+  return (
+    <View style={[styles.page, { backgroundColor: colors.background[scheme] }]}>
+      <Text
+        accessibilityRole="header"
+        accessibilityLabel={info.schema.database?.title || title}
+        numberOfLines={2}
+        maxFontSizeMultiplier={2}
+        style={[styles.title, styles.titleInset, foreground]}
+      >
+        {info.schema.database?.title || title}
+      </Text>
+      <View style={[styles.controls, largeText && styles.stackedControls, { borderColor: colors.separator[scheme] }]}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          style={largeText ? styles.stackedTabs : styles.tabs}
+          accessibilityLabel={t("view.tabs")}
+          contentContainerStyle={styles.tabContent}
+        >
+          {info.views.map((view) => {
+            const active = view.id === info.view?.id;
+            return (
+              <Pressable
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                key={view.id}
+                onPress={() => {
+                  if (!active) selectView(view.id);
+                }}
+                style={[styles.button, active && { backgroundColor: colors.fillSelected[scheme] }]}
+              >
+                <Text numberOfLines={1} style={active ? foreground : secondary}>
+                  {view.name || t(viewLabel(view.type))}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        <Pressable
+          accessibilityRole="button"
+          disabled={!!createDisabled}
+          accessibilityState={{ disabled: !!createDisabled }}
+          accessibilityHint={createDisabled && t(createDisabled)}
+          accessibilityLabel={t("table.newRow")}
+          style={[styles.button, !createDisabled && { backgroundColor: colors.fillSecondary[scheme] }]}
+          onPress={() => {
+            void actions.create().catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+          }}
+        >
+          <Text style={createDisabled ? secondary : accent}>{"+ " + t("table.newRow")}</Text>
+        </Pressable>
+      </View>
+      {createDisabled && <Text style={[styles.note, secondary]}>{t(createDisabled)}</Text>}
+      {!available && (
+        <Text style={[styles.note, secondary]} numberOfLines={1} accessibilityLabel={t("mobileDatabase.fallback", { view: t(viewLabel(info.view!.type)) })}>
+          {t("mobileDatabase.fallback", { view: t(viewLabel(info.view!.type)) })}
+        </Text>
+      )}
+      {!info.count && <Text style={[styles.note, secondary]}>{t("view.noRows")}</Text>}
+      <Renderer
+        info={info}
+        source={layout}
+        rows={rows}
+        range={range}
+        anchor={anchor}
+        onRange={changeRange}
+        groupFold={groupFold}
+        subItemFold={subItemFold}
+        subItemFolded={subFolds}
+        rowActions={actions}
+        scale={fontScale}
+      />
+    </View>
+  );
+}
+
+function viewLabel(type: DatabaseViewInfo["type"]) {
+  return `view.${type}` as const;
+}
+
+const styles = StyleSheet.create({
+  page: { flex: 1, minWidth: 0 },
+  empty: { padding: space[4], gap: space[2] },
+  title: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },
+  titleInset: { paddingHorizontal: space[4], paddingTop: space[2] },
+  controls: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    paddingHorizontal: space[2],
+    gap: space[1],
+    paddingVertical: space[1],
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  tabs: { flex: 1, minWidth: 96 },
+  stackedControls: { flexDirection: "column", alignItems: "stretch" },
+  stackedTabs: { width: "100%" },
+  tabContent: { alignItems: "center", gap: space[1] },
+  button: { minHeight: hitTarget.min, paddingHorizontal: space[2], paddingVertical: space[1], justifyContent: "center", borderRadius: radius.control },
+  note: { paddingHorizontal: space[4], paddingVertical: space[1] },
+});

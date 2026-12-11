@@ -1317,7 +1317,7 @@ it.each(["pull-first", "send-first"])(
   30_000,
 );
 
-it.each(["guest editor", "guest viewer", "member"])(
+it.each(["guest editor", "guest viewer", "member", "viewer"])(
   "keeps write permissions consistent for a %s",
   async (role) => {
     const f = await fixture();
@@ -1329,10 +1329,12 @@ it.each(["guest editor", "guest viewer", "member"])(
     const row = ok(await browser.post(route + "/rows", { values: { [amount.id]: 1 } })).row;
     ok(await browser.post(route + "/rows", { title: "Not shared" }));
     let reader;
-    if (role === "member") {
+    const member = role === "member" || role === "viewer";
+    const readOnly = role === "viewer" || role === "guest viewer";
+    if (member) {
       reader = await inviteUser(f.instance.app, browser, { name: "Member", email: "member@example.test", password: "member-password" });
       const userId = ok(await reader.get("/api/auth/me")).user.id;
-      ok(await browser.put("/api/workspaces/" + workspaceId + "/members", { userId, role: "editor" }));
+      ok(await browser.put("/api/workspaces/" + workspaceId + "/members", { userId, role: readOnly ? "viewer" : "editor" }));
     } else {
       const roleName = role.split(" ")[1];
       const email = roleName + "@guest.test";
@@ -1345,15 +1347,15 @@ it.each(["guest editor", "guest viewer", "member"])(
     expect(await engine.sync()).toEqual({ phase: "idle" });
     const model = new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
     const databaseSelection = { databaseId: database.id };
-    const selected = role === "member" ? databaseSelection : { ...databaseSelection, rowId: row.id };
+    const selected = member ? databaseSelection : { ...databaseSelection, rowId: row.id };
     await model.follow(selected);
     expect(await model.refresh(selected)).toBe("current");
     const view = model.openView(selected);
     cleanup.push(async () => view.close());
-    expect((await view.read()).info.canEditCells).toBe(role !== "guest viewer");
-    if (role === "guest viewer") {
+    expect((await view.read()).info.canEditCells).toBe(!readOnly);
+    if (readOnly) {
       await expect(model.setCells(selected, row.id, { [amount.id]: 5 })).rejects.toThrow("does not permit edits");
-      expect((await reader.patch(route + "/rows/" + row.id, { values: { [amount.id]: 6 } })).statusCode).toBe(404);
+      expect((await reader.patch(route + "/rows/" + row.id, { values: { [amount.id]: 6 } })).statusCode).toBeGreaterThanOrEqual(400);
     } else {
       await model.setCells(selected, row.id, { [amount.id]: 5 });
       if (role === "guest editor") {
@@ -1370,3 +1372,122 @@ it.each(["guest editor", "guest viewer", "member"])(
   },
   30_000,
 );
+
+it("D03 restarts with a cell edit and an inserted row made offline, then reconciles both exactly once", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const workspaceId = await f.browser.personalWorkspace();
+  const { database } = ok(await f.browser.post("/api/databases", { workspaceId, parentId: null, title: "Offline list" }));
+  const db = "/api/databases/" + database.id;
+  const { property: amount } = ok(await f.browser.post(db + "/properties", { name: "Amount", type: "number" }));
+  const { row } = ok(await f.browser.post(db + "/rows", { title: "Original", values: { [amount.id]: 1 } }));
+  const selection = { databaseId: database.id };
+  const makeModel = ({ replica, engine }) =>
+    new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
+  let account = await f.open(identity);
+  await account.engine.sync();
+  let model = makeModel(account);
+  await model.follow(selection);
+  await model.refresh(selection);
+
+  f.instance.setOffline(true);
+  const edit = await model.setCells(selection, row.id, { [amount.id]: 7 });
+  const inserted = randomUUID();
+  const create = await model.createRow(selection, { id: inserted, title: "After original", after: row.id });
+  await account.replica.close();
+  account = await f.open(identity);
+  model = makeModel(account);
+  const view = model.openView(selection);
+  cleanup.push(async () => view.close());
+  expect((await view.read(0, 2)).rows.map(({ row }) => row.id)).toEqual([row.id, inserted]);
+  expect((await view.readRowWindow(row.id)).rows[0].row.values[amount.id]).toBe(7);
+
+  f.instance.setOffline(false);
+  expect(await account.engine.sync()).toEqual({ phase: "idle" });
+  await model.refresh(selection);
+  await account.engine.sync();
+  const browserRows = ok(await f.browser.get(db)).database.rows;
+  expect(browserRows.map(({ id }) => id)).toEqual([row.id, inserted]);
+  expect(browserRows[0].values[amount.id]).toBe(7);
+  const commands = f.calls.flatMap(({ request }) => JSON.parse(request).commands.map(({ id }) => id));
+  expect(commands.filter((id) => id === edit)).toHaveLength(1);
+  expect(commands.filter((id) => id === create)).toHaveLength(1);
+  expect(await model.readWriteFailures(selection)).toEqual([]);
+}, 120_000);
+
+it.each(["browser-first", "ipad-first", "delete-property"])(
+  "D03 reconciles an edit against %s",
+  async (order) => {
+    const f = await fixture();
+    const identity = await f.signIn();
+    const workspaceId = await f.browser.personalWorkspace();
+    const { database } = ok(await f.browser.post("/api/databases", { workspaceId, parentId: null, title: "Offline edit" }));
+    const db = "/api/databases/" + database.id;
+    const { property: amount } = ok(await f.browser.post(db + "/properties", { name: "Amount", type: "number" }));
+    const { row } = ok(await f.browser.post(db + "/rows", { title: "Original", values: { [amount.id]: 1 } }));
+    const { engine, replica } = await f.open(identity);
+    await engine.sync();
+    const selection = { databaseId: database.id };
+    const model = new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
+    await model.follow(selection);
+    await model.refresh(selection);
+    const view = model.openView(selection);
+    cleanup.push(async () => view.close());
+    const edit = await model.setCells(selection, row.id, { [amount.id]: 7 });
+    const browserEdit = () => f.browser.patch(db + "/rows/" + row.id, { values: { [amount.id]: 8 } });
+    if (order === "browser-first") ok(await browserEdit());
+    if (order === "delete-property") ok(await f.browser.delete(db + "/properties/" + amount.id));
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    if (order === "ipad-first") {
+      expect(ok(await f.browser.get(db)).database.rows[0].values[amount.id]).toBe(7);
+      ok(await browserEdit());
+    }
+    await model.refresh(selection);
+    const failures = await model.readWriteFailures(selection);
+    const projected = (await view.readRowWindow(row.id)).rows[0].row;
+    const browser = ok(await f.browser.get(db)).database.rows[0];
+    expect(projected.values[amount.id]).toBe(browser.values[amount.id]);
+    if (order === "ipad-first") expect(failures).toEqual([]);
+    else expect(failures).toMatchObject([{ command: { id: edit } }]);
+    if (order === "delete-property") expect(projected.values).not.toHaveProperty(amount.id);
+    else expect(projected.values[amount.id]).toBe(8);
+  },
+  120_000,
+);
+
+it("D03 writes and creates rows in a locked database and reports a locked-row refusal", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const workspaceId = await f.browser.personalWorkspace();
+  const { database } = ok(await f.browser.post("/api/databases", { workspaceId, parentId: null, title: "Locked database" }));
+  const db = "/api/databases/" + database.id;
+  const { property: amount } = ok(await f.browser.post(db + "/properties", { name: "Amount", type: "number" }));
+  const { row } = ok(await f.browser.post(db + "/rows", { title: "Lock separately", values: { [amount.id]: 1 } }));
+  ok(await f.browser.patch("/api/pages/" + database.id, { locked: true }));
+  const { engine, replica } = await f.open(identity);
+  await engine.sync();
+  const selection = { databaseId: database.id };
+  const model = new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
+  await model.follow(selection);
+  await model.refresh(selection);
+  const view = model.openView(selection);
+  cleanup.push(async () => view.close());
+  expect((await view.read(0, 0)).info).toMatchObject({ schema: { database: { locked: true } }, canEditCells: true, canCreate: true });
+  const added = randomUUID();
+  await model.createRow(selection, { id: added, title: "Added under lock" });
+  await model.setCells(selection, row.id, { [amount.id]: 8 });
+  await engine.sync();
+  await model.refresh(selection);
+  expect(ok(await f.browser.get(db)).database.rows).toMatchObject([
+    { id: row.id, values: { [amount.id]: 8 } },
+    { id: added, title: "Added under lock" },
+  ]);
+
+  ok(await f.browser.patch("/api/pages/" + row.id, { locked: true }));
+  const command = await model.setCells(selection, row.id, { [amount.id]: 9 });
+  await engine.sync();
+  expect(await model.readWriteFailures(selection)).toMatchObject([
+    { command: { id: command }, reason: "locked", propertyNames: { ["p:" + amount.id]: "Amount" } },
+  ]);
+  expect(ok(await f.browser.get(db)).database.rows[0].values[amount.id]).toBe(8);
+}, 120_000);

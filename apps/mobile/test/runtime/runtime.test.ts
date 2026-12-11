@@ -15,6 +15,8 @@ const storage = storageCorpus(async () => {
   return { files: nodeFiles(root), sql: nodeSql, cleanup: () => removeTestTempDir(root) };
 });
 for (const runtimeCase of [...corpora, ...storage]) {
+  // The upgrade case opens a separate replica for each released migration prefix.
+  const timeout = runtimeCase.name === "storage / all earlier migration versions upgrade in release order" ? 120_000 : 30_000;
   test(
     runtimeCase.name,
     async () => {
@@ -22,7 +24,7 @@ for (const runtimeCase of [...corpora, ...storage]) {
       results.push(result);
       expect(result.error).toBeUndefined();
     },
-    30_000,
+    timeout,
   );
 }
 

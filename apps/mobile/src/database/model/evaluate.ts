@@ -33,15 +33,17 @@ export type EvaluationContext = {
 const available = <T>(value: T): EvaluationInput<T> => ({ kind: "available", value });
 const unavailable = { kind: "unavailable" } as const;
 
-export function* readEvaluationContext(tx: ReadTransaction, key: string): Task<EvaluationContext | undefined> {
+export function* readEvaluationContext(tx: ReadTransaction, key: string, includeRelated = true): Task<EvaluationContext | undefined> {
   const metadata = yield* tx.all<{ body: string }>(
     "SELECT body FROM database_frames WHERE selection = ? AND kind IN ('schema', 'view', 'relatedSchema', 'person')",
     [key],
   );
-  const related = yield* tx.all<{ subject: string; label: string }>(
-    "SELECT subject, body->'label' AS label FROM database_frames WHERE selection = ? AND kind = 'relatedRow'",
-    [key],
-  );
+  const related = includeRelated
+    ? yield* tx.all<{ subject: string; label: string }>(
+        "SELECT subject, body->'label' AS label FROM database_frames WHERE selection = ? AND kind = 'relatedRow'",
+        [key],
+      )
+    : [];
   const frames = metadata.map(({ body }) => JSON.parse(body) as MobileDatabaseFrame);
   const schema = frames.find((entry): entry is DatabaseSchema => entry.type === "schema");
   if (!schema) return;

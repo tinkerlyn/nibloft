@@ -100,6 +100,12 @@ export class Replica {
     return this.#restoreStatus.installMarkerLost;
   }
 
+  /** Private, account-scoped files owned by a feature. */
+  get accountDirectory(): string {
+    this.#assertOpen();
+    return this.#layout.directory;
+  }
+
   /** Call after sync finishes reconciling this replica against the current install. */
   async acknowledgeRestore(): Promise<void> {
     const installId = this.installId;

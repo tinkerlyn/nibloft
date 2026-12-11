@@ -199,6 +199,23 @@ enum ReplicaFiles {
     try String(contentsOf: URL(fileURLWithPath: path), encoding: .utf8)
   }
 
+  static func draftFingerprint(_ value: String) -> String {
+    SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+
+  static func cellDraftPath(_ directory: String, _ key: String) -> String {
+    directory + "/cell-draft-" + draftFingerprint(key)
+  }
+
+  static func writeCellDraft(_ path: String, _ value: String?) throws {
+    guard let value else { try remove(path); return }
+    let staging = path + ".tmp"
+    try remove(staging)
+    defer { try? remove(staging) }
+    try writeText(staging, value, true)
+    try replace(staging, path)
+  }
+
   private static func writeData(_ path: String, _ data: Data, _ excluded: Bool) throws {
     try data.write(to: URL(fileURLWithPath: path), options: [.withoutOverwriting, .completeFileProtectionUntilFirstUserAuthentication])
     try protect(path, excluded)

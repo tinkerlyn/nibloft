@@ -85,6 +85,10 @@ export class ViewLayout {
 
   constructor(private readonly view: DatabaseViewInfo | null) {}
 
+  invalidateFolds() {
+    this.current = undefined;
+  }
+
   get disabled() {
     return this.blocked.size > 0;
   }

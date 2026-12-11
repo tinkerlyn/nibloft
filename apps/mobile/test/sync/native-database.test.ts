@@ -3,6 +3,7 @@ import type { RecoveryIntent } from "../../src/account/recovery/flow";
 import type { AccountRecoveryReason } from "../../src/connection/client";
 import type { AccountIdentity } from "../../src/connection/types";
 import type { DatabaseTransport } from "../../src/database/model";
+import { nativeCellDrafts } from "../../src/database/nativeDrafts";
 import type { Replica } from "../../src/storage";
 import { openAccountDatabaseModel } from "../../src/sync/native";
 import { dataset, device, fakeProjection, follow, selection } from "../database/fixture";
@@ -13,8 +14,22 @@ const mocks = vi.hoisted(() => ({
   open: vi.fn<() => Promise<Replica>>(),
   transport: vi.fn<() => DatabaseTransport>(),
   save: vi.fn<(intent: RecoveryIntent) => Promise<void>>(),
+  readDraft: vi.fn<(_directory: string, _key: string) => string | null>(),
+  writeDraft: vi.fn(),
+  beginCellSave: vi.fn<() => Promise<number>>(),
+  endCellSave: vi.fn<(_task: number) => Promise<void>>(),
+  copy: vi.fn(),
 }));
 
+vi.mock("../../modules/nibloft-core", () => ({
+  nibloftCore: {
+    readCellDraft: mocks.readDraft,
+    writeCellDraft: mocks.writeDraft,
+    beginCellSave: mocks.beginCellSave,
+    endCellSave: mocks.endCellSave,
+    copyAccountSecret: mocks.copy,
+  },
+}));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "unused" }));
 vi.mock("react-native", () => ({ AppState: { currentState: "active" } }));
 vi.mock("../../src/account/recovery/native", () => ({ fileJournal: () => ({ load: async () => null, save: mocks.save }) }));
@@ -54,11 +69,20 @@ it("hides the native database view as soon as its account session starts ending"
     const view = model.openView(selection);
     try {
       expect(await view.readRow("row-0")).toBeDefined();
+      const draft = model.cellDraft(selection, "row-0", "amount")!;
+      const checkpoint = { base: "initial-value-fingerprint", input: "42" };
+      mocks.readDraft.mockReturnValue(JSON.stringify(checkpoint));
+      expect(draft.read()).toEqual(checkpoint);
       const ending = beginRecovery(identity, "session_expired");
       try {
         await Promise.race([saving, ending]);
         expect(await d.replica.read("SELECT reason FROM sync_recovery")).toEqual([]);
         expect(await view.readRow("row-0")).toBeUndefined();
+        expect(draft.read()).toBeUndefined();
+        draft.write(checkpoint);
+        await draft.copy(checkpoint.input);
+        expect(mocks.writeDraft).not.toHaveBeenCalled();
+        expect(mocks.copy).not.toHaveBeenCalled();
       } finally {
         resumeSave();
         await ending;
@@ -67,6 +91,24 @@ it("hides the native database view as soon as its account session starts ending"
     } finally {
       view.close();
     }
+  } finally {
+    await d.close();
+  }
+});
+
+it("keeps the native background assertion until the database command is durable", async () => {
+  const d = await device(fakeProjection(dataset(1, 5)).transport);
+  try {
+    await follow(d.model);
+    mocks.beginCellSave.mockResolvedValueOnce(7);
+    mocks.endCellSave.mockResolvedValue(undefined);
+    const draft = nativeCellDrafts(d.replica, () => true)(selection.databaseId, "row-0", "amount");
+    await draft.background(async () => {
+      expect(mocks.endCellSave).not.toHaveBeenCalled();
+      await d.model.setCells(selection, "row-0", { amount: 42 });
+      expect(await d.replica.read("SELECT state FROM sync_outbox")).toEqual([{ state: "queued" }]);
+    });
+    expect(mocks.endCellSave).toHaveBeenCalledExactlyOnceWith(7);
   } finally {
     await d.close();
   }

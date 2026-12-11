@@ -40,3 +40,38 @@ it("upgrades the released history without losing a queued row edit", async () =>
     await removeTestTempDir(root);
   }
 });
+
+it("adds viewing recency without losing a queued row edit", async () => {
+  const root = await mkdtemp(join(tmpdir(), "nibloft-database-upgrade-"));
+  const files = nodeFiles(root);
+  const shipped = replicaMigrations.slice(0, -1);
+  expect(replicaMigrations.at(-1)?.id).toBe(501);
+  const command = JSON.stringify({ id: "c1", type: "row.setCells", payload: { id: "r", databaseId: "d", values: { x: 1 } }, base: {}, dependsOn: [] });
+  try {
+    const previous = await new ReplicaManager(nodeSql, files, shipped).open(testIdentity);
+    try {
+      await previous.write(function* (tx) {
+        yield* tx.run({ table: "database_selections" }, "INSERT INTO database_selections(key, database_id) VALUES ('old', 'd')");
+        yield* tx.run(
+          { table: "sync_outbox" },
+          "INSERT INTO sync_outbox(sequence,id,command,effect,generation,session,state,base_values) VALUES (NULL,'c1',?,'{}','g','s','queued','{}')",
+          [command],
+        );
+      });
+    } finally {
+      await previous.close();
+    }
+    const current = await new ReplicaManager(nodeSql, files).open(testIdentity);
+    try {
+      expect(await current.read("SELECT id, state, command FROM sync_outbox")).toEqual([{ id: "c1", state: "queued", command }]);
+      expect(await current.read("SELECT version, id FROM replica_migrations ORDER BY version DESC LIMIT 1")).toEqual([
+        { version: replicaMigrations.length, id: 501 },
+      ]);
+      expect(await current.read("SELECT key, viewed_order FROM database_selections")).toEqual([{ key: "old", viewed_order: 0 }]);
+    } finally {
+      await current.close();
+    }
+  } finally {
+    await removeTestTempDir(root);
+  }
+});

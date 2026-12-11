@@ -46,7 +46,13 @@ import { importActions } from "../import/entries";
 import { useImports } from "../import/useImports";
 import { hasDocumentBody } from "../reuse/sidebar";
 import type { PageFrame } from "../sync/types";
-import { nativePageId } from "../sync/native";
+import { nativePageId, openAccountDatabaseModel } from "../sync/native";
+import { DatabasePage } from "../database/DatabasePage";
+import { useSavedViews } from "../database/savedViews";
+import { useWeekStart } from "../database/useWeekStart";
+import { DatabaseRowPage } from "../database/DatabaseRowPage";
+import { collectDatabaseFailures, isRowFailure, type DatabaseFailure } from "../database/notSent";
+import { canEditCatalogRow } from "../database/writes";
 import {
   buildSidebar,
   breadcrumb,
@@ -82,7 +88,8 @@ type Props = {
 };
 
 export function AppShell({ account, server, hidden, openAccount, openOffline }: Props) {
-  const { scheme, t, locale } = useAccountPresentation();
+  const presentation = useAccountPresentation();
+  const { scheme, t, locale } = presentation;
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
   const downloads = useDownloadStatuses();
@@ -109,6 +116,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [docked, setDocked] = useState(true);
   const [overlay, setOverlay] = useState(false);
   const [inspector, setInspector] = useState(false);
+  const [rowInspector, setRowInspector] = useState<{ databaseId: string; rowId: string }>();
+  const [databaseViews, setDatabaseViews] = useSavedViews(account.identity);
+  const [databaseFailures, setDatabaseFailures] = useState<ReadonlyMap<string, DatabaseFailure>>(() => new Map());
   const [inspectorTabs, setInspectorTabs] = useState<Record<string, string>>({});
   const [registeredInspectors, setRegisteredInspectors] = useState<ReadonlyMap<string, readonly InspectorTab[]>>(() => new Map());
   const [toolbarGroups, setToolbarGroups] = useState<ReadonlyMap<string, ShellToolbarGroup>>(() => new Map());
@@ -132,13 +142,33 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [renameId, setRenameId] = useState<string>();
   const catalog = useMemo(() => indexCatalog(replica.tree), [replica.tree]);
   const main = history.entries[history.current]!;
+  const weekStartsOn = useWeekStart(account.identity, replica.canPrefetch);
+  useEffect(() => {
+    let current = true;
+    if (replica.held.some(isRowFailure)) {
+      void openAccountDatabaseModel(account.identity)
+        .then((model) => collectDatabaseFailures(model, replica.held))
+        .then(
+          (details) => {
+            if (current) setDatabaseFailures(details);
+          },
+          () => {
+            if (current) setDatabaseFailures(new Map());
+          },
+        );
+    } else setDatabaseFailures(new Map());
+    return () => {
+      current = false;
+    };
+  }, [account.identity, replica.held]);
   const selected = focusedPane === "side" && side ? side : main;
   const page = selected.type === "page" ? catalog.pages.get(selected.id) : undefined;
   const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : "destination";
   const registeredTabs = registeredInspectors.get(inspectorType);
   const discussionTab = useDiscussionInspector(
     account.identity,
-    !!page && page.kind !== "database" && server?.descriptor.operations.personal?.commentPages === true,
+    !!page && server?.descriptor.operations.personal?.commentPages === true,
+    page?.kind === "database",
   );
   const tabs = useMemo(() => {
     if (!discussionTab) return registeredTabs;
@@ -159,6 +189,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const activeTab = tabs?.find(({ id }) => id === inspectorTabs[inspectorType]) ?? tabs?.[0];
   const tab = activeTab?.id ?? inspectorTabs[inspectorType];
   const InspectorContent = activeTab?.Content;
+  const inspectedRow = selected.type === "page" && rowInspector?.databaseId === selected.id ? rowInspector : undefined;
   const commands = server?.descriptor.operations.commands?.pages === true;
   const sidebarCommands = server?.descriptor.operations.commands?.sidebar === true;
   const trashSupported = server?.descriptor.operations.catalog?.trash === true && server?.descriptor.operations.catalog?.sidebarExtras === true;
@@ -343,7 +374,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function back(offset: number) {
-    if (layoutClass === "compact" && offset < 0 && compact.page) {
+    if (layoutClass === "compact" && offset < 0 && compact.page && !(main.type === "page" && main.databaseId && history.current > 0)) {
       compactPage(false);
       return;
     }
@@ -368,7 +399,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function showInspector(name?: string) {
-    if (name) setInspectorTabs((previous) => ({ ...previous, [inspectorType]: name }));
+    if (name) {
+      setRowInspector(undefined);
+      setInspectorTabs((previous) => ({ ...previous, [inspectorType]: name }));
+    }
     setInspector(true);
     setOverlay(false);
   }
@@ -1002,7 +1036,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           {replica.held.map((record) => {
             const { command } = record;
             const write = isCommentWrite(command);
-            const { title, label, intent, current, message, canRetry, copyText } = describeNotSent(record, catalog, t);
+            const { title, label, intent, current, message, canRetry, copyText } = describeNotSent(
+              databaseFailures.get(command.id) ?? record,
+              catalog,
+              t,
+              presentation,
+            );
             return (
               <View key={command.id} style={styles.held}>
                 <Text style={[styles.title, foreground]}>{title}</Text>
@@ -1115,13 +1154,65 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     return <Text style={[styles.message, foreground]}>{t("mobileSidebar.notAvailable")}</Text>;
   }
 
+  function canEditRow(id: string) {
+    return canEditCatalogRow(catalog.pages.get(id));
+  }
+
+  function openDatabaseRow(databaseId: string, id: string) {
+    setRowInspector(undefined);
+    setInspector(false);
+    go({ type: "page", id, databaseId });
+  }
+
+  function databaseBody(target: Target) {
+    if (target.type !== "page") return;
+    const frame = catalog.pages.get(target.id);
+    if (frame?.kind === "database") {
+      const id = frame.id;
+      return (
+        <DatabasePage
+          key={id}
+          identity={account.identity}
+          databaseId={id}
+          title={targetTitle(target)}
+          online={replica.canPrefetch}
+          send={replica.send}
+          weekStartsOn={weekStartsOn}
+          viewId={databaseViews[id]}
+          selectView={(viewId) => setDatabaseViews((previous) => ({ ...previous, [id]: viewId }))}
+          openRow={(rowId) => openDatabaseRow(id, rowId)}
+          inspectRow={(rowId) => {
+            setRowInspector({ databaseId: id, rowId });
+            showInspector();
+          }}
+          canEditRow={canEditRow}
+        />
+      );
+    }
+    const databaseId = target.databaseId ?? (frame?.kind === "row" ? frame.parentId : undefined);
+    if (databaseId) {
+      return (
+        <DatabaseRowPage
+          key={target.id}
+          identity={account.identity}
+          databaseId={databaseId}
+          rowId={target.id}
+          online={replica.canPrefetch}
+          weekStartsOn={weekStartsOn}
+          canEdit={canEditRow(target.id)}
+          send={replica.send}
+        />
+      );
+    }
+  }
+
   function paneContent(target: Target, key: string, label: string) {
     if (target.type === "destination" && target.id === "reminders") {
       return (
         <ReminderInbox key={key} account={account.identity} open={(id) => go({ type: "page", id })} contentStyle={styles.content} accessibilityLabel={label} />
       );
     }
-    return (
+    return databaseBody(target) ?? (
       <ScrollView key={key} style={styles.shell} contentContainerStyle={styles.content} accessibilityLabel={label}>
         {body(target)}
       </ScrollView>
@@ -1150,7 +1241,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         >
           {paneContent(main, "main:" + scrollVersion, targetTitle(main))}
           {side && (
-            <View style={[styles.shell, { borderColor: colors.separator[scheme], borderWidth: StyleSheet.hairlineWidth }]}>
+            <View style={[styles.shell, { minWidth: 0, borderColor: colors.separator[scheme], borderWidth: StyleSheet.hairlineWidth }]}>
               <View style={styles.paneHeader}>
                 <Text style={[styles.title, foreground]}>{targetTitle(side)}</Text>
                 {button(t("split.swap"), shell.panes.swap)}
@@ -1161,13 +1252,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           )}
         </View>
         <View collapsable={false} style={[styles.slot, styles.content, { width: size.inspectorWidth, height: size.inspectorHeight }]}>
-          {tabs && tabs.length > 1 && (
+          {tabs && (tabs.length > 1 || inspectedRow) && (
             <View style={styles.paneHeader}>
               {tabs.map(({ id, title }) => (
                 <Pressable
                   key={id}
                   accessibilityRole="tab"
-                  accessibilityState={{ selected: id === tab }}
+                  accessibilityState={{ selected: !inspectedRow && id === tab }}
                   onPress={() => showInspector(id)}
                   style={styles.button}
                 >
@@ -1182,7 +1273,19 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             </View>
           )}
           {page && canReadShares(page.role) && button(t("share.button"), () => openSharing(page))}
-          {InspectorContent ? (
+          {inspectorVisible && inspectedRow ? (
+            <DatabaseRowPage
+              key={inspectedRow.rowId}
+              identity={account.identity}
+              databaseId={inspectedRow.databaseId}
+              rowId={inspectedRow.rowId}
+              online={replica.canPrefetch}
+              weekStartsOn={weekStartsOn}
+              canEdit={canEditRow(inspectedRow.rowId)}
+              send={replica.send}
+              openFull={() => openDatabaseRow(inspectedRow.databaseId, inspectedRow.rowId)}
+            />
+          ) : InspectorContent ? (
             <InspectorContent target={selected} />
           ) : (
             <>

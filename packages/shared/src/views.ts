@@ -727,7 +727,7 @@ function requiredFilters(ctx: Pick<ViewContext, "properties" | "rows">, config: 
 }
 
 export function newRowValues(
-  ctx: Pick<ViewContext, "properties" | "rows" | "me">,
+  ctx: Pick<ViewContext, "properties" | "rows" | "me" | "weekStartsOn" | "timeZone">,
   config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] },
   group?: { prop: DatabaseProperty; key: string },
   now = new Date(),
@@ -755,12 +755,12 @@ export function newRowValues(
     else if (prop.type === "date") {
       // A day the filter keeps: the one it names, or the first of its range.
       let day: string | null = null;
-      if (op === "is" || op === "on_or_before" || op === "on_or_after") day = resolveDate(String(f.value), now);
+      if (op === "is" || op === "on_or_before" || op === "on_or_after") day = resolveDate(String(f.value), now, ctx.timeZone);
       else if (op === "between")
         day = parseDateRange(f.value)!
-          .map((d) => resolveDate(d, now))
+          .map((d) => resolveDate(d, now, ctx.timeZone))
           .sort()[0]!;
-      else if (op === "within") day = relativePeriodBounds(f.value, now)![0];
+      else if (op === "within") day = relativePeriodBounds(f.value, now, ctx.weekStartsOn)![0];
       if (day) values[prop.id] = { start: day, end: null };
     }
   }

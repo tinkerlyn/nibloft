@@ -28,6 +28,7 @@ export {
   type FunctionSpec,
 } from "./formula.js";
 export * from "./views.js";
+export * from "./database-format.js";
 export * from "./subitems.js";
 export * from "./calendar.js";
 export * from "./drawing.js";

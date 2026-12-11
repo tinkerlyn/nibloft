@@ -7,15 +7,16 @@ import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type
 import { overlayRow, rowCommands, rowCreates, sameCell, type RowOverlay } from "./overlay";
 import { frameBodies, frameKey, layoutSelectionKey, manualRowIds, pageSize, readableProjection, rowLinks, type ProjectionState } from "./replica";
 import { reciprocalEdits, type Reciprocal } from "./reciprocal";
-import { framesTable } from "./purge";
+import { framesTable, unavailableSelectionKey } from "./purge";
 import { selectionKey } from "./selection";
 import type { CellMark, DatabaseSelection, ViewChange, ViewRow, ViewWindow } from "./types";
 
 type Notice = { rows: Set<string>; related: Set<string>; reset: boolean; overlays: boolean };
+type RowLookup = { id: string; allowCold?: true };
 const notice = (): Notice => ({ rows: new Set(), related: new Set(), reset: false, overlays: false });
 type RowFact = Fact & { derived: Record<string, CellValue>; marks: Record<string, CellMark>; references: string[]; clock: boolean };
 export type ViewWork = { evaluatedRows: number; filterRows: number; windowRows: number };
-export type ViewOptions = { viewId?: string; folded?: ReadonlySet<string>; weekStartsOn?: 0 | 1 };
+export type ViewOptions = { viewId?: string; folded?: ReadonlySet<string>; weekStartsOn?: 0 | 1; fallbackToFirst?: boolean };
 
 const MAX_WINDOW = 250;
 
@@ -57,7 +58,8 @@ export class DatabaseView {
   private readonly queue = new Queue();
   private readonly listeners = new Set<(notice: ViewChange) => void>();
   private readonly unsubscribe: () => void;
-  private readonly folded: ReadonlySet<string>;
+  private folded: ReadonlySet<string>;
+  private single?: { id: string; clock: boolean; references: Set<string> };
   private readonly options: ViewOptions;
   private pending = notice();
   private state?: ViewState;
@@ -90,14 +92,25 @@ export class DatabaseView {
     this.unsubscribe();
     this.listeners.clear();
     this.state = undefined;
+    this.single = undefined;
   }
 
   /** Clock changes are explicit so a view and all its windows share one instant. */
   clockChanged(): void {
     const state = this.state;
-    if (!state) return;
+    if (!state) {
+      if (this.single?.clock) this.publish([this.single.id], false);
+      return;
+    }
     if (hasDateFilter(state.view)) this.publish(null, true);
     else if (state.clockRows.size) this.publish([...state.clockRows], this.layoutUsesComputed(state));
+  }
+
+  setFolded(folded: ReadonlySet<string>) {
+    if (this.folded === folded) return;
+    this.folded = folded;
+    this.state?.layout.invalidateFolds();
+    this.publish(null, true);
   }
 
   /** The most recent read's work counts, for diagnostics and regression tests. */
@@ -105,8 +118,8 @@ export class DatabaseView {
     return { ...this.work };
   }
 
-  private publish(rows: string[] | null, layout: boolean) {
-    for (const listener of this.listeners) listener({ rows, layout });
+  private publish(rows: string[] | null, layout: boolean, unavailable = false) {
+    for (const listener of this.listeners) listener(unavailable ? { rows, layout, unavailable: true } : { rows, layout });
   }
 
   private layoutUsesComputed(state: ViewState): boolean {
@@ -127,11 +140,13 @@ export class DatabaseView {
     let touched = false;
     let layout = false;
     let unknownRows = false;
+    let unavailable = false;
     const eventRows = new Set<string>();
     const pending = this.pending;
     const state = this.state;
     for (const { table, key } of changes) {
-      if (table === "sync_recovery") {
+      if (table === "sync_recovery" || (table === "database_selections" && key === unavailableSelectionKey(this.key))) {
+        unavailable = true;
         pending.reset = touched = true;
       } else if (table === "database_selections" && key === layoutSelectionKey(this.key)) {
         pending.reset = touched = true;
@@ -139,6 +154,7 @@ export class DatabaseView {
         touched = true;
       } else if (table === framesTable) {
         if (!key) {
+          unavailable = true;
           pending.reset = touched = true;
           continue;
         }
@@ -152,6 +168,14 @@ export class DatabaseView {
         for (const item of keys) {
           const [kind, id, target] = item === "schema" ? ["schema"] : (JSON.parse(item) as [string, string, string?]);
           if (scope === this.key && kind !== "row" && kind !== "relatedRow") pending.reset = true;
+          if (
+            this.single &&
+            ((kind === "row" && this.single.references.has(relationRef(source, id!))) ||
+              (scope === this.key && kind === "relatedRow" && this.single.references.has(relationRef(id!, target!))))
+          ) {
+            touched = true;
+            eventRows.add(this.single.id);
+          }
           if (kind === "row" && id) {
             if (scope === this.key) {
               pending.rows.add(id);
@@ -191,6 +215,10 @@ export class DatabaseView {
                 )),
             );
         }
+        if (this.single?.references.has(relationRef(database, row))) {
+          touched = true;
+          eventRows.add(this.single.id);
+        }
         for (const id of state?.references.get(relationRef(database, row)) ?? []) {
           touched = true;
           pending.rows.add(id);
@@ -211,7 +239,7 @@ export class DatabaseView {
         }
       }
     }
-    if (touched) this.publish(pending.reset || unknownRows ? null : [...eventRows], pending.reset || layout);
+    if (touched) this.publish(pending.reset || unknownRows ? null : [...eventRows], pending.reset || layout, unavailable);
   }
 
   read(offset = 0, limit = 100, group?: string): Promise<ViewWindow | undefined> {
@@ -222,14 +250,18 @@ export class DatabaseView {
   }
 
   readRow(id: string): Promise<ViewRow | undefined> {
-    return this.readResult(0, 1, undefined, id, (window) => window?.rows[0]);
+    return this.readResult(0, 1, undefined, { id }, (window) => window?.rows[0]);
+  }
+
+  readRowWindow(id: string): Promise<ViewWindow | undefined> {
+    return this.readResult(0, 1, undefined, { id, allowCold: true }, (window) => window);
   }
 
   async indexOf(id: string, group?: string): Promise<number> {
     return (await this.readResult(0, 0, group, undefined, (window) => (window ? this.state?.layout.indexOf(id, group) : undefined))) ?? -1;
   }
 
-  private readResult<T>(offset: number, limit: number, group: string | undefined, rowId: string | undefined, result: (window?: ViewWindow) => T): Promise<T> {
+  private readResult<T>(offset: number, limit: number, group: string | undefined, row: RowLookup | undefined, result: (window?: ViewWindow) => T): Promise<T> {
     return this.queue.add(async () => {
       if (this.closed || !this.canRead() || this.replica.restoredFromBackup) return result();
       const pending = this.pending;
@@ -238,7 +270,7 @@ export class DatabaseView {
       try {
         return await this.replica.readSnapshot(
           function* (this: DatabaseView, tx: ReadTransaction) {
-            return result(yield* this.readWindow(tx, pending, offset, limit, group, rowId));
+            return result(yield* this.readWindow(tx, pending, offset, limit, group, row));
           }.bind(this),
         );
       } catch (error) {
@@ -248,7 +280,7 @@ export class DatabaseView {
     });
   }
 
-  private *readWindow(tx: ReadTransaction, changes: Notice, offset: number, limit: number, group?: string, rowId?: string): Task<ViewWindow | undefined> {
+  private *readWindow(tx: ReadTransaction, changes: Notice, offset: number, limit: number, group?: string, lookup?: RowLookup): Task<ViewWindow | undefined> {
     const projection = yield* readableProjection(tx, this.key);
     if (!projection || this.closed || !this.canRead()) {
       this.state = undefined;
@@ -258,6 +290,8 @@ export class DatabaseView {
     const at = this.clock();
     if (!Number.isFinite(at)) throw new RangeError("Invalid database clock.");
     let state = this.state;
+    if (!state && lookup?.allowCold) return yield* this.readSingle(tx, projection, lookup.id, at);
+    const rowId = lookup?.id;
     const contextChanged =
       state &&
       (state.environment?.locale !== environment.locale ||
@@ -268,7 +302,8 @@ export class DatabaseView {
     if (reset) {
       const context = yield* readEvaluationContext(tx, this.key);
       if (!context) return;
-      const view = this.options.viewId ? context.views.find((item) => item.id === this.options.viewId) : (context.views[0] ?? null);
+      const selected = this.options.viewId && context.views.find((item) => item.id === this.options.viewId);
+      const view = selected || (!this.options.viewId || this.options.fallbackToFirst ? (context.views[0] ?? null) : undefined);
       if (view === undefined) {
         this.state = undefined;
         return;
@@ -423,7 +458,7 @@ export class DatabaseView {
       const current = active.facts.get(id)!;
       return { row: { ...frame.row, values: { ...frame.row.values, ...current.derived } }, marks: current.marks, depth, childCount, context: ancestor };
     });
-    const editable = (context.schema.role === "full" || context.schema.role === "editor") && !context.schema.database?.locked;
+    const editable = context.schema.role === "full" || context.schema.role === "editor";
     const related: Record<string, RelatedRow> = Object.create(null);
     const people: Record<string, string> = Object.create(null);
     const windowRefs = new Set(rows.flatMap(({ row }) => active.facts.get(row.id)!.references));
@@ -454,11 +489,49 @@ export class DatabaseView {
         groups: layout.groups,
         subGroups: layout.subGroups,
         summaries: layout.summaries,
+        rollupTargets: { ...ctx.rollupTargets },
+        timeZone: ctx.timeZone,
         partial: Boolean(active.partialRows.size || environment.staleDependencies.length),
       },
       rows,
       people,
       related,
+    };
+  }
+  private *readSingle(tx: ReadTransaction, projection: ProjectionState, id: string, at: number): Task<ViewWindow | undefined> {
+    if (this.selection.rowId && this.selection.rowId !== id) return;
+    const context = yield* readEvaluationContext(tx, this.key, false);
+    if (!context) return;
+    const overlays = new Map((yield* rowCommands(tx, this.selection.databaseId, projection, [id])).map((overlay) => [overlay.target, overlay]));
+    const reciprocal = yield* reciprocalEdits(tx, projection, context.schema.properties, this.account);
+    const result = yield* evaluateRows(tx, projection, this.selection, context, [id], overlays, reciprocal, at, this.account);
+    const found = result.rows[0];
+    this.work.evaluatedRows = result.rows.length;
+    this.work.windowRows = result.rows.length;
+    this.single = found && { id, clock: found.clock, references: new Set(found.references) };
+    const editable = context.schema.role === "full" || context.schema.role === "editor";
+    return {
+      info: {
+        schema: context.schema,
+        view: null,
+        views: context.views,
+        ordering: "local",
+        evaluatedAt: at,
+        serverEvaluatedAt: projection.environment!.evaluatedAt,
+        canCreate: editable && !this.selection.rowId,
+        canEditCells: editable,
+        canReorder: false,
+        count: result.rows.length,
+        groups: [],
+        subGroups: [],
+        summaries: {},
+        rollupTargets: result.rollupTargets,
+        timeZone: projection.environment!.timeZone,
+        partial: !!found && Object.keys(found.marks).length > 0,
+      },
+      rows: found ? [{ row: found.frame.row, marks: found.marks, depth: 0, childCount: 0, context: false }] : [],
+      people: context.people,
+      related: result.labels,
     };
   }
 }

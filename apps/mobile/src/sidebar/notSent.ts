@@ -1,3 +1,4 @@
+import { describeDatabaseFailure, type DatabaseFailure, type FailureFormat } from "../database/notSent";
 import { lifecycleLabels, type PageAction } from "../page-actions/model";
 import type { NotSent } from "../sync";
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
@@ -19,7 +20,8 @@ function location(catalog: Catalog, value: Value | undefined, t: Translate) {
   if (space) return [space.name, t("page.moveRoot")].join(" › ");
 }
 
-export function describeNotSent({ command, values, reason, outcome, personal }: NotSent, catalog: Catalog, t: Translate) {
+export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Catalog, t: Translate, format?: FailureFormat) {
+  const { command, values, reason, outcome, personal } = record;
   if (isInboxCommand(command)) {
     const page = personal && catalog.pages.get(personal.pageId);
     return {
@@ -67,6 +69,8 @@ export function describeNotSent({ command, values, reason, outcome, personal }: 
   }
   const id = "id" in command.payload && typeof command.payload.id === "string" ? command.payload.id : undefined;
   const page = id ? catalog.pages.get(id) : undefined;
+  const database = describeDatabaseFailure(record, page && pageTitle(page, t), t, format);
+  if (database) return { ...database, canRetry: true, copyText: undefined };
   const title = page ? pageTitle(page, t) : t("common.untitled");
   if (Object.hasOwn(lifecycleLabels, command.type)) {
     const key = command.type as PageAction;

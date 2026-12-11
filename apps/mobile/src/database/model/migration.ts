@@ -37,3 +37,9 @@ export const databaseMigration: Migration = {
     ) WHERE json_extract(command, '$.type') IN ('row.create', 'row.setCells')`,
   ],
 };
+
+export const databaseViewingMigration: Migration = {
+  owner: "D02",
+  id: 501,
+  statements: ["ALTER TABLE database_selections ADD COLUMN viewed_order INTEGER NOT NULL DEFAULT 0"],
+};

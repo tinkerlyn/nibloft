@@ -7,6 +7,7 @@ import { DatabaseModel } from "../database/model";
 import { databaseTransport } from "../database/model/wire";
 import { type AccountRecoveryReason } from "../connection/client";
 import { connection, onConnectionPathChanged, partitionId } from "../connection/runtime";
+import { nativeCellDrafts } from "../database/nativeDrafts";
 import { accountKey, isReauthentication, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
 import { countUnfinishedImports, endImports } from "../import/native";
 import { expoReplicaFiles, replicaStorage } from "../storage/expo";
@@ -100,11 +101,13 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       randomBytes: (length) => getRandomValues(new Uint8Array(length)),
     });
     const engine = slot.engine;
+    const canRead = () => !slot.ending && slot.engine === engine;
     slot.database = new DatabaseModel(replica, {
       accountId: identity.userId,
       sync: engine,
       transport: databaseTransport(connection, identity),
-      canRead: () => !slot.ending && slot.engine === engine,
+      canRead,
+      cellDraft: nativeCellDrafts(replica, canRead),
     });
   }
   return slot.engine;

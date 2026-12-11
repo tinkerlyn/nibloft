@@ -2,6 +2,7 @@ import type {
   CalcResult,
   CellValue,
   DatabaseRow,
+  DatabaseProperty,
   DatabaseViewInfo,
   MobileDatabaseCursor,
   MobileDatabaseFrame,
@@ -56,6 +57,8 @@ export type ViewInfo = {
   groups: ViewGroup[];
   subGroups: ViewGroup[];
   summaries: Record<string, ViewSummary>;
+  rollupTargets: Record<string, DatabaseProperty | null>;
+  timeZone?: string;
   partial: boolean;
 };
 
@@ -70,6 +73,8 @@ export type ViewChange = {
   /** null: reload the window. An array identifies rows with changed data or membership. */
   rows: string[] | null;
   layout: boolean;
+  /** The projection was purged or access was invalidated. Displayed values must be cleared immediately. */
+  unavailable?: true;
 };
 
 export type CellEdits = { [propertyId: string]: CellValue };

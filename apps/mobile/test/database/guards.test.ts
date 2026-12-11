@@ -328,14 +328,13 @@ it("checks account readability and backup state before exposing any row data", a
   handle.close();
 });
 
-it.each(["lock", "role", "computed", "single option", "multiple option"])("rejects a local write with an invalid %s", async (guard) => {
+it.each(["role", "computed", "single option", "multiple option"])("rejects a local write with an invalid %s", async (guard) => {
   const col = property("choice", guard === "multiple option" ? "multi_select" : "select", "Choice", { options: [] });
   const formula = property("calc", "formula", "Calc", { expression: "1" });
   const fake = fakeProjection([
     {
       ...schema,
       role: guard === "role" ? "viewer" : "full",
-      database: { locked: guard === "lock", title: "Test", icon: null },
       properties: [amount, col, formula],
     },
     bounded,

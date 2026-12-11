@@ -18,6 +18,11 @@ export const nibloftCore = requireNativeModule<{
   replicaCopy(from: string, to: string, excluded: boolean): Promise<void>;
   replicaReadText(path: string): Promise<string>;
   replicaWriteText(path: string, value: string, excluded: boolean): Promise<void>;
+  readCellDraft(directory: string, key: string): string | null;
+  writeCellDraft(directory: string, key: string, value: string | null): void;
+  cellDraftFingerprint(value: string): string;
+  beginCellSave(): Promise<number>;
+  endCellSave(task: number): Promise<void>;
   replicaLease(path: string): Promise<void>;
   replicaRelease(path: string): Promise<void>;
   replicaVersion(directory: string): Promise<number>;

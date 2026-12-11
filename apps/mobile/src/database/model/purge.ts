@@ -1,6 +1,7 @@
 import type { Task, WriteTransaction } from "../../storage";
 
 const selectTable = { table: "database_selections" };
+export const unavailableSelectionKey = (key: string) => JSON.stringify(["unavailable", key]);
 export const framesTable = "database_frames";
 export const receiptTable = { table: "database_receipt_coverage" };
 const commands = "json_extract(command, '$.type') IN ('row.create', 'row.setCells')";
@@ -9,7 +10,7 @@ const ROW = "json_extract(command, '$.payload.id')";
 
 export function* clearSelection(tx: WriteTransaction, key: string): Task<void> {
   yield* tx.run(
-    { ...selectTable, key },
+    { ...selectTable, key: unavailableSelectionKey(key) },
     "UPDATE database_selections SET session = NULL, generation = NULL, position = NULL, state = NULL, fence = fence + 1 WHERE key = ?",
     [key],
   );

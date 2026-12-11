@@ -49,6 +49,15 @@ public final class NibloftShellModule: Module {
         view.sidebar.apply(try JSONDecoder().decode(SidebarUpdate.self, from: Data(value.utf8)))
       }.runOnQueue(.main)
     }
+
+    View(DatabaseKeysView.self) {
+      Events("onGridKey")
+      Prop("editing") { (view: DatabaseKeysView, editing: Bool) in view.editing = editing }
+      AsyncFunction("activateGrid") { (view: DatabaseKeysView) in
+        _ = view.becomeFirstResponder()
+      }.runOnQueue(.main)
+    }
+
     View(SharingSheetHost.self) {
       Events("onClose")
       Prop("formHeight") { (view: SharingSheetHost, value: Double) in view.formHeight = CGFloat(value) }

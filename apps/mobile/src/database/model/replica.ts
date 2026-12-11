@@ -10,7 +10,7 @@ import {
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
-import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants } from "./purge";
+import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, unavailableSelectionKey } from "./purge";
 import { compareDatabaseWatermark, invalidProjection, selectionKey } from "./selection";
 import type { DatabaseSelection, DatabaseTransport, RowFrame } from "./types";
 
@@ -360,6 +360,38 @@ function sameReadBase(current: ProjectionState | undefined, previous: Projection
   );
 }
 
+export function selectionFromKey(key: string): DatabaseSelection {
+  const [databaseId, rowId, pageId, blockId] = JSON.parse(key) as [string, string | null, string | null, string | null];
+  return rowId ? { databaseId, rowId } : pageId && blockId ? { databaseId, owner: { pageId, blockId } } : { databaseId };
+}
+
+function* deleteSelection(tx: WriteTransaction, key: string): Task<void> {
+  yield* tx.run({ ...selectTable, key: unavailableSelectionKey(key) }, "DELETE FROM database_selections WHERE key = ?", [key]);
+  yield* discardUnusedApplied(tx, selectionFromKey(key));
+}
+
+function* trimViewingSelections(tx: WriteTransaction, active: readonly string[]): Task<string[]> {
+  const [count] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM database_selections WHERE state IS NOT NULL");
+  const excess = count!.count - maxSelections;
+  if (excess <= 0) return [];
+  // Page and space download pins protect the source, including scoped or linked copies.
+  const removed = yield* tx.all<{ key: string }>(
+    `SELECT s.key FROM database_selections s
+       WHERE s.state IS NOT NULL AND s.key NOT IN (SELECT value FROM json_each(?))
+         AND NOT EXISTS (SELECT 1 FROM sync_outbox WHERE ${commands}
+           AND ${DB} = s.database_id AND state IN ('queued', 'sent', 'not_sent', 'applied'))
+         AND NOT EXISTS (SELECT 1 FROM download_pins p WHERE p.dormant_at IS NULL AND (
+           (p.kind = 'page' AND p.id IN (s.database_id, s.owner_page, s.row_scope)) OR
+           (p.kind = 'space' AND EXISTS (SELECT 1 FROM sync_frames f
+             WHERE f.key IN ('page:' || s.database_id, 'page:' || s.owner_page, 'page:' || s.row_scope)
+               AND json_extract(f.frame, '$.workspaceId') = p.id))))
+       ORDER BY s.viewed_order, s.registration LIMIT ?`,
+    [JSON.stringify(active), excess],
+  );
+  for (const { key } of removed) yield* deleteSelection(tx, key);
+  return removed.map(({ key }) => key);
+}
+
 export class DatabaseReplica {
   constructor(
     readonly replica: Replica,
@@ -382,12 +414,45 @@ export class DatabaseReplica {
     });
   }
 
-  async unfollow(selection: DatabaseSelection): Promise<void> {
+  async followForViewing(selection: DatabaseSelection): Promise<void> {
     const key = selectionKey(selection);
-    await this.replica.write(function* (tx) {
-      yield* tx.run({ ...selectTable, key: layoutSelectionKey(key) }, "DELETE FROM database_selections WHERE key = ?", [key]);
-      yield* discardUnusedApplied(tx, selection);
+    return this.replica.write(function* (tx) {
+      if (yield* recoveryLocked(tx)) throw new Error("Finish account recovery before following a database.");
+      const exists = yield* projectionState(tx, key);
+      const [order] = yield* tx.all<{ next: number }>("SELECT coalesce(max(viewed_order), 0) + 1 AS next FROM database_selections");
+      // A new registration borrows a slot until it has a readable projection.
+      if (exists) yield* tx.run({ ...selectTable, key }, "UPDATE database_selections SET viewed_order = ? WHERE key = ?", [order!.next, key]);
+      else
+        yield* tx.run(
+          { ...selectTable, key },
+          "INSERT INTO database_selections(key, database_id, owner_page, row_scope, viewed_order) VALUES (?, ?, ?, ?, ?)",
+          [key, selection.databaseId, selection.owner?.pageId ?? null, selection.rowId ?? null, order!.next],
+        );
     });
+  }
+
+  trimViewing(active: () => readonly string[]): Promise<string[]> {
+    return this.replica.write(function* (tx) {
+      return (yield* recoveryLocked(tx)) ? [] : yield* trimViewingSelections(tx, active());
+    });
+  }
+
+  releaseViewing(key: string, active: () => readonly string[]): Promise<string[]> {
+    return this.replica.write(function* (tx) {
+      if ((yield* recoveryLocked(tx)) || active().includes(key)) return [];
+      const [selection] = yield* tx.all<{ state: string | null; viewed_order: number }>(
+        "SELECT state, viewed_order FROM database_selections WHERE key = ?", [key],
+      );
+      if (!selection) return [];
+      if (selection.state !== null) return yield* trimViewingSelections(tx, active());
+      if (!selection.viewed_order) return [];
+      yield* deleteSelection(tx, key);
+      return [key];
+    });
+  }
+
+  async unfollow(selection: DatabaseSelection): Promise<void> {
+    await this.replica.write((tx) => deleteSelection(tx, selectionKey(selection)));
   }
 
   async refresh(selection: DatabaseSelection, signal = new AbortController().signal): Promise<"current" | "unavailable" | "superseded"> {

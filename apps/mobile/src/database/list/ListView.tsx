@@ -1,0 +1,222 @@
+import { useMemo, useRef, useState, type ComponentProps } from "react";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { formatCalc } from "../../reuse/database";
+import { useAccountPresentation } from "../../account/preferences/AccountProvider";
+import { colors, hitTarget, space, typography } from "../../design/tokens";
+import { Cell, CellEditor, type CellEditorHandle } from "../cells/core/Cell";
+import { cellFormat, cellValue, cellWriteReason } from "../cells/core/value";
+import { rowMenu } from "../rowActions";
+import { tableColumns } from "../table/columns";
+import { RecyclingRows } from "../table/RecyclingRows";
+import type { RendererProps } from "../table/TableView";
+
+export function ListView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale }: RendererProps) {
+  const { scheme, t, locale, dateOrder } = useAccountPresentation();
+  const [width, setWidth] = useState(375);
+  const [editing, setEditing] = useState<{ rowId: string; propertyId: string }>();
+  const rowHeight = Math.max(hitTarget.min, Math.ceil(typography.contentBody.size * scale * (scale >= 1.6 ? 2.35 : 1.45) + space[3]));
+  const properties = useMemo(
+    () => tableColumns(info.schema.properties, info.view?.config.columns, width, scale).map(({ prop }) => prop),
+    [info.schema.properties, info.view?.config.columns, width, scale],
+  );
+  const ink = { color: colors.labelPrimary[scheme] };
+  const secondary = { color: colors.labelSecondary[scheme] };
+  const borderColor = colors.separator[scheme];
+
+  return (
+    <View style={styles.flex} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
+      <RecyclingRows
+        source={source}
+        rows={rows}
+        range={range}
+        anchor={anchor}
+        editingRowId={editing?.rowId}
+        rowHeight={rowHeight}
+        width={width}
+        onRange={onRange}
+        render={(_index, slot, item) => {
+          if (slot.kind === "group")
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: !slot.folded }}
+                accessibilityLabel={t("table.group", { name: slot.group.label })}
+                onPress={() => groupFold(slot.group.key, !slot.folded)}
+                style={[styles.row, styles.group, { borderColor, backgroundColor: colors.fillSecondary[scheme] }]}
+              >
+                <Text numberOfLines={1} style={[styles.caption, ink]}>
+                  {slot.folded ? "▸" : "▾"} {slot.group.label} · {slot.group.count}
+                </Text>
+              </Pressable>
+            );
+          if (slot.kind === "summary") {
+            const format = cellFormat(locale, dateOrder, { people: {}, related: {}, rollupTargets: info.rollupTargets });
+            return (
+              <ScrollView horizontal contentContainerStyle={[styles.summary, { backgroundColor: colors.fillSecondary[scheme] }]}>
+                {properties.map((prop) => {
+                  const summary = info.summaries[prop.id];
+                  if (!summary?.value) return null;
+                  const value = formatCalc(summary.value, info.rollupTargets[prop.id] ?? prop, format);
+                  return (
+                    <Text key={prop.id} style={secondary} accessibilityHint={summary.partial ? t("mobileDatabase.partial") : undefined}>
+                      {prop.name} {summary.partial ? "≈ " : ""}
+                      {value}
+                    </Text>
+                  );
+                })}
+              </ScrollView>
+            );
+          }
+          if (!item) return null;
+          const row = item.row;
+          const id = row.row.id;
+          const title = row.row.title || t("common.untitled");
+          const format = cellFormat(locale, dateOrder, { people: item.people, related: item.related, rollupTargets: info.rollupTargets });
+          const titleProperty = properties.find((prop) => prop.type === "title");
+          const titleEditing = editing?.rowId === id && editing.propertyId === titleProperty?.id;
+          const canEdit = rowActions.canEdit(id);
+          const titleReason = titleProperty && cellWriteReason(info, canEdit, titleProperty, row.row.title);
+          const menu = rowMenu(
+            t,
+            info,
+            row,
+            rowActions,
+            slot.group,
+            titleProperty && !titleReason
+              ? {
+                  label: t("common.rename"),
+                  run: () => setEditing({ rowId: id, propertyId: titleProperty.id }),
+                }
+              : undefined,
+          );
+          return (
+            <View style={[styles.row, { borderColor, paddingLeft: space[2] + Math.min(row.depth, 3) * space[2] }]}>
+              {row.childCount > 0 && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: !subItemFolded.has(id) }}
+                  accessibilityLabel={t(subItemFolded.has(id) ? "mobileDatabase.expandSubItems" : "mobileDatabase.collapseSubItems")}
+                  style={styles.action}
+                  onPress={() => subItemFold(id)}
+                >
+                  <Text allowFontScaling={false} style={secondary}>
+                    {subItemFolded.has(id) ? "▸" : "▾"}
+                  </Text>
+                </Pressable>
+              )}
+              {titleEditing && titleProperty && !titleReason ? (
+                <ListEditor
+                  key={id + ":" + titleProperty.id}
+                  prop={titleProperty}
+                  value={row.row.title}
+                  format={format}
+                  rowTitle={row.row.title}
+                  commit={(value) => rowActions.commit(id, titleProperty, value)}
+                  retainDraft={rowActions.retainDraft}
+                  draftSlot={rowActions.draft?.(id, titleProperty.id)}
+                  done={() => setEditing((current) => (current === editing ? undefined : current))}
+                />
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("table.openRow", { title })}
+                  accessibilityActions={menu.actions.map(({ label }, index) => ({ name: String(index), label }))}
+                  onAccessibilityAction={({ nativeEvent }) => menu.actions[Number(nativeEvent.actionName)]?.run()}
+                  onPress={() => rowActions.open(id)}
+                  onLongPress={menu.show}
+                  style={styles.title}
+                >
+                  <Text numberOfLines={scale >= 1.6 ? 2 : 1} style={[styles.caption, ink]}>
+                    {title}
+                  </Text>
+                </Pressable>
+              )}
+              <ScrollView horizontal keyboardShouldPersistTaps="handled" style={styles.properties} showsHorizontalScrollIndicator={false}>
+                {properties
+                  .filter(
+                    (prop) =>
+                      prop.type !== "title" &&
+                      (row.marks[prop.id] || cellValue(row, prop) != null || (editing?.propertyId === prop.id && editing.rowId === id)),
+                  )
+                  .map((prop) => {
+                    const value = cellValue(row, prop);
+                    const mark = row.marks[prop.id];
+                    const reason = cellWriteReason(info, canEdit, prop, value, mark);
+                    return (
+                      <View key={prop.id} style={[styles.property, { minWidth: Math.min(width * 0.38, 108 * scale), maxWidth: width * 0.55 }]}>
+                        {editing?.rowId === id && editing.propertyId === prop.id && !reason ? (
+                          <ListEditor
+                            key={id + ":" + prop.id}
+                            prop={prop}
+                            value={value}
+                            format={format}
+                            commit={(next) => rowActions.commit(id, prop, next)}
+                            retainDraft={rowActions.retainDraft}
+                            draftSlot={rowActions.draft?.(id, prop.id)}
+                            done={() => setEditing((current) => (current === editing ? undefined : current))}
+                          />
+                        ) : (
+                          <Cell
+                            lines={scale >= 1.6 ? 2 : 1}
+                            prop={prop}
+                            value={value}
+                            format={format}
+                            mark={mark}
+                            reason={reason}
+                            rowTitle={row.row.title}
+                            onMenu={menu.show}
+                            onEdit={
+                              reason
+                                ? undefined
+                                : () => {
+                                    if (prop.type === "checkbox")
+                                      void rowActions.commit(id, prop, value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+                                    else setEditing({ rowId: id, propertyId: prop.id });
+                                  }
+                            }
+                          />
+                        )}
+                      </View>
+                    );
+                  })}
+              </ScrollView>
+              <Pressable accessibilityRole="button" accessibilityLabel={t("mobileDatabase.rowActions")} style={styles.action} onPress={menu.show}>
+                <Text allowFontScaling={false} style={secondary}>
+                  ⋯
+                </Text>
+              </Pressable>
+            </View>
+          );
+        }}
+      />
+    </View>
+  );
+}
+
+function ListEditor({ done, ...props }: Omit<ComponentProps<typeof CellEditor>, "cancel" | "editorRef" | "returnKey"> & { done: () => void }) {
+  const editor = useRef<CellEditorHandle>(null);
+  return (
+    <CellEditor
+      {...props}
+      editorRef={editor}
+      cancel={done}
+      returnKey={() => {
+        void editor.current?.submit().then((ok) => {
+          if (ok) done();
+        });
+      }}
+    />
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: { flex: 1 },
+  row: { flex: 1, flexDirection: "row", alignItems: "stretch", borderBottomWidth: StyleSheet.hairlineWidth },
+  group: { alignItems: "center", paddingHorizontal: space[3] },
+  title: { flex: 1, justifyContent: "center", minWidth: 80 },
+  caption: { fontSize: typography.contentBody.size, fontWeight: "600" },
+  properties: { flex: 1 },
+  property: { minHeight: "100%" },
+  action: { width: 36, alignItems: "center", justifyContent: "center" },
+  summary: { paddingHorizontal: space[3], gap: space[3], alignItems: "center", flexGrow: 1 },
+});

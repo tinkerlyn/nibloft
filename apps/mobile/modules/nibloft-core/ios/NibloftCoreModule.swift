@@ -8,6 +8,7 @@ public final class NibloftCoreModule: Module {
   private let timerChime = TimerChime()
   private var timerClockObservers: [NSObjectProtocol] = []
   private let replicaLeases = ReplicaLeases()
+  private var cellSaves: Set<UIBackgroundTaskIdentifier> = []
 
   public override func willDestroy() {
     replicaLeases.invalidate()
@@ -51,6 +52,30 @@ public final class NibloftCoreModule: Module {
     }
 
     Function("ping") { "pong" }
+
+    Function("readCellDraft") { [replicaLeases] (directory: String, key: String) -> String? in
+      try replicaLeases.perform {
+        let path = ReplicaFiles.cellDraftPath(directory, key)
+        return try ReplicaFiles.exists(path) ? ReplicaFiles.readText(path) : nil
+      }
+    }
+    Function("writeCellDraft") { [replicaLeases] (directory: String, key: String, value: String?) in
+      try replicaLeases.perform { try ReplicaFiles.writeCellDraft(ReplicaFiles.cellDraftPath(directory, key), value) }
+    }
+    Function("cellDraftFingerprint") { (value: String) in ReplicaFiles.draftFingerprint(value) }
+    AsyncFunction("beginCellSave") { () -> Int in
+      MainActor.assumeIsolated {
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask(withName: "Save database cell") { [weak self] in
+          MainActor.assumeIsolated { self?.endCellSave(task) }
+        }
+        if task != .invalid { self.cellSaves.insert(task) }
+        return task.rawValue
+      }
+    }.runOnQueue(.main)
+    AsyncFunction("endCellSave") { (task: Int) in
+      MainActor.assumeIsolated { self.endCellSave(UIBackgroundTaskIdentifier(rawValue: task)) }
+    }.runOnQueue(.main)
 
     Function("smokeRequested") {
       #if targetEnvironment(simulator)
@@ -188,5 +213,9 @@ public final class NibloftCoreModule: Module {
       try Data(json.utf8).write(to: url, options: .atomic)
       #endif
     }
+  }
+
+  @MainActor private func endCellSave(_ task: UIBackgroundTaskIdentifier) {
+    if cellSaves.remove(task) != nil { UIApplication.shared.endBackgroundTask(task) }
   }
 }

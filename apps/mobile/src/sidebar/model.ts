@@ -8,7 +8,7 @@ import type { PageNode, PageTree } from "../sync";
 import type { PageFrame } from "../sync/types";
 
 export type Translate = (key: MessageKey, variables?: Record<string, string | number>) => string;
-export type Target = { type: "page"; id: string; locator?: SearchLocator } | { type: "destination"; id: string };
+export type Target = { type: "page"; id: string; locator?: SearchLocator; databaseId?: string } | { type: "destination"; id: string };
 export type RowKind = "destination" | "page" | "favorite" | "section" | "action" | "account" | "brand" | "status" | "empty";
 export type RowAction = { id: string; title: string; reason?: string; destructive?: boolean; group?: number };
 export type SidebarRow = {

@@ -2,8 +2,9 @@ import { COMPUTED_TYPES, valueSchema, type DatabaseProperty } from "../../reuse/
 import type { Replica, Task, WriteTransaction } from "../../storage";
 import type { SyncEngine } from "../../sync/engine";
 import type { CommandDraft, LocalEffect } from "../../sync/types";
+import type { CellDraftSlot } from "../cells/core/drafts";
 import { pending, rowCommands, sameCell } from "./overlay";
-import { DatabaseReplica, frameBodies, frameKey, readableProjection, type ProjectionState } from "./replica";
+import { DatabaseReplica, frameBodies, frameKey, readableProjection, selectionFromKey, type ProjectionState } from "./replica";
 import { selectionKey } from "./selection";
 import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RowCreate, RowFrame } from "./types";
 import { DatabaseView, type ViewOptions } from "./view";
@@ -17,10 +18,11 @@ type Dependencies = {
   transport: DatabaseTransport;
   now?: () => number;
   canRead?: () => boolean;
+  cellDraft?: (databaseId: string, rowId: string, propertyId: string) => CellDraftSlot;
 };
 
 function writable(schema: DatabaseSchema) {
-  return (schema.role === "full" || schema.role === "editor") && !schema.database?.locked;
+  return schema.role === "full" || schema.role === "editor";
 }
 
 function cleanValues(properties: DatabaseProperty[], input: CellEdits): CellEdits {
@@ -54,6 +56,8 @@ export class DatabaseModel {
   private readonly views = new Set<DatabaseView>();
   private readonly running = new Map<string, { controller: AbortController; result: ReturnType<DatabaseReplica["refresh"]> }>();
   private instant: number | undefined;
+  private readonly viewing = new Map<string, number>();
+  private readonly activeSelections = () => [...this.viewing.keys()];
 
   constructor(replica: Replica, dependencies: Dependencies) {
     this.replica = replica;
@@ -65,6 +69,51 @@ export class DatabaseModel {
   follow(selection: DatabaseSelection) {
     return this.data.follow(selection);
   }
+
+  cellDraft(selection: DatabaseSelection, rowId: string, propertyId: string) {
+    return this.dependencies.cellDraft?.(selection.databaseId, rowId, propertyId);
+  }
+  /** Keep a mounted editor's source until its final commit has reached the journal. */
+  protectViewing(selection: DatabaseSelection): () => void {
+    const key = selectionKey(selection);
+    this.viewing.set(key, (this.viewing.get(key) ?? 0) + 1);
+    let retained = true;
+    return () => {
+      if (!retained) return;
+      retained = false;
+      const count = this.viewing.get(key)! - 1;
+      if (count) this.viewing.set(key, count);
+      else this.viewing.delete(key);
+      void this.data
+        .releaseViewing(key, this.activeSelections)
+        .then((keys) => this.cancelEvicted(keys))
+        .catch(() => undefined);
+    };
+  }
+
+  async retainForViewing(selection: DatabaseSelection): Promise<() => void> {
+    const release = this.protectViewing(selection);
+    try {
+      await this.data.followForViewing(selection);
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  private cancelEvicted(keys: readonly string[]) {
+    for (const key of keys) {
+      if (!this.viewing.has(key)) this.cancelRefresh(selectionFromKey(key));
+    }
+  }
+
+  async refreshForViewing(selection: DatabaseSelection) {
+    const result = await this.refresh(selection);
+    if (result === "current") this.cancelEvicted(await this.data.trimViewing(this.activeSelections));
+    return result;
+  }
+
   unfollow(selection: DatabaseSelection) {
     this.cancelRefresh(selection);
     return this.data.unfollow(selection);
@@ -91,11 +140,16 @@ export class DatabaseModel {
 
   async refreshFollowed(): Promise<void> {
     if (!this.canRead()) return;
-    const registrations = await this.replica.read<{ key: string }>("SELECT key FROM database_selections ORDER BY registration");
-    for (const { key } of registrations) {
-      const [databaseId, rowId, pageId, blockId] = JSON.parse(key) as [string, string | null, string | null, string | null];
+    const registrations = await this.replica.read<{ key: string; state: string | null; viewed_order: number }>(
+      `SELECT key, state, viewed_order FROM database_selections
+       WHERE state IS NOT NULL OR viewed_order = 0 OR key IN (SELECT value FROM json_each(?))
+       ORDER BY registration`,
+      [JSON.stringify(this.activeSelections())],
+    );
+    for (const { key, state, viewed_order } of registrations) {
       try {
-        await this.refresh(rowId ? { databaseId, rowId } : pageId && blockId ? { databaseId, owner: { pageId, blockId } } : { databaseId });
+        if (state === null && viewed_order) await this.refreshForViewing(selectionFromKey(key));
+        else await this.refresh(selectionFromKey(key));
       } catch {
         // This selection can retry on the next pass. It must not starve other followed pages.
       }
@@ -115,7 +169,9 @@ export class DatabaseModel {
     return {
       read: view.read.bind(view),
       readRow: view.readRow.bind(view),
+      readRowWindow: view.readRowWindow.bind(view),
       indexOf: view.indexOf.bind(view),
+      setFolded: view.setFolded.bind(view),
       subscribe: view.subscribe.bind(view),
       get lastWork() {
         return view.lastWork;
@@ -144,21 +200,25 @@ export class DatabaseModel {
         (!selection.rowId || command.payload.id === selection.rowId),
     );
     if (!items.length || !this.canRead() || this.replica.restoredFromBackup) return [];
-    const names = await this.replica.readSnapshot(function* (tx) {
-      if (!(yield* readableProjection(tx, key))) return new Map<string, string>();
+    const props = await this.replica.readSnapshot(function* (tx) {
+      if (!(yield* readableProjection(tx, key))) return new Map<string, DatabaseProperty>();
       const [schema] = yield* frameBodies(tx, key, ["schema"]);
-      return new Map(schema?.type === "schema" ? schema.properties.map(({ id, name }) => [id, name]) : []);
+      return new Map(schema?.type === "schema" ? schema.properties.map((prop) => ["p:" + prop.id, prop]) : []);
     });
     if (!this.canRead()) return [];
-    return items.map((item) => ({
-      ...item,
-      propertyNames: Object.fromEntries(
-        Object.keys(item.values).flatMap((field) => {
-          const name = field.startsWith("p:") && names.get(field.slice(2));
-          return name ? [[field, name]] : [];
+    return items.map((item) => {
+      const properties = Object.fromEntries(
+        Object.keys(item.values).flatMap((key) => {
+          const prop = props.get(key);
+          return prop ? [[key, prop]] : [];
         }),
-      ),
-    }));
+      );
+      return {
+        ...item,
+        properties,
+        propertyNames: Object.fromEntries(Object.entries(properties).map(([field, prop]) => [field, prop.name])),
+      };
+    });
   }
 
   async createRow(selection: DatabaseSelection, input: RowCreate): Promise<string> {
@@ -237,6 +297,12 @@ export class DatabaseModel {
         current.generation !== state.generation
       )
         throw new Error("The database access changed.");
+      if (draft.type === "row.setCells") {
+        const [row] = yield* tx.all<{ locked: number | null }>("SELECT json_extract(frame, '$.locked') AS locked FROM sync_frames WHERE key = ?", [
+          "page:" + draft.payload.id,
+        ]);
+        if (row?.locked) throw new Error("This row is locked.");
+      }
       if (current.position !== state.position) {
         const [live] = yield* frameBodies(tx, state.key, ["schema"]);
         if (live?.type !== "schema" || !writable(live) || !sameCell(live.properties, schema.properties)) throw new Error("The database properties changed.");
