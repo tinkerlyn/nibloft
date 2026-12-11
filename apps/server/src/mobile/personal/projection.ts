@@ -151,10 +151,14 @@ export function projectPersonal(
   }
 
   function* reminders(): Generator<MobilePersonalItem> {
+    let time: string | undefined;
+    let tieOrder = 0;
     for (const reminder of listReminders(db, user.id, new Date(now), REMINDER_FRAMES)) {
       if (!reminder.due) transition(Date.parse(reminder.remindAt));
       const target = reminderState(db, revisions, reminderAccess(db, user.id, reminder.id)).snapshot();
-      yield { kind: "reminder", id: reminder.id, pageId: reminder.pageId, value: reminder, target };
+      tieOrder = reminder.remindAt === time ? tieOrder + 1 : 0;
+      time = reminder.remindAt;
+      yield { kind: "reminder", id: reminder.id, pageId: reminder.pageId, value: reminder, target, tieOrder };
     }
   }
 

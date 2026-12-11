@@ -1,4 +1,5 @@
 import type { NotSent } from "../sync";
+import { isInboxCommand } from "../reminders/model";
 import { breadcrumb, pageTitle, type Translate, type indexCatalog } from "./model";
 
 type Catalog = ReturnType<typeof indexCatalog>;
@@ -16,6 +17,18 @@ function location(catalog: Catalog, value: Value | undefined, t: Translate) {
 }
 
 export function describeNotSent({ command, values, reason, personal }: NotSent, catalog: Catalog, t: Translate) {
+  if (isInboxCommand(command)) {
+    const page = personal && catalog.pages.get(personal.pageId);
+    return {
+      title: page ? pageTitle(page, t) : t("reminders.title"),
+      label: t(command.type === "reminder.dismiss" ? "reminders.done" : "mobileReminders.markRead"),
+      intent: undefined,
+      current: undefined,
+      message: t(reason === "conflicted" ? "mobileSidebar.syncConflicted" : "mobileReminders.updateFailed"),
+      canRetry: !!page && (reason === "clock_skew" || reason === "conflicted" || reason === "inbox_unavailable"),
+      copyText: undefined,
+    };
+  }
   if (command.type === "comment.reply" || command.type === "comment.resolve") {
     const page = personal && catalog.pages.get(personal.pageId);
     const reply = command.type === "comment.reply";

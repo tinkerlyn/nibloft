@@ -13,6 +13,7 @@ import { notifications } from "../../modules/notifications";
 import { accountKey } from "../connection/types";
 import { presentationTarget } from "../notifications/delivery";
 import { clearNotificationTarget, useNotificationTarget } from "../notifications/navigation";
+import { ReminderInbox } from "../reminders/ReminderInbox";
 import { connection, partitionId } from "../connection/runtime";
 import type { AccountConnection, ServerProfile } from "../connection/types";
 import {
@@ -901,6 +902,19 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     return <Text style={[styles.message, foreground]}>{t("mobileSidebar.notAvailable")}</Text>;
   }
 
+  function paneContent(target: Target, key: string, label: string) {
+    if (target.type === "destination" && target.id === "reminders") {
+      return (
+        <ReminderInbox key={key} account={account.identity} open={(id) => go({ type: "page", id })} contentStyle={styles.content} accessibilityLabel={label} />
+      );
+    }
+    return (
+      <ScrollView key={key} style={styles.shell} contentContainerStyle={styles.content} accessibilityLabel={label}>
+        {body(target)}
+      </ScrollView>
+    );
+  }
+
   const destinations = move ? moveDestinations(catalog, move, query, t) : [];
 
   return (
@@ -918,9 +932,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           collapsable={false}
           style={[styles.slot, { width: size.pageWidth, height: size.pageHeight, flexDirection: paneLayout === "sideBySide" ? "row" : "column" }]}
         >
-          <ScrollView key={"main:" + scrollVersion} style={styles.shell} contentContainerStyle={styles.content} accessibilityLabel={targetTitle(main)}>
-            {body(main)}
-          </ScrollView>
+          {paneContent(main, "main:" + scrollVersion, targetTitle(main))}
           {side && (
             <View style={[styles.shell, { borderColor: colors.separator[scheme], borderWidth: StyleSheet.hairlineWidth }]}>
               <View style={styles.paneHeader}>
@@ -928,9 +940,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 {button(t("split.swap"), shell.panes.swap)}
                 {button(t("split.close"), shell.panes.close)}
               </View>
-              <ScrollView key={"side:" + scrollVersion} contentContainerStyle={styles.content} accessibilityLabel={t("split.sidePane")}>
-                {body(side)}
-              </ScrollView>
+              {paneContent(side, "side:" + scrollVersion, t("split.sidePane"))}
             </View>
           )}
         </View>

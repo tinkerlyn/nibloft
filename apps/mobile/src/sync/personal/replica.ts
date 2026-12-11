@@ -213,7 +213,8 @@ export class PersonalReplica {
 
   private async pullPriorityPages(context: CommandContext) {
     const edits = await this.replica.read<{ id: string }>(`SELECT DISTINCT json_extract(effect, '$.personal.pageId') AS id FROM sync_outbox
-      WHERE state IN ('queued', 'sent', 'applied') AND json_extract(effect, '$.personal.pageId') IS NOT NULL`);
+      WHERE state IN ('queued', 'sent', 'applied') AND json_extract(effect, '$.personal.pageId') IS NOT NULL
+      AND json_extract(command, '$.type') LIKE 'comment.%'`);
     const priority = new Set([...this.watched.keys(), ...edits.map(({ id }) => id)]);
     const ids = [...priority];
     for (let i = 0; i < ids.length; i += HEAD_LIMIT) {

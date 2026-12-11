@@ -2,6 +2,8 @@ import { receiveTimerOutcome } from "../plugins/timer/core/store";
 import { isTimerCommand, parseTimerCommand } from "../plugins/timer/core/wire";
 import { mobilePersonalCommandSchema } from "../reuse/personal";
 import { isDiscussionCommand, isPersonalCommand } from "./personal/commands";
+import { isInboxCommand } from "../reminders/model";
+import type { PersonalTransport } from "./personal/wire";
 import { readCommentHead } from "./personal/store";
 import {
   MOBILE_COMMAND_BATCH_MAX,
@@ -174,7 +176,7 @@ export async function enqueue(
     : isPersonalCommand(candidate)
       ? mobilePersonalCommandSchema.parse(candidate)
       : mobileCommandSchema.parse(candidate);
-  if (isPersonalCommand(command) && (!isDiscussionCommand(command) || !effect.personal?.pageId)) {
+  if (isPersonalCommand(command) && (!(isDiscussionCommand(command) || isInboxCommand(command)) || !effect.personal?.pageId)) {
     throw new Error("The personal command needs a supported local scope.");
   }
   const serializedEffect = JSON.stringify({
@@ -262,6 +264,11 @@ async function canReplay(
   const row = (id: string) => (page(id) || local(id) ? editor(id) : probeRow(id));
 
   switch (command.type) {
+    case "reminder.dismiss":
+    case "notification.read": {
+      const id = entry.effect.personal?.pageId;
+      return !!id && !!page(id);
+    }
     case "comment.reply":
     case "comment.resolve": {
       const id = entry.effect.personal?.pageId;
@@ -410,7 +417,7 @@ export async function planBatch(
   services: Pick<SyncServices, "now" | "randomBytes">,
   observeTarget: (entry: Entry) => Promise<MobileCommandTarget | undefined>,
   limit = MOBILE_COMMAND_BATCH_MAX,
-  commentsSupported = false,
+  personalSupport?: ReturnType<PersonalTransport["support"]>,
 ): Promise<Dispatch[]> {
   const now = (services.now ?? Date.now)();
   const { entries, frames, proofs } = await replica.readSnapshot(function* (tx) {
@@ -442,8 +449,16 @@ export async function planBatch(
   const newId = () => uuid7(services.randomBytes(16), now);
 
   for (const entry of entries) {
-    if (!pending(entry) || deferred.has(entry.id)) continue;
     const { command, id } = entry;
+    const inbox = isInboxCommand(command);
+    const supported =
+      command.type === "reminder.dismiss"
+        ? personalSupport?.reminders
+        : command.type === "notification.read"
+          ? personalSupport?.notifications
+          : personalSupport?.comments;
+    const retryUnavailable = inbox && supported && entry.state === "not_sent" && entry.reason === "inbox_unavailable";
+    if ((!pending(entry) && !retryUnavailable) || deferred.has(id)) continue;
     // Timer routes take single commands. Settle an earlier refusal before sending its dependent edit.
     const timer = isTimerCommand(command);
     if (timer && batch.length) break;
@@ -458,8 +473,8 @@ export async function planBatch(
     }
     if (dependencies.some((dependency) => !proofs.has(dependency) && !selected.has(dependency))) continue;
 
-    if (isPersonalCommand(command) && !commentsSupported) {
-      rejected.set(id, entry.state === "sent" && !entry.receipt ? "comment_delivery_unconfirmed" : "comments_unavailable");
+    if (isPersonalCommand(command) && !supported) {
+      rejected.set(id, inbox ? "inbox_unavailable" : entry.state === "sent" && !entry.receipt ? "comment_delivery_unconfirmed" : "comments_unavailable");
       continue;
     }
 
@@ -638,7 +653,7 @@ export async function planBatch(
           context.generation,
           context.session,
           JSON.stringify(command),
-          replaced ? null : entry.reason,
+          replaced || entry.reason === "inbox_unavailable" ? null : entry.reason,
           replaced || !entry.receipt ? null : JSON.stringify(entry.receipt),
           entry.id,
         ],

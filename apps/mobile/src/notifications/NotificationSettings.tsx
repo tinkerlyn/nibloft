@@ -53,21 +53,16 @@ export function NotificationSettings({ identity }: { identity: AccountIdentity }
       current = false;
     };
   }, [identity]);
-  if (!pushConfig)
-    return (
-      <SettingsGroup title={title}>
-        <SettingsText kind="detail">{t("mobilePush.buildUnavailable")}</SettingsText>
-      </SettingsGroup>
-    );
+  const localOnly = !pushConfig || view.status === "relayMismatch";
   return (
     <SettingsGroup title={title}>
       <SettingsText kind="detail">{t("mobilePush.help")}</SettingsText>
-      {categories.map((kind) => (
+      {(localOnly ? (["reminder_due"] as const) : categories).map((kind) => (
         <SettingsSwitch
           key={kind}
           label={t(categoryLabels[kind])}
           value={view.categories.includes(kind)}
-          disabled={view.loading || view.status === "relayMismatch"}
+          disabled={view.loading}
           onChange={(enabled) => {
             setFailed(false);
             void changeCategory(identity, kind, enabled).catch(() => setFailed(true));

@@ -56,6 +56,7 @@ public final class NibloftNotificationsModule: Module {
       if let target { content.userInfo["nibloft-target"] = target }
       if let installationId { content.userInfo["nibloft-installation"] = installationId }
       if let handles { content.userInfo["nibloft-handles"] = handles }
+      if let due { content.userInfo["nibloft-reminder-due"] = due }
       let trigger = due.map { UNTimeIntervalNotificationTrigger(timeInterval: max(1, $0 - Date().timeIntervalSince1970), repeats: false) }
       return try await callbacks.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger), center: center)
     }
@@ -64,6 +65,17 @@ public final class NibloftNotificationsModule: Module {
     }
     AsyncFunction("scheduled") { () async -> [String] in
       await center.pendingNotificationRequests().map(\.identifier)
+    }
+    AsyncFunction("scheduledAlerts") { () async -> [[String: Any]] in
+      await center.pendingNotificationRequests().map { request in
+        let content = request.content
+        let info = content.userInfo
+        var item: [String: Any] = ["id": request.identifier, "title": content.title, "body": content.body]
+        item["dueAt"] = info["nibloft-reminder-due"] as? Double
+        item["target"] = info["nibloft-target"] as? String
+        item["installationId"] = info["nibloft-installation"] as? String
+        return item
+      }
     }
     AsyncFunction("delivered") { () async -> [[String: Any]] in
       await center.deliveredNotifications().map {
@@ -77,6 +89,7 @@ public final class NibloftNotificationsModule: Module {
         } else {
           item["installationId"] = info["nibloft-installation"] as? String
           item["eventHandles"] = info["nibloft-handles"] as? [String]
+          item["reminderDue"] = info["nibloft-reminder-due"] as? Double
         }
         return item
       }

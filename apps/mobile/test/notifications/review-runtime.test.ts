@@ -27,6 +27,9 @@ const h = vi.hoisted(() => ({
   workListener: undefined as undefined | (() => void),
   posted: new Map<string, { title: string; body: string }>(),
   local: new Set<string>(),
+  reminders: new Map<string, { reminderId: string; pageId: string; dueAt: number }[]>(),
+  connectionListeners: new Set<() => void>(),
+  reminderListeners: new Map<string, () => void>(),
   keys: new Map<string, string>(),
   vault: new Map<string, string>(),
   manager: undefined as undefined | { open(identity: unknown): Promise<unknown> },
@@ -100,7 +103,12 @@ vi.mock("../../src/connection/runtime", () => ({
     getSnapshot: () => h.snapshot,
     initialize: async () => undefined,
     checkServerProfile: async () => undefined,
-    subscribe: () => () => undefined,
+    subscribe: (listener: () => void) => {
+      h.connectionListeners.add(listener);
+      return () => {
+        h.connectionListeners.delete(listener);
+      };
+    },
     subscribeAuthorization: () => () => undefined,
     pinAccount: async (identity: { userId: string }) => ({
       requestPush: async (method: string, path: string, body?: string) => {
@@ -133,10 +141,33 @@ vi.mock("../../src/connection/runtime", () => ({
       .digest("hex"),
 }));
 vi.mock("../../src/storage/expo", () => ({
-  replicaStorage: { open: (identity: unknown) => h.manager!.open(identity) },
+  replicaStorage: {
+    open: (identity: unknown) => {
+      h.hooks.get("openReplica")?.();
+      return h.manager!.open(identity);
+    },
+  },
   expoReplicaFiles: { exists: async () => false, root: async () => "/root" },
 }));
-vi.mock("../../src/sync/native", () => ({ openAccountSync: async () => ({ readPageTree: async () => ({}) }) }));
+vi.mock("../../src/sync/native", () => ({
+  openAccountSync: async (account: { userId: string }) => ({
+    readPageTree: async () => ({}),
+    readDownloadedReminders: async () => {
+      h.hooks.get("readDownloadedReminders")?.();
+      return h.reminders.get(account.userId) ?? [];
+    },
+    subscribeReminders: (listener: () => void) => {
+      h.reminderListeners.set(account.userId, listener);
+      return () => {
+        h.reminderListeners.delete(account.userId);
+      };
+    },
+    sync: async () => {
+      h.hooks.get("reminderSync")?.();
+      return { phase: "idle" };
+    },
+  }),
+}));
 vi.mock("../../src/sidebar/model", () => ({ indexCatalog: () => ({ pages: new Map([["page", { title: "Secret page title" }]]) }) }));
 
 const relayOrigin = "https://relay.example.test";
@@ -179,6 +210,9 @@ beforeEach(async () => {
   h.calls.length = 0;
   h.posted.clear();
   h.local.clear();
+  h.reminders.clear();
+  h.connectionListeners.clear();
+  h.reminderListeners.clear();
   h.keys.clear();
   h.vault.clear();
   h.events.length = 0;
@@ -206,6 +240,42 @@ it("unconfigured builds show their own status and cannot request permission or s
   expect(runtime.readSettings(A)).toMatchObject({ status: "buildUnavailable", categories: [] });
   expect(h.calls).not.toContain("os:requestAuthorization");
   expect(h.calls.filter((c) => c.startsWith("relay") || c.includes("/push") || c.includes("/registration"))).toEqual([]);
+});
+
+it("local reminders schedule offline without a push build and clear on selection change and sign-out", async () => {
+  h.auth = "authorized";
+  h.snapshot.accounts[0]!.state = "offline";
+  h.snapshot.accounts[1]!.state = "offline";
+  const runtime = await import("../../src/notifications/runtime");
+  const { startLocalReminderAlerts } = await import("../../src/reminders/alerts");
+  const { partitionId } = await import("../../src/connection/runtime");
+  const { alertId } = await import("../../src/notifications/delivery");
+  const left = alertId(await partitionId(A), "reminder_due:left");
+  const right = alertId(await partitionId(B), "reminder_due:right");
+  const dueAt = Math.floor(Date.now() / 1000) + 60;
+  h.reminders.set(A.userId, [{ reminderId: "left", pageId: "a", dueAt }]);
+  h.reminders.set(B.userId, [{ reminderId: "right", pageId: "b", dueAt }]);
+  await runtime.changeCategory(A, "reminder_due", true);
+  await runtime.changeCategory(B, "reminder_due", true);
+  expect(runtime.readSettings(A).categories).toEqual(["reminder_due"]);
+  const stopLeft = startLocalReminderAlerts(A);
+  let stopRight: (() => void) | undefined;
+  try {
+    await vi.waitFor(() => expect([...h.local]).toEqual([left]), { timeout: 10_000 });
+    stopLeft?.();
+    stopRight = startLocalReminderAlerts(B);
+    await vi.waitFor(() => expect([...h.local]).toEqual([right]), { timeout: 10_000 });
+    const open = vi.fn();
+    h.hooks.set("openReplica", open);
+    h.snapshot.accounts[1]!.state = "signed_out";
+    for (const listener of h.connectionListeners) listener();
+    await vi.waitFor(() => expect([...h.local]).toEqual([]), { timeout: 10_000 });
+    expect(open).not.toHaveBeenCalled();
+    expect(h.calls).toEqual([]);
+  } finally {
+    stopLeft?.();
+    stopRight?.();
+  }
 });
 
 it("configured build: nothing reaches server push routes or relay before consent; then only the consenting account", async () => {
@@ -360,13 +430,10 @@ it("keeps a retained reminder preference from restarting registration until cons
   enableBuild();
   h.auth = "authorized";
   const replica = await seedPushState(A, { categories: ["reminder_due"], status: "consentAgain" });
-  const reminderPass = vi.fn();
-  h.hooks.set("scheduled", reminderPass);
   const runtime = await import("../../src/notifications/runtime");
   const stop = runtime.startNotifications();
   try {
-    await vi.waitFor(() => expect(reminderPass).toHaveBeenCalled(), { timeout: 10_000 });
-    expect(h.calls).toContain("relay GET /discovery");
+    await vi.waitFor(() => expect(h.calls).toContain("relay GET /discovery"), { timeout: 10_000 });
     expect(h.calls.filter((call) => call.startsWith("server:alice"))).toEqual([]);
     expect(h.createdKeys).toBe(0);
 
@@ -604,5 +671,115 @@ it("a cold notification tap with a different session ID never sends the handle",
     stop();
     unsubscribe();
     await (replica as { close(): Promise<void> }).close();
+  }
+});
+
+it.each([
+  ["notification permission", "denied", ["reminder_due"] as const],
+  ["reminder consent", "authorized", ["mention"] as const],
+])("clears local reminders without %s", async (_label, auth, categories) => {
+  h.auth = auth;
+  const replica = await seedPushState(A, { categories: [...categories] });
+  const { partitionId } = await import("../../src/connection/runtime");
+  const { alertId } = await import("../../src/notifications/delivery");
+  const { startLocalReminderAlerts } = await import("../../src/reminders/alerts");
+  const id = alertId(await partitionId(A), "reminder_due:r");
+  h.local.add(id);
+  h.reminders.set(A.userId, [{ reminderId: "r", pageId: "page", dueAt: Math.floor(Date.now() / 1000) + 60 }]);
+  const stop = startLocalReminderAlerts(A);
+  try {
+    await vi.waitFor(() => expect(h.local.has(id)).toBe(false), { timeout: 10_000 });
+  } finally {
+    stop?.();
+    await replica.close();
+  }
+});
+
+it("clears a local reminder when its replica cannot be read and when the watcher stops", async () => {
+  h.auth = "authorized";
+  const replica = await seedPushState(A, { categories: ["reminder_due"] });
+  const { partitionId } = await import("../../src/connection/runtime");
+  const { alertId } = await import("../../src/notifications/delivery");
+  const { startLocalReminderAlerts } = await import("../../src/reminders/alerts");
+  const id = alertId(await partitionId(A), "reminder_due:r");
+  h.reminders.set(A.userId, [{ reminderId: "r", pageId: "page", dueAt: Math.floor(Date.now() / 1000) + 60 }]);
+  const stop = startLocalReminderAlerts(A);
+  try {
+    await vi.waitFor(() => expect(h.local.has(id)).toBe(true), { timeout: 10_000 });
+    h.hooks.set("readDownloadedReminders", () => {
+      throw new Error("Cannot read replica");
+    });
+    h.reminderListeners.get(A.userId)?.();
+    await vi.waitFor(() => expect(h.local.has(id)).toBe(false), { timeout: 10_000 });
+    h.hooks.delete("readDownloadedReminders");
+    h.reminderListeners.get(A.userId)?.();
+    await vi.waitFor(() => expect(h.local.has(id)).toBe(true), { timeout: 10_000 });
+    stop?.();
+    await vi.waitFor(() => expect(h.local.has(id)).toBe(false), { timeout: 10_000 });
+  } finally {
+    stop?.();
+    await replica.close();
+  }
+});
+
+it("rejects a completed reminder read after sign-out", async () => {
+  const { reminderSource } = await import("../../src/notifications/reminder-source");
+  h.reminders.set(A.userId, [{ reminderId: "r", pageId: "page", dueAt: Math.floor(Date.now() / 1000) + 60 }]);
+  h.hooks.set("readDownloadedReminders", () => {
+    h.snapshot.accounts[0]!.state = "signed_out";
+  });
+  expect(await reminderSource(A).read()).toEqual([]);
+});
+
+it.each(["recoveryPending", "deletionIntent"] as const)("fences reminder reads during %s", async (field) => {
+  const { reminderSource } = await import("../../src/notifications/reminder-source");
+  h.snapshot.accounts[0]![field] = "confirmed";
+  h.reminders.set(A.userId, [{ reminderId: "r", pageId: "page", dueAt: Math.floor(Date.now() / 1000) + 60 }]);
+  expect(await reminderSource(A).read()).toEqual([]);
+});
+
+it("resolves a tapped local alert to missing once the page is no longer readable", async () => {
+  h.auth = "authorized";
+  h.snapshot.accounts[0]!.state = "offline";
+  h.reminders.set(A.userId, [{ reminderId: "revoked", pageId: "page", dueAt: Math.floor(Date.now() / 1000) }]);
+  h.hooks.set("reminderSync", () => {
+    h.reminders.delete(A.userId);
+  });
+  const runtime = await import("../../src/notifications/runtime");
+  const { partitionId } = await import("../../src/connection/runtime");
+  const { alertId } = await import("../../src/notifications/delivery");
+  const tapped = vi.fn();
+  const unsubscribe = runtime.subscribeNotificationTaps(tapped);
+  const stop = runtime.startNotifications();
+  try {
+    h.events.push({ kind: "tapLocal", id: alertId(await partitionId(A), "reminder_due:revoked"), reminder: "1" });
+    h.workListener?.();
+    await vi.waitFor(() => expect(tapped).toHaveBeenCalledWith({ failure: "missing", account: A }), { timeout: 10_000 });
+  } finally {
+    unsubscribe();
+    stop();
+  }
+});
+
+it("coalesces a burst of reminder replica events before reading the account", async () => {
+  h.auth = "authorized";
+  const replica = await seedPushState(A, { categories: ["reminder_due"] });
+  const { startLocalReminderAlerts } = await import("../../src/reminders/alerts");
+  const opened = vi.fn();
+  h.reminders.set(A.userId, [{ reminderId: "r", pageId: "page", dueAt: Math.floor(Date.now() / 1000) + 60 }]);
+  const stop = startLocalReminderAlerts(A);
+  try {
+    await vi.waitFor(() => expect(h.local.size).toBe(1), { timeout: 10_000 });
+    await settle(200);
+    h.hooks.set("openReplica", opened);
+    const refresh = h.reminderListeners.get(A.userId)!;
+    for (let i = 0; i < 20; i++) refresh();
+    expect(opened).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    await settle(200);
+    expect(opened).toHaveBeenCalledOnce();
+  } finally {
+    stop?.();
+    await replica.close();
   }
 });

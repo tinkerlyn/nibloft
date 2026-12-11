@@ -4,7 +4,7 @@ import { accountKey, type AccountIdentity, type ConnectionSnapshot } from "../co
 import type { Destination } from "./protocol";
 import type { TapFailure } from "./delivery";
 
-type OpenTarget = { account: AccountIdentity; destination: Destination };
+type OpenTarget = { account: AccountIdentity; destination: Pick<Destination, "pageId"> };
 let target: OpenTarget | undefined;
 let notice: { failure: TapFailure; account?: AccountIdentity } | undefined;
 const listeners = new Set<() => void>();
@@ -18,7 +18,7 @@ function publish() {
   for (const listener of listeners) listener();
 }
 
-export function acceptsNotificationLink(account: AccountIdentity, destination: Destination, snapshot: ConnectionSnapshot) {
+export function acceptsNotificationLink(account: AccountIdentity, destination: Pick<Destination, "pageId">, snapshot: ConnectionSnapshot) {
   const available = snapshot.accounts.filter(
     ({ state, recoveryPending, deletionIntent }) =>
       (state === "online" || state === "offline" || state === "connecting") && !recoveryPending && !deletionIntent,

@@ -16,7 +16,7 @@ type PageRequest = { incarnation: string; id: string; cursor?: string };
 export type PersonalThread = ReturnType<typeof mobilePersonalCommentPageResult.parse>["threads"][number];
 
 export interface PersonalTransport {
-  support(): { stream: boolean; pages: boolean; comments: boolean };
+  support(): { stream: boolean; pages: boolean; comments: boolean; reminders?: boolean; notifications?: boolean };
   snapshot(input: { cursor?: Cursor }, session: string): Promise<MobilePersonalPage>;
   changes(input: { cursor: Cursor; baseline?: string }, session: string): Promise<MobilePersonalPage>;
   heads(input: HeadRequest, session: string): Promise<ReturnType<typeof mobilePersonalCommentHeadsResult.parse>>;

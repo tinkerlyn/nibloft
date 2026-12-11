@@ -5,6 +5,7 @@ import { accountKey, profileKey, useConnectionSnapshot, type AccountIdentity, ty
 import type { ProfileConnection } from "../../connection/types";
 import { matchLocale, setDateOrder, setLocaleResolver } from "../../reuse/i18n";
 import { DownloadsProvider } from "../../downloads/context";
+import { startLocalReminderAlerts } from "../../reminders/alerts";
 import type { Scheme } from "../../design/tokens";
 import { accountFormatting, initialPreferences } from "./model";
 import { emptyPreferenceView, PreferenceSession, readAccountSelection, saveAccountSelection, subscribeEmpty } from "./runtime";
@@ -97,6 +98,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   const available = accounts.filter(signedIn);
   const account = selected === undefined ? undefined : (available.find(({ identity }) => accountKey(identity) === selected) ?? available[0]);
+  const { issuer, instanceId, userId } = account?.identity ?? {};
+  const selectionReady = selected !== undefined && ready;
+  useEffect(() => {
+    if (!selectionReady) return;
+    return startLocalReminderAlerts(issuer && instanceId && userId ? { issuer, instanceId, userId } : undefined);
+  }, [selectionReady, issuer, instanceId, userId]);
   const session = account && sessions.get(accountKey(account.identity));
   const view = useSyncExternalStore(session?.subscribe ?? subscribeEmpty, session?.getSnapshot ?? emptyPreferenceView);
   const profile = account ? profiles.find(({ profile }) => profileKey(profile) === profileKey(account.identity)) : undefined;

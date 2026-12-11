@@ -1,4 +1,6 @@
 import { readDiscussion } from "./personal/discussion";
+import { isInboxCommand } from "../reminders/model";
+import { queueInboxAction, readDownloadedReminders, readReminderInbox } from "../reminders/replica";
 import { isPersonalCommand } from "./personal/commands";
 import { PersonalReplica } from "./personal/replica";
 import { isTimerCommand } from "../plugins/timer/core/wire";
@@ -118,8 +120,13 @@ export class SyncEngine {
   readPageTree = () => readPageTree(this.replica, this.frozen);
   /** Read the page and its scoped journal from the same SQLite snapshot. */
   readDiscussion = (id: string) => readDiscussion(this.replica, id, () => !this.frozen);
+  readReminderInbox = () => readReminderInbox(this.replica, () => !this.frozen && !this.replica.restoredFromBackup);
+  readDownloadedReminders = () => readDownloadedReminders(this.replica, () => !this.frozen && !this.replica.restoredFromBackup, this.now());
 
-  subscribeDiscussion = (listener: () => void) => {
+  subscribeDiscussion = (listener: () => void) => this.subscribePersonalProjection(listener);
+  subscribeReminders = (listener: () => void) => this.subscribePersonalProjection(listener, true);
+
+  private subscribePersonalProjection(listener: () => void, includeDownloads = false) {
     let hidden = this.frozen || this.replica.restoredFromBackup;
     const visibilityChanged = () => {
       const current = this.frozen || this.replica.restoredFromBackup;
@@ -129,7 +136,14 @@ export class SyncEngine {
     };
     this.listeners.add(visibilityChanged);
     const detach = this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table }) => table.startsWith("personal_") || ["sync_outbox", "sync_catalog", "sync_frames", "sync_recovery"].includes(table))) {
+      if (
+        changes.some(
+          ({ table }) =>
+            (includeDownloads ? table === "personal_frames" || table === "personal_sync" : table.startsWith("personal_")) ||
+            ["sync_outbox", "sync_catalog", "sync_frames", "sync_recovery"].includes(table) ||
+            (includeDownloads && (table.startsWith("download_") || table === "push_preferences" || table === "replica_blob_holds")),
+        )
+      ) {
         listener();
       }
     });
@@ -137,7 +151,7 @@ export class SyncEngine {
       this.listeners.delete(visibilityChanged);
       detach();
     };
-  };
+  }
 
   subscribeStatus = (listener: () => void) => {
     this.listeners.add(listener);
@@ -216,7 +230,25 @@ export class SyncEngine {
     });
     if (!entry) throw new Error("The edit is no longer available for review.");
     const { command } = entry;
-    if (command.type === "button.press" || command.type === "form.submit" || command.type.startsWith("automation.") || isTimerCommand(command)) {
+    if (isInboxCommand(command) && entry.reason === "inbox_unavailable") {
+      // Automatic replay will use its original command once discovery permits it.
+      await this.sync();
+      return null;
+    }
+    if (isInboxCommand(command) && entry.reason === "conflicted") {
+      const inbox = await this.readReminderInbox();
+      const items = command.type === "reminder.dismiss" ? inbox.reminders : inbox.activity;
+      const item = items.find(({ id, pageId }) => id === command.payload.id && pageId === entry.effect.personal?.pageId);
+      if (!item || !inbox.context) throw new Error("Refresh the inbox before retrying this action.");
+      return (await queueInboxAction(this, item, () => !this.frozen, inbox.context, id)) ?? null;
+    }
+    if (
+      command.type === "button.press" ||
+      command.type === "form.submit" ||
+      command.type.startsWith("automation.") ||
+      isTimerCommand(command) ||
+      isInboxCommand(command)
+    ) {
       throw new Error("Refresh the action definition in its feature before submitting it again.");
     }
     const edited = Object.keys(compareEdit(command, entry.base_values, {}));
@@ -274,9 +306,10 @@ export class SyncEngine {
     context?: CommandContext,
     project?: (tx: WriteTransaction, id: string) => Task<void>,
     guard?: (tx: WriteTransaction) => Task<void>,
+    supersedes?: string,
   ) {
     if (this.frozen) return Promise.reject(new Error("Finish account recovery before editing."));
-    return enqueue(this.replica, this.services, command, effect, context, undefined, project, guard);
+    return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
   }
 
   async revisions(id: string) {
@@ -538,8 +571,7 @@ export class SyncEngine {
           }
         };
         const personal = this.services.transport.personal;
-        const comments = personal?.support().comments ?? false;
-        const batch = await planBatch(this.replica, context, probe, deferred, this.services, observeTarget, singles ? 1 : undefined, comments);
+        const batch = await planBatch(this.replica, context, probe, deferred, this.services, observeTarget, singles ? 1 : undefined, personal?.support());
         if (!batch.length || this.frozen) break;
         this.publish({ phase: "sending" });
         try {

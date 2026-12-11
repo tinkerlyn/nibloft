@@ -73,7 +73,7 @@ export type MobilePersonalTimer = {
 };
 export type MobilePersonalItem =
   | (Item<"task", TaskEntry> & Editable)
-  | (Item<"reminder", Reminder> & Editable)
+  | (Item<"reminder", Reminder> & Editable & { tieOrder?: number })
   | (Item<"thread", Thread> & Editable)
   | (Item<"comment", CommentInfo & { threadId: string }> & Editable)
   | Item<"event", Event>
@@ -168,6 +168,7 @@ const personalFrame = z.discriminatedUnion("kind", [
     ...frame,
     kind: z.literal("reminder"),
     target,
+    tieOrder: z.number().int().nonnegative().optional(),
     value: z.object({ ...pageLabel, id: pageId, date: z.string(), remindAt: z.string(), text: z.string(), due: z.boolean() }),
   }),
   z.object({

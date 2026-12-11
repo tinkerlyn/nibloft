@@ -127,6 +127,8 @@ final class NotificationCallbacks: NSObject, UNUserNotificationCenterDelegate {
       if request.trigger is UNPushNotificationTrigger {
         guard self.genericAlert(request.content.userInfo),
               let payload = self.payload(request.content.userInfo) else { completion([]); return }
+        // A reminder's opaque handle can only suppress an alert once it is associated
+        // with that exact event. Installation and delivery time do not identify a reminder.
         let keys = self.handles(request)
         let inCenter = await self.isDuplicate(keys, center: center)
         // A failed local add must not consume the system's fallback presentation.
@@ -157,7 +159,9 @@ final class NotificationCallbacks: NSObject, UNUserNotificationCenterDelegate {
       if request.trigger is UNPushNotificationTrigger, let payload = self.payload(request.content.userInfo) {
         self.enqueue(["kind": "tapRemote", "payload": payload])
       } else if request.identifier.hasPrefix(Self.prefix) {
-        self.enqueue(["kind": "tapLocal", "id": request.identifier])
+        var event = ["kind": "tapLocal", "id": request.identifier]
+        if request.content.userInfo["nibloft-reminder-due"] != nil { event["reminder"] = "1" }
+        self.enqueue(event)
       }
     }
   }

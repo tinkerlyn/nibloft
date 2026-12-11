@@ -1,5 +1,5 @@
 import { Queue } from "../storage/transaction";
-import type { DeliveredNotification } from "../../modules/notifications";
+import type { DeliveredNotification, ScheduledAlert } from "../../modules/notifications";
 import { apnsAlertPayloadSchema, parsePushBody, type PushAlertKind } from "./contract";
 import { readPending, readResolved, type Destination, type PendingEvent, type PushRequest } from "./protocol";
 
@@ -11,6 +11,8 @@ const alertWindow = 240;
 const clockTolerance = 15;
 const handleWriteGrace = 30;
 const deliveryQueue = new Queue();
+const plans = new WeakMap<AlertCenter, Map<string, ScheduledAlert>>();
+const presentations = new WeakMap<AlertCenter, Map<string, { occurredAt: number; expiresAt: number }>>();
 
 export type LocalAlert = { title: string; body: string };
 export type AlertCenter = {
@@ -25,6 +27,7 @@ export type AlertCenter = {
   ): Promise<void | boolean>;
   associate?(installationId: string, handles: string[]): Promise<void>;
   scheduled(): Promise<string[]>;
+  scheduledAlerts?(): Promise<ScheduledAlert[]>;
   delivered(): Promise<DeliveredNotification[]>;
   removeScheduled(ids: string[]): Promise<void>;
   removeDelivered(ids: string[]): Promise<void>;
@@ -55,32 +58,76 @@ export async function removeAccountAlerts(center: AlertCenter, partition: string
   ]);
 }
 
-export async function scheduleReminders(
-  center: AlertCenter,
-  accounts: readonly { partition: string; reminders: readonly LocalReminder[]; copy: LocalAlert; live(): boolean }[],
-  now: number,
-) {
-  const [scheduled, delivered] = await Promise.all([center.scheduled(), center.delivered()]);
-  const scopes = accounts.map(({ partition }) => alertId(partition, "reminder_due:"));
-  const ours = scheduled.filter((id) => scopes.some((scope) => id.startsWith(scope)));
-  const capacity = Math.max(0, maxReminders - (scheduled.length - ours.length));
-  const existing = new Set(delivered.map(({ id }) => id));
-  const entries = accounts.flatMap((account) =>
-    account.live()
-      ? account.reminders.flatMap((reminder) => {
-          const id = alertId(account.partition, "reminder_due:" + reminder.reminderId);
-          return Number.isSafeInteger(reminder.dueAt) && reminder.dueAt > now && !existing.has(id) ? [{ account, reminder, id }] : [];
-        })
-      : [],
-  );
-  entries.sort((a, b) => a.reminder.dueAt - b.reminder.dueAt || (a.id < b.id ? -1 : 1));
-  const selected = [...new Map(entries.map((entry) => [entry.id, entry])).values()].slice(0, capacity);
-  const desired = new Set(selected.map(({ id }) => id));
-  await center.removeScheduled(ours.filter((id) => !desired.has(id)));
-  for (const { account, reminder, id } of selected) {
-    if (!account.live()) continue;
-    await center.schedule(id, account.copy.title, account.copy.body, reminder.dueAt, presentationTarget(account.partition, reminder.pageId));
-  }
+type ReminderAccount = {
+  partition: string;
+  installationId?: string;
+  reminders: readonly LocalReminder[];
+  presented?: ReadonlyMap<string, number>;
+  copy: LocalAlert;
+  live(): boolean;
+};
+
+function settledPlan(a: ScheduledAlert, b?: ScheduledAlert) {
+  return b && a.dueAt === b.dueAt && a.target === b.target && a.installationId === b.installationId && a.title === b.title && a.body === b.body;
+}
+
+export async function scheduleReminders(center: AlertCenter, accounts: readonly ReminderAccount[], now: number, exclusive = false) {
+  return deliveryQueue.add(async () => {
+    const previous = plans.get(center);
+    const scheduledRead = center.scheduledAlerts?.() ?? center.scheduled().then((ids) => ids.map((id) => previous?.get(id) ?? { id }));
+    const [scheduled, delivered] = await Promise.all([scheduledRead, center.delivered()]);
+    const settled = new Map(scheduled.map((request) => [request.id, request]));
+    plans.set(center, settled);
+    const recent = presentations.get(center);
+    if (recent) for (const [id, value] of recent) if (value.expiresAt <= now) recent.delete(id);
+    const scopes = accounts.map(({ partition }) => alertId(partition, "reminder_due:"));
+    const inScope = (id: string) =>
+      exclusive ? id.startsWith(prefix) && id.slice(prefix.length).split(":")[1] === "reminder_due" : scopes.some((scope) => id.startsWith(scope));
+    const ours = scheduled.map(({ id }) => id).filter(inScope);
+    const capacity = Math.max(0, maxReminders - (scheduled.length - ours.length));
+    const pending = new Set(ours);
+    const occurrences = new Map(
+      accounts.flatMap((account) =>
+        account.live() ? account.reminders.map((reminder) => [alertId(account.partition, "reminder_due:" + reminder.reminderId), reminder.dueAt] as const) : [],
+      ),
+    );
+    const withdrawn = delivered.filter(({ id, reminderDue }) => reminderDue !== undefined && inScope(id) && occurrences.get(id) !== reminderDue);
+    const withdrawnIds = new Set(withdrawn.map(({ id }) => id));
+    const existing = new Set(delivered.flatMap(({ id }) => (withdrawnIds.has(id) ? [] : [id])));
+    const entries = accounts.flatMap((account) =>
+      account.live()
+        ? account.reminders.flatMap((reminder) => {
+            const id = alertId(account.partition, "reminder_due:" + reminder.reminderId);
+            const presentedThrough = Math.max(account.presented?.get(reminder.reminderId) ?? -Infinity, recent?.get(id)?.occurredAt ?? -Infinity);
+            // A just-due request already handed to iPadOS must be allowed to fire.
+            const due = reminder.dueAt;
+            return Number.isSafeInteger(due) && due > presentedThrough && (due > now || (pending.has(id) && due > now - clockTolerance)) && !existing.has(id)
+              ? [{ account, reminder, id }]
+              : [];
+          })
+        : [],
+    );
+    entries.sort((a, b) => a.reminder.dueAt - b.reminder.dueAt || (a.id < b.id ? -1 : 1));
+    const selected = [...new Map(entries.map((entry) => [entry.id, entry])).values()].slice(0, capacity);
+    const desired = new Set(selected.map(({ id }) => id));
+    const obsolete = ours.filter((id) => !desired.has(id));
+    if (obsolete.length) await center.removeScheduled(obsolete);
+    if (withdrawn.length) await center.removeDelivered([...withdrawnIds]);
+    for (const { account, reminder, id } of selected) {
+      if (!account.live() || reminder.dueAt <= now) continue;
+      const request = {
+        id,
+        dueAt: reminder.dueAt,
+        target: presentationTarget(account.partition, reminder.pageId),
+        installationId: account.installationId,
+        ...account.copy,
+      };
+      if (settledPlan(request, settled.get(id))) continue;
+      const added = await center.schedule(id, request.title, request.body, request.dueAt, request.target, request.installationId);
+      if (!account.live()) await center.removeScheduled([id]);
+      else if (added !== false) settled.set(id, request);
+    }
+  });
 }
 
 export type DeliveryAccount = {
@@ -92,6 +139,7 @@ export type DeliveryAccount = {
   copy(event: PendingEvent): Promise<LocalAlert>;
   seen(key: string, now: number): Promise<boolean>;
   claim(key: string, expiresAt: number, now: number): Promise<boolean>;
+  rememberReminder?(reminderId: string, occurredAt: number, expiresAt: number, now: number): Promise<void>;
 };
 
 type PendingSnapshot = { events: PendingEvent[]; serverTime?: number; fetchedAt: number };
@@ -124,6 +172,22 @@ type Reconciliation = {
 
 function handlesFor(item: DeliveredNotification) {
   return item.eventHandles ?? (item.eventHandle ? [item.eventHandle] : []);
+}
+
+export function matchesPushHandle(item: DeliveredNotification, installationId: string, handles: ReadonlySet<string>) {
+  return item.installationId === installationId && handlesFor(item).some((handle) => handles.has(handle));
+}
+
+async function rememberReminder(center: AlertCenter, account: DeliveryAccount, event: PendingEvent, now: number) {
+  if (!("reminderId" in event.destination)) return;
+  const { reminderId } = event.destination;
+  const id = alertId(account.partition, eventKey(event));
+  const expiresAt = now + historySeconds;
+  const recent = presentations.get(center) ?? new Map();
+  const occurredAt = Math.max(event.occurredAt, recent.get(id)?.occurredAt ?? -Infinity);
+  recent.set(id, { occurredAt, expiresAt });
+  presentations.set(center, recent);
+  await account.rememberReminder?.(reminderId, event.occurredAt, expiresAt, now);
 }
 
 export function presentPending(
@@ -168,19 +232,27 @@ export function presentPending(
     for (const [key, entries] of groups) {
       if (!account.live()) break;
       const id = alertId(account.partition, key);
-      const handles = [...new Set(entries.flatMap(({ eventHandle }) => (eventHandle ? [eventHandle] : [])))];
+      const handleSet = new Set(entries.flatMap(({ eventHandle }) => (eventHandle ? [eventHandle] : [])));
+      const handles = [...handleSet];
       const receipts = handles.flatMap((handle) => {
         const receipt = options.receipts?.get(handle);
         return receipt ? [receipt] : [];
       });
       const hasReceipt = receipts.some(({ presented }) => presented);
-      const shown = matches.filter((item) => handlesFor(item).some((handle) => handles.includes(handle)));
+      const shown = matches.filter((item) => matchesPushHandle(item, account.installationId, handleSet));
       if (hasReceipt || shown.length || deliveredIds.has(id)) {
-        if ((hasReceipt || shown.length) && existing.has(id)) await center.removeScheduled([id]);
+        const isReminder = entries[0]!.kind === "reminder_due";
+        const shownHandles = new Set(shown.flatMap((item) => handlesFor(item)));
+        const presented = entries.filter(({ eventHandle }) => eventHandle && (options.receipts?.get(eventHandle)?.presented || shownHandles.has(eventHandle)));
+        if (isReminder && deliveredIds.has(id) && !presented.length) presented.push(entries[0]!);
+        for (const event of presented) await rememberReminder(center, account, event, now);
+        if ((hasReceipt || shown.length || (isReminder && deliveredIds.has(id))) && existing.has(id)) await center.removeScheduled([id]);
         if (!account.live()) break;
         await account.claim(key, now + historySeconds, now);
-        // Keep a single record if the reply and mention have both reached the system.
-        if (account.live() && shown.length > 1) await center.removeDelivered(shown.slice(1).map((item) => item.id));
+        // Keep the replica-backed reminder when iPadOS also displayed its opaque push.
+        const deliveredForEvent = new Set(isReminder && deliveredIds.has(id) ? [id] : []);
+        for (const item of shown) deliveredForEvent.add(item.id);
+        if (account.live() && deliveredForEvent.size > 1) await center.removeDelivered([...deliveredForEvent].slice(1));
         if (account.live() && handles.length) await center.associate?.(account.installationId, handles);
         continue;
       }
@@ -208,6 +280,7 @@ export function presentPending(
       if (account.live()) {
         // The native center can decline the add when a system banner won the race.
         await account.claim(key, now + historySeconds, now);
+        if (account.live()) await rememberReminder(center, account, event, now);
         if (account.live() && handles.length) await center.associate?.(account.installationId, handles);
       }
       if (!account.live() && posted !== false) {

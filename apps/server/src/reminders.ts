@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNull, lte } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { generateVAPIDKeys, sendNotification } from "web-push";
 import { appName, atLeast, type EmailKind, type Reminder } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
@@ -105,7 +105,7 @@ export function listReminders(db: DbLike, userId: string, now = new Date(), budg
     .from(reminders)
     .innerJoin(pages, eq(pages.id, reminders.pageId))
     .where(and(eq(reminders.userId, userId), isNull(reminders.dismissedAt)))
-    .orderBy(asc(reminders.remindAt))
+    .orderBy(asc(reminders.remindAt), sql`"reminders".rowid`)
     .limit(budget === undefined ? -1 : budget + 1)
     .all();
   if (budget !== undefined && rows.length > budget) throw new ReminderProjectionLimit();

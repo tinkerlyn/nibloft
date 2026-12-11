@@ -51,6 +51,11 @@ export function* writePersonalBatch(
       JSON.stringify(state.limited),
     ]);
   }
+  yield* tx.run(
+    outbox,
+    `DELETE FROM sync_outbox WHERE state = 'applied'
+    AND json_extract(command, '$.type') IN ('reminder.dismiss', 'notification.read')`,
+  );
 }
 
 export function* readCommentHead(tx: ReadTransaction, pageId: string): Task<CommentHead | undefined> {
@@ -102,7 +107,12 @@ export function* pruneCommentPages(tx: WriteTransaction, watched: string[]): Tas
 }
 
 export function* clearPersonalReceipts(tx: WriteTransaction, pageId: string): Task<void> {
-  yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') = ?", [pageId]);
+  yield* tx.run(
+    outbox,
+    `DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') = ?
+    AND json_extract(command, '$.type') LIKE 'comment.%'`,
+    [pageId],
+  );
 }
 
 export function* pageUnavailable(tx: WriteTransaction, pageId: string): Task<void> {
@@ -151,6 +161,7 @@ export function* scrubPersonal(tx: WriteTransaction): Task<void> {
 
 export function* removePersonalPage(tx: WriteTransaction, pageId: string): Task<void> {
   yield* pageUnavailable(tx, pageId);
+  yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') = ?", [pageId]);
   const result = yield* tx.run(frames, "DELETE FROM personal_frames WHERE page_id = ?", [pageId]);
   // The committed cursor expects the exact old fingerprint set.
   if (result.changes) yield* tx.run(sync, "DELETE FROM personal_sync");

@@ -5,7 +5,7 @@ type NotificationWork =
   | { kind: "token" }
   | { kind: "remote"; payload: string; completion?: string; receivedAt?: string; presented?: string }
   | { kind: "tapRemote"; payload: string }
-  | { kind: "tapLocal"; id: string };
+  | { kind: "tapLocal"; id: string; reminder?: "1" };
 
 export type DeliveredNotification = {
   id: string;
@@ -14,6 +14,15 @@ export type DeliveredNotification = {
   eventHandles?: string[];
   remote?: boolean;
   deliveredAt?: number;
+  reminderDue?: number;
+};
+export type ScheduledAlert = {
+  id: string;
+  dueAt?: number;
+  target?: string;
+  installationId?: string;
+  title?: string;
+  body?: string;
 };
 
 type Notifications = {
@@ -28,6 +37,7 @@ type Notifications = {
   schedule(id: string, title: string, body: string, due: number | null, target: string | null, installationId?: string, handles?: string[]): Promise<boolean>;
   associate(installationId: string, handles: string[]): Promise<void>;
   scheduled(): Promise<string[]>;
+  scheduledAlerts(): Promise<ScheduledAlert[]>;
   delivered(): Promise<DeliveredNotification[]>;
   removeScheduled(ids: string[]): Promise<void>;
   removeDelivered(ids: string[]): Promise<void>;

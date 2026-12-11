@@ -338,7 +338,8 @@ it("ignores past, fractional, and already delivered reminders", async () => {
 });
 
 it("rechecks a profile that loses access during reminder removal", async () => {
-  const { device } = center();
+  const { device, local } = center();
+  local.add(instant("reminder_due:obsolete"));
   const live = vi.fn(() => true);
   device.removeScheduled.mockImplementationOnce(async () => {
     live.mockReturnValue(false);

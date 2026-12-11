@@ -31,7 +31,6 @@ import {
   readRemoteAlert,
   removeAccountAlerts,
   resolveTap,
-  scheduleReminders,
   type DeliveryAccount,
   type RemoteReceipt,
   type TapFailure,
@@ -60,7 +59,6 @@ let cycleQueued = false;
 let nextCycleAt = 0;
 let tapListener: ((tap: NotificationTap) => void) | undefined;
 let queuedTap: NotificationTap | undefined;
-const watchers = new Map<string, () => void>();
 const remoteReceipts = new Map<string, { installationId: string; eventHandle: string; receipt: RemoteReceipt }>();
 
 export type NotificationSettings = { categories: readonly PushAlertKind[]; status: PushStatus; loading?: boolean; quiet?: boolean };
@@ -86,8 +84,9 @@ export function subscribeSettings(listener: () => void) {
 }
 
 function publish(identity: AccountIdentity, state: PushState, status = state.status ?? "off") {
-  const displayStatus = !pushConfig ? "buildUnavailable" : relayMismatch(identity) ? "relayMismatch" : status;
-  const categories = displayStatus === "relayMismatch" || displayStatus === "buildUnavailable" ? [] : state.categories;
+  const displayStatus = status === "denied" ? status : !pushConfig ? "buildUnavailable" : relayMismatch(identity) ? "relayMismatch" : status;
+  const categories =
+    displayStatus === "relayMismatch" || displayStatus === "buildUnavailable" ? state.categories.filter((kind) => kind === "reminder_due") : state.categories;
   const view = { categories, status: displayStatus, quiet: authorization === "provisional" && categories.length > 0 };
   const key = accountKey(identity);
   const old = statuses.get(key);
@@ -171,6 +170,7 @@ function delivery(account: Account): DeliveryAccount | undefined {
     categories: state.categories,
     seen: account.seen,
     claim: account.claim,
+    rememberReminder: account.rememberReminder,
     server: account.server,
     live: () => account.live() && isAuthorized() && pinned(identity),
     copy: async (event) => copyFor(event.kind),
@@ -214,7 +214,6 @@ function preserved(state: PushState, status: PushStatus) {
 }
 
 export async function loadNotificationSettings(identity: AccountIdentity) {
-  if (!pushConfig) return publish(identity, { categories: [] }, "buildUnavailable");
   if (!notifications || !signedIn(identity)) return;
   const { store } = await accountStore(identity);
   const state = await store.read();
@@ -228,7 +227,19 @@ export async function loadNotificationSettings(identity: AccountIdentity) {
 export function changeCategory(identity: AccountIdentity, kind: PushAlertKind, enabled: boolean) {
   return serial.add(async () => {
     const native = notifications;
-    if (!native || !pushConfig || relayMismatch(identity)) return;
+    if (!native || !signedIn(identity)) return;
+    if (!pushConfig || relayMismatch(identity)) {
+      if (kind !== "reminder_due") return;
+      const { store } = await accountStore(identity);
+      if (enabled && (await native.isForeground()) && (await native.authorization()) === "undetermined") await native.requestAuthorization();
+      if (!signedIn(identity)) return;
+      const state = await store.read();
+      const categories = state.categories.filter((entry) => entry !== kind);
+      const next = { ...state, categories: enabled ? [...categories, kind] : categories };
+      await store.write(next);
+      publish(identity, next, (await native.authorization()) === "denied" && enabled ? "denied" : next.status);
+      return;
+    }
     const account = await open(identity);
     if (!account?.live()) return;
     const categories = account.state.categories.filter((entry) => entry !== kind);
@@ -238,12 +249,13 @@ export function changeCategory(identity: AccountIdentity, kind: PushAlertKind, e
     if (!categories.length) {
       await stopPush(account, preserved(next, "off"));
     } else {
-      await account.store.write(next);
-      publish(identity, next, next.status);
-      if (!enabled) await removeAccountAlerts(native, account.partition, undefined, [kind]);
       if (enabled && (await native.isForeground()) && (await native.authorization()) === "undetermined" && account.live() && !relayMismatch(identity)) {
         await native.requestAuthorization();
       }
+      if (!account.live()) return;
+      await account.store.write(next);
+      publish(identity, next, next.status);
+      if (!enabled) await removeAccountAlerts(native, account.partition, undefined, [kind]);
     }
     requestCycle();
   });
@@ -423,18 +435,9 @@ async function collectAccounts(rediscover: boolean) {
       if (rediscover && account.state.categories.length && pushConfig) {
         await connection.checkServerProfile(identity).catch(() => undefined);
       }
-      const key = accountKey(identity);
-      if (!watchers.has(key)) watchers.set(key, reminderSource(identity).subscribe(requestCycle));
       return account;
     }),
   );
-  const present = new Set(entries.filter(({ identity }) => signedIn(identity)).map(({ identity }) => accountKey(identity)));
-  for (const [key, dispose] of watchers) {
-    if (!present.has(key)) {
-      dispose();
-      watchers.delete(key);
-    }
-  }
   return accounts.filter((account): account is Account => account !== undefined);
 }
 
@@ -580,18 +583,6 @@ async function runCycle() {
   }
   for (const account of active)
     if (!account.state.categories.length && account.state.status !== "consentAgain") publish(account.identity, account.state, "off");
-  await scheduleReminders(
-    native,
-    await Promise.all(
-      accounts.map(async (account) => ({
-        partition: account.partition,
-        reminders: account.live() && account.state.categories.includes("reminder_due") ? await reminderSource(account.identity).read() : [],
-        copy: copyFor("reminder_due"),
-        live: account.live,
-      })),
-    ),
-    now(),
-  );
   await fetchAlerts(accounts);
 }
 
@@ -651,7 +642,13 @@ export function openNotification(identity: AccountIdentity, handle: string) {
   void serial.add(async () => tap(await collectAccounts(false), undefined, undefined, { identity, handle })).catch(() => sendTap({ failure: "retry" }));
 }
 
-async function tap(accounts: Account[], payload?: string, localId?: string, explicit?: { identity: AccountIdentity; handle: string }) {
+async function tap(
+  accounts: Account[],
+  payload?: string,
+  localId?: string,
+  explicit?: { identity: AccountIdentity; handle: string },
+  scheduledReminder = false,
+) {
   const remote = payload ? readRemoteAlert(payload) : undefined;
   const bindings = (await notificationBindings()).filter((item) => item.installationId);
   const binding = remote ? bindings.find(({ installationId }) => installationId === remote.installationId) : undefined;
@@ -670,6 +667,22 @@ async function tap(accounts: Account[], payload?: string, localId?: string, expl
     return sendTap({ failure: binding ? "sessionEnded" : "wrongAccount" });
   }
   const { identity } = account;
+  if (scheduledReminder) {
+    // Cold accounts start offline until the first request. Give sync a chance to
+    // apply a newly discoverable grant loss before reading the last verified replica.
+    await openAccountSync(identity)
+      .then((engine) => engine.sync())
+      .catch(() => undefined);
+    const reminder = (
+      await reminderSource(identity)
+        .read()
+        .catch(() => [])
+    ).find(({ reminderId }) => localId === alertId(account.partition, "reminder_due:" + reminderId));
+    if (!account.live()) return sendTap({ failure: "sessionEnded", account: identity });
+    if (!reminder) return sendTap({ failure: "missing", account: identity });
+    const { reminderId, pageId, dueAt } = reminder;
+    return sendTap({ account: identity, event: { kind: "reminder_due", eventHandle: null, destination: { reminderId, pageId }, occurredAt: dueAt } });
+  }
   if (!pinned(identity)) return sendTap({ failure: "wrongServer" });
   const target = delivery(account);
   if (!target || !target.live()) return sendTap({ failure: "sessionEnded" });
@@ -708,7 +721,7 @@ async function tap(accounts: Account[], payload?: string, localId?: string, expl
 
 function drainNative() {
   const native = notifications;
-  if (!native || !pushConfig || drainQueued) return;
+  if (!native || drainQueued) return;
   drainQueued = true;
   void serial
     .add(async () => {
@@ -724,7 +737,13 @@ function drainNative() {
           continue;
         }
         if (event.kind === "tapLocal" || event.kind === "tapRemote") {
-          await tap(accounts, event.kind === "tapRemote" ? event.payload : undefined, event.kind === "tapLocal" ? event.id : undefined);
+          await tap(
+            accounts,
+            event.kind === "tapRemote" ? event.payload : undefined,
+            event.kind === "tapLocal" ? event.id : undefined,
+            undefined,
+            event.kind === "tapLocal" && event.reminder === "1",
+          );
           continue;
         }
         let changed = false;
@@ -768,7 +787,7 @@ function drainNative() {
 
 export function startNotifications() {
   const native = notifications;
-  if (!native || !pushConfig) return () => undefined;
+  if (!native) return () => undefined;
   foreground = AppState.currentState === "active";
   const subscription = native.addListener("notificationWork", drainNative);
   const path = onConnectionPathChanged((available) => {
@@ -822,7 +841,5 @@ export function startNotifications() {
     app.remove();
     authorize();
     connectionChanges();
-    for (const dispose of watchers.values()) dispose();
-    watchers.clear();
   };
 }

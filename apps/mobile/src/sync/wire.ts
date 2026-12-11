@@ -24,10 +24,17 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     personal: personalTransport(
       (session, path, options) => request(pinned(session), path, options),
       () => {
-        const operations = connection.getSnapshot().profiles
-          .find(({ profile }) => profile.issuer === identity.issuer && profile.instanceId === identity.instanceId)?.profile.descriptor.operations.personal;
-        return { stream: !!(operations?.comments || operations?.tasks || operations?.reminders || operations?.notifications),
-          pages: !!operations?.commentPages, comments: !!operations?.comments };
+        const operations = connection
+          .getSnapshot()
+          .profiles.find(({ profile }) => profile.issuer === identity.issuer && profile.instanceId === identity.instanceId)?.profile.descriptor
+          .operations.personal;
+        return {
+          stream: !!(operations?.comments || operations?.tasks || operations?.reminders || operations?.notifications),
+          pages: !!operations?.commentPages,
+          comments: !!operations?.comments,
+          reminders: operations?.reminders,
+          notifications: operations?.notifications,
+        };
       },
     ),
     async session() {
