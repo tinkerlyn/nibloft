@@ -59,7 +59,7 @@ function* schedulePurge(tx: WriteTransaction, kind: FilePurge["kind"], id: strin
   yield* tx.run({ table: "sync_file_purges" }, "INSERT OR IGNORE INTO sync_file_purges VALUES (?, ?)", [kind, id]);
 }
 
-function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean): Task<void> {
+function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now: number): Task<void> {
   if (removed)
     yield* tx.run(
       { table: "sync_detached_updates", key: pageId },
@@ -85,7 +85,7 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean): Tas
       [pageId, pageId],
     );
   }
-  for (const hash of yield* purgePageData(tx, pageId, !removed)) yield* schedulePurge(tx, "blob", hash);
+  for (const hash of yield* purgePageData(tx, pageId, !removed, now)) yield* schedulePurge(tx, "blob", hash);
   const stages = yield* tx.all<{ stage_id: string }>("SELECT stage_id FROM sync_page_staging WHERE page_id = ?", [pageId]);
   for (const { stage_id } of stages) yield* schedulePurge(tx, "stage", stage_id);
   yield* tx.run({ table: "sync_page_staging", key: pageId }, "DELETE FROM sync_page_staging WHERE page_id = ?", [pageId]);
@@ -109,6 +109,7 @@ export async function replaceCatalog(
   session: string,
   watermark: MobileCatalogWatermark,
   frames: MobileCatalogEntry[],
+  now: number,
   reauthenticated = false,
 ) {
   const kept = new Set(frames.map(frameKey));
@@ -119,7 +120,7 @@ export async function replaceCatalog(
     for (const frame of yield* readFrames(tx)) {
       if (frame.type !== "page") continue;
       const removed = !kept.has(frameKey(frame));
-      if (removed || changedGeneration || replica.restoredFromBackup) yield* purgePage(tx, frame.id, removed);
+      if (removed || changedGeneration || replica.restoredFromBackup) yield* purgePage(tx, frame.id, removed, now);
     }
     yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
     for (const frame of frames) yield* putFrame(tx, frame);
@@ -184,7 +185,7 @@ function removedPositions(mask: string, count: number): number[] {
   return removed;
 }
 
-export async function applyChanges(replica: Replica, session: string, frames: MobileCatalogEntry[], batch: CompleteChanges): Promise<boolean> {
+export async function applyChanges(replica: Replica, session: string, frames: MobileCatalogEntry[], batch: CompleteChanges, now: number): Promise<boolean> {
   const upserts = new Map<string, MobileCatalogEntry>();
   const removed = new Map<string, MobileCatalogEntry>();
   for (const change of batch.changes) {
@@ -214,7 +215,7 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
         continue;
       }
       yield* tx.run({ table: "sync_frames", key }, "DELETE FROM sync_frames WHERE key = ?", [key]);
-      if (frame.type === "page") yield* purgePage(tx, frame.id, true);
+      if (frame.type === "page") yield* purgePage(tx, frame.id, true, now);
       if (frame.type === "page" || frame.type === "space") verifyGrants = true;
     }
     for (const frame of upserts.values()) yield* putFrame(tx, frame);

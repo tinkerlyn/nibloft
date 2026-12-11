@@ -8,6 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { nibloftAbout } from "../../../modules/nibloft-about";
 import { accountKey, connection, ConnectionError, type AccountIdentity } from "../../connection";
 import { record } from "../../connection/errors";
+import { OfflineSettings } from "../../downloads/OfflineSettings";
 import { colors, layout, space } from "../../design/tokens";
 import { AccountSecurity } from "../../security/AccountSecurity";
 import { supportsSecurity } from "../../security/api";
@@ -58,7 +59,9 @@ export function AccountScreen() {
   const { t, scheme } = useAccountPresentation();
   const { ready, startupError, accounts, account, select } = useAccountPreferences();
   const [deviceSignedOut, setDeviceSignedOut] = useState(false);
+  const [offline, setOffline] = useState(false);
   const goBack = () => (navigation.canGoBack() ? navigation.goBack() : go("/"));
+  if (account && offline) return <OfflineSettings goBack={() => setOffline(false)} />;
 
   return (
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.sidebarBackground[scheme] }]}>
@@ -88,12 +91,17 @@ export function AccountScreen() {
             </SettingsGroup>
           )}
           {account ? (
-            <SignedInSettings
-              key={accountKey(account.identity)}
-              identity={account.identity}
-              online={account.state === "online"}
-              onSignedOut={() => setDeviceSignedOut(true)}
-            />
+            <>
+              <View style={controlStyles.actions}>
+                <SettingsButton label={t("mobileDownloads.title")} onPress={() => setOffline(true)} />
+              </View>
+              <SignedInSettings
+                key={accountKey(account.identity)}
+                identity={account.identity}
+                online={account.state === "online"}
+                onSignedOut={() => setDeviceSignedOut(true)}
+              />
+            </>
           ) : (
             (ready || startupError) && (
               <>

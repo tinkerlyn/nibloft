@@ -3,7 +3,7 @@ import { ThemedStatusBar } from "./ThemedStatusBar";
 import { AccountProvider, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { AccountScreen } from "../account/preferences/AccountScreen";
 import { colors } from "../design/tokens";
-import { createStaticNavigation, DarkTheme, DefaultTheme, NavigationIndependentTree } from "@react-navigation/native";
+import { createStaticNavigation, DarkTheme, DefaultTheme, NavigationIndependentTree, useLinkTo, useNavigation } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { nibloftAbout } from "../../modules/nibloft-about";
 import { nibloftCore } from "../../modules/nibloft-core";
@@ -13,11 +13,18 @@ import { ConnectionDebugScreen } from "../connection/debug/ConnectionDebugScreen
 import { DocumentProjectionPrototypeScreen, useDocumentProjectionPrototype } from "../document/DocumentProjectionPrototypeScreen";
 import { DocumentInputPrototypeScreen, useDocumentInputPrototype } from "../document/input/DocumentInputPrototypeScreen";
 import { HomeScreen } from "../home/HomeScreen";
+import { OfflineSettings } from "../downloads/OfflineSettings";
 import { InkPrototypeCheckScreen, InkPrototypeScreen } from "../ink/InkPrototypeScreen";
 import { SmokeScreen } from "../smoke/SmokeScreen";
 import { OwnerSampleScreen } from "../trial/sample/OwnerSampleScreen";
 import { authLinking, authSimulatorMode, SignInRoute } from "../auth/mobileAuth";
 import { BrowserAuthCheckScreen } from "../auth/BrowserAuthCheckScreen";
+
+function OfflineRoute() {
+  const navigation = useNavigation();
+  const linkTo = useLinkTo();
+  return <OfflineSettings goBack={() => (navigation.canGoBack() ? navigation.goBack() : linkTo("/"))} />;
+}
 
 const RootStack = createNativeStackNavigator({
   initialRouteName: nibloftAbout.fixtureRequested() ? "About" : "Home",
@@ -31,6 +38,7 @@ const RootStack = createNativeStackNavigator({
     DocumentProjectionPrototype: { screen: DocumentProjectionPrototypeScreen, if: useDocumentProjectionPrototype, linking: "debug/document-projection" },
     About: { screen: AboutScreen, linking: "about" },
     Account: { screen: AccountScreen, linking: "account" },
+    Offline: { screen: OfflineRoute, linking: "offline" },
     ...(__DEV__ ? { ConnectionDebug: { screen: ConnectionDebugScreen, linking: "debug/connection" } } : {}),
     SignIn: { screen: SignInRoute, linking: "sign-in" },
   },

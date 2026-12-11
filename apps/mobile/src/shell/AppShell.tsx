@@ -51,9 +51,10 @@ type Props = {
   server?: ServerProfile;
   hidden?: readonly string[];
   openAccount: () => void;
+  openOffline: () => void;
 };
 
-export function AppShell({ account, server, hidden, openAccount }: Props) {
+export function AppShell({ account, server, hidden, openAccount, openOffline }: Props) {
   const { scheme, t } = useAccountPresentation();
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
@@ -173,6 +174,7 @@ export function AppShell({ account, server, hidden, openAccount }: Props) {
   function go(target: Target, keepFocus = false) {
     if (target.type === "destination") {
       if (target.id === "account") return openAccount();
+      if (target.id === "offline") return openOffline();
       if (target.id === "logout") {
         Alert.alert(t("auth.logout"), t("offline.confirmSignOut"), [
           { text: t("common.cancel"), style: "cancel" },

@@ -1,4 +1,13 @@
-import { exchangeAsset, type AccountAsset, type AccountMultipart, type AssetOperation, type AssetResponse, type AssetTransport } from "./assets";
+import {
+  accountAssetLimit,
+  exchangeAsset,
+  type AccountAsset,
+  type AssetChunk,
+  type AccountMultipart,
+  type AssetOperation,
+  type AssetResponse,
+  type AssetTransport,
+} from "./assets";
 import { Authorization, boundedText, type ConnectionCrypto } from "./authorization";
 import {
   exchangeTokens,
@@ -348,6 +357,30 @@ export class ConnectionClient {
     const revision = this.revisions.get(accountKey(account)) ?? 0;
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
+      readAssetChunk: (assetId: string, incarnation: string, start: number, end: number, hash: string, signal?: AbortSignal) => {
+        if (
+          !/^[A-Za-z0-9-]{1,64}$/.test(assetId) ||
+          !/^[a-f0-9]{32}$/.test(incarnation) ||
+          !/^[a-f0-9]{64}$/.test(hash) ||
+          !Number.isSafeInteger(start) ||
+          !Number.isSafeInteger(end) ||
+          start < 0 ||
+          end < start ||
+          end - start >= accountAssetLimit
+        )
+          throw new ConnectionError("invalid_request");
+        const path = `${mobileApiPrefix}/assets/download?id=${encodeURIComponent(assetId)}&incarnation=${incarnation}`;
+        return this.request<AssetChunk>(
+          account,
+          path,
+          { signal, timeoutMs: 60_000 },
+          {
+            kind: "binary",
+            range: { start, end, etag: `"sha256-${hash}"` },
+          },
+          revision,
+        );
+      },
     };
   }
 
@@ -622,7 +655,15 @@ export class ConnectionClient {
     options.beforeSend?.();
     if (asset) {
       if (!this.deps.assetTransport) throw new ConnectionError("invalid_request");
-      if (asset.kind === "binary") headers.accept = "*/*";
+      if (asset.kind === "binary") {
+        headers.accept = "*/*";
+        if (asset.range) {
+          const { start, end, etag } = asset.range;
+          headers.range = `bytes=${start}-${end}`;
+          headers["if-range"] = etag;
+          headers["accept-encoding"] = "identity";
+        }
+      }
       return exchangeAsset(this.deps.assetTransport, { ...request, asset });
     }
     return exchangeHttp(this.deps.transport, request);

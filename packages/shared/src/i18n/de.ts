@@ -3189,7 +3189,7 @@ export const de: Catalogue = {
   "automation.creationInterrupted":
     "Der Server wurde neu gestartet, bevor diese Automatisierung abgeschlossen war. Einige Aktionen wurden möglicherweise bereits ausgeführt.",
 
-  // iPad browser sign-in
+  // iPad sidebar
   "mobileSidebar.discard": "Änderung verwerfen",
   "mobileSidebar.open": "Öffnen",
   "mobileSidebar.commandUnavailable": "Auf dem iPad noch nicht verfügbar",
@@ -3211,6 +3211,49 @@ export const de: Catalogue = {
   "mobileSidebar.loadFailed": "Die Seitenleiste konnte nicht geladen werden.",
   "mobileSidebar.moveFailed": "Die Seite konnte nicht an diesen Ort verschoben werden.",
   "mobileSidebar.more": "Mehr",
+
+  // iPad offline downloads
+  "mobileDownloads.title": "Offline-Downloads",
+  "mobileDownloads.storage": "Speicher",
+  "mobileDownloads.usage": "{used} von {budget} belegt",
+  "mobileDownloads.mib": "{count} MiB",
+  "mobileDownloads.budget": "Speicherlimit in MiB",
+  "mobileDownloads.automaticBudget": "Limit automatisch festlegen",
+  "mobileDownloads.preferences": "Download-Einstellungen",
+  "mobileDownloads.automatic": "In den letzten 30 Tagen geöffnete Seiten laden",
+  "mobileDownloads.wifiOnly": "Nur über WLAN laden",
+  "mobileDownloads.pinned": "Offline verfügbar halten",
+  "mobileDownloads.add": "Bereich oder Seite offline verfügbar halten",
+  "mobileDownloads.other": "Weitere Downloads",
+  "mobileDownloads.unpin": "Nicht mehr offline verfügbar halten",
+  "mobileDownloads.remove": "Downloads entfernen",
+  "mobileDownloads.pageCount": "{ready} von {total} Seiten bereit",
+  "mobileDownloads.progress": "{used} von {total} geladen",
+  "mobileDownloads.ready": "Offline bereit",
+  "mobileDownloads.queued": "Wartet auf Download",
+  "mobileDownloads.stale": "Aktualisierung verfügbar",
+  "mobileDownloads.notDownloaded": "Nicht geladen",
+  "mobileDownloads.storageFull": "Unvollständig. Das Downloadlimit ist erreicht oder der Gerätespeicher ist voll.",
+  "mobileDownloads.objectUnavailable": "Unvollständig. Eine Datei ist auf dem Server nicht verfügbar.",
+  "mobileDownloads.sourceUnavailable": "Unvollständig. Eine referenzierte Datei oder Quellseite ist nicht verfügbar.",
+  "mobileDownloads.bodyUnavailable": "Unvollständig. Der Seiteninhalt ist offline nicht verfügbar.",
+  "mobileDownloads.integrity": "Unvollständig. Ein Download hat die Prüfung nicht bestanden.",
+  "mobileDownloads.networkError": "Unvollständig. Der Downloadserver ist nicht erreichbar.",
+  "mobileDownloads.accountPaused": "Downloads pausieren, während der Kontozugriff geprüft wird.",
+  "mobileDownloads.offlinePaused": "Downloads pausiert. Keine Verbindung.",
+  "mobileDownloads.wifiPaused": "Downloads pausiert. Warte auf WLAN.",
+  "mobileDownloads.saveError": "Die Download-Einstellungen konnten nicht gespeichert werden.",
+  "mobileDownloads.freeSpace": "Nicht genügend freier Speicher auf diesem iPad.",
+  "mobileDownloads.budgetPaused": "Downloads pausieren, weil das Speicherlimit erreicht ist.",
+  "mobileDownloads.unsent": "Diese Seite hat noch nicht gesendete Änderungen. Synchronisiere sie, bevor du die Downloads entfernst.",
+  "mobileDownloads.confirmRemove": "Die Offline-Kopie von „{title}“ von diesem iPad entfernen?",
+  "mobileDownloads.unpinHelp": "Nicht mehr offline verfügbar halten beendet Aktualisierungen für diese Auswahl. Kürzlich geöffnete Inhalte bleiben bis zum Ablauf verfügbar.",
+  "mobileDownloads.removeHelp": "Downloads entfernen gibt den Speicherplatz sofort frei.",
+  "mobileDownloads.pinnedNeeds": "Offline ausgewählte Downloads benötigen {size}.",
+  "mobileDownloads.rowAction": "{action}, {title}",
+  "mobileDownloads.more": "Weitere Downloads anzeigen",
+
+  // iPad owner sample
   "mobileSample.title": "Beispiel für den ersten Test",
   "mobileSample.intro": "Schreibe und zeichne offline. Änderungen am Beispiel bleiben auf diesem iPad.",
   "mobileSample.note": "Beispielnotiz",
@@ -3322,6 +3365,8 @@ export const de: Catalogue = {
   "mobileAccount.serverVersion": "Server {version}",
   "mobileAccount.unknownValue": "Auf einem anderen Gerät eingestellt. Diese Version unterstützt den Wert nicht.",
   "mobileAccount.updateNeeded": "Dieser Server muss aktualisiert werden, damit Einstellungen synchronisiert werden können.",
+
+  // iPad browser sign-in
   "mobileAuth.signIn": "Anmelden",
   "mobileAuth.anotherServer": "Anderer Server",
   "mobileAuth.hosted": "Weiter mit Nibloft",

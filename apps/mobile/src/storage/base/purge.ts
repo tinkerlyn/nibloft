@@ -1,9 +1,11 @@
+import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
 import { purgeSearchPage } from "./search";
 
 /** File unlinks run after commit. The caller must persist the returned hashes in the same write. */
-export function* purgePageData(tx: WriteTransaction, pageId: string, keepLocal = false): Task<string[]> {
+export function* purgePageData(tx: WriteTransaction, pageId: string, keepLocal: boolean, now: number): Task<string[]> {
   const writer = storageTransaction(tx);
+  yield* purgePageDownloads(tx, pageId, keepLocal, now);
   yield* purgeSearchPage(tx, pageId);
   yield* writer.runInternal({ table: "document_snapshots", key: pageId }, "DELETE FROM document_snapshots WHERE page_id = ?", [pageId]);
   yield* writer.runInternal({ table: "document_updates", key: pageId }, "DELETE FROM document_updates WHERE page_id = ? AND (? = 0 OR acknowledged = 1)", [
@@ -26,6 +28,7 @@ export function* purgePageData(tx: WriteTransaction, pageId: string, keepLocal =
 
 /** Strip server data while the account is fenced for terminal recovery. */
 export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
+  yield* purgeReplicaDownloads(tx);
   const writer = storageTransaction(tx);
   yield* writer.runInternal({ table: "document_snapshots" }, "DELETE FROM document_snapshots");
   yield* writer.runInternal({ table: "document_updates" }, "DELETE FROM document_updates WHERE acknowledged = 1");

@@ -298,7 +298,7 @@ export class SyncEngine {
       seen.add(page.nextCursor);
       page = await transport.snapshot(page.nextCursor, session);
     }
-    await replaceCatalog(this.replica, session, watermark, entries, reauthenticated);
+    await replaceCatalog(this.replica, session, watermark, entries, this.now(), reauthenticated);
     await finishFilePurges(this.replica);
     if (this.replica.restoredFromBackup) await this.replica.acknowledgeRestore();
   }
@@ -372,7 +372,7 @@ export class SyncEngine {
           : { state, frames };
         this.publish({ phase: "pulling" });
         const batch = await this.delta(current.state, current.frames, session);
-        const verify = await applyChanges(this.replica, session, current.frames, batch);
+        const verify = await applyChanges(this.replica, session, current.frames, batch, this.now());
         await finishFilePurges(this.replica);
         if (!verify) return 0;
         this.publish({ phase: "reset", reason: "access_changed" });

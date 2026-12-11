@@ -33,6 +33,7 @@ export const expoReplicaFiles: ReplicaFiles = {
   protect: (path, excluded) => nibloftCore.replicaProtect(path, excluded),
   create: (path, excluded) => nibloftCore.replicaCreate(path, excluded),
   size: (path) => nibloftCore.replicaSize(path),
+  fingerprint: (path) => nibloftCore.replicaFingerprint(path),
   append: (path, bytes) => nibloftCore.replicaAppend(path, bytes),
   digest: (path) => nibloftCore.replicaDigest(path),
   sync: (path) => nibloftCore.replicaSync(path),

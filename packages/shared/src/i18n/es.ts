@@ -3187,7 +3187,7 @@ export const es: Catalogue = {
   "automation.creationInterrupted":
     "El servidor se reinició antes de que terminara esta automatización. Es posible que algunas acciones ya se hayan ejecutado.",
 
-  // iPad browser sign-in
+  // iPad sidebar
   "mobileSidebar.discard": "Descartar cambio",
   "mobileSidebar.open": "Abrir",
   "mobileSidebar.commandUnavailable": "Aún no disponible en el iPad",
@@ -3209,6 +3209,49 @@ export const es: Catalogue = {
   "mobileSidebar.loadFailed": "No se pudo cargar la barra lateral.",
   "mobileSidebar.moveFailed": "No se pudo mover la página a ese lugar.",
   "mobileSidebar.more": "Más",
+
+  // iPad offline downloads
+  "mobileDownloads.title": "Descargas sin conexión",
+  "mobileDownloads.storage": "Almacenamiento",
+  "mobileDownloads.usage": "{used} en uso de {budget}",
+  "mobileDownloads.mib": "{count} MiB",
+  "mobileDownloads.budget": "Límite de almacenamiento en MiB",
+  "mobileDownloads.automaticBudget": "Fijar límite automáticamente",
+  "mobileDownloads.preferences": "Preferencias de descarga",
+  "mobileDownloads.automatic": "Descargar las páginas abiertas en los últimos 30 días",
+  "mobileDownloads.wifiOnly": "Descargar solo por Wi-Fi",
+  "mobileDownloads.pinned": "Guardado para usar sin conexión",
+  "mobileDownloads.add": "Guardar un espacio o una página sin conexión",
+  "mobileDownloads.other": "Otras descargas",
+  "mobileDownloads.unpin": "Dejar de guardar sin conexión",
+  "mobileDownloads.remove": "Quitar descargas",
+  "mobileDownloads.pageCount": "{ready} de {total} páginas listas",
+  "mobileDownloads.progress": "Descargando {used} de {total}",
+  "mobileDownloads.ready": "Lista sin conexión",
+  "mobileDownloads.queued": "En espera de descarga",
+  "mobileDownloads.stale": "Actualización disponible",
+  "mobileDownloads.notDownloaded": "Sin descargar",
+  "mobileDownloads.storageFull": "Descarga incompleta. Se ha alcanzado el límite o no queda espacio en el dispositivo.",
+  "mobileDownloads.objectUnavailable": "Descarga incompleta. Un archivo no está disponible en el servidor.",
+  "mobileDownloads.sourceUnavailable": "Descarga incompleta. Un archivo enlazado o una página de origen no están disponibles.",
+  "mobileDownloads.bodyUnavailable": "Descarga incompleta. El contenido de la página no está disponible sin conexión.",
+  "mobileDownloads.integrity": "Descarga incompleta. No se pudo verificar una descarga.",
+  "mobileDownloads.networkError": "Descarga incompleta. No se pudo acceder al servidor de descarga.",
+  "mobileDownloads.accountPaused": "Descargas en pausa mientras se verifica el acceso a la cuenta.",
+  "mobileDownloads.offlinePaused": "Descargas en pausa. Sin conexión.",
+  "mobileDownloads.wifiPaused": "Descargas en pausa. En espera de Wi-Fi.",
+  "mobileDownloads.saveError": "No se pudieron guardar las preferencias de descarga.",
+  "mobileDownloads.freeSpace": "No hay suficiente espacio libre en este iPad.",
+  "mobileDownloads.budgetPaused": "Descargas en pausa porque se ha alcanzado el límite de almacenamiento.",
+  "mobileDownloads.unsent": "Esta página tiene cambios que aún no se han enviado. Sincronízalos antes de quitar las descargas.",
+  "mobileDownloads.confirmRemove": "¿Quitar la copia sin conexión de «{title}» de este iPad?",
+  "mobileDownloads.unpinHelp": "Dejar de guardar sin conexión detiene las actualizaciones de ese elemento fijado. El contenido reciente se conserva hasta que caduque.",
+  "mobileDownloads.removeHelp": "Quitar descargas libera el espacio ahora.",
+  "mobileDownloads.pinnedNeeds": "Las descargas fijadas necesitan {size}.",
+  "mobileDownloads.rowAction": "{action}, {title}",
+  "mobileDownloads.more": "Mostrar más descargas",
+
+  // iPad owner sample
   "mobileSample.title": "Muestra para la primera prueba",
   "mobileSample.intro": "Prueba a escribir y dibujar sin conexión. Los cambios se guardan en este iPad.",
   "mobileSample.note": "Nota de muestra",
@@ -3320,6 +3363,8 @@ export const es: Catalogue = {
   "mobileAccount.serverVersion": "Servidor {version}",
   "mobileAccount.unknownValue": "Configurado en otro dispositivo. Esta versión no admite ese valor.",
   "mobileAccount.updateNeeded": "Este servidor debe actualizarse para sincronizar los ajustes.",
+
+  // iPad browser sign-in
   "mobileAuth.signIn": "Iniciar sesión",
   "mobileAuth.anotherServer": "Otro servidor",
   "mobileAuth.hosted": "Continuar con Nibloft",

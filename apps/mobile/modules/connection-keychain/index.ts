@@ -16,6 +16,8 @@ export const connectionKeychain = requireNativeModule<{
   removeCredential(key: string): Promise<void>;
   checkInput?(): string | null;
   preferredLanguages(): string[];
+  downloadFreeBytes(): number;
+  downloadNetwork(): { available: boolean; wifi: boolean };
   clock(): { elapsedMs: number; wallMs: number; bootId: string | null };
   request(
     id: string,
@@ -37,7 +39,7 @@ export const connectionKeychain = requireNativeModule<{
   ): Promise<Response | Failure>;
   pickAccountFile(mimeTypes: readonly string[]): Promise<FilePart | Failure | null>;
   cancelRequest(id: string): Promise<void>;
-  addListener(event: "connectionPathChanged", listener: (event: { available: boolean }) => void): { remove(): void };
+  addListener(event: "connectionPathChanged", listener: (event: { available: boolean; wifi: boolean }) => void): { remove(): void };
   acquireLock(key: string): Promise<string>;
   releaseLock(key: string, id: string): Promise<void>;
 }>("ConnectionKeychain");

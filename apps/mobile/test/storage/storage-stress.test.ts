@@ -325,6 +325,8 @@ describe("migrations", () => {
       { version: 6, id: 101, owner: "R02", checksum: "e384f0cbce5c563c6fe5bc7f0075199da9f6289e1b7a1c2f2b3f270f97c7d3de" },
       { version: 7, id: 102, owner: "R02", checksum: "8f7342303602afd9b6d9dcea4df1a43f710a81864013cf7cb622e3403be187ac" },
       { version: 8, id: 200, owner: "R03", checksum: "7f055ec44587e40327e1f4d2025d28ab6dc1e052fed1eb746051d66e6ba64d61" },
+      { version: 9, id: 300, owner: "R04", checksum: "12ae367a86feaf04fae302a67083592adb1c03c636f8d274b4be6b6411afb104" },
+      { version: 10, id: 301, owner: "R04", checksum: "dd6a1720a283d19e65ba6bead6ccfef5274de325c9337ae3006d8939c284e667" },
     ]);
   });
 
@@ -796,7 +798,7 @@ describe("checkpoint policy", () => {
       ...replicaMigrations,
       {
         owner: "R04" as const,
-        id: 300,
+        id: 302,
         statements: ["CREATE TABLE wal_probe(id INTEGER PRIMARY KEY, bytes BLOB)"],
       },
     ];

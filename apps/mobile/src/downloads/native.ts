@@ -1,0 +1,113 @@
+import { CryptoDigestAlgorithm, digest } from "expo-crypto";
+import { AppState } from "react-native";
+import { connectionKeychain } from "../../modules/connection-keychain";
+import { connection } from "../connection/runtime";
+import { accountKey, type AccountIdentity } from "../connection/types";
+import { expoReplicaFiles, replicaStorage } from "../storage/expo";
+import { getRecoverySnapshot, openAccountSync, subscribeRecovery } from "../sync/native";
+import { DownloadQueue } from "./queue";
+import { downloadWire } from "./wire";
+
+const running = new Map<string, { users: Set<(queue?: DownloadQueue) => void>; stop: () => void; queue?: DownloadQueue }>();
+
+export function observeAccountDownloads(identity: AccountIdentity, update: (queue?: DownloadQueue) => void) {
+  const key = accountKey(identity);
+  let current = running.get(key);
+  if (!current) {
+    const users = new Set<(queue?: DownloadQueue) => void>();
+    const networkFor = ({ available, wifi }: ReturnType<typeof connectionKeychain.downloadNetwork>): "offline" | "metered" | "wifi" =>
+      available ? (wifi ? "wifi" : "metered") : "offline";
+    let network = networkFor(connectionKeychain.downloadNetwork());
+    let active = AppState.currentState !== "background";
+    let stopped = false;
+    let opening = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const allowed = () => {
+      const account = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === key);
+      return (
+        !!account &&
+        !account.recoveryPending &&
+        !["signed_out", "needs_sign_in", "server_identity_changed", "upgrade_required"].includes(account.state) &&
+        !getRecoverySnapshot().some((entry) => accountKey(entry.identity) === key)
+      );
+    };
+    const check = () => {
+      if (stopped) return;
+      if (!allowed()) {
+        if (entry.queue) {
+          entry.queue.stop();
+          entry.queue = undefined;
+          for (const user of users) user();
+        }
+        return;
+      }
+      if (entry.queue || opening) return;
+      clearTimeout(retry);
+      opening = true;
+      void openAccountSync(identity)
+        .then(() => replicaStorage.open({ canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId }))
+        .then((replica) => {
+          if (stopped || !allowed()) return;
+          const queue = new DownloadQueue(replica, {
+            wire: downloadWire(connection, identity, [], undefined, async (bytes) =>
+              Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new Uint8Array(bytes))), (byte) => byte.toString(16).padStart(2, "0")).join(
+                "",
+              ),
+            ),
+            now: Date.now,
+            freeBytes: async () => connectionKeychain.downloadFreeBytes(),
+            randomId: expoReplicaFiles.randomId,
+            digest: expoReplicaFiles.digest,
+            fingerprint: expoReplicaFiles.fingerprint,
+            network: () => (active ? network : "offline"),
+            account: allowed,
+          });
+          entry.queue = queue;
+          for (const user of users) user(queue);
+          queue.wake();
+        })
+        .catch(() => {
+          if (!stopped && allowed()) retry = setTimeout(check, 3_000);
+        })
+        .finally(() => {
+          opening = false;
+        });
+    };
+    const unsubscribe = connection.subscribe(check);
+    const recovery = subscribeRecovery(check);
+    const path = connectionKeychain.addListener("connectionPathChanged", (state) => {
+      network = networkFor(state);
+      entry.queue?.environmentChanged();
+    });
+    const app = AppState.addEventListener("change", (state) => {
+      active = state === "active";
+      entry.queue?.environmentChanged();
+      if (active) check();
+    });
+    const entry = {
+      users,
+      queue: undefined as DownloadQueue | undefined,
+      stop: () => {
+        stopped = true;
+        clearTimeout(retry);
+        entry.queue?.stop();
+        unsubscribe();
+        recovery();
+        path.remove();
+        app.remove();
+      },
+    };
+    current = entry;
+    running.set(key, entry);
+    check();
+  }
+  current.users.add(update);
+  update(current.queue);
+  return () => {
+    current.users.delete(update);
+    if (!current.users.size) {
+      current.stop();
+      running.delete(key);
+    }
+  };
+}

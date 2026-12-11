@@ -3,11 +3,12 @@ import { assertActive, isRedirect, type WireRequest, type WireResponse } from ".
 
 export const accountAssetLimit = 2 * 1024 * 1024;
 export type AccountAsset = { base64: string; contentType: string };
+export type AssetChunk = AccountAsset & { contentRange?: string };
 export type AccountAssetFile = AccountAsset & { filename: string };
 export type AccountMultipart = { file: AccountAssetFile; fields?: Readonly<Record<string, string>> };
-export type AssetOperation = { kind: "binary" } | { kind: "multipart"; upload: AccountMultipart };
+export type AssetOperation = { kind: "binary"; range?: { start: number; end: number; etag: string } } | { kind: "multipart"; upload: AccountMultipart };
 export type AssetRequest = WireRequest & { asset: AssetOperation };
-export type AssetResponse = WireResponse & { asset?: AccountAsset };
+export type AssetResponse = WireResponse & { asset?: AssetChunk };
 export type AssetTransport = (request: AssetRequest) => Promise<AssetResponse>;
 
 function decodedSize(base64: string) {

@@ -1,0 +1,101 @@
+import { expect, it } from "vitest";
+import { downloadWire } from "../../src/downloads/wire";
+import { DownloadFailure } from "../../src/downloads/wire";
+
+const size = 3 * 1024 * 1024 + 7;
+const file = Buffer.alloc(size, 5);
+const asset = { id: "a1", hash: "f".repeat(64), size, reason: null };
+const request = { pageId: "p", generation: "b".repeat(32), signal: new AbortController().signal };
+type Reply = { status: number; data?: { base64: string; contentType: string; contentRange?: string }; notModified?: boolean };
+function wireWith(reply: (start: number, end: number) => Reply) {
+  const account = {
+    request: async () => ({ status: 200, data: null }),
+    readAssetChunk: async (_id: string, _inc: string, start: number, end: number) => reply(start, end),
+  };
+  return downloadWire({ pinAccount: async () => account } as never, { issuer: "https://x", instanceId: "a".repeat(32), userId: "u" } as never);
+}
+const b64 = (b: Buffer) => b.toString("base64");
+
+it("206 with the right range is accepted", async () => {
+  const w = wireWith((s, e) => ({ status: 206, data: { base64: b64(file.subarray(s, e + 1)), contentType: "x", contentRange: `bytes ${s}-${e}/${size}` } }));
+  const r = await w.chunk(request, asset, 1024 ** 2, 1024 ** 2);
+  expect(r.restart).toBe(false);
+  expect(r.bytes.length).toBe(1024 ** 2);
+});
+
+it("206 whose total differs from the manifest size is rejected", async () => {
+  const w = wireWith((s, e) => ({
+    status: 206,
+    data: { base64: b64(file.subarray(s, e + 1)), contentType: "x", contentRange: `bytes ${s}-${e}/${size + 1}` },
+  }));
+  await expect(w.chunk(request, asset, 0, 1024 ** 2)).rejects.toBeInstanceOf(DownloadFailure);
+});
+
+it("206 for a different range than asked is rejected", async () => {
+  const w = wireWith((s, e) => ({
+    status: 206,
+    data: { base64: b64(file.subarray(s + 1, e + 2)), contentType: "x", contentRange: `bytes ${s + 1}-${e + 1}/${size}` },
+  }));
+  await expect(w.chunk(request, asset, 0, 1024 ** 2)).rejects.toBeInstanceOf(DownloadFailure);
+});
+
+it("200 with a short body (server ignored Range on a smaller replacement) is rejected", async () => {
+  const w = wireWith(() => ({ status: 200, data: { base64: b64(file.subarray(0, 1024 ** 2)), contentType: "x" } }));
+  await expect(w.chunk(request, asset, 1024 ** 2, 1024 ** 2)).rejects.toBeInstanceOf(DownloadFailure);
+});
+
+it("200 with a whole small file at offset 0 is used as a restart-free full body", async () => {
+  const small = Buffer.alloc(100, 1);
+  const smallAsset = { ...asset, size: 100 };
+  const w = wireWith(() => ({ status: 200, data: { base64: b64(small), contentType: "x" } }));
+  const r = await w.chunk(request, smallAsset, 0, 100);
+  expect(r).toMatchObject({ restart: false });
+});
+
+it("304 / notModified is rejected", async () => {
+  const w = wireWith(() => ({ status: 304, notModified: true }));
+  await expect(w.chunk(request, asset, 0, 1024 ** 2)).rejects.toBeInstanceOf(DownloadFailure);
+});
+
+import { Doc, encodeStateAsUpdate, encodeStateVector } from "yjs";
+import { hash } from "./fixtures";
+const identity = { issuer: "https://download.example", instanceId: "a".repeat(32), userId: "u" };
+function jsonWire(json: unknown) {
+  return downloadWire({ pinAccount: async () => ({ request: async () => ({ status: 200, data: json }) }) } as never, identity, [], undefined, async (bytes) =>
+    hash(bytes),
+  );
+}
+
+it.each(["id", "incarnation", "stateVector", "revision"] as const)("rejects an incorrect Document snapshot %s", async (field) => {
+  const doc = new Doc();
+  doc.getXmlFragment("default");
+  const bytes = encodeStateAsUpdate(doc);
+  const snapshot = {
+    id: request.pageId,
+    incarnation: request.generation,
+    sequence: "1",
+    revision: hash(bytes),
+    update: Buffer.from(bytes).toString("base64url"),
+    stateVector: Buffer.from(encodeStateVector(doc)).toString("base64url"),
+  };
+  doc.destroy();
+  await expect(jsonWire(snapshot).bodies.get("document")!.fetch(request)).resolves.toMatchObject({ version: "1" });
+  snapshot[field] = { id: "incorrect", incarnation: "c".repeat(32), stateVector: "AQ", revision: "0".repeat(64) }[field];
+  await expect(jsonWire(snapshot).bodies.get("document")!.fetch(request)).rejects.toBeInstanceOf(DownloadFailure);
+});
+
+it("rejects an asset manifest with backwards or duplicate IDs", async () => {
+  const asset = { id: "f", size: 12, sha256: "a".repeat(64), mediaType: "text/plain", filename: "file.txt", downloadUrl: "/download" };
+  for (const id of ["e", "f"]) {
+    const wire = jsonWire({ incarnation: request.generation, pages: [{ pageId: request.pageId, assets: [asset, { ...asset, id }], nextAfter: null }] });
+    await expect(wire.manifest(request)).rejects.toBeInstanceOf(DownloadFailure);
+  }
+});
+
+it.each([
+  { changed: [{ id: "outside", sequence: "2" }], unavailable: [] },
+  { changed: [{ id: "p", sequence: "2" }], unavailable: ["p"] },
+])("rejects a change set that leaves the requested ID set", async (result) => {
+  const wire = jsonWire({ ...result, incarnation: request.generation });
+  await expect(wire.changes(request.generation, [{ id: request.pageId, sequence: "1" }], request.signal)).rejects.toBeInstanceOf(DownloadFailure);
+});

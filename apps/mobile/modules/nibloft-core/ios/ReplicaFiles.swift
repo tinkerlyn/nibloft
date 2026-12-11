@@ -72,6 +72,18 @@ enum ReplicaFiles {
     try FileManager.default.contentsOfDirectory(atPath: path)
   }
 
+  static func fingerprint(_ path: String) throws -> [String: Any] {
+    var info = stat()
+    if lstat(path, &info) != 0 { throw posix() }
+    guard (info.st_mode & S_IFMT) == S_IFREG else { throw failure("Expected a regular replica original") }
+    return [
+      "size": Int(info.st_size),
+      "modified": "\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)",
+      "changed": "\(info.st_ctimespec.tv_sec):\(info.st_ctimespec.tv_nsec)",
+      "inode": "\(info.st_dev):\(info.st_ino)",
+    ]
+  }
+
   static func size(_ path: String) throws -> Int {
     var info = stat()
     if stat(path, &info) != 0 { throw posix() }

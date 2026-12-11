@@ -1,3 +1,5 @@
+import { downloadRecheckMigration } from "../downloads/recheck-migration";
+import { downloadsMigration } from "../downloads/migration";
 import { preferencesMigration, preferenceRecoveryMigration } from "../account/preferences/migration";
 import { sidebarRevisionMigration } from "../sidebar/migration";
 import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration } from "../sync/migrations";
@@ -35,6 +37,8 @@ export const replicaMigrations: readonly Migration[] = [
   syncRecoveryMigration,
   syncReauthorizationMigration,
   sidebarRevisionMigration,
+  downloadsMigration,
+  downloadRecheckMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

@@ -1,5 +1,6 @@
 import { authoredStages } from "./recovery";
 import { holdBlob, type BlobHold } from "./base/blobs";
+import type { FileFingerprint } from "./driver";
 import type { Binding, ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
 import { accountLayout, child, databaseName, originalHash, stagingId } from "./layout";
@@ -395,11 +396,16 @@ export class Replica {
     );
   }
 
-  async createStaging({ authored = false }: { authored?: boolean } = {}): Promise<string> {
+  async createStaging({ authored = false, resumeId }: { authored?: boolean; resumeId?: string } = {}): Promise<string> {
+    if (authored && resumeId) throw new TypeError("Only download stages can be resumed here.");
     return this.#blob(() =>
       this.#file(async () => {
-        const id = this.#files.randomId();
-        await this.#files.create(this.#stage(id), true);
+        const id = resumeId ?? this.#files.randomId();
+        const path = this.#stage(id);
+        if (resumeId && (await this.#files.exists(this.#authoredStage(id)))) {
+          throw new ReplicaError("pending-work", "An authored stage cannot resume a download.");
+        }
+        if (!resumeId || !(await this.#files.exists(path))) await this.#files.create(path, true);
         if (authored) await this.#files.create(this.#authoredStage(id), true);
         return id;
       }),
@@ -505,7 +511,7 @@ export class Replica {
     }
   }
 
-  async publishBlob(id: string, manifest: BlobManifest): Promise<void> {
+  async publishBlob(id: string, manifest: BlobManifest, commit?: (tx: WriteTransaction, fingerprint?: FileFingerprint) => Task<void>): Promise<void> {
     const staged = this.#stage(id);
     const { hash, size, owner, pendingUploadId, hold } = manifest;
     const original = this.#original(hash);
@@ -520,11 +526,11 @@ export class Replica {
           [owner, hash],
         ),
       );
-      const hasStage = await this.#file(async () => {
+      const { hasStage, fingerprint } = await this.#file(async () => {
         if (row && row.size !== size) throw new ReplicaError("blob-integrity", "The saved original has a different size.");
         const hasOriginal = await this.#files.exists(original);
         const hasStage = await this.#files.exists(staged);
-        if (!hasStage && (!hasOriginal || !row?.owned)) throw new ReplicaError("blob-integrity", "The staged original is missing.");
+        if (!hasStage && (!hasOriginal || (!row?.owned && !(commit && row)))) throw new ReplicaError("blob-integrity", "The staged original is missing.");
         if (hasStage) {
           const marker = this.#authoredStage(id);
           if (pendingUploadId && !(await this.#files.exists(marker))) await this.#files.create(marker, true);
@@ -532,21 +538,24 @@ export class Replica {
             throw new ReplicaError("pending-work", "Publishing an authored stage requires a pending upload ID.");
           }
         }
-        for (const path of [hasStage && staged, hasOriginal && original]) {
-          if (!path) continue;
-          const verified = await this.#files.digest(path);
-          if (verified.hash !== hash || verified.size !== size) {
-            throw new ReplicaError("blob-integrity", "The original does not match the advertised digest and size.");
-          }
+        const arrived = hasStage ? await this.#files.digest(staged) : undefined;
+        if (arrived && (arrived.hash !== hash || arrived.size !== size)) {
+          throw new ReplicaError("blob-integrity", "The stage does not match the advertised digest and size.");
+        }
+        const existing = hasOriginal ? await this.#files.digest(original) : undefined;
+        const replace = existing && (existing.hash !== hash || existing.size !== size);
+        if (replace && !(commit && arrived)) {
+          throw new ReplicaError("blob-integrity", "The original does not match the advertised digest and size.");
         }
         if (hasStage) await this.#files.sync(staged);
-        if (!hasOriginal) {
+        if (!hasOriginal || replace) {
           const temporary = child(this.#layout.staging, `.${id}.publish`);
           await this.#files.remove(temporary);
           // Keep the staging inode until the registry and ownership commit. APFS
           // clones share blocks, so a failed publication retains the only input.
           await this.#files.copy(staged, temporary, true);
-          await this.#files.move(temporary, original);
+          if (replace) await this.#files.replace(temporary, original);
+          else await this.#files.move(temporary, original);
         }
         if (pendingUploadId || row?.backed_up) {
           const marker = child(this.#layout.authored, hash);
@@ -555,10 +564,11 @@ export class Replica {
         await this.#files.protect(original, !(pendingUploadId || row?.backed_up));
         await this.#files.sync(original);
         await this.#files.sync(this.#layout.originals);
-        return hasStage;
+        return { hasStage, fingerprint: commit ? await this.#files.fingerprint?.(original) : undefined };
       });
       await this.#enqueue(this.#writes, () =>
         this.#write(function* (tx) {
+          if (commit) yield* commit(tx, fingerprint);
           const writer = storageTransaction(tx);
           yield* writer.runInternal(
             { table: "replica_blobs", key: hash },

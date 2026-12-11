@@ -15,6 +15,8 @@ export interface SqlDriver {
   version(directory: string): Promise<number>;
 }
 
+export type FileFingerprint = { size: number; modified: string; changed: string; inode: string };
+
 export interface ReplicaFiles {
   root(): Promise<string>;
   mkdir(path: string, excluded: boolean): Promise<void>;
@@ -31,6 +33,7 @@ export interface ReplicaFiles {
   create(path: string, excluded: boolean): Promise<void>;
   append(path: string, bytes: Uint8Array): Promise<void>;
   size(path: string): Promise<number>;
+  fingerprint?(path: string): Promise<FileFingerprint>;
   digest(path: string): Promise<{ hash: string; size: number }>;
   sync(path: string): Promise<void>;
   /** A process-wide lease held across JS runtimes. Runtime invalidation and process death release it. */

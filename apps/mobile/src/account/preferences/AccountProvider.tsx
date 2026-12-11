@@ -4,6 +4,7 @@ import { connectionKeychain } from "../../../modules/connection-keychain";
 import { accountKey, profileKey, useConnectionSnapshot, type AccountIdentity, type AccountConnection, type ConnectionErrorCode } from "../../connection";
 import type { ProfileConnection } from "../../connection/types";
 import { matchLocale, setDateOrder, setLocaleResolver } from "../../reuse/i18n";
+import { DownloadsProvider } from "../../downloads/context";
 import type { Scheme } from "../../design/tokens";
 import { accountFormatting, initialPreferences } from "./model";
 import { emptyPreferenceView, PreferenceSession, readAccountSelection, saveAccountSelection, subscribeEmpty } from "./runtime";
@@ -126,7 +127,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   return (
     <AccountContext.Provider value={{ ready: ready && selected !== undefined, startupError, accounts: available, account, profile, select, session, view }}>
-      <PresentationContext.Provider value={presentation}>{children}</PresentationContext.Provider>
+      <PresentationContext.Provider value={presentation}>
+        <DownloadsProvider identity={account?.identity}>{children}</DownloadsProvider>
+      </PresentationContext.Provider>
     </AccountContext.Provider>
   );
 }

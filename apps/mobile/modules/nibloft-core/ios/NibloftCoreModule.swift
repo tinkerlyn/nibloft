@@ -41,6 +41,9 @@ public final class NibloftCoreModule: Module {
     AsyncFunction("replicaCreate") { [replicaLeases] (path: String, excluded: Bool) in
       try replicaLeases.perform { try ReplicaFiles.create(path, excluded) }
     }.runOnQueue(replicaFileQueue)
+    AsyncFunction("replicaFingerprint") { [replicaLeases] (path: String) in
+      try replicaLeases.perform { try ReplicaFiles.fingerprint(path) }
+    }.runOnQueue(replicaFileQueue)
     AsyncFunction("replicaSize") { [replicaLeases] (path: String) in try replicaLeases.perform { try ReplicaFiles.size(path) } }.runOnQueue(replicaFileQueue)
     AsyncFunction("replicaAppend") { [replicaLeases] (path: String, data: Data) in try replicaLeases.perform { try ReplicaFiles.append(path, data) } }.runOnQueue(replicaFileQueue)
     AsyncFunction("replicaDigest") { [replicaLeases] (path: String) in try replicaLeases.perform { try ReplicaFiles.digest(path) } }.runOnQueue(replicaFileQueue)

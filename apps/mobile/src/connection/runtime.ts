@@ -89,7 +89,9 @@ const assetTransport: AssetTransport = async (request) => {
   const { base64, ...response } = await nativeRequest<WireResponse & { base64?: string }>(request, (id) =>
     connectionKeychain.requestBinary(id, url, headers, timeoutMs),
   );
-  return base64 === undefined ? response : { ...response, asset: { base64, contentType: response.headers["content-type"] ?? "" } };
+  return base64 === undefined
+    ? response
+    : { ...response, asset: { base64, contentType: response.headers["content-type"] ?? "", contentRange: response.headers["content-range"] } };
 };
 
 export const nativeConnectionCrypto = {

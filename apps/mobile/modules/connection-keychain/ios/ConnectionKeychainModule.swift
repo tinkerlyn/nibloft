@@ -12,6 +12,13 @@ public final class ConnectionKeychainModule: Module {
   private var picker: AccountFilePicker?
   private var monitor: NWPathMonitor?
 
+  private static func downloadPath(_ path: NWPath?) -> [String: Bool] {
+    guard let path, path.status == .satisfied else { return ["available": false, "wifi": false] }
+    let unmetered = (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
+      && !path.isExpensive && !path.isConstrained
+    return ["available": true, "wifi": unmetered]
+  }
+
   public func definition() -> ModuleDefinition {
     Name("ConnectionKeychain")
     Events("connectionPathChanged")
@@ -20,7 +27,7 @@ public final class ConnectionKeychainModule: Module {
         guard self.monitor == nil else { return }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-          self?.sendEvent("connectionPathChanged", ["available": path.status == .satisfied])
+          self?.sendEvent("connectionPathChanged", Self.downloadPath(path))
         }
         self.monitor = monitor
         monitor.start(queue: Self.queue)
@@ -36,6 +43,14 @@ public final class ConnectionKeychainModule: Module {
     AsyncFunction("writeCredential") { (key: String, value: String) in try self.storage.write(key, value) }.runOnQueue(Self.queue)
     AsyncFunction("removeCredential") { (key: String) in try self.storage.remove(key) }.runOnQueue(Self.queue)
     Function("preferredLanguages") { Locale.preferredLanguages }
+    Function("downloadNetwork") {
+      Self.queue.sync { Self.downloadPath(self.monitor?.currentPath) }
+    }
+    Function("downloadFreeBytes") { () -> Double in
+      let path = URL(fileURLWithPath: NSHomeDirectory())
+      let values = try? path.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+      return Double(values?.volumeAvailableCapacity ?? 0)
+    }
     Function("clock") { ConnectionClock.read() }
 #if targetEnvironment(simulator)
     Function("checkInput") { () -> String? in
