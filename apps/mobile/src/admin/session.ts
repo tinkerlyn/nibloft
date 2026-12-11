@@ -24,9 +24,13 @@ export function isAdminRefusal(error: unknown): error is ConnectionError {
   );
 }
 
+export const adminReadLifetimeMs = 5 * 60_000;
+
 /** Last reads and unresolved checks for this account's settings screen. Never stores issued credentials. */
 export class AdminMemory {
   private readonly resources = new Map<string, AdminResource<unknown, unknown>>();
+  private readonly listeners = new Set<() => void>();
+  private expiry?: ReturnType<typeof setTimeout>;
 
   resource<T, Check = AdminCheck<T>>(id: string): AdminResource<T, Check> {
     let resource = this.resources.get(id);
@@ -37,11 +41,31 @@ export class AdminMemory {
     return resource as AdminResource<T, Check>;
   }
 
+  hasReads() {
+    return this.expiry !== undefined;
+  }
+
+  retainReads() {
+    this.expiry ??= setTimeout(() => this.clearReads(), adminReadLifetimeMs);
+  }
+
+  onClear = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  clearReads() {
+    clearTimeout(this.expiry);
+    this.expiry = undefined;
+    for (const resource of this.resources.values()) resource.snapshot = undefined;
+    for (const listener of this.listeners) listener();
+  }
+
   clear() {
-    for (const resource of this.resources.values()) {
-      resource.snapshot = undefined;
-      resource.check = undefined;
-    }
+    this.clearReads();
+    for (const resource of this.resources.values()) resource.check = undefined;
     this.resources.clear();
   }
 }
@@ -51,6 +75,7 @@ export class AdminSession {
   private readonly lifetime = new AbortController();
   private readonly listeners = new Set<() => void>();
   private busy = false;
+  private confirmLeave?: (leave: () => void) => void;
   readonly request: AccountRequest;
   readonly getSmallAsset: AssetClient["getSmallAsset"];
   readonly postSmallAsset: AssetClient["postSmallAsset"];
@@ -113,6 +138,26 @@ export class AdminSession {
   };
 
   isBusy = () => this.busy;
+  isLeaveProtected = () => !!this.confirmLeave;
+
+  protectLeave(confirm: (leave: () => void) => void) {
+    this.confirmLeave = confirm;
+    this.notify();
+    return () => {
+      if (this.confirmLeave !== confirm) return;
+      this.confirmLeave = undefined;
+      this.notify();
+    };
+  }
+
+  leave = (leave: () => void) => {
+    if (this.signal.aborted || this.isBusy()) return;
+    if (this.confirmLeave)
+      this.confirmLeave(() => {
+        if (!this.signal.aborted && !this.isBusy()) leave();
+      });
+    else leave();
+  };
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -132,6 +177,10 @@ export class AdminSession {
 
   private setBusy(busy: boolean) {
     this.busy = busy;
+    this.notify();
+  }
+
+  private notify() {
     for (const listener of this.listeners) listener();
   }
 }

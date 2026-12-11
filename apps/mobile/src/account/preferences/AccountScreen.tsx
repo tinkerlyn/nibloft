@@ -7,7 +7,6 @@ import { AccessibilityInfo, KeyboardAvoidingView, Linking, ScrollView, StyleShee
 import { SafeAreaView } from "react-native-safe-area-context";
 import { nibloftAbout } from "../../../modules/nibloft-about";
 import { AdministrationEntry } from "../../admin/AdministrationEntry";
-import { mayOpenAdministration } from "../../admin/session";
 import { accountKey, connection, ConnectionError, type AccountIdentity } from "../../connection";
 import { record } from "../../connection/errors";
 import { NotificationSettings } from "../../notifications/NotificationSettings";
@@ -223,9 +222,7 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
         </View>
       )}
       <ProfileSection key={authorization} identity={identity} online={online && focused} onProfile={setProfile} />
-      {discovered && mayOpenAdministration(profile?.role, identity, discovered.profile) && (
-        <AdministrationEntry key={authorization} identity={identity} profile={discovered.profile} online={online} />
-      )}
+      {discovered && <AdministrationEntry key={authorization} identity={identity} profile={discovered.profile} online={online} />}
       {showAccountSpaces(account) && (
         <>
           <View style={controlStyles.actions}>

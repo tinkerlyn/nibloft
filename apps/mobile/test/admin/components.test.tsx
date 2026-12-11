@@ -13,6 +13,8 @@ const ui = vi.hoisted(() => ({
   slots: [] as unknown[],
   cursor: 0,
   values: new Map<string, unknown>(),
+  latest: new Map<string, unknown>(),
+  alert: vi.fn(),
   change: vi.fn(),
   load: vi.fn(),
   share: vi.fn().mockResolvedValue({}),
@@ -24,6 +26,7 @@ vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useMemo: (make: () => unknown) => make(),
   useCallback: (callback: unknown) => callback,
+  useLayoutEffect: (effect: () => void) => effect(),
   useState: (initial: unknown) => {
     const key = ui.cursor++;
     if (!(key in ui.slots)) ui.slots[key] = initial;
@@ -37,6 +40,7 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("react-native", () => ({
   Share: { share: ui.share },
+  Alert: { alert: ui.alert },
   View: "View",
 }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ t: tIn.bind(null, "en") }) }));
@@ -68,7 +72,17 @@ vi.mock("../../src/admin/resource", () => ({
   useAdminChange: ({ online }: AdminSectionProps) => ({ change: ui.change, disabled: !online }),
   useAdminResource: (_session: AdminSession, _online: boolean, key: string) => {
     const snapshot = ui.snapshot ? { at: 1, value: ui.values.get(key) } : undefined;
-    return { snapshot, resource: { snapshot }, loading: false, load: ui.load };
+    return {
+      snapshot,
+      resource: {
+        get snapshot() {
+          if (!ui.latest.has(key)) return snapshot;
+          return { value: ui.latest.get(key), at: 2 };
+        },
+      },
+      loading: false,
+      load: ui.load,
+    };
   },
 }));
 
@@ -153,6 +167,7 @@ beforeEach(() => {
     ],
   ]);
   ui.snapshot = true;
+  ui.latest.clear();
   vi.clearAllMocks();
 });
 
@@ -194,7 +209,12 @@ it("shows the invitation secret once, exposes copy and share, and clears it on D
   expect(issued.element("CopySecret")).toMatchObject({ value: url });
   issued.button("Share link")?.onPress?.();
   expect(ui.share).toHaveBeenCalledExactlyOnceWith({ url });
+  await Promise.resolve();
+  await Promise.resolve();
   issued.button("Done")?.onPress?.();
+  expect(ui.alert).toHaveBeenCalledWith("Discard link", expect.stringContaining("retrieve it again"), expect.any(Array));
+  expect(render(Invitations).text).toContain(url);
+  ui.alert.mock.calls[0][2][1].onPress();
   expect(render(Invitations).text).not.toContain(url);
   expect(render(Invitations, false).button("Revoke · guest@example.test")?.disabled).toBe(true);
 });
@@ -221,4 +241,30 @@ it("shows a loaded audit page and carries its applied filters and cursor into th
   const offline = render(AuditLog, false, request);
   expect(offline.button("Export as CSV")?.disabled).toBe(true);
   expect(offline.button("Show more")?.disabled).toBe(true);
+});
+
+it("checks a stale membership row again before dispatch", () => {
+  const view = render(Accounts);
+  view.button("Enable · Colleague")?.onPress?.();
+  const preflight = ui.change.mock.calls[0][3];
+  expect(preflight()).toBe(true);
+  ui.latest.set("accounts", [me, { ...member, disabled: false }]);
+  expect(preflight()).toBe(false);
+  ui.latest.set("accounts", [me, { ...member, role: "admin" }]);
+  expect(preflight()).toBe(false);
+  ui.latest.set("accounts", [me]);
+  expect(preflight()).toBe(false);
+});
+
+it("warns that disabling signs the account out and confirms changing the current administrator's role", () => {
+  ui.values.set("accounts", [me, { ...member, disabled: false, role: "admin" }]);
+  const view = render(Accounts);
+  view.button("Disable · Colleague")?.onPress?.();
+  view.button("Make a member · Admin")?.onPress?.();
+  expect(ui.confirm.mock.calls[0].slice(0, 2)).toEqual(["Disable", "Disable Colleague and sign them out of their active sessions?"]);
+  expect(ui.confirm.mock.calls[1].slice(0, 2)).toEqual(["Make a member", "Change your role to member? You’ll lose access to Administration."]);
+  expect(ui.change).not.toHaveBeenCalled();
+  ui.confirm.mock.calls[0][2]();
+  ui.confirm.mock.calls[1][2]();
+  expect(ui.change).toHaveBeenCalledTimes(2);
 });

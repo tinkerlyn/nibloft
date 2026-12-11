@@ -1,11 +1,16 @@
 import "./src/runtime/install";
 import { registerRootComponent } from "expo";
 import { AppState } from "react-native";
+import { removeAbandonedAuditExports } from "./src/admin/audit/share";
 import { MobileApp } from "./src/navigation/MobileApp";
 import { ReplicaError } from "./src/storage/errors";
-import { replicaStorage } from "./src/storage/expo";
+import { expoReplicaFiles, replicaStorage } from "./src/storage/expo";
 
 registerRootComponent(MobileApp);
+
+void removeAbandonedAuditExports(expoReplicaFiles).catch(() => {
+  console.warn("Audit export cleanup deferred");
+});
 
 function recoverReplicaDeletions() {
   void replicaStorage

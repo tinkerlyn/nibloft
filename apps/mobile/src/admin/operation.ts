@@ -15,7 +15,12 @@ function couldHaveChanged(error: unknown) {
   return delivery === "unknown" || ["offline", "timeout", "tls", "cancelled", "malformed"].includes(error.code);
 }
 
-export async function writeAdmin<T>(session: AdminSession, stepUp: AdminStepUp, write: AdminWrite<T>): Promise<Result<T>> {
+export async function writeAdmin<T>(
+  session: AdminSession,
+  stepUp: AdminStepUp,
+  write: AdminWrite<T>,
+  dispatched: (possible: boolean) => void = () => {},
+): Promise<Result<T>> {
   let uncertain = false;
   try {
     session.assertOnline();
@@ -27,9 +32,11 @@ export async function writeAdmin<T>(session: AdminSession, stepUp: AdminStepUp, 
           return await write(request, signal, () => {
             session.assertOnline();
             sent = true;
+            dispatched(true);
           });
         } catch (error) {
           uncertain = sent && couldHaveChanged(error);
+          if (!uncertain) dispatched(false);
           throw error;
         }
       },

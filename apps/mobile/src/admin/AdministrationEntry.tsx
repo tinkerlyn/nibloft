@@ -1,5 +1,5 @@
 import { useIsFocused } from "@react-navigation/native";
-import { useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from "react";
 import { AppState, findNodeHandle, View } from "react-native";
 import { browserAuth } from "../../modules/browser-auth";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
@@ -18,89 +18,160 @@ import { withStepUp } from "../security/stepUp";
 import { AdminFeedback, Handoff, adminError } from "./AdminUI";
 import { useAdminBusy } from "./resource";
 import { adminSections, type AdminStepUp } from "./sections";
-import { AdminMemory, AdminSession } from "./session";
+import { AdminMemory, AdminSession, mayOpenAdministration } from "./session";
 
-export function AdministrationEntry({ identity, profile, online }: { identity: AccountIdentity; profile: ServerProfile; online: boolean }) {
+const roleProbeIntervalMs = 10_000;
+
+type EntryProps = { identity: AccountIdentity; profile: ServerProfile; online: boolean };
+
+export function AdministrationEntry(props: EntryProps) {
+  return <AccountAdministration key={accountKey(props.identity)} {...props} />;
+}
+
+function AccountAdministration({ identity, profile, online }: EntryProps) {
   const { t } = useAccountPresentation();
   const focused = useIsFocused();
   const [open, setOpen] = useState(false);
   const [memory] = useState(() => new AdminMemory());
   const [checking, setChecking] = useState(false);
-  const [revoked, setRevoked] = useState(false);
+  const [administrator, setAdministrator] = useState(false);
+  const [active, setActive] = useState(AppState.currentState !== "background");
   const [notice, setNotice] = useState<string>();
   const check = useRef<AbortController | null>(null);
+  const nextProbe = useRef(0);
   const key = accountKey(identity);
+  const ownProfile = useMemo(() => profileApi(connection.forAccount(identity), identity), [key]);
+  const serverMatches = mayOpenAdministration("admin", identity, profile);
+
+  const close = useCallback(() => setOpen(false), []);
+  const abortCheck = useCallback(() => {
+    check.current?.abort();
+    check.current = null;
+    setChecking(false);
+  }, []);
 
   useLayoutEffect(() => {
     const stop = connection.subscribeAuthorization((account) => {
       if (accountKey(account) !== key) return;
-      check.current?.abort();
+      abortCheck();
       memory.clear();
-      setOpen(false);
-      setRevoked(true);
+      setAdministrator(false);
+    });
+    const unsub = memory.onClear(close);
+    const app = AppState.addEventListener("change", (state) => {
+      if (state === "background") {
+        abortCheck();
+        memory.clearReads();
+        setActive(false);
+      } else if (state === "active") setActive(true);
     });
     return () => {
       stop();
+      unsub();
+      app.remove();
       check.current?.abort();
       memory.clear();
     };
-  }, [key, memory]);
-  useLayoutEffect(() => {
-    if (focused) return;
-    check.current?.abort();
-    check.current = null;
-    setChecking(false);
-    setOpen(false);
-  }, [focused]);
+  }, [key, memory, close, abortCheck]);
 
-  async function enter() {
-    if (!focused || revoked || check.current) return;
-    setNotice(undefined);
-    if (!online) {
-      setOpen(true);
+  function openSheet() {
+    memory.retainReads();
+    setOpen(true);
+  }
+
+  const verify = useCallback(
+    async (enter = false) => {
+      if (!active || !focused || check.current || (!enter && Date.now() < nextProbe.current)) return;
+      if (!online) {
+        if (enter) {
+          memory.retainReads();
+          setOpen(true);
+        }
+        return;
+      }
+      nextProbe.current = Date.now() + roleProbeIntervalMs;
+      const controller = new AbortController();
+      check.current = controller;
+      setChecking(enter);
+      try {
+        const me = await ownProfile.read(controller.signal);
+        assertActive(controller.signal);
+        const admin = serverMatches && me.role === "admin";
+        setAdministrator(admin);
+        if (admin) {
+          setNotice(undefined);
+          if (enter) {
+            memory.retainReads();
+            setOpen(true);
+          }
+        } else if (memory.hasReads() || enter) {
+          memory.clear();
+          setNotice(t("mobileAdmin.accessEnded"));
+        }
+      } catch (error) {
+        if (!controller.signal.aborted && enter) {
+          if (error instanceof ConnectionError && ["offline", "timeout", "tls"].includes(error.code)) {
+            memory.retainReads();
+            setOpen(true);
+          } else setNotice(adminError(error, t));
+        }
+      } finally {
+        if (check.current === controller) check.current = null;
+        if (!controller.signal.aborted) setChecking(false);
+      }
+    },
+    [active, focused, online, ownProfile, serverMatches, memory, t],
+  );
+
+  const verifyRef = useRef(verify);
+  useLayoutEffect(() => {
+    verifyRef.current = verify;
+    // Let connection snapshots prompt a check even while iPadOS is delaying timers.
+    void verify();
+  });
+
+  useLayoutEffect(() => {
+    if (!focused) {
+      abortCheck();
+      close();
       return;
     }
-    const controller = new AbortController();
-    check.current = controller;
-    setChecking(true);
-    try {
-      const me = await profileApi(connection.forAccount(identity), identity).read(controller.signal);
-      assertActive(controller.signal);
-      if (me.role === "admin") setOpen(true);
-      else {
-        memory.clear();
-        setRevoked(true);
-        setNotice(t("mobileAdmin.accessEnded"));
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        if (error instanceof ConnectionError && ["offline", "timeout", "tls"].includes(error.code)) setOpen(true);
-        else setNotice(adminError(error, t));
-      }
-    } finally {
-      if (check.current === controller) check.current = null;
-      if (!controller.signal.aborted) setChecking(false);
+    if (!active) return;
+    const timer = setInterval(() => void verifyRef.current(), roleProbeIntervalMs);
+    return () => {
+      clearInterval(timer);
+      abortCheck();
+    };
+  }, [active, focused, abortCheck, close]);
+
+  function enter() {
+    if (!focused || !active || !administrator) return;
+    if (!online) openSheet();
+    else {
+      abortCheck();
+      void verify(true);
     }
   }
 
   return (
     <>
-      {!revoked && (
+      {administrator && (
         <View style={styles.actions}>
-          <SettingsButton label={t("admin.title")} disabled={checking} onPress={() => void enter()} />
+          <SettingsButton label={t("admin.title")} disabled={checking} onPress={enter} />
         </View>
       )}
       <AdminFeedback message={notice} />
-      {open && focused && !revoked && (
+      {open && focused && active && administrator && (
         <AdministrationSheet
           identity={identity}
           profile={profile}
           memory={memory}
           accountOnline={online}
-          close={() => setOpen(false)}
+          close={close}
           revoke={(refused) => {
-            setOpen(false);
-            setRevoked(true);
+            abortCheck();
+            close();
+            setAdministrator(false);
             setNotice(refused ? t("mobileAdmin.refused", { reason: t("error.forbidden") }) : t("mobileAdmin.accessEnded"));
           }}
         />
@@ -167,6 +238,7 @@ function AdministrationSheet({
     const retry = () => {
       if (network.current && !session.signal.aborted) void connection.checkAccount(session.identity).catch(() => undefined);
     };
+    const unsubscribe = memory.onClear(session.stop);
     const stopAuthorization = connection.subscribeAuthorization((account) => {
       if (accountKey(account) === key) session.close();
     });
@@ -180,13 +252,15 @@ function AdministrationSheet({
     });
     return () => {
       stopAuthorization();
+      unsubscribe();
       path.remove();
       app.remove();
       session.stop();
     };
-  }, [key, session]);
+  }, [key, session, memory]);
 
   const busy = useAdminBusy(session);
+  const leavingProtected = useSyncExternalStore(session.subscribe, session.isLeaveProtected, session.isLeaveProtected);
   const online = hasNetwork && accountOnline && session.isOnline();
   const redirect = browserRedirect(profile, browserAuth.claimedRedirectUri(), allowsCustomScheme(__DEV__));
 
@@ -233,11 +307,9 @@ function AdministrationSheet({
 
   const section = adminSections.find(({ id }) => id === selected);
   const Section = section?.component;
-  const closeIfIdle = () => {
-    if (!session.isBusy()) close();
-  };
+  const closeIfIdle = () => session.leave(close);
   return (
-    <SecuritySheet title={t(section?.titleKey ?? "admin.title")} close={closeIfIdle} dismiss={closeIfIdle} swipe={!busy} busy={busy}>
+    <SecuritySheet title={t(section?.titleKey ?? "admin.title")} close={closeIfIdle} dismiss={closeIfIdle} swipe={!busy && !leavingProtected} busy={busy}>
       <View ref={anchor} collapsable={false} style={{ gap: space[4] }}>
         {!online && (
           <>
@@ -256,7 +328,7 @@ function AdministrationSheet({
                 label={t("admin.nav.label")}
                 disabled={busy}
                 onPress={() => {
-                  if (!session.isBusy()) setSelected(undefined);
+                  session.leave(() => setSelected(undefined));
                 }}
               />
             </View>

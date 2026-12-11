@@ -59,9 +59,12 @@ export function AuditLog({ session, online }: AdminSectionProps) {
     setExportError(undefined);
     void session.exclusive(async () => {
       try {
-        const bytes = await auditCsv(session, applied.filters);
-        session.assertOnline();
-        await shareAuditFile(bytes, expoReplicaFiles, (url) => Share.share({ url }), session.signal);
+        await shareAuditFile(
+          () => auditCsv(session, applied.filters),
+          expoReplicaFiles,
+          (url) => Share.share({ url }),
+          session.signal,
+        );
       } catch (error) {
         if (isAdminRefusal(error)) session.accessDenied();
         if (!session.signal.aborted) setExportError(error);

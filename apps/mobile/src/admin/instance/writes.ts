@@ -28,6 +28,7 @@ export async function performInstanceWrite<T>(
   online: () => boolean,
   signal: AbortSignal,
   action: (request: AccountRequest, signal: AbortSignal, send: Send) => Promise<T>,
+  dispatched: (possible: boolean) => void = () => {},
 ) {
   requireOnline(online, signal);
   return stepUp(
@@ -36,10 +37,12 @@ export async function performInstanceWrite<T>(
       requireOnline(online, attempt);
       return action(request, attempt, async (write) => {
         requireOnline(online, attempt);
+        dispatched(true);
         try {
           return await write();
         } catch (error) {
           if (unknownDelivery(error)) throw new UncertainWrite();
+          if (!attempt.aborted || (error instanceof ConnectionError && error.details.delivery === "unsent")) dispatched(false);
           throw error;
         }
       });

@@ -60,8 +60,8 @@ export function useAdminResource<T>(session: AdminSession, online: boolean, key:
   );
 
   useEffect(() => {
-    if (online) void load();
-  }, [load, online]);
+    if (online && !session.isBusy()) void load();
+  }, [load, online, session]);
   useEffect(() => () => current.current?.abort(), []);
 
   return { snapshot, resource, loading, error, load, notice, setNotice };
@@ -74,14 +74,18 @@ export function useAdminChange<T>(props: AdminSectionProps, list: ReturnType<typ
   const [refusal, setRefusal] = useState<unknown>();
 
   function change<R>(write: AdminWrite<R>, check: AdminCheck<T>, onSaved?: (value: R) => void, preflight?: () => boolean) {
-    if (disabled || !session.isOnline() || session.isBusy()) return;
+    if (disabled || list.resource.check || !session.isOnline() || session.isBusy()) return;
     void session.exclusive(async () => {
       if (preflight && !preflight()) return;
       setRefusal(undefined);
       list.setNotice(undefined);
-      const result = await writeAdmin(session, stepUp, write);
+      const result = await writeAdmin(session, stepUp, write, (possible) => {
+        if (possible) list.resource.check = check;
+        else if (list.resource.check === check) list.resource.check = undefined;
+      });
       if (session.signal.aborted) return;
       if (result.kind === "saved") {
+        list.resource.check = undefined;
         onSaved?.(result.value);
         if (session.signal.aborted) return;
         list.setNotice({ kind: "saved" });
@@ -89,7 +93,6 @@ export function useAdminChange<T>(props: AdminSectionProps, list: ReturnType<typ
       } else if (result.kind === "unknown") {
         const error = result.error;
         if (error instanceof ConnectionError && (error.details.status ?? 0) >= 500) setRefusal(error);
-        list.resource.check = check;
         list.setNotice({ kind: "needsCheck" });
         if (!session.isOnline()) await session.recheck().catch(() => undefined);
         await list.load();

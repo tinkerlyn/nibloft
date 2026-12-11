@@ -152,16 +152,18 @@ export function useAdminSection<D>(props: AdminSectionProps, id: string, read: (
           async (signal) => {
             let result: T;
             try {
-              result = await performInstanceWrite(stepUp, available, signal, intent.run);
+              result = await performInstanceWrite(stepUp, available, signal, intent.run, (possible) => {
+                resource.check = possible ? { observe: intent.observe } : undefined;
+              });
             } catch (error) {
               if (!(error instanceof UncertainWrite)) throw error;
               if (signal.aborted) return;
-              resource.check = { observe: intent.observe };
               onObserved.current = intent.onObserved;
               if (available()) await load(signal);
               return;
             }
             if (signal.aborted) return;
+            resource.check = undefined;
             const done = intent.done?.(result) ?? { key: "common.saved" };
             if (intent.accept) {
               receive(intent.accept(result));
@@ -184,7 +186,7 @@ export function useAdminSection<D>(props: AdminSectionProps, id: string, read: (
     snapshot,
     notice,
     ...status,
-    pending: !!resource.check,
+    pending: !!resource.check && !status.busy,
     refresh,
     write,
     receive,

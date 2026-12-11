@@ -115,7 +115,11 @@ export function Handoff({ session, online, path, detail }: { session: AdminSessi
         onPress={() => {
           if (!session.isOnline()) return;
           setFailed(false);
-          void Linking.openURL(requestAddress(session.identity.issuer, path, __DEV__).href).catch(() => setFailed(true));
+          try {
+            void Linking.openURL(requestAddress(session.identity.issuer, path, __DEV__).href).catch(() => setFailed(true));
+          } catch {
+            setFailed(true);
+          }
         }}
       />
       {failed && <AdminFeedback message={t("credits.linkError")} />}

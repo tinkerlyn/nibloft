@@ -29,6 +29,7 @@ function People({ kind, ...props }: AdminSectionProps & { kind: "accounts" | "gu
   const self = session.identity.userId;
 
   function update(person: Person, patch: MembershipChange) {
+    const { id, role } = person;
     const allowed = () => {
       const current = list.resource.snapshot?.value;
       const target = current?.find(({ id }) => id === person.id);
@@ -39,7 +40,7 @@ function People({ kind, ...props }: AdminSectionProps & { kind: "accounts" | "gu
       (request, signal, beforeSend) => peopleApi(request).change(person.id, patch, signal, beforeSend),
       {
         observed: (people) =>
-          person.role === "guest" && patch.role === "member" ? !people.some(({ id }) => id === person.id) : membershipObserved(people, person.id, patch),
+          role === "guest" && patch.role === "member" ? !people.some((person) => person.id === id) : membershipObserved(people, id, patch),
       },
       () => {
         if (person.id === self && patch.role === "member") session.accessDenied(false);
@@ -90,6 +91,7 @@ function People({ kind, ...props }: AdminSectionProps & { kind: "accounts" | "gu
                   disabled={disabled || !!roleBlock}
                   onPress={() => {
                     if (guests) confirm(roleLabel, t("guest.makeMemberConfirm", { name: person.name }), () => update(person, rolePatch));
+                    else if (person.id === self) confirm(roleLabel, t("mobileAdmin.ownRoleConfirm"), () => update(person, rolePatch));
                     else update(person, rolePatch);
                   }}
                 />
@@ -99,7 +101,10 @@ function People({ kind, ...props }: AdminSectionProps & { kind: "accounts" | "gu
                   accessibilityHint={stateBlock ? t(stateBlock) : !online ? t("mobileAdmin.offline") : undefined}
                   disabled={disabled || !!stateBlock}
                   destructive={!person.disabled}
-                  onPress={() => update(person, statePatch)}
+                  onPress={() => {
+                    if (statePatch.disabled) confirm(stateLabel, t("mobileAdmin.disableConfirm", { name: person.name }), () => update(person, statePatch));
+                    else update(person, statePatch);
+                  }}
                 />
               </View>
               {reasons.map((reason) => (

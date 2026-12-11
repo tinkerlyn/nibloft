@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Share, View } from "react-native";
+import { useLayoutEffect, useMemo, useState } from "react";
+import { Alert, Share, View } from "react-native";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { Choices, SettingsButton, SettingsGroup, SettingsInput, SettingsText, styles } from "../../account/preferences/SettingsUI";
 import { createInvitationInput, type MemberRole } from "../../reuse/admin";
@@ -21,6 +21,16 @@ export function Invitations(props: AdminSectionProps) {
   const [issued, setIssued] = useState<{ url: string; emailedTo?: string }>();
   const [shareError, setShareError] = useState(false);
   const draft = createInvitationInput.safeParse({ email: email.trim() || undefined, role });
+
+  useLayoutEffect(() => {
+    if (!issued) return;
+    return session.protectLeave((leave) =>
+      Alert.alert(t("mobileAdmin.discardInvite"), t("mobileAdmin.discardInviteConfirm"), [
+        { text: t("common.cancel"), style: "cancel" },
+        { text: t("mobileAdmin.discardInvite"), style: "destructive", onPress: leave },
+      ]),
+    );
+  }, [issued, session, t]);
 
   function create() {
     if (!draft.success || issued || !list.snapshot) return;
@@ -55,7 +65,7 @@ export function Invitations(props: AdminSectionProps) {
               void session.exclusive(() => Share.share({ url: issued.url })).catch(() => setShareError(true));
             }}
           />
-          <SettingsButton label={t("mobileSecurity.done")} onPress={() => setIssued(undefined)} />
+          <SettingsButton label={t("mobileSecurity.done")} onPress={() => session.leave(() => setIssued(undefined))} />
         </View>
         {shareError && <AdminFeedback message={t("mobileAdmin.shareFailed")} />}
       </SettingsGroup>
