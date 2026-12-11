@@ -9,6 +9,11 @@ import { avatarsDir, avatarUrl, findUserByEmail, knownUserIds, userLookupInput }
 import { IMAGE_MIME } from "../images.js";
 
 export const userRoutes: FastifyPluginAsync = async (app) => {
+  // Count lookup attempts before device role checks, using the same IP budget as member lookup.
+  app.addHook("onRequest", async (req, reply) => {
+    if (req.routeOptions.url === `${app.prefix}/lookup`) await app.personLookupLimit(req, reply);
+  });
+
   // The people the user works with, to share with, mention or put in a "person" column: see knownUserIds.
   app.get("/", async (req) => {
     const user = requireUser(req);
@@ -25,7 +30,7 @@ export const userRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Someone the user doesn't work with yet, found by their exact e-mail address (to share a page or a space with them).
-  app.get<{ Querystring: { email?: string } }>("/lookup", { preHandler: app.personLookupLimit }, async (req) => {
+  app.get<{ Querystring: { email?: string } }>("/lookup", async (req) => {
     requireUser(req);
     const email = req.mobilePrincipal
       ? parseBody(userLookupInput, req.query).email

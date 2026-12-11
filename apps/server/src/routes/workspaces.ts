@@ -38,6 +38,8 @@ function auditWorkspaceWrite(db: DbLike, req: FastifyRequest, entry: Parameters<
 
 const ANY_ROLE = ["owner", "editor", "commenter", "viewer"] as const;
 
+type SpaceCreationResult = { workspace: WorkspaceSummary } | { workspace: { id: string }; accessLost: true };
+
 const getWorkspace = (db: DbLike, id: string) => db.select().from(workspaces).where(eq(workspaces.id, id)).get();
 
 function requireSharedOwner(db: DbLike, userId: string, workspaceId: string) {
@@ -108,16 +110,25 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.post("/", async (req, reply) =>
-    spaceAdminWrite(req, reply, (db) => {
-      const user = requireUser(req);
-      const input = parseBody(createWorkspaceInput, req.body);
-      const id = randomUUID();
-      db.insert(workspaces).values({ id, name: input.name, kind: "shared", createdBy: user.id }).run();
-      db.insert(workspaceMembers).values({ workspaceId: id, userId: user.id, role: "owner" }).run();
-      auditWorkspaceWrite(db, req, { action: "workspace.created", target: { type: "workspace", id, label: input.name } });
-      const workspace: WorkspaceSummary = { id, name: input.name, kind: "shared", role: "owner", icon: null };
-      return { workspace };
-    }),
+    spaceAdminWrite<SpaceCreationResult>(
+      req,
+      reply,
+      (db) => {
+        const user = requireUser(req);
+        const input = parseBody(createWorkspaceInput, req.body);
+        const id = randomUUID();
+        db.insert(workspaces).values({ id, name: input.name, kind: "shared", createdBy: user.id }).run();
+        db.insert(workspaceMembers).values({ workspaceId: id, userId: user.id, role: "owner" }).run();
+        auditWorkspaceWrite(db, req, { action: "workspace.created", target: { type: "workspace", id, label: input.name } });
+        const workspace: WorkspaceSummary = { id, name: input.name, kind: "shared", role: "owner", icon: null };
+        return { workspace };
+      },
+      (db, result) => {
+        const { id } = result.workspace;
+        if (getWorkspaceRole(db, requireUser(req).id, id)) return result;
+        return { workspace: { id }, accessLost: true };
+      },
+    ),
   );
 
   app.patch<{ Params: { id: string } }>("/:id", async (req, reply) =>

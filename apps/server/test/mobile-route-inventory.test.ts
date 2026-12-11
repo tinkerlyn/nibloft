@@ -141,7 +141,10 @@ it("accounts for every registered route with a device owner or a legacy reason",
       } else if (spaceAdmin.has(key)) {
         const mode = spaceAdmin.get(key)!.mode;
         expect(!!devicePolicy(entry), key).toBe(mode === "Device");
-        if (mode === "Device") expect(entry?.credentials, key).toBe("legacy");
+        if (mode === "Device") {
+          const credentials = key === "GET /api/workspaces/:id/member-lookup" ? "device" : "legacy";
+          expect(entry?.credentials, key).toBe(credentials);
+        }
       } else if (account) {
         expect(other, key).toBeUndefined();
         assertAccountRow(account, entry);

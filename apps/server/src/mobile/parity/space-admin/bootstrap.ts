@@ -17,7 +17,7 @@ import { CODE_MS, issueDeviceSession, localDeviceApproval } from "../../sessions
 import { deviceCredential } from "../../sessions/store.js";
 
 export function deviceBootstrapAvailable(config: Config) {
-  return mobileIssuerSchema.safeParse(config.appUrl).success && mobileClient(config).redirectUris.length > 0;
+  return config.mobileBootstrap !== false && mobileIssuerSchema.safeParse(config.appUrl).success && mobileClient(config).redirectUris.length > 0;
 }
 
 const bootstrapHeaders = z.object({

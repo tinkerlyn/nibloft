@@ -1,4 +1,4 @@
-import { deviceNeedsSetup } from "../../../first-run.js";
+import { browserNeedsSetup, deviceNeedsSetup } from "../../../first-run.js";
 import type { MobileArea } from "../../index.js";
 import { deviceBootstrapAvailable } from "./bootstrap.js";
 
@@ -11,7 +11,7 @@ export const mobileArea: MobileArea = {
         memberLookup: true,
         tour: true,
         setupAssistant: true,
-        bootstrap: deviceBootstrapAvailable(app.config) && deviceNeedsSetup(app.db),
+        bootstrap: deviceBootstrapAvailable(app.config) && deviceNeedsSetup(app.db) && browserNeedsSetup(app.db),
         writeReceipts: true,
         expectedRoles: true,
       },

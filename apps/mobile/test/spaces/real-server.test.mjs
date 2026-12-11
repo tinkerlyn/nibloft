@@ -220,7 +220,16 @@ it.each(roles)(
     await compare("PATCH", workspace, { body: { icon: identity.icon }, error: ownerOnly });
     await compare("GET", members, { error: isGuest ? "not_found" : undefined });
     await compare("PUT", members, { body: { userId: targetId, role: "editor" }, error: ownerOnly });
-    await compare("GET", workspace + "/member-lookup?email=target@example.com", { error: guestForbidden ?? ownerOnly });
+    const lookup = (id) => `/api/workspaces/${id}/member-lookup?email=target@example.com`;
+    const browserLookup = await browser.get(lookup(browserSpace));
+    expect(browserLookup.statusCode).toBe(401);
+    expect(browserLookup.json().error).toBe("unauthorized");
+    const deviceLookup = ipad.request(lookup(deviceSpace));
+    if (isOwner) {
+      expect(await deviceLookup).toMatchObject({ status: 200, data: { user: { id: targetId, email: "target@example.com" } } });
+    } else {
+      await expect(deviceLookup).rejects.toMatchObject({ details: { status: isGuest ? 403 : 404, serverCode: guestForbidden ?? ownerOnly } });
+    }
     await compare("GET", "/api/groups", { error: guestForbidden });
     await compare("PUT", workspace + "/groups", { body: { groupId, role: "viewer" }, error: ownerOnly });
     if (isOwner) {

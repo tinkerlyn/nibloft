@@ -23,7 +23,12 @@ export function expectSpaceRole(req: FastifyRequest, currentRole: WorkspaceRole 
 type Outcome<T> = { result: T } | { refusal: { status: number; code: string; message: string; data?: Record<string, unknown> } };
 
 /** Account-scoped replay can acknowledge a deletion or leave after the original space grant has disappeared. */
-export function spaceAdminWrite<T extends object>(req: FastifyRequest, reply: FastifyReply, write: (tx: DbLike) => T): T {
+export function spaceAdminWrite<T extends object>(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  write: (tx: DbLike) => T,
+  onReplay?: (tx: DbLike, result: T) => T,
+): T {
   const { db } = req.server;
   if (!req.mobilePrincipal) return db.transaction(write, { behavior: "immediate" });
   const { id, issuedAt, incarnation } = onlineWriteKey(req);
@@ -41,7 +46,9 @@ export function spaceAdminWrite<T extends object>(req: FastifyRequest, reply: Fa
     `);
       if (prior) {
         req.spaceAdminReplay = true;
-        return decode(prior);
+        const saved = decode(prior);
+        if (onReplay && "result" in saved) return { result: onReplay(tx, saved.result) };
+        return saved;
       }
       const quota = tx.get<OnlineReceiptQuota>(sql`
       SELECT count(*) AS accountCount, min(issued_at) AS accountOldest,

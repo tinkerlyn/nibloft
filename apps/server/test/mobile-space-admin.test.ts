@@ -34,6 +34,7 @@ let sequence = 0;
 const actors = new Map<Role, Actor>();
 const actor = (role: Role) => actors.get(role)!;
 const ws = (id: string) => `/api/workspaces/${id}`;
+const memberLookup = (id: string) => ws(id) + "/member-lookup?email=target@example.test";
 
 const ok = (response: LightMyRequestResponse) => expect(response.statusCode, response.body).toBe(200);
 
@@ -133,11 +134,6 @@ const matrix: RouteCase[] = [
   },
   { key: "DELETE /api/workspaces/:id", allowed: ["owner"], write: true, request: (id) => ({ method: "DELETE", path: ws(id) }) },
   { key: "GET /api/workspaces/:id/members", allowed: ["owner", "member"], request: (id) => ({ method: "GET", path: ws(id) + "/members" }) },
-  {
-    key: "GET /api/workspaces/:id/member-lookup",
-    allowed: ["owner"],
-    request: (id) => ({ method: "GET", path: ws(id) + "/member-lookup?email=target@example.test" }),
-  },
   { key: "GET /api/groups", allowed: ["owner", "administrator", "member", "removed", "second space"], request: () => ({ method: "GET", path: "/api/groups" }) },
   {
     key: "PUT /api/workspaces/:id/members",
@@ -184,7 +180,7 @@ function matrixSpace() {
 }
 
 it("covers every authenticated route in the advertised space administration inventory", () => {
-  expect(matrix.map(({ key }) => key).sort()).toEqual(
+  expect([...matrix.map(({ key }) => key), "GET /api/workspaces/:id/member-lookup"].sort()).toEqual(
     spaceAdminInventory
       .filter(({ mode }) => mode === "Device")
       .map(({ key }) => key)
@@ -197,18 +193,16 @@ it.each(matrix)("matches the browser role matrix for $key", async ({ key, allowe
     const who = actor(role);
     const browserSpace = matrixSpace();
     const deviceSpace = matrixSpace();
-    if (key !== "GET /api/workspaces/:id/member-lookup") {
-      // A group unrelated to the second-space actor, so this retains the cross-space denial.
-      const separateGroup = "fixture-" + browserSpace;
-      app.db.insert(groups).values({ id: separateGroup, name: separateGroup }).run();
-      app.db
-        .insert(workspaceGroupMembers)
-        .values([
-          { workspaceId: browserSpace, groupId: separateGroup, role: "viewer" },
-          { workspaceId: deviceSpace, groupId: separateGroup, role: "viewer" },
-        ])
-        .run();
-    }
+    // A group unrelated to the second-space actor, so this retains the cross-space denial.
+    const separateGroup = "fixture-" + browserSpace;
+    app.db.insert(groups).values({ id: separateGroup, name: separateGroup }).run();
+    app.db
+      .insert(workspaceGroupMembers)
+      .values([
+        { workspaceId: browserSpace, groupId: separateGroup, role: "viewer" },
+        { workspaceId: deviceSpace, groupId: separateGroup, role: "viewer" },
+      ])
+      .run();
     const before = workspaceAudit().length;
     const browserRequest = request(browserSpace, who);
     const browser = await who.browser.request(browserRequest.method, browserRequest.path, browserRequest.body);
@@ -229,6 +223,35 @@ it.each(matrix)("matches the browser role matrix for $key", async ({ key, allowe
     const after = workspaceAudit();
     expect(after.slice(middle), message).toEqual(after.slice(before, middle));
   }
+});
+
+it.each(["browser cookie", "API token"] as const)("refuses member lookup with the owner's %s", async (credential) => {
+  const owner = actor("owner");
+  const space = addSpace();
+  const path = memberLookup(space);
+  let response;
+  if (credential === "browser cookie") {
+    response = await owner.browser.get(path);
+  } else {
+    const issued = await owner.browser.post("/api/tokens", { name: "Lookup token", workspaceIds: [space], readOnly: true, expiresInDays: null });
+    ok(issued);
+    response = await anon.request("GET", path, undefined, bearer(issued.json().token));
+  }
+  expect(response.statusCode, response.body).toBe(401);
+  expect(response.json().error).toBe("unauthorized");
+});
+
+it.each([
+  ["administrator", 404, "not_found"],
+  ["member", 404, "not_found"],
+  ["guest", 403, "guest_forbidden"],
+  ["removed", 404, "not_found"],
+  ["disabled", 401, "session_revoked"],
+  ["second space", 404, "not_found"],
+] as const)("refuses member lookup from a %s device with %s %s", async (role, status, code) => {
+  const response = await send(actor(role).access, { method: "GET", path: memberLookup(matrixSpace()) });
+  expect(response.statusCode, response.body).toBe(status);
+  expect(response.json().error).toBe(code);
 });
 
 it.each(roles)("matches the browser for an icon-only update by %s", async (role) => {
@@ -406,6 +429,32 @@ it("preserves receipts after revocation, refuses stale generations, and expires 
   }
 });
 
+it("acknowledges a committed space creation without returning details after access is lost", async () => {
+  const creator = actor("second space");
+  const coOwner = actor("owner");
+  const request = { method: "POST", path: "/api/workspaces", body: { name: "Lost creation reply" } };
+  const key = timeOrderedId();
+  const replay = () => send(creator.access, request, key);
+  const created = await replay();
+  ok(created);
+  const { id } = created.json().workspace;
+  expect((await replay()).body).toBe(created.body);
+
+  ok(await creator.browser.put(ws(id) + "/members", { userId: coOwner.id, role: "owner" }));
+  ok(await coOwner.browser.put(ws(id) + "/groups", { groupId, role: "viewer" }));
+  ok(await coOwner.browser.delete(ws(id) + "/members/" + creator.id));
+  expect((await replay()).body).toBe(created.body);
+
+  ok(await coOwner.browser.delete(ws(id) + "/groups/" + groupId));
+  const receipts = receiptCount(creator.id);
+  const audit = workspaceAudit();
+  const lost = await replay();
+  ok(lost);
+  expect(lost.json()).toEqual({ workspace: { id }, accessLost: true });
+  expect(receiptCount(creator.id)).toBe(receipts);
+  expect(workspaceAudit()).toEqual(audit);
+});
+
 it("rolls back the grant and audit if recording the receipt fails", async () => {
   const owner = actor("owner");
   const space = addSpace();
@@ -576,6 +625,28 @@ it("shares the 20-request IP budget across the two exact-email lookups", async (
     }
   }
   expect((await lookup(spaceLookup, "198.51.100.33")).statusCode).toBe(404);
+});
+
+it("counts device guests refused by user lookup against the shared IP budget", async () => {
+  const guest = addUser("lookup budget guest", "guest");
+  const { access_token } = await signInDevice(anon, guest.browser);
+  const userLookup = "/api/users/lookup?email=target@example.test";
+  const remoteAddress = "198.51.100.34";
+  const guestLookup = () => app.inject({ url: userLookup, remoteAddress, headers: bearer(access_token) });
+  for (let i = 0; i < 20; i++) {
+    const forbidden = await guestLookup();
+    expect(forbidden.statusCode, forbidden.body).toBe(403);
+    expect(forbidden.json().error).toBe("guest_forbidden");
+  }
+  const limited = await guestLookup();
+  expect(limited.statusCode, limited.body).toBe(429);
+  expect(limited.json().error).toBe("too_many_requests");
+  expect(limited.headers["retry-after"]).toBeDefined();
+
+  const owner = actor("owner");
+  const stillLimited = await app.inject({ url: memberLookup(addSpace()), remoteAddress, headers: bearer(owner.access) });
+  expect(stillLimited.statusCode, stillLimited.body).toBe(429);
+  expect(stillLimited.json().error).toBe("too_many_requests");
 });
 
 it("binds a space administration receipt to its route and account", async () => {

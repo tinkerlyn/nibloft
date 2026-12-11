@@ -51,6 +51,7 @@ export interface Config {
   sessionHintCookieDomain?: string | null;
   mobileOAuthRedirectUris?: string[];
   mobileOAuthAllowCustomScheme?: boolean;
+  mobileBootstrap?: boolean;
   mobilePushRelayOrigin?: string;
 }
 
@@ -112,6 +113,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // Left unset without the variable, so the server can tell an operator's list from the built-in one.
     mobileOAuthRedirectUris: env.MOBILE_OAUTH_REDIRECT_URIS === undefined ? undefined : mobileRedirectsFromEnv(env.MOBILE_OAUTH_REDIRECT_URIS),
     mobileOAuthAllowCustomScheme: env.MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME === "true",
+    mobileBootstrap: env.MOBILE_BOOTSTRAP !== "false",
     mobilePushRelayOrigin: pushRelayOrigin(env.MOBILE_PUSH_RELAY_ORIGIN),
     sessionHintCookieDomain: sessionHintCookieDomain(env.SESSION_HINT_COOKIE_DOMAIN, appUrl),
   };

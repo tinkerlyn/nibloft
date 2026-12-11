@@ -11,7 +11,7 @@ import { decryptSecret, secretKey } from "../src/secrets.js";
 import { CODE_MS } from "../src/mobile/sessions/grants.js";
 import { ABSOLUTE_MS, ACCESS_SECONDS, IDLE_MS } from "../src/mobile/sessions/store.js";
 import { ADMIN, Client, makeApp, setupAdmin } from "./helpers.js";
-import { bearer, PATH, type TokenPair } from "./mobile-session-helpers.js";
+import { bearer, PATH, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
 
 const url = "/api/setup";
 const nativeInput = { ...ADMIN, device: { deviceName: "Setup iPad", platform: "iPadOS", appVersion: "1.0" } };
@@ -204,6 +204,23 @@ it("follows the operator's device sign-in availability", async () => {
   expect((await client.post(url, ADMIN)).statusCode).toBe(200);
 });
 
+it("lets operators disable device bootstrap while keeping browser setup and device sign-in available", async () => {
+  const origin = "https://nibloft.example.test";
+  app = await makeApp(undefined, { APP_URL: origin, MOBILE_BOOTSTRAP: "false" });
+  const client = new Client(app);
+  expect((await client.get("/api/mobile/discovery")).json().operations.spaceAdmin.bootstrap).toBe(false);
+  expect((await client.get(url)).json().needsSetup).toBe(true);
+
+  const refused = await client.post(url, nativeInput, setupHeaders());
+  expect(refused.statusCode, refused.body).toBe(404);
+  expect(refused.json().error).toBe("not_found");
+  expect([count("users"), count("mobile_device_sessions"), count("mobile_first_run")]).toEqual([0, 0, 0]);
+
+  const browser = await setupAdmin(app);
+  expect(browser.cookie).toBeTruthy();
+  await expect(signInDevice(client, browser, {}, origin)).resolves.toMatchObject({ access_token: expect.stringMatching(/^nm_at_/) });
+});
+
 it("rechecks account existence after hashing two browser setup requests", async () => {
   app = await makeApp();
   const first = new Client(app);
@@ -304,6 +321,19 @@ it("advertises native bootstrap only before the instance is initialized", async 
   await setupAdmin(app);
   expect((await client.get(url)).json().needsSetup).toBe(false);
   expect((await client.get("/api/mobile/discovery")).json().operations.spaceAdmin.bootstrap).toBe(false);
+});
+
+it("does not advertise device bootstrap when accounts exist without a latch", async () => {
+  app = await makeApp();
+  await setupAdmin(app);
+  app.db.$client.exec("DELETE FROM mobile_first_run");
+  expect([count("users"), count("mobile_first_run")]).toEqual([1, 0]);
+
+  const client = new Client(app);
+  expect((await client.get("/api/mobile/discovery")).json().operations.spaceAdmin.bootstrap).toBe(false);
+  const refused = await client.post(url, nativeInput, setupHeaders());
+  expect(refused.statusCode, refused.body).toBe(409);
+  expect(refused.json().error).toBe("already_setup");
 });
 
 it("records the first-run latch when users are inserted without the database trigger", async () => {
