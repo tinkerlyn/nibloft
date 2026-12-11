@@ -10,6 +10,7 @@ export {
   mobileCatalogRevisionsSchema,
   mobileCatalogTrashPage,
   mobileDeviceCommandBatchSchema,
+  mobileDeviceDetailsInput,
   mobileSidebarCommandSchema,
   type MobileCatalogTrashedPage,
   type MobileCatalogTrashPage,

@@ -7,6 +7,7 @@ export {
   DEFAULT_LOCALE,
   EMAIL_KINDS,
   emailPrefsInput,
+  emailSchema,
   LABELED_COLORS,
   mobileCommandBatchSchema,
   mobileCommandResultsSchema,
@@ -18,6 +19,7 @@ export {
   readerSettingsInput,
   SIDEBAR_ITEMS,
   sidebarInput,
+  setupInput,
   updateMeInput,
   type AnnotationColor,
   type DateOrder,
@@ -29,5 +31,6 @@ export {
   type ReaderSettings,
   type ReaderSettingsInput,
   type ReaderZoom,
+  type SetupInput,
   type SidebarItem,
 } from "@nibloft/shared";

@@ -229,7 +229,13 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
             <SettingsButton label={t("workspace.settings")} onPress={() => setShowSpaces(true)} />
           </View>
           {showSpaces && (
-            <SpaceSettingsSheet account={account} server={discovered?.profile} guest={profile && profile.role === "guest"} close={() => setShowSpaces(false)} />
+            <SpaceSettingsSheet
+              account={account}
+              server={discovered?.profile}
+              guest={profile && profile.role === "guest"}
+              instanceAdmin={profile?.role === "admin"}
+              close={() => setShowSpaces(false)}
+            />
           )}
         </>
       )}

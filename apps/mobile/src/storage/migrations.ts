@@ -10,6 +10,7 @@ import { pushMigration } from "../notifications/migration";
 import { timerMigration } from "../plugins/timer/core/migration";
 import { preferencesMigration, preferenceRecoveryMigration } from "../account/preferences/migration";
 import { sharingMigration } from "../sharing/migration";
+import { spaceAdminMigration, spaceReplayMigration } from "../spaces/store";
 import { sidebarRevisionMigration } from "../sidebar/migration";
 import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration } from "../sync/migrations";
 import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
@@ -32,6 +33,7 @@ export const migrationRanges = {
   Personal: 1200,
   Sharing: 1300,
   Annotations: 1400,
+  Spaces: 1500,
 } as const;
 
 export interface Migration {
@@ -62,6 +64,8 @@ export const replicaMigrations: readonly Migration[] = [
   preloadBudgetMigration,
   databaseViewingMigration,
   discoveryMigration,
+  spaceAdminMigration,
+  spaceReplayMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

@@ -423,7 +423,7 @@ export function rowAccessProbe(transport: SyncTransport, context: CommandContext
   };
 }
 
-const commandTime = (id: string) => Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+export const commandTime = (id: string) => Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
 const revisionBody = (token: string) => token.slice(0, token.lastIndexOf("."));
 
 function sameContext(proof: CommandContext, context: CommandContext) {

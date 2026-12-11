@@ -337,6 +337,8 @@ describe("migrations", () => {
       { id: 201, owner: "R03", checksum: "05efceb6a3a611d7279f26150ef1bb1aec21e18b48a7e02c8c272d7ef6340f66" },
       { id: 501, owner: "D02", checksum: "fc90319577566e6597f5a4e316287e547935625304ee1329a844168454dd4766" },
       { id: 800, owner: "Discovery", checksum: "5a5aabfc69202715f7eb8f075dd44db8f54c70d0108f49f8ad2349010246f933" },
+      { id: 1500, owner: "Spaces", checksum: "7b1166cedba717730f6528e23086505497151918bb90d914b77d7f7cd2ed7d51" },
+      { id: 1501, owner: "Spaces", checksum: "3c4bf562c1042db83b96e6496707fcb3a341ef864ddb539e27d68bdf8f6356d2" },
     ]);
   });
 
@@ -357,6 +359,7 @@ describe("migrations", () => {
       Personal: 1200,
       Sharing: 1300,
       Annotations: 1400,
+      Spaces: 1500,
     });
     const base = replicaMigrations[0]!;
     for (const [name, id] of Object.entries(migrationRanges)) {

@@ -9,8 +9,11 @@ import { ADMIN, Client } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { readPendingTour } from "../../src/setup/browser";
+import { canWriteSpace, spaceAdminClient } from "../../src/spaces/admin";
+import { writeSpace } from "../../src/spaces/operation";
 import { createSpaceOrder, prepareSpaceMove } from "../../src/spaces/order";
 import { ReplicaManager } from "../../src/storage/manager";
+import { appendDocumentUpdate } from "../../src/storage";
 import { SyncEngine } from "../../src/sync";
 import { uuid7 } from "../../src/sync/outbox";
 import { connectionTransport } from "../../src/sync/wire";
@@ -31,7 +34,13 @@ beforeAll(async () => {
   const other = await catalogSpace(owner, "Other");
   const page = await owner.createPage(team, "Shared page");
   const guest = await catalogGuest(instance.app, owner, page);
-  const browsers = { admin, owner, guest };
+  const browsers = {
+    admin,
+    owner,
+    guest,
+    deleteOwner: await catalogMember(instance.app, admin, "DeleteOwner"),
+    replayOwner: await catalogMember(instance.app, admin, "ReplayOwner"),
+  };
   for (const role of ["editor", "commenter", "viewer"]) browsers[role] = await catalogMember(instance.app, admin, role);
   for (const role of ["admin", "editor", "commenter", "viewer"]) {
     for (const space of [team, other]) {
@@ -40,13 +49,14 @@ beforeAll(async () => {
   }
   const groupId = ok(await admin.post("/api/admin/groups", { name: "Study team" })).group.id;
   const targetId = await (await catalogMember(instance.app, admin, "Target")).id();
+  instance.app.db.$client.prepare("UPDATE users SET email_verified = 1 WHERE id = ?").run(targetId);
   const root = await mkdtemp(join(tmpdir(), "nibloft-real-spaces-"));
   cleanup.push(() => removeTestTempDir(root));
 
   async function device(role, label = role) {
     let catalog = { profiles: [], accounts: [] };
     const secrets = new Map();
-    const wire = { count: 0, dropReply: false };
+    const wire = { count: 0, dropReply: false, writes: [], adminWrite: undefined };
     const client = new ConnectionClient({
       vault: {
         loadCatalog: async () => structuredClone(catalog),
@@ -65,8 +75,15 @@ beforeAll(async () => {
       },
       transport: async (request) => {
         const isCommand = request.url.endsWith(mobileApiPrefix + "/commands");
+        const writing = request.url.includes("/api/workspaces") && request.method !== "GET";
+        const sent = writing && { url: request.url, method: request.method, body: request.body, key: request.headers["idempotency-key"] };
+        if (sent) {
+          wire.writes.push(sent);
+          await wire.adminWrite?.("before", sent);
+        }
         if (isCommand) wire.count++;
         const response = await local.transport(request);
+        if (sent) await wire.adminWrite?.("after", sent);
         if (isCommand && wire.dropReply) {
           wire.dropReply = false;
           throw new ConnectionError("timeout", { delivery: "unknown" });
@@ -83,13 +100,16 @@ beforeAll(async () => {
     const { handle, authorizeUrl } = await client.beginAuthorization(server, { redirectUri: "https://nibloft.com/ipad/callback" });
     const identity = await client.completeAuthorization(handle, await instance.approve(authorizeUrl, browsers[role].cookie));
     const manager = new ReplicaManager(nodeSql, nodeFiles(join(root, label)));
-    const replica = await manager.open({ canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId });
+    const partition = { canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId };
+    let replica = await manager.open(partition);
     cleanup.push(() => replica.close());
-    const engine = SyncEngine.open(replica, {
-      transport: connectionTransport(client, identity),
-      digest: async (value) => createHash("sha256").update(value).digest(),
-      randomBytes,
-    });
+    const openEngine = (value) =>
+      SyncEngine.open(value, {
+        transport: connectionTransport(client, identity),
+        digest: async (value) => createHash("sha256").update(value).digest(),
+        randomBytes,
+      });
+    const engine = openEngine(replica);
     const context = { account: identity.userId, guest: role === "guest", online: true, operations: server.descriptor.operations };
     const operation = createSpaceOrder({
       context: () => context,
@@ -99,7 +119,22 @@ beforeAll(async () => {
     });
     const plan = (catalog, space = team, offset = -1) => prepareSpaceMove(context, catalog, space, offset);
     const request = client.forAccount(identity).request;
-    return { engine, replica, operation, identity, plan, request, wire, profile: server };
+    return {
+      engine,
+      replica,
+      operation,
+      identity,
+      plan,
+      request,
+      wire,
+      profile: server,
+      client,
+      async relaunch() {
+        await replica.close();
+        replica = await new ReplicaManager(nodeSql, nodeFiles(join(root, label))).open(partition);
+        return { engine: openEngine(replica), replica };
+      },
+    };
   }
 
   const db = instance.app.db.$client;
@@ -257,7 +292,7 @@ it.each(roles)(
       }
     }
 
-    // Only the tour flag is consumed by the iPad's first-sign-in flow.
+    // The tour remains available after either browser or device sign-in.
     expect(ipad.profile.descriptor.operations.spaceAdmin).toMatchObject({ spaces: true, membership: true, setupAssistant: true, bootstrap: false });
     expect(ipad.profile.spaceTour).toBe(true);
     const pending = await compare("GET", "/api/onboarding");
@@ -301,4 +336,315 @@ it("keeps last-owner checks and first-run completion in the browser service", as
   ok(await owner.post("/api/onboarding/tour/done"));
   expect(ok(await owner.get("/api/onboarding")).tour).toBe(false);
   expect(ok(await browsers.guest.get("/api/onboarding")).tour).toBe(false);
+});
+
+function adminServices(device, engine = device.engine) {
+  return {
+    engine,
+    client: spaceAdminClient(device.request),
+    accountId: device.identity.userId,
+    guard: (change) => {
+      if (!canWriteSpace(device.profile.descriptor.operations, change)) throw new ConnectionError("forbidden");
+    },
+  };
+}
+
+it("replays the persisted create after relaunch and applies the icon exactly once", async () => {
+  const { device, browsers, db } = fixture;
+  const ipad = await device("owner", "create-relaunch");
+  let engine = ipad.engine;
+  const change = { kind: "create", name: "Relaunch space", icon: "🌊" };
+  ipad.wire.adminWrite = async (stage, sent) => {
+    if (stage === "before") {
+      const pending = await engine.spaceAdmin.pending();
+      expect(pending.key).toBe(sent.key);
+      expect(pending.change.kind).toBe(sent.method === "POST" ? "create" : "identity");
+    }
+    if (stage === "after" && ipad.wire.writes.length === 1) throw new ConnectionError("timeout", { delivery: "unknown" });
+  };
+  await expect(writeSpace(adminServices(ipad), change, signal)).rejects.toMatchObject({ code: "timeout" });
+  const first = ipad.wire.writes[0];
+  const pending = await engine.spaceAdmin.pending();
+  expect(pending).toMatchObject({ key: first.key, change });
+  ({ engine } = await ipad.relaunch());
+  await expect(writeSpace(adminServices(ipad, engine), { ...change, name: "Changed after send" }, signal)).rejects.toMatchObject({ code: "locked" });
+  expect(ipad.wire.writes).toHaveLength(1);
+  const { created } = await writeSpace(adminServices(ipad, engine), undefined, signal);
+  expect(ipad.wire.writes[1]).toEqual(first);
+  expect(ipad.wire.writes[2]).toMatchObject({ method: "PATCH", body: '{"icon":"🌊"}' });
+  expect(ipad.wire.writes[2].key).not.toBe(first.key);
+  expect(db.prepare("SELECT count(*) FROM workspaces WHERE name = ?").pluck().get(change.name)).toBe(1);
+  const renamed = { kind: "identity", space: created, name: "Renamed and re-iconed", icon: "🌿" };
+  await writeSpace(adminServices(ipad, engine), renamed, signal);
+  expect(ok(await browsers.owner.get("/api/workspaces")).workspaces.find(({ id }) => id === created)).toMatchObject({
+    name: renamed.name,
+    icon: renamed.icon,
+  });
+  const generation = (await engine.readSpaceCatalog()).generation;
+  ipad.wire.adminWrite = undefined;
+  await expect(
+    ipad.request("/api/workspaces", {
+      method: "POST",
+      body: { name: "Different body" },
+      idempotencyKey: first.key,
+      generation,
+    }),
+  ).rejects.toMatchObject({ details: { status: 409, serverCode: "idempotency_key_reused" } });
+  expect(await engine.spaceAdmin.pending()).toBeUndefined();
+});
+
+it("adds by exact email, replays a lost membership reply once, confirms a concurrent role, then removes people and groups", async () => {
+  const { device, browsers, db, groupId, targetId } = fixture;
+  const ipad = await device("owner", "manage-members");
+  const services = adminServices(ipad);
+  const space = await catalogSpace(browsers.owner, "Native membership");
+  const target = await services.client.lookup(space, "target@example.com", signal);
+  expect(target.id).toBe(targetId);
+  let lost = true;
+  ipad.wire.adminWrite = (stage) => {
+    if (stage === "after" && lost) {
+      lost = false;
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    }
+  };
+  const membership = (role, expectedRole) => ({ kind: "member", space, grant: { id: targetId, role, expectedRole } });
+  await expect(writeSpace(services, membership("editor", null), signal)).rejects.toMatchObject({ code: "timeout" });
+  await writeSpace(services, undefined, signal);
+  expect(ipad.wire.writes[1]).toEqual(ipad.wire.writes[0]);
+  expect(db.prepare("SELECT count(*) FROM audit_events WHERE action = 'workspace.member_set' AND target_id = ?").pluck().get(space)).toBe(1);
+  expect((await services.client.read(space, signal)).members.find(({ userId }) => userId === targetId).role).toBe("editor");
+  ok(await browsers.owner.put(`/api/workspaces/${space}/members`, { userId: targetId, role: "commenter" }));
+  await expect(writeSpace(services, membership("viewer", "editor"), signal)).rejects.toMatchObject({
+    details: { status: 409, serverCode: "sharing_role_conflict", currentWorkspaceRole: "commenter" },
+  });
+  expect(await ipad.engine.spaceAdmin.pending()).toBeUndefined();
+  await writeSpace(services, membership("viewer", "commenter"), signal);
+  expect((await services.client.read(space, signal)).members.find(({ userId }) => userId === targetId).role).toBe("viewer");
+
+  expect(await services.client.groups(signal)).toContainEqual({ id: groupId, name: "Study team" });
+  const group = (role, expectedRole) => ({ kind: "group", space, grant: { id: groupId, role, expectedRole } });
+  await writeSpace(services, group("viewer", null), signal);
+  await writeSpace(services, group("editor", "viewer"), signal);
+  expect((await services.client.read(space, signal)).groups).toMatchObject([{ groupId, role: "editor" }]);
+  await writeSpace(services, group(null, "editor"), signal);
+  await writeSpace(services, membership(null, "viewer"), signal);
+  expect(await services.client.read(space, signal)).toMatchObject({ groups: [], members: [{ userId: ipad.identity.userId, role: "owner" }] });
+  for (const role of ["viewer", null]) {
+    await expect(
+      writeSpace(
+        services,
+        {
+          kind: "member",
+          space,
+          grant: { id: ipad.identity.userId, role, expectedRole: "owner" },
+        },
+        signal,
+      ),
+    ).rejects.toMatchObject({ details: { status: 409, serverCode: "last_owner" } });
+  }
+});
+
+it("leaves as a direct member and drops a switched account's in-flight result", async () => {
+  const { device, browsers } = fixture;
+  const ipad = await device("editor", "leave-switch");
+  const next = await device("owner", "after-switch");
+  const space = await catalogSpace(browsers.owner, "Leave as editor");
+  ok(await browsers.owner.put(`/api/workspaces/${space}/members`, { userId: ipad.identity.userId, role: "editor" }));
+  const { session, generation } = await ipad.engine.refreshSpaceCatalog();
+  const scope = { space, session, generation, role: "editor" };
+  const membership = { ...(await adminServices(ipad).client.read(space, signal)), readAt: Date.now() };
+  expect(await ipad.engine.spaceAdmin.save(scope, membership, signal)).toBe(true);
+  expect(await ipad.engine.spaceAdmin.read(scope)).toEqual(membership);
+  expect(await next.engine.spaceAdmin.read(scope)).toBeUndefined();
+  const controller = new AbortController();
+  ipad.wire.adminWrite = (stage) => {
+    if (stage === "after") controller.abort();
+  };
+  const leave = { kind: "member", space, grant: { id: ipad.identity.userId, expectedRole: "editor", role: null } };
+  await expect(writeSpace(adminServices(ipad), leave, controller.signal)).rejects.toMatchObject({ code: "cancelled" });
+  expect(await next.engine.spaceAdmin.pending()).toBeUndefined();
+  expect(await ipad.engine.spaceAdmin.pending()).toMatchObject({ change: leave });
+  ipad.wire.adminWrite = undefined;
+  await writeSpace(adminServices(ipad), undefined, signal);
+  expect(ipad.wire.writes[1]).toEqual(ipad.wire.writes[0]);
+  expect((await ipad.engine.readSpaceCatalog()).spaces.map(({ id }) => id)).not.toContain(space);
+  expect(await ipad.engine.spaceAdmin.read(scope)).toBeUndefined();
+  expect((await next.engine.refreshSpaceCatalog()).spaces.map(({ id }) => id)).toContain(space);
+});
+
+it("purges confirmed deletes immediately with the same page grant-loss handling and syncs other devices", async () => {
+  const { device, browsers } = fixture;
+  const ipad = await device("deleteOwner", "delete-space");
+  const otherDevice = await device("deleteOwner", "delete-space-other");
+  const space = await catalogSpace(browsers.deleteOwner, "Purge this space");
+  const page = await browsers.deleteOwner.createPage(space, "Private title to purge");
+  await Promise.all([ipad.engine.refreshSpaceCatalog(), otherDevice.engine.refreshSpaceCatalog()]);
+  const { generation } = await ipad.engine.readSpaceCatalog();
+  for (const { replica } of [ipad, otherDevice]) {
+    await replica.write(function* (tx) {
+      yield* appendDocumentUpdate(tx, { pageId: page, operationId: "pending-doc", origin: "local", bytes: Uint8Array.of(1) });
+      yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages (page_id, kind, generation, body) VALUES (?, ?, ?, ?)", [
+        page,
+        "document",
+        generation,
+        Uint8Array.of(2),
+      ]);
+    });
+  }
+  expect(await ipad.replica.read("SELECT 1 FROM replica_search_entries WHERE page_id = ?", [page])).toHaveLength(1);
+  const refresh = ipad.engine.refreshSpaceCatalog;
+  let confirmed = false;
+  ipad.wire.adminWrite = (stage) => {
+    if (stage === "after") confirmed = true;
+  };
+  const engine = {
+    spaceAdmin: ipad.engine.spaceAdmin,
+    refreshSpaceCatalog: () => (confirmed ? Promise.reject(new ConnectionError("offline")) : refresh()),
+    removeConfirmedSpace: ipad.engine.removeConfirmedSpace,
+    newSpaceAdminKey: ipad.engine.newSpaceAdminKey,
+  };
+  expect(await writeSpace(adminServices(ipad, engine), { kind: "delete", space }, signal)).toMatchObject({ refreshed: false });
+  expect((await ipad.engine.readSpaceCatalog()).spaces.map(({ id }) => id)).not.toContain(space);
+  expect((await otherDevice.engine.readSpaceCatalog()).spaces.map(({ id }) => id)).toContain(space);
+  await otherDevice.engine.refreshSpaceCatalog();
+  for (const { engine, replica } of [ipad, otherDevice]) {
+    expect((await engine.readSpaceCatalog()).spaces.map(({ id }) => id)).not.toContain(space);
+    for (const table of ["document_updates", "replica_search_entries", "download_pages"]) {
+      expect(await replica.read(`SELECT 1 FROM ${table} WHERE page_id = ?`, [page]), table).toEqual([]);
+    }
+    expect(await replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: "pending-doc" }]);
+  }
+});
+
+it("shares the lookup rate limit and returns Retry-After without automatically sending a second lookup", async () => {
+  const { device, team } = fixture;
+  const ipad = await device("owner", "lookup-limit");
+  const { client } = adminServices(ipad);
+  for (let index = 0; index < 21; index++) {
+    try {
+      await client.lookup(team, "target@example.com", signal);
+    } catch (error) {
+      expect(error).toMatchObject({ code: "throttled", details: { status: 429, retryAfterMs: expect.any(Number) } });
+      expect(error.details.retryAfterMs).toBeGreaterThan(0);
+      await expect(ipad.request("/api/users/lookup?email=target@example.com", { retryRead: false })).rejects.toMatchObject({ code: "throttled" });
+      return;
+    }
+  }
+  throw new Error("The shared lookup limit did not take effect");
+});
+
+it("settles a replay after browser deletion without exposing the space or applying its requested icon", async () => {
+  const { device, browsers } = fixture;
+  const ipad = await device("replayOwner", "replay-access-lost");
+  ipad.wire.adminWrite = async (stage) => {
+    if (stage === "after" && ipad.wire.writes.length === 1) throw new ConnectionError("timeout", { delivery: "unknown" });
+  };
+  await expect(writeSpace(adminServices(ipad), { kind: "create", name: "Probe lost", icon: "🌊" }, signal)).rejects.toMatchObject({ code: "timeout" });
+  const created = ok(await browsers.replayOwner.get("/api/workspaces")).workspaces.find(({ name }) => name === "Probe lost");
+  expect(created).toBeTruthy();
+  ok(await browsers.replayOwner.delete(`/api/workspaces/${created.id}`));
+  ipad.wire.adminWrite = undefined;
+  await expect(writeSpace(adminServices(ipad), undefined, signal)).resolves.toMatchObject({
+    accessLost: true,
+    created: undefined,
+    refreshed: true,
+  });
+  expect(ipad.wire.writes).toEqual([ipad.wire.writes[0], ipad.wire.writes[0]]);
+  expect(await ipad.engine.spaceAdmin.pending()).toBeUndefined();
+}, 120_000);
+
+it("keeps local pages after an owner refusal or a stale-generation delete confirmation", async () => {
+  const { device, browsers } = fixture;
+  const ipad = await device("replayOwner", "replay-refused-delete");
+  const space = await catalogSpace(browsers.replayOwner, "Probe refused delete");
+  const page = await browsers.replayOwner.createPage(space, "Keep me");
+  ok(await browsers.replayOwner.put(`/api/workspaces/${space}/members`, { userId: await browsers.editor.id(), role: "owner" }));
+  await ipad.engine.refreshSpaceCatalog();
+  const ownerId = await browsers.replayOwner.id();
+  ipad.wire.adminWrite = async (stage) => {
+    if (stage === "before") ok(await browsers.editor.put(`/api/workspaces/${space}/members`, { userId: ownerId, role: "editor" }));
+  };
+  const outcome = await writeSpace(adminServices(ipad), { kind: "delete", space }, signal).catch((error) => error);
+  expect(outcome).toMatchObject({ details: { serverCode: "not_found" } });
+  expect(await ipad.engine.spaceAdmin.pending()).toBeUndefined();
+  expect(await ipad.replica.read("SELECT key FROM sync_frames WHERE key = ?", ["page:" + page])).toHaveLength(1);
+  ipad.wire.adminWrite = undefined;
+  await ipad.engine.removeConfirmedSpace(space, "another-generation");
+  expect(await ipad.replica.read("SELECT key FROM sync_frames WHERE key = ?", ["page:" + page])).toHaveLength(1);
+  expect((await ipad.engine.readSpaceCatalog()).spaces.map(({ id }) => id)).toContain(space);
+}, 120_000);
+
+it("scopes unresolved writes by space and never saves a new attempt during account recovery", async () => {
+  const { device, browsers } = fixture;
+  const ipad = await device("replayOwner", "scoped-attempts");
+  const space = await catalogSpace(browsers.replayOwner, "Pending space");
+  const another = await catalogSpace(browsers.replayOwner, "Unrelated space");
+  const refuseReply = (stage) => {
+    if (stage === "after") throw new ConnectionError("timeout", { delivery: "unknown" });
+  };
+  ipad.wire.adminWrite = refuseReply;
+  const services = adminServices(ipad);
+  for (const id of [space, another]) {
+    await expect(writeSpace(services, { kind: "identity", space: id, icon: "🌱" }, signal)).rejects.toMatchObject({ code: "timeout" });
+  }
+  const attempts = await ipad.engine.spaceAdmin.attempts();
+  expect(attempts.map(({ change }) => change.space).sort()).toEqual([space, another].sort());
+  await expect(writeSpace(services, { kind: "delete", space }, signal)).rejects.toMatchObject({ code: "locked" });
+  await expect(writeSpace(services, undefined, signal, "missing")).resolves.toBeUndefined();
+  ipad.wire.adminWrite = undefined;
+  const settled = attempts.find(({ change }) => change.space === another);
+  await writeSpace(services, undefined, signal, settled.key);
+  expect(await ipad.engine.spaceAdmin.attempts()).toEqual(attempts.filter(({ key }) => key !== settled.key));
+  await ipad.replica.write((tx) => tx.run({ table: "sync_recovery" }, "INSERT INTO sync_recovery VALUES (1, 'needs_sign_in', 'choice')"));
+  await expect(
+    ipad.engine.spaceAdmin.put({
+      key: ipad.engine.newSpaceAdminKey(),
+      generation: settled.generation,
+      change: { kind: "identity", space: another, name: "Do not save" },
+    }),
+  ).rejects.toMatchObject({ code: "cancelled" });
+  expect(await ipad.engine.spaceAdmin.attempts()).toHaveLength(1);
+});
+
+it.each([false, true])("hides pages after leave before another sync and reconciles remaining group access (%s)", async (keepGroup) => {
+  const { device, browsers, groupId } = fixture;
+  const ipad = await device("commenter", "immediate-leave-" + keepGroup);
+  const browser = browsers.replayOwner;
+  const space = await catalogSpace(browser, "Immediate leave " + keepGroup);
+  const page = await browser.createPage(space, "Hidden while access is checked");
+  ok(await browser.put(`/api/workspaces/${space}/members`, { userId: ipad.identity.userId, role: "commenter" }));
+  if (keepGroup) {
+    ok(await browsers.admin.put(`/api/admin/groups/${groupId}/members`, { userId: ipad.identity.userId }));
+    ok(await browser.put(`/api/workspaces/${space}/groups`, { groupId, role: "editor" }));
+  }
+  await ipad.engine.refreshSpaceCatalog();
+  await ipad.replica.write((tx) => appendDocumentUpdate(tx, { pageId: page, operationId: "unsent", origin: "local", bytes: Uint8Array.of(1) }));
+  let confirmed = false;
+  ipad.wire.adminWrite = (stage) => {
+    if (stage === "after") confirmed = true;
+  };
+  const engine = {
+    spaceAdmin: ipad.engine.spaceAdmin,
+    newSpaceAdminKey: ipad.engine.newSpaceAdminKey,
+    removeConfirmedSpace: ipad.engine.removeConfirmedSpace,
+    refreshSpaceCatalog: () => (confirmed ? Promise.reject(new ConnectionError("offline")) : ipad.engine.refreshSpaceCatalog()),
+  };
+  await expect(
+    writeSpace(
+      adminServices(ipad, engine),
+      {
+        kind: "member",
+        space,
+        grant: { id: ipad.identity.userId, role: null, expectedRole: "commenter" },
+      },
+      signal,
+    ),
+  ).resolves.toMatchObject({ refreshed: false });
+  expect(await ipad.replica.read("SELECT key FROM sync_frames WHERE key = ?", ["page:" + page])).toHaveLength(0);
+  expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toHaveLength(1);
+
+  await ipad.engine.refreshSpaceCatalog();
+  expect(await ipad.replica.read("SELECT key FROM sync_frames WHERE key = ?", ["page:" + page])).toHaveLength(keepGroup ? 1 : 0);
+  expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toHaveLength(keepGroup ? 1 : 0);
+  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toHaveLength(keepGroup ? 0 : 1);
 });

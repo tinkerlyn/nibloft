@@ -8,17 +8,17 @@ import { indexDocumentEntries } from "../../src/search/indexing";
 import type { Replica, Task, WriteTransaction } from "../../src/storage";
 import type { SqlDriver } from "../../src/storage/driver";
 import { ReplicaManager } from "../../src/storage/manager";
+import type { Migration } from "../../src/storage/migrations";
 import { replaceCatalog } from "../../src/sync/catalog";
 import { generation, identity, now } from "../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 export { generation, identity, now, page } from "../downloads/fixtures";
 
-export async function searchFixture(driver: SqlDriver = nodeSql, prefix?: number) {
+export async function searchFixture(driver: SqlDriver = nodeSql, migrations?: readonly Migration[]) {
   const root = await mkdtemp(join(tmpdir(), "nibloft-r05-"));
   const files = nodeFiles(root);
-  const { replicaMigrations } = await import("../../src/storage/migrations");
-  const manager = new ReplicaManager(driver, files, replicaMigrations.slice(0, prefix));
+  const manager = new ReplicaManager(driver, files, migrations);
   let replica = await manager.open(identity);
   return {
     root,

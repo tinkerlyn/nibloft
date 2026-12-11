@@ -1,5 +1,6 @@
 import { mobileStepUpActionClass, type MobileStepUpActionClass } from "../reuse/security";
 import { mobileSharingConflictSchema, type PageRole } from "../reuse/sharing";
+import { WORKSPACE_ROLES, type WorkspaceRole } from "../reuse/spaces";
 
 const messages = {
   invalid_url: "Enter a valid server address.",
@@ -82,6 +83,7 @@ export class ConnectionError extends Error {
       delivery?: "unsent" | "unknown";
       serverCode?: string;
       currentSharingRole?: PageRole | null;
+      currentWorkspaceRole?: WorkspaceRole | null;
       actionClass?: MobileStepUpActionClass;
       endedBecause?: "account_deleted";
       deletionRefusal?: { message?: string; spaces: { id: string; name: string }[] };
@@ -122,6 +124,8 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
   const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter, message, spaces } = record(body);
   const actionClass = status === 403 && error === "step_up_required" ? mobileStepUpActionClass.safeParse(requestedClass).data : undefined;
   const sharingConflict = status === 409 && error === "sharing_role_conflict" ? mobileSharingConflictSchema.safeParse(body).data : undefined;
+  const { currentRole } = record(body);
+  const workspaceConflict = WORKSPACE_ROLES.find((role) => role === currentRole);
   const wireCode = oauth && error === "invalid_grant" ? reason : error;
   const known = typeof wireCode === "string" && Object.hasOwn(apiCodes, wireCode) ? apiCodes[wireCode] : undefined;
   let fallback: ConnectionErrorCode = "api_error";
@@ -139,6 +143,7 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
     ...(status === 413 && (error === "too_large" || error === "file_too_large") && { importLimitMessage: displayText(message, 512) }),
     ...(actionClass && { actionClass }),
     ...(sharingConflict && { currentSharingRole: sharingConflict.currentRole }),
+    ...(status === 409 && error === "sharing_role_conflict" && { currentWorkspaceRole: currentRole === null ? null : workspaceConflict }),
     ...(wireCode === "session_revoked" &&
       resetReason === "account_deleted" &&
       (oauth ? status === 400 && error === "invalid_grant" : status === 401) && { endedBecause: resetReason }),

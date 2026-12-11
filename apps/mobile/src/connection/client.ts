@@ -1,3 +1,5 @@
+import { emailSchema, setupInput, type SetupInput } from "../reuse/account";
+import { mobileDeviceDetailsInput } from "../reuse/contracts";
 import {
   accountAssetLimit,
   backupTotalTimeoutMs,
@@ -13,6 +15,7 @@ import {
 import { Authorization, boundedText, type ConnectionCrypto } from "./authorization";
 import {
   exchangeTokens,
+  parseTokenPair,
   recoveryRemaining,
   recoveryWindowMs,
   refreshWait,
@@ -21,8 +24,9 @@ import {
   type ClockReading,
   type Credentials,
   type CredentialVault,
+  type TokenPair,
 } from "./credentials";
-import { Discovery, oauthMetadata, requireMobileSignIn } from "./discovery";
+import { Discovery, oauthMetadata, requireMobileSignIn, type AuthorizationMetadata } from "./discovery";
 import { canRetry, ConnectionError, isTerminal, isUnreachable, record } from "./errors";
 import {
   abortable,
@@ -80,12 +84,20 @@ export type RequestOptions = {
   timeoutMs?: number;
   maxResponseBytes?: number;
   beforeSend?: () => void | Promise<void>;
+  retryRead?: boolean;
   observeServerClock?: (date: number, reading: ClockReading) => void;
 };
 
 type InternalRequestOptions = RequestOptions & { pushWire?: { body?: string; signature?: string } };
 
 export type RequestResult<T> = { status: 304; etag?: string; notModified: true } | { status: number; etag?: string; notModified: false; data: T | undefined };
+
+export type DeviceSetupAttempt = {
+  key: string;
+  proof: string;
+  owner: Omit<SetupInput, "password">;
+  device: { deviceName: string; platform: string; appVersion?: string };
+};
 
 export type { AccountRecoveryReason } from "./types";
 type BeforeAccountEnds = (identity: AccountIdentity, reason: AccountRecoveryReason) => Promise<void>;
@@ -275,11 +287,94 @@ export class ConnectionClient {
       redirect_uri: flow.redirectUri,
       code_verifier: flow.verifier,
     });
-    const issuedSession = this.revocations.entry(profile, tokens.refreshToken, flow.metadata.revokeUrl);
+    return this.adoptSession(profile, flow.metadata, tokens, issued, { expectedAccount: flow.expectedAccount });
+  }
+
+  async deviceSetupStatus(profile: ServerProfile, signal: AbortSignal) {
+    if (profile.descriptor.operations.spaceAdmin?.bootstrap === undefined) return "browser";
+    const url = requestAddress(profile.issuer, "/api/setup", this.allowLoopbackHttp);
+    this.assertUsable(profile);
+    this.assertScope(profile.issuer, url);
+    const result = await exchangeHttp(this.deps.transport, {
+      url: url.href,
+      method: "GET",
+      headers: { accept: "application/json" },
+      timeoutMs: defaultTimeoutMs,
+      maxResponseBytes: controlResponseLimit,
+      signal,
+    });
+    if (!successful(result.status)) throw responseError(result);
+    const { needsSetup } = record(json(result));
+    if (typeof needsSetup !== "boolean") throw new ConnectionError("malformed");
+    if (!needsSetup) return "signIn";
+    return profile.descriptor.operations.spaceAdmin?.bootstrap && url.protocol === "https:" ? "native" : "browser";
+  }
+
+  async completeDeviceSetup(profile: ServerProfile, attempt: DeviceSetupAttempt, password: string, replay: boolean, signal: AbortSignal) {
+    const url = requestAddress(profile.issuer, "/api/setup", false);
+    const owner = setupInput.safeParse({ ...attempt.owner, password });
+    const device = mobileDeviceDetailsInput.safeParse(attempt.device);
+    if (!owner.success || !device.success) throw new ConnectionError("invalid_request");
+    const fresh = await this.probeProfile(profile, signal);
+    if (fresh.descriptor.operations.spaceAdmin?.bootstrap === undefined) throw new ConnectionError("mobile_sign_in_unavailable");
+    if (!replay) {
+      const state = await this.deviceSetupStatus(fresh, signal);
+      if (state === "signIn") throw new ConnectionError("api_error", { status: 409, serverCode: "already_setup" });
+      if (state !== "native") throw new ConnectionError("mobile_sign_in_unavailable");
+    }
+    const metadata = await oauthMetadata(this.deps.transport, fresh, false, signal);
+    this.assertUsable(fresh);
+    this.assertScope(fresh.issuer, url);
+    const issued = this.deps.clock().elapsedMs;
+    const response = await exchangeHttp(this.deps.transport, {
+      url: url.href,
+      method: "POST",
+      headers: {
+        accept: "application/json",
+        "content-type": "application/json",
+        "x-nibloft-setup": "device",
+        "idempotency-key": attempt.key,
+        "x-nibloft-setup-proof": attempt.proof,
+      },
+      body: JSON.stringify({ ...owner.data, device: device.data }),
+      timeoutMs: defaultTimeoutMs,
+      maxResponseBytes: controlResponseLimit,
+      signal,
+    });
+    if (!successful(response.status)) throw responseError(response);
+    const result = json(response);
+    const tokens = parseTokenPair(result);
+    return this.adoptSession(fresh, metadata, tokens, issued, {
+      setupOwner: { email: owner.data.email, user: record(result).user },
+      signal,
+    });
+  }
+
+  private async adoptSession(
+    profile: ServerProfile,
+    metadata: AuthorizationMetadata,
+    tokens: TokenPair,
+    issued: number,
+    {
+      expectedAccount,
+      setupOwner,
+      signal,
+    }: {
+      expectedAccount?: AccountIdentity;
+      setupOwner?: { email: string; user: unknown };
+      signal?: AbortSignal;
+    },
+  ): Promise<AccountIdentity> {
+    const issuedSession = this.revocations.entry(profile, tokens.refreshToken, metadata.revokeUrl);
     let uncertainCommit = false;
     try {
+      const setupUser = record(setupOwner?.user);
+      if (setupOwner && (!validUserId(setupUser.id) || setupUser.role !== "admin" || emailSchema.safeParse(setupUser.email).data !== setupOwner.email)) {
+        throw new ConnectionError("identity_mismatch");
+      }
       const current = await this.send(profile, `${mobileApiPrefix}/sessions/current`, "GET", tokens.accessToken, {
         maxResponseBytes: controlResponseLimit,
+        signal,
       });
       if (!successful(current.status)) throw responseError(current);
       const { user, session } = record(json(current));
@@ -289,7 +384,10 @@ export class ConnectionClient {
       const identity = Object.freeze({ issuer: profile.issuer, instanceId: profile.instanceId, userId });
       const key = accountKey(identity);
       const displayName = boundedText(name, 120);
-      if (flow.expectedAccount && accountKey(flow.expectedAccount) !== key) {
+      if (
+        (expectedAccount && accountKey(expectedAccount) !== key) ||
+        (setupOwner && (userId !== setupUser.id || emailSchema.safeParse(email).data !== setupOwner.email || record(user).role !== "admin"))
+      ) {
         const displayEmail = boundedText(email, 254);
         throw new ConnectionError("identity_mismatch", {
           account: { ...(displayName && { name: displayName }), ...(displayEmail && { email: displayEmail }) },
@@ -297,6 +395,7 @@ export class ConnectionClient {
       }
       const previous = await this.withLock(key, () =>
         this.mutate(async () => {
+          assertActive(signal);
           this.assertUsable(profile);
           if (this.deletionEntry(key)?.deletionIntent === "confirmed") throw new ConnectionError("locked");
           const existing = await this.deps.vault.read(key);
@@ -306,11 +405,12 @@ export class ConnectionClient {
           await this.deps.vault.saveCatalog({ ...this.catalog, pendingAuthorization: { id: authorizationId, identity, ...(displayName && { displayName }) } });
           try {
             this.assertUsable(profile);
+            assertActive(signal);
             await this.deps.vault.write(key, {
               accessToken: tokens.accessToken,
               refreshToken: tokens.refreshToken,
-              tokenUrl: flow.metadata.tokenUrl,
-              revokeUrl: flow.metadata.revokeUrl,
+              tokenUrl: metadata.tokenUrl,
+              revokeUrl: metadata.revokeUrl,
               authorizationId,
             });
           } catch (error) {
@@ -338,7 +438,8 @@ export class ConnectionClient {
       return identity;
     } catch (error) {
       // A failed exchange can abandon a session. An unreadable commit may already be live locally.
-      if (!uncertainCommit) await this.revocations.retire(issuedSession);
+      const retrySetup = setupOwner && error instanceof ConnectionError && (error.code === "cancelled" || error.code === "timeout");
+      if (!uncertainCommit && !retrySetup) await this.revocations.retire(issuedSession);
       throw error;
     }
   }
@@ -720,8 +821,16 @@ export class ConnectionClient {
         if (!options.pushWire && (response.status === 429 || response.status >= 500)) throw responseError(response);
         return response;
       } catch (error) {
-        if (options.singleAttempt || !(error instanceof ConnectionError) || !canRetry(error) || !["GET", "HEAD", "OPTIONS"].includes(method) || attempt >= 2)
+        if (
+          options.retryRead === false ||
+          options.singleAttempt ||
+          !(error instanceof ConnectionError) ||
+          !canRetry(error) ||
+          !["GET", "HEAD", "OPTIONS"].includes(method) ||
+          attempt >= 2
+        ) {
           throw error;
+        }
         const wait = this.retryDelay(error, attempt);
         if (wait > 5_000) throw error;
         assertActive(options.signal);
@@ -909,9 +1018,9 @@ export class ConnectionClient {
     void this.checkedProfile(identity).catch(() => undefined);
   }
 
-  private async probeProfile(identity: Pick<AccountIdentity, "issuer" | "instanceId">) {
+  private async probeProfile(identity: Pick<AccountIdentity, "issuer" | "instanceId">, signal?: AbortSignal) {
     const saved = this.assertRegistered(identity);
-    const profile = await this.discovery.probe(saved.issuer);
+    const profile = await this.discovery.probe(saved.issuer, signal);
     this.assertRegistered(identity);
     if (profile.instanceId !== saved.instanceId) throw this.changed(profile);
     requireMobileSignIn(profile);

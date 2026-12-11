@@ -1696,6 +1696,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           initialSpace={spaceSettings.id}
           engine={replica.engine}
           guest={guest}
+          instanceAdmin={replica.profile?.role === "admin"}
           close={() => setSpaceSettings(undefined)}
         />
       )}

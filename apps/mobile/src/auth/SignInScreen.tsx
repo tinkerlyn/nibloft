@@ -18,7 +18,8 @@ import { colors, hitTarget, layout, radius, space, themed, typography, type Sche
 import { t } from "../reuse/i18n";
 import { accountKey, HOSTED_ISSUER, type AccountIdentity, type ConnectionErrorCode, type ServerProfile } from "../connection";
 import type { AuthorizationFlow, SignInSource } from "./authorization";
-import { BrowserSetup } from "../setup/BrowserSetup";
+import { BrowserSetupAssistant } from "../setup/BrowserSetup";
+import { SetupEntry } from "../setup/SetupEntry";
 import { firstSignInTour } from "../setup/browser";
 import { authErrorMessage, authProgressMessage } from "./messages";
 
@@ -68,10 +69,12 @@ export function SignInScreen({
   const [address, setAddress] = useState("");
   const [adding, setAdding] = useState(false);
   const [localError, setLocalError] = useState<string>();
+  const [setupActive, setSetupActive] = useState(false);
+  const [setupAccount, setSetupAccount] = useState<AccountIdentity>();
   const [selectedReconnect, setSelectedReconnect] = useState<Reauthentication>();
   const knownAccounts = useRef(accounts);
   const busy = state.kind === "busy" || state.kind === "ready" || state.kind === "otherWindow";
-  const signedIn = state.kind === "signedIn" ? state.account : undefined;
+  const signedIn = state.kind === "signedIn" ? state.account : setupAccount;
   const signedInElsewhere = expiredAccount && signedIn && accountKey(signedIn) !== accountKey(expiredAccount.identity);
   const target = adding && !signedInElsewhere ? undefined : (reauthenticate ?? selectedReconnect);
   const account = signedInElsewhere ? undefined : signedIn;
@@ -146,11 +149,14 @@ export function SignInScreen({
     setAdding(true);
     setCustom(false);
     setAddress("");
+    setSetupActive(false);
+    setSetupAccount(undefined);
     flow.clear(owner);
   }
 
   function backToServers() {
     setCustom(false);
+    setSetupActive(false);
     setLocalError(undefined);
     flow.clear(owner);
   }
@@ -220,6 +226,7 @@ export function SignInScreen({
             </>
           ) : account ? (
             <>
+              {setupAccount && <BrowserSetupAssistant issuer={setupAccount.issuer} />}
               {FirstSignInTour && firstSignInTour(account, knownAccounts.current, !!expiredAccount || !!target) && <FirstSignInTour identity={account} />}
               {onSignedIn && <AuthButton title={t("mobileAuth.continue")} scheme={scheme} primary onPress={() => onSignedIn(account)} />}
               <AuthButton title={t("mobileAuth.addAccount")} scheme={scheme} onPress={addAnother} />
@@ -271,13 +278,14 @@ export function SignInScreen({
                 textContentType="URL"
                 returnKeyType="go"
                 value={address}
+                editable={!setupActive}
                 onChangeText={(text) => {
                   setAddress(text);
                   setLocalError(undefined);
                   flow.clear(owner);
                 }}
                 onSubmitEditing={() => {
-                  if (address.trim()) enter({ address });
+                  if (address.trim() && !setupActive) enter({ address });
                 }}
                 style={[
                   styles.field,
@@ -288,8 +296,22 @@ export function SignInScreen({
                   },
                 ]}
               />
-              <AuthButton title={t("mobileAuth.continue")} scheme={scheme} primary disabled={!address.trim()} onPress={() => enter({ address })} />
-              <BrowserSetup address={address} />
+              {!setupActive && (
+                <AuthButton title={t("mobileAuth.continue")} scheme={scheme} primary disabled={!address.trim()} onPress={() => enter({ address })} />
+              )}
+              <SetupEntry
+                key={address}
+                address={address}
+                onFormActive={setSetupActive}
+                signIn={(server) => {
+                  setSetupActive(false);
+                  enter({ address: server });
+                }}
+                signedIn={(identity) => {
+                  knownAccounts.current = accounts;
+                  setSetupAccount(identity);
+                }}
+              />
               <AuthButton title={t("common.back")} scheme={scheme} onPress={backToServers} />
             </>
           ) : (

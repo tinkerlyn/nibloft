@@ -13,7 +13,8 @@ import { indexDocumentEntries, resumeSearchIndex } from "../../src/search/indexi
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
 import { markReset, replaceCatalog } from "../../src/sync/catalog";
-import { catalog, fixture, generation, identity, page, space } from "../downloads/fixtures";
+import { catalog, fixture, generation, identity, now, page, space } from "../downloads/fixtures";
+import { seedHistoricalCatalog } from "../storage/historical-catalog";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 const titleOf = (title: string) => title.trim() || "Untitled";
@@ -90,21 +91,27 @@ it("projects hrefs, links and mentions and uses the first linked block, while hi
 it("backfills existing downloads, bounds scope by account and clears discovery during reset and recovery", async () => {
   const tmp = makeTestTempDir("nibloft-discovery-upgrade-");
   const files = nodeFiles(tmp);
-  const oldStore = await new ReplicaManager(nodeSql, files, replicaMigrations.slice(0, -1)).open(identity);
+  const discoveryMigration = replicaMigrations.findIndex(({ id }) => id === 800);
+  expect(discoveryMigration).toBeGreaterThan(0);
+  const oldStore = await new ReplicaManager(nodeSql, files, replicaMigrations.slice(0, discoveryMigration)).open(identity);
   const root = treePage(targetId);
   const child = treePage(relatedId, targetId);
   const source = treePage("source");
-  await catalog(oldStore, [space(), root, child, source]);
+  const sidebar = { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null } as const;
   const sourceBytes = bytes();
-  await oldStore.write((tx) =>
-    tx.run({ table: "download_pages" }, "INSERT INTO download_pages(page_id, kind, generation, version, body, bytes) VALUES (?, 'document', ?, '1', ?, ?)", [
-      source.id,
-      generation,
-      sourceBytes,
-      sourceBytes.length,
-    ]),
-  );
-  await oldStore.close();
+  try {
+    await oldStore.write(function* (tx) {
+      yield* seedHistoricalCatalog(tx, [{ ...sidebar, hidden: [] }, space(), root, child, source], generation, now);
+      yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages(page_id, kind, generation, version, body, bytes) VALUES (?, 'document', ?, '1', ?, ?)", [
+        source.id,
+        generation,
+        sourceBytes,
+        sourceBytes.length,
+      ]);
+    });
+  } finally {
+    await oldStore.close();
+  }
 
   const manager = new ReplicaManager(nodeSql, files);
   const store = await manager.open(identity);

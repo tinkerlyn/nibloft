@@ -6,9 +6,12 @@ import { SpaceSettingsSheet } from "../../src/spaces/SpaceSettingsSheet";
 import type { SpaceCatalog } from "../../src/sync/types";
 import { SecuritySheet } from "../../src/security/SecurityUI";
 
-const { dimensions, openURL } = vi.hoisted(() => ({
+const { dimensions, openURL, confirm, runWrite, writes } = vi.hoisted(() => ({
   dimensions: { width: 375, fontScale: 1 },
+  writes: { pending: [] as import("../../src/spaces/admin").SpaceAttempt[] },
   openURL: vi.fn(async (_url: string) => {}),
+  confirm: vi.fn((_title: string, _message: string, _actions: { style: string; onPress?: () => void }[]) => {}),
+  runWrite: vi.fn(async (_change: unknown) => true),
 }));
 
 vi.mock("react", async (importOriginal) => ({
@@ -20,6 +23,7 @@ vi.mock("react", async (importOriginal) => ({
 }));
 
 vi.mock("react-native", () => ({
+  Alert: { alert: confirm },
   Linking: { openURL },
   KeyboardAvoidingView: "KeyboardAvoidingView",
   Modal: "Modal",
@@ -29,13 +33,29 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => dimensions,
 }));
 vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: {} }));
-vi.mock("../../src/account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ scheme: "light", t: (key: string) => key }) }));
+vi.mock("../../src/account/preferences/AccountProvider", () => ({
+  useAccountPresentation: () => ({
+    scheme: "light",
+    t: (key: string, values?: { action: string; name: string }) => (key === "mobileSpaces.pendingAction" ? `${values?.action} · ${values?.name}` : key),
+  }),
+}));
 vi.mock("../../src/account/preferences/SettingsUI", () => ({ SettingsButton: "SettingsButton", SettingsGroup: "SettingsGroup", SettingsText: "SettingsText" }));
 
 vi.mock("../../src/connection", () => ({ connection: {}, accountKey: () => "account" }));
 vi.mock("../../src/connection/runtime", () => ({}));
 vi.mock("../../src/sync/native", () => ({}));
 vi.mock("../../src/spaces/useSpaceCatalog", () => ({ useSpaceCatalog: () => catalog }));
+vi.mock("../../src/spaces/useSpaceAdmin", () => ({
+  useSpaceAdmin: () => ({
+    pending: writes.pending,
+    blocked: (id?: string) => writes.pending.some(({ change }) => "space" in change && change.space === id),
+    revision: 0,
+    run: runWrite,
+  }),
+  useAnnounce: vi.fn(),
+}));
+vi.mock("../../src/spaces/SpaceIdentityForm", () => ({ SpaceIdentityForm: "SpaceIdentityForm" }));
+vi.mock("../../src/spaces/MembershipControls", () => ({ MembershipControls: "MembershipControls" }));
 
 const catalog: SpaceCatalog = {
   spaces: [{ type: "space", id: "team", kind: "shared", role: "owner", name: "Team", icon: null, order: 0 }],
@@ -63,14 +83,25 @@ function serverProfile(advertised: boolean): ServerProfile {
       branding: { name: "Nibloft", logoUrl: null },
       operations: {
         catalog: { snapshot: true },
-        ...(advertised && { spaceAdmin: { spaces: true, membership: true, memberLookup: true, setupAssistant: true, bootstrap: true, tour: true } }),
+        ...(advertised && {
+          spaceAdmin: {
+            spaces: true,
+            membership: true,
+            memberLookup: true,
+            setupAssistant: true,
+            bootstrap: true,
+            tour: true,
+            writeReceipts: true,
+            expectedRoles: true,
+          },
+        }),
       },
       pageTypes: { supported: ["document"], creatable: ["document"] },
     },
   };
 }
 
-type Button = { label: string; disabled?: boolean; onPress: () => void };
+type Button = { label: string; accessibilityLabel?: string; disabled?: boolean; onPress: () => void };
 function settingsButtons(node: ReactNode): Button[] {
   if (!isValidElement<Button & { children?: ReactNode }>(node)) return [];
   if (node.type === "SettingsButton") return [node.props];
@@ -92,34 +123,49 @@ it.each([
   expect(headerDirection(sheet)).toBe(direction);
 });
 
-it.each([false, true])("hands space creation and management to the browser with S16 advertised = %s", (advertised) => {
+function renderSheet(props: Parameters<typeof SpaceSettingsSheet>[0]) {
+  const element = SpaceSettingsSheet(props);
+  return element.type(element.props);
+}
+
+it("hands space creation and management to the browser on an older server", () => {
   openURL.mockClear();
-  const props = { account, server: serverProfile(advertised), guest: false, close: vi.fn() };
-  const creation = settingsButtons(SpaceSettingsSheet(props));
+  const props = { account, server: serverProfile(false), guest: false, close: vi.fn() };
+  const creation = settingsButtons(renderSheet(props));
   expect(creation.map(({ label }) => label)).toEqual(["Team", "mobileSpaces.openBrowser"]);
-  expect(creation[1]?.disabled).toBe(false);
+  expect(creation[1]?.disabled).toBeFalsy();
   creation[1]?.onPress();
 
-  const management = settingsButtons(SpaceSettingsSheet({ ...props, initialSpace: "team" }));
-  expect(management.map(({ label }) => label)).toEqual([
-    "tokens.spaces",
-    "common.rename",
-    "link.chooseIcon",
-    "workspace.delete",
-    "workspace.leave",
-    "mobileSpaces.openBrowser",
-  ]);
-  expect(management.slice(1, -1).every(({ disabled }) => disabled)).toBe(true);
-  expect(management.at(-1)?.disabled).toBe(false);
+  const management = settingsButtons(renderSheet({ ...props, initialSpace: "team" }));
+  expect(management.map(({ label }) => label)).toEqual(["tokens.spaces", "mobileSpaces.openBrowser"]);
+  expect(management.at(-1)?.disabled).toBeFalsy();
   management.at(-1)?.onPress();
   expect(openURL.mock.calls).toEqual([[issuer + "/"], [issuer + "/workspace/team"]]);
 });
 
-it("opens browser setup even when discovery advertises native bootstrap", () => {
+it("offers native creation, rename, icon and delete on S16, with invitations in the browser", () => {
+  const props = { account, server: serverProfile(true), guest: false, instanceAdmin: true, close: vi.fn() };
+  const management = settingsButtons(renderSheet({ ...props, initialSpace: "team" }));
+  expect(management.map(({ label }) => label)).toEqual(["tokens.spaces", "common.rename", "link.chooseIcon", "workspace.delete", "mobileSpaces.openBrowser"]);
+  expect(management.every(({ disabled }) => !disabled)).toBe(true);
+  expect(settingsButtons(renderSheet(props)).map(({ label }) => label)).toEqual(["Team"]);
+  management.at(-1)?.onPress();
+  expect(openURL).toHaveBeenLastCalledWith(issuer + "/admin/invite");
+  management.find(({ label }) => label === "workspace.delete")?.onPress();
+  expect(runWrite).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledWith("workspace.delete", "workspace.confirmDelete\n\nmobileSpaces.localWork", [
+    expect.objectContaining({ style: "cancel" }),
+    expect.objectContaining({ style: "destructive" }),
+  ]);
+  confirm.mock.calls[0]?.[2].find(({ style }) => style === "destructive")?.onPress?.();
+  expect(runWrite).toHaveBeenCalledWith({ kind: "delete", space: "team" });
+});
+
+it("opens browser setup when setup stays browser-only", () => {
   openURL.mockClear();
   vi.stubGlobal("__DEV__", false);
   try {
-    const server = serverProfile(true);
+    const server = serverProfile(false);
     const setup = BrowserSetup({ address: server.issuer });
     const action = Children.toArray(setup.props.children).find((node) => isValidElement(node) && typeof node.type === "function");
     if (!isValidElement(action) || typeof action.type !== "function") throw new Error("Missing browser setup action");
@@ -130,5 +176,32 @@ it("opens browser setup even when discovery advertises native bootstrap", () => 
     expect(openURL.mock.calls).toEqual([[issuer + "/setup"]]);
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it("shows which space a pending deletion affects and leaves browser fallback available", () => {
+  writes.pending = [{ key: "delete-key", generation: "generation", change: { kind: "delete", space: "team" } }];
+  const original = catalog.spaces;
+  catalog.spaces = [...original, { type: "space", id: "other", name: "Other", kind: "shared", icon: null, role: "owner", order: 1 }];
+  try {
+    const base = serverProfile(true);
+    const server = { ...base, descriptor: { ...base.descriptor, operations: { ...base.descriptor.operations, commands: { sidebar: true } } } };
+    const props = { account, server, guest: false, instanceAdmin: true, initialSpace: "team", close: vi.fn() };
+    const actions = settingsButtons(renderSheet(props));
+    expect(actions.find(({ label }) => label === "workspace.delete")?.disabled).toBe(true);
+    expect(actions.find(({ label }) => label === "mobileSpaces.openBrowser")?.disabled).toBe(false);
+    const retry = actions.find(({ label }) => label === "mobileAuth.tryAgain");
+    expect(retry?.accessibilityLabel).toBe("mobileAuth.tryAgain · workspace.delete · Team");
+    retry?.onPress();
+    expect(runWrite).toHaveBeenLastCalledWith(undefined, "delete-key");
+    const list = settingsButtons(renderSheet({ ...props, initialSpace: undefined }));
+    expect(list.some(({ label, disabled }) => label === "mobileSidebar.moveLater" && !disabled)).toBe(true);
+    const other = settingsButtons(renderSheet({ ...props, initialSpace: "other" }));
+    expect(other.find(({ label }) => label === "workspace.delete")?.disabled).toBe(false);
+    const older = settingsButtons(renderSheet({ ...props, initialSpace: undefined, server: serverProfile(false) }));
+    expect(older.find(({ label }) => label === "mobileSpaces.openBrowser")?.disabled).toBe(false);
+  } finally {
+    writes.pending = [];
+    catalog.spaces = original;
   }
 });

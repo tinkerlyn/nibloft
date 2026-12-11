@@ -52,6 +52,7 @@ export async function startConnectionServers({
   securityCheck = false,
   allowCustomScheme = browserConsent || securityCheck,
   webDir,
+  fresh = false,
 } = {}) {
   const directory = makeTestTempDir("nibloft-connection-");
   const cleanups = [];
@@ -305,14 +306,16 @@ export async function startConnectionServers({
         }
       });
       const credentials = { email: `admin${index}@example.test`, password: randomBytes(20).toString("hex") };
-      const setup = await transport({
-        url: `${issuer}/api/setup`,
-        method: "POST",
-        headers: { "content-type": "application/json", origin: issuer },
-        body: JSON.stringify({ ...credentials, name: `Admin ${index}`, locale: "en" }),
-      });
-      assert.equal(setup.status, 200, "Set up a fresh Nibloft database");
-      const cookie = setup.headers["set-cookie"].find((item) => item.startsWith("nibloft_session=")).split(";", 1)[0];
+      const setup = fresh
+        ? undefined
+        : await transport({
+            url: `${issuer}/api/setup`,
+            method: "POST",
+            headers: { "content-type": "application/json", origin: issuer },
+            body: JSON.stringify({ ...credentials, name: `Admin ${index}`, locale: "en" }),
+          });
+      if (setup) assert.equal(setup.status, 200, "Set up a fresh Nibloft database");
+      const cookie = setup?.headers["set-cookie"].find((item) => item.startsWith("nibloft_session=")).split(";", 1)[0];
       function browser(initialCookie) {
         const cookies = new Map(initialCookie ? [initialCookie.split(/=(.*)/s, 2)] : []);
         return async (method, path, body) => {

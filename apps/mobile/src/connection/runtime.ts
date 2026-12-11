@@ -132,19 +132,21 @@ export const nativeConnectionCrypto = {
   pkceChallenge: async (verifier: string) => base64url(await digestStringAsync(CryptoDigestAlgorithm.SHA256, verifier, { encoding: CryptoEncoding.BASE64 })),
 };
 
+export const withNativeConnectionLock = async <T>(key: string, operation: () => Promise<T>) => {
+  const lease = await stored(() => connectionKeychain.acquireLock(key));
+  try {
+    return await operation();
+  } finally {
+    await connectionKeychain.releaseLock(key, lease).catch(() => undefined);
+  }
+};
+
 export const createNativeConnection = () =>
   new ConnectionClient({
     vault,
     transport: nativeWireTransport,
     assetTransport,
-    withLock: async (key, operation) => {
-      const lease = await stored(() => connectionKeychain.acquireLock(key));
-      try {
-        return await operation();
-      } finally {
-        await connectionKeychain.releaseLock(key, lease).catch(() => undefined);
-      }
-    },
+    withLock: withNativeConnectionLock,
     crypto: nativeConnectionCrypto,
     clock: () => connectionKeychain.clock(),
     allowLoopbackHttp: __DEV__,

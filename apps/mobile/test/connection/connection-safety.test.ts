@@ -772,16 +772,27 @@ it("rechecks the sign-in revision after an asynchronous wire guard yields", asyn
   expect(f.calls.some(({ url }) => url.endsWith(path))).toBe(false);
 });
 
-it.each([true, false, "true", undefined])("preserves only an explicit space-tour advertisement (%s)", async (tour) => {
+it.each([true, false, undefined])("preserves S16 capabilities through discovery and catalog restore (tour %s)", async (tour) => {
   const server = new Server("https://notes.example.test", "a".repeat(32));
+  const spaceAdmin = { tour, spaces: true, membership: true, memberLookup: true, bootstrap: true, writeReceipts: true, expectedRoles: true };
   const discovery = new Discovery(async () => {
     const descriptor = server.descriptor();
-    return reply(200, { ...descriptor, operations: { ...descriptor.operations, spaceAdmin: { tour } } });
+    return reply(200, { ...descriptor, operations: { ...descriptor.operations, spaceAdmin } });
   }, false);
   const profile = await discovery.probe(server.issuer);
   const catalog = decodeCatalog(JSON.stringify({ version: 1, profiles: [{ profile, retired: false }], accounts: [] }));
   expect(profile.spaceTour).toBe(tour === true ? true : undefined);
   expect(catalog.profiles[0]?.profile.spaceTour).toBe(tour === true ? true : undefined);
+  expect(catalog.profiles[0]?.profile.descriptor.operations.spaceAdmin).toEqual(spaceAdmin);
+});
+
+it("rejects a non-boolean space administration capability", async () => {
+  const server = new Server("https://notes.example.test", "a".repeat(32));
+  const discovery = new Discovery(async () => {
+    const descriptor = server.descriptor();
+    return reply(200, { ...descriptor, operations: { ...descriptor.operations, spaceAdmin: { tour: "true" } } });
+  }, false);
+  await expect(discovery.probe(server.issuer)).rejects.toMatchObject({ code: "malformed" });
 });
 
 it("does not refresh and resend a one-attempt request after the dispatch returns 401", async () => {

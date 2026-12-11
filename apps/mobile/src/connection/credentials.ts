@@ -87,7 +87,11 @@ export function formRequest(transport: WireTransport, url: string, body: Record<
 export async function exchangeTokens(transport: WireTransport, url: string, form: Record<string, string>, timeoutMs?: number): Promise<TokenPair> {
   const response = await formRequest(transport, url, { ...form, client_id: MOBILE_CLIENT_ID }, timeoutMs);
   if (!successful(response.status)) throw responseError(response, true);
-  const { access_token: accessToken, refresh_token: refreshToken, expires_in: expiresIn, token_type: tokenType } = record(json(response));
+  return parseTokenPair(json(response));
+}
+
+export function parseTokenPair(value: unknown): TokenPair {
+  const { access_token: accessToken, refresh_token: refreshToken, expires_in: expiresIn, token_type: tokenType } = record(value);
   if (
     tokenType !== "Bearer" ||
     typeof accessToken !== "string" ||

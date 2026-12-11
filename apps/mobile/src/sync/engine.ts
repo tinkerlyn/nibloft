@@ -16,11 +16,22 @@ import { queueDiscussionIn, type DiscussionAction, type DiscussionAuthor } from 
 import { PersonalReplica } from "./personal/replica";
 import { isTimerCommand, type PlannedTimerDraft } from "../plugins/timer/core/wire";
 import { SharingCache } from "../sharing/cache";
+import { SpaceAdminStore } from "../spaces/store";
 import { MOBILE_COMMAND_BATCH_MAX, type MobileCatalogEntry, type MobileCatalogWatermark } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import { compareEdit, equalValue, fieldValues, matchesIntent } from "./editValues";
 import type { Replica, Task, WriteTransaction } from "../storage";
-import { applyChanges, fingerprintVersion, fingerprints, finishFilePurges, markReset, readCatalogState, readFrames, replaceCatalog } from "./catalog";
+import {
+  applyChanges,
+  fingerprintVersion,
+  fingerprints,
+  finishFilePurges,
+  markReset,
+  readCatalogState,
+  readFrames,
+  removeConfirmedSpace,
+  replaceCatalog,
+} from "./catalog";
 import {
   acknowledge,
   discardNotSent,
@@ -90,6 +101,7 @@ export class SyncEngine {
   private running?: Promise<SyncState>;
   private checkingDiscussion?: Promise<void>;
   private checkingSpaces?: Promise<SpaceCatalog>;
+  private removingSpace?: Promise<void>;
   private attempts = 0;
   private retryStartedAt = 0;
   private frozen = false;
@@ -107,11 +119,13 @@ export class SyncEngine {
     this.discovery = new DiscoveryReplica(replica, () => !this.frozen, this.subscribeStatus);
     this.capture = new CaptureQueue(replica, () => !this.frozen);
     this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
+    this.spaceAdmin = new SpaceAdminStore(replica, () => !this.frozen && !replica.restoredFromBackup);
     if (services.transport.personal)
       this.personal = new PersonalReplica(replica, services.transport.personal, () => !this.frozen && !replica.restoredFromBackup, this.now);
   }
 
   readonly sharing: SharingCache;
+  readonly spaceAdmin: SpaceAdminStore;
 
   getSnapshot = () => this.state;
   personalDataAvailable = () => !this.frozen && !this.replica.restoredFromBackup;
@@ -655,13 +669,13 @@ export class SyncEngine {
   }
 
   drain() {
-    return this.running ?? (this.checkingDiscussion ?? this.checkingSpaces)?.catch(() => undefined);
+    return this.running ?? (this.checkingDiscussion ?? this.checkingSpaces ?? this.removingSpace)?.catch(() => undefined);
   }
 
   /** Opening the comments inspector refreshes its page without polling other streams. */
   async refreshDiscussion(id: string): Promise<void> {
     if (!this.personal) return;
-    while (this.running || this.checkingDiscussion || this.checkingSpaces) {
+    while (this.running || this.checkingDiscussion || this.checkingSpaces || this.removingSpace) {
       await this.drain()?.catch(() => undefined);
     }
     if (this.frozen || this.replica.restoredFromBackup) return;
@@ -710,12 +724,12 @@ export class SyncEngine {
   }
 
   /** Refresh scope for an online sidebar action without dispatching the outbox. */
-  refreshSpaceCatalog = async (): Promise<SpaceCatalog> => {
-    while (this.running || this.checkingDiscussion) await this.drain()?.catch(() => undefined);
+  refreshSpaceCatalog = async (force = false): Promise<SpaceCatalog> => {
+    while (this.running || this.checkingDiscussion || this.removingSpace) await this.drain()?.catch(() => undefined);
     if (this.checkingSpaces) return this.checkingSpaces;
     const work = (async () => {
       await this.assertSpaceAccess();
-      if (this.waitingToRetry()) {
+      if (!force && this.waitingToRetry()) {
         const cached = await this.readSpaceCatalog();
         if (!cached || cached.reset || cached.readAt === undefined) throw new ConnectionError("cancelled");
         return { ...cached, refreshDeferred: true };
@@ -731,6 +745,19 @@ export class SyncEngine {
       this.checkingSpaces = undefined;
     });
     return this.checkingSpaces;
+  };
+
+  newSpaceAdminKey = () => uuid7(this.services.randomBytes(16), this.now());
+
+  removeConfirmedSpace = async (id: string, generation: string, kind: "delete" | "leave" = "delete") => {
+    while (this.running || this.checkingDiscussion || this.checkingSpaces || this.removingSpace) await this.drain()?.catch(() => undefined);
+    this.removingSpace = (async () => {
+      await this.assertSpaceAccess();
+      await removeConfirmedSpace(this.replica, id, generation, this.now(), kind);
+    })().finally(() => {
+      this.removingSpace = undefined;
+    });
+    await this.removingSpace;
   };
 
   /** Space order uses the same sidebar command envelope and receipts as sync, without an outbox entry. */
@@ -756,7 +783,7 @@ export class SyncEngine {
 
   sync(): Promise<SyncState> {
     if (this.running) return this.running;
-    const checking = this.checkingDiscussion ?? this.checkingSpaces;
+    const checking = this.checkingDiscussion ?? this.checkingSpaces ?? this.removingSpace;
     if (checking) return checking.catch(() => undefined).then(() => this.sync());
     if (this.frozen || this.waitingToRetry()) return Promise.resolve(this.state);
     this.running = this.pass().finally(() => {

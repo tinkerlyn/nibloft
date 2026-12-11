@@ -12,8 +12,9 @@ import { purgeReplicaDerivedData } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
 import { markReset } from "../../src/sync/catalog";
+import { seedHistoricalCatalog } from "../storage/historical-catalog";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
-import { body, catalog, generation, identity, page, saveBody, searchFixture, sidebar, writeFault } from "./fixtures";
+import { body, catalog, generation, identity, now, page, saveBody, searchFixture, sidebar, writeFault } from "./fixtures";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -126,10 +127,9 @@ it.each(["eviction", "unavailable", "generation", "revocation", "type change", "
 
 it("upgrades the main database replica, preserving its projection and resuming search backfill after interruption", async () => {
   const fault = writeFault();
-  const f = await open(
-    fault.driver,
-    replicaMigrations.findIndex(({ owner }) => owner === "R05"),
-  );
+  const firstSearch = replicaMigrations.findIndex(({ id }) => id === 400);
+  expect(firstSearch).toBeGreaterThan(0);
+  const f = await open(fault.driver, replicaMigrations.slice(0, firstSearch));
   const frames = [
     { ...sidebar, hidden: [] },
     { ...page("p"), title: "Existing title" },
@@ -171,18 +171,19 @@ it("upgrades the main database replica, preserving its projection and resuming s
 it.each(["search only", "search and capture"] as const)(
   "quarantines the old development layout with %s and opens a clean replica after reset",
   async (layout) => {
-    const firstSearch = replicaMigrations.findIndex(({ id }) => id === 400);
-    const legacy = [
-      ...replicaMigrations.slice(0, firstSearch).filter(({ id }) => id !== 500),
-      ...replicaMigrations.slice(firstSearch, firstSearch + (layout === "search only" ? 1 : 2)),
-    ];
+    const migrationId = layout === "search only" ? 400 : 401;
+    const lastMigration = replicaMigrations.findIndex(({ id }) => id === migrationId);
+    expect(lastMigration).toBeGreaterThan(0);
+    const legacy = replicaMigrations.slice(0, lastMigration + 1).filter(({ id }) => id !== 500);
     const root = await mkdtemp(join(tmpdir(), "nibloft-r05-legacy-"));
     cleanup.push(() => removeTestTempDir(root));
     const files = nodeFiles(root);
     const old = await new ReplicaManager(nodeSql, files, legacy).open(identity);
     try {
-      await catalog(old, [{ ...page("p"), title: "Development title" }]);
-      await old.write((tx) => saveBody(tx, "p", body("Development passage")));
+      await old.write(function* (tx) {
+        yield* seedHistoricalCatalog(tx, [{ ...sidebar, hidden: [] }, { ...page("p"), title: "Development title" }], generation, now);
+        yield* saveBody(tx, "p", body("Development passage"));
+      });
       expect(await searchReplica(old, "Development")).toHaveLength(1);
       if (layout === "search and capture") await new CaptureQueue(old).confirm({ text: "Development capture" }, "legacy");
     } finally {

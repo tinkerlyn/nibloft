@@ -5,15 +5,20 @@ import { SettingsButton, SettingsText } from "../account/preferences/SettingsUI"
 import { space } from "../design/tokens";
 import { browserActionEnabled, setupBrowserUrl } from "./browser";
 
-export function BrowserSetup({ address }: { address: string }) {
+export function BrowserSetup({ address, disabled }: { address: string; disabled?: boolean }) {
   const { t } = useAccountPresentation();
   const url = setupBrowserUrl(address, "setup", __DEV__);
   return (
     <View style={styles.group}>
       <SettingsText kind="detail">{t("mobileSetup.firstOwner")}</SettingsText>
-      <BrowserButton label={t("mobileSetup.openSetup")} url={url} />
+      <BrowserButton label={t("mobileSetup.openSetup")} url={url} disabled={disabled} />
     </View>
   );
+}
+
+export function BrowserSetupAssistant({ issuer }: { issuer: string }) {
+  const { t } = useAccountPresentation();
+  return <BrowserButton label={t("mobileSetup.openAssistant")} url={issuer + "/admin/setup"} />;
 }
 
 export function BrowserTourRow({ issuer, online }: { issuer: string; online: boolean }) {

@@ -125,6 +125,50 @@ export async function finishFilePurges(replica: Replica) {
   }
 }
 
+function* pruneSpaceMembership(tx: WriteTransaction, session: string, generation: string): Task<void> {
+  yield* tx.run(
+    { table: "space_admin_membership" },
+    `DELETE FROM space_admin_membership
+    WHERE session <> ? OR generation <> ? OR NOT EXISTS (
+      SELECT 1 FROM sync_frames WHERE key = 'space:' || space AND json_extract(frame, '$.role') = space_admin_membership.role
+    )`,
+    [session, generation],
+  );
+}
+
+/** A leave hides pages until the server confirms any remaining group or page grants. */
+export async function removeConfirmedSpace(replica: Replica, id: string, generation: string, now: number, kind: "delete" | "leave" = "delete") {
+  await replica.write(function* (tx) {
+    const state = yield* readCatalogState(tx);
+    if (!state || state.watermark.incarnation !== generation) return;
+    const departed = yield* tx.all<{ frame: string }>("SELECT frame FROM space_departed_pages");
+    const frames = [...(yield* readFrames(tx)), ...(kind === "delete" ? departed.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry) : [])];
+    const pages = new Set(frames.flatMap((frame) => (frame.type === "page" && frame.workspaceId === id ? [frame.id] : [])));
+    for (const frame of frames) {
+      if (
+        (frame.type === "space" && frame.id === id) ||
+        (frame.type === "page" && pages.has(frame.id)) ||
+        ((frame.type === "favorite" || frame.type === "recent") && pages.has(frame.pageId))
+      ) {
+        const key = frameKey(frame);
+        yield* tx.run({ table: "sync_frames", key }, "DELETE FROM sync_frames WHERE key = ?", [key]);
+        if (frame.type === "page") {
+          if (kind === "leave") {
+            yield* tx.run({ table: "space_departed_pages", key }, "INSERT OR REPLACE INTO space_departed_pages VALUES (?, ?)", [key, JSON.stringify(frame)]);
+          } else {
+            yield* tx.run({ table: "space_departed_pages", key }, "DELETE FROM space_departed_pages WHERE key = ?", [key]);
+            yield* purgePage(tx, frame.id, true, now, pages.size > 1);
+          }
+        }
+      }
+    }
+    yield* pruneSpaceMembership(tx, state.session, generation);
+    yield* refreshLinkedDocuments(tx, [...pages]);
+    yield* markReset(tx, state.reset ?? "access_changed");
+  });
+  await finishFilePurges(replica);
+}
+
 export async function replaceCatalog(
   replica: Replica,
   session: string,
@@ -150,7 +194,11 @@ export async function replaceCatalog(
       ]);
       yield* fencePersonal(tx);
     }
-    const before = (yield* readFrames(tx)).filter((frame) => frame.type === "page");
+    const departed = yield* tx.all<{ frame: string }>("SELECT frame FROM space_departed_pages");
+    const hidden = new Set(departed.map(({ frame }) => (JSON.parse(frame) as { id: string }).id));
+    const before = [...(yield* readFrames(tx)), ...departed.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry)].filter(
+      (frame) => frame.type === "page",
+    );
     const after = frames.filter((frame) => frame.type === "page");
     const lost = before.filter((frame) => !kept.has(frameKey(frame)));
     const purge = changedGeneration || replica.restoredFromBackup ? before : lost;
@@ -158,10 +206,15 @@ export async function replaceCatalog(
       yield* purgePage(tx, frame.id, !kept.has(frameKey(frame)), now, purge.length > 1);
     }
     yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
+    yield* tx.run({ table: "space_departed_pages" }, "DELETE FROM space_departed_pages");
     for (const frame of frames) yield* putFrame(tx, frame);
+    yield* pruneSpaceMembership(tx, session, watermark.incarnation);
     yield* pruneTrashRevisions(tx);
     const priorTitles = new Map(before.map(({ id, title }) => [id, title]));
-    yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id, title }) => priorTitles.get(id) !== title).map(({ id }) => id)]);
+    yield* refreshLinkedDocuments(tx, [
+      ...lost.map(({ id }) => id),
+      ...after.filter(({ id, title }) => hidden.has(id) || priorTitles.get(id) !== title).map(({ id }) => id),
+    ]);
     yield* saveCatalogState(tx, session, watermark, null, now);
     yield* clearVisibleReceipts(tx);
     if (reauthenticated) {
@@ -278,6 +331,7 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
       }
       yield* putFrame(tx, frame);
     }
+    yield* pruneSpaceMembership(tx, session, batch.watermark.incarnation);
     yield* refreshLinkedDocuments(tx, titlesChanged);
     yield* saveCatalogState(tx, session, batch.watermark, batch.cursor, now);
     yield* saveDeltaRevisions(tx, batch, session);

@@ -160,10 +160,15 @@ export function requireMobileSignIn(profile: ServerProfile) {
 
 export type AuthorizationMetadata = { authorizeUrl: string; tokenUrl: string; revokeUrl?: string };
 
-export async function oauthMetadata(transport: WireTransport, profile: ServerProfile, allowLoopbackHttp: boolean): Promise<AuthorizationMetadata> {
+export async function oauthMetadata(
+  transport: WireTransport,
+  profile: ServerProfile,
+  allowLoopbackHttp: boolean,
+  signal?: AbortSignal,
+): Promise<AuthorizationMetadata> {
   const { issuer, descriptor } = profile;
   const url = pinnedUrl(issuer, descriptor.oauthMetadataUrl, allowLoopbackHttp);
-  const response = await exchangeHttp(transport, { url: url.href, method: "GET", headers: { accept: "application/json" }, ...controlLimits });
+  const response = await exchangeHttp(transport, { url: url.href, method: "GET", headers: { accept: "application/json" }, ...controlLimits, signal });
   if (!successful(response.status)) throw responseError(response);
   const metadata = record(json(response));
   if (metadata.issuer !== descriptor.issuer) throw new ConnectionError("issuer_mismatch");

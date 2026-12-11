@@ -1,4 +1,4 @@
-import { useIsFocused, useNavigation } from "@react-navigation/native";
+import { useIsFocused, useLinkTo, useNavigation } from "@react-navigation/native";
 import { Linking } from "react-native";
 import { subscribeDeletionSignIn } from "../account/deletion/native";
 import { browserAuth } from "../../modules/browser-auth";
@@ -15,6 +15,7 @@ import {
 import { allowsCustomScheme, AuthorizationFlow } from "./authorization";
 import { receiveSecurityCallback } from "../security/browserCallback";
 import { FirstSignInTour } from "../setup/FirstSignInTour";
+import { useAccountPreferences } from "../account/preferences/AccountProvider";
 import { SignInScreen } from "./SignInScreen";
 
 const scheme = "nibloft://";
@@ -31,6 +32,8 @@ browserAuth.addListener("onFlowChange", flow.observe);
 
 export function SignInRoute() {
   const navigation = useNavigation();
+  const linkTo = useLinkTo();
+  const { select } = useAccountPreferences();
   const focused = useIsFocused();
   const { ready, startupError, profiles, accounts } = useConnectionSnapshot();
   const reconnect = accounts.flatMap(({ identity, state }) => {
@@ -46,6 +49,10 @@ export function SignInRoute() {
       startup={{ ready, error: startupError, retry: retryConnectionInitialization }}
       focused={focused}
       FirstSignInTour={FirstSignInTour}
+      onSignedIn={(identity) => {
+        select(identity);
+        linkTo("/");
+      }}
       onClose={navigation.canGoBack() ? () => navigation.goBack() : undefined}
     />
   );
