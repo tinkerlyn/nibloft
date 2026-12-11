@@ -3191,6 +3191,7 @@ export const it: Catalogue = {
   "workspace.shared": "Spazio condiviso",
   "error.creationKey": "Invia un'intestazione Idempotency-Key da 1 a 128 caratteri tra lettere ASCII, cifre, trattini bassi e trattini.",
   "error.creationKeyReused": "Questa chiave Idempotency-Key è già stata usata per un'altra richiesta di creazione.",
+  "error.commandIdReused": "Questo ID comando è già stato usato con dati diversi.",
   "error.surfaceBodyUnavailable": "Impossibile aprire il disegno di questa pagina.",
   "error.surfaceInvalidStroke": "Questo tratto è danneggiato.",
   "error.surfaceUnsupportedItem": "Questo tipo di elemento non è supportato.",

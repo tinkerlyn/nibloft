@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { t } from "@nibloft/shared";
 import type { DbLike } from "../../db/index.js";
-import { pages, pageTasks, reminders } from "../../db/schema.js";
+import { pages, pageTasks, reminders, type comments } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
 import { requirePageRole } from "../../permissions.js";
 import { commentPageAccess, commentThread } from "../../routes/comments.js";
@@ -60,6 +60,12 @@ export function threadState(db: DbLike, revisions: Revisions, thread: ReturnType
   return personalTarget(db, revisions, "thread", thread.id, thread.createdAt.getTime(), {
     resolved: { value: !!thread.resolvedAt, clock: event?.created_at ?? 0, identity: event?.id },
     ...(commentId === undefined ? {} : { commentId: { value: commentId, clock: 0 } }),
+  });
+}
+
+export function commentState(db: DbLike, revisions: Revisions, comment: typeof comments.$inferSelect) {
+  return personalTarget(db, revisions, "comment", comment.id, comment.createdAt.getTime(), {
+    body: { value: comment.body, clock: comment.editedAt?.getTime() ?? 0, identity: comment.syncClock },
   });
 }
 

@@ -15,6 +15,8 @@ import { findTaskByKey, findTasks, noteTaskChecked, rebuildPageTasks, setTaskChe
 import { enqueueEffect } from "../commands/effects.js";
 import type { CommandContext } from "../commands/handlers.js";
 import { commandTime, createRevisions, invalidCommand, type Actor } from "../commands/revisions.js";
+import type { CheckedCommandOutcome } from "../commands/store.js";
+import { applyCommentWrite, recheckCommentWrite } from "./comment-commands.js";
 import { comparePersonal, taskTargetId } from "./revisions.js";
 import {
   deletedPersonalTarget,
@@ -88,6 +90,10 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveUpdate[]
     switch (command.type) {
       case "task.check":
         return { target: applyTask(app, ctx, command, liveUpdates) };
+      case "comment.create":
+      case "comment.edit":
+      case "comment.delete":
+        return { target: applyCommentWrite(ctx, command) };
       case "comment.reply": {
         if (Object.keys(command.base).length) throw invalidCommand();
         const thread = threadAccess(tx, userId, id, true);
@@ -97,7 +103,7 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveUpdate[]
           FROM mobile_personal_replies WHERE user_id = ${userId} AND command_id = ${command.id}
         `);
         if (previous) {
-          if (previous.threadId !== id || previous.hash !== hash) throw new HttpError(409, "id_reused", t("error.creationKeyReused"));
+          if (previous.threadId !== id || previous.hash !== hash) throw new HttpError(409, "id_reused", t("error.commandIdReused"));
           if (!tx.get(sql`SELECT 1 FROM comments WHERE id = ${previous.commentId} AND thread_id = ${id}`)) throw deletedPersonalTarget();
           return { target: threadState(tx, revisions, thread, previous.commentId).snapshot() };
         }
@@ -150,12 +156,16 @@ export function personalHandlers(app: FastifyInstance, liveUpdates: LiveUpdate[]
 }
 
 export function personalReplay(app: FastifyInstance) {
-  return (tx: DbLike, actor: Actor, command: MobilePersonalCommand) => {
+  return (tx: DbLike, actor: Actor, command: MobilePersonalCommand, payloadHash: string, outcome: CheckedCommandOutcome) => {
     const { id } = command.payload;
     switch (command.type) {
       case "task.check":
         taskPage(tx, actor, app.config.appSecret, command);
         return;
+      case "comment.create":
+      case "comment.edit":
+      case "comment.delete":
+        return recheckCommentWrite(tx, actor.userId, command, payloadHash, outcome, createRevisions(actor, app.config.appSecret));
       case "comment.reply":
       case "comment.resolve":
         threadAccess(tx, actor.userId, id, true);

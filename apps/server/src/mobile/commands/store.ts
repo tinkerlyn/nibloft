@@ -15,7 +15,12 @@ type Session = Omit<Actor, "incarnation">;
 type Command = Pick<MobileCommand, "id" | "dependsOn">;
 type Batch<C extends Command> = { incarnation: string; commands: C[] };
 type Apply<C extends Command> = (context: CommandContext, command: C) => CommandApplication;
-type Replay<C extends Command> = (tx: DbLike, actor: Actor, command: C) => void;
+export type CheckedCommandOutcome = Extract<MobileCommandOutcome, { outcome: "applied" | "conflicted" }>;
+type Replay<C extends Command> = (tx: DbLike, actor: Actor, command: C, payloadHash: string, outcome: CheckedCommandOutcome) => MobileCommandOutcome | void;
+type ReceiptHooks<C extends Command> = {
+  replay?: Replay<C>;
+  encode?: (command: C, outcome: MobileCommandOutcome) => MobileCommandOutcome;
+};
 
 function refuse(id: string, reason: Exclude<Refused["reason"], "already_created">, message: string): Refused {
   return { id, outcome: "refused", reason, message };
@@ -85,7 +90,7 @@ function applyBatch<C extends Command>(
   hashes: Map<C, string>,
   now: number,
   apply: Apply<C>,
-  replay?: Replay<C>,
+  { replay, encode }: ReceiptHooks<C>,
 ) {
   const cutoff = advanceCommandRetention(tx, now);
   const revisions = createRevisions(actor, secret);
@@ -94,20 +99,39 @@ function applyBatch<C extends Command>(
   const byId = new Map<string, C>();
   for (const command of batch.commands) if (!byId.has(command.id)) byId.set(command.id, command);
   const active = new Set<string>();
+  const evaluated = new Map<string, { payloadHash: string; outcome: MobileCommandOutcome }>();
   let applied = false;
 
   function visit(command: C): MobileCommandOutcome {
+    const { id } = command;
+    const payloadHash = hashes.get(command)!;
+    const earlier = evaluated.get(id);
+    if (earlier) return earlier.payloadHash === payloadHash ? earlier.outcome : reused(id);
+    if (active.has(id)) return { id, outcome: "blocked", reason: "dependency_cycle", dependencyId: id };
+    active.add(id);
+    const outcome = evaluate(command, payloadHash);
+    active.delete(id);
+    evaluated.set(id, { payloadHash, outcome });
+    return outcome;
+  }
+
+  function reused(id: string) {
+    return refuse(id, "id_reused", t("error.commandIdReused"));
+  }
+
+  function evaluate(command: C, payloadHash: string): MobileCommandOutcome {
     const { id, dependsOn } = command;
     const issuedAt = commandTime(id);
     if (issuedAt <= cutoff) return refuse(id, "expired", "This edit is outside the command replay window.");
-    const payloadHash = hashes.get(command)!;
     const previous = read(id);
-    if (previous && previous.payloadHash !== payloadHash) return refuse(id, "id_reused", t("error.creationKeyReused"));
+    if (previous && previous.payloadHash !== payloadHash) return reused(id);
     if (previous) {
       const outcome = stored(previous);
       if (outcome.outcome !== "blocked") {
         try {
-          if (outcome.outcome === "applied" || outcome.outcome === "conflicted") replay?.(tx, actor, command);
+          if (outcome.outcome === "applied" || outcome.outcome === "conflicted") {
+            return replay?.(tx, actor, command, payloadHash, outcome) ?? outcome;
+          }
           return outcome;
         } catch (error) {
           return outcomeForError(id, error);
@@ -116,15 +140,16 @@ function applyBatch<C extends Command>(
     }
 
     if (!previous && issuedAt > now + MOBILE_COMMAND_FUTURE_MS) return refuse(id, "clock_skew", "Correct this device's clock before retrying.");
-    if (active.has(id)) return { id, outcome: "blocked", reason: "dependency_cycle", dependencyId: id };
-    active.add(id);
     const dependencies = new Map<string, Extract<MobileCommandOutcome, { outcome: "applied" }>>();
     let outcome: MobileCommandOutcome | undefined;
     for (const dependencyId of dependsOn) {
-      const receipt = read(dependencyId);
-      let found = receipt && stored(receipt);
-      const pending = byId.get(dependencyId);
-      if ((!found || found.outcome === "blocked") && pending) found = visit(pending);
+      let found = evaluated.get(dependencyId)?.outcome;
+      if (!found) {
+        const receipt = read(dependencyId);
+        found = receipt && stored(receipt);
+        const pending = byId.get(dependencyId);
+        if ((!found || found.outcome === "blocked") && pending) found = visit(pending);
+      }
       if (found?.outcome === "applied") {
         dependencies.set(dependencyId, found);
         continue;
@@ -138,19 +163,18 @@ function applyBatch<C extends Command>(
       outcome = { id, outcome: "blocked", reason, dependencyId };
       break;
     }
-    active.delete(id);
     if (!outcome) {
       try {
         // Expected service errors roll their writes back to this savepoint. Unexpected errors
         // abort the outer transaction, including all effects and receipts.
-        const result = tx.transaction((write) => apply({ tx: write, actor, now, revisions, dependency: (id) => dependencies.get(id) }, command));
+        const result = tx.transaction((write) => apply({ tx: write, actor, now, payloadHash, revisions, dependency: (id) => dependencies.get(id) }, command));
         outcome = { id, outcome: "applied", ...result };
         applied = true;
       } catch (error) {
         outcome = outcomeForError(id, error);
       }
     }
-    save(id, issuedAt, payloadHash, outcome);
+    save(id, issuedAt, payloadHash, encode?.(command, outcome) ?? outcome);
     return outcome;
   }
 
@@ -158,7 +182,7 @@ function applyBatch<C extends Command>(
   return { result: { incarnation: actor.incarnation, outcomes }, applied };
 }
 
-export function createScopedCommandStore<C extends Command>(db: Db, secret: string, apply: Apply<C>, replay?: Replay<C>) {
+export function createScopedCommandStore<C extends Command>(db: Db, secret: string, apply: Apply<C>, receipts: ReceiptHooks<C> = {}) {
   function execute(batch: Batch<C>, authorize: (tx: DbLike) => Session, now = Date.now(), input: readonly unknown[] = batch.commands) {
     const hashes = new Map(batch.commands.map((command, index) => [command, canonicalPayloadHash(input[index])]));
     return withoutTokenScope(() =>
@@ -166,7 +190,7 @@ export function createScopedCommandStore<C extends Command>(db: Db, secret: stri
         (tx) => {
           const actor = { ...authorize(tx), incarnation: batch.incarnation };
           assertCommandGeneration(tx, actor.incarnation);
-          return applyBatch(tx, batch, actor, secret, hashes, now, apply, replay);
+          return applyBatch(tx, batch, actor, secret, hashes, now, apply, receipts);
         },
         { behavior: "immediate" },
       ),

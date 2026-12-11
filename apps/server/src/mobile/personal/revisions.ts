@@ -1,7 +1,7 @@
 import { canonicalPayloadHash } from "../../page-creation.js";
 import type { DbLike } from "../../db/index.js";
 import type { CommandContext } from "../commands/handlers.js";
-import type { createRevisions } from "../commands/revisions.js";
+import { CommandConflict, type createRevisions } from "../commands/revisions.js";
 import { sql } from "drizzle-orm";
 import type { MobilePersonalCommand } from "@nibloft/shared";
 
@@ -28,9 +28,17 @@ export function personalTarget(db: DbLike, revisions: Revisions, kind: string, i
   return { ...revisions.project(id, created, Math.max(0, ...[...cells.values()].map(({ clock }) => clock)), cells), cells, key };
 }
 
-export function comparePersonal(ctx: CommandContext, command: MobilePersonalCommand, before: ReturnType<typeof personalTarget>, field: string) {
+export function comparePersonal(
+  ctx: CommandContext,
+  command: MobilePersonalCommand,
+  before: ReturnType<typeof personalTarget>,
+  field: string,
+  { requireFresh = false } = {},
+) {
   const { tx, revisions, dependency } = ctx;
-  const order = revisions.compareFields(before, command, revisions.bases(command, dependency), [field]).get(field)!;
+  const base = revisions.bases(command, dependency);
+  const order = revisions.compareFields(before, command, base, [field]).get(field)!;
+  if (requireFresh && base[field] !== before.fieldState(field).revision) throw new CommandConflict(before.snapshot([field]));
   return (pageId: string, current: ReturnType<typeof personalTarget>) => {
     tx.run(sql`
       INSERT INTO mobile_personal_field_orders (target, field, page_id, state, clock)

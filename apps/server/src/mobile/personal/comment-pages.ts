@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { z } from "zod";
 import { and, eq, sql } from "drizzle-orm";
-import { atLeast, mobilePersonalCommentHeads, mobilePersonalCommentPage, t } from "@nibloft/shared";
+import { atLeast, mobilePersonalCommentHeads, mobilePersonalCommentPage, t, type MobilePersonalCommentThread } from "@nibloft/shared";
 import type { DbLike } from "../../db/index.js";
 import { comments, commentThreads } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
@@ -11,7 +11,7 @@ import { streamPositions } from "../changes/cursor.js";
 import { createRevisions } from "../commands/revisions.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { PERSONAL_PAGE_BYTES } from "./projection.js";
-import { threadState } from "./targets.js";
+import { commentState, threadState } from "./targets.js";
 
 const headPosition = /^([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,15})\.(0|[1-9][0-9]{0,15})$/;
 const threadRowid = sql<number>`"comment_threads".rowid`;
@@ -24,7 +24,7 @@ function commentHead(db: DbLike, principal: MobilePrincipal, id: string, generat
       CAST(seq AS TEXT) AS identity FROM mobile_personal_comment_identity WHERE id = 1
   `)!;
   const sequence = createHmac("sha256", secret)
-    .update(JSON.stringify(["personal-comment-head", principal.user.id, principal.sessionId, generation, id, role, position]))
+    .update(JSON.stringify(["personal-comment-head-v2", principal.user.id, principal.sessionId, generation, id, role, position]))
     .digest("base64url")
     .slice(0, 22);
   return { sequence, role };
@@ -63,7 +63,8 @@ export function personalCommentPage(db: DbLike, principal: MobilePrincipal, quer
   }
 
   const revisions = createRevisions({ userId: principal.user.id, sessionId: principal.sessionId, incarnation }, secret);
-  const threads: (ReturnType<typeof projectCommentThread> & { target: ReturnType<ReturnType<typeof createRevisions>["snapshot"]> | null })[] = [];
+  const threads: MobilePersonalCommentThread[] = [];
+  const editable = atLeast(role, "commenter");
   const seek = () =>
     db
       .select({ pos: threadRowid, row: commentThreads })
@@ -91,19 +92,22 @@ export function personalCommentPage(db: DbLike, principal: MobilePrincipal, quer
       items.map(({ row: comment }) => comment),
       names,
     );
-    const target = atLeast(role, "commenter") ? threadState(db, revisions, row).snapshot() : null;
-    const fragment = { ...projected, comments: projected.comments.slice(0, 0), target };
+    const target = editable ? threadState(db, revisions, row).snapshot() : null;
+    const fragment: MobilePersonalCommentThread = { ...projected, comments: [], target };
     const headerBytes = Buffer.byteLength(JSON.stringify(fragment)) + 1;
     if (threads.length && bytes + headerBytes > PERSONAL_PAGE_BYTES - 1024) break;
     bytes += headerBytes;
     for (const [i, comment] of projected.comments.entries()) {
       if (!remaining) break;
-      const size = Buffer.byteLength(JSON.stringify(comment)) + 1;
+      const { row, pos } = items[i]!;
+      const target = editable && comment.authorId === principal.user.id ? commentState(db, revisions, row).snapshot() : null;
+      const item = { ...comment, target };
+      const size = Buffer.byteLength(JSON.stringify(item)) + 1;
       if (bytes + size > PERSONAL_PAGE_BYTES - 1024) break;
-      fragment.comments.push(comment);
+      fragment.comments.push(item);
       bytes += size;
       remaining--;
-      commentAt = items[i]!.pos;
+      commentAt = pos;
     }
     if (items.length && !fragment.comments.length) {
       if (threads.length) break;

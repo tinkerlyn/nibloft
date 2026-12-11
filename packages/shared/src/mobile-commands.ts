@@ -50,8 +50,11 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
 
 const personalCommands = [
   command("task.check", checkTaskInput.strict().extend({ id })),
+  command("comment.create", commentBodyInput.strict().extend({ id: targetId, pageId: id, commentId: targetId })),
   command("comment.reply", commentBodyInput.strict().extend({ id })),
   command("comment.resolve", resolveThreadInput.strict().extend({ id })),
+  command("comment.edit", commentBodyInput.strict().extend({ id })),
+  command("comment.delete", z.strictObject({ id })),
   command("reminder.dismiss", z.strictObject({ id })),
   command("notification.read", z.strictObject({ id })),
   command("notification.dismiss", z.strictObject({ id })),

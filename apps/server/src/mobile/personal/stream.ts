@@ -108,7 +108,7 @@ export function createPersonalStream(db: Db, secret: string) {
         const revision = grants.get(userId, userId, userId, userId);
         const stamp = () =>
           createHmac("sha256", secret)
-            .update(JSON.stringify([replicaClock.get(), revision, locale]))
+            .update(JSON.stringify(["comment-edit-targets", replicaClock.get(), revision, locale]))
             .digest("base64url")
             .slice(0, 22);
         const last = position && committed.exec(position);

@@ -29,6 +29,7 @@ export type CommandContext = {
   tx: DbLike;
   actor: Actor;
   now: number;
+  payloadHash: string;
   revisions: ReturnType<typeof createRevisions>;
   dependency: (id: string) => Applied | undefined;
 };

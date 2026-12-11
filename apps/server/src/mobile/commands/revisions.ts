@@ -172,6 +172,18 @@ export function createRevisions(actor: Actor, secret: string) {
     );
   }
 
+  function reissue({ id, revision, fields }: MobileCommandTarget): MobileCommandTarget {
+    function resign(field: string | null, revision: string) {
+      const body = revision.slice(0, revision.lastIndexOf("."));
+      return `${body}.${sign(id, field, body)}`;
+    }
+    return {
+      id,
+      revision: resign(null, revision),
+      fields: Object.fromEntries(Object.entries(fields).map(([field, state]) => [field, { ...state, revision: resign(field, state.revision) }])),
+    };
+  }
+
   function compareFields(
     state: ReturnType<typeof project>,
     command: Write,
@@ -227,5 +239,5 @@ export function createRevisions(actor: Actor, secret: string) {
     };
   }
 
-  return { snapshot, currentPage, bases, compare, project, compareFields };
+  return { snapshot, currentPage, bases, compare, project, compareFields, reissue };
 }

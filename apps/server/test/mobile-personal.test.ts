@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
@@ -8,8 +8,8 @@ import {
   MOBILE_COMMAND_RETENTION_MS,
   mobileCommandResultsSchema,
   tIn,
-  mobilePersonalCommandSchema,
   type MobilePersonalCommand,
+  type MobilePersonalCommentThread,
   type MobilePersonalFrame,
   type MobilePersonalPage,
 } from "@nibloft/shared";
@@ -25,7 +25,7 @@ import { personalInventory } from "./mobile-personal-inventory.js";
 import { bearer, PATH, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
-const prefix = "/api/mobile/v1/personal";
+import { edit, fingerprint, prefix, uuidAt } from "./mobile-personal-test-helpers.js";
 let app: FastifyInstance;
 let admin: Client;
 let anon: Client;
@@ -53,30 +53,11 @@ function json(res: LightMyRequestResponse, status = 200) {
   return res.json();
 }
 
-function uuidAt(time = Date.now()) {
-  const clock = time.toString(16).padStart(12, "0");
-  const entropy = randomBytes(9).toString("hex");
-  return `${clock.slice(0, 8)}-${clock.slice(8)}-7${entropy.slice(0, 3)}-8${entropy.slice(3, 6)}-${entropy.slice(6)}`;
-}
-
-function edit<T extends MobilePersonalCommand["type"]>(
-  type: T,
-  payload: Extract<MobilePersonalCommand, { type: T }>["payload"],
-  base: MobilePersonalCommand["base"] = {},
-  id = uuidAt(),
-) {
-  return mobilePersonalCommandSchema.parse({ type, payload, base, dependsOn: [], id }) as Extract<MobilePersonalCommand, { type: T }>;
-}
-
 const call = (device: TokenPair, route: string, input: unknown) => anon.post(prefix + route, input, bearer(device.access_token));
 const read = (device: TokenPair, route: string) => anon.request("GET", prefix + route, undefined, bearer(device.access_token));
 const signIn = (browser: Client) => signInDevice(anon, browser);
 const submit = async (device: TokenPair, incarnation: string, commands: MobilePersonalCommand[]) =>
   mobileCommandResultsSchema.parse(json(await call(device, "/commands", { incarnation, commands }))).outcomes;
-
-function fingerprint(frames: MobilePersonalFrame[]) {
-  return Buffer.concat(frames.map((frame) => Buffer.from(frame.fingerprint, "base64url"))).toString("base64url");
-}
 
 async function snapshot(device: TokenPair, limit = 100) {
   const frames: MobilePersonalFrame[] = [];
@@ -718,7 +699,10 @@ it("limits the replica to personal comment activity and pages other threads unde
   expect(page.sequence).toBe(sequence);
   const second = json(await read(device, pageRoute + "&cursor=" + encodeURIComponent(page.cursor)));
   expect(second.cursor).toBeNull();
-  const paged = [...page.threads, ...second.threads].map(({ target: _target, ...value }) => value);
+  const paged = ([...page.threads, ...second.threads] as MobilePersonalCommentThread[]).map(({ target: _target, comments, ...value }) => ({
+    ...value,
+    comments: comments.map(({ target: _target, ...comment }) => comment),
+  }));
   expect(new Set(paged.map(({ id }) => id))).toEqual(new Set([mentioned, unrelated]));
   expect(paged).toEqual(json(await viewer.get(`/api/pages/${pageId}/comments`)).threads);
 
@@ -1036,6 +1020,541 @@ it.each(["comment body", "author name"] as const)("invalidates the per-page comm
   expect(sequence).toBeDefined();
   expect(sequence).not.toBe(prior);
   expect(json(await read(device, path))).toMatchObject({ sequence, threads: [{ comments: [changed] }] });
+});
+
+const startDiscussion = (pageId: string, body = "An offline discussion") => edit("comment.create", { id: randomUUID(), commentId: randomUUID(), pageId, body });
+
+it.each(["one batch", "separate batches"])("creates, replies to, and resolves a locked row discussion offline in %s", async (mode) => {
+  const database = json(await admin.post("/api/databases", { workspaceId: workspace, title: "Discussions" })).database.id;
+  const row = json(await admin.post(`/api/databases/${database}/rows`, { title: "Discuss this row" })).row.id as string;
+  json(await admin.patch(`/api/pages/${row}`, { locked: true }));
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const create = startDiscussion(row);
+  const threadId = create.payload.id;
+  const reply = { ...edit("comment.reply", { id: threadId, body: "Offline reply" }), dependsOn: [create.id] };
+  const resolve = {
+    ...edit("comment.resolve", { id: threadId, resolved: true }, { resolved: { commandId: reply.id } }),
+    dependsOn: [reply.id],
+  };
+  const outcomes =
+    mode === "one batch"
+      ? await submit(device, generation, [resolve, reply, create])
+      : [...(await submit(device, generation, [create])), ...(await submit(device, generation, [reply])), ...(await submit(device, generation, [resolve]))];
+  expect(outcomes.map(({ outcome }) => outcome)).toEqual(["applied", "applied", "applied"]);
+  expect(json(await admin.get(`/api/pages/${row}/comments`))).toMatchObject({
+    threads: [
+      { id: threadId, anchor: null, quote: "", resolvedAt: expect.any(String), comments: [{ id: create.payload.commentId }, { body: "Offline reply" }] },
+    ],
+  });
+  const browser = json(await admin.post(`/api/pages/${row}/comments`, { body: "Browser can comment on the locked row too" }));
+  expect(browser.thread.comments[0].body).toContain("locked row");
+});
+
+it.each(["queue order", "prerequisite first visited by the reply"])("replays a surviving create after deleting its first comment in %s", async (order) => {
+  const pageId = await admin.createPage(workspace, "Discussion with a replaced first comment");
+  const device = await signIn(admin);
+  const other = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const create = startDiscussion(pageId);
+  const reply = edit("comment.reply", { id: create.payload.id, body: "Kept reply" }, {}, uuidAt(), [create.id]);
+  const remove = edit("comment.delete", { id: create.payload.commentId }, {}, uuidAt(), [create.id]);
+  const batch = order === "queue order" ? [create, reply, remove] : [reply, remove, create];
+  const original = await submit(device, generation, batch);
+  expect(original.map(({ outcome }) => outcome)).toEqual(["applied", "applied", "applied"]);
+  expect(await submit(device, generation, batch)).toEqual(original);
+  expect(await submit(other, generation, batch)).toMatchObject(original.map(({ id }) => ({ id, outcome: "applied" })));
+  const { threads } = json(await admin.get(`/api/pages/${pageId}/comments`));
+  expect(threads).toMatchObject([{ id: create.payload.id, comments: [{ body: "Kept reply" }] }]);
+  expect(threads[0].comments).toHaveLength(1);
+});
+
+it("keeps a prerequisite outcome for the batch even after its thread is deleted", async () => {
+  const pageId = await admin.createPage(workspace, "Short-lived discussion");
+  json(await admin.patch("/api/auth/me", { locale: "en" }));
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const create = startDiscussion(pageId);
+  const remove = edit("comment.delete", { id: create.payload.commentId }, {}, uuidAt(), [create.id]);
+  const changed = { ...create, payload: { ...create.payload, body: "Another payload" } };
+  const [removed, created, duplicate, refused] = await submit(device, generation, [remove, create, create, changed]);
+  expect(removed).toMatchObject({ outcome: "applied" });
+  expect(created).toMatchObject({ outcome: "applied" });
+  expect(duplicate).toEqual(created);
+  expect(refused).toMatchObject({ reason: "id_reused", message: "This command ID was already used with a different payload." });
+  expect(await submit(device, generation, [create])).toMatchObject([{ reason: "target_deleted" }]);
+});
+
+it("requires a comment revision for editing and accepts a delete dependent on an unsent create", async () => {
+  const pageId = await admin.createPage(workspace, "Offline edit bases");
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const create = startDiscussion(pageId);
+  const { id: threadId, commentId } = create.payload;
+  const patch = edit("comment.edit", { id: commentId, body: "Changed" }, { body: { commandId: create.id } }, uuidAt(), [create.id]);
+  const reply = edit("comment.reply", { id: threadId, body: "A reply" }, {}, uuidAt(), [create.id]);
+  const remove = edit("comment.delete", { id: commentId }, {}, uuidAt(), [create.id]);
+  const [created, invalid, replied, deleted] = await submit(device, generation, [create, patch, reply, remove]);
+  expect([created, invalid, replied, deleted]).toMatchObject([
+    { outcome: "applied" },
+    { reason: "validation" },
+    { outcome: "applied" },
+    { outcome: "applied" },
+  ]);
+  if (replied?.outcome !== "applied") throw new Error("Missing reply receipt");
+  const id = String(replied.target.fields.commentId!.value);
+  const fromReply = edit("comment.edit", { id, body: "Changed reply" }, { body: { commandId: reply.id } }, uuidAt(), [reply.id]);
+  expect(await submit(device, generation, [fromReply])).toMatchObject([{ reason: "validation" }]);
+  const comment = frame((await snapshot(device)).frames, "comment", id);
+  const current = edit("comment.edit", { id, body: "Changed reply" }, { body: comment.target!.fields.body!.revision });
+  expect(await submit(device, generation, [current])).toMatchObject([{ outcome: "applied" }]);
+});
+
+it("accepts page-level threads on a synced-block page through browser and device", async () => {
+  const pageId = await admin.createPage(workspace, "Page with synced content");
+  const { id: block } = json(await admin.post(`/api/pages/${pageId}/synced-blocks`, {}));
+  json(await admin.post(`/api/pages/${block}/comments`, { body: "Browser comment" }));
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  expect(await submit(device, generation, [startDiscussion(block, "Device comment")])).toMatchObject([{ outcome: "applied" }]);
+  expect(json(await admin.get(`/api/pages/${block}/comments`)).threads).toMatchObject([
+    { pageId: block, anchor: null, comments: [{ body: "Browser comment" }] },
+    { pageId: block, anchor: null, comments: [{ body: "Device comment" }] },
+  ]);
+});
+
+it("keeps edit bodies out of both receipt stores and removes account edit keys on browser deletion", async () => {
+  const pageId = await admin.createPage(workspace, "Receipt privacy");
+  const device = await signIn(admin);
+  const other = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const create = startDiscussion(pageId);
+  await submit(device, generation, [create]);
+  const { commentId: id } = create.payload;
+  const revision = frame((await snapshot(device)).frames, "comment", id).target!.fields.body!.revision;
+  const a = edit("comment.edit", { id, body: "first body to forget" }, { body: revision });
+  const b = edit("comment.edit", { id, body: "second body to forget" }, { body: { commandId: a.id } }, uuidAt(), [a.id]);
+  const [first, second] = await submit(device, generation, [a, b]);
+  expect([first, second]).toMatchObject([a, b].map(({ payload }) => ({ outcome: "applied", target: { fields: { body: { value: payload.body } } } })));
+  const stale = edit("comment.edit", { id, body: "stale draft" }, { body: revision });
+  expect(await submit(device, generation, [stale])).toMatchObject([{ outcome: "conflicted", current: { fields: { body: { value: b.payload.body } } } }]);
+  json(await admin.patch(`/api/comments/${id}`, { body: "latest browser value" }));
+  expect(await submit(device, generation, [stale])).toMatchObject([
+    { outcome: "conflicted", current: { fields: { body: { value: "latest browser value" } } } },
+  ]);
+  expect(await submit(device, generation, [a])).toEqual([first]);
+  expect(await submit(other, generation, [a])).toMatchObject([{ outcome: "applied", target: { fields: { body: { value: a.payload.body } } } }]);
+  const sqlite = app.db.$client;
+  const account = sqlite.prepare<[string]>("SELECT receipt FROM mobile_personal_replies WHERE comment_id = ?").pluck();
+  const session = sqlite.prepare("SELECT outcome FROM mobile_command_receipts").pluck();
+  const checkBodies = () => {
+    const stored = JSON.stringify([account.all(id), session.all()]);
+    for (const body of [a.payload.body, b.payload.body, "latest browser value"]) expect(stored).not.toContain(body);
+  };
+  expect(account.all(id)).toHaveLength(3);
+  checkBodies();
+  json(await admin.delete(`/api/comments/${id}`));
+  expect(account.all(id)).toHaveLength(1);
+  checkBodies();
+  const newSession = await signIn(admin);
+  for (const token of [device, newSession]) {
+    expect(await submit(token, generation, [a, stale])).toMatchObject([{ reason: "target_deleted" }, { reason: "target_deleted" }]);
+  }
+});
+
+it("stamps a successful edit with the command's ordering clock", async () => {
+  const pageId = await admin.createPage(workspace, "Edit ordering");
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const create = startDiscussion(pageId);
+  await submit(device, generation, [create]);
+  const { commentId: id } = create.payload;
+  const body = frame((await snapshot(device)).frames, "comment", id).target!.fields.body!.revision;
+  const clock = Date.now() + 60_000;
+  const [changed] = await submit(device, generation, [edit("comment.edit", { id, body: "New body" }, { body }, uuidAt(clock))]);
+  if (changed?.outcome !== "applied") throw new Error("Missing edit receipt");
+  expect(changed.target.fields.body!.revision.split(".")[0]).toBe(String(clock));
+  expect(frame((await snapshot(device)).frames, "comment", id).target).toEqual(changed.target);
+});
+
+it("updates unchanged comments from a pre-upgrade personal cursor", async () => {
+  const pageId = await admin.createPage(workspace, "A cached personal discussion");
+  const threadId = await addThread(pageId);
+  const device = await signIn(admin);
+  const current = await snapshot(device);
+  const editor = frame(current.frames, "comment");
+  const { session } = json(await anon.request("GET", PATH + "/current", undefined, bearer(device.access_token)));
+  const secret = app.config.appSecret;
+  const sqlite = app.db.$client;
+  const clock = sqlite.prepare("SELECT CAST(replica_seq AS TEXT) FROM mobile_personal_clock WHERE id = 1").pluck().get();
+  const grant = sqlite
+    .prepare(
+      `SELECT CAST(coalesce(max(seq), 0) AS TEXT) FROM mobile_catalog_changes
+    WHERE entity IN ('user_grants', 'user_page_grant_delete') AND entity_id = ?`,
+    )
+    .pluck()
+    .get(ownerId);
+  const locale = sqlite.prepare("SELECT locale FROM users WHERE id = ?").pluck().get(ownerId);
+  const oldStamp = createHmac("sha256", secret)
+    .update(JSON.stringify([clock, grant, locale]))
+    .digest("base64url")
+    .slice(0, 22);
+  const { fingerprint: _fingerprint, target: _target, ...oldItem } = editor;
+  const oldFingerprint = createHash("sha256").update(JSON.stringify(oldItem)).digest("base64url");
+  const oldFrames = current.frames.map((item) => (item.id === editor.id && item.kind === "comment" ? { ...item, fingerprint: oldFingerprint } : item));
+  const digest = createHash("sha256")
+    .update(
+      oldFrames
+        .map((item) => item.fingerprint)
+        .sort()
+        .join(""),
+    )
+    .digest("base64url")
+    .slice(0, 22);
+  const position = `c.${oldFrames.length}.${oldStamp}.0.0.${digest}`;
+  const proof = createHmac("sha256", secret)
+    .update(JSON.stringify(["nibloft:changes:v2", "personal", ownerId, session.id, current.generation, position]))
+    .digest("base64url");
+  const cursor = { ...current.cursor, position: `${position}.${proof}` };
+  const delta: MobilePersonalPage = json(await call(device, "/changes", { cursor, baseline: fingerprint(oldFrames) }));
+  expect(delta.changes[0]).toMatchObject({ op: "remove" });
+  expect(delta.changes).toContainEqual({ op: "upsert", frame: editor });
+  expect(editor.value.threadId).toBe(threadId);
+  expect(editor.target!.fields.body!.value).toBe(editor.value.body);
+});
+
+it("refreshes unchanged offline comments from a pre-upgrade page head", async () => {
+  const pageId = await admin.createPage(workspace, "A cached offline discussion");
+  await addThread(pageId);
+  const device = await signIn(admin);
+  const { generation: incarnation } = await snapshot(device);
+  const { session } = json(await anon.request("GET", PATH + "/current", undefined, bearer(device.access_token)));
+  const state = app.db.$client
+    .prepare(
+      `SELECT CAST((SELECT seq FROM mobile_personal_comment_heads WHERE page_id = ?) AS TEXT) AS seq,
+    CAST(seq AS TEXT) AS identity FROM mobile_personal_comment_identity WHERE id = 1`,
+    )
+    .get(pageId);
+  const oldSequence = createHmac("sha256", app.config.appSecret)
+    .update(JSON.stringify(["personal-comment-head", ownerId, session.id, incarnation, pageId, "full", state]))
+    .digest("base64url")
+    .slice(0, 22);
+  const result = json(await call(device, "/comments/pages", { incarnation, pages: [{ id: pageId, sequence: oldSequence }] }));
+  expect(result.changed).toMatchObject([{ id: pageId, sequence: expect.any(String) }]);
+  const { sequence } = result.changed[0];
+  expect(sequence).not.toBe(oldSequence);
+  expect(json(await read(device, `/comments/page?id=${pageId}&incarnation=${incarnation}`))).toMatchObject({
+    sequence,
+    threads: [{ comments: [{ target: { fields: { body: { revision: expect.any(String) } } } }] }],
+  });
+});
+
+it("leaves an existing mention silent after its recipient gains access and the author edits other text", async () => {
+  const reader = await account("newly-shared-reader");
+  const pageId = await admin.createPage(workspace, "Mention before sharing");
+  const mention = `<@${await reader.id()}>`;
+  const { thread } = json(await admin.post(`/api/pages/${pageId}/comments`, { body: `Hi ${mention}` }));
+  await share(pageId, reader, "viewer");
+  const device = await signIn(admin);
+  const replica = await snapshot(device);
+  const id = thread.comments[0].id;
+  const body = frame(replica.frames, "comment", id).target!.fields.body!.revision;
+  expect(await submit(device, replica.generation, [edit("comment.edit", { id, body: `Welcome ${mention}` }, { body })])).toMatchObject([
+    { outcome: "applied" },
+  ]);
+  expect(app.db.select().from(commentNotifications).where(eq(commentNotifications.commentId, id)).all()).toEqual([]);
+});
+
+it("replays each comment write across sessions and changes the replica and offline page head once", async () => {
+  const firstMention = await account("first-mention");
+  const secondMention = await account("second-mention");
+  const firstId = await firstMention.id();
+  const secondId = await secondMention.id();
+  const pageId = await admin.createPage(workspace, "Device discussion");
+  await share(pageId, firstMention, "viewer");
+  await share(pageId, secondMention, "viewer");
+  const device = await signIn(admin);
+  const other = await signIn(admin);
+  const third = await signIn(admin);
+  const initial = await snapshot(device);
+  const { generation } = initial;
+  const offline = async () => json(await read(device, `/comments/page?id=${pageId}&incarnation=${generation}`));
+  const push = vi.spyOn(app.notifier, "push").mockResolvedValue(undefined);
+  const sqlite = app.db.$client;
+  const start = startDiscussion(pageId, `Hello <@${firstId}>`);
+  const { id: threadId, commentId } = start.payload;
+  const headCount = sqlite.prepare<[string]>("SELECT count(*) FROM sync_changes WHERE entity = 'comment' AND entity_id = ?").pluck();
+
+  const before = await offline();
+  const [created] = await submit(device, generation, [start]);
+  expect(created).toMatchObject({ outcome: "applied", target: { id: threadId, fields: { commentId: { value: commentId } } } });
+  expect(await submit(device, generation, [start])).toEqual([created]);
+  expect((await submit(other, generation, [start]))[0]).toMatchObject({ outcome: "applied", target: { id: threadId } });
+  const changedCreate = { ...start, payload: { ...start.payload, body: start.payload.body + " " } };
+  expect((await submit(third, generation, [changedCreate]))[0]).toMatchObject({ outcome: "refused", reason: "id_reused" });
+  expect(await offline()).toMatchObject({
+    sequence: expect.any(String),
+    threads: [{ id: threadId, comments: [{ id: commentId, target: expect.any(Object) }] }],
+  });
+  const createdView = await offline();
+  expect(createdView.sequence).not.toBe(before.sequence);
+  const discussion = await follow(device, initial);
+  expect(frame(discussion.frames, "thread", threadId).value.pageId).toBe(pageId);
+  expect(frame(discussion.frames, "event", commentId).value.kind).toBe("new_comment");
+  const base = frame(discussion.frames, "comment", commentId).target!.fields.body!.revision;
+  expect(createdView.threads[0].comments[0].target.fields.body.revision).toBe(base);
+  expect(headCount.get(commentId)).toBe(1);
+
+  const body = `Hello again <@${firstId}> and <@${secondId}>`;
+  const change = edit("comment.edit", { id: commentId, body }, { body: base });
+  const [changed] = await submit(device, generation, [change]);
+  expect(changed).toMatchObject({ outcome: "applied", target: { fields: { body: { value: body } } } });
+  expect(await submit(device, generation, [change])).toEqual([changed]);
+  const [replayed] = await submit(other, generation, [change]);
+  const otherComment = frame((await snapshot(other)).frames, "comment", commentId);
+  expect(replayed).toMatchObject({ outcome: "applied", target: otherComment.target });
+  expect(await submit(third, generation, [{ ...change, payload: { ...change.payload, body: "Changed edit" } }])).toMatchObject([{ reason: "id_reused" }]);
+  expect(headCount.get(commentId)).toBe(2);
+  const editedView = await offline();
+  expect(editedView.sequence).not.toBe(createdView.sequence);
+  expect(editedView.threads[0].comments[0].body).toBe(body);
+  const edited = await follow(device, discussion);
+  expect(frame(edited.frames, "comment", commentId).value.body).toBe(body);
+  expect(push.mock.calls.map(([id]) => id)).toEqual([firstId, secondId]);
+  expect(sqlite.prepare("SELECT user_id FROM comment_notifications ORDER BY rowid").pluck().all()).toEqual([firstId, secondId]);
+
+  const remove = edit("comment.delete", { id: commentId });
+  const [removed] = await submit(device, generation, [remove]);
+  expect(removed).toMatchObject({ outcome: "applied", target: { id: commentId, fields: {} } });
+  expect(await submit(device, generation, [remove])).toEqual([removed]);
+  const deletedView = await offline();
+  expect(deletedView.threads).toEqual([]);
+  expect(deletedView.sequence).not.toBe(editedView.sequence);
+  expect(json(await call(device, "/comments/pages", { incarnation: generation, pages: [{ id: pageId, sequence: editedView.sequence }] }))).toMatchObject({
+    changed: [{ id: pageId, sequence: deletedView.sequence }],
+  });
+  expect((await follow(device, edited)).frames.filter((item) => item.pageId === pageId)).toEqual([]);
+  const deviceId = json(await anon.request("GET", PATH + "/current", undefined, bearer(device.access_token))).session.id;
+  sqlite.prepare("DELETE FROM mobile_device_sessions WHERE id = ?").run(deviceId);
+  expect(await submit(other, generation, [remove])).toMatchObject([{ outcome: "applied", target: { id: commentId, fields: {} } }]);
+  expect(await submit(third, generation, [{ ...remove, payload: { id: randomUUID() } }])).toMatchObject([{ reason: "id_reused" }]);
+  expect(headCount.get(commentId)).toBe(3);
+  expect(push).toHaveBeenCalledTimes(2);
+  expect(sqlite.prepare("SELECT count(*) FROM mobile_personal_field_orders WHERE target = ?").pluck().get(`comment:${commentId}`)).toBe(0);
+  expect(sqlite.prepare("SELECT count(*) FROM mobile_personal_thread_events WHERE thread_id = ?").pluck().get(threadId)).toBe(0);
+});
+
+it("keeps comment writes and stored bodies behind live grants and author rights", async () => {
+  const author = await account("discussion-author");
+  const pageId = await admin.createPage(workspace, "Shared discussion");
+  await share(pageId, author, "viewer");
+  const device = await signIn(author);
+  const ownerDevice = await signIn(admin);
+  const { generation } = await snapshot(device);
+  expect(await submit(device, generation, [startDiscussion(pageId)])).toMatchObject([{ reason: "no_permission" }]);
+  await share(pageId, author, "commenter");
+  const own = startDiscussion(pageId, `Author's first body <@${ownerId}>`);
+  const gone = startDiscussion(pageId);
+  expect(await submit(device, generation, [own, gone])).toMatchObject([{ outcome: "applied" }, { outcome: "applied" }]);
+  const other = startDiscussion(pageId, "Private edit by another author");
+  expect(await submit(ownerDevice, generation, [other])).toMatchObject([{ outcome: "applied" }]);
+  const authorReplica = await snapshot(device);
+  const ownerReplica = await snapshot(ownerDevice);
+  const ownId = own.payload.commentId;
+  const otherId = other.payload.commentId;
+  expect(frame(ownerReplica.frames, "comment", ownId).target).toBeNull();
+  const forbiddenEdits = [
+    [device, author, otherId, frame(ownerReplica.frames, "comment", otherId).target!.fields.body!.revision],
+    [ownerDevice, admin, ownId, frame(authorReplica.frames, "comment", ownId).target!.fields.body!.revision],
+  ] as const;
+  for (const [token, browser, id, revision] of forbiddenEdits) {
+    expect(
+      await submit(token, generation, [edit("comment.edit", { id, body: "Forbidden" }, { body: revision }), edit("comment.delete", { id })]),
+    ).toMatchObject([
+      { outcome: "refused", reason: "no_permission" },
+      { outcome: "refused", reason: "no_permission" },
+    ]);
+    expect((await browser.patch(`/api/comments/${id}`, { body: "Forbidden" })).statusCode).toBe(403);
+    expect((await browser.delete(`/api/comments/${id}`)).statusCode).toBe(403);
+  }
+  const onPage = json(await read(ownerDevice, `/comments/page?id=${pageId}&incarnation=${generation}`));
+  expect(onPage.threads.find((thread: MobilePersonalCommentThread) => thread.id === own.payload.id).comments[0].target).toBeNull();
+
+  const revision = frame(authorReplica.frames, "comment", ownId).target!.fields.body!.revision;
+  const saved = edit("comment.edit", { id: ownId, body: "Stored edit" }, { body: revision });
+  expect(await submit(device, generation, [saved])).toMatchObject([{ outcome: "applied" }]);
+  json(await author.patch(`/api/comments/${ownId}`, { body: "Current browser body" }));
+  const conflict = edit("comment.edit", { id: ownId, body: "Stale but newer command time" }, { body: revision }, uuidAt(Date.now() + 2000));
+  expect(await submit(device, generation, [conflict])).toMatchObject([
+    { outcome: "conflicted", current: { fields: { body: { value: "Current browser body" } } } },
+  ]);
+  const otherDevice = await signIn(author);
+  expect(await submit(otherDevice, generation, [saved])).toMatchObject([{ outcome: "applied", target: { fields: { body: { value: "Stored edit" } } } }]);
+
+  const removed = edit("comment.delete", { id: gone.payload.commentId });
+  expect(await submit(device, generation, [removed])).toMatchObject([{ outcome: "applied" }]);
+  const fresh = startDiscussion(pageId);
+  await share(pageId, author, "viewer");
+  expect(await submit(device, generation, [saved, removed])).toMatchObject([{ reason: "no_permission" }, { reason: "no_permission" }]);
+  json(await admin.delete(`/api/pages/${pageId}/shares/${await author.id()}`));
+  const denied = [fresh, own, saved, conflict, removed, edit("comment.delete", { id: ownId })];
+  const result = await submit(device, generation, denied);
+  expect(result).toEqual(denied.map(({ id }) => ({ id, message: expect.any(String), outcome: "refused", reason: "no_permission" })));
+  const newDevice = await signIn(author);
+  expect(await submit(newDevice, generation, [own, saved, removed])).toMatchObject(Array.from({ length: 3 }, () => ({ reason: "no_permission" })));
+});
+
+it("refuses malformed payloads, stale targets and reused thread or comment IDs", async () => {
+  const pageId = await admin.createPage(workspace, "Check discussion targets");
+  const { database } = json(await admin.post("/api/databases", { workspaceId: workspace, title: "A container" }));
+  const device = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const create = startDiscussion(pageId);
+  for (const extra of [{ anchor: null }, { quote: "" }, { id: "non-uuid" }, { commentId: "non-uuid" }]) {
+    expect(
+      json(await call(device, "/commands", { incarnation: generation, commands: [{ ...create, payload: { ...create.payload, ...extra } }] }), 400).error,
+    ).toBe("invalid_input");
+  }
+  expect(await submit(device, generation, [startDiscussion(database.id)])).toMatchObject([{ reason: "validation" }]);
+  expect(await submit(device, generation, [{ ...create, id: uuidAt(), base: { body: { commandId: create.id } } }])).toMatchObject([{ reason: "validation" }]);
+  expect(await submit(device, generation, [create])).toMatchObject([{ outcome: "applied" }]);
+  const { commentId, id: threadId } = create.payload;
+  const replica = await snapshot(device);
+  const revision = frame(replica.frames, "comment", commentId).target!.fields.body!.revision;
+  const id = { id: commentId };
+  const patch = { ...id, body: "Edited" };
+  const conflicts = () => [
+    edit("comment.create", { ...startDiscussion(pageId).payload, id: threadId }),
+    edit("comment.create", { ...startDiscussion(pageId).payload, commentId }),
+  ];
+  expect(await submit(device, generation, conflicts())).toMatchObject([{ reason: "validation" }, { reason: "validation" }]);
+  expect(
+    await submit(device, generation, [
+      edit("comment.delete", id, { body: revision }),
+      edit("comment.edit", patch),
+      edit("comment.edit", patch, { body: revision.slice(0, -1) + (revision.endsWith("0") ? "1" : "0") }),
+    ]),
+  ).toMatchObject([{ reason: "validation" }, { reason: "validation" }, { reason: "validation" }]);
+  json(await admin.delete(`/api/comments/${commentId}`));
+  expect(await submit(device, generation, conflicts())).toMatchObject([{ reason: "validation" }, { reason: "validation" }]);
+  expect(await submit(device, generation, [edit("comment.edit", patch, { body: revision }), edit("comment.delete", id)])).toMatchObject([
+    { reason: "target_deleted" },
+    { reason: "target_deleted" },
+  ]);
+
+  const gone = startDiscussion(pageId);
+  const removed = edit("comment.delete", { id: gone.payload.commentId });
+  expect(await submit(device, generation, [gone, removed])).toMatchObject([{ outcome: "applied" }, { outcome: "applied" }]);
+  const survivor = startDiscussion(pageId);
+  expect(await submit(device, generation, [survivor])).toMatchObject([{ outcome: "applied" }]);
+  const survivorId = survivor.payload.commentId;
+  const survivorBody = frame((await snapshot(device)).frames, "comment", survivorId).target!.fields.body!.revision;
+  json(await admin.delete(`/api/pages/${pageId}`));
+  expect(
+    await submit(device, generation, [
+      startDiscussion(pageId),
+      removed,
+      edit("comment.edit", { id: survivorId, body: "Trashed edit" }, { body: survivorBody }),
+      edit("comment.delete", { id: survivorId }),
+    ]),
+  ).toMatchObject(Array.from({ length: 4 }, () => ({ reason: "target_deleted" })));
+  json(await admin.delete(`/api/pages/${pageId}/permanent`));
+  expect(await submit(device, generation, [startDiscussion(pageId), removed])).toMatchObject([{ reason: "no_permission" }, { reason: "target_deleted" }]);
+});
+
+it("keeps saved comment outcomes tied to their original thread and page", async () => {
+  const firstPage = await admin.createPage(workspace, "Original page");
+  const secondPage = await admin.createPage(workspace, "Restored discussion elsewhere");
+  const device = await signIn(admin);
+  const other = await signIn(admin);
+  const { generation } = await snapshot(device);
+  const create = startDiscussion(firstPage);
+  const { id: threadId, commentId } = create.payload;
+  expect(await submit(device, generation, [create])).toMatchObject([{ outcome: "applied" }]);
+  const initial = frame((await snapshot(device)).frames, "comment", commentId);
+  const change = edit("comment.edit", { id: commentId, body: "Saved body" }, { body: initial.target!.fields.body!.revision });
+  expect(await submit(device, generation, [change])).toMatchObject([{ outcome: "applied" }]);
+  const sqlite = app.db.$client;
+  // Desktop sync can restore a deleted comment or thread with the same ID in a different location.
+  const differentThread = await addThread(firstPage);
+  sqlite.prepare("UPDATE comments SET thread_id = ? WHERE id = ?").run(differentThread, commentId);
+  expect(await submit(device, generation, [change])).toMatchObject([{ reason: "target_deleted" }]);
+  sqlite.prepare("UPDATE comments SET thread_id = ? WHERE id = ?").run(threadId, commentId);
+  sqlite.prepare("UPDATE comment_threads SET page_id = ? WHERE id = ?").run(secondPage, threadId);
+  expect(await submit(other, generation, [create, change])).toMatchObject([{ reason: "target_deleted" }, { reason: "target_deleted" }]);
+});
+
+it("keeps browser and device comment rows, mentions and notifications in step", async () => {
+  const author = await account("second-author");
+  const reader = await account("mentioned-reader");
+  const authorId = await author.id();
+  const readerId = await reader.id();
+  const webPage = await admin.createPage(workspace, "Browser parity");
+  const devicePage = await admin.createPage(workspace, "Device parity");
+  for (const id of [webPage, devicePage]) {
+    await share(id, author, "commenter");
+    await share(id, reader, "viewer");
+  }
+  const device = await signIn(admin);
+  const authorDevice = await signIn(author);
+  const { generation } = await snapshot(device);
+  const sqlite = app.db.$client;
+  const rows = (pageId: string) => {
+    const select = (query: string) => sqlite.prepare<[string]>(query).all(pageId);
+    const comments = select(`SELECT c.author_id, c.body, c.edited_at IS NOT NULL AS edited FROM comments c
+      JOIN comment_threads t ON t.id = c.thread_id WHERE t.page_id = ? ORDER BY c.rowid`);
+    const threads = select(`SELECT anchor_start, anchor_end, quote, resolved_at IS NOT NULL AS resolved, resolved_by
+      FROM comment_threads WHERE page_id = ? ORDER BY rowid`);
+    const mentions = select(`SELECT c.body, m.user_id FROM mobile_personal_comment_mentions m JOIN comments c ON c.id = m.comment_id
+      JOIN comment_threads t ON t.id = c.thread_id WHERE t.page_id = ? ORDER BY c.rowid, m.user_id`);
+    const notifications = select(`SELECT c.body, n.user_id, n.kind, n.read_at FROM comment_notifications n JOIN comments c ON c.id = n.comment_id
+      JOIN comment_threads t ON t.id = c.thread_id WHERE t.page_id = ? ORDER BY c.rowid, n.user_id, n.kind`);
+    return { comments, threads, mentions, notifications };
+  };
+  const parity = () => expect(rows(devicePage)).toEqual(rows(webPage));
+
+  const body = `Hello <@${authorId}>`;
+  const web = json(await admin.post(`/api/pages/${webPage}/comments`, { body })).thread;
+  const create = startDiscussion(devicePage, body);
+  const { id: threadId, commentId } = create.payload;
+  expect(await submit(device, generation, [create])).toMatchObject([{ outcome: "applied" }]);
+  parity();
+
+  const offline = await snapshot(device);
+  json(await admin.post(`/api/comments/threads/${web.id}/resolve`, { resolved: true }));
+  const resolved = frame(offline.frames, "thread", threadId).target!.fields.resolved!.revision;
+  expect(await submit(device, generation, [edit("comment.resolve", { id: threadId, resolved: true }, { resolved })])).toMatchObject([{ outcome: "applied" }]);
+  parity();
+
+  const replyBody = "This reply reopens the discussion";
+  const replied = json(await author.post(`/api/comments/threads/${web.id}/replies`, { body: replyBody })).thread;
+  const [reply] = await submit(authorDevice, generation, [edit("comment.reply", { id: threadId, body: replyBody })]);
+  if (reply?.outcome !== "applied") throw new Error("Missing reply receipt");
+  const replyId = String(reply.target.fields.commentId!.value);
+  parity();
+  expect(rows(devicePage).threads).toMatchObject([{ resolved: 0 }]);
+
+  const changedBody = `${body} and <@${readerId}>`;
+  json(await admin.patch(`/api/comments/${web.comments[0].id}`, { body: changedBody }));
+  const base = frame(offline.frames, "comment", commentId).target!.fields.body!.revision;
+  expect(await submit(device, generation, [edit("comment.edit", { id: commentId, body: changedBody }, { body: base })])).toMatchObject([
+    { outcome: "applied" },
+  ]);
+  parity();
+  expect(rows(devicePage).notifications).toHaveLength(3);
+
+  const remaining = json(await admin.delete(`/api/comments/${web.comments[0].id}`)).thread;
+  expect(remaining.comments.map(({ body }: { body: string }) => body)).toEqual([replyBody]);
+  expect(await submit(device, generation, [edit("comment.delete", { id: commentId })])).toMatchObject([{ outcome: "applied" }]);
+  parity();
+  expect(rows(devicePage).comments).toHaveLength(1);
+  expect(rows(devicePage).threads).toHaveLength(1);
+  expect(rows(devicePage).mentions).toHaveLength(0);
+
+  expect(json(await author.delete(`/api/comments/${replied.comments[1].id}`)).thread).toBeNull();
+  expect(await submit(authorDevice, generation, [edit("comment.delete", { id: replyId })])).toMatchObject([{ outcome: "applied" }]);
+  parity();
+  expect(rows(devicePage)).toEqual({ comments: [], threads: [], mentions: [], notifications: [] });
 });
 
 it("expires account reply and timer keys with S06 and preserves the replay cutoff", async () => {

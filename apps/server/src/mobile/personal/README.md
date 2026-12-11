@@ -14,11 +14,11 @@ Use a browser session on these routes. The device routes have their own scopes.
 | POST /api/reminders/push-subscriptions | None | Signed-in account. |
 | DELETE /api/reminders/push-subscriptions | None | Own the subscription. |
 | GET /api/pages/:pageId/comments | Personal activity in the replica. Full threads through page reads. | Read a page or row that supports comments. |
-| POST /api/pages/:pageId/comments | None | Comment on the page. An anchored thread needs a document. |
+| POST /api/pages/:pageId/comments | Queued | Comment on the page. An anchored thread needs a document. |
 | POST /api/comments/threads/:threadId/replies | Queued | Comment on the page. |
 | POST /api/comments/threads/:threadId/resolve | Queued | Comment on the page. |
-| PATCH /api/comments/:id | None | Own the comment and still be able to comment on the page. |
-| DELETE /api/comments/:id | None | Own the comment and still be able to comment on the page. |
+| PATCH /api/comments/:id | Queued | Own the comment and still be able to comment on the page. |
+| DELETE /api/comments/:id | Queued | Own the comment and still be able to comment on the page. |
 | GET /api/comments/notifications | Replicated | Own the notification and read its page. |
 | POST /api/comments/notifications/read | Queued | Own the notification. Mobile also checks current page access. |
 
@@ -84,18 +84,33 @@ Use `POST /comments/pages` with the last sequence for each cached page. A change
 
 Use `GET /comments/page` for each changed page. Send its ID and the current incarnation. The response is `{ id, incarnation, sequence, threads, cursor }`. A thread's comments can span replies. Merge thread fragments by thread and comment ID. Send `cursor` with the same ID and incarnation until it is null, then save the sequence alongside the applied threads. If a head changes during paging, `409 personal_comments_changed` asks the client to restart that page. Heads are opaque and include the device's live role and the shared restore generation.
 
+An editable comment has `target.fields.body.revision` on both its replica frame and its comment-page item. The target is null when the reader cannot change that comment.
+
 ### Commands
 
-Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and `dependsOn`. Commands can read signed base revisions from the snapshot's `target.fields`. The usual field ordering and retention rules apply. Send the exact original payload after a lost reply. A reply reopens a resolved thread as the browser does. One command ID creates one reply and one set of notifications per account, including across device sessions. Reply and Timer log keys use the S06 retention window. Reusing an accepted reply ID with a different payload yields `id_reused`.
+Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and `dependsOn`. Commands can read signed base revisions from the snapshot's `target.fields`. The usual field ordering and retention rules apply. Send the exact original envelope after a lost reply. Create, reply, edit and delete apply once per account, including across device sessions. Their account keys and Timer log keys use the S06 retention window. The device that made a write gets its saved outcome on retry. Another device for the same account receives revisions signed for that session.
 
 | Type | Payload | Base field | Live right |
 | --- | --- | --- | --- |
 | `task.check` | `{ id, pageId, key, text, checked, today? }`. Use `true` to complete and `false` to reopen. | `checked` | Editor on an unlocked document. |
+| `comment.create` | `{ id: threadId, pageId, commentId, body }`. Supply lowercase UUIDs for the new thread and first comment. | Empty. The outcome includes `commentId`. | Commenter on a page that accepts browser comments. |
 | `comment.reply` | `{ id: threadId, body }` | Empty. The outcome includes `commentId`. | Commenter. |
 | `comment.resolve` | `{ id: threadId, resolved }` | `resolved` | Commenter. |
+| `comment.edit` | `{ id: commentId, body }` | `body` | Own the comment and still be able to comment on the page. |
+| `comment.delete` | `{ id: commentId }` | Empty. | Own the comment and still be able to comment on the page. |
 | `reminder.dismiss` | `{ id }` | `dismissed` | Own the reminder and read its page. |
 | `notification.read` | `{ id }` | `read` | Own the notification and read its page. |
 | `notification.dismiss` | `{ id }` | `dismissed` | Own the notification and read its page. |
+
+`comment.create` accepts page-level threads on pages, database rows, and synced-block pages, as the browser does. An `anchor` or `quote` field returns `400 invalid_input`. To reply before the first sync, use the new thread ID in the reply and include the create command ID in `dependsOn`. A reply reopens a resolved thread. To resolve a newly created or replied-to thread, use that command as the dependency for the `resolved` base.
+
+Trim comment bodies before queueing and require 1–10,000 characters after trimming. Write mentions as `<@userId>`. Validate the envelope and payload before queueing because a malformed command rejects the entire batch with `400 invalid_input`. Split serialized request bodies by UTF-8 bytes as well as by count. Fifty maximum-size bodies exceed the 256 KiB batch limit.
+
+Show a queued comment with the signed-in account's name and avatar and the local time of creation as `createdAt`. Replace those provisional values with the server's author and timestamp when the comment arrives in the replica or comment-page read.
+
+Fold edits into a create or reply before its first send. After sending, preserve the original envelope for retries and read the comment's `target.fields.body.revision` from the replica or comment page before sending a separate edit. A `{ commandId }` body base pointing to a create or reply yields `validation` because the outcome describes the thread. A queued delete can depend on the create when it already knows the comment ID. `comment.delete` returns the deleted comment ID with empty target fields. Deleting the first comment leaves any replies in the original thread. Deleting the last comment removes the thread.
+
+A create replay stays applied while the thread survives and the account can still comment on its page. A reply replayed from another device session returns the thread's current state. If the thread is gone, reply replay returns `no_permission` and create replay returns `target_deleted`. Resolve has a device-session receipt. Replaying a resolve on a different device session can return `conflicted` or `validation`; refresh the thread and use that session's current revision if resolution is still needed.
 
 Task completion uses the browser recurrence rule. The document retains its next repeat day, and the reminder is updated when the document date moves. Notification dismissal is a personal Inbox preference for the mobile projection. The browser continues to list the notification with its read state. Use a fresh base when reconciling a conflict.
 
@@ -115,6 +130,11 @@ Comment activity checks live page access before applying the 2,400-thread projec
 - `409 commands_reset` refuses writes from an old generation.
 - `503 personal_checkpoint_unavailable` means the checkpoint write failed. Retry after the response's `Retry-After`.
 - S06 returns a typed outcome for each command. A missing grant returns `no_permission`, a known removed target can return `target_deleted`, and locks return `locked`. The server rechecks access before returning a stored outcome that includes target state.
+- `no_permission` means the account lacks the current comment grant or another author owns the comment. Drop the pending write and refresh access. Purge cached comments when the page is no longer readable.
+- `target_deleted` on create replay means the server created the thread and it has since been removed or its page trashed. Drop the optimistic thread and refresh the page. A missing edit or delete target also returns `target_deleted`. Drop the pending change and refresh the page. A fresh create on a permanently deleted page returns `no_permission`.
+- `validation` on a well-formed create on a supported page means a thread or comment ID collided or was retired. If the discussion is still needed, retry with fresh thread, comment, and command IDs. For other validation errors, correct the input before queueing a new command.
+- `conflicted` on an edit supplies the current readable body and revision. Show the current body alongside the pending edit and use its revision with a new command ID if the author chooses to apply the edit again.
+- `id_reused` means the command ID already belongs to a different envelope. Replay the original envelope or assign a new ID to a new edit. Page locks allow all three comment commands, as on the browser routes.
 
 ## Recipient seam
 

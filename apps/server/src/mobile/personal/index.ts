@@ -18,6 +18,7 @@ import { commandEffects } from "../commands/effects.js";
 import { createScopedCommandStore } from "../commands/store.js";
 import type { MobileArea } from "../index.js";
 import { personalCommentHeads, personalCommentPage } from "./comment-pages.js";
+import { encodeCommentReceipt } from "./comment-commands.js";
 import { personalHandlers, personalReplay, publishLiveTasks } from "./commands.js";
 import { personalSequence } from "./generation.js";
 import { createPersonalStream } from "./stream.js";
@@ -130,7 +131,7 @@ export const mobileArea: MobileArea = {
     async function apply(req: FastifyRequest, reply: FastifyReply, batch: ReturnType<typeof mobilePersonalCommandBatch.parse>, input: unknown[]) {
       const updates: Parameters<typeof publishLiveTasks>[1] = [];
       const execute = (writeLog?: TimerLogWrite) => {
-        const store = createScopedCommandStore(db, secret, personalHandlers(app, updates, writeLog), personalReplay(app));
+        const store = createScopedCommandStore(db, secret, personalHandlers(app, updates, writeLog), { replay: personalReplay(app), encode: encodeCommentReceipt });
         return store.execute(
           batch,
           (tx) => {

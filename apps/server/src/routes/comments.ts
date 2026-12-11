@@ -44,10 +44,7 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(createThreadInput, req.body);
     if (input.anchor) assertDocumentBody(page);
     const id = randomUUID();
-    db.insert(commentThreads)
-      .values({ id, pageId: page.id, anchorStart: input.anchor?.start ?? null, anchorEnd: input.anchor?.end ?? null, quote: input.anchor ? input.quote : "" })
-      .run();
-    await deliverCommentPushes(app, addThreadComment(db, id, user.id, input.body).notifications);
+    await deliverCommentPushes(app, startCommentThread(db, page.id, user.id, input, id).notifications);
     return { thread: listThreads(db, page.id, id)[0] };
   });
 
@@ -69,33 +66,25 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
 
-  /** Only its author changes or deletes a comment. */
-  function ownComment(userId: string, commentId: string) {
-    const comment = db.select().from(comments).where(eq(comments.id, commentId)).get();
+  function requireOwnComment(userId: string, commentId: string) {
+    const comment = findComment(db, commentId);
     if (!comment) throw notFound();
-    const thread = commentThread(db, comment.threadId);
-    commentPageAccess(db, userId, thread.pageId, true);
-    if (comment.authorId !== userId) throw new HttpError(403, "forbidden", t("error.notYourComment"));
-    return { comment, thread };
+    return ownComment(db, userId, comment);
   }
 
   app.patch<{ Params: { id: string } }>("/comments/:id", async (req) => {
     const user = requireUser(req);
-    const { comment, thread } = ownComment(user.id, req.params.id);
+    const { comment, thread } = requireOwnComment(user.id, req.params.id);
     const { body } = parseBody(commentBodyInput, req.body);
-    db.update(comments).set({ body, editedAt: new Date() }).where(eq(comments.id, comment.id)).run();
-    // Only the people newly mentioned hear about it.
-    await deliverCommentPushes(app, commentPushes(db, comment.id, user.id, body, thread.id, { reply: false, skip: commentMentions(comment.body) }));
+    await deliverCommentPushes(app, editComment(db, comment, body));
     return { thread: listThreads(db, thread.pageId, thread.id)[0] };
   });
 
   // The last comment of a thread takes the thread with it.
   app.delete<{ Params: { id: string } }>("/comments/:id", async (req) => {
     const user = requireUser(req);
-    const { comment, thread } = ownComment(user.id, req.params.id);
-    db.delete(comments).where(eq(comments.id, comment.id)).run();
-    const left = db.select({ id: comments.id }).from(comments).where(eq(comments.threadId, thread.id)).get();
-    if (!left) db.delete(commentThreads).where(eq(commentThreads.id, thread.id)).run();
+    const { comment, thread } = requireOwnComment(user.id, req.params.id);
+    const left = deleteComment(db, comment);
     return { thread: left ? listThreads(db, thread.pageId, thread.id)[0] : null };
   });
 
@@ -113,8 +102,8 @@ export const commentRoutes: FastifyPluginAsync = async (app) => {
 
 };
 
-export function commentPageAccess(db: DbLike, userId: string, pageId: string, write: boolean) {
-  const access = requirePageRole(db, userId, pageId, "viewer");
+export function commentPageAccess(db: DbLike, userId: string, pageId: string, write: boolean, opts?: { includeTrashed?: boolean }) {
+  const access = requirePageRole(db, userId, pageId, "viewer", opts);
   if (access.page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
   if (write && !atLeast(access.role, "commenter")) throw new HttpError(403, "forbidden", t("error.cannotComment"));
   return access;
@@ -124,6 +113,45 @@ export function commentThread(db: DbLike, threadId: string) {
   const thread = db.select().from(commentThreads).where(eq(commentThreads.id, threadId)).get();
   if (!thread) throw notFound();
   return thread;
+}
+
+export function findComment(db: DbLike, id: string) {
+  return db.select().from(comments).where(eq(comments.id, id)).get();
+}
+
+/** Only its author changes or deletes a comment. */
+export function ownComment(db: DbLike, userId: string, comment: typeof comments.$inferSelect, checkPage = commentPageAccess) {
+  const thread = commentThread(db, comment.threadId);
+  checkPage(db, userId, thread.pageId, true);
+  if (comment.authorId !== userId) throw new HttpError(403, "forbidden", t("error.notYourComment"));
+  return { comment, thread };
+}
+
+export function startCommentThread(
+  db: DbLike,
+  pageId: string,
+  authorId: string,
+  input: { body: string; anchor?: CommentThread["anchor"]; quote?: string },
+  threadId: string,
+  commentId?: string,
+) {
+  db.insert(commentThreads)
+    .values({ id: threadId, pageId, anchorStart: input.anchor?.start ?? null, anchorEnd: input.anchor?.end ?? null, quote: input.anchor ? input.quote : "" })
+    .run();
+  return addThreadComment(db, threadId, authorId, input.body, commentId);
+}
+
+export function editComment(db: DbLike, comment: typeof comments.$inferSelect, body: string, now = new Date()) {
+  db.update(comments).set({ body, editedAt: now }).where(eq(comments.id, comment.id)).run();
+  // Only the people newly mentioned hear about it.
+  return commentPushes(db, comment.id, comment.authorId, body, comment.threadId, { reply: false, skip: commentMentions(comment.body) });
+}
+
+export function deleteComment(db: DbLike, comment: typeof comments.$inferSelect) {
+  db.delete(comments).where(eq(comments.id, comment.id)).run();
+  const left = db.select({ id: comments.id }).from(comments).where(eq(comments.threadId, comment.threadId)).get();
+  if (!left) db.delete(commentThreads).where(eq(commentThreads.id, comment.threadId)).run();
+  return !!left;
 }
 
 export function listPersonalNotifications(db: DbLike, userId: string, locale: Locale) {
@@ -154,9 +182,8 @@ export function replyToThread(db: DbLike, thread: typeof commentThreads.$inferSe
   return addThreadComment(db, thread.id, authorId, body);
 }
 
-function addThreadComment(db: DbLike, threadId: string, authorId: string, body: string) {
+function addThreadComment(db: DbLike, threadId: string, authorId: string, body: string, id: string = randomUUID()) {
   const reply = !!db.select({ id: comments.id }).from(comments).where(eq(comments.threadId, threadId)).get();
-  const id = randomUUID();
   db.insert(comments).values({ id, threadId, authorId, body }).run();
   return { id, notifications: commentPushes(db, id, authorId, body, threadId, { reply, skip: [] }) };
 }

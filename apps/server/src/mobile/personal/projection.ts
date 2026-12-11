@@ -18,7 +18,7 @@ import { listTasks, TaskProjectionLimit } from "../../tasks.js";
 import { createRevisions } from "../commands/revisions.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { taskTargetId } from "./revisions.js";
-import { notificationAccess, notificationState, reminderAccess, reminderState, taskStateFromList, threadState } from "./targets.js";
+import { commentState, notificationAccess, notificationState, reminderAccess, reminderState, taskStateFromList, threadState } from "./targets.js";
 
 type ThreadEvent = Extract<MobilePersonalItem, { kind: "event" }>["value"];
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -62,8 +62,9 @@ function threadFrames(db: Db, userId: string, row: typeof commentThreads.$inferS
   const items = [frame({ kind: "thread", id: threadId, pageId, value: thread, target })];
   let total = items[0]!.size;
   if (total > PERSONAL_PAGE_BYTES) return;
-  for (const comment of projected) {
-    const item = frame({ kind: "comment", id: comment.id, pageId, value: { ...comment, threadId } });
+  for (const [i, comment] of projected.entries()) {
+    const target = editable && comment.authorId === userId ? commentState(db, revisions, list[i]!).snapshot() : null;
+    const item = frame({ kind: "comment", id: comment.id, pageId, value: { ...comment, threadId }, target });
     total += item.size;
     if (item.size > PERSONAL_PAGE_BYTES || total > MAX_BYTES) return;
     items.push(item);

@@ -48,6 +48,8 @@ export type MobilePersonalCategory = (typeof MOBILE_PERSONAL_CATEGORIES)[number]
 export type MobilePersonalLimit = { category: MobilePersonalCategory; reason: "projection_limit" };
 
 type Editable = { target: MobileCommandTarget | null };
+export type MobilePersonalComment = CommentInfo & Editable;
+export type MobilePersonalCommentThread = Omit<CommentThread, "comments"> & Editable & { comments: MobilePersonalComment[] };
 type Thread = Omit<CommentThread, "comments">;
 type Event = {
   id: string;
@@ -61,7 +63,7 @@ export type MobilePersonalItem =
   | (Item<"task", TaskEntry> & Editable)
   | (Item<"reminder", Reminder> & Editable)
   | (Item<"thread", Thread> & Editable)
-  | Item<"comment", CommentInfo & { threadId: string }>
+  | (Item<"comment", CommentInfo & { threadId: string }> & Editable)
   | Item<"event", Event>
   | (Item<"notification", CommentNotification> & Editable);
 
