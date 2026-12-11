@@ -56,12 +56,14 @@ export const readLibrary = (source: DiscoveryReplica, signal: AbortSignal) => so
 
 export function discoveryEmptyMessage(
   hasSource: boolean,
-  result: { data?: { status: "unavailable" | "updating" | "ready" }; error?: boolean } | undefined,
+  result: { data?: { status: "unavailable" | "updating" | "ready" | "links-updating" | "links-limit" }; error?: boolean } | undefined,
   empty: "library.none" | "mobileDiscovery.noLinks",
 ) {
   if (!hasSource) return "mobileSidebar.notAvailable";
   if (!result) return "common.loading";
   if (result.error) return "mobileSidebar.loadFailed";
+  if (result.data?.status === "links-updating") return "mobileDiscovery.updatingLinks";
+  if (result.data?.status === "links-limit") return "mobileDiscovery.tooManyLinks";
   if (result.data?.status === "updating") return "mobileSearch.updating";
   return result.data?.status === "ready" ? empty : "mobileSidebar.notAvailable";
 }

@@ -57,6 +57,7 @@ const catalogReasons = {
   catalog_changes_retry: ["baseline_required", "batch_changed", "batch_unavailable"],
   catalog_changes_reset: ["generation_changed", "cursor_pruned", "cursor_ahead", "change_too_large"],
   catalog_snapshot_only: ["catalog_too_large", "projection_budget"],
+  library_links_reset: ["cursor_unavailable", "access_changed", "projection_limit"],
   personal_reset: ["generation_changed", "batch_unavailable", "access_changed"],
   commands_reset: ["incarnation_changed"],
   database_projection_reset: ["generation_changed", "projection_unavailable", "grants_changed", "cursor_ahead"],

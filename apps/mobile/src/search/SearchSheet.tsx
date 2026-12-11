@@ -1,3 +1,6 @@
+import type { DeviceSavedSearch } from "../library/savedSearches";
+import { hasSearchFilters, type SearchFilters } from "../reuse/search";
+import { SavedSearchMenu, useSavedSearchList } from "../library/SavedSearchMenu";
 import { matchActions, type PaletteAction } from "../reuse/palette";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
@@ -45,6 +48,12 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
   const { scheme, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState<SearchFilters>({});
+  const savedEnabled = engine?.savedSearches?.supported() === true;
+  const [savedShown, showSaved] = useState(true);
+  const saved = useSavedSearchList(savedEnabled ? engine?.savedSearches : undefined);
+  const searches = saved?.searches ?? [];
+  const large = fontScale >= 1.8;
   const [shown, setShown] = useState(false);
   const [presenting, setPresenting] = useState(true);
   const pending = useRef<() => void>(undefined);
@@ -64,14 +73,32 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const offsets = useRef(new Map<string, number>());
   const spokenCount = useRef<number>(undefined);
-  const searchable = searchTerms(query).length > 0;
+  const hasFilters = hasSearchFilters(filters);
+  const searchable = searchTerms(query).length > 0 || hasFilters;
   const visible = state?.engine === engine ? state : undefined;
   const hits = searchable ? (visible?.hits ?? noHits) : noHits;
   const matches = matchActions(actions, query);
-  const ids = [...hits.map(({ id }) => "result:" + id), ...matches.map(({ id }) => "action:" + id)];
+  const ids = [
+    ...hits.map(({ id }) => "result:" + id),
+    ...(savedShown ? searches.map(({ id }) => "saved:" + id) : []),
+    ...matches.map(({ id }) => "action:" + id),
+  ];
   const active = ids.indexOf(activeId ?? "");
   const selected = ids[Math.max(0, active)];
+  function runSaved(search: DeviceSavedSearch) {
+    showSaved(false);
+    setActiveId(undefined);
+    setState(undefined);
+    setQuery(search.query);
+    setFilters(search.filters);
+  }
+
   function choose(id: string) {
+    if (id.startsWith("saved:")) {
+      const search = searches.find((item) => item.id === id.slice(6));
+      if (search) runSaved(search);
+      return;
+    }
     const hit = hits.find((item) => "result:" + item.id === id);
     if (hit) dismiss(() => open(hit));
     else dismiss(() => run(id.slice(7)));
@@ -90,12 +117,13 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
       if (change === "hide") setState(undefined);
       else if (change === "reset") setState({ engine, status: "updating", hits: [], shortScanLimited: false });
       else if (change) {
-        setState((last) => last && { ...last, hits: last.hits.filter(({ id, match }) => match === "title" || !change.has(id)) });
+        setState((last) => last && { ...last, hits: last.hits.filter(({ id, match }) => (!hasFilters && match === "title") || !change.has(id)) });
       }
       if (!engine) return;
       const controller = new AbortController();
       task = controller;
-      void engine.querySearch(query, controller.signal).then(
+      const request = hasFilters ? engine.querySearch(query, controller.signal, filters) : engine.querySearch(query, controller.signal);
+      void request.then(
         (result) => {
           if (!controller.signal.aborted) setState({ ...result, engine });
         },
@@ -110,7 +138,7 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
       unsubscribe?.();
       task?.abort();
     };
-  }, [engine, query, searchable]);
+  }, [engine, query, searchable, filters, hasFilters]);
 
   useEffect(() => {
     if (selected && active < 0) setActiveId(selected);
@@ -151,10 +179,11 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
     >
       <SafeAreaView style={[styles.container, { backgroundColor: colors.background[scheme] }]}>
         <NativeSheetContent style={styles.sheet} prefersLargeDetent={fontScale >= 1.8} onAccessibilityEscape={() => dismiss()} onSheetCommand={() => dismiss()}>
-          <View style={styles.controls}>
+          <View style={[styles.controls, large && styles.largeControls]}>
             <NativeSearchField
-              style={[styles.field, { minHeight: Math.max(hitTarget.min, 28 * fontScale) }]}
+              style={[styles.field, large && styles.largeField, { minHeight: Math.max(hitTarget.min, 28 * fontScale) }]}
               autoFocus={shown}
+              value={savedEnabled ? query : undefined}
               prompt={t("mobileCommands.placeholder")}
               onInput={({ nativeEvent }) => {
                 setActiveId(undefined);
@@ -173,8 +202,24 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
           {!loading && searchable && !hits.length && !matches.length && visible?.status !== "updating" && (
             <EmptyState glyph="magnifyingglass" title={t(visible?.error ? "mobileSearch.failed" : "search.noResults")} />
           )}
-          {!!ids.length && (
+          {(!!ids.length || savedEnabled) && (
             <ScrollView ref={scroll} keyboardShouldPersistTaps="handled">
+              {engine && savedEnabled && (
+                <SavedSearchMenu
+                  engine={engine}
+                  query={query}
+                  filters={filters}
+                  setFilters={setFilters}
+                  offline={offline}
+                  shown={savedShown}
+                  show={showSaved}
+                  searches={searches}
+                  loadError={saved?.error}
+                  selected={selected?.startsWith("saved:") ? selected.slice(6) : undefined}
+                  onPosition={(id, y) => offsets.current.set("saved:" + id, y)}
+                  run={runSaved}
+                />
+              )}
               {!!hits.length && (
                 <Text accessibilityRole="header" style={[styles.group, secondary]}>
                   {t("palette.pages")}
@@ -252,7 +297,9 @@ const styles = StyleSheet.create({
   sheet: { flex: 1, gap: space[2], paddingHorizontal: space[4], paddingBottom: space[3] },
   controls: { flexDirection: "row", alignItems: "center", gap: space[2], paddingTop: space[3] },
   close: { justifyContent: "center", paddingHorizontal: space[2], minHeight: hitTarget.min },
-  field: { flex: 1 },
+  largeControls: { flexDirection: "column", alignItems: "stretch" },
+  field: { flex: 1, minWidth: 0 },
+  largeField: { flex: 0, width: "100%" },
   group: { margin: space[2], fontSize: typography.sidebarSection.size, fontWeight: "600" },
   row: { minHeight: hitTarget.min, flexDirection: "row", gap: space[2], padding: space[2], borderRadius: radius.row },
   details: { flex: 1, gap: space[1] },

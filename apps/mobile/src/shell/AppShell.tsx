@@ -1,3 +1,4 @@
+import { isSavedSearchCommand, savedSearchRefusalMessage } from "../library/savedSearchCommands";
 import { OPTIONAL_PAGE_TYPES, type Locale, type PaletteAction } from "../reuse/palette";
 import { BacklinksButton, BacklinksPanel } from "../library/BacklinksPanel";
 import { LibraryScreen } from "../library/LibraryScreen";
@@ -133,6 +134,13 @@ type Props = {
   openAccount: () => void;
   openOffline: () => void;
 };
+
+function SavedSearchRefusalAnnouncement({ message }: { message: string }) {
+  useEffect(() => {
+    if (message) AccessibilityInfo.announceForAccessibility(message);
+  }, [message]);
+  return null;
+}
 
 export function AppShell({ account, server, hidden, openAccount, openOffline }: Props) {
   const presentation = useAccountPresentation();
@@ -1249,6 +1257,15 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       return (
         <>
           <Text style={[styles.pageTitle, foreground]}>{status ?? t("mobileSidebar.changesNotSent")}</Text>
+          <SavedSearchRefusalAnnouncement
+            message={[
+              ...new Set(
+                replica.held
+                  .filter(({ command }) => isSavedSearchCommand(command))
+                  .map(({ reason, outcome }) => t(savedSearchRefusalMessage(reason, outcome?.outcome === "refused" ? outcome.message : undefined))),
+              ),
+            ].join(" ")}
+          />
           {captures.map((note) => (
             <View key={note.id} style={styles.held}>
               {!!note.input.title && (
@@ -1430,7 +1447,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                     replica.offline,
                   )}
                 {copyText &&
-                  button(t(copyLabel ?? (command.type === "timer.log" ? "common.copy" : write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText")), () => void copyShellText(copyText).catch(editError))}
+                  button(
+                    t(copyLabel ?? (command.type === "timer.log" ? "common.copy" : write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText")),
+                    () => void copyShellText(copyText).catch(editError),
+                  )}
                 {button(t("mobileSidebar.discard"), () =>
                   Alert.alert(t("mobileSidebar.discard"), relatedRowDiscardMessage(record, t), [
                     { text: t("common.cancel"), style: "cancel" },
@@ -1490,7 +1510,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             {targetTitle(target)}
           </Text>
           {frame && canShowBacklinks(frame) && layoutClass === "compact" && (
-            <BacklinksButton key={frame.id} pageId={frame.id} source={replica.engine?.discovery} open={(id) => go({ type: "page", id })} />
+            <BacklinksButton
+              key={frame.id}
+              pageId={frame.id}
+              source={replica.engine?.discovery}
+              open={(id, databaseId) => go({ type: "page", id, databaseId })}
+            />
           )}
           {frame && pluginType ? (
             <PluginPage type={pluginType} pageId={frame.id} />
@@ -1709,7 +1734,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               key={page.id}
               pageId={page.id}
               source={replica.engine?.discovery}
-              open={(id) => go({ type: "page", id })}
+              open={(id, databaseId) => go({ type: "page", id, databaseId })}
               showTitle={inspectorTabItems?.length === 1}
             />
           ) : InspectorContent ? (
@@ -1742,6 +1767,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       )}
       {search && (
         <SearchSheet
+          key={sceneKey}
           engine={replica.engine}
           offline={replica.offline}
           actions={palette.filter(({ id }) => id !== "palette:open")}

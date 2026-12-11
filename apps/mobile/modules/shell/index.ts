@@ -55,6 +55,7 @@ export const smokeShellWidth = shell.smokeWidth;
 export const NativeSearchField = requireNativeView<
   ViewProps & {
     prompt: string;
+    value?: string;
     autoFocus: boolean;
     onInput: (event: { nativeEvent: { text: string } }) => void;
     onCommand: (event: { nativeEvent: { command: "previous" | "next" | "open" | "close" } }) => void;

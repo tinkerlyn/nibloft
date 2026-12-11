@@ -102,12 +102,11 @@ it("backfills existing downloads, bounds scope by account and clears discovery d
   try {
     await oldStore.write(function* (tx) {
       yield* seedHistoricalCatalog(tx, [{ ...sidebar, hidden: [] }, space(), root, child, source], generation, now);
-      yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages(page_id, kind, generation, version, body, bytes) VALUES (?, 'document', ?, '1', ?, ?)", [
-        source.id,
-        generation,
-        sourceBytes,
-        sourceBytes.length,
-      ]);
+      yield* tx.run(
+        { table: "download_pages" },
+        "INSERT INTO download_pages(page_id, kind, generation, version, body, bytes) VALUES (?, 'document', ?, '1', ?, ?)",
+        [source.id, generation, sourceBytes, sourceBytes.length],
+      );
     });
   } finally {
     await oldStore.close();
@@ -436,5 +435,63 @@ it("reads 5,000 Library and Graph nodes and coalesces 60 download commits into o
   } finally {
     await f.close();
     await removeTestTempDir(tmp);
+  }
+});
+
+it("uses published recency for downloaded backlinks even without the link stream", async () => {
+  const temp = makeTestTempDir("nibloft-discovery-fallback-recency-");
+  const f = await fixture(temp);
+  try {
+    const target = treePage("target");
+    const source = (id: string, updatedAt: string) => ({
+      ...treePage(id),
+      library: { createdAt: updatedAt, updatedAt, createdByName: null, updatedByName: null },
+    });
+    const first = source("a-earlier", "2024-01-01T00:00:00.000Z");
+    const second = source("z-later", "2024-01-02T00:00:00.000Z");
+    await catalog(f.replica, [first, second, target]);
+    const body = bytes({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "pageMention", attrs: { pageId: target.id } }] }],
+    });
+    const projected = indexableDocument(body);
+    await f.replica.write(function* (tx) {
+      for (const { id } of [first, second]) {
+        yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES (?, 'document', ?, '1', ?)", [
+          id,
+          generation,
+          body,
+        ]);
+        yield* indexDocumentEntries(tx, id, projected.passages, projected.targets);
+      }
+    });
+    const discovery = new DiscoveryReplica(
+      f.replica,
+      () => true,
+      () => () => {},
+    );
+    expect((await discovery.backlinks(target.id, 0)).rows.map(({ page }) => page.id)).toEqual([second.id, first.id]);
+    const projectedDiscovery = new DiscoveryReplica(
+      f.replica,
+      () => true,
+      () => () => {},
+      () => true,
+    );
+    expect(await projectedDiscovery.backlinks(target.id, 0)).toMatchObject({
+      status: "ready",
+      linkNotice: "updating",
+      rows: [{ page: { id: second.id } }, { page: { id: first.id } }],
+    });
+    expect(await projectedDiscovery.graphLinks(target.id, 0, true)).toMatchObject({
+      status: "ready",
+      linkNotice: "updating",
+      rows: [
+        { source: first.id, target: target.id },
+        { source: second.id, target: target.id },
+      ],
+    });
+  } finally {
+    await f.close();
+    await removeTestTempDir(temp);
   }
 });

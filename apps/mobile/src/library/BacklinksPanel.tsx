@@ -4,7 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { NativeSheetContent } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { colors } from "../design/tokens";
-import { DiscoveryButton, DiscoveryRow, DiscoveryText, discoveryStyles } from "./DiscoveryViews";
+import { DiscoveryButton, DiscoveryRow, DiscoveryText, LinkNotice, discoveryStyles } from "./DiscoveryViews";
 import { linkPageSize, type DiscoveryReplica } from "./replica";
 import { discoveryEmptyMessage, useDiscovery } from "./useDiscovery";
 
@@ -16,7 +16,7 @@ export function BacklinksPanel({
 }: {
   pageId: string;
   source?: DiscoveryReplica;
-  open(id: string): void;
+  open(id: string, databaseId?: string): void;
   showTitle?: boolean;
 }) {
   const { t } = useAccountPresentation();
@@ -24,6 +24,7 @@ export function BacklinksPanel({
   const read = useCallback((source: DiscoveryReplica, signal: AbortSignal) => source.backlinks(pageId, offset, signal), [pageId, offset]);
   const result = useDiscovery(source, read);
   const next = result?.data?.next;
+  const notice = result?.data?.status === "ready" ? result.data.linkNotice : undefined;
 
   return (
     <FlatList
@@ -34,12 +35,19 @@ export function BacklinksPanel({
       initialNumToRender={8}
       ListHeaderComponent={
         <View style={discoveryStyles.group}>
+          <LinkNotice notice={notice} retry={source?.retryLinks} />
           {showTitle && <DiscoveryText heading>{t("mobileDiscovery.backlinks")}</DiscoveryText>}
-          <DiscoveryText>{t("mobileDiscovery.backlinkCoverage")}</DiscoveryText>
+          {source && !source.supportsServerLinks() && <DiscoveryText>{t("mobileDiscovery.linksUnavailable")}</DiscoveryText>}
         </View>
       }
-      ListEmptyComponent={<DiscoveryText>{t(discoveryEmptyMessage(!!source, result, "mobileDiscovery.noLinks"))}</DiscoveryText>}
-      renderItem={({ item }) => <DiscoveryRow page={item.page} details={[item.excerpt]} onPress={() => open(item.page.id)} />}
+      ListEmptyComponent={!notice ? <DiscoveryText>{t(discoveryEmptyMessage(!!source, result, "mobileDiscovery.noLinks"))}</DiscoveryText> : undefined}
+      renderItem={({ item }) => (
+        <DiscoveryRow
+          page={item.page}
+          details={[item.excerpt]}
+          onPress={() => open(item.page.id, item.page.kind === "row" ? (item.page.parentId ?? undefined) : undefined)}
+        />
+      )}
       ListFooterComponent={
         <View style={discoveryStyles.actions}>
           {result?.data?.status === "ready" && offset > 0 && (
@@ -53,7 +61,7 @@ export function BacklinksPanel({
 }
 
 /** The collapsed split view does not have an inspector column. */
-export function BacklinksButton({ pageId, source, open }: { pageId: string; source?: DiscoveryReplica; open(id: string): void }) {
+export function BacklinksButton({ pageId, source, open }: { pageId: string; source?: DiscoveryReplica; open(id: string, databaseId?: string): void }) {
   const { scheme, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [shown, setShown] = useState(false);
@@ -78,9 +86,9 @@ export function BacklinksButton({ pageId, source, open }: { pageId: string; sour
               <BacklinksPanel
                 pageId={pageId}
                 source={source}
-                open={(id) => {
+                open={(id, databaseId) => {
                   close();
-                  open(id);
+                  open(id, databaseId);
                 }}
               />
             </NativeSheetContent>

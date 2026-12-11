@@ -2,7 +2,7 @@ import { librarySpaces, selectLibraryPages, type LibraryKind, type LibrarySort }
 import { intlLocale } from "../reuse/i18n";
 import { groupLibrarySpaces } from "./spaces";
 import { useDeferredValue, useMemo, useState } from "react";
-import { FlatList, View } from "react-native";
+import { FlatList, useWindowDimensions, View } from "react-native";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { colors } from "../design/tokens";
 import { DiscoveryField, DiscoveryPicker, DiscoveryRow, DiscoveryText, discoveryStyles } from "./DiscoveryViews";
@@ -13,13 +13,18 @@ const empty: DiscoveryPage[] = [];
 
 export function LibraryScreen({ source, open }: { source?: DiscoveryReplica; open(id: string): void }) {
   const { dateOrder, locale, scheme, t } = useAccountPresentation();
+  const { fontScale } = useWindowDimensions();
+  const [width, setWidth] = useState(0);
   const result = useDiscovery(source, readLibrary, "catalog");
   const pages = result?.data?.pages ?? empty;
   const [query, setQuery] = useState("");
   const deferred = useDeferredValue(query);
   const [kind, setKind] = useState<LibraryKind>("all");
   const [space, setSpace] = useState("all");
-  const [sort, setSort] = useState<LibrarySort>("title");
+  const [chosenSort, setSort] = useState<LibrarySort>();
+  const metadata = result?.data?.status === "ready" && result.data.metadata;
+  const authorColumn = metadata && width >= 580 * fontScale;
+  const sort = chosenSort && (chosenSort !== "updated" || metadata) ? chosenSort : metadata ? "updated" : "title";
   const personal = t("workspace.personal");
   const unknown = t("mobileDiscovery.sharedSpace");
   const untitled = t("common.untitled");
@@ -48,6 +53,7 @@ export function LibraryScreen({ source, open }: { source?: DiscoveryReplica; ope
 
   return (
     <FlatList
+      onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
       style={{ flex: 1, backgroundColor: colors.background[scheme] }}
       contentContainerStyle={discoveryStyles.content}
       data={shown}
@@ -77,6 +83,7 @@ export function LibraryScreen({ source, open }: { source?: DiscoveryReplica; ope
             <DiscoveryPicker<LibrarySort>
               label={t("library.sort")}
               options={[
+                ...(metadata ? [["updated", t("library.sortUpdated")] as const] : []),
                 ["title", t("library.sortTitle")],
                 ["created", t("library.sortCreated")],
               ]}
@@ -90,8 +97,15 @@ export function LibraryScreen({ source, open }: { source?: DiscoveryReplica; ope
       renderItem={({ item }) => (
         <DiscoveryRow
           page={item}
+          column={authorColumn ? { value: item.createdByName ?? "—", label: t("mobileDiscovery.author", { name: item.createdByName ?? "—" }) } : undefined}
           onPress={() => open(item.id)}
-          details={[label(item), ...(item.createdAt && sort === "created" ? [date.format(new Date(item.createdAt))] : [])]}
+          details={[
+            label(item),
+            ...(metadata && !authorColumn ? [t("mobileDiscovery.author", { name: item.createdByName ?? "—" })] : []),
+            ...((sort === "created" ? item.createdAt : sort === "updated" ? item.updatedAt : null)
+              ? [date.format(new Date((sort === "created" ? item.createdAt : item.updatedAt)!))]
+              : []),
+          ]}
         />
       )}
     />

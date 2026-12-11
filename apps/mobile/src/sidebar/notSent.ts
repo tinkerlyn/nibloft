@@ -1,3 +1,4 @@
+import { isSavedSearchCommand, savedSearchRefusalMessage } from "../library/savedSearchCommands";
 import { MINUTE } from "../plugins/timer/core/clock";
 import { previewLogCandidate } from "../plugins/timer/tracking/model";
 import { canRetryTimerLog } from "../plugins/timer/tracking/journal";
@@ -39,6 +40,24 @@ function formSummary(value: unknown) {
 
 export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Catalog, t: Translate, format?: FailureFormat) {
   const { command, values, reason, outcome, personal } = record;
+  if (isSavedSearchCommand(command)) {
+    const intent = "name" in command.payload ? command.payload.name : undefined;
+    const label = {
+      "savedSearch.create": "search.save",
+      "savedSearch.rename": "mobileDiscovery.renameSearch",
+      "savedSearch.reorder": "mobileDiscovery.reorderSearch",
+      "savedSearch.delete": "search.deleteSaved",
+    } as const;
+    return {
+      title: t("search.saved"),
+      label: t(label[command.type]),
+      intent,
+      current: undefined,
+      canRetry: false,
+      copyText: intent,
+      message: t(savedSearchRefusalMessage(reason, outcome?.outcome === "refused" ? outcome.message : undefined)),
+    };
+  }
   if (isViewCommand(command)) {
     const database = catalog.pages.get(command.payload.databaseId);
     return describeViewFailure(record, command, database && pageTitle(database, t), t);

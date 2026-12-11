@@ -9,6 +9,7 @@ import type { WireRequest, WireResponse } from "../../src/connection/http";
 import { dispatchLink } from "../../src/connection/links";
 import { accountKey, type AccountIdentity, type AuthorizationOptions, type PendingAuthorization, type ProfileConnection } from "../../src/connection/types";
 import { normalizeServerUrl } from "../../src/connection/urls";
+import { connectionTransport } from "../../src/sync/wire";
 
 const issuer = "https://notes.example.test/study";
 const other = "https://other.example.test";
@@ -509,6 +510,101 @@ describe("browser authorization", () => {
 });
 
 describe("account transport", () => {
+  it("skips a locally expired credential and lets a normal request refresh it once", async () => {
+    const f = fixture();
+    const identity = await f.signIn();
+    const account = f.client.forAccount(identity);
+    f.advance(60_000);
+    f.calls.length = 0;
+
+    await expect(account.request(current, { skipCredentialRefresh: true })).rejects.toMatchObject({ code: "cancelled" });
+    expect(f.calls.filter(({ url }) => url.endsWith("/token") || url.endsWith(current))).toEqual([]);
+
+    await expect(account.request(current)).resolves.toMatchObject({ status: 200 });
+    expect(f.attempts).toHaveLength(1);
+  });
+
+  it("skips a refresh in flight before the vault has recorded its pending rotation", async () => {
+    const f = fixture();
+    const identity = await f.signIn();
+    const account = f.client.forAccount(identity);
+    // Only the server knows the token has expired. Keep the old credential in the vault until the guard runs.
+    f.expire();
+    const journaling = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const write = f.vault.write.bind(f.vault);
+    vi.spyOn(f.vault, "write").mockImplementation(async (key, credentials) => {
+      if (credentials.pendingRefresh) {
+        journaling.resolve();
+        await release.promise;
+      }
+      await write(key, credentials);
+    });
+    const normal = account.request(current);
+    await journaling.promise;
+    const sent = f.calls.length;
+    try {
+      await expect(account.request(current, { skipCredentialRefresh: true, singleAttempt: true })).rejects.toMatchObject({ code: "cancelled" });
+      expect(f.calls.slice(sent).filter(({ url }) => url.endsWith("/token") || url.endsWith(current))).toEqual([]);
+    } finally {
+      release.resolve();
+      await expect(normal).resolves.toMatchObject({ status: 200 });
+    }
+    expect(f.attempts).toHaveLength(1);
+  });
+
+  it("returns background 401s without refreshing, invalidating, or counting rejected credentials", async () => {
+    const f = fixture();
+    const identity = await f.signIn();
+    const account = f.client.forAccount(identity);
+    const key = accountKey(identity);
+    f.expire();
+    await expect(account.request(current, { skipCredentialRefresh: true })).rejects.toMatchObject({ code: "credential_rejected" });
+    expect(f.attempts).toHaveLength(0);
+    await expect(account.request(current)).resolves.toMatchObject({ status: 200 });
+    const rotated = await f.vault.read(key);
+    expect(rotated?.accessToken).toBe("access_1_1");
+
+    f.force(({ url }) => (url.endsWith(current) ? reply(401, { error: "session_revoked" }) : undefined));
+    await expect(account.request(current, { skipCredentialRefresh: true })).rejects.toMatchObject({ code: "session_revoked" });
+    expect(await f.vault.read(key)).toEqual(rotated);
+
+    f.force(({ url }) => (url.endsWith(current) ? reply(401, { error: "bad_token" }) : undefined));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(account.request(current, { skipCredentialRefresh: true })).rejects.toMatchObject({ code: "credential_rejected" });
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(account.request(current)).rejects.toMatchObject({ code: "credential_rejected" });
+    }
+    expect(await f.vault.read(key)).toEqual(rotated);
+    expect(f.client.getSnapshot().accounts[0]?.state).toBe("online");
+    expect(f.attempts).toHaveLength(1);
+  });
+
+  it("keeps the Library link wire from refreshing a locally expired credential", async () => {
+    const f = fixture();
+    const identity = await f.signIn();
+    const transport = connectionTransport(f.client, identity);
+    const session = await transport.session();
+    const path = "/api/mobile/v1/library/links";
+    f.force(({ url }) =>
+      url.endsWith(path)
+        ? reply(200, {
+            cursor: { stream: "libraryLinks", generation: instanceId, position: "a".repeat(22) + "." + "b".repeat(43) },
+            changes: [],
+            more: false,
+            revalidating: false,
+          })
+        : undefined,
+    );
+    const signal = new AbortController().signal;
+    await expect(transport.libraryLinks!.page(undefined, session, signal)).resolves.toMatchObject({ more: false });
+    f.advance(60_000);
+    f.calls.length = 0;
+    await expect(transport.libraryLinks!.page(undefined, session, signal)).rejects.toMatchObject({ code: "cancelled" });
+    expect(f.calls.filter(({ url }) => url.endsWith("/token") || url.endsWith(path))).toEqual([]);
+  });
+
   it("uses one refresh shared by concurrent requests and commits before returning the bearer", async () => {
     const f = fixture();
     const identity = await f.signIn();

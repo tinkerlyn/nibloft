@@ -371,7 +371,7 @@ it("rotates the real restore generation and converges after seeded interleavings
   await session.replica.close();
   session = await f.open(user);
   expect(await session.engine.sync()).toEqual({ phase: "idle" });
-  const fresh = await session.transport.snapshot(undefined, undefined, session.transport.sidebarProjection?.() ? 2 : undefined);
+  const fresh = await session.transport.snapshot(undefined, undefined, 2, { libraryMetadata: 1 });
   expect(fresh.watermark.incarnation).not.toBe(old);
   const rows = await session.replica.read("SELECT key, frame FROM sync_frames ORDER BY key");
   expect(Object.fromEntries(rows.map(({ key, frame }) => [key, JSON.parse(frame)]))).toEqual(

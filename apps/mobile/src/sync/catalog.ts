@@ -1,3 +1,5 @@
+import { removeSavedSearchAuthority } from "../library/savedSearchCommands";
+import { clearLibraryLinks, fenceLibraryScope, removeLibraryPage } from "../library/links";
 import { propertyCommandSql } from "../database/schema/definition";
 import { viewCommandSql } from "../database/view-config/command";
 import { clearDatabaseProjections, purgeDatabasePage, revokeDatabaseGrants } from "../database/model/purge";
@@ -34,8 +36,9 @@ export function* readCatalogState(tx: ReadTransaction): Task<CatalogState | unde
   const [row] = yield* tx.all<{ watermark: string; cursor: string | null; session: string; reset: string | null }>("SELECT * FROM sync_catalog");
   if (row) {
     // Older replicas have a watermark without a local observation time.
-    const { readAt, ...watermark } = JSON.parse(row.watermark) as MobileCatalogWatermark & { readAt?: number };
-    return { ...row, watermark, readAt, cursor: row.cursor ? JSON.parse(row.cursor) : null };
+    const { readAt, extendedRevisions, ...watermark } = JSON.parse(row.watermark) as MobileCatalogWatermark &
+      Pick<CatalogState, "readAt" | "extendedRevisions">;
+    return { ...row, watermark, readAt, extendedRevisions, cursor: row.cursor ? JSON.parse(row.cursor) : null };
   }
 }
 
@@ -45,6 +48,8 @@ export function* readFrames(tx: ReadTransaction): Task<MobileCatalogEntry[]> {
 }
 
 export function* markReset(tx: WriteTransaction, reason: string): Task<void> {
+  if (reason === "generation_changed") yield* clearLibraryLinks(tx);
+  else if (reason === "access_changed" || reason === "grants_changed") yield* fenceLibraryScope(tx);
   if (reason === "grants_changed") yield* revokeDatabaseGrants(tx);
   else if (reason === "generation_changed") yield* clearDatabaseProjections(tx);
   yield* tx.run({ table: "sync_catalog", key: "reset" }, "UPDATE sync_catalog SET reset = ?", [reason]);
@@ -87,6 +92,8 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
       [pageId],
     );
   if (removed) {
+    yield* removeLibraryPage(tx, pageId);
+    yield* removeSavedSearchAuthority(tx, "databaseId", pageId);
     yield* purgeDatabasePage(tx, pageId);
     yield* tx.run({ table: "sidebar_revisions", key: pageId }, "DELETE FROM sidebar_revisions WHERE page_id IN (?, ?)", [pageId, lifecycleKey(pageId)]);
     yield* removePersonalPage(tx, pageId);
@@ -163,6 +170,7 @@ export async function removeConfirmedSpace(replica: Replica, id: string, generat
         }
       }
     }
+    yield* removeSavedSearchAuthority(tx, "workspaceId", id);
     yield* pruneSpaceMembership(tx, state.session, generation);
     yield* refreshLinkedDocuments(tx, [...pages]);
     yield* markReset(tx, state.reset ?? "access_changed");
@@ -185,6 +193,7 @@ export async function replaceCatalog(
     const changedGeneration = previous && previous.watermark.incarnation !== watermark.incarnation;
     if (changedGeneration || (previous && previous.session !== session) || replica.restoredFromBackup) {
       yield* clearDatabaseProjections(tx);
+      yield* clearLibraryLinks(tx);
       yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state = 'applied' AND (session <> ? OR generation <> ?)", [
         session,
         watermark.incarnation,
@@ -197,9 +206,8 @@ export async function replaceCatalog(
     }
     const departed = yield* tx.all<{ frame: string }>("SELECT frame FROM space_departed_pages");
     const hidden = new Set(departed.map(({ frame }) => (JSON.parse(frame) as { id: string }).id));
-    const before = [...(yield* readFrames(tx)), ...departed.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry)].filter(
-      (frame) => frame.type === "page",
-    );
+    const previousFrames = yield* readFrames(tx);
+    const before = [...previousFrames, ...departed.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry)].filter((frame) => frame.type === "page");
     const after = frames.filter((frame) => frame.type === "page");
     const lost = before.filter((frame) => !kept.has(frameKey(frame)));
     const purge = changedGeneration || replica.restoredFromBackup ? before : lost;
@@ -209,6 +217,9 @@ export async function replaceCatalog(
     yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
     yield* tx.run({ table: "space_departed_pages" }, "DELETE FROM space_departed_pages");
     for (const frame of frames) yield* putFrame(tx, frame);
+    const lostSpaces = previousFrames.flatMap((frame) => (frame.type === "space" && !kept.has(frameKey(frame)) ? [frame.id] : []));
+    for (const id of lostSpaces) yield* removeSavedSearchAuthority(tx, "workspaceId", id);
+    if (lost.length || lostSpaces.length) yield* fenceLibraryScope(tx);
     yield* pruneSpaceMembership(tx, session, watermark.incarnation);
     yield* pruneTrashRevisions(tx);
     const priorTitles = new Map(before.map(({ id, title }) => [id, title]));
@@ -227,6 +238,7 @@ export async function replaceCatalog(
 function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
   // Database and personal receipts are covered by their own projections.
   const other = `(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR ${viewCommandSql} OR ${propertyCommandSql}
+    OR json_extract(command, '$.type') GLOB 'savedSearch.*'
     OR json_extract(effect, '$.personal.pageId') IS NOT NULL)`;
   yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE state = 'applied' AND NOT ${other}`);
   yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND NOT ${other}`);
@@ -310,7 +322,10 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
   const toPurge = [...removed].filter(([key, frame]) => frame.type === "page" && !upserts.has(key)).length;
   await replica.write(function* (tx) {
     const previous = yield* readCatalogState(tx);
-    if (previous && previous.session !== session) yield* fencePersonal(tx);
+    if (previous && previous.session !== session) {
+      yield* clearLibraryLinks(tx);
+      yield* fencePersonal(tx);
+    }
     const titlesChanged: string[] = [];
     for (const [key, frame] of removed) {
       const replacement = upserts.get(key);
@@ -323,6 +338,7 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
         yield* purgePage(tx, frame.id, true, now, toPurge > 1);
         titlesChanged.push(frame.id);
       }
+      if (frame.type === "space") yield* removeSavedSearchAuthority(tx, "workspaceId", frame.id);
       if (frame.type === "page" || frame.type === "space") verifyGrants = true;
     }
     for (const [key, frame] of upserts) {

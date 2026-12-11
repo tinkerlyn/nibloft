@@ -282,6 +282,7 @@ export function startAccountSync() {
   const authorize = connection.subscribeAuthorization((identity) => updateAccount(identity, "online", true));
   const app = AppState.addEventListener("change", (state) => {
     foreground = state === "active";
+    if (!foreground) for (const slot of slots.values()) slot.engine?.libraryLinks?.stop();
     if (foreground) {
       void replicaStorage.initialize().catch(() => undefined);
       check(false);
@@ -290,6 +291,7 @@ export function startAccountSync() {
   const network = onConnectionPathChanged((connected) => {
     available = connected;
     if (connected) check(false);
+    else for (const slot of slots.values()) slot.engine?.libraryLinks?.stop();
   });
   void expoReplicaFiles
     .root()

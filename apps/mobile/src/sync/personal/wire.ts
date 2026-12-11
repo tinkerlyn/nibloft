@@ -1,4 +1,5 @@
-import { ConnectionError } from "../../connection/errors";
+import { mobileCommandFieldRevisionSchema } from "../../reuse/personal";
+import { ConnectionError, record } from "../../connection/errors";
 import {
   mobileCommandResultsSchema,
   mobilePersonalCommentHeadsResult,
@@ -11,7 +12,7 @@ import type { RequestOptions } from "../../connection/client";
 import { timerObservation, type TimerObservation } from "../../plugins/timer/core/clock";
 
 type Cursor = MobilePersonalPage["cursor"];
-type StreamRequest = { cursor?: Cursor; includeTimer?: true };
+type StreamRequest = { cursor?: Cursor; includeTimer?: true; includeSavedSearches?: true };
 export type PersonalStreamPage = MobilePersonalPage & { timerClock?: TimerObservation };
 type HeadRequest = { incarnation: string; pages: { id: string; sequence?: string }[] };
 type PageRequest = { incarnation: string; id: string; cursor?: string };
@@ -30,7 +31,9 @@ export interface PersonalTransport {
     timer?: boolean;
     timerSync?: boolean;
     timerTracking?: boolean;
+    savedSearches?: boolean;
   };
+  savedSearchOrder?(session: string): Promise<string>;
   revalidateTimer?(): Promise<unknown>;
   snapshot(input: StreamRequest, session: string): Promise<PersonalStreamPage>;
   changes(input: StreamRequest & { cursor: Cursor; baseline?: string }, session: string): Promise<PersonalStreamPage>;
@@ -62,6 +65,10 @@ export function personalTransport(
   return {
     support,
     revalidateTimer,
+    async savedSearchOrder(session) {
+      const result = await request(session, "/library/saved-searches");
+      return mobileCommandFieldRevisionSchema.parse(record(result).orderRevision);
+    },
     snapshot: (input, session) => stream("/snapshot", input, session),
     changes: (input, session) => stream("/changes", input, session),
     async heads(input, session) {

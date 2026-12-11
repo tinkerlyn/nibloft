@@ -25,9 +25,12 @@ import type {
 export type PageFrame = Extract<MobileCatalogEntry, { type: "page" }>;
 export type SpaceFrame = Extract<MobileCatalogEntry, { type: "space" }>;
 export type CatalogCursor = MobileCatalogChanges["cursor"];
-export type ChangesRequest = {
+export type CatalogProjection = {
+  sidebarVersion?: 1 | 2;
+  libraryMetadata?: 1;
+};
+export type ChangesRequest = CatalogProjection & {
   fingerprintVersion: 1;
-  sidebarVersion?: 2;
   baseline?: string;
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
@@ -99,7 +102,7 @@ export interface SyncTransport {
   personal?: PersonalTransport;
   /** Revalidate the authenticated account and refresh an expired access credential. */
   session(): Promise<string>;
-  snapshot(cursor?: string, session?: string, sidebarVersion?: 2): Promise<MobileCatalogSnapshot>;
+  snapshot(cursor?: string, session?: string, sidebarVersion?: 1 | 2, options?: Omit<CatalogProjection, "sidebarVersion">): Promise<MobileCatalogSnapshot>;
   changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
   commands(
     input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | PropertyCommand | ViewCommand)[] },
@@ -115,6 +118,8 @@ export interface SyncTransport {
     session: string,
   ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarProjection?(): boolean;
+  libraryMetadata?(): boolean;
+  libraryLinks?: import("../library/links").LinkTransport;
   supportsSidebarCommands?(): boolean;
   supportsPropertyCommands?(): boolean;
   supportsExactCellDependencies?(): boolean;
@@ -138,6 +143,7 @@ export type CatalogState = {
   watermark: MobileCatalogWatermark;
   cursor: CatalogCursor | null;
   readAt?: number;
+  extendedRevisions?: true;
   session: string;
   reset: string | null;
 };

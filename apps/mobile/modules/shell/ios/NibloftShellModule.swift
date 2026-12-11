@@ -92,8 +92,10 @@ public final class NibloftShellModule: Module {
     View(SearchFieldView.self) {
       Events("onInput", "onCommand")
       Prop("prompt") { (view: SearchFieldView, value: String) in
-        view.field.placeholder = value
-        view.field.accessibilityLabel = value
+        view.setPrompt(value)
+      }
+      Prop("value") { (view: SearchFieldView, value: String?) in
+        if let value, view.field.text != value { view.field.text = value }
       }
       Prop("autoFocus") { (view: SearchFieldView, value: Bool) in
         if value { view.focus() }
@@ -248,6 +250,7 @@ final class SearchFieldView: ExpoView, UITextFieldDelegate {
   let field = SearchTextField()
   let onInput = EventDispatcher()
   let onCommand = EventDispatcher()
+  private var prompt = ""
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -258,6 +261,20 @@ final class SearchFieldView: ExpoView, UITextFieldDelegate {
     field.addTarget(self, action: #selector(edited), for: .editingChanged)
     field.route = { [weak self] value in self?.onCommand(["command": value]) }
     addSubview(field)
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: SearchFieldView, _: UITraitCollection) in
+      view.updatePlaceholder()
+    }
+  }
+
+  func setPrompt(_ value: String) {
+    prompt = value
+    field.accessibilityLabel = value
+    updatePlaceholder()
+  }
+
+  private func updatePlaceholder() {
+    let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
+    field.attributedPlaceholder = NSAttributedString(string: prompt, attributes: [.font: font])
   }
 
   override func layoutSubviews() {

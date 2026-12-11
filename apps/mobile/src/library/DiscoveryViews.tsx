@@ -112,15 +112,17 @@ export function DiscoveryRow({
   page,
   onPress,
   details = [],
+  column,
   selected,
 }: {
   page: DiscoveryPage;
   onPress(): void;
   details?: readonly string[];
+  column?: { value: string; label: string };
   selected?: boolean;
 }) {
   const { scheme, t } = useAccountPresentation();
-  const title = page.title.trim() || t("common.untitled");
+  const title = page.unresolvedRow ? t("search.kind.row") : page.title.trim() || t("common.untitled");
   const type = resolvePageType(page.kind, page.pageType);
   const glyph = page.kind === "row" ? "rectangle.split.3x1" : (pageTypeGlyph[type as keyof typeof pageTypeGlyph] ?? pageTypeGlyph.unknown).sfSymbol;
   const typeLabel =
@@ -131,8 +133,10 @@ export function DiscoveryRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[title, typeLabel, ...lines].join(", ")}
-      accessibilityState={{ selected }}
+      accessibilityLabel={[title, typeLabel, column?.label, ...lines].filter(Boolean).join(", ")}
+      accessibilityHint={page.unresolvedRow ? t("mobileDiscovery.rowSourceUnavailable") : undefined}
+      accessibilityState={{ selected, disabled: !!page.unresolvedRow }}
+      disabled={!!page.unresolvedRow}
       onPress={onPress}
       style={({ pressed }) => [
         styles.row,
@@ -149,6 +153,11 @@ export function DiscoveryRow({
           <DiscoveryText key={index}>{line}</DiscoveryText>
         ))}
       </View>
+      {column && (
+        <View style={styles.column}>
+          <DiscoveryText>{column.value}</DiscoveryText>
+        </View>
+      )}
     </Pressable>
   );
 }
@@ -173,6 +182,19 @@ const styles = StyleSheet.create({
     borderRadius: radius.row,
   },
   row: { minHeight: hitTarget.min, flexDirection: "row", gap: space[2], padding: space[2], borderBottomWidth: StyleSheet.hairlineWidth },
+  column: { width: "25%", maxWidth: 200 },
   details: { flex: 1, gap: space[1] },
   glyph: { width: 20, height: 20, marginTop: 2 },
 });
+
+export function LinkNotice({ notice, retry }: { notice?: "updating" | "failed"; retry?: () => void }) {
+  const { t } = useAccountPresentation();
+  if (!notice) return null;
+  if (notice === "updating") return <DiscoveryText>{t("mobileDiscovery.updatingLinks")}</DiscoveryText>;
+  return (
+    <View style={discoveryStyles.group}>
+      <DiscoveryText>{t("mobileDiscovery.linksFailed")}</DiscoveryText>
+      {retry && <DiscoveryButton title={t("mobileDiscovery.retryLinks")} onPress={retry} />}
+    </View>
+  );
+}

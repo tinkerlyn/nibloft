@@ -1,6 +1,16 @@
+import type { SearchFilters } from "../reuse/search";
+import { SavedSearches } from "../library/savedSearches";
+import { LibraryLinkSync } from "../library/links";
 import type { PropertyRevisionReader } from "../database/schema/projection";
 import { DiscoveryReplica } from "../library/replica";
-import { canRetryTimerLog, prepareTimerLog, readTrackerAccess, reserveTimerRun, trackerRefreshChange, type ClaimTimerLog } from "../plugins/timer/tracking/journal";
+import {
+  canRetryTimerLog,
+  prepareTimerLog,
+  readTrackerAccess,
+  reserveTimerRun,
+  trackerRefreshChange,
+  type ClaimTimerLog,
+} from "../plugins/timer/tracking/journal";
 import { isViewCommand, type ViewDraft } from "../database/view-config/command";
 import { isSidebarCommand } from "../page-actions/commands";
 import { primePageActionRevisions, readLifecycleRevision, readRemoteLifecycle, rememberLifecycle } from "../page-actions/revisions";
@@ -55,6 +65,7 @@ import {
 } from "./outbox";
 import { pendingTrashedPages, readLocalFields, readSidebarSnapshot } from "./view";
 import type {
+  CatalogProjection,
   CatalogState,
   ChangesRequest,
   CommandContext,
@@ -79,7 +90,9 @@ function contentFailure(error: ConnectionError): string | undefined {
 }
 
 function sameWatermark(a: MobileCatalogWatermark, b: MobileCatalogWatermark) {
-  return a.incarnation === b.incarnation && a.seq === b.seq && a.frameCount === b.frameCount && a.proof === b.proof;
+  return (
+    a.incarnation === b.incarnation && a.seq === b.seq && a.frameCount === b.frameCount && a.proof === b.proof && a.metadataRevision === b.metadataRevision
+  );
 }
 
 function sequenceAtLeast(a: string, b: string) {
@@ -110,6 +123,8 @@ export class SyncEngine {
   private frozen = false;
   readonly capture: CaptureQueue;
   readonly discovery: DiscoveryReplica;
+  readonly libraryLinks?: LibraryLinkSync;
+  readonly savedSearches: SavedSearches;
   private readonly now: () => number;
   private readonly jitter: () => number;
 
@@ -119,7 +134,16 @@ export class SyncEngine {
   ) {
     this.now = services.now ?? Date.now;
     this.jitter = services.jitter ?? Math.random;
-    this.discovery = new DiscoveryReplica(replica, () => !this.frozen, this.subscribeStatus);
+    if (services.transport.libraryLinks)
+      this.libraryLinks = new LibraryLinkSync(replica, services.transport.libraryLinks, this.personalDataAvailable, this.now);
+    this.discovery = new DiscoveryReplica(
+      replica,
+      () => !this.frozen,
+      this.subscribeStatus,
+      services.transport.libraryLinks?.supported,
+      this.libraryLinks?.retry,
+    );
+    this.savedSearches = new SavedSearches(replica, services, this.personalDataAvailable, this.subscribeStatus);
     this.capture = new CaptureQueue(replica, () => !this.frozen);
     this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
     this.spaceAdmin = new SpaceAdminStore(replica, () => !this.frozen && !replica.restoredFromBackup);
@@ -154,7 +178,7 @@ export class SyncEngine {
   }
 
   resumeSearch = () => resumeSearchIndex(this.replica, () => !this.frozen);
-  querySearch = async (input: string, signal?: AbortSignal): Promise<SearchResponse> => {
+  querySearch = async (input: string, signal?: AbortSignal, filters?: SearchFilters): Promise<SearchResponse> => {
     const unavailable: SearchResponse = { status: "unavailable", hits: [], shortScanLimited: false };
     if (this.frozen) return unavailable;
     let invalidated = false;
@@ -162,7 +186,7 @@ export class SyncEngine {
       if (change) invalidated = true;
     });
     try {
-      const results = await querySearch(this.replica, input, { signal });
+      const results = await querySearch(this.replica, input, { signal, filters });
       return invalidated ? unavailable : results;
     } finally {
       stop();
@@ -777,6 +801,7 @@ export class SyncEngine {
   freeze() {
     this.frozen = true;
     this.personal?.cancelBackfill();
+    this.libraryLinks?.stop();
     this.publish({ phase: "paused", reason: "account_recovery" });
   }
 
@@ -921,13 +946,24 @@ export class SyncEngine {
     return this.running ? this.running.then(() => this.sync()) : this.sync();
   }
 
+  private catalogProjection(): CatalogProjection {
+    const transport = this.services.transport;
+    const sidebarVersion = transport.sidebarProjection?.() ? 2 : undefined;
+    return {
+      ...(sidebarVersion && { sidebarVersion }),
+      ...(transport.libraryMetadata?.() && { libraryMetadata: 1 }),
+    };
+  }
+
   private async snapshot(session: string, reauthenticated = false, announce = true): Promise<void> {
     if (announce) this.publish({ phase: "snapshot" });
     const entries: MobileCatalogEntry[] = [];
     const seen = new Set<string>();
     const transport = this.services.transport;
-    const version = transport.sidebarProjection?.() ? 2 : undefined;
-    let page = await transport.snapshot(undefined, session, version);
+    const { sidebarVersion, ...flags } = this.catalogProjection();
+    const snapshot = (cursor?: string) =>
+      flags.libraryMetadata ? transport.snapshot(cursor, session, sidebarVersion, flags) : transport.snapshot(cursor, session, sidebarVersion);
+    let page = await snapshot();
     const watermark = page.watermark;
     for (;;) {
       if (!sameWatermark(watermark, page.watermark)) throw new ConnectionError("malformed");
@@ -936,7 +972,7 @@ export class SyncEngine {
       if (!page.nextCursor) break;
       if (!page.entries.length || seen.has(page.nextCursor)) throw new ConnectionError("malformed");
       seen.add(page.nextCursor);
-      page = await transport.snapshot(page.nextCursor, session, version);
+      page = await snapshot(page.nextCursor);
     }
     await replaceCatalog(this.replica, session, watermark, entries, this.now(), reauthenticated);
     await finishFilePurges(this.replica);
@@ -946,7 +982,7 @@ export class SyncEngine {
 
   private async delta(state: CatalogState, frames: MobileCatalogEntry[], session: string): Promise<CompleteChanges> {
     const transport = this.services.transport;
-    const version = transport.sidebarProjection?.() ? { sidebarVersion: 2 as const } : {};
+    const version = this.catalogProjection();
     let input: ChangesRequest = {
       ...version,
       fingerprintVersion,
@@ -1006,7 +1042,15 @@ export class SyncEngine {
       });
       try {
         const extended = frames.some((frame) => frame.type === "sidebar" && frame.plugins !== undefined);
-        const needsSnapshot = !state || state.reset || this.replica.restoredFromBackup || extended !== !!this.services.transport.sidebarProjection?.();
+        const projection = this.catalogProjection();
+        const needsSnapshot =
+          !state ||
+          state.reset ||
+          this.replica.restoredFromBackup ||
+          extended !== (projection.sidebarVersion === 2) ||
+          state.extendedRevisions ||
+          !!state.watermark.metadataRevision !== !!projection.libraryMetadata ||
+          (!!projection.libraryMetadata && state.session !== session);
         if (needsSnapshot) await this.snapshot(session, false, announce);
         if (retryAfter) return retryAfter;
         const current = needsSnapshot
@@ -1055,6 +1099,10 @@ export class SyncEngine {
       const session = await this.services.transport.session();
       const deferred = new Set<string>();
       let delay = await this.pull(session);
+      if (!delay && !this.frozen) {
+        const catalog = await this.replica.readSnapshot(readCatalogState);
+        if (catalog) this.libraryLinks?.start({ session, generation: catalog.watermark.incarnation });
+      }
       let batches = 0;
       let singles = false;
       let pulledAfterSend = true;

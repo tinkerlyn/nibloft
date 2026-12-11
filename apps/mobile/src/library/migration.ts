@@ -31,3 +31,27 @@ export const discoveryMigration: Migration = {
       WHERE kind = 'document' AND body IS NOT NULL AND reason IS NOT 'body_unavailable'`,
   ],
 };
+
+export const libraryDeviceMigration: Migration = {
+  owner: "Discovery",
+  id: 801,
+  statements: [
+    `CREATE TABLE library_links (
+      id TEXT PRIMARY KEY, source TEXT NOT NULL, target TEXT NOT NULL,
+      graph TEXT CHECK (graph IN ('link', 'child')), backlink INTEGER NOT NULL
+    ) STRICT, WITHOUT ROWID`,
+    "CREATE INDEX library_links_source ON library_links(source, target)",
+    "CREATE INDEX library_links_target ON library_links(target, source)",
+    `CREATE TABLE library_link_sync (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      session TEXT NOT NULL, generation TEXT NOT NULL, cursor TEXT,
+      phase TEXT NOT NULL, attempts INTEGER NOT NULL, reset_attempts INTEGER NOT NULL, retry_at INTEGER NOT NULL, scope_epoch INTEGER NOT NULL
+    ) STRICT`,
+    `CREATE TRIGGER library_links_catalog_cleared AFTER DELETE ON sync_catalog BEGIN
+      DELETE FROM library_links;
+      DELETE FROM library_link_sync;
+    END`,
+    `CREATE INDEX library_dirty_documents ON document_updates(page_id)
+      WHERE origin = 'local' AND acknowledged = 0`,
+  ],
+};

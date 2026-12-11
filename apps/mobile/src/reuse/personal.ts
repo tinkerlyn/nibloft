@@ -4,6 +4,7 @@ export {
   commentPlainText,
   commentMentions,
   mobileCommandResultsSchema,
+  mobileCommandFieldRevisionSchema,
   mobilePersonalCommandSchema,
   mobilePersonalCommentHeadsResult,
   mobilePersonalCommentPageResult,

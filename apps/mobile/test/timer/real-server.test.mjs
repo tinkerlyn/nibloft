@@ -245,7 +245,7 @@ it("opts into the Timer stream and follows browser and iPad pause/resume across 
   const running = await f.setState(web.start({ ...web.initialState(), mode: "stopwatch" }, Date.now() - 3_000));
   let d = await f.open();
   await d.sync();
-  expect(f.stream[0]).toEqual({ includeTimer: true });
+  expect(f.stream[0]).toEqual({ includeTimer: true, includeSavedSearches: true });
   expect((await d.engine.personal.readFrames("timer"))[0].value.state).toEqual(running);
   const observed = d.timer.getSnapshot().sync.clock;
   expect(observed.serverMs).toBeLessThan(observed.wallMs - 6 * 3_600_000);
@@ -259,8 +259,13 @@ it("opts into the Timer stream and follows browser and iPad pause/resume across 
   expect(paused).toMatchObject({ status: "paused", phaseElapsed: expectedMs, pausedAt: running.runningSince + expectedMs });
   expect(badgeCount(d.timer.getSnapshot().state, true)).toBe(0);
   expect(f.commands[0].command.payload.input).toEqual({ baseRev: running.rev, runningMs: expectedMs });
-  expect(f.stream.some(({ baseline, includeTimer }) => baseline && includeTimer === true)).toBe(true);
-  expect(f.stream.some(({ cursor, baseline, includeTimer }) => cursor && baseline === undefined && includeTimer === undefined)).toBe(true);
+  expect(f.stream.some(({ baseline, includeTimer, includeSavedSearches }) => baseline && includeTimer === true && includeSavedSearches === true)).toBe(true);
+  expect(
+    f.stream.some(
+      ({ cursor, baseline, includeTimer, includeSavedSearches }) =>
+        cursor && baseline === undefined && includeTimer === undefined && includeSavedSearches === undefined,
+    ),
+  ).toBe(true);
 
   await d.close();
   f.restartConnection();

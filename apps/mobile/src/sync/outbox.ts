@@ -1,3 +1,4 @@
+import { isSavedSearchCommand } from "../library/savedSearchCommands";
 import { propertyCommandSql } from "../database/schema/definition";
 import { releaseTimerRun } from "../plugins/timer/tracking/journal";
 import { isViewCommand, viewCommandSql, viewScopeKey, viewScopeSql } from "../database/view-config/command";
@@ -98,7 +99,8 @@ export function decodeOutbox(rows: EntryRow[]): Entry[] {
 
 const unsent =
   `state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR ${propertyCommandSql}
-    OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete')))`;
+    OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete')
+    OR json_extract(command, '$.type') GLOB 'savedSearch.*'))`;
 export const notSentFilter = "state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')";
 
 export const pendingSyncWork = {
@@ -246,7 +248,11 @@ export function* enqueueIn(
         : isViewCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
           ? parseDatabaseEdit(candidate, context?.generation)
           : mobileCommandSchema.parse(candidate);
-  if (isPersonalCommand(command) && (!(isDiscussionCommand(command) || isInboxCommand(command) || command.type === "task.check") || !effect.personal?.pageId)) {
+  if (
+    isPersonalCommand(command) &&
+    !isSavedSearchCommand(command) &&
+    (!(isDiscussionCommand(command) || isInboxCommand(command) || command.type === "task.check") || !effect.personal?.pageId)
+  ) {
     throw new Error("The personal command needs a supported local scope.");
   }
   const serializedEffect = JSON.stringify({
@@ -350,7 +356,7 @@ async function canReplay(
   };
   const row = (id: string) => (page(id) || local(id) ? editor(id) : probeRow(id));
 
-  if (isSidebarCommand(command)) return true;
+  if (isSidebarCommand(command) || isSavedSearchCommand(command)) return true;
   switch (command.type) {
     case "task.check": {
       const frame = page(command.payload.pageId);
@@ -564,6 +570,7 @@ export async function planBatch(
   for (const entry of entries) {
     const { command, id } = entry;
     const inbox = isInboxCommand(command);
+    const savedSearch = isSavedSearchCommand(command);
     const supported =
       command.type === "task.check"
         ? personalSupport?.tasks
@@ -571,7 +578,9 @@ export async function planBatch(
           ? personalSupport?.reminders
           : command.type === "notification.read"
             ? personalSupport?.notifications
-            : personalSupport?.comments;
+            : savedSearch
+              ? personalSupport?.savedSearches
+              : personalSupport?.comments;
     const retryUnavailable = inbox && supported && entry.state === "not_sent" && entry.reason === "inbox_unavailable";
     const timerLog = command.type === "timer.log";
     const logPrerequisite = entry.effect.timer?.log?.prerequisite;
@@ -619,7 +628,12 @@ export async function planBatch(
       rowEdit &&
       (exactCellDependencies ||
         (previousWire && (entry.effect.atomicRowWire === previousWire.id || Object.values(previousWire.base).every((base) => typeof base === "string"))));
-    const uncertain = (sidebar || view || property || replayRow) && !lineageChanged && entry.state === "sent" && !entry.receipt ? entry.wire_command : null;
+    const uncertain =
+      (((sidebar || view || property || replayRow) && !lineageChanged) || (savedSearch && entry.generation === context.generation)) &&
+      entry.state === "sent" &&
+      !entry.receipt
+        ? entry.wire_command
+        : null;
     if (property && services.transport?.supportsPropertyCommands?.() !== true) {
       rejected.set(id, uncertain ? "delivery_unconfirmed_after_reset" : "edit_base_requires_review");
       continue;
@@ -655,11 +669,13 @@ export async function planBatch(
       Object.keys(command.base).length === 0 &&
       (command.type === "favorite.add" || command.type === "favorite.remove" || command.type === "page.duplicate");
     // The new session cannot use old proof IDs. Applied prerequisites already took effect.
-    const dependencies = uncertain
-      ? []
-      : lineageChanged && (timerCanRebind || sidebarCanRebind)
-        ? command.dependsOn.filter((id) => generationProofs.get(id)?.session !== entry.session)
-        : command.dependsOn;
+    const accountScopedSearch = savedSearch && entry.generation === context.generation;
+    const dependencies =
+      uncertain || (accountScopedSearch && lineageChanged)
+        ? []
+        : lineageChanged && (timerCanRebind || sidebarCanRebind)
+          ? command.dependsOn.filter((id) => generationProofs.get(id)?.session !== entry.session)
+          : command.dependsOn;
     if (
       dependencies.some((dependency) => {
         const prerequisite = byId.get(dependency);
@@ -696,13 +712,15 @@ export async function planBatch(
     if (isPersonalCommand(command) && (!supported || (commentWrite && !personalSupport?.commentWrites))) {
       rejected.set(
         id,
-        inbox
-          ? "inbox_unavailable"
-          : command.type === "task.check"
-            ? "tasks_unavailable"
-            : entry.state === "sent" && !entry.receipt
-              ? "comment_delivery_unconfirmed"
-              : "comments_unavailable",
+        savedSearch
+          ? "saved_searches_unavailable"
+          : inbox
+            ? "inbox_unavailable"
+            : command.type === "task.check"
+              ? "tasks_unavailable"
+              : entry.state === "sent" && !entry.receipt
+                ? "comment_delivery_unconfirmed"
+                : "comments_unavailable",
       );
       continue;
     }
@@ -717,16 +735,17 @@ export async function planBatch(
     }
 
     const safeToRebind =
-      !Object.values(command.base).some((base) => typeof base === "string") &&
-      (rebindComment ||
-        timerCanRebind ||
-        sidebarCanRebind ||
-        creation(command) ||
-        command.type === "view.create" ||
-        (command.type === "comment.reply" && entry.generation === context.generation) ||
-        (knownUnapplied &&
-          dependencies.length > 0 &&
-          (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view)));
+      accountScopedSearch ||
+      (!Object.values(command.base).some((base) => typeof base === "string") &&
+        (rebindComment ||
+          timerCanRebind ||
+          sidebarCanRebind ||
+          creation(command) ||
+          command.type === "view.create" ||
+          (command.type === "comment.reply" && entry.generation === context.generation) ||
+          (knownUnapplied &&
+            dependencies.length > 0 &&
+            (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view))));
     if (isDiscussionCommand(command)) {
       const pageId = entry.effect.personal?.pageId;
       const frame = pageId ? frames.get("page:" + pageId) : undefined;
@@ -926,8 +945,9 @@ export async function planBatch(
       continue;
     }
 
-    const resolved = uncertain ?? recoverTimer ?? resolveCommand(rebased, context, selected, proofs, newId, now);
-    const wire = resolved && rebased !== entry && lineageChanged ? withCommandId(resolved, newId()) : resolved;
+    const savedSearchReplay = accountScopedSearch && lineageChanged ? (entry.wire_command ?? command) : undefined;
+    const resolved = uncertain ?? savedSearchReplay ?? recoverTimer ?? resolveCommand(rebased, context, selected, proofs, newId, now);
+    const wire = resolved && !savedSearchReplay && rebased !== entry && lineageChanged ? withCommandId(resolved, newId()) : resolved;
     if (!wire) {
       rejected.set(id, "edit_base_requires_review");
       continue;

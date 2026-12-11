@@ -13,6 +13,7 @@ export type PersonalState = {
   limited: MobilePersonalLimit[];
   fetchedAt?: number;
   tasksTruncated?: boolean;
+  savedSearches?: boolean;
 };
 export type CommentHead = {
   page_id: string;
@@ -31,8 +32,9 @@ const outbox = { table: "sync_outbox" };
 export function* readPersonalState(tx: ReadTransaction): Task<PersonalState | undefined> {
   const [row] = yield* tx.all<{ session: string; cursor: string; limited: string }>("SELECT session, cursor, limited FROM personal_sync");
   if (row) {
-    const { fetchedAt, tasksTruncated, ...cursor } = JSON.parse(row.cursor) as PersonalState["cursor"] & Pick<PersonalState, "fetchedAt" | "tasksTruncated">;
-    return { session: row.session, cursor, limited: JSON.parse(row.limited), fetchedAt, tasksTruncated };
+    const { fetchedAt, tasksTruncated, savedSearches, ...cursor } = JSON.parse(row.cursor) as PersonalState["cursor"] &
+      Pick<PersonalState, "fetchedAt" | "tasksTruncated" | "savedSearches">;
+    return { session: row.session, cursor, limited: JSON.parse(row.limited), fetchedAt, tasksTruncated, savedSearches };
   }
 }
 
@@ -70,11 +72,12 @@ export function* writePersonalBatch(
     state.cursor.position !== previous.cursor.position ||
     state.fetchedAt !== previous.fetchedAt ||
     state.tasksTruncated !== previous.tasksTruncated ||
+    state.savedSearches !== previous.savedSearches ||
     JSON.stringify(state.limited) !== JSON.stringify(previous.limited)
   ) {
     yield* tx.run(sync, "INSERT OR REPLACE INTO personal_sync VALUES (1, ?, ?, ?)", [
       state.session,
-      JSON.stringify({ ...state.cursor, fetchedAt: state.fetchedAt, tasksTruncated: state.tasksTruncated }),
+      JSON.stringify({ ...state.cursor, fetchedAt: state.fetchedAt, tasksTruncated: state.tasksTruncated, savedSearches: state.savedSearches }),
       JSON.stringify(state.limited),
     ]);
   }
@@ -82,10 +85,12 @@ export function* writePersonalBatch(
     outbox,
     `DELETE FROM sync_outbox WHERE state = 'applied'
     AND (json_extract(command, '$.type') IN ('reminder.dismiss', 'notification.read')
+      OR (? AND json_extract(command, '$.type') GLOB 'savedSearch.*')
       OR (json_extract(command, '$.type') = 'task.check' AND NOT EXISTS (
         SELECT 1 FROM sync_outbox successor WHERE successor.state = 'queued'
         AND json_extract(successor.effect, '$.task.after') = sync_outbox.id
       )))`,
+    [Number(!!state.savedSearches)],
   );
 }
 

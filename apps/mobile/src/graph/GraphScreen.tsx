@@ -4,7 +4,7 @@ import { useCallback, useDeferredValue, useMemo, useState } from "react";
 import { FlatList, Pressable, StyleSheet, View } from "react-native";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { colors, radius, space } from "../design/tokens";
-import { DiscoveryButton, DiscoveryField, DiscoveryRow, DiscoveryText, discoveryStyles } from "../library/DiscoveryViews";
+import { DiscoveryButton, DiscoveryField, DiscoveryRow, DiscoveryText, LinkNotice, discoveryStyles } from "../library/DiscoveryViews";
 import { graphPageSize, type DiscoveryPage, type DiscoveryReplica, type GraphLink } from "../library/replica";
 import { discoveryEmptyMessage, readLibrary, useDiscovery } from "../library/useDiscovery";
 
@@ -86,6 +86,7 @@ export function GraphScreen({ source, open }: { source?: DiscoveryReplica; open(
   const result = useDiscovery(source, readLinks);
   const links = focusId ? (result?.data?.rows ?? []) : [];
   const next = result?.data?.next;
+  const notice = result?.data?.status === "ready" ? result.data.linkNotice : undefined;
   const title = focus ? focus.title.trim() || untitled : "";
 
   function select(id: string) {
@@ -152,8 +153,12 @@ export function GraphScreen({ source, open }: { source?: DiscoveryReplica; open(
                 />
                 <DiscoveryButton title={t("mobileDiscovery.openPage")} onPress={() => open(focus.id)} />
               </View>
+              <LinkNotice notice={notice} retry={source?.retryLinks} />
               <GraphDrawing focus={focus.id} links={links} select={select} />
-              <DiscoveryText>{t("mobileDiscovery.graphCoverage")}</DiscoveryText>
+              {source && !source.supportsServerLinks() && <DiscoveryText>{t("mobileDiscovery.linksUnavailable")}</DiscoveryText>}
+              {mode === "nodes" && result?.data?.status !== "ready" && (
+                <DiscoveryText>{t(discoveryEmptyMessage(!!source, result, "mobileDiscovery.noLinks"))}</DiscoveryText>
+              )}
               <View style={discoveryStyles.actions}>
                 <DiscoveryButton title={t("mobileDiscovery.nodes")} selected={mode === "nodes"} onPress={() => setMode("nodes")} />
                 <DiscoveryButton title={t("mobileDiscovery.links")} selected={mode === "links"} onPress={() => setMode("links")} />
@@ -172,7 +177,7 @@ export function GraphScreen({ source, open }: { source?: DiscoveryReplica; open(
                       <DiscoveryRow key={JSON.stringify([link.source, link.target])} page={page} details={[relationship(link)]} onPress={() => select(id)} />
                     );
                   })}
-                  {!links.length && <DiscoveryText>{t(discoveryEmptyMessage(!!source, result, "mobileDiscovery.noLinks"))}</DiscoveryText>}
+                  {!links.length && !notice && <DiscoveryText>{t(discoveryEmptyMessage(!!source, result, "mobileDiscovery.noLinks"))}</DiscoveryText>}
                 </>
               )}
               {mode === "nodes" && <DiscoveryText heading>{t("mobileDiscovery.nodes")}</DiscoveryText>}

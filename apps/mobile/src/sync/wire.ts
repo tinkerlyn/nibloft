@@ -1,3 +1,4 @@
+import { mobileLibraryLinksPageSchema } from "../reuse/discovery";
 import { viewRevisionQuery } from "../database/view-config/command";
 import {
   mobileCatalogChangesSchema,
@@ -43,6 +44,22 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
   }
 
   return {
+    libraryMetadata: () => operations()?.catalog?.libraryMetadata === true,
+    libraryLinks: {
+      supported: () => operations()?.library?.pageLinks === true,
+      async page(cursor, session, signal) {
+        return mobileLibraryLinksPageSchema.parse(
+          await request(pinned(session), "/library/links", {
+            method: "POST",
+            body: { cursor },
+            signal,
+            skipCredentialRefresh: true,
+            singleAttempt: true,
+            maxResponseBytes: 128 * 1024,
+          }),
+        );
+      },
+    },
     sidebarProjection: () => operations()?.catalog?.sidebarExtras === true,
     supportsViewCommands: () => operations()?.commands?.views === true,
     async viewRevisions(target, session) {
@@ -62,11 +79,12 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       () => {
         const personal = operations()?.personal;
         return {
-          stream: !!(personal?.comments || personal?.tasks || personal?.reminders || personal?.notifications || personal?.timerSync),
+          stream: !!(personal?.comments || personal?.tasks || personal?.reminders || personal?.notifications || personal?.timerSync || personal?.savedSearches),
           pages: !!personal?.commentPages,
           comments: !!personal?.comments,
           commentWrites: personal?.commentWrites === true && personal.comments === true && personal.commentPages === true,
           tasks: personal?.tasks,
+          savedSearches: personal?.savedSearches,
           reminders: personal?.reminders,
           notifications: personal?.notifications,
           timer: personal && (personal.timer === true || personal.timerSync === true),
@@ -84,10 +102,11 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       pin = { id, account };
       return id;
     },
-    async snapshot(cursor, session, sidebarVersion) {
+    async snapshot(cursor, session, sidebarVersion, options) {
       const query = new URLSearchParams();
       if (cursor) query.set("cursor", cursor);
       if (sidebarVersion) query.set("sidebarVersion", String(sidebarVersion));
+      if (options?.libraryMetadata) query.set("libraryMetadata", "1");
       const search = query.toString();
       return mobileCatalogSnapshotSchema.parse(await request(pinned(session), "/catalog/snapshot" + (search ? "?" + search : "")));
     },

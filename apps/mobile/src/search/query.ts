@@ -1,3 +1,5 @@
+import { searchFiltersSchema, hasSearchFilters, type SearchFilters } from "../reuse/search";
+import { savedSearchConditions } from "../library/searchFilters";
 import type { SearchResult } from "../reuse/search";
 import { hasDocumentBody, resolvePageType } from "../reuse/sidebar";
 import type { Replica, Task } from "../storage";
@@ -52,11 +54,15 @@ const documentScope = `
 export async function querySearch(
   replica: Replica,
   input: string,
-  { signal, limit = 20 }: { signal?: AbortSignal; limit?: number } = {},
+  { signal, limit = 20, filters: inputFilters }: { signal?: AbortSignal; limit?: number; filters?: SearchFilters } = {},
 ): Promise<SearchResponse> {
   const terms = searchTerms(input);
+  const searchFilters = searchFiltersSchema.parse(inputFilters ?? {});
+  const filtered = hasSearchFilters(searchFilters);
+  const rules = savedSearchConditions(searchFilters);
+  const grant = filtered ? "JOIN sync_frames f ON f.key = 'page:' || e.page_id" : "";
   const count = Number.isFinite(limit) ? Math.min(maxResults, Math.max(0, Math.trunc(limit))) : maxResults;
-  if (!terms.length || !count || signal?.aborted || replica.restoredFromBackup) return unavailable;
+  if ((!terms.length && !filtered) || !count || signal?.aborted || replica.restoredFromBackup) return unavailable;
   const long = terms.filter((word) => [...word].length >= 3);
   const short = terms.filter((word) => !long.includes(word));
   const needle = fold(input.slice(0, 200)).trim();
@@ -84,21 +90,31 @@ export async function querySearch(
         let shortScanLimited = long.length === 0 && (scope.large_catalog > 0 || scope.large_body > 0);
 
         const picked = new Map<string, HitRow>();
+        if (!terms.length) {
+          const recent = yield* tx.all<HitRow>(
+            `SELECT e.page_id, e.id, e.original, e.source, e.locator, f.frame
+             FROM replica_search_entries e ${grant}
+             WHERE ${searchFilters.kind === "file" ? "e.source = 'annotation'" : "e.source = 'catalog'"} AND ${rules.sql}
+             GROUP BY e.page_id ORDER BY f.frame ->> '$.library.updatedAt' DESC, e.page_id LIMIT ?`,
+            [...rules.args, count],
+          );
+          for (const row of recent) picked.set(row.page_id, row);
+        }
         for (const section of ["title", "body"] as const) {
-          if (picked.size >= count || signal?.aborted) break;
+          if (!terms.length || picked.size >= count || signal?.aborted) break;
           const isTitle = section === "title";
           const sources = isTitle ? "e.source = 'catalog'" : bodySources;
           const preferredMatch = terms.map(() => "instr(e.text, ?) > 0").join(" AND ");
           const useTrigrams = long.length > 0;
           const mask = isTitle ? titleMask : shortMask;
           const ordinary = useTrigrams
-            ? `SELECT e.id FROM replica_search s CROSS JOIN replica_search_entries e ON e.id = s.rowid
-           WHERE ${sources} AND ${isTitle ? "s.title_text" : "s.passage_text"} MATCH ? AND ${filters} ORDER BY s.rowid LIMIT ${candidateWindow}`
+            ? `SELECT e.id FROM replica_search s CROSS JOIN replica_search_entries e ON e.id = s.rowid ${grant}
+           WHERE ${sources} AND ${rules.sql} AND ${isTitle ? "s.title_text" : "s.passage_text"} MATCH ? AND ${filters} ORDER BY s.rowid LIMIT ${candidateWindow}`
             : `SELECT scan.id FROM (
              SELECT e.id, e.search_mask FROM replica_search_entries e INDEXED BY search_entries_source
              WHERE ${sources} ORDER BY e.source, e.page_id, e.search_mask LIMIT ${isTitle ? titleScan : bodyScan}
            ) scan WHERE scan.search_mask & ? = ?
-             AND EXISTS (SELECT 1 FROM replica_search_entries e WHERE e.id = scan.id AND ${isTitle ? preferredMatch : filters})
+             AND EXISTS (SELECT 1 FROM replica_search_entries e ${grant} WHERE e.id = scan.id AND ${rules.sql} AND ${isTitle ? preferredMatch : filters})
            LIMIT ${candidateWindow}`;
           // Common substrings can have tens of thousands of hits. The ordinary candidate window
           // follows the index order. Exact matches have their own bounded window, and activity
@@ -106,7 +122,7 @@ export async function querySearch(
           const candidates = yield* tx.all<HitRow>(
             `WITH ordinary AS MATERIALIZED (${ordinary}
          ), exact AS MATERIALIZED (
-           SELECT e.id FROM replica_search_entries e WHERE e.text = ? AND ${sources} LIMIT ${candidateWindow}
+           SELECT e.id FROM replica_search_entries e ${grant} WHERE e.text = ? AND ${sources} AND ${rules.sql} LIMIT ${candidateWindow}
          ), eligible AS (
            SELECT id FROM ordinary UNION SELECT id FROM exact
          ), per_page AS MATERIALIZED (
@@ -123,8 +139,9 @@ export async function querySearch(
          ORDER BY h.score < 4611686018427387904 DESC, ${activity}, e.id
          LIMIT ?`,
             [
-              ...(useTrigrams ? [match, ...short] : [mask, mask, ...(isTitle ? terms : short)]),
+              ...(useTrigrams ? [...rules.args, match, ...short] : [mask, mask, ...rules.args, ...(isTitle ? terms : short)]),
               needle,
+              ...rules.args,
               needle,
               JSON.stringify([...picked.keys()]),
               count - picked.size,
@@ -157,7 +174,7 @@ export async function querySearch(
            SELECT e.page_id, min(CASE WHEN e.source <> 'catalog' THEN e.id END) AS id
            FROM possible p CROSS JOIN replica_search_entries e ON e.id = p.id
            JOIN sync_frames f ON f.key = 'page:' || e.page_id
-           WHERE e.source IN ('catalog', 'document', 'row', 'annotation') AND ${documentScope}
+           WHERE e.source IN ('catalog', 'document', 'row', 'annotation') AND ${documentScope} AND ${rules.sql}
              AND e.page_id NOT IN (SELECT value FROM json_each(?))
            GROUP BY e.page_id HAVING ${anyTerm.map((term) => "max(" + term + ")").join(" AND ")}
          )
@@ -166,7 +183,7 @@ export async function querySearch(
          JOIN sync_frames f ON f.key = 'page:' || e.page_id
          ${activityJoins}
          ORDER BY ${activity}, e.id LIMIT ?`,
-            [...(allLong ? [long.join(" OR ")] : terms), JSON.stringify([...picked.keys()]), ...terms, count - picked.size],
+            [...(allLong ? [long.join(" OR ")] : terms), ...rules.args, JSON.stringify([...picked.keys()]), ...terms, count - picked.size],
           );
           for (const row of across) picked.set(row.page_id, row);
         }
@@ -175,7 +192,7 @@ export async function querySearch(
 
         // Titles determine order, but a body match determines where the result opens.
         const titles = [...picked.values()].filter(({ source }) => source === "catalog").map(({ page_id }) => page_id);
-        if (titles.length) {
+        if (terms.length && titles.length) {
           const anyTerm = terms.map(() => "instr(e.text, ?) > 0").join(" OR ");
           const allTerms = terms.map(() => "instr(e.text, ?) > 0").join(" AND ");
           const passages = yield* tx.all<HitRow>(
@@ -183,10 +200,10 @@ export async function querySearch(
          FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value
          JOIN replica_search_entries e ON e.id = (
            SELECT e.id FROM replica_search_entries e WHERE e.page_id = j.value AND ${bodySources}
-             AND ${documentScope} AND (${anyTerm})
+             AND ${documentScope} AND ${rules.sql} AND (${anyTerm})
            ORDER BY (${allTerms}) DESC, e.id LIMIT 1
          )`,
-            [JSON.stringify(titles), ...terms, ...terms],
+            [JSON.stringify(titles), ...rules.args, ...terms, ...terms],
           );
           for (const row of passages) picked.set(row.page_id, row);
         }

@@ -75,6 +75,8 @@ export type RequestOptions = {
   jsonBody?: string;
   /** Do not resend after any response or transport loss, including rejected credentials. */
   singleAttempt?: boolean;
+  /** Background reads leave credential rotation and terminal recovery to foreground sync. */
+  skipCredentialRefresh?: boolean;
   ifMatch?: string;
   ifNoneMatch?: string;
   idempotencyKey?: string;
@@ -746,14 +748,16 @@ export class ConnectionClient {
       const profile = await abortable(this.profileForRequest(identity), options.signal);
       const expiry = this.accessExpiry.get(key);
       let refreshed = false;
-      if (
+      const needsRefresh =
         credentials.pendingRefresh ||
-        (!this.recentRotation(credentials) && expiry?.token === credentials.accessToken && expiry.elapsed <= this.deps.clock().elapsedMs)
-      ) {
+        (!this.recentRotation(credentials) && expiry?.token === credentials.accessToken && expiry.elapsed <= this.deps.clock().elapsedMs);
+      if (options.skipCredentialRefresh && (needsRefresh || this.refreshes.has(`${key}:${revision}`))) throw new ConnectionError("cancelled");
+      if (needsRefresh) {
         credentials = await abortable(this.refresh(identity, profile, credentials, revision), options.signal);
         refreshed = true;
       }
       response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options, asset);
+      if (response.status === 401 && options.skipCredentialRefresh) throw responseError(response);
       if (response.status === 401) this.revalidateInBackground(identity, true);
       if (
         !options.singleAttempt &&

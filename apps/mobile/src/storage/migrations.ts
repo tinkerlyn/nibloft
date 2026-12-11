@@ -1,5 +1,5 @@
 import { preloadBudgetMigration } from "../page-actions/migration";
-import { discoveryMigration } from "../library/migration";
+import { discoveryMigration, libraryDeviceMigration } from "../library/migration";
 import { captureMigration } from "../capture/migration";
 import { databaseMigration, databaseViewingMigration } from "../database/model/migration";
 import { searchMigration } from "../search/migration";
@@ -69,6 +69,7 @@ export const replicaMigrations: readonly Migration[] = [
   spaceReplayMigration,
   timerTrackingMigration,
   syncRowReceiptMigration,
+  libraryDeviceMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

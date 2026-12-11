@@ -341,6 +341,7 @@ describe("migrations", () => {
       { id: 1501, owner: "Spaces", checksum: "3c4bf562c1042db83b96e6496707fcb3a341ef864ddb539e27d68bdf8f6356d2" },
       { id: 1101, owner: "A02", checksum: "370615aeb8ac7a007ce3ecb50099337382613081dea7caf7ad68d822b5d351e3" },
       { id: 103, owner: "R02", checksum: "9ca0025952ba6b3fb2b357592b34a282d9aac47b02eed0d308f4115de68e7f65" },
+      { id: 801, owner: "Discovery", checksum: "2f60721024885b7c825bad3da4264ee1a0b91d771373a5083800bd3aff7d4545" },
     ]);
   });
 
