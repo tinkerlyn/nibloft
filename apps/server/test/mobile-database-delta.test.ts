@@ -6,6 +6,7 @@ import { seedDatabaseCost } from "../bench/mobile-database-fixture.js";
 import { openDb, schema, type Db } from "../src/db/index.js";
 import { pagePermissions, pages, users, workspaces } from "../src/db/schema.js";
 import { withLocale } from "../src/i18n.js";
+import * as frameIndex from "../src/mobile/database/frame-index.js";
 import { databaseDeltaJournal } from "../src/mobile/database/revisions.js";
 import { HttpError } from "../src/http.js";
 import * as projection from "../src/mobile/database/projection.js";
@@ -280,6 +281,28 @@ it("bounds the event scan and reader fan-out", () => {
   expect(read(0, page.cursor).paths).toEqual(["full"]);
 });
 
+it("skips delta frame lookups when the changed source rows already exceed the row budget", () => {
+  const { databaseFrameIndex } = frameIndex;
+  const lookups = vi.fn();
+  vi.spyOn(frameIndex, "databaseFrameIndex").mockImplementation((...args) => {
+    const index = databaseFrameIndex(...args);
+    const { some } = index;
+    return {
+      ...index,
+      some(key, keys) {
+        lookups(key, keys.length);
+        return some(key, keys);
+      },
+    };
+  });
+  const { mutate, drain, read } = fixture(2_001, 1);
+  const { cursor } = drain(0).page!;
+  lookups.mockClear();
+  mutate("UPDATE pages SET title = 'edit' WHERE parent_id = 'A'");
+  expect(read(0, cursor).paths).toEqual(["full"]);
+  expect(lookups).not.toHaveBeenCalled();
+});
+
 it("preserves projection-wide input, row and wire bounds across small edits", () => {
   const { mutate, drain, read } = fixture(5_000, 1);
   const { cursor } = drain(0).page!;
@@ -440,6 +463,18 @@ it("bounds both forward link enumeration and duplicated reverse readers", () => 
     mutate("UPDATE pages SET title = 'edit' WHERE parent_id = 'B'");
     expect(read(0, cursor).paths).toEqual(["full"]);
   }
+});
+
+it("uses full reconciliation when exactly 4,097 reverse links lead to fewer than 2,000 readers", () => {
+  const { mutate, drain, read } = fixture(64, 65);
+  mutate(
+    "UPDATE pages SET props = json_set(props, '$.\"a-r\"', json(?)) WHERE parent_id = 'A' AND id <> 'a63'",
+    JSON.stringify(Array.from({ length: 65 }, (_, i) => `b${i}`)),
+  );
+  mutate("UPDATE pages SET props = json_set(props, '$.\"a-r\"', json('[\"b0\",\"b1\"]')) WHERE id = 'a63'");
+  const { cursor } = drain(0).page!;
+  mutate("UPDATE pages SET title = 'target edit' WHERE parent_id = 'B'");
+  expect(read(0, cursor).paths).toEqual(["full"]);
 });
 
 it("reconciles if the reverse index cannot account for the evaluator's visible links", () => {

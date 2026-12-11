@@ -82,6 +82,26 @@ it("recomputes the related rows affected by a local edit across followed databas
   expect(view.lastWork.evaluatedRows).toBe(4);
 });
 
+it("notifies source rows when their related row changes in a delta", async () => {
+  const frames = dataset(1, 5);
+  const related = frames.find((frame) => frame.type === "relatedRow")!;
+  const server = fakeProjection(frames);
+  const { model } = await open(server.transport);
+  await follow(model);
+  const view = model.openView(selection);
+  try {
+    expect((await view.read())?.related["target-a"]?.title).toBe("Target A");
+    const events: unknown[] = [];
+    view.subscribe((change) => events.push(change));
+    server.nextFrames([{ ...related, label: { ...related.label, title: "Renamed target" } }]);
+    expect(await model.refresh(selection)).toBe("current");
+    expect(events).toContainEqual({ rows: ["row-0"], layout: true });
+    expect((await view.read())?.related["target-a"]?.title).toBe("Renamed target");
+  } finally {
+    view.close();
+  }
+});
+
 it("invalidates clock-dependent rows and relative-date filters at Amsterdam midnight", async () => {
   const frames: MobileDatabaseFrame[] = [
     { type: "schema", databaseId: "source", properties: [clock, property("date", "date")], role: "full" },

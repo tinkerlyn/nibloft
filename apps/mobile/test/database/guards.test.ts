@@ -9,7 +9,8 @@ import { mobileDatabaseFrameKey, type MobileDatabasePage } from "../../src/reuse
 import type { Binding, Replica } from "../../src/storage";
 import { purgeDatabasePage } from "../../src/database/model/purge";
 import { planBatch } from "../../src/sync/outbox";
-import { markReset } from "../../src/sync/catalog";
+import { markReset, replaceCatalog } from "../../src/sync/catalog";
+import type { PageFrame } from "../../src/sync/types";
 import { amount, at, dataset, device, fakeProjection, follow, generation, property, row, selection, session, target } from "./fixture";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -118,6 +119,65 @@ it.each(["grants_changed", "generation_changed"])("catalog reset %s scrubs physi
 });
 
 const standard = dataset(2, 5);
+const sidebar = { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null } as const;
+const catalogDatabase: PageFrame = {
+  type: "page",
+  id: selection.databaseId,
+  workspaceId: "workspace",
+  parentId: null,
+  kind: "database",
+  pageType: null,
+  title: "Source",
+  icon: null,
+  role: "full",
+  position: 0,
+  tree: null,
+};
+
+async function applyRowEdit({ model, replica }: Awaited<ReturnType<typeof open>>, rowSelection: DatabaseSelection = selection) {
+  const id = await model.setCells(rowSelection, "row-0", { amount: 9 });
+  await run(
+    replica,
+    "sync_outbox",
+    `UPDATE sync_outbox SET state = 'applied', receipt_visible = 1,
+     receipt = json_object('id', id, 'outcome', 'applied', 'target',
+       json_object('id', 'row-0', 'fields', json_object('p:amount', json_object('value', 9))))
+     WHERE id = ?`,
+    [id],
+  );
+  return id;
+}
+
+it("removes applied row receipts when database grants are revoked", async () => {
+  const d = await open(fakeProjection(standard).transport);
+  const { model, replica, sync } = d;
+  await follow(model);
+  const applied = await applyRowEdit(d);
+  const queued = await model.setCells(selection, "row-1", { amount: 11 });
+  expect(await sync.readLocalFields("row-0")).toEqual({ "p:amount": 9 });
+  expect(await replica.read("SELECT id, state FROM sync_outbox ORDER BY sequence")).toEqual([
+    { id: applied, state: "applied" },
+    { id: queued, state: "queued" },
+  ]);
+  await replica.write((tx) => markReset(tx, "grants_changed"));
+  expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id: queued, state: "queued" }]);
+});
+
+it("purges a database projection when its page disappears from the catalog", async () => {
+  const { model, replica } = await open(fakeProjection(standard).transport);
+  const watermark = { incarnation: generation, seq: "1", proof: "0".repeat(43) };
+  await replaceCatalog(replica, session, { ...watermark, frameCount: 2 }, [catalogDatabase, { ...sidebar, hidden: [] }], at);
+  await follow(model);
+  const view = model.openView(selection);
+  try {
+    expect(await view.readRow("row-0")).toBeDefined();
+    await replaceCatalog(replica, session, { ...watermark, seq: "2", frameCount: 1 }, [{ ...sidebar, hidden: [] }], at);
+    expect(await view.readRow("row-0")).toBeUndefined();
+    expect(await replica.read("SELECT key FROM database_frames")).toEqual([]);
+  } finally {
+    view.close();
+  }
+});
 const schema = standard.find((f) => f.type === "schema")!;
 const related = standard.find((f) => f.type === "relatedRow")!;
 const view = standard.find((f) => f.type === "view")!;
@@ -162,6 +222,23 @@ it.each(alterPage)("rejects incomplete or malformed stream (%s)", async (_label,
       const current = await server.transport.page(selector, mode, session, actualCursor, signal);
       actualCursor = current.cursor;
       return change(current, page++);
+    },
+  });
+  await model.follow(selection);
+  await expect(model.refresh(selection)).rejects.toMatchObject({ code: "malformed" });
+  expect(await replica.read("SELECT key FROM database_frames")).toEqual([]);
+});
+
+it("rejects a row whose frame is filed under another row's key", async () => {
+  const server = fakeProjection([schema, bounded]);
+  const { model, replica } = await open({
+    ...server.transport,
+    async page(...args) {
+      const page = await server.transport.page(...args);
+      return {
+        ...page,
+        changes: page.changes.map((change) => (change.key === mobileDatabaseFrameKey(bounded) ? { ...change, key: '["row","row-1"]' } : change)),
+      };
     },
   });
   await model.follow(selection);
@@ -484,6 +561,25 @@ it("keeps a shared row's write failures separate from other rows in the database
   expect(await model.readWriteFailures(rowOnly)).toMatchObject([{ command: { payload: { id: "row-0" } } }]);
 });
 
+it("returns no database write failures after account access ends and the replica closes", async () => {
+  const { transport } = fakeProjection(standard);
+  const { replica, sync } = await open(transport);
+  let allowed = true;
+  const model = new DatabaseModel(replica, {
+    accountId: "account",
+    sync,
+    transport,
+    canRead: () => allowed,
+  });
+  await follow(model);
+  await model.setCells(selection, "row-0", { amount: 9 });
+  await run(replica, "sync_outbox", "UPDATE sync_outbox SET state = 'not_sent', reason = 'locked'");
+  expect(await model.readWriteFailures(selection)).toMatchObject([{ reason: "locked" }]);
+  allowed = false;
+  await replica.close();
+  await expect(model.readWriteFailures(selection)).resolves.toEqual([]);
+});
+
 it.each(["evaluator revision", "stale dependency", "server partial"])("uses a marked cached value for %s", async (guard) => {
   const frames = dataset(3, 5, true);
   const first = frames.find((entry) => entry.type === "row")!;
@@ -666,4 +762,28 @@ it("purges cached copies of a row and its edit base when that row selection is d
   expect(await model.refresh(rowOnly)).toBe("unavailable");
   expect(await replica.read("SELECT subject FROM database_frames WHERE kind = 'row' AND subject = 'row-0'")).toEqual([]);
   expect(await replica.read("SELECT state, base_values FROM sync_outbox")).toEqual([{ state: "queued", base_values: "{}" }]);
+});
+
+it("removes its applied row receipt when access to a shared database row is lost", async () => {
+  const full = fakeProjection(standard);
+  const shared = fakeProjection([schema, bounded]);
+  const d = await open({
+    ...full.transport,
+    page: (query, ...args) => (query.rowId ? shared : full).transport.page(query, ...args),
+  });
+  const { model, replica, sync } = d;
+  await follow(model);
+  await follow(model, rowOnly);
+  const applied = await applyRowEdit(d, rowOnly);
+  const queued = await model.setCells(selection, "row-1", { amount: 11 });
+  expect(await sync.readLocalFields("row-0")).toEqual({ "p:amount": 9 });
+  expect(await replica.read("SELECT id, state FROM sync_outbox ORDER BY sequence")).toEqual([
+    { id: applied, state: "applied" },
+    { id: queued, state: "queued" },
+  ]);
+  shared.fault(() => {
+    throw new ConnectionError("api_error", { status: 404 });
+  });
+  expect(await model.refresh(rowOnly)).toBe("unavailable");
+  expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id: queued, state: "queued" }]);
 });
