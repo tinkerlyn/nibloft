@@ -1,3 +1,4 @@
+import { OPTIONAL_PAGE_TYPES, type Locale, type PaletteAction } from "../reuse/palette";
 import { BacklinksButton, BacklinksPanel } from "../library/BacklinksPanel";
 import { LibraryScreen } from "../library/LibraryScreen";
 import { GraphScreen } from "../graph/GraphScreen";
@@ -9,6 +10,31 @@ import type { MobileCatalogTrashedPage } from "../reuse/contracts";
 import { CaptureSheet } from "../capture/CaptureSheet";
 import type { Capture } from "../capture/queue";
 import { useCaptures } from "../capture/useCaptures";
+import { availableCommands, nativeCommands, paletteSupport, visiblePageAction } from "../commands/actions";
+import { useCommandRunner } from "../commands/useCommandRunner";
+import { canRestoreScene } from "../scenes/policy";
+import { catalogNavigation, prepareSceneRestore, sceneActivity } from "../scenes/state";
+import { TabBar } from "../tabs/TabBar";
+import { PaneScroll } from "../tabs/PaneScroll";
+import {
+  canFollow,
+  closeBeside,
+  closeTabs,
+  displayedPanes,
+  follow,
+  makeWindow,
+  maxTabs,
+  openBeside as openInSide,
+  openTab,
+  saveOffset,
+  shownEntry,
+  shownTab,
+  stepHistory,
+  swapPanes,
+  updatePane,
+  type Pane,
+  type PaneId,
+} from "../tabs/model";
 import { SearchSheet } from "../search/SearchSheet";
 import { SearchPassage } from "../search/SearchPassage";
 import { TimerFeedback, TimerSheet, TimerWidget } from "../plugins/timer/core/TimerPanel";
@@ -18,11 +44,20 @@ import { canReadShares, pageShareDestination, supportsSharing } from "../sharing
 import { SharingSheet } from "../sharing/SharingSheet";
 import { SpaceSettingsSheet } from "../spaces/SpaceSettingsSheet";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Alert, FlatList, Modal, Share, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { AccessibilityInfo, Alert, FlatList, Modal, Share, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { NativeShell, copyShellLink, copyShellText, smokeShellWidth, type NativeShellHandle, type ShellEvent } from "../../modules/shell";
-import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import {
+  NativeShell,
+  NativeTabControl,
+  copyShellLink,
+  copyShellText,
+  openShellWindow,
+  smokeShellWidth,
+  type NativeShellHandle,
+  type ShellEvent,
+} from "../../modules/shell";
+import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { notifications } from "../../modules/notifications";
 import { presentationTarget } from "../notifications/delivery";
 import { openNotificationTarget, useNotificationTarget } from "../notifications/navigation";
@@ -30,10 +65,11 @@ import { formatMentionDate } from "../reuse/tasks";
 import { TasksView } from "../tasks/TasksView";
 import { ReminderInbox } from "../reminders/ReminderInbox";
 import { connection, partitionId } from "../connection/runtime";
-import type { AccountConnection, ServerProfile } from "../connection/types";
+import { accountKey, type AccountConnection, type ServerProfile } from "../connection/types";
 import {
   breakpoints,
   colors,
+  motion,
   hitTarget,
   layout,
   layoutClass as measureClass,
@@ -43,6 +79,7 @@ import {
   syncStatus,
   space,
   typography,
+  windowMinimum,
 } from "../design/tokens";
 import { useDiscussionInspector } from "../discussion/DiscussionInspector";
 import { useDownloadStatuses } from "../downloads/context";
@@ -82,7 +119,7 @@ import { describeNotSent } from "../sidebar/notSent";
 import { isCommentWrite } from "../sync/personal/commands";
 import { useReplicaSidebar } from "../sidebar/useReplicaSidebar";
 import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } from "./context";
-import { canOpenTarget, columnModes, databaseRowParent, escapeShell, initialHistory, sameTarget, sidebarToggle, step, visit } from "./state";
+import { backDestination, canOpenTarget, columnModes, databaseRowParent, escapeShell, home, sameTarget, sidebarToggle } from "./state";
 
 export { useShell } from "./context";
 
@@ -99,6 +136,8 @@ type Props = {
 export function AppShell({ account, server, hidden, openAccount, openOffline }: Props) {
   const presentation = useAccountPresentation();
   const { scheme, t, locale } = presentation;
+  const preferences = useAccountPreferences();
+  const sceneKey = accountKey(account.identity);
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
   const downloads = useDownloadStatuses();
@@ -135,22 +174,30 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const sentModel = useRef<SidebarModel | undefined>(undefined);
   const updates = useRef(Promise.resolve());
   const [focus, setFocus] = useState(false);
-  const [history, setHistory] = useState(initialHistory);
+  const [windowTabs, setWindowTabs] = useState(makeWindow);
   const [compact, setCompact] = useState({ page: false, version: 0 });
-  const [side, setSide] = useState<Target>();
-  const [focusedPane, setFocusedPane] = useState<Shell["focusedPane"]>("main");
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [restored, setRestored] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<{ snapshot?: string }>();
+  const [notice, setNotice] = useState(0);
+  const [pendingPage, setPendingPage] = useState<{ id: string; pane: PaneId }>();
   const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
   const [sharingId, setSharingId] = useState<string>();
   const [spaceSettings, setSpaceSettings] = useState<{ id?: string }>();
   const [move, setMove] = useState<PageFrame>();
   const [newPageAt, setNewPageAt] = useState<Placement>();
   const [query, setQuery] = useState("");
-  const [scrollVersion, setScrollVersion] = useState(0);
+  const [scrollVersion, setScrollVersion] = useState<Record<PaneId, number>>({ main: 0, side: 0 });
   const [renameId, setRenameId] = useState<string>();
+  const catalogReady = replica.catalogReady && canRestoreScene(account);
   const catalog = useMemo(() => indexCatalog(replica.tree), [replica.tree]);
-  const main = history.entries[history.current]!;
+  const navigation = useMemo(() => catalogNavigation(windowTabs, catalogReady, (id) => catalog.pages.has(id)), [catalog, catalogReady, windowTabs]);
+  const { focused: focusedPane } = navigation;
+  const main = shownEntry(navigation.main).target;
+  const side = navigation.side && shownEntry(navigation.side).target;
+  const currentPane = navigation[focusedPane] ?? navigation.main;
+  const history = shownTab(currentPane);
+  const selected = history.entries[history.current]!.target;
   const weekStartsOn = useWeekStart(account.identity, replica.canPrefetch);
   useEffect(() => {
     let current = true;
@@ -170,8 +217,58 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       current = false;
     };
   }, [account.identity, replica.held]);
-  const selected = focusedPane === "side" && side ? side : main;
   const page = selected.type === "page" ? catalog.pages.get(selected.id) : undefined;
+  const paneLayout = side && paneArrangement(size.pageWidth, size.pageHeight);
+  const visiblePanes = displayedPanes(navigation, !!paneLayout && layoutClass !== "compact");
+  const showingBoth = visiblePanes.length === 2;
+  const savedActivity = useMemo(
+    () =>
+      sceneActivity(
+        sceneKey,
+        {
+          navigation,
+          docked,
+          inspector,
+          inspectorTabs,
+          expanded: [...opened],
+          collapsed: [...closed],
+          compactPage: compact.page,
+          focus,
+        },
+        { catalogReady, restored, pendingRestore: !!pendingRestore },
+      ),
+    [sceneKey, navigation, docked, inspector, inspectorTabs, opened, closed, compact.page, focus, catalogReady, restored, pendingRestore],
+  );
+  useLayoutEffect(() => {
+    const restoredScene = prepareSceneRestore(pendingRestore, sceneKey, catalogReady, (id) => catalog.pages.has(id));
+    if (!restoredScene) return;
+    const { saved } = restoredScene;
+    if (saved) {
+      const state = saved.state;
+      setWindowTabs(state.navigation);
+      setDocked(state.docked);
+      setInspector(state.inspector);
+      setInspectorTabs(state.inspectorTabs);
+      setOpened(new Set(state.expanded));
+      setClosed(new Set(state.collapsed));
+      setFocus(state.focus);
+      setCompact(({ version }) => ({ page: state.compactPage, version: version + 1 }));
+      if (saved.removed) setNotice((count) => count + 1);
+    }
+    setPendingRestore(undefined);
+    setRestored(true);
+  }, [pendingRestore, catalogReady, sceneKey, catalog]);
+  useLayoutEffect(() => {
+    if (navigation === windowTabs) return;
+    setWindowTabs(navigation);
+    setNotice((count) => count + 1);
+  }, [navigation, windowTabs]);
+  useEffect(() => {
+    if (!notice) return;
+    AccessibilityInfo.announceForAccessibility(t("mobileCommands.pageRemoved"));
+    const timer = setTimeout(() => setNotice(0), motion.toast);
+    return () => clearTimeout(timer);
+  }, [notice, t]);
   const guest = replica.profile
     ? replica.profile.role === "guest"
     : Boolean(replica.tree.sidebar && !replica.tree.spaces.some(({ space }) => space.kind === "personal"));
@@ -208,6 +305,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const commands = server?.descriptor.operations.commands?.pages === true;
   const sidebarCommands = server?.descriptor.operations.commands?.sidebar === true;
   const trashSupported = server?.descriptor.operations.catalog?.trash === true && server?.descriptor.operations.catalog?.sidebarExtras === true;
+  const tasksSupported = server?.descriptor.operations.personal?.tasks === true;
   const pageEdits = replica.engine && PageActions.for(replica.engine);
   const loadTrash = useCallback(
     async (cursor: Parameters<NonNullable<typeof replica.engine>["loadTrash"]>[0]) => replica.engine?.loadTrash(cursor),
@@ -220,14 +318,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           t,
           editable: canOrganize(catalog.spaces.get(page.workspaceId)),
           pageCommands: commands,
-          sidebarCommands,
+          sidebarCommands: !!pageEdits && sidebarCommands,
           starred: replica.tree.favorites.some(({ id }) => id === page.id),
           home: page.id === replica.tree.sidebar?.homePageId,
           creatable: server?.descriptor.pageTypes.creatable ?? [],
           imports: importMenus.pages.get(page.id),
         },
         page.parentId ? catalog.pages.get(page.parentId) : undefined,
-      )
+      ).filter(({ id }) => visiblePageAction(id, replica.offline))
     : [];
   const sharing = supportsSharing(server?.descriptor.operations);
   const sharingPage = sharing && sharingId ? catalog.pages.get(sharingId) : undefined;
@@ -325,7 +423,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       }
     });
   }, [model]);
-  const modes = columnModes(layoutClass, docked, overlay, inspector, focus);
+  const modes = columnModes(layoutClass, docked, overlay, inspector, focus || (showingBoth && !overlay && !inspector));
   useEffect(() => {
     replica.edits?.forgetMissing(catalog.pages);
   }, [replica.edits, catalog]);
@@ -344,7 +442,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     setCompact(({ version }) => ({ page: value, version: version + 1 }));
   }
 
-  function go(target: Target, keepFocus = false) {
+  function go(target: Target, keepFocus = false, pane = focusedPane) {
     if (!canOpenTarget(target, allowDiscovery)) return;
     if (target.type === "destination") {
       if (target.id === "search") return setSearch(true);
@@ -377,23 +475,47 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         return;
       }
     }
-    if (sameTarget(target, selected)) setScrollVersion((version) => version + 1);
+    if (!canFollow(navigation[pane] ?? navigation.main, target)) return announceTabLimit();
+    if (sameTarget(target, shownEntry(navigation[pane] ?? navigation.main).target)) {
+      setScrollVersion((previous) => ({ ...previous, [pane]: previous[pane] + 1 }));
+    }
     prime(target);
-    if (focusedPane === "side" && side) setSide(target);
-    else setHistory((state) => visit(state, target));
+    setWindowTabs((state) => updatePane(state, pane, (current) => follow(current, target)));
     if (!keepFocus) {
       setOverlay(false);
       compactPage(true);
     }
   }
 
-  function back(offset: number) {
-    if (layoutClass === "compact" && offset < 0 && compact.page && !(main.type === "page" && main.databaseId && history.current > 0)) {
+  function back(offset: number, collapse = false) {
+    if (collapse && offset < 0 && backDestination(history.current, layoutClass, compact.page) === "sidebar") {
       compactPage(false);
       return;
     }
-    setHistory((state) => step(state, offset));
-    setFocusedPane("main");
+    setWindowTabs((state) => updatePane(state, state.focused, (pane) => stepHistory(pane, offset)));
+    compactPage(true);
+  }
+
+  function changePane(pane: PaneId, change: (pane: Pane) => Pane) {
+    setWindowTabs((state) => ({ ...updatePane(state, pane, change), focused: pane }));
+    compactPage(true);
+  }
+
+  function announceTabLimit() {
+    // UIKit announces the alert even when the sidebar is covering the pane.
+    Alert.alert(t("mobileCommands.tabLimit", { count: maxTabs }));
+  }
+
+  function newTab(pane = focusedPane, target = home, after?: string) {
+    if ((navigation[pane] ?? navigation.main).tabs.length >= maxTabs) return announceTabLimit();
+    prime(target);
+    setOverlay(false);
+    changePane(pane, (current) => openTab(current, target, after));
+    setWindowTabs((state) => ({ ...state, visible: true }));
+  }
+
+  function closeTab() {
+    changePane(focusedPane, (pane) => closeTabs(pane, [pane.active]));
   }
 
   function setSidebar(visible: boolean) {
@@ -406,10 +528,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   function openBeside(target: Target) {
     if (!canOpenTarget(target, allowDiscovery)) return;
+    if (navigation.side && !canFollow(navigation.side, target)) return announceTabLimit();
     prime(target);
-    setSide(target);
-    setFocusedPane("side");
+    setWindowTabs((state) => openInSide(state, target));
     setOverlay(false);
+    setInspector(false);
     compactPage(true);
   }
 
@@ -429,11 +552,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     openNotificationTarget(
       notificationTarget,
       account,
-      isFocused,
+      isFocused && restored && catalogReady,
       () => setSpaceSettings(undefined),
       (id) => handlers.current.go({ type: "page", id }),
     );
-  }, [account, isFocused, notificationTarget]);
+  }, [account, catalogReady, isFocused, notificationTarget, restored]);
   useEffect(() => {
     if (!notifications || !isFocused) return;
     let active = true;
@@ -451,13 +574,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }, [account.identity, isFocused, main, side]);
 
   function swap() {
-    if (!side) return;
-    setHistory((state) => visit(state, side));
-    setSide(main);
+    setWindowTabs(swapPanes);
   }
   function focusOther() {
-    if (side) setFocusedPane((pane) => (pane === "main" ? "side" : "main"));
+    setWindowTabs((state) => (state.side ? { ...state, focused: state.focused === "main" ? "side" : "main" } : state));
   }
+  useEffect(() => {
+    if (!pendingPage || !catalog.pages.has(pendingPage.id)) return;
+    handlers.current.go({ type: "page", id: pendingPage.id }, false, pendingPage.pane);
+    setPendingPage(undefined);
+  }, [catalog, pendingPage]);
   useLayoutEffect(() => {
     handlers.current = { go, openBeside, back, setSidebar, showInspector, swap, focusOther };
   });
@@ -483,7 +609,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }, []);
   const sidebarVisible = modes.sidebar === "docked" || modes.sidebar === "overlay" || (modes.sidebar === "stack" && !compact.page);
   const inspectorVisible = modes.inspector !== "closed";
-  const canBack = layoutClass === "compact" ? compact.page : history.current > 0;
+  const canBack = backDestination(history.current, layoutClass, compact.page) !== undefined;
   const canForward = history.current < history.entries.length - 1;
   const shell: Shell = useMemo(
     () => ({
@@ -507,8 +633,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       panes: {
         openBeside: (target) => handlers.current.openBeside(target),
         close: () => {
-          setSide(undefined);
-          setFocusedPane("main");
+          setWindowTabs(closeBeside);
         },
         swap: () => handlers.current.swap(),
         focusOther: () => handlers.current.focusOther(),
@@ -646,7 +771,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         setNewPageAt(undefined);
         ensureExpanded("space:" + placement.workspaceId);
         if (placement.parentId) ensureExpanded("page:" + placement.parentId);
-        go({ type: "page", id });
+        setPendingPage({ id, pane: focusedPane });
         replica.send();
       })
       .catch(editError);
@@ -689,15 +814,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       });
       return;
     }
-    if (action === "restoreVisibility") {
-      setDocked(event.sidebar ?? true);
-      setInspector(event.inspector ?? false);
-      setInspectorTabs(event.inspectorTabs ?? {});
-      setOpened(new Set(event.expanded));
-      setClosed(new Set(event.collapsed));
-      setRestored(true);
-      return;
-    }
+    if (action === "restoreWorkspace") return setPendingRestore({ snapshot: event.text });
     if (action === "sidebarVisibility") {
       if (event.sidebar === sidebarVisible || focus) return;
       if (layoutClass === "medium") setOverlay(event.sidebar === true);
@@ -719,10 +836,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       return;
     }
     if (action.startsWith("history:")) {
-      setHistory((state) => step(state, Number(action.slice(8)) - state.current));
+      back(Number(action.slice(8)) - history.current);
       return;
     }
     if (action.startsWith("breadcrumb:")) return go({ type: "page", id: action.slice(11) });
+    if (action.startsWith("command:")) return runCommand(action.slice(8));
     if (action.startsWith("title:")) {
       const id = action.slice(6);
       if (!page || !offersPageAction(titleMenu, id)) return;
@@ -781,6 +899,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       } else if (action === "renameCommit") {
         setRenameId(undefined);
         rename(source, event.text ?? "");
+      } else if (action === "newTab" && row.target) {
+        newTab(focusedPane, row.target);
       } else if (action === "side" && row.target) {
         shell.panes.openBeside(row.target);
       } else if (action === "share" && canReadShares(source.role)) {
@@ -812,7 +932,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         else shell.inspector.show();
         break;
       case "back":
-        back(-1);
+        back(-1, true);
         break;
       case "forward":
         back(1);
@@ -878,15 +998,133 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const crumbs = page && breadcrumb(catalog, page, t);
   const pageRow = page && (rows.get("page:" + page.id) ?? rows.get("favorite:" + page.id));
   const subtitle = crumbs ? [crumbs.space, ...crumbs.ancestors.map(({ title }) => title)].join(" › ") : "";
+  const editable = !!replica.engine && commands;
+  const starred = !!page && replica.tree.favorites.some(({ id }) => id === page.id);
+  const favoriteAction = starred ? "favorite.remove" : "favorite.add";
+  const palette = availableCommands(
+    t,
+    {
+      app: {
+        workspaces: [...catalog.spaces.values()],
+        here: page?.workspaceId,
+        types: OPTIONAL_PAGE_TYPES.filter((type) => types.includes(type)),
+        role: replica.profile?.role ?? (guest ? "guest" : undefined),
+        hasSync: false,
+        wide: () => true,
+        tabs: () => navigation.visible,
+        locale: () => locale,
+      },
+      page: page && { ...page, home: page.id === replica.tree.sidebar?.homePageId },
+      document: { starred, types: OPTIONAL_PAGE_TYPES.filter((type) => types.includes(type)), documentBody: !!page && hasDocumentBody(page) },
+      surface: { starred, focus, original: false },
+      split: { shown: !!side, canOpen: main.type === "destination" || catalog.pages.has(main.databaseId ?? main.id) },
+      canClose: focusedPane === "side" || currentPane.tabs.length > 1 || selected.id !== home.id || history.entries.length > 1,
+      canBack,
+      canForward,
+    },
+    paletteSupport({
+      duplicate: offersPageAction(titleMenu, "page.duplicate"),
+      trash: offersPageAction(titleMenu, "page.trash"),
+      favorite: offersPageAction(titleMenu, favoriteAction),
+      trashSupported,
+      tasksSupported,
+      allowDiscovery,
+      sharing,
+      comments: !!discussionTab,
+      move: !!page && editable && page.role === "full" && canOrganize(catalog.spaces.get(page.workspaceId)),
+      editable,
+      creatable: types,
+      theme: !!preferences.view.store,
+      language: !!preferences.session && preferences.view.preferences.ready,
+    }),
+  );
+
+  const runCommand = useCommandRunner(palette, page?.id, invokeCommand);
+
+  function invokeCommand(id: string, action: PaletteAction) {
+    if (id.startsWith("page.new") || id.startsWith("page:subpage")) {
+      const subpage = id.startsWith("page:subpage");
+      const workspaceId = subpage ? page?.workspaceId : action.workspace;
+      if (workspaceId && action.type !== "file") create({ workspaceId, parentId: subpage ? (page?.id ?? null) : null }, action.type ?? "document");
+      return;
+    }
+    if (id.startsWith("go:")) return go({ type: "destination", id: id.slice(3) });
+    if (id.startsWith("theme:")) {
+      const value = id.slice(6) as "light" | "dark" | "system";
+      void preferences.view.store?.setTheme(value).catch(editError);
+      return;
+    }
+    if (id.startsWith("language:")) {
+      void preferences.session?.edit({ field: "locale", value: id.slice(9) as Locale }).catch(editError);
+      return;
+    }
+    switch (id) {
+      case "palette:open":
+        setSearch(true);
+        break;
+      case "capture":
+        setCapture(true);
+        break;
+      case "tab:new":
+        newTab();
+        break;
+      case "tab:close":
+        if (focusedPane === "side" && currentPane.tabs.length === 1) shell.panes.close();
+        else closeTab();
+        break;
+      case "history:back":
+        back(-1, true);
+        break;
+      case "history:forward":
+        back(1);
+        break;
+      case "split:open":
+        openBeside(main);
+        break;
+      case "split:close":
+        shell.panes.close();
+        break;
+      case "split:focus":
+        focusOther();
+        break;
+      case "tabs:toggle":
+        setWindowTabs((state) => ({ ...state, visible: !state.visible }));
+        break;
+      case "newWindow":
+        void openShellWindow(sceneKey).catch(editError);
+        break;
+      case "page:comments":
+        showInspector("comments");
+        break;
+      case "page:share":
+        if (page) openSharing(page);
+        break;
+      case "page:move":
+        if (page) {
+          setQuery("");
+          setMove(page);
+        }
+        break;
+      case "page:copy-link":
+        if (page) void copyShellLink(account.identity.issuer + "/page/" + encodeURIComponent(page.id)).catch(editError);
+        break;
+      case "page:favorite":
+        if (page) runPageAction(favoriteAction, page);
+        break;
+      case "page:duplicate":
+        if (page) runPageAction("page.duplicate", page);
+        break;
+      case "page:trash":
+        if (page) runPageAction("page.trash", page);
+        break;
+    }
+  }
+
   const config = {
     ...modes,
     layoutClass,
-    sceneKey: JSON.stringify(account.identity),
-    restored,
-    dockedPreference: docked,
-    inspectorPreference: inspector,
-    expanded: [...opened],
-    collapsed: [...closed],
+    sceneKey,
+    workspaceCommands: nativeCommands(palette),
     title: targetTitle(selected),
     subtitle,
     symbol: pageRow?.pageType ? (pageTypeGlyph[pageRow.pageType as keyof typeof pageTypeGlyph]?.sfSymbol ?? pageTypeGlyph.unknown.sfSymbol) : "",
@@ -897,7 +1135,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     smokeWidth,
     canBack,
     canForward,
-    inspectorTabs,
     toolbarGroups: [...toolbarGroups.values()].map(({ id, placement, items }) => ({
       placement,
       items: items.map(({ id: item, title, symbol, disabled }) => ({ id: "toolbar:" + JSON.stringify([id, item]), title, symbol, disabled })),
@@ -910,18 +1147,21 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     ],
     backHistory: history.entries
       .slice(0, history.current)
-      .map((target, index) => ({ id: "history:" + index, title: targetTitle(target) }))
+      .map(({ target }, index) => ({ id: "history:" + index, title: targetTitle(target) }))
       .reverse(),
     forwardHistory: history.entries
       .slice(history.current + 1)
-      .map((target, index) => ({ id: "history:" + (index + history.current + 1), title: targetTitle(target) })),
+      .map(({ target }, index) => ({ id: "history:" + (index + history.current + 1), title: targetTitle(target) })),
     labels: {
       ...(timer.enabled && { timerToggle: t("mobileTimer.toggleTimer") }),
       sidebar: t(modes.sidebar === "docked" || modes.sidebar === "overlay" ? "sidebar.collapse" : "sidebar.open"),
       inspector: t("mobileSidebar.inspector"),
       back: t("common.back"),
       forward: t("mobileSidebar.forward"),
-      search: t("search.button"),
+      search: t("mobileCommands.title"),
+      newWindow: t("mobileCommands.newWindow"),
+      "menu:go": t("mobileCommands.goMenu"),
+      "menu:page": t("mobileCommands.pageMenu"),
       capture: t("inbox.capture"),
       new: t("page.new"),
       focus: t(focus ? "pageType.exitFocus" : "pageType.enterFocus"),
@@ -967,6 +1207,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       inspectorMax: layout.inspector.maxWidth,
       contentMin: layout.contentMin,
       mediumBreakpoint: breakpoints.medium,
+      windowMinWidth: windowMinimum.width,
+      windowMinHeight: windowMinimum.height,
       rowHeight: layout.sidebarRow.minHeight,
       indent: layout.sidebarRow.indent,
       minTitleWidth: layout.sidebarRow.minTitleWidth,
@@ -984,12 +1226,15 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     },
   };
 
-  const paneLayout = side && (paneArrangement(size.pageWidth, size.pageHeight) ?? "stacked");
   const foreground = { color: colors.labelPrimary[scheme] };
   const button = (label: string, press: () => void, disabled = false) => (
     <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={press} style={styles.button}>
       <Text style={{ color: disabled ? colors.labelTertiary[scheme] : colors.tint[scheme], fontSize: typography.button.size }}>{label}</Text>
     </Pressable>
+  );
+
+  const paneButton = (label: string, symbol: string, press: () => void) => (
+    <NativeTabControl style={styles.paneButton} configuration={JSON.stringify({ title: "", symbol, label })} onTabAction={press} />
   );
 
   function body(target: Target) {
@@ -1202,7 +1447,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         );
       return (
         <>
-          <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>
+          <Text accessibilityRole="header" dynamicTypeRamp={typography.pageTitle.textStyle} style={[styles.pageTitle, foreground]}>
             {targetTitle(target)}
           </Text>
           {frame && canShowBacklinks(frame) && layoutClass === "compact" && (
@@ -1277,14 +1522,29 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
   }
 
-  function paneContent(target: Target, key: string, label: string) {
+  function paneContent(paneId: PaneId, pane: Pane) {
+    const tab = shownTab(pane);
+    const { target, offset } = shownEntry(pane);
+    const key = [tab.id, tab.current, target.type, target.id, scrollVersion[paneId]].join(":");
+    const label = targetTitle(target);
+    function saveScroll(y: number) {
+      setWindowTabs((state) => updatePane(state, paneId, (current) => saveOffset(current, tab.id, tab.current, target, y)));
+    }
     if (canOpenTarget(target, allowDiscovery) && target.type === "destination" && (target.id === "library" || target.id === "graph")) {
       const Screen = target.id === "library" ? LibraryScreen : GraphScreen;
-      return <Screen key={key} source={replica.engine?.discovery} open={(id) => go({ type: "page", id })} />;
+      return <Screen key={key} source={replica.engine?.discovery} open={(id) => go({ type: "page", id }, false, paneId)} />;
     }
     if (target.type === "destination" && target.id === "reminders") {
       return (
-        <ReminderInbox key={key} account={account.identity} open={(id) => go({ type: "page", id })} contentStyle={styles.content} accessibilityLabel={label} />
+        <ReminderInbox
+          key={key}
+          account={account.identity}
+          open={(id) => go({ type: "page", id }, false, paneId)}
+          contentStyle={styles.content}
+          accessibilityLabel={label}
+          initialOffset={offset}
+          saveOffset={saveScroll}
+        />
       );
     }
     if (target.type === "destination" && target.id === "tasks") {
@@ -1292,21 +1552,21 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         <TasksView
           key={key}
           engine={replica.engine}
-          supported={server?.descriptor.operations.personal?.tasks === true}
+          supported={tasksSupported}
           needsSignIn={account.state === "needs_sign_in"}
           available={["online", "offline", "connecting"].includes(account.state) && !account.recoveryPending && !account.deletionIntent}
           offline={replica.offline}
           spaces={replica.tree.spaces.map(({ space }) => space)}
-          open={(id, locator) => go({ type: "page", id, locator })}
+          open={(id, locator) => go({ type: "page", id, locator }, false, paneId)}
           contentStyle={styles.content}
         />
       );
     }
     return (
       databaseBody(target) ?? (
-        <ScrollView key={key} style={styles.shell} contentContainerStyle={styles.content} accessibilityLabel={label}>
+        <PaneScroll key={key} label={label} initialOffset={offset} saveOffset={saveScroll} contentStyle={styles.content}>
           {body(target)}
-        </ScrollView>
+        </PaneScroll>
       )
     );
   }
@@ -1322,6 +1582,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         ref={nativeShell}
         style={styles.shell}
         configuration={JSON.stringify(config)}
+        sceneState={savedActivity}
         selection={selected.type === "page" ? "page:" + selected.id : selected.id}
         badges={badges}
         timerHeight={timer.enabled ? timerHeight : 0}
@@ -1331,17 +1592,43 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           collapsable={false}
           style={[styles.slot, { width: size.pageWidth, height: size.pageHeight, flexDirection: paneLayout === "sideBySide" ? "row" : "column" }]}
         >
-          {paneContent(main, "main:" + scrollVersion, targetTitle(main))}
-          {side && (
-            <View style={[styles.shell, { minWidth: 0, borderColor: colors.separator[scheme], borderWidth: StyleSheet.hairlineWidth }]}>
-              <View style={styles.paneHeader}>
-                <Text style={[styles.title, foreground]}>{targetTitle(side)}</Text>
-                {button(t("split.swap"), shell.panes.swap)}
-                {button(t("split.close"), shell.panes.close)}
-              </View>
-              {paneContent(side, "side:" + scrollVersion, t("split.sidePane"))}
+          {visiblePanes.map((id) => (
+            <View
+              key={id}
+              style={[styles.shell, showingBoth && { borderColor: colors.separator[scheme], borderWidth: StyleSheet.hairlineWidth }]}
+              onTouchStart={() => setWindowTabs((state) => (state.focused === id ? state : { ...state, focused: id }))}
+            >
+              {side && (
+                <View
+                  style={[
+                    styles.paneHeader,
+                    showingBoth && focusedPane === id && { borderTopWidth: layout.panes.focusLineHeight, borderTopColor: colors.tint[scheme] },
+                  ]}
+                >
+                  <Text dynamicTypeRamp={typography.stateTitle.textStyle} style={[styles.title, styles.paneTitle, foreground]}>
+                    {t(id === "side" ? "split.sidePane" : "mobileCommands.mainPane")}
+                  </Text>
+                  {!showingBoth && paneButton(t("split.focusOther"), "rectangle.split.2x1", shell.panes.focusOther)}
+                  {showingBoth && id === "side" && paneButton(t("split.swap"), "arrow.left.arrow.right", shell.panes.swap)}
+                  {(id === "side" || !showingBoth) && paneButton(t("split.close"), "xmark", shell.panes.close)}
+                </View>
+              )}
+              {navigation.visible && (
+                <TabBar
+                  pane={navigation[id]!}
+                  title={targetTitle}
+                  change={(change) => changePane(id, change)}
+                  create={(target, after) => newTab(id, target, after)}
+                />
+              )}
+              {notice > 0 && focusedPane === id && (
+                <Text accessibilityLiveRegion="polite" style={[styles.notice, foreground]}>
+                  {t("mobileCommands.pageRemoved")}
+                </Text>
+              )}
+              {paneContent(id, navigation[id]!)}
             </View>
-          )}
+          ))}
         </View>
         <View collapsable={false} style={[styles.slot, styles.content, { width: size.inspectorWidth, height: size.inspectorHeight }]}>
           {inspectorTabItems && (inspectorTabItems.length > 1 || inspectedRow) && (
@@ -1416,6 +1703,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         <SearchSheet
           engine={replica.engine}
           offline={replica.offline}
+          actions={palette.filter(({ id }) => id !== "palette:open")}
+          run={runCommand}
           close={() => setSearch(false)}
           open={({ id, locator }) => {
             setSearch(false);
@@ -1502,6 +1791,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
 const styles = StyleSheet.create({
   shell: { flex: 1 },
+  paneButton: { width: hitTarget.min, height: hitTarget.min },
+  paneTitle: { flex: 1 },
+  notice: { padding: space[2], fontSize: typography.stateMessage.size },
   slot: { position: "absolute", top: 0, left: 0 },
   content: { padding: layout.document.marginCompact, gap: space[2] },
   pageTitle: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },

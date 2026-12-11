@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { accountKey } from "../../connection/types";
 import { currentDateOrder, currentLocale, t } from "../../reuse/i18n";
 import { initialPreferences } from "./model";
 
@@ -40,7 +41,7 @@ vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ setOptions:
 vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useContext: () => setup.presentation,
-  useState: (initial: unknown) => [typeof initial === "function" ? new Map([["account", setup.session]]) : null, vi.fn()],
+  useState: (initial: unknown) => [typeof initial === "function" ? new Map([["account", setup.session]]) : initial, vi.fn()],
   useEffect: () => {},
   useLayoutEffect: (effect: () => void) => effect(),
   useMemo: (make: () => unknown) => make(),
@@ -54,7 +55,7 @@ vi.mock("react", async (importOriginal) => ({
 
 const { ThemedStatusBar } = await import("../../navigation/ThemedStatusBar");
 const { AccountProvider } = await import("./AccountProvider");
-const render = () => AccountProvider({ children: null });
+const render = () => AccountProvider({ children: null, restoredAccount: accountKey(setup.identity) });
 
 beforeEach(() => {
   setup.snapshot.accounts = [{ identity: setup.identity, state: "online" }];
@@ -82,6 +83,15 @@ it("uses the iPad's preferred language when signed out", () => {
   setup.snapshot.accounts = [];
   render();
   expect(currentLocale()).toBe("fr");
+});
+
+it("keeps an expired window on the account picker until its own account signs in again", () => {
+  const second = { identity: { ...setup.identity, userId: "another-user" }, state: "online" };
+  setup.session.getSnapshot.mockReturnValue({ preferences: { ...initialPreferences, ready: true } });
+  setup.snapshot.accounts = [{ identity: setup.identity, state: "needs_sign_in" }, second];
+  expect(render().props.value.account).toBeUndefined();
+  setup.snapshot.accounts[0] = { identity: setup.identity, state: "online" };
+  expect(render().props.value.account?.identity).toEqual(setup.identity);
 });
 
 it.each([

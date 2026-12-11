@@ -1,3 +1,4 @@
+import { splitPalette } from "@nibloft/shared";
 import { useSurfaceFocus } from "../page-types/focus";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -457,38 +458,19 @@ function useSplitShortcuts(mainPath: string, shown: boolean, room: boolean) {
 
 /** The split view's actions in the command palette. */
 function useSplitActions(mainPath: string, shown: boolean, room: boolean) {
-  const keywords = () => t("split.keywords");
-  useRegisterActions(() => [
-    {
-      id: "split:open",
-      title: () => t("split.openCurrent"),
-      keywords,
-      section: "go",
-      icon: <Columns2 size={16} />,
-      shortcut: shown ? undefined : closeKeys(),
-      when: () => room && isTabPath(mainPath.split("?")[0]!),
-      run: () => openInSidePane(mainPath),
-    },
-    {
-      id: "split:close",
-      title: () => t("split.close"),
-      keywords,
-      section: "go",
-      icon: <X size={16} />,
-      shortcut: closeKeys(),
-      when: () => shown,
-      run: closeSidePane,
-    },
-    {
-      id: "split:focus",
-      title: () => t("split.focusOther"),
-      keywords,
-      section: "go",
-      icon: <ArrowLeftRight size={16} />,
-      shortcut: switchKeys(),
-      when: () => shown,
+  useRegisterActions(() => {
+    const icons = { "split:open": Columns2, "split:close": X, "split:focus": ArrowLeftRight };
+    const run = {
+      "split:open": () => openInSidePane(mainPath),
+      "split:close": closeSidePane,
       // Once the palette has closed and given the keyboard back.
-      run: () => void requestAnimationFrame(() => focusPane(getFocusedPane() === "main" ? "side" : "main")),
-    },
-  ]);
+      "split:focus": () => void requestAnimationFrame(() => focusPane(getFocusedPane() === "main" ? "side" : "main")),
+    };
+    return splitPalette(t, { shown, canOpen: room && isTabPath(mainPath.split("?")[0]!), closeKey: closeKeys(), switchKey: switchKeys() })
+      .map((action) => {
+        const id = action.id as keyof typeof run;
+        const Icon = icons[id];
+        return { ...action, icon: <Icon size={16} />, run: run[id] };
+      });
+  });
 }

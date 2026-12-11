@@ -16,9 +16,6 @@ export type ShellEvent = {
   compact?: boolean;
   sidebar?: boolean;
   inspector?: boolean;
-  inspectorTabs?: Record<string, string>;
-  expanded?: string[];
-  collapsed?: string[];
   keepFocus?: boolean;
 };
 
@@ -31,20 +28,25 @@ export const NativeShell = requireNativeView<
     children?: ReactNode;
     ref?: Ref<NativeShellHandle>;
     configuration: string;
+    sceneState: string | null;
     selection: string;
     badges: string;
     timerHeight: number;
     onShellEvent: (event: { nativeEvent: ShellEvent }) => void;
   }
->("NibloftShell");
+>("NibloftShell", "ShellView");
 
 const shell = requireNativeModule<{
+  openWindow(account: string): Promise<void>;
+  retainSceneAccounts(accounts: string[]): Promise<void>;
   copyLink(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
   smokeWidth(): number;
   textScales(): Partial<Record<"headline" | "subheadline" | "footnote" | "title3", number>>;
 }>("NibloftShell");
 
+export const openShellWindow = shell.openWindow;
+export const retainSceneAccounts = shell.retainSceneAccounts;
 export const copyShellLink = shell.copyLink;
 export const copyShellText = shell.copyText;
 export const shellTextScales = shell.textScales;
@@ -84,3 +86,10 @@ export const NativeReplyKeys = requireNativeView<
 >("NibloftShell", "ReplyKeys");
 
 export const NativeShellSymbol = requireNativeView<ViewProps & { name: string; color: string }>("NibloftShell", "Symbol");
+
+export const NativeTabControl = requireNativeView<
+  ViewProps & {
+    configuration: string;
+    onTabAction(event: { nativeEvent: { id: string } }): void;
+  }
+>("NibloftShell", "TabControl");

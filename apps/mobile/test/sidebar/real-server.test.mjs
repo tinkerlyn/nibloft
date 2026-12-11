@@ -258,6 +258,7 @@ function webRows({ spaces, shared, favorites, hidden, expanded, collapsed }) {
         depth: 0,
         actions: [
           ["open", 0],
+          ["newTab", 0],
           ["side", 0],
           ["copy", 1],
           ["share", 1],
@@ -269,6 +270,7 @@ function webRows({ spaces, shared, favorites, hidden, expanded, collapsed }) {
       const row = "page:" + page.id;
       const actions = [
         ["open", 0],
+        ["newTab", 0],
         ["side", 0],
         ["copy", 1],
         ["share", 1],
@@ -388,9 +390,13 @@ it("hides commands unavailable on iPad and refuses unsupported mutation drafts b
   const space = await owner.personalWorkspace();
   const id = await owner.createPage(space, "Can't mutate outside the device contract");
   const { engine } = await open(owner);
-  const model = buildSidebar(options(await engine.readPageTree(), { role: "admin", name: "Owner" }));
+  const sidebar = options(await engine.readPageTree(), { role: "admin", name: "Owner" });
+  const model = buildSidebar(sidebar);
   const row = model.rows.find((row) => row.id === "page:" + id);
-  expect(row.actions.map(({ id }) => id)).toEqual(["open", "side", "copy", "share", "rename", "move", "new"]);
+  expect(row.actions.map(({ id }) => id)).toEqual(["open", "newTab", "side", "copy", "share", "rename", "move", "new"]);
+  const lifecycleModel = buildSidebar({ ...sidebar, sidebarCommands: true });
+  const lifecycleRow = lifecycleModel.rows.find((row) => row.id === "page:" + id);
+  expect(lifecycleRow.actions.map(({ id }) => id)).toContain("newTab");
   for (const type of ["page.favorite", "page.trash", "page.restore"]) {
     const draft = { type, payload: { id }, base: {}, dependsOn: [] };
     expect(mobileCommandSchema.safeParse({ ...draft, id: "01956d2c-6ba0-7bc6-8abd-0d48dc0b44fb" }).success).toBe(false);

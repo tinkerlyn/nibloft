@@ -33,7 +33,17 @@ public final class NibloftShellModule: Module {
       return 0
     }
 
+    AsyncFunction("openWindow") { (account: String) in
+      MainActor.assumeIsolated { WorkspaceSceneState.openWindow(account: account) }
+    }.runOnQueue(.main)
+
+    AsyncFunction("retainSceneAccounts") { (accounts: [String]) in
+      MainActor.assumeIsolated { WorkspaceSceneState.retain(accounts) }
+    }.runOnQueue(.main)
+
     View(ShellView.self) {
+      Prop("sceneState") { (view: ShellView, value: String?) in view.storeSceneState(value) }
+
       Prop("timerHeight") { (view: ShellView, height: Double) in view.setTimerHeight(CGFloat(height)) }
       Events("onShellEvent")
       Prop("configuration") { (view: ShellView, value: String) in
@@ -48,6 +58,10 @@ public final class NibloftShellModule: Module {
       AsyncFunction("applySidebar") { (view: ShellView, value: String) in
         view.sidebar.apply(try JSONDecoder().decode(SidebarUpdate.self, from: Data(value.utf8)))
       }.runOnQueue(.main)
+    }
+    View(TabControl.self) {
+      Events("onTabAction")
+      Prop("configuration") { (view: TabControl, value: String) in view.configure(value) }
     }
 
     View(DatabaseKeysView.self) {
@@ -164,12 +178,7 @@ struct ShellConfiguration: Decodable, Equatable {
   let inspector: String
   let layoutClass: String
   let sceneKey: String
-  let expanded: [String]
-  let collapsed: [String]
-  let restored: Bool
-  let dockedPreference: Bool
-  let inspectorPreference: Bool
-  let inspectorTabs: [String: String]
+  let workspaceCommands: [WorkspaceCommand]
   let toolbarGroups: [ShellToolbarGroup]
   let title: String
   let subtitle: String

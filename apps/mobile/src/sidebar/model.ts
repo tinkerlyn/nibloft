@@ -72,6 +72,7 @@ export function pageActions(options: {
     const canEditTree = variant === "space" && editable;
     return [
       { id: "open", title: t("mobileSidebar.open") },
+      { id: "newTab", title: t("tabs.open") },
       ...lifecycleMenu({
         page,
         t,
@@ -94,6 +95,7 @@ export function pageActions(options: {
   const notOrganizable = page.role === "full" ? noCommands : unavailable;
   const actions: RowAction[] = [
     { id: "open", title: t("mobileSidebar.open") },
+    { id: "newTab", title: t("tabs.open") },
     { id: "side", title: t("split.openToSide") },
     { id: "copy", title: t("page.copyLink"), group: 1 },
     ...(options.imports ?? []),

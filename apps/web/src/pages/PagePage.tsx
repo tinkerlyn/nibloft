@@ -1,3 +1,4 @@
+import { documentPalette } from "@nibloft/shared";
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -65,7 +66,7 @@ import { CommentsPanel, type DraftAnchor } from "../comments/CommentsPanel";
 import { useComments } from "../comments/queries";
 import { nextRunText, recurrenceText, RecurrenceDialog, useRecurrence } from "../components/RecurrenceDialog";
 import { useTypedCreation } from "../components/TypedCreation";
-import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
+import { PageTypeIcon } from "../page-types/PageTypeIcon";
 import { PageGlyph, pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
@@ -202,10 +203,7 @@ function PageView({ page }: { page: PageDetail }) {
   const margins = narrow ? (page.kind === "database" ? "px-12" : "px-5") : `px-5 sm:px-12 ${page.fullWidth ? "sm:px-24" : ""}`;
 
   const creationDialog = usePalette(page, {
-    canEdit: canWrite,
-    canManage,
     lock: toggleLock,
-    hasComments,
     share: () => setSharing(true),
     history: () => setHistory(true),
     comments: () => setCommentsOpen(true),
@@ -502,10 +500,7 @@ function PageMove({ page, onClose }: { page: PageDetail; onClose: () => void }) 
 function usePalette(
   page: PageDetail,
   ui: {
-    canEdit: boolean;
-    canManage: boolean;
     lock: () => Promise<unknown>;
-    hasComments: boolean;
     share: () => void;
     history: () => void;
     comments: () => void;
@@ -518,107 +513,35 @@ function usePalette(
   const refresh = useRefreshPages();
   const navigate = useNavigate();
   const typed = useTypedCreation();
-  const canAddSubpage = ui.canEdit && page.kind === "page" && (page.pageType ?? "document") === "document";
-  const organisable = ui.canEdit && page.kind !== "row" && !page.home;
-  useRegisterActions(() => [
-    {
-      id: "page:subpage",
-      title: () => t("tree.addSubpage"),
-      keywords: () => `${t("palette.kwCreate")} ${t("page.new")}`,
-      section: "page",
-      icon: <FilePlus size={16} />,
-      when: () => canAddSubpage,
-      run: async () => {
+  useRegisterActions(() => {
+    const icons = {
+      "page:subpage": FilePlus, "page:share": Share2, "page:favorite": Star, "page:comments": MessageSquare,
+      "page:history": History, "page:lock": page.locked ? LockOpen : Lock, "page:full-width": MoveHorizontal,
+      "page:duplicate": Copy, "page:move": CornerUpRight, "page:copy-link": Link2, "page:export": Download, "page:print": Printer,
+    };
+    const run = {
+      "page:subpage": async () => {
         const res = await api<{ page: PageSummary }>("/pages", { method: "POST", body: { workspaceId: page.workspaceId, parentId: page.id, title: "" } });
         await refresh();
         navigate(`/page/${res.page.id}`);
       },
-    },
-    ...typed.types.map((type) => ({
-      id: `page:subpage:${type}`,
-      title: () => t("typedCreate.paletteChild", { type: pageTypeLabel(type) }),
-      keywords: () => `${t("palette.kwCreate")} ${t("tree.addSubpage")}`,
-      section: "page" as const,
-      icon: <PageTypeIcon type={type} className="size-4" />,
-      when: () => canAddSubpage,
-      run: () => typed.choose(type, { workspaceId: page.workspaceId, parentId: page.id }, (id) => navigate(`/page/${id}`)),
-    })),
-    {
-      id: "page:share",
-      title: () => t("share.button"),
-      keywords: () => t("palette.kwShare"),
-      section: "page",
-      icon: <Share2 size={16} />,
-      when: () => ui.canManage && !page.home,
-      run: ui.share,
-    },
-    {
-      id: "page:favorite",
-      title: () => (actions.starred ? t("favorites.remove") : t("favorites.add")),
-      keywords: () => "favorite favori star",
-      section: "page",
-      icon: <Star size={16} />,
-      when: () => !page.home,
-      run: actions.toggleFavorite,
-    },
-    {
-      id: "page:comments",
-      title: () => t("palette.comments"),
-      keywords: () => t("comments.title"),
-      section: "page",
-      icon: <MessageSquare size={16} />,
-      when: () => ui.hasComments,
-      run: ui.comments,
-    },
-    {
-      id: "page:history",
-      title: () => t("history.title"),
-      keywords: () => t("palette.kwHistory"),
-      section: "page",
-      icon: <History size={16} />,
-      when: () => hasDocumentBody(page),
-      run: ui.history,
-    },
-    {
-      id: "page:lock",
-      title: () =>
-        page.kind === "database" ? t(page.locked ? "lock.unlockDatabase" : "lock.lockDatabase") : t(page.locked ? "lock.unlockPage" : "lock.lockPage"),
-      keywords: () => t("lock.keywords"),
-      section: "page",
-      icon: page.locked ? <LockOpen size={16} /> : <Lock size={16} />,
-      when: () => ui.canEdit && !page.home,
-      run: ui.lock,
-    },
-    {
-      id: "page:full-width",
-      title: () => (page.fullWidth ? t("palette.fullWidthOff") : t("palette.fullWidthOn")),
-      keywords: () => t("page.fullWidth"),
-      section: "page",
-      icon: <MoveHorizontal size={16} />,
-      when: () => ui.canEdit,
-      run: () => ui.fullWidth(!page.fullWidth),
-    },
-    {
-      id: "page:duplicate",
-      title: () => t("page.duplicate"),
-      keywords: () => "copy copie",
-      section: "page",
-      icon: <Copy size={16} />,
-      when: () => organisable,
-      run: actions.duplicate,
-    },
-    { id: "page:move", title: () => t("page.moveTo"), section: "page", icon: <CornerUpRight size={16} />, when: () => organisable, run: ui.move },
-    { id: "page:copy-link", title: () => t("page.copyLink"), keywords: () => "url", section: "page", icon: <Link2 size={16} />, run: actions.copyLink },
-    {
-      id: "page:export",
-      title: () => t("page.exportMarkdown"),
-      keywords: () => "download télécharger zip",
-      section: "page",
-      icon: <Download size={16} />,
-      run: actions.exportMarkdown,
-    },
-    { id: "page:print", title: () => t("page.print"), keywords: () => "pdf print imprimer", section: "page", icon: <Printer size={16} />, run: ui.print },
-  ]);
+      "page:share": ui.share, "page:favorite": actions.toggleFavorite, "page:comments": ui.comments,
+      "page:history": ui.history, "page:lock": ui.lock, "page:full-width": () => ui.fullWidth(!page.fullWidth),
+      "page:duplicate": actions.duplicate, "page:move": ui.move, "page:copy-link": actions.copyLink,
+      "page:export": actions.exportMarkdown, "page:print": ui.print,
+    };
+    return documentPalette(t, page, { starred: actions.starred, types: typed.types, documentBody: hasDocumentBody(page) }).map((action) => {
+      const Icon = icons[action.id as keyof typeof icons];
+      const { type } = action;
+      return {
+        ...action,
+        icon: type ? <PageTypeIcon type={type} className="size-4" /> : <Icon size={16} />,
+        run: type
+          ? () => typed.choose(type, { workspaceId: page.workspaceId, parentId: page.id }, (id) => navigate(`/page/${id}`))
+          : run[action.id as keyof typeof run],
+      };
+    });
+  });
   return typed.dialog;
 }
 

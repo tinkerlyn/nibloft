@@ -6,6 +6,7 @@ import type { ProfileConnection } from "../../connection/types";
 import { matchLocale, setDateOrder, setLocaleResolver } from "../../reuse/i18n";
 import { DownloadsProvider } from "../../downloads/context";
 import { startLocalReminderAlerts } from "../../reminders/alerts";
+import { signedIn, windowAccount } from "../../scenes/policy";
 import type { Scheme } from "../../design/tokens";
 import { accountFormatting, initialPreferences } from "./model";
 import { emptyPreferenceView, PreferenceSession, readAccountSelection, saveAccountSelection, subscribeEmpty } from "./runtime";
@@ -34,17 +35,15 @@ const PresentationContext = createContext({
   scheme: "light" as Scheme,
 });
 
-function signedIn({ state }: AccountConnection) {
-  return state !== "signed_out" && state !== "needs_sign_in" && state !== "server_identity_changed";
-}
-
-export function AccountProvider({ children }: { children: ReactNode }) {
+export function AccountProvider({ children, restoredAccount }: { children: ReactNode; restoredAccount?: string }) {
   const { ready, startupError, accounts, profiles } = useConnectionSnapshot();
   const [selected, setSelected] = useState<string | null>();
+  const [windowKey, setWindowKey] = useState(restoredAccount);
   const [sessions, setSessions] = useState<ReadonlyMap<string, PreferenceSession>>(() => new Map());
   const running = useRef(new Map<string, PreferenceSession>());
 
   useEffect(() => {
+    if (restoredAccount !== undefined) return;
     let current = true;
     void readAccountSelection().then(
       (key) => {
@@ -57,7 +56,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     return () => {
       current = false;
     };
-  }, []);
+  }, [restoredAccount]);
 
   useEffect(() => {
     const live = running.current;
@@ -97,9 +96,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, [accounts, profiles]);
 
   const available = accounts.filter(signedIn);
-  const account = selected === undefined ? undefined : (available.find(({ identity }) => accountKey(identity) === selected) ?? available[0]);
+  const selectionReady = ready && (windowKey !== undefined || selected !== undefined);
+  const account = selectionReady ? windowAccount(accounts, selected ?? null, windowKey) : undefined;
+  useLayoutEffect(() => {
+    if (windowKey === undefined && account) setWindowKey(accountKey(account.identity));
+  }, [windowKey, account]);
   const { issuer, instanceId, userId } = account?.identity ?? {};
-  const selectionReady = selected !== undefined && ready;
   useEffect(() => {
     if (!selectionReady) return;
     return startLocalReminderAlerts(issuer && instanceId && userId ? { issuer, instanceId, userId } : undefined);
@@ -108,7 +110,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const view = useSyncExternalStore(session?.subscribe ?? subscribeEmpty, session?.getSnapshot ?? emptyPreferenceView);
   const profile = account ? profiles.find(({ profile }) => profileKey(profile) === profileKey(account.identity)) : undefined;
   const select = useCallback((identity: AccountIdentity) => {
-    setSelected(accountKey(identity));
+    setWindowKey(accountKey(identity));
     void saveAccountSelection(identity).catch(() => undefined);
   }, []);
 
@@ -133,7 +135,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   return (
-    <AccountContext.Provider value={{ ready: ready && selected !== undefined, startupError, accounts: available, account, profile, select, session, view }}>
+    <AccountContext.Provider value={{ ready: selectionReady, startupError, accounts: available, account, profile, select, session, view }}>
       <PresentationContext.Provider value={presentation}>
         <DownloadsProvider identity={account?.identity}>{children}</DownloadsProvider>
       </PresentationContext.Provider>

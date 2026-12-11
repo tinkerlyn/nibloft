@@ -40,7 +40,7 @@ import {
   type Entry,
   uuid7,
 } from "./outbox";
-import { pendingTrashedPages, readLocalFields, readPageTree } from "./view";
+import { pendingTrashedPages, readLocalFields, readSidebarSnapshot } from "./view";
 import type {
   CatalogState,
   ChangesRequest,
@@ -203,7 +203,8 @@ export class SyncEngine {
           if (state && !state.reset) return { generation: state.watermark.incarnation, session: state.session };
         });
 
-  readPageTree = () => readPageTree(this.replica, this.frozen);
+  readSidebarSnapshot = () => readSidebarSnapshot(this.replica, this.frozen);
+  readPageTree = async () => (await this.readSidebarSnapshot()).tree;
   /** Read the page and its scoped journal from the same SQLite snapshot. */
   readDiscussion = (id: string) => readDiscussion(this.replica, id, () => !this.frozen);
   supportsTasks = () => this.services.transport.personal?.support().tasks === true;

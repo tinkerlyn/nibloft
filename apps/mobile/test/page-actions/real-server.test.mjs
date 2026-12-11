@@ -441,18 +441,21 @@ it("uses a preloaded location revision to move a locked page offline", async () 
   expect(ok(await owner.get(api(id))).page).toMatchObject({ locked: true, parentId });
 });
 
-it("keeps sidebar drafts held when the session lineage changes", async () => {
+it("replays unsent Favourite and Duplicate after sign-in and keeps Trash for review", async () => {
   const { owner, space, open } = await fixture();
   const source = await owner.createPage(space, "Source");
   const original = await open();
   original.disconnect();
   const copyId = randomUUID();
+  await original.edits.favorite(source, true);
   await original.edits.duplicate(source, copyId);
+  expect(await original.edits.trash(source, false)).toBe("queued");
   await original.close();
   const fresh = await open();
-  expect(fresh.dispatches).toEqual([]);
-  expect(await fresh.engine.readNotSent()).toMatchObject([{ reason: "edit_base_requires_review" }]);
-  expect((await owner.get(api(copyId))).statusCode).toBe(404);
+  expect(fresh.dispatches.flat().map(({ type }) => type)).toEqual(["favorite.add", "page.duplicate"]);
+  expect(await fresh.engine.readNotSent()).toMatchObject([{ command: { type: "page.trash" }, reason: "edit_base_requires_review" }]);
+  expect(ok(await owner.get(api(copyId))).page.id).toBe(copyId);
+  expect(await favorites(fresh.engine)).toEqual([source]);
 });
 
 it("reuses the exact sent envelope after a catalog pull removes a dependency proof", async () => {

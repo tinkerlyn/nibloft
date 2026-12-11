@@ -1,3 +1,4 @@
+import { surfacePalette } from "@nibloft/shared";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -210,13 +211,17 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     navigate("/");
   }
 
-  useRegisterActions(() => [
-    { id: "page:favorite", title: () => t(actions.starred ? "favorites.remove" : "favorites.add"), section: "page", run: actions.toggleFavorite },
-    { id: "page:share", title: () => t("share.button"), section: "page", when: () => canManage && !focus, run: () => setSharing(true) },
-    { id: "page:comments", title: () => t("comments.title"), section: "page", when: () => !focus, run: () => setExpanded(true) },
-    { id: "page:copy-link", title: () => t("page.copyLink"), section: "page", run: actions.copyLink },
-    { id: "page:print", title: () => t("pageType.printOriginal"), section: "page", when: () => !!original, run: print },
-  ]);
+  useRegisterActions(() => {
+    const run = {
+      "page:favorite": actions.toggleFavorite,
+      "page:share": () => setSharing(true),
+      "page:comments": () => setExpanded(true),
+      "page:copy-link": actions.copyLink,
+      "page:print": print,
+    };
+    return surfacePalette(t, page, { starred: actions.starred, focus, original: !!original })
+      .map((action) => ({ ...action, run: run[action.id as keyof typeof run] }));
+  });
 
   const actionClass = "size-8 !p-0";
   const focusLabel = t(focus ? "pageType.exitFocus" : "pageType.enterFocus");

@@ -578,11 +578,17 @@ export async function planBatch(
     const knownUnapplied =
       entry.state === "queued" || entry.receipt?.outcome === "blocked" || (entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew");
     const timerCanRebind = timer && knownUnapplied && entry.generation === context.generation;
-    // Earlier accepted Timer actions already affected the state's base revision. Their
-    // session-local proof IDs are unnecessary on the new wire and would be blocked there.
+    // Unsent favourites have no field base. Duplicate keeps its client-assigned copy ID.
+    const sidebarCanRebind =
+      entry.generation === context.generation &&
+      entry.state === "queued" &&
+      !entry.wire_command &&
+      Object.keys(command.base).length === 0 &&
+      (command.type === "favorite.add" || command.type === "favorite.remove" || command.type === "page.duplicate");
+    // The new session cannot use old proof IDs. Applied prerequisites already took effect.
     const dependencies = uncertain
       ? []
-      : lineageChanged && timerCanRebind
+      : lineageChanged && (timerCanRebind || sidebarCanRebind)
         ? command.dependsOn.filter((id) => generationProofs.get(id)?.session !== entry.session)
         : command.dependsOn;
     if (
@@ -627,7 +633,9 @@ export async function planBatch(
       !Object.values(command.base).some((base) => typeof base === "string") &&
       (rebindComment ||
         timerCanRebind ||
-        creation(command) || command.type === "view.create" ||
+        sidebarCanRebind ||
+        creation(command) ||
+        command.type === "view.create" ||
         (command.type === "comment.reply" && entry.generation === context.generation) ||
         (knownUnapplied && dependencies.length > 0 && (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view)));
     if (isDiscussionCommand(command)) {

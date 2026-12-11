@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { layoutClass } from "../design/tokens";
-import { canOpenTarget, columnModes, escapeShell, initialHistory, sidebarToggle, step, visit } from "./state";
+import { backDestination, canOpenTarget, columnModes, escapeShell, sidebarToggle } from "./state";
 
 it("collapses inspector, sidebar and detail in the specified order and restores window preferences", () => {
   expect(columnModes(layoutClass(1220), true, false, true, false)).toEqual({ sidebar: "docked", inspector: "docked" });
@@ -32,16 +32,11 @@ it("dismisses rename, overlay, inspector and focus in Escape order", () => {
   expect(escapeShell({ rename: false, overlay: false, inspector: false, focus: true })).toBe("focus");
 });
 
-it("keeps independent histories, reclicks the current page and prunes the forward path", () => {
-  const first = { type: "page", id: "first" } as const;
-  const second = { type: "page", id: "second" } as const;
-  const third = { type: "page", id: "third" } as const;
-  const result = visit(visit(initialHistory, first), second);
-  expect(visit(result, second)).toBe(result);
-  expect(step(result, 1)).toBe(result);
-  expect(visit(step(result, -1), third).entries).toEqual([initialHistory.entries[0], first, third]);
-  expect(initialHistory.current).toBe(0);
-  expect(initialHistory.entries).toHaveLength(1);
+it("backs through history and returns to the sidebar at the start of compact history", () => {
+  expect(backDestination(1, "compact", true)).toBe("history");
+  expect(backDestination(0, "compact", true)).toBe("sidebar");
+  expect(backDestination(0, "compact", false)).toBeUndefined();
+  expect(backDestination(0, "regular", true)).toBeUndefined();
 });
 
 it("admits discovery destinations only to known members, keeping ordinary page routes open", () => {

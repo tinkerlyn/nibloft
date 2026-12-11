@@ -1,3 +1,5 @@
+import { actionSections, type ActionSection } from "@nibloft/shared";
+export { matchActions, normalize } from "@nibloft/shared";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { getFocusedPane, usePane, type PaneId } from "./panes";
 
@@ -6,7 +8,7 @@ import { getFocusedPane, usePane, type PaneId } from "./panes";
  * shown (the app's frame its general ones, an open page its own), so that an action is written once and the
  * palette lists exactly what can be done on the screen.
  */
-export type ActionSection = "page" | "create" | "go" | "settings";
+export type { ActionSection } from "@nibloft/shared";
 
 export interface Action {
   /** Stable, to remember the most recently used ones. */
@@ -47,55 +49,13 @@ export function useRegisterActions(build: () => Action[]) {
 
 /** Every action that can be done now, page actions first. */
 export function currentActions(): Action[] {
-  const order: ActionSection[] = ["page", "create", "go", "settings"];
   // With two pages side by side, those of the pane being worked in.
   const focused = getFocusedPane();
   const all = [...providers.values()]
     .filter((p) => !p.pane || p.pane === focused)
     .flatMap((p) => p.actions())
     .filter((a) => !a.when || a.when());
-  return order.flatMap((section) => all.filter((a) => a.section === section));
-}
-
-/** Lower case, without accents: "Créer" is found by "creer". */
-export const normalize = (text: string) =>
-  text
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLocaleLowerCase();
-
-/**
- * The actions that match what was typed: every word must be found in the title or the keywords. Those whose
- * title starts with the words come first, and among equals the most recently used.
- */
-export function matchActions(actions: Action[], query: string, recent: readonly string[] = []): Action[] {
-  const words = normalize(query).split(/\s+/).filter(Boolean);
-  const rank = (a: Action) => {
-    const i = recent.indexOf(a.id);
-    return i === -1 ? recent.length : i;
-  };
-  if (!words.length) {
-    // Nothing typed: the most recent first, then in their usual order.
-    return actions
-      .map((a, i) => ({ a, i }))
-      .sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i)
-      .map((x) => x.a);
-  }
-  const scored: { a: Action; score: number; i: number }[] = [];
-  actions.forEach((a, i) => {
-    const title = normalize(a.title());
-    const haystack = `${title} ${normalize(a.keywords?.() ?? "")}`;
-    if (!words.every((w) => haystack.includes(w))) return;
-    const titleWords = title.split(/[\s/,.:()«»"']+/);
-    let score = 0;
-    if (title.startsWith(words.join(" "))) score += 4;
-    for (const w of words) {
-      if (titleWords.some((tw) => tw.startsWith(w))) score += 2;
-      else if (title.includes(w)) score += 1;
-    }
-    scored.push({ a, score, i });
-  });
-  return scored.sort((x, y) => y.score - x.score || rank(x.a) - rank(y.a) || x.i - y.i).map((x) => x.a);
+  return actionSections.flatMap((section) => all.filter((a) => a.section === section));
 }
 
 const RECENT_KEY = "nibloft-recent-actions";

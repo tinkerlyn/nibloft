@@ -10,12 +10,13 @@ import { emptyTree } from "./model";
 import { projectSidebarTree } from "./projection";
 
 type ReplicaSidebar = {
+  catalogReady: boolean;
   tree: PageTree;
   pending: Awaited<ReturnType<SyncEngine["readPendingPageCommands"]>>;
   held: NotSent[];
 };
 
-const empty: ReplicaSidebar = { tree: emptyTree, pending: [], held: [] };
+const empty: ReplicaSidebar = { catalogReady: false, tree: emptyTree, pending: [], held: [] };
 
 export function useReplicaSidebar(account: AccountConnection) {
   const { identity } = account;
@@ -48,12 +49,12 @@ export function useReplicaSidebar(account: AccountConnection) {
             return;
           }
           reading = true;
-          void Promise.all([opened.readPageTree(), opened.readPendingPageCommands(), opened.readNotSent()])
+          void Promise.all([opened.readSidebarSnapshot(), opened.readPendingPageCommands(), opened.readNotSent()])
             .then(
-              ([tree, pending, held]) => {
-                if (current) {
+              ([{ catalogReady, tree }, pending, held]) => {
+                if (current && !dirty) {
                   setError(false);
-                  setReplica({ tree: projectSidebarTree(tree), pending, held });
+                  setReplica({ catalogReady, tree: projectSidebarTree(tree), pending, held });
                 }
               },
               () => {
@@ -68,7 +69,7 @@ export function useReplicaSidebar(account: AccountConnection) {
               }
             });
         };
-        detach = opened.subscribeSidebar(update);
+        detach = opened.subscribeSidebar(update, true);
         update();
       },
       () => {

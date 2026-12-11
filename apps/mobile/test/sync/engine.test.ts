@@ -7,6 +7,9 @@ import type { MobileCatalogEntry, MobileCatalogWatermark, MobileCommand, MobileC
 import { afterEach, describe, expect, it } from "vitest";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { apiError, ConnectionError } from "../../src/connection/errors";
+import { accountKey } from "../../src/connection/types";
+import { catalogNavigation, encodeScene, prepareSceneRestore, sceneActivity, type SceneState } from "../../src/scenes/state";
+import { buildSidebar, indexCatalog } from "../../src/sidebar/model";
 import { appendDocumentUpdate, compactDocument, putCursor, putSearchEntry } from "../../src/storage";
 import type { SqlDriver } from "../../src/storage/driver";
 import { ReplicaManager } from "../../src/storage/manager";
@@ -14,6 +17,7 @@ import { SyncEngine, linkPageStaging, type CommandDraft, type SyncTransport } fr
 import { targetId } from "../../src/sync/outbox";
 import { base64url } from "../../src/sync/catalog";
 import type { PageFrame } from "../../src/sync/types";
+import { follow, makeWindow, shownEntry, updatePane } from "../../src/tabs/model";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
 
@@ -553,6 +557,45 @@ describe("sync journal", () => {
     expect(await engine.onlineWriteContext()).toEqual({ generation, session: "session-a" });
     await replica.write((tx) => tx.run({ table: "sync_catalog" }, "UPDATE sync_catalog SET reset = 'catalog snapshot required'"));
     expect(await engine.onlineWriteContext()).toBeUndefined();
+  });
+
+  it("keeps cached pages openable and restores a scene offline while a catalog reset is pending", async () => {
+    const f = await fixture();
+    const { replica, engine } = await f.open();
+    const { canonicalOrigin, instanceId, accountId } = testIdentity;
+    const key = accountKey({ issuer: canonicalOrigin, instanceId, userId: accountId });
+    const defaults = makeWindow();
+    const target = { type: "page", id: pageId } as const;
+    const navigation = updatePane(defaults, "main", (pane) => follow(pane, target));
+    const scene: SceneState = { navigation, docked: true, inspector: false, inspectorTabs: {}, expanded: [], collapsed: [], compactPage: false, focus: false };
+    const pending = { snapshot: encodeScene(key, scene) };
+    const unread = await engine.readSidebarSnapshot();
+    expect(unread.catalogReady).toBe(false);
+    expect(catalogNavigation(navigation, unread.catalogReady, () => false)).toBe(navigation);
+    expect(prepareSceneRestore(pending, key, unread.catalogReady, () => false)).toBeUndefined();
+    expect(sceneActivity(key, scene, { catalogReady: unread.catalogReady, restored: true, pendingRestore: false })).toBeNull();
+
+    await engine.sync();
+    await replica.write((tx) => tx.run({ table: "sync_catalog" }, "UPDATE sync_catalog SET reset = 'catalog snapshot required'"));
+    f.transport.session = async () => {
+      throw new ConnectionError("offline");
+    };
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "offline" });
+    expect(await engine.onlineWriteContext()).toBeUndefined();
+
+    const { catalogReady, tree } = await engine.readSidebarSnapshot();
+    expect(catalogReady).toBe(true);
+    const catalog = indexCatalog(tree);
+    const readable = (id: string) => catalog.pages.has(id);
+    const sidebar = buildSidebar({ tree, t: (key) => key, open: new Set(), closed: new Set(), guest: false, admin: false, account: "Account", commands: true, creatable: [] });
+    const visible = sidebar.rows.find(({ id }) => id === "page:" + pageId);
+    expect(visible?.target).toEqual(target);
+    const opened = updatePane(defaults, "main", (pane) => follow(pane, visible!.target!));
+    expect(shownEntry(catalogNavigation(opened, catalogReady, readable).main).target).toEqual(target);
+    const restored = prepareSceneRestore(pending, key, catalogReady, readable)?.saved;
+    expect(restored?.removed).toBe(false);
+    expect(shownEntry(restored!.state.navigation.main).target).toEqual(target);
+    expect(sceneActivity(key, restored!.state, { catalogReady, restored: true, pendingRestore: false })).toBe(pending.snapshot);
   });
 
   it("does not start any transport operation while the recovery row is present", async () => {

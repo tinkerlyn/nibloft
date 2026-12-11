@@ -26,14 +26,13 @@ private final class ContentColumn: UIViewController {
 private final class WorkspaceSplit: UISplitViewController {
   var send: (String) -> Void = { _ in }
   var labels: [String: String] = [:]
+  var canCloseTab = false
   override var canBecomeFirstResponder: Bool { true }
   override var keyCommands: [UIKeyCommand]? {
     var shortcuts: [(String, String, UIKeyModifierFlags)] = [
       ("sidebar", "\\", .command), ("sidebar", "s", [.control, .command]),
       ("inspector", "i", [.alternate, .command]), ("focus", "f", [.control, .command]),
-      ("side", "\\", [.shift, .command]), ("otherPane", "\\", [.alternate, .command]),
-      ("back", "[", .command), ("forward", "]", .command),
-      ("search", "k", .command), ("capture", "n", [.alternate, .command]),
+      ("capture", "n", [.alternate, .command]),
       ("new", "n", .command),
       ("escape", UIKeyCommand.inputEscape, [])
     ]
@@ -45,8 +44,19 @@ private final class WorkspaceSplit: UISplitViewController {
     }
   }
 
-  @objc private func routeKey(_ command: UIKeyCommand) {
+  @objc func routeKey(_ command: UIKeyCommand) {
     if let id = command.propertyList as? String { send(id) }
+  }
+
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    // Let UIKit resolve its standard Close action when there is no workspace tab to close.
+    if action == #selector(performClose(_:)) { return canCloseTab }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  override func performClose(_ sender: Any?) {
+    if canCloseTab { send("command:tab:close") }
+    else { super.performClose(sender) }
   }
 }
 
@@ -61,7 +71,13 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
   private var lastBounds: [CGFloat] = []
   private var pendingBounds = false
   private var applying = false
-  private var savedKey: String?
+  private var restoredAccount: String?
+  private var pendingSceneState: String?
+  private var keyWindowObserver: NSObjectProtocol?
+  static let workspaceCommandSelector = #selector(WorkspaceSplit.routeKey(_:))
+  var workspaceCommands: [WorkspaceCommand] { config?.workspaceCommands ?? [] }
+  func workspaceMenuTitle(_ name: String) -> String? { config?.labels["menu:" + name] }
+
   private var compactVersion: Int?
   private var smokeSized = false
   private var pendingSidebarVisibility = false
@@ -92,7 +108,10 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    if let keyWindowObserver { NotificationCenter.default.removeObserver(keyWindowObserver) }
+    keyWindowObserver = nil
     if window == nil {
+      WorkspaceMenus.disconnect(self)
       if split.parent != nil {
         split.willMove(toParent: nil)
         split.removeFromParent()
@@ -110,9 +129,14 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
       }
       responder = next
     }
+    WorkspaceMenus.connect(self)
+    keyWindowObserver = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { if let self { WorkspaceMenus.focus(self) } }
+    }
     if let config {
+      setMinimumWindowSize(config)
       sizeSmokeWindow(config)
-      restoreVisibility(config)
+      restoreWorkspace(config)
       applyColumns(config)
     }
     split.becomeFirstResponder()
@@ -156,8 +180,12 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
     guard config != next else { return }
     let previous = config
     config = next
+    split.canCloseTab = next.workspaceCommands.contains { $0.id == "command:tab:close" }
     sidebar.config = next
     split.labels = next.labels
+    if next.workspaceCommands != previous?.workspaceCommands, window != nil {
+      UIMainMenuSystem.shared.setNeedsRebuild()
+    }
     split.overrideUserInterfaceStyle = next.scheme == "dark" ? .dark : .light
     split.view.tintColor = next.color("tint", fallback: .tintColor)
     page.view.backgroundColor = next.color("background", fallback: .systemBackground)
@@ -178,13 +206,9 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
       else { _ = sidebar.cancelRename() }
     }
     if window != nil {
+      setMinimumWindowSize(next)
       sizeSmokeWindow(next)
-      restoreVisibility(next)
-      if next.restored, (next.expanded != previous?.expanded || next.collapsed != previous?.collapsed ||
-                         next.dockedPreference != previous?.dockedPreference || next.inspectorPreference != previous?.inspectorPreference ||
-                         next.inspectorTabs != previous?.inspectorTabs) {
-        saveVisibility(next)
-      }
+      restoreWorkspace(next)
       if previous?.sidebar != next.sidebar || previous?.inspector != next.inspector || previous?.layoutClass != next.layoutClass || previous?.compactVersion != next.compactVersion {
         applyColumns(next)
       }
@@ -222,27 +246,26 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
     }
   }
 
-  private func restoreVisibility(_ config: ShellConfiguration) {
-    guard let session = window?.windowScene?.session, !config.sceneKey.isEmpty else { return }
-    let key = "nibloft.sidebar." + session.persistentIdentifier + "." + config.sceneKey
-    guard key != savedKey else { return }
-    savedKey = key
-    let saved = UserDefaults.standard.dictionary(forKey: key) ?? [:]
+  private func restoreWorkspace(_ config: ShellConfiguration) {
+    guard let session = window?.windowScene?.session, restoredAccount != config.sceneKey else { return }
+    restoredAccount = config.sceneKey
+    if let previous = WorkspaceSceneState.account(session), previous != config.sceneKey {
+      WorkspaceSceneState.remove(from: session)
+    }
+    let saved = WorkspaceSceneState.snapshot(session, for: config.sceneKey)
     DispatchQueue.main.async { [weak self] in
-      self?.onShellEvent([
-        "action": "restoreVisibility", "sidebar": saved["sidebar"] as? Bool ?? true,
-        "inspector": saved["inspector"] as? Bool ?? false, "inspectorTabs": saved["inspectorTabs"] as? [String: String] ?? [:],
-        "expanded": saved["expanded"] as? [String] ?? [], "collapsed": saved["collapsed"] as? [String] ?? []
-      ])
+      guard let self, self.config?.sceneKey == config.sceneKey else { return }
+      var event: [String: Any] = ["action": "restoreWorkspace"]
+      if let saved { event["text"] = saved }
+      self.onShellEvent(event)
+      self.storeSceneState(self.pendingSceneState)
     }
   }
 
-  private func saveVisibility(_ config: ShellConfiguration) {
-    guard let key = savedKey else { return }
-    UserDefaults.standard.set([
-      "sidebar": config.dockedPreference, "inspector": config.inspectorPreference, "inspectorTabs": config.inspectorTabs,
-      "expanded": config.expanded, "collapsed": config.collapsed
-    ], forKey: key)
+  func storeSceneState(_ value: String?) {
+    pendingSceneState = value
+    guard let value, let account = restoredAccount, let session = window?.windowScene?.session else { return }
+    WorkspaceSceneState.save(value, account: account, in: session)
   }
 
   private func updateToolbar(_ config: ShellConfiguration) {
@@ -290,6 +313,8 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
       groups.filter { $0.placement == "trailing" }.map(makeToolbarGroup)
     sidebar.navigationItem.largeTitleDisplayMode = .never
     sidebar.navigationItem.leftBarButtonItem = config.sidebar == "stack" ? nil : button("sidebar", symbol: "sidebar.left", config: config)
+    sidebar.navigationItem.rightBarButtonItems = [button("newWindow", symbol: "macwindow.badge.plus", config: config)]
+      + (config.sidebar == "stack" ? [button("search", symbol: "magnifyingglass", config: config)] : [])
     inspector.navigationItem.title = config.labels["inspector"]
     inspector.navigationItem.rightBarButtonItem = button("inspector", symbol: "xmark", config: config)
   }
@@ -315,7 +340,15 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
       onShellEvent(["action": "renameCancel"])
       return
     }
-    onShellEvent(["action": action])
+    onShellEvent(["action": action == "newWindow" ? "command:newWindow" : action])
+  }
+
+  private func setMinimumWindowSize(_ config: ShellConfiguration) {
+    guard let width = config.metrics["windowMinWidth"], let height = config.metrics["windowMinHeight"],
+          let restrictions = window?.windowScene?.sizeRestrictions else { return }
+    // UIKit applies these limits during live window resizing.
+    let minimum = CGSize(width: width, height: height)
+    if restrictions.minimumSize != minimum { restrictions.minimumSize = minimum }
   }
 
   private func sizeSmokeWindow(_ config: ShellConfiguration) {

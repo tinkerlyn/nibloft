@@ -34,6 +34,7 @@ import { NotificationInbox } from "../notifications/NotificationInbox";
 import { acceptsNotificationLink, queueNotificationTarget, setNotificationNotice } from "../notifications/navigation";
 import { startNotifications, subscribeNotificationTaps } from "../notifications/runtime";
 import { BrowserAuthCheckScreen } from "../auth/BrowserAuthCheckScreen";
+import "../scenes/accounts";
 
 function OfflineRoute() {
   const navigation = useNavigation();
@@ -105,18 +106,18 @@ function AccountNavigation({ fixtureScheme }: { fixtureScheme?: string }) {
   );
 }
 
-export function MobileApp() {
-  return <MobileAppRoot />;
+export function MobileApp({ restoredAccount }: { restoredAccount?: string }) {
+  return <MobileAppRoot restoredAccount={restoredAccount} />;
 }
 
-export function MobileAppRoot({ fixtureScheme }: { fixtureScheme?: string }) {
+export function MobileAppRoot({ fixtureScheme, restoredAccount }: { fixtureScheme?: string; restoredAccount?: string }) {
   if (!fixtureScheme && nibloftCore.smokeRequested()) return <SmokeScreen />;
   if (studyInk.checkRequested()) return <InkPrototypeCheckScreen />;
   if (authSimulatorMode === "check") return <BrowserAuthCheckScreen />;
 
   return (
     <NavigationIndependentTree>
-      <AccountProvider>
+      <AccountProvider restoredAccount={restoredAccount}>
         <RecoveryPresenter>
           <TimerProvider>
             <AccountNavigation fixtureScheme={fixtureScheme} />

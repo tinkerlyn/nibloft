@@ -1,0 +1,118 @@
+import { appPalette, documentPalette, splitPalette, surfacePalette, t, type PageRole } from "../reuse/palette";
+import { describe, expect, it } from "vitest";
+import { availableCommands, nativeCommands, visiblePageAction, type WorkspaceActions } from "./actions";
+
+const ids = <T extends { id: string; when?: () => boolean }>(actions: readonly T[]) => actions.filter(({ when }) => when?.() ?? true).map(({ id }) => id);
+const inputs = (role: PageRole = "full"): WorkspaceActions => ({
+  app: {
+    role: "member",
+    types: ["notebook"],
+    workspaces: [
+      { id: "my", kind: "personal", role: "owner", name: "" },
+      { id: "shared", kind: "shared", role: "editor", name: "Study" },
+      { id: "read-only", kind: "shared", role: "viewer", name: "Read only" },
+    ],
+    here: "shared",
+    hasSync: false,
+    wide: () => true,
+    tabs: () => true,
+    locale: () => "en",
+  },
+  page: { role, kind: "page" },
+  document: { starred: false, types: ["notebook"], documentBody: true },
+  surface: { starred: false, original: false, focus: false },
+  canClose: true,
+  canBack: false,
+  canForward: true,
+  split: { canOpen: true, shown: false },
+});
+
+describe("workspace command availability", () => {
+  it.each(["viewer", "commenter", "editor", "full"] as const)("uses the same page rules as the web for %s", (role) => {
+    const options = inputs(role);
+    const web = documentPalette(t, options.page!, options.document);
+    const mobile = availableCommands(t, options, ({ id }) => !["page:export", "page:print"].includes(id));
+    expect(ids(mobile.filter(({ section, id }) => section === "page" && id !== "page:trash"))).toEqual(
+      ids(web).filter((id) => id !== "page:export" && id !== "page:print"),
+    );
+    expect(ids(mobile)).toContain("page:copy-link");
+    expect(ids(mobile).includes("page:duplicate")).toBe(role === "editor" || role === "full");
+    expect(ids(mobile).includes("page:share")).toBe(role === "full");
+    expect(ids(mobile).includes("page:trash")).toBe(role === "full");
+  });
+
+  it("shares app rules and orders writable spaces with the active space first", () => {
+    const options = inputs();
+    const supports = ({ id }: { id: string }) => !["space.new", "go:tasks", "go:graph"].includes(id);
+    for (const role of ["member", "guest", "admin"] as const) {
+      options.app.role = role;
+      const web = appPalette(t, options.app);
+      expect(ids(availableCommands(t, options, supports)).filter((id) => web.some((item) => item.id === id))).toEqual(ids(web.filter(supports)));
+      expect(ids(web).includes("capture")).toBe(role !== "guest");
+      expect(ids(web).includes("go:admin")).toBe(role === "admin");
+    }
+    const web = appPalette(t, options.app);
+    expect(web.find(({ id }) => id === "page.new")?.workspace).toBe("shared");
+    expect(web.some(({ workspace }) => workspace === "read-only")).toBe(false);
+  });
+
+  it("shares surface focus rules and protects home and rows from the document-only commands", () => {
+    const options = inputs();
+    options.page = { role: "full", kind: "row", pageType: "notebook" };
+    options.surface.focus = true;
+    const web = surfacePalette(t, options.page, options.surface);
+    expect(ids(availableCommands(t, options, () => true).filter(({ section, id }) => section === "page" && id !== "page:trash"))).toEqual(ids(web));
+    expect(ids(web)).not.toContain("page:share");
+    options.page = { role: "full", kind: "page", home: true };
+    expect(ids(availableCommands(t, options, () => true))).not.toContain("page:trash");
+    options.page = { role: "full", kind: "row" };
+    expect(ids(availableCommands(t, options, () => true))).not.toContain("page:duplicate");
+  });
+
+  it("never offers Duplicate on Home in the palette or menu", () => {
+    const options = inputs();
+    options.page = { role: "full", kind: "page", home: true };
+    const actions = availableCommands(t, options, () => true);
+    expect(ids(actions)).not.toContain("page:duplicate");
+    expect(ids(nativeCommands(actions))).not.toContain("command:page:duplicate");
+  });
+
+  it("only sends available commands to the menu bar and maps each requested shortcut", () => {
+    const options = inputs();
+    const actions = availableCommands(t, options, () => true);
+    expect(nativeCommands(actions).map(({ id, input }) => [id, input])).toEqual(
+      expect.arrayContaining([
+        ["command:palette:open", "k"],
+        ["command:tab:new", "t"],
+        ["command:tab:close", "w"],
+        ["command:page:duplicate", "d"],
+        ["command:page:trash", "\b"],
+        ["command:history:forward", "]"],
+      ]),
+    );
+    expect(nativeCommands(actions).some(({ id }) => id === "command:history:back")).toBe(false);
+    expect(ids(actions)).toContain("newWindow");
+    expect(nativeCommands(actions)).not.toContainEqual(expect.objectContaining({ id: "command:newWindow" }));
+    expect(nativeCommands(availableCommands(t, { ...options, canBack: true }, () => true)).some(({ input }) => input === "[")).toBe(true);
+    const split = { shown: true, canOpen: true, closeKey: "⇧⌘\\", switchKey: "⌥⌘\\" };
+    expect(ids(actions.filter(({ id }) => id.startsWith("split:")))).toEqual(["split:open"]);
+    const menu = nativeCommands(availableCommands(t, { ...options, split }, () => true));
+    expect(menu.filter(({ id }) => id.startsWith("command:split:")).map(({ id }) => id)).toEqual(
+      ids(splitPalette(t, split))
+        .filter((id) => id !== "split:open")
+        .map((id) => "command:" + id),
+    );
+  });
+
+  it("hides Trash offline", () => {
+    expect(visiblePageAction("page.trash", true)).toBe(false);
+    expect(visiblePageAction("page.trash", false)).toBe(true);
+    expect(visiblePageAction("page.duplicate", true)).toBe(true);
+  });
+
+  it("keeps New Tab in the palette and menu so a full pane can explain the limit", () => {
+    const actions = availableCommands(t, inputs(), () => true);
+    expect(ids(actions)).toContain("tab:new");
+    expect(nativeCommands(actions)).toContainEqual(expect.objectContaining({ id: "command:tab:new", input: "t" }));
+  });
+});

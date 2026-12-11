@@ -1,3 +1,4 @@
+import { readerPalette } from "@nibloft/shared";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -416,17 +417,20 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
 
   // The reader's actions in the command palette, with their keys (the app has no other list of shortcuts).
   const mod = isMac() ? "⌘" : "Ctrl+";
-  useRegisterActions(() => [
-    { id: "reader:find", title: () => t("reader.find"), section: "page", shortcut: `${mod}F`, run: () => (setFindOpen(true), find.focus()) },
-    { id: "reader:fitWidth", title: () => t("reader.fitWidth"), section: "page", shortcut: "0", run: () => zoomTo("fit-width") },
-    { id: "reader:fitPage", title: () => t("reader.fitPage"), section: "page", run: () => zoomTo("fit-page") },
-    { id: "reader:zoomIn", title: () => t("reader.zoomIn"), section: "page", shortcut: "+", run: () => zoomTo(zoomStep(scaleRef.current, 1)) },
-    { id: "reader:zoomOut", title: () => t("reader.zoomOut"), section: "page", shortcut: "−", run: () => zoomTo(zoomStep(scaleRef.current, -1)) },
-    { id: "reader:next", title: () => t("reader.nextPage"), section: "page", shortcut: "→", run: () => goTo(currentPage + 1) },
-    { id: "reader:previous", title: () => t("reader.previousPage"), section: "page", shortcut: "←", run: () => goTo(currentPage - 1) },
-    { id: "reader:highlight", title: () => t("reader.highlightSelection"), section: "page", shortcut: "H", run: () => interactions.highlightSelection() },
-    { id: "reader:panel", title: () => t("reader.panel"), section: "page", run: () => setPanel((p) => (p ? null : "annotations")) },
-  ]);
+  useRegisterActions(() => {
+    const run = {
+      "reader:find": () => { setFindOpen(true); find.focus(); },
+      "reader:fitWidth": () => zoomTo("fit-width"),
+      "reader:fitPage": () => zoomTo("fit-page"),
+      "reader:zoomIn": () => zoomTo(zoomStep(scaleRef.current, 1)),
+      "reader:zoomOut": () => zoomTo(zoomStep(scaleRef.current, -1)),
+      "reader:next": () => goTo(currentPage + 1),
+      "reader:previous": () => goTo(currentPage - 1),
+      "reader:highlight": () => { interactions.highlightSelection(); },
+      "reader:panel": () => setPanel((p) => (p ? null : "annotations")),
+    };
+    return readerPalette(t, mod).map((action) => ({ ...action, run: run[action.id as keyof typeof run] }));
+  });
 
   // Ready for the keyboard as it opens.
   useEffect(() => {

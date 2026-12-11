@@ -78,12 +78,12 @@ export function AccountScreen() {
           ) : (
             !ready && <SettingsText kind="detail">{t("common.loading")}</SettingsText>
           )}
-          {accounts.length > 1 && account && (
+          {accounts.length > (account ? 1 : 0) && (
             <SettingsGroup title={t("mobileAccount.activeAccount")}>
               <Choices
                 label={t("mobileAccount.activeAccount")}
                 hideLabel
-                value={accountKey(account.identity)}
+                value={account && accountKey(account.identity)}
                 choices={accounts.map((entry) => ({
                   value: accountKey(entry.identity),
                   label: `${entry.displayName ?? entry.identity.userId} · ${entry.identity.issuer}`,

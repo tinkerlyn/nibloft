@@ -8,10 +8,12 @@ import { accountKey, type AccountIdentity } from "../connection/types";
 import { reminderAccountAvailable } from "../notifications/reminder-source";
 import { colors, hitTarget, radius, space, typography } from "../design/tokens";
 import { openAccountSync } from "../sync/native";
+import { useScrollPosition } from "../tabs/useScrollPosition";
 import { formatInboxInstant, inboxSections, reminderTimes, visitedUnread, type Inbox, type InboxFrame } from "./model";
 import { queueInboxAction } from "./replica";
 
 type OpenPage = (pageId: string) => void;
+type InboxSection = { title: "comments.notifications" | "reminders.due" | "reminders.upcoming" };
 
 function syncIfOnline(account: AccountIdentity, sync: () => Promise<unknown>) {
   if (connection.getSnapshot().accounts.some((entry) => accountKey(entry.identity) === accountKey(account) && entry.state === "online")) void sync();
@@ -22,6 +24,8 @@ type InboxProps = {
   open: OpenPage;
   contentStyle?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
+  initialOffset?: number;
+  saveOffset?(offset: number): void;
 };
 
 export function ReminderInbox(props: InboxProps) {
@@ -30,8 +34,10 @@ export function ReminderInbox(props: InboxProps) {
   return focused ? <AccountReminderInbox key={accountKey(props.account)} {...props} /> : null;
 }
 
-function AccountReminderInbox({ account, open, contentStyle, accessibilityLabel }: InboxProps) {
+function AccountReminderInbox({ account, open, contentStyle, accessibilityLabel, initialOffset = 0, saveOffset }: InboxProps) {
   const { t, scheme, locale, dateOrder } = useAccountPresentation();
+  const list = useRef<SectionList<InboxFrame, InboxSection>>(null);
+  const position = useScrollPosition(initialOffset, (y) => list.current?.getScrollResponder()?.scrollTo({ y, animated: false }), saveOffset);
   const [visit, setVisit] = useState<{ snapshot: Inbox; highlighted: ReadonlySet<string> }>();
   const snapshot = visit?.snapshot;
   const [failed, setFailed] = useState(false);
@@ -147,10 +153,13 @@ function AccountReminderInbox({ account, open, contentStyle, accessibilityLabel 
   }
 
   return (
-    <SectionList<InboxFrame, { title: (typeof groups)[number]["title"] }>
+    <SectionList<InboxFrame, InboxSection>
+      ref={list}
       style={styles.list}
       contentContainerStyle={contentStyle}
       accessibilityLabel={accessibilityLabel}
+      scrollEventThrottle={64}
+      {...position}
       sections={groups.filter(({ items }) => items.length).map(({ title, items }) => ({ title, data: items }))}
       keyExtractor={({ kind, id }) => kind + ":" + id}
       stickySectionHeadersEnabled={false}

@@ -188,26 +188,27 @@ function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, comma
   };
 }
 
-export async function readPageTree(replica: Replica, frozen = false): Promise<PageTree> {
-  if (frozen) return tree([], new Map());
-  const { frames, commands, catalogStamp, trashScope } = await replica.readSnapshot(function* (tx) {
+export async function readSidebarSnapshot(replica: Replica, frozen = false): Promise<{ catalogReady: boolean; tree: PageTree }> {
+  if (frozen) return { catalogReady: false, tree: tree([], new Map()) };
+  const { catalogReady, frames, commands, catalogStamp, trashScope } = await replica.readSnapshot(function* (tx) {
     const catalog = yield* readCatalogState(tx);
     const recovery = yield* tx.all("SELECT 1 FROM sync_recovery");
-    if (recovery.length || !catalog || replica.restoredFromBackup) return { frames: [], commands: [] };
+    if (recovery.length || !catalog || replica.restoredFromBackup) return { catalogReady: false, frames: [], commands: [] };
     const frames = yield* readFrames(tx);
     const commands = yield* readOutbox(tx);
     if (!catalog.reset) {
       const trashScope = frames.some((frame) => frame.type === "sidebar" && frame.trash)
         ? JSON.stringify([catalog.session, catalog.watermark.incarnation])
         : undefined;
-      return { frames, commands, trashScope, catalogStamp: trashScope && catalog.watermark.seq };
+      return { catalogReady: true, frames, commands, trashScope, catalogStamp: trashScope && catalog.watermark.seq };
     }
     return {
+      catalogReady: true,
       frames: frames.map((frame) => (frame.type === "sidebar" ? { ...frame, trash: undefined } : frame)),
       commands: commands.filter(({ command }) => !isSidebarCommand(command)),
     };
   });
-  return { ...tree(frames, overlay(frames, commands), commands), ...(trashScope && { trashScope, catalogStamp }) };
+  return { catalogReady, tree: { ...tree(frames, overlay(frames, commands), commands), ...(trashScope && { trashScope, catalogStamp }) } };
 }
 
 export async function readLocalFields(replica: Replica, target: string): Promise<Fields> {

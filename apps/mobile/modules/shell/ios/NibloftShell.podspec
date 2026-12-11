@@ -10,5 +10,6 @@ Pod::Spec.new do |s|
   s.source         = { :git => 'https://github.com/tinkerlyn/nibloft.git' }
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
+  s.dependency 'Expo'
   s.source_files   = '*.swift'
 end

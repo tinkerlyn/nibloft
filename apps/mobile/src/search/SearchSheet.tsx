@@ -1,7 +1,9 @@
+import { matchActions, type PaletteAction } from "../reuse/palette";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { NativeSearchField, NativeSearchGlyph, NativeSheetContent } from "../../modules/shell";
+import { paletteShortcut } from "../commands/actions";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { colors, hitTarget, pageTypeGlyph, radius, space, typography } from "../design/tokens";
 import type { SyncEngine } from "../sync";
@@ -30,13 +32,33 @@ function Highlight({ text, ranges }: { text: string; ranges: MatchRange[] }) {
 
 const noHits: SearchHit[] = [];
 
-type Props = { engine?: SyncEngine; offline: boolean; open(hit: SearchHit): void; close(): void };
+type Props = {
+  engine?: SyncEngine;
+  offline: boolean;
+  actions: readonly PaletteAction[];
+  run(id: string): void;
+  open(hit: SearchHit): void;
+  close(): void;
+};
 
-export function SearchSheet({ engine, offline, open, close }: Props) {
+export function SearchSheet({ engine, offline, actions, run, open, close }: Props) {
   const { scheme, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(false);
+  const [presenting, setPresenting] = useState(true);
+  const pending = useRef<() => void>(undefined);
+  const closed = useRef(false);
+  function dismiss(after?: () => void) {
+    pending.current = after;
+    setPresenting(false);
+  }
+  function finishDismissal() {
+    if (closed.current) return;
+    closed.current = true;
+    close();
+    pending.current?.();
+  }
   const [state, setState] = useState<SearchResponse & { engine?: SyncEngine; error?: boolean }>();
   const [activeId, setActiveId] = useState<string>();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -45,8 +67,15 @@ export function SearchSheet({ engine, offline, open, close }: Props) {
   const searchable = searchTerms(query).length > 0;
   const visible = state?.engine === engine ? state : undefined;
   const hits = searchable ? (visible?.hits ?? noHits) : noHits;
-  const active = hits.findIndex(({ id }) => id === activeId);
-  const selected = hits[Math.max(0, active)];
+  const matches = matchActions(actions, query);
+  const ids = [...hits.map(({ id }) => "result:" + id), ...matches.map(({ id }) => "action:" + id)];
+  const active = ids.indexOf(activeId ?? "");
+  const selected = ids[Math.max(0, active)];
+  function choose(id: string) {
+    const hit = hits.find((item) => "result:" + item.id === id);
+    if (hit) dismiss(() => open(hit));
+    else dismiss(() => run(id.slice(7)));
+  }
   const loading = searchable && !visible;
 
   useEffect(() => {
@@ -84,7 +113,7 @@ export function SearchSheet({ engine, offline, open, close }: Props) {
   }, [engine, query, searchable]);
 
   useEffect(() => {
-    if (selected && active < 0) setActiveId(selected.id);
+    if (selected && active < 0) setActiveId(selected);
   }, [active, selected]);
 
   useEffect(() => {
@@ -95,15 +124,15 @@ export function SearchSheet({ engine, offline, open, close }: Props) {
   }, [hits.length, searchable, t, visible?.status]);
 
   function command(action: "previous" | "next" | "open" | "close") {
-    if (action === "close") return close();
+    if (action === "close") return dismiss();
     if (action === "open") {
-      if (selected) open(selected);
+      if (selected) choose(selected);
       return;
     }
-    const next = Math.max(0, Math.min(hits.length - 1, Math.max(active, 0) + (action === "next" ? 1 : -1)));
-    if (hits[next]) {
-      setActiveId(hits[next].id);
-      scroll.current?.scrollTo({ y: offsets.current.get(hits[next].id) ?? 0 });
+    const next = Math.max(0, Math.min(ids.length - 1, Math.max(active, 0) + (action === "next" ? 1 : -1)));
+    if (ids[next]) {
+      setActiveId(ids[next]);
+      scroll.current?.scrollTo({ y: offsets.current.get(ids[next]) ?? 0 });
     }
   }
 
@@ -111,35 +140,48 @@ export function SearchSheet({ engine, offline, open, close }: Props) {
   const secondary = { color: colors.labelSecondary[scheme] };
 
   return (
-    <Modal onShow={() => setShown(true)} onRequestClose={close} allowSwipeDismissal presentationStyle="formSheet" animationType="slide">
+    <Modal
+      visible={presenting}
+      onShow={() => setShown(true)}
+      onRequestClose={finishDismissal}
+      onDismiss={finishDismissal}
+      allowSwipeDismissal
+      presentationStyle="formSheet"
+      animationType="slide"
+    >
       <SafeAreaView style={[styles.container, { backgroundColor: colors.background[scheme] }]}>
-        <NativeSheetContent style={styles.sheet} prefersLargeDetent={fontScale >= 1.8} onAccessibilityEscape={close} onSheetCommand={close}>
+        <NativeSheetContent style={styles.sheet} prefersLargeDetent={fontScale >= 1.8} onAccessibilityEscape={() => dismiss()} onSheetCommand={() => dismiss()}>
           <View style={styles.controls}>
             <NativeSearchField
               style={[styles.field, { minHeight: Math.max(hitTarget.min, 28 * fontScale) }]}
               autoFocus={shown}
-              prompt={t("search.placeholder")}
-              onInput={({ nativeEvent }) => setQuery(nativeEvent.text)}
+              prompt={t("mobileCommands.placeholder")}
+              onInput={({ nativeEvent }) => {
+                setActiveId(undefined);
+                setQuery(nativeEvent.text);
+              }}
               onCommand={({ nativeEvent }) => command(nativeEvent.command)}
             />
-            <Pressable onPress={close} accessibilityRole="button" style={styles.close}>
+            <Pressable onPress={() => dismiss()} accessibilityRole="button" style={styles.close}>
               <Text style={{ color: colors.tint[scheme], fontSize: typography.button.size }}>{t("common.close")}</Text>
             </Pressable>
           </View>
           {offline && visible?.status !== "updating" && <Banner glyph="icloud.slash" message={t("mobileSearch.offline")} />}
-          {!searchable && <EmptyState glyph="magnifyingglass" title={t("search.label")} />}
           {searchable && visible?.shortScanLimited && <Text style={[styles.hint, secondary]}>{t("mobileSearch.shortScanLimited")}</Text>}
           {loading && <Skeleton />}
           {searchable && visible?.status === "updating" && <EmptyState glyph="arrow.trianglehead.clockwise" title={t("mobileSearch.updating")} />}
-          {!loading && searchable && !hits.length && visible?.status !== "updating" && (
+          {!loading && searchable && !hits.length && !matches.length && visible?.status !== "updating" && (
             <EmptyState glyph="magnifyingglass" title={t(visible?.error ? "mobileSearch.failed" : "search.noResults")} />
           )}
-          {!!hits.length && (
+          {!!ids.length && (
             <ScrollView ref={scroll} keyboardShouldPersistTaps="handled">
-              <Text accessibilityRole="header" style={[styles.group, secondary]}>
-                {t("palette.pages")}
-              </Text>
+              {!!hits.length && (
+                <Text accessibilityRole="header" style={[styles.group, secondary]}>
+                  {t("palette.pages")}
+                </Text>
+              )}
               {hits.map((hit) => {
+                const row = "result:" + hit.id;
                 const title = hit.title || t("common.untitled");
                 const path = hit.path.map((part) => part || t("common.untitled")).join(" / ");
                 const symbol =
@@ -149,10 +191,10 @@ export function SearchSheet({ engine, offline, open, close }: Props) {
                     key={hit.id}
                     accessibilityRole="button"
                     accessibilityLabel={[title, path, hit.excerpt].filter(Boolean).join(", ")}
-                    accessibilityState={{ selected: selected?.id === hit.id }}
-                    onLayout={({ nativeEvent }) => offsets.current.set(hit.id, nativeEvent.layout.y)}
-                    style={[styles.row, selected?.id === hit.id && { backgroundColor: colors.fillSelected[scheme] }]}
-                    onPress={() => open(hit)}
+                    accessibilityState={{ selected: selected === row }}
+                    onLayout={({ nativeEvent }) => offsets.current.set(row, nativeEvent.layout.y)}
+                    style={[styles.row, selected === row && { backgroundColor: colors.fillSelected[scheme] }]}
+                    onPress={() => choose(row)}
                   >
                     <NativeSearchGlyph symbol={symbol} style={[styles.glyph, { width: 21 * fontScale, height: 21 * fontScale }]} />
                     <View style={styles.details}>
@@ -166,6 +208,33 @@ export function SearchSheet({ engine, offline, open, close }: Props) {
                         </Text>
                       )}
                     </View>
+                  </Pressable>
+                );
+              })}
+              {!!matches.length && (
+                <Text accessibilityRole="header" style={[styles.group, secondary]}>
+                  {t("palette.actions")}
+                </Text>
+              )}
+              {matches.map((action) => {
+                const row = "action:" + action.id;
+                const shortcut = paletteShortcut(action);
+                return (
+                  <Pressable
+                    key={row}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: selected === row }}
+                    accessibilityLabel={action.title()}
+                    onLayout={({ nativeEvent }) => offsets.current.set(row, nativeEvent.layout.y)}
+                    style={[styles.row, selected === row && { backgroundColor: colors.fillSelected[scheme] }]}
+                    onPress={() => choose(row)}
+                  >
+                    <Text style={[styles.title, foreground, styles.details]}>{action.title()}</Text>
+                    {!!shortcut && (
+                      <Text accessibilityElementsHidden style={[styles.detail, secondary]}>
+                        {shortcut}
+                      </Text>
+                    )}
                   </Pressable>
                 );
               })}
