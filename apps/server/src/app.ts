@@ -29,6 +29,7 @@ import { t } from "@nibloft/shared";
 import type { UserRow } from "./users.js";
 import { setupRoutes } from "./routes/setup.js";
 import { desktopRoutes } from "./routes/desktop.js";
+import { writeBrowserTimerLog } from "./mobile/personal/timer.js";
 import { mobileRoutes } from "./mobile/index.js";
 import { sharingLookupAndInviteLimit } from "./mobile/parity/sharing/write.js";
 import { createMobilePush, type MobilePush } from "./mobile/push/service.js";
@@ -611,6 +612,7 @@ export async function buildApp(opts: {
     maxUploadMb: opts.config.maxUploadMb,
     appUrl: opts.config.appUrl,
     sendEvent: liveEvents.send,
+    writeTimerLog: (userId, input) => writeBrowserTimerLog(app, userId, input),
     onAttachment: () => extractor.wake(),
     onSidebarChanged: sidebarStatus.savePlugins,
     inject: async (userId, method, apiPath, body) => {

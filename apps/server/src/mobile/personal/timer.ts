@@ -2,6 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import {
   createRowInput,
   MOBILE_COMMAND_FUTURE_MS,
+  readTimerRunKey,
   t,
   type MobileCommandTarget,
   type MobilePersonalCommand,
@@ -12,10 +13,11 @@ import {
 import type { FastifyInstance } from "fastify";
 import { listProperties } from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
-import { users } from "../../db/schema.js";
+import { pages, users } from "../../db/schema.js";
 import { HttpError, notFound, parseBody } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import type { MobileTimerHandlers } from "../../plugins.js";
+import { getChain, isTrashed } from "../../permissions.js";
 import { requireDatabase } from "../../row-creation.js";
 import { standardRowTemplate, withStandardRowCreation } from "../../standard-row-creation.js";
 import { enqueueEffect } from "../commands/effects.js";
@@ -47,9 +49,11 @@ function timerTarget(revisions: Revisions, id: string, field: string, value: Val
 }
 
 export function timerClocks(tx: DbLike, userId: string) {
-  return tx.get<{ prefsRev: number; stateRev: number }>(sql`
+  return (
+    tx.get<{ prefsRev: number; stateRev: number }>(sql`
     SELECT prefs_rev AS prefsRev, state_rev AS stateRev FROM mobile_personal_timer_clocks WHERE user_id = ${userId}
-  `) ?? { prefsRev: 0, stateRev: 0 };
+  `) ?? { prefsRev: 0, stateRev: 0 }
+  );
 }
 
 export function projectTimer(
@@ -83,15 +87,77 @@ type TimerLogCommand = Extract<TimerCommand, { type: "timer.log" }>;
 type TimerLogPlan = ReturnType<typeof logPlan>;
 export type TimerLogWrite = (tx: DbLike, plan: TimerLogPlan) => string;
 
-function logPlan(app: FastifyInstance, tx: DbLike, userId: string, command: TimerLogCommand) {
+function logPlan(app: FastifyInstance, tx: DbLike, userId: string, input: { trackerId?: unknown; databaseId?: unknown; entryId: string }, mobile = false) {
   const handlers = timerService(app);
   const user = timerUser(tx, userId);
-  const { title, values, trackerId, databaseId } = handlers.prepareLog(user, { ...command.payload.input, entryId: command.id }, (id) => {
+  if (mobile && typeof input.trackerId === "string") {
+    const databaseId = handlers.trackerDatabase(user, input.trackerId);
+    if (!databaseId || !tx.select({ id: pages.id }).from(pages).where(eq(pages.id, databaseId)).get()) throw deletedPersonalTarget();
+    if (isTrashed(getChain(tx, databaseId))) throw new HttpError(409, "target_trashed", t("error.notFound"));
+    if (input.databaseId !== undefined && input.databaseId !== databaseId) {
+      throw new HttpError(409, "definition_edited", t("mobileTracker.logRetargeted"));
+    }
+  }
+  const { title, values, trackerId, databaseId, entryId } = handlers.prepareLog(user, input, (id) => {
     requireDatabase(tx, user.id, id, "editor");
     return listProperties(tx, id);
   });
   const row = { ...parseBody(createRowInput, { title, values }), userId, databaseId };
-  return { row, trackerId, template: standardRowTemplate(tx, row).template?.id ?? null };
+  return { row, entryId, trackerId, template: standardRowTemplate(tx, row).template?.id ?? null };
+}
+
+function mobileLogInput(command: TimerLogCommand) {
+  return { ...command.payload.input, entryId: command.id };
+}
+
+function runRecord(tx: DbLike, userId: string, run: string | undefined) {
+  return run ? logRecord(tx, userId, "run:" + run) : undefined;
+}
+
+function remember(tx: DbLike, userId: string, id: string, rowId: string, databaseId: string, inputHash: string, issuedAt: number) {
+  tx.run(sql`
+    INSERT INTO mobile_personal_timer_logs (user_id, id, row_id, database_id, input_hash, issued_at)
+    VALUES (${userId}, ${id}, ${rowId}, ${databaseId}, ${inputHash}, ${issuedAt})
+  `);
+}
+
+export async function writeBrowserTimerLog(app: FastifyInstance, userId: string, body: unknown) {
+  const input = body as { entryId: string; trackerId: string };
+  const { db } = app;
+  const run = readTimerRunKey(input.entryId, input.trackerId, true);
+  const previous = (tx: DbLike) => {
+    const record =
+      runRecord(tx, userId, run) ?? logRecord(tx, userId, "browser:" + input.entryId) ?? timerService(app).findLog(timerUser(tx, userId), input.entryId, run);
+    if (!record) return;
+    requireDatabase(tx, userId, record.databaseId, "editor");
+    return record.rowId;
+  };
+  const existing = previous(db);
+  if (existing) return { rowId: existing };
+  const plan = logPlan(app, db, userId, input);
+  const rowId = await withStandardRowCreation(app, plan.row, true, (write) =>
+    db.transaction(
+      (tx) => {
+        const existing = previous(tx);
+        if (existing) return { value: existing, created: false };
+        if (canonicalPayloadHash(logPlan(app, tx, userId, input)) !== canonicalPayloadHash(plan)) {
+          throw new HttpError(503, "busy", t("error.mobilePersonalReset"));
+        }
+        const rowId = write(tx);
+        const {
+          trackerId,
+          row: { databaseId },
+        } = plan;
+        remember(tx, userId, run ? "run:" + run : "browser:" + input.entryId, rowId, databaseId, "", Date.now());
+        timerService(app).rememberLog(timerUser(tx, userId), { rowId, databaseId, trackerId, entryId: input.entryId });
+        return { value: rowId, created: true };
+      },
+      { behavior: "immediate" },
+    ),
+  );
+  app.liveEvents.send(userId, { type: "plugin", pluginId: "timer", data: { kind: "log", trackerId: plan.trackerId } });
+  void app.automations.drainRowCreations().catch((err) => app.log.warn({ err }, "Couldn't dispatch a Timer row creation"));
+  return { rowId };
 }
 
 /** Stage files before S06 opens its transaction. The core decides whether the staged row is used. */
@@ -101,10 +167,15 @@ export async function withTimerLog<T>(
   command: TimerLogCommand,
   run: (write?: TimerLogWrite) => { result: T; applied: boolean },
 ) {
-  if (logRecord(app.db, userId, command.id) || command.id !== command.payload.id || Object.keys(command.base).length) return run();
+  if (command.id !== command.payload.id || Object.keys(command.base).length || logRecord(app.db, userId, command.id)) return run();
   let invoked = false;
   try {
-    const plan = logPlan(app, app.db, userId, command);
+    const runKey = readTimerRunKey(command.payload.input.runKey, command.payload.input.trackerId);
+    if (runKey && (runRecord(app.db, userId, runKey) || timerService(app).findLog(timerUser(app.db, userId), command.id, runKey))) {
+      invoked = true;
+      return run();
+    }
+    const plan = logPlan(app, app.db, userId, mobileLogInput(command), true);
     const hash = canonicalPayloadHash(plan);
     return await withStandardRowCreation(app, plan.row, true, (write) => {
       invoked = true;
@@ -189,7 +260,12 @@ export function applyTimer(app: FastifyInstance, ctx: CommandContext, command: T
   if (command.type !== "timer.log") {
     const stateInput = typeof input.state === "object" && input.state && !Array.isArray(input.state) ? input.state : {};
     return writeTimerState(ctx, id, () =>
-      handlers.write(user, { ...input, state: { ...stateInput, writeId: id } }, command.type === "timer.start" ? "running" : "idle", ctx.now + MOBILE_COMMAND_FUTURE_MS),
+      handlers.write(
+        user,
+        { ...input, state: { ...stateInput, writeId: id } },
+        command.type === "timer.start" ? "running" : "idle",
+        ctx.now + MOBILE_COMMAND_FUTURE_MS,
+      ),
     );
   }
 
@@ -200,17 +276,23 @@ export function applyTimer(app: FastifyInstance, ctx: CommandContext, command: T
     if (previous.inputHash !== inputHash) throw invalidCommand(t("error.creationKeyReused"));
     return timerTarget(revisions, id, "rowId", previous.rowId).snapshot();
   }
-  const plan = logPlan(app, tx, user.id, command);
+  const run = readTimerRunKey(input.runKey, input.trackerId);
+  if (input.runKey !== undefined && !run) throw invalidCommand();
+  const priorRun = runRecord(tx, user.id, run) ?? (run ? handlers.findLog(user, id, run) : undefined);
+  if (priorRun) {
+    requireDatabase(tx, user.id, priorRun.databaseId, "editor");
+    remember(tx, user.id, id, priorRun.rowId, priorRun.databaseId, inputHash, commandTime(id));
+    return timerTarget(revisions, id, "rowId", priorRun.rowId).snapshot();
+  }
+  const plan = logPlan(app, tx, user.id, mobileLogInput(command), true);
   const {
     row: { databaseId },
     trackerId,
   } = plan;
   if (!writeLog) throw new HttpError(503, "busy", t("error.mobilePersonalReset"));
   const rowId = writeLog(tx, plan);
-  tx.run(sql`
-    INSERT INTO mobile_personal_timer_logs (user_id, id, row_id, database_id, input_hash, issued_at)
-    VALUES (${user.id}, ${id}, ${rowId}, ${databaseId}, ${inputHash}, ${commandTime(id)})
-  `);
+  remember(tx, user.id, id, rowId, databaseId, inputHash, commandTime(id));
+  if (run) remember(tx, user.id, "run:" + run, rowId, databaseId, "", ctx.now);
   handlers.rememberLog(user, { entryId: id, rowId, databaseId, trackerId });
   enqueueEffect(tx, actor, id, { type: "personal_timer", userId: user.id, data: { kind: "log", trackerId } });
   return timerTarget(revisions, id, "rowId", rowId).snapshot();

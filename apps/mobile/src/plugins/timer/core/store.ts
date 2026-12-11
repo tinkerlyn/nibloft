@@ -1,6 +1,9 @@
+import { completedCandidates } from "../tracking/model";
+import { holdLogsForFailedTimerWrites, type ClaimTimerLog } from "../tracking/journal";
 import type { MobileCommandOutcome } from "../../../reuse/contracts";
 import { mobileTimerPreferences, type MobilePersonalFrame } from "../../../reuse/personal";
 import type { ReadTransaction, Task, WriteTransaction } from "../../../storage";
+import { equalValue } from "../../../sync/editValues";
 import type { CommandContext } from "../../../sync/types";
 import {
   advance,
@@ -35,6 +38,7 @@ export type TimerSnapshot = {
   upgradePatch?: TimerPreferencesPatch;
   disabledSession?: number;
   notice?: TimerNotice;
+  shortLog?: string;
   completions: TimerAlert[];
   signal: TimerAlert | null;
   scheduled: TimerAlert | null;
@@ -137,7 +141,7 @@ export function* fenceTimer(tx: WriteTransaction): Task<void> {
 
 type TimerFrame = Extract<MobilePersonalFrame, { kind: "timer" }>;
 
-export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, context: CommandContext, clock: TimerObservation): Task<void> {
+export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, context: CommandContext, clock: TimerObservation, claim?: ClaimTimerLog): Task<void> {
   let current = yield* readTimer(tx);
   if (!current.synced) {
     yield* changeTimerCapability(tx, current, true, true);
@@ -162,12 +166,22 @@ export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, contex
   }
   // A browser may publish the next phase before our own deadline callback.
   const moved = advance(current.state, server.updatedAt, current.prefs);
+  const sameBoundary =
+    moved.state.updatedAt === server.updatedAt || (moved.state.phaseStartedAt != null && moved.state.phaseStartedAt === server.phaseStartedAt);
   const reached =
     moved.state !== current.state &&
     moved.state.sessionStart === server.sessionStart &&
     moved.state.phase === server.phase &&
     moved.state.round === server.round &&
+    moved.state.trackerId === server.trackerId &&
+    sameBoundary &&
     (server.status === "idle" ? moved.state.updatedAt === server.updatedAt : moved.state.status !== "idle");
+  let shortLog = current.shortLog;
+  if (claim && reached && current.state.trackerId && moved.events.length) {
+    for (const log of completedCandidates(current.state, moved.events, current.prefs)) {
+      shortLog = (yield* claim(tx, log, context)) ?? shortLog;
+    }
+  }
   const completed = reached ? collectCompletions(current, moved.events) : current;
   const mode =
     current.server?.status === "idle" && current.state.status === "idle" && current.state.mode !== current.server.mode ? current.state.mode : server.mode;
@@ -195,6 +209,7 @@ export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, contex
     phaseBase: keepClock ? current.phaseBase : undefined,
     legacyPaused,
     awaitingFrame: undefined,
+    shortLog,
     notice: current.notice === "permissionRefused" ? "saveError" : current.notice,
   });
 }
@@ -214,6 +229,14 @@ export function* reviewTimerConflict(
     const prefs = mobileTimerPreferences.parse(observed.value);
     if (patchesUnchanged(command.payload.input, base, prefs)) return { prefs, revision: observed.revision };
   }
+  if (effect?.trackedState && (command.type === "timer.start" || command.type === "timer.stop") && outcome.current.fields.state) {
+    const { rev: _rev, writeId: _writeId, ...actual } = readTimerState(outcome.current.fields.state.value);
+    const { rev: _requestedRev, writeId: _requestedWriteId, ...requested } = readTimerState(command.payload.input.state);
+    if (equalValue(actual, requested)) {
+      if (current.pending.includes(id)) yield* receiveSyncedOutcome(tx, current, id, outcome, true);
+      return "satisfied";
+    }
+  }
   if (command.type === "timer.pause" || command.type === "timer.resume") {
     const field = outcome.current.fields.state;
     const intent = effect?.intent ?? (current.pending.length === 1 && current.pending[0] === id ? current.state : undefined);
@@ -231,7 +254,14 @@ export function* reviewTimerConflict(
   }
 }
 
-function* receiveSyncedOutcome(tx: WriteTransaction, current: TimerSnapshot, id: string, outcome?: MobileCommandOutcome, satisfied = false): Task<void> {
+function* receiveSyncedOutcome(
+  tx: WriteTransaction,
+  current: TimerSnapshot,
+  id: string,
+  outcome?: MobileCommandOutcome,
+  satisfied = false,
+  intent?: TimerEffect["intent"],
+): Task<void> {
   const applied = outcome?.outcome === "applied";
   const fields = applied ? outcome.target.fields : outcome?.outcome === "conflicted" ? outcome.current.fields : undefined;
   const state = fields?.state ? readTimerState(fields.state.value) : undefined;
@@ -254,6 +284,11 @@ function* receiveSyncedOutcome(tx: WriteTransaction, current: TimerSnapshot, id:
     });
     return;
   }
+  if (outcome) {
+    const endedSession =
+      !satisfied && outcome.outcome === "conflicted" && state && intent?.sessionStart !== state.sessionStart ? intent?.sessionStart : undefined;
+    yield* holdLogsForFailedTimerWrites(tx, satisfied ? pending : [id, ...pending], endedSession ?? undefined);
+  }
   yield* holdTimerTail(tx, pending, "dependency_failed");
   yield* saveTimer(tx, {
     ...current,
@@ -275,10 +310,17 @@ function* receiveSyncedOutcome(tx: WriteTransaction, current: TimerSnapshot, id:
   });
 }
 
-export function* receiveTimerOutcome(tx: WriteTransaction, id: string, now: number, outcome?: MobileCommandOutcome, syncedCommand = false): Task<void> {
+export function* receiveTimerOutcome(
+  tx: WriteTransaction,
+  id: string,
+  now: number,
+  outcome?: MobileCommandOutcome,
+  syncedCommand = false,
+  intent?: TimerEffect["intent"],
+): Task<void> {
   const current = yield* readTimer(tx);
   if ((current.synced && current.upgradePatch === undefined) || syncedCommand) {
-    if (current.enabled && current.pending.includes(id)) yield* receiveSyncedOutcome(tx, current, id, outcome);
+    if (current.enabled && current.pending.includes(id)) yield* receiveSyncedOutcome(tx, current, id, outcome, false, intent);
     return;
   }
   if (outcome?.outcome !== "applied") {

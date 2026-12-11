@@ -17,7 +17,7 @@ const shared = {
   credentials: z.literal("device"),
   methods,
   guests: z.union([z.literal(false), legacyRoute]),
-  nonResourceParams: z.record(name, z.enum(["cursor", "format"])).optional(),
+  nonResourceParams: z.record(name, z.enum(["cursor", "format", "timer"])).optional(),
 };
 const operation = z.enum(Object.keys(mobileOperations) as MobileOperation[]);
 const pageState = {
@@ -169,7 +169,12 @@ export function validateMobileScope(url: string, input: unknown): MobileRouteSco
   if (scope.kind === "surface") bind(scope.scopeParam);
   if (scope.kind === "annotation") bind(scope.annotationParam);
   if (scope.kind === "account" && scope.target !== "self") bind("userParam" in scope.target ? scope.target.userParam : scope.target.deviceParam);
-  for (const param of Object.keys(scope.nonResourceParams ?? {})) bind(param);
+  for (const [param, owner] of Object.entries(scope.nonResourceParams ?? {})) {
+    if (owner === "timer" && (scope.kind !== "account" || scope.target !== "self" || !/^\/api\/mobile\/v1\/personal\/timer\//.test(url))) {
+      invalid("Timer resource keys must use the authenticated Timer account handlers");
+    }
+    bind(param);
+  }
   for (const param of parameters) if (!bound.has(param)) invalid(`parameter ${param} is unbound`);
 
   if ("trash" in scope && scope.trash && scope.minimum !== "full") invalid("trash access requires minimum: full");

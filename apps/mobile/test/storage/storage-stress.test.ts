@@ -339,6 +339,7 @@ describe("migrations", () => {
       { id: 800, owner: "Discovery", checksum: "5a5aabfc69202715f7eb8f075dd44db8f54c70d0108f49f8ad2349010246f933" },
       { id: 1500, owner: "Spaces", checksum: "7b1166cedba717730f6528e23086505497151918bb90d914b77d7f7cd2ed7d51" },
       { id: 1501, owner: "Spaces", checksum: "3c4bf562c1042db83b96e6496707fcb3a341ef864ddb539e27d68bdf8f6356d2" },
+      { id: 1101, owner: "A02", checksum: "370615aeb8ac7a007ce3ecb50099337382613081dea7caf7ad68d822b5d351e3" },
     ]);
   });
 

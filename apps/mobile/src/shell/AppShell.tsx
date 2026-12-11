@@ -1324,9 +1324,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                     t(
                       command.type === "property.update"
                         ? "mobileDatabase.replaceValue"
-                        : isViewCommand(command) && record.reason !== "clock_skew"
-                          ? "mobileView.reapply"
-                          : "surfaceSync.retry",
+                        : command.type === "timer.log" && (record.reason === "timer_log_review" || record.reason === "timer_log_generation_changed")
+                          ? "mobileTracker.logEntry"
+                          : isViewCommand(command) && record.reason !== "clock_skew"
+                            ? "mobileView.reapply"
+                            : "surfaceSync.retry",
                     ),
                     () => {
                       if (command.type === "property.update") {
@@ -1416,7 +1418,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                     replica.offline,
                   )}
                 {copyText &&
-                  button(t(write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText"), () => void copyShellText(copyText).catch(editError))}
+                  button(t(command.type === "timer.log" ? "common.copy" : write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText"), () => void copyShellText(copyText).catch(editError))}
                 {button(t("mobileSidebar.discard"), () =>
                   Alert.alert(t("mobileSidebar.discard"), undefined, [
                     { text: t("common.cancel"), style: "cancel" },

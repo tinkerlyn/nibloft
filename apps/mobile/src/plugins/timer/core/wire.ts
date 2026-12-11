@@ -1,10 +1,12 @@
 import { mobilePersonalCommandSchema, type MobilePersonalCommand } from "../../../reuse/contracts";
 import { durationLimits, modes, type TimerState } from "./clock";
+import type { LogCandidate } from "../tracking/model";
 import type { TimerPreferences } from "./clock";
 
 export const timerRoutes = {
   "timer.start": "start",
   "timer.stop": "stop",
+  "timer.log": "log",
   "timer.pause": "pause",
   "timer.resume": "resume",
   "timer.prefs.set": "prefs",
@@ -14,7 +16,20 @@ export type TimerCommand = Extract<MobilePersonalCommand, { type: keyof typeof t
 export type TimerDraft = TimerCommand extends infer C ? (C extends TimerCommand ? Omit<C, "id"> : never) : never;
 export type TimerPreferencesPatch = Extract<TimerCommand, { type: "timer.prefs.set" }>["payload"]["input"];
 export type TimerIntent = Pick<TimerState, "sessionStart" | "phase" | "round">;
-export type TimerEffect = { prefsBase?: TimerPreferences; intent?: TimerIntent };
+export type TimerEffect = {
+  prefsBase?: TimerPreferences;
+  intent?: TimerIntent;
+  trackedState?: boolean;
+  log?: {
+    prerequisite?: string;
+    retry?: boolean;
+    review?: boolean;
+    candidate?: LogCandidate;
+    sessionStart?: number;
+    trackerName?: string;
+    endedElsewhere?: boolean;
+  };
+};
 export type PlannedTimerDraft = TimerDraft & { local?: TimerEffect };
 
 export function isTimerCommand(command: { type: string }): command is TimerCommand {

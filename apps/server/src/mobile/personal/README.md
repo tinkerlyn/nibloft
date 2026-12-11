@@ -22,27 +22,29 @@ Use a browser session on these routes. The device routes have their own scopes.
 | GET /api/comments/notifications | Replicated | Own the notification and read its page. |
 | POST /api/comments/notifications/read | Queued | Own the notification. Mobile also checks current page access. |
 
-Timer routes use the browser prefix `/api/plugins/timer`. The plugin must be enabled.
+Timer routes use the browser prefix `/api/plugins/timer`. The plugin must be enabled. Devices use `/api/mobile/v1/personal/timer` and device authentication. When `operations.personal.timerTracking` is true, the online-only routes use the same suffix and body as the browser.
 
-| Browser method and suffix | Device equivalent | Browser right |
+| Browser method and suffix | Device delivery | Browser right |
 | --- | --- | --- |
 | GET /state | Online and replicated | Own the timer. |
 | PUT /state | Queued start, stop, pause and resume | Own the timer and supply its current revision. |
 | GET /prefs | Replicated | Own the preferences. |
 | PUT /prefs | Queued | Own the preferences. |
-| GET /trackers | None | Own the tracker list. |
-| PUT /trackers/:id | None | Own the tracker and edit the database. |
-| DELETE /trackers/:id | None | Own the tracker. |
-| GET /databases | None | Edit the listed databases. |
-| GET /databases/:id/columns | None | Edit the database. |
-| POST /databases/:id/columns | None | Edit the database structure. |
-| GET /context/:databaseId | None | Read the context and edit the tracker database. |
-| GET /trackers/:id/options/:propertyId | None | Edit the tracker database and read the related data. |
-| POST /trackers/:id/options/:propertyId | None | Edit the tracker and relation databases. |
+| GET /trackers | Online only | Own the tracker list. |
+| PUT /trackers/:id | Online only | Own the tracker and edit the database. |
+| DELETE /trackers/:id | Online only | Own the tracker. |
+| GET /databases | Online only | Edit the listed databases. |
+| GET /databases/:id/columns | Online only | Edit the database. |
+| POST /databases/:id/columns | Online only | Edit the database structure. |
+| GET /context/:databaseId | Online only | Read the context and edit the tracker database. |
+| GET /trackers/:id/options/:propertyId | Online only | Edit the tracker database and read the related data. |
+| POST /trackers/:id/options/:propertyId | Online only | Edit the tracker and relation databases. |
 | POST /log | Queued | Own the tracker and edit the database. |
-| DELETE /log/:rowId | None | Own the logged entry and edit the database. |
-| GET /trackers/:id/totals | None | Own the tracker and edit the database. |
-| POST /templates/:kind | None | Member or administrator with permission to create in the workspace. |
+| DELETE /log/:rowId | Online only | Own the logged entry and edit the database. |
+| GET /trackers/:id/totals | Online only | Own the tracker and edit the database. |
+| GET /trackers/:id/history | Online only | Own the tracker and edit the database. Returns the recent saved entries still visible to the account. |
+| GET /template-spaces | Online only | Member or administrator. Lists eligible workspaces. |
+| POST /templates/:kind | Online only | Member or administrator with permission to create in the workspace. |
 
 Fastify's generated HEAD routes follow the browser GET rights and are outside device scope.
 
@@ -146,7 +148,7 @@ For each state command, take `baseRev` from the saved state. To queue a transiti
 
 For pause, resume, and preferences, replays in the same session return the saved outcome. The account keeps applied command IDs for the S06 retention window. A matching envelope replayed through another session can recover the applied target with revisions signed for that session, subject to the normal dependency checks. Reusing an applied ID with different input returns `id_reused`. A Timer write produces a single saved state or preference update under retries. Device writes and browser writes use the same storage and send the usual Timer live events to the account's browser tabs. Members, administrators, and admitted guests can change their own Timer.
 
-For logs the command ID becomes the entry ID. One entry ID creates at most one row per account, including across device sessions. Mobile and browser logs share row creation, default templates and row-added automation delivery.
+For logs the command ID becomes the entry ID. One entry ID creates at most one row per account, including across device sessions. The optional input `runKey` identifies the same run across clients as `sessionStart:trackerId` or `sessionStart:trackerId:focus:round`. A browser state-write suffix does not participate in this key. The server commits the run key with the row and uses the same standard row creation, default templates and row-added automations for all clients. With an explicit `retry: true` in the envelope, a client can reevaluate a known access, lock, deletion or validation refusal using the same command ID and payload. The server preserves an applied replay and still verifies its generation and live access. Database structure locks keep columns and views read-only while rows can still be logged. A device can supply the original `databaseId` to fence logs when a tracker is retargeted.
 
 ### Limits and refusals
 

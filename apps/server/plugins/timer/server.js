@@ -73,25 +73,6 @@ const stateWrite = z.object({
     .max(Number.MAX_SAFE_INTEGER - 1),
   state: stateShape,
 });
-const trackerShape = z.object({
-  name: z.string().trim().min(1).max(100),
-  icon: z.string().trim().max(24).default("⏱️"),
-  databaseId: key,
-  whenProperty: key,
-  durationProperty: key.nullable().default(null),
-  durationUnit: z.enum(["minutes", "hours"]).default("minutes"),
-  commentProperty: key.nullable().default("title"),
-  modeProperty: key.nullable().default(null),
-  pickers: z
-    .array(z.object({ propertyId: key, required: z.boolean().default(false) }))
-    .max(4)
-    .default([]),
-  presets: z.record(key, z.string().max(2000)).default({}),
-  pomodoroLog: z.enum(["session", "focus"]).default("session"),
-  defaultMode: mode.default("pomodoro"),
-  minMinutes: z.number().min(0).max(1440).default(1),
-  maxHours: z.number().min(0.1).max(168).default(8),
-});
 const logShape = z
   .object({
     entryId: z.string().regex(/^[A-Za-z0-9:_-]{1,160}$/),
@@ -109,7 +90,6 @@ const segment = encodeURIComponent;
 const dbPath = (id) => `/databases/${segment(id)}`;
 const editor = (role) => role === "editor" || role === "full";
 const supplied = (value) => value != null && (Array.isArray(value) ? value.length > 0 : typeof value !== "string" || value.trim() !== "");
-const nonPreset = ["title", "file", "created_time", "last_edited_time", "created_by", "last_edited_by", "unique_id", "rollup", "formula"];
 
 export function activate(nibloft) {
   const { userData: data, cells, live } = nibloft;
@@ -152,24 +132,7 @@ export function activate(nibloft) {
   };
 
   function validateTracker(tracker, properties, checkPresets = true) {
-    const has = (id, types) => properties.some((property) => property.id === id && types.includes(property.type));
-    const mapped = [
-      tracker.whenProperty,
-      tracker.durationProperty,
-      tracker.commentProperty === "title" ? null : tracker.commentProperty,
-      tracker.modeProperty,
-      ...tracker.pickers.map((p) => p.propertyId),
-    ].filter(Boolean);
-    if (
-      new Set(mapped).size !== mapped.length ||
-      !properties.some((p) => p.id === tracker.whenProperty && p.type === "date" && p.config.includeTime === true) ||
-      (tracker.durationProperty && !has(tracker.durationProperty, ["number"])) ||
-      (tracker.commentProperty && tracker.commentProperty !== "title" && !has(tracker.commentProperty, ["text"])) ||
-      (tracker.modeProperty && !has(tracker.modeProperty, ["select"])) ||
-      tracker.pickers.some(({ propertyId }) => !has(propertyId, PICKER_TYPES)) ||
-      (checkPresets && Object.keys(tracker.presets).some((id) => !properties.some((property) => property.id === id && !nonPreset.includes(property.type))))
-    )
-      throw invalidColumns();
+    if (!nibloft.timerTracker.columnsValid(tracker, properties, checkPresets)) throw invalidColumns();
   }
 
   function stateAtRevision(user, baseRev) {
@@ -194,10 +157,7 @@ export function activate(nibloft) {
   function transition(user, { baseRev, action, elapsedMs, writeId, latestInstant }) {
     const current = stateAtRevision(user, baseRev);
     if (action === "pause" ? current.status !== "running" : current.status !== "paused") throw fail(400, "timer_input", "badInput");
-    const anchor =
-      action === "pause"
-        ? current.runningSince
-        : Math.max(current.sessionStart, current.pausedAt ?? current.updatedAt);
+    const anchor = action === "pause" ? current.runningSince : Math.max(current.sessionStart, current.pausedAt ?? current.updatedAt);
     const at = anchor + elapsedMs;
     if (at > latestInstant) throw fail(400, "timer_input", "badInput");
     if (action === "pause" && current.mode !== "stopwatch" && remaining(current, at) === 0) throw fail(400, "timer_input", "badInput");
@@ -231,10 +191,12 @@ export function activate(nibloft) {
     return result;
   });
   nibloft.route("GET", "/trackers", ({ user }) => ({ trackers: trackers(user) }));
-  nibloft.route("PUT", "/trackers/:id", async ({ user, params, body }) => {
-    const tracker = { ...parse(trackerShape, body), id: parse(key, params.id) };
+  nibloft.route("PUT", "/trackers/:id", async ({ user, params, body, recheck }) => {
+    const tracker = { ...parse(nibloft.timerTracker.schema, body), id: parse(key, params.id) };
     requireEditor(user, tracker.databaseId);
     validateTracker(tracker, await listColumns(user, tracker.databaseId));
+    recheck?.();
+    requireEditor(user, tracker.databaseId);
     saveTracker(user, tracker);
     live.send(user.id, { kind: "trackers" });
     return { tracker };
@@ -256,7 +218,7 @@ export function activate(nibloft) {
     requireEditor(user, params.id);
     return columnInfo(user, params.id);
   });
-  nibloft.route("POST", "/databases/:id/columns", async ({ user, params, body }) => {
+  nibloft.route("POST", "/databases/:id/columns", async ({ user, params, body, recheck }) => {
     const { durationUnit, whenProperty, durationProperty } = parse(
       z.object({ durationUnit: z.enum(["minutes", "hours"]), whenProperty: key.nullish(), durationProperty: key.nullish() }),
       body,
@@ -264,14 +226,18 @@ export function activate(nibloft) {
     requireEditor(user, params.id);
     const path = dbPath(params.id) + "/properties";
     const properties = await listColumns(user, params.id);
+    const createColumn = (input) => {
+      recheck?.();
+      return api(user, "POST", path, input);
+    };
     const selected = properties.find((p) => p.id === whenProperty && p.type === "date");
     // Preserve an existing date-only column and its cells by adding a separate timestamp column.
     const when =
       (selected?.config.includeTime ? selected : properties.find((p) => p.type === "date" && p.config.includeTime)) ??
-      (await api(user, "POST", path, { type: "date", name: text("when"), config: { includeTime: true } })).property;
+      (await createColumn({ type: "date", name: text("when"), config: { includeTime: true } })).property;
     const duration =
       properties.find((p) => p.type === "number" && (p.id === durationProperty || p.name === text(durationUnit))) ??
-      (await api(user, "POST", path, { type: "number", name: text(durationUnit), config: { decimals: durationUnit === "hours" ? 2 : 0 } })).property;
+      (await createColumn({ type: "number", name: text(durationUnit), config: { decimals: durationUnit === "hours" ? 2 : 0 } })).property;
     return { whenProperty: when.id, durationProperty: duration.id };
   });
 
@@ -376,7 +342,7 @@ export function activate(nibloft) {
       })),
     };
   });
-  nibloft.route("POST", "/trackers/:id/options/:propertyId", async ({ user, params, body }) => {
+  nibloft.route("POST", "/trackers/:id/options/:propertyId", async ({ user, params, body, recheck }) => {
     const input = parse(z.object({ title: z.string().trim().min(1).max(500), fields: fields.default({}) }), body);
     const { property, earlier } = await pickerContext(user, params);
     if (property.type !== "relation" || !property.config.databaseId) throw missing();
@@ -387,6 +353,8 @@ export function activate(nibloft) {
     for (const { picker, via } of dependencies(user, earlier, columns)) {
       if (Array.isArray(input.fields[picker]) && input.fields[picker].length) values[via] = input.fields[picker];
     }
+    recheck?.();
+    trackerFor(user, params.id);
     const { row } = await api(user, "POST", `${dbPath(target)}/rows`, { title: input.title, values, templateId: null });
     return { option: { id: row.id, title: row.title } };
   });
@@ -425,7 +393,20 @@ export function activate(nibloft) {
 
   const logged = (user) => data.get(user.id, "logged") ?? [];
   function rememberLog(user, record) {
-    data.set(user.id, "logged", [...logged(user).filter(({ entryId }) => entryId !== record.entryId).slice(-199), record]);
+    data.set(user.id, "logged", [
+      ...logged(user)
+        .filter(({ entryId }) => entryId !== record.entryId)
+        .slice(-199),
+      record,
+    ]);
+  }
+  function prepareLog(user, body, columns) {
+    const entry = parse(logShape, body);
+    const tracker = trackerFor(user, entry.trackerId);
+    if (!isLongEnough(entry, tracker)) throw fail(422, "timer_short", "shortLog");
+    const properties = columns(tracker.databaseId);
+    validateTracker(tracker, properties, false);
+    return { ...entryValues(user, entry, tracker, properties), entryId: entry.entryId, trackerId: tracker.id, databaseId: tracker.databaseId };
   }
   nibloft.registerMobileTimer?.({
     state: timer,
@@ -433,54 +414,53 @@ export function activate(nibloft) {
     transition,
     preferences: prefs,
     writePreferences,
-    prepareLog(user, body, columns) {
-      const entry = parse(logShape, body);
-      const tracker = trackerFor(user, entry.trackerId);
-      if (!isLongEnough(entry, tracker)) throw fail(422, "timer_short", "shortLog");
-      const properties = columns(tracker.databaseId);
-      validateTracker(tracker, properties, false);
-      return { ...entryValues(user, entry, tracker, properties), entryId: entry.entryId, trackerId: tracker.id, databaseId: tracker.databaseId };
-    },
+    prepareLog,
     rememberLog,
+    trackerDatabase: (user, trackerId) => trackers(user).find(({ id }) => id === trackerId)?.databaseId,
+    findLog: (user, entryId, run) =>
+      logged(user).find((record) => record.entryId === entryId || (run && nibloft.timerTracker.readRunKey(record.entryId, record.trackerId, true) === run)),
   });
-  // Serialize writes per person. Two tabs and offline replays must not both create the same row.
-  const logWrites = new Map();
-  function writeLog(user, write) {
-    const done = (logWrites.get(user.id) ?? Promise.resolve()).catch(() => {}).then(write);
-    logWrites.set(user.id, done);
-    return done.finally(() => {
-      if (logWrites.get(user.id) === done) logWrites.delete(user.id);
-    });
-  }
-  nibloft.route("POST", "/log", ({ user, body }) => {
-    const entry = parse(logShape, body);
-    return writeLog(user, async () => {
-      const previous = logged(user).find(({ entryId }) => entryId === entry.entryId);
-      if (previous) {
-        requireEditor(user, previous.databaseId);
-        return { rowId: previous.rowId };
-      }
-      const tracker = trackerFor(user, entry.trackerId);
-      if (!isLongEnough(entry, tracker)) throw fail(422, "timer_short", "shortLog");
-      const properties = await listColumns(user, tracker.databaseId);
-      validateTracker(tracker, properties, false);
-      const { title, values } = entryValues(user, entry, tracker, properties);
-      const { row } = await api(user, "POST", `${dbPath(tracker.databaseId)}/rows`, { title, values });
-      rememberLog(user, { entryId: entry.entryId, rowId: row.id, trackerId: tracker.id, databaseId: tracker.databaseId });
-      live.send(user.id, { kind: "log", trackerId: tracker.id });
-      return { rowId: row.id };
-    });
+
+  nibloft.route("POST", "/log", ({ user, body }) => nibloft.writeTimerLog(user.id, parse(logShape, body)));
+  nibloft.route("DELETE", "/log/:rowId", async ({ user, params, query }) => {
+    const record = logged(user).find(({ rowId, trackerId }) => rowId === params.rowId && trackerId === query.trackerId);
+    if (!record) throw missing();
+    requireEditor(user, record.databaseId);
+    if (nibloft.pages.role(user.id, params.rowId)) await api(user, "POST", `${dbPath(record.databaseId)}/rows/delete`, { ids: [params.rowId] });
+    live.send(user.id, { kind: "log", trackerId: record.trackerId });
+    return { ok: true };
   });
-  nibloft.route("DELETE", "/log/:rowId", ({ user, params, query }) =>
-    writeLog(user, async () => {
-      const record = logged(user).find(({ rowId, trackerId }) => rowId === params.rowId && trackerId === query.trackerId);
-      if (!record) throw missing();
-      requireEditor(user, record.databaseId);
-      if (nibloft.pages.role(user.id, params.rowId)) await api(user, "POST", `${dbPath(record.databaseId)}/rows/delete`, { ids: [params.rowId] });
-      live.send(user.id, { kind: "log", trackerId: record.trackerId });
-      return { ok: true };
-    }),
-  );
+
+  nibloft.route("GET", "/trackers/:id/history", async ({ user, params }) => {
+    const tracker = trackerFor(user, params.id);
+    const entries = [];
+    for (const record of logged(user).slice().reverse()) {
+      const rowRole = nibloft.pages.role(user.id, record.rowId);
+      if (record.trackerId !== tracker.id || !editor(nibloft.pages.role(user.id, record.databaseId)) || !rowRole) continue;
+      const result = await api(user, "GET", `${dbPath(record.databaseId)}/rows/${segment(record.rowId)}`).catch((error) => {
+        if (error.statusCode !== 404 && error.statusCode !== 403) throw error;
+      });
+      if (!result?.row) continue;
+      const { row } = result;
+      const amount = row.values[tracker.durationProperty];
+      const range = row.values[tracker.whenProperty];
+      entries.push({
+        id: row.id,
+        title: row.title,
+        createdAt: row.createdAt,
+        start: range?.start ?? null,
+        end: range?.end ?? null,
+        minutes:
+          typeof amount === "number"
+            ? amount * (tracker.durationUnit === "hours" ? 60 : 1)
+            : range?.start && range?.end
+              ? Math.max(0, (Date.parse(range.end + "Z") - Date.parse(range.start + "Z")) / MINUTE)
+              : null,
+        canDelete: editor(rowRole),
+      });
+    }
+    return { entries };
+  });
 
   nibloft.route("GET", "/trackers/:id/totals", async ({ user, params, query }) => {
     const tracker = trackerFor(user, params.id);
@@ -516,16 +496,25 @@ export function activate(nibloft) {
     return { today: todayMinutes, week };
   });
 
-  nibloft.route("POST", "/templates/:kind", async ({ user, params, body }) => {
+  nibloft.route("GET", "/template-spaces", async ({ user }) => {
+    if (user.role === "guest") return { workspaces: [] };
+    const { workspaces } = await api(user, "GET", "/workspaces");
+    return { workspaces: workspaces.filter(({ role }) => role === "owner" || role === "editor") };
+  });
+  nibloft.route("POST", "/templates/:kind", async ({ user, params, body, recheck }) => {
     const kind = parse(z.enum(["study", "work"]), params.kind);
     const { workspaceId } = parse(z.object({ workspaceId: key }), body);
     if (user.role === "guest") throw fail(403, "timer_access", "noAccess");
-    const call = (method, path, values) => api(user, method, path, values);
+    const call = (method, path, values) => {
+      if (method !== "DELETE") recheck?.();
+      return api(user, method, path, values);
+    };
     const result = await makeTemplate(call, text, kind, workspaceId);
     try {
+      recheck?.();
       saveTracker(user, result.tracker);
     } catch (error) {
-      await call("DELETE", `/pages/${result.pageId}`).catch(() => {});
+      await api(user, "DELETE", `/pages/${result.pageId}`).catch(() => {});
       throw error;
     }
     live.send(user.id, { kind: "trackers" });

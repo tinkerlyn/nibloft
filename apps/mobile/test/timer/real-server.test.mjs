@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -8,6 +10,9 @@ import { Client, inviteUser } from "../../../server/test/helpers.ts";
 import { AccountRecovery } from "../../src/account/recovery/flow";
 import { ConnectionClient } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
+import { DatabaseReplica } from "../../src/database/model/replica";
+import { databaseTransport } from "../../src/database/model/wire";
+import { TrackingRemote } from "../../src/plugins/timer/tracking/remote";
 import { badgeCount } from "../../src/plugins/timer/core/alerts";
 import { TimerController } from "../../src/plugins/timer/core/controller";
 import { observeTimerCapability, refreshAccountTimer } from "../../src/plugins/timer/core/remote";
@@ -91,7 +96,7 @@ async function fixture({ legacy = false } = {}) {
         delete descriptor.operations.personal.timerSync;
         return { ...response, body: JSON.stringify(descriptor) };
       }
-      if (/\/personal\/timer\/(start|stop|pause|resume|prefs)$/.test(path)) {
+      if (/\/personal\/timer\/(start|stop|pause|resume|prefs|log)$/.test(path)) {
         const route = path.split("/").at(-1);
         commands.push({ route, bytes: request.body, command: JSON.parse(request.body).command, outcome: JSON.parse(response.body).outcomes[0] });
         if (route === lose) {
@@ -126,9 +131,10 @@ async function fixture({ legacy = false } = {}) {
     completeTimerAlert: vi.fn(async () => true),
   };
   const completion = vi.fn();
-  const open = async (id = identity, foreground = true) => {
-    const replica = await replicaManager.open(partition(id));
-    const transport = connectionTransport(connection, id);
+  const open = async (id = identity, foreground = true, manager = replicaManager, client = connection) => {
+    await client.initialize();
+    const replica = await manager.open(partition(id));
+    const transport = connectionTransport(client, id);
     const engine = SyncEngine.open(replica, {
       transport,
       randomBytes,
@@ -153,7 +159,8 @@ async function fixture({ legacy = false } = {}) {
       }
       throw new Error("The Timer queue did not drain.");
     };
-    return { replica, timer, engine, transport, close, sync };
+    const tracking = new TrackingRemote(replica, client, id, engine);
+    return { replica, timer, engine, transport, tracking, close, sync, client };
   };
   const state = async () => ok(await browser.get(api + "/state")).state;
   const prefs = async () => ok(await browser.get(api + "/prefs")).prefs;
@@ -171,8 +178,32 @@ async function fixture({ legacy = false } = {}) {
     partition,
     prefs,
     replicaManager,
+    dir,
     setPrefs,
     setState,
+    async secondDevice() {
+      const credentials = new Map();
+      let saved = { profiles: [], accounts: [] };
+      const client = new ConnectionClient({
+        ...deps,
+        vault: {
+          ...deps.vault,
+          loadCatalog: async () => structuredClone(saved),
+          saveCatalog: async (value) => {
+            saved = structuredClone(value);
+          },
+          read: async (key) => structuredClone(credentials.get(key) ?? null),
+          write: async (key, value) => credentials.set(key, structuredClone(value)),
+          remove: async (key) => credentials.delete(key),
+        },
+      });
+      const profile = await client.connectServer(instance.issuer);
+      const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+      const id = await client.completeAuthorization(handle, await instance.approve(authorizeUrl, browser.cookie));
+      const root = makeTestTempDir("nibloft-second-timer-");
+      cleanup.push(() => removeTestTempDir(root));
+      return open(id, true, new ReplicaManager(nodeSql, nodeFiles(root)), client);
+    },
     signIn,
     state,
     stream,
@@ -952,3 +983,524 @@ it("does not dispatch a Timer action held after the planner read it", async () =
   expect(dispatch).toEqual([]);
   expect(await d.engine.readNotSent()).toMatchObject([{ reason: "timer_unavailable" }]);
 }, 60_000);
+
+async function crashAtClaim(f) {
+  const runner = fileURLToPath(new URL("tracking-crash-runner.ts", import.meta.url));
+  const tsx = fileURLToPath(new URL("../../../server/node_modules/tsx/dist/cli.mjs", import.meta.url));
+  const result = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [tsx, runner, f.dir, JSON.stringify(f.partition(f.identity)), JSON.stringify(f.clock())], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stderr });
+    });
+  });
+  expect(result.stderr).toContain("Timer claim written in transaction");
+  expect(result.signal === "SIGKILL" || result.code === 137, result.stderr).toBe(true);
+}
+
+async function trackerFixture(f, defaultMode = "countdown", settings = {}) {
+  const workspaceId = await f.browser.personalWorkspace();
+  const database = ok(await f.browser.post("/api/databases", { workspaceId, title: "Time log" })).database;
+  const whenProperty = ok(
+    await f.browser.post(`/api/databases/${database.id}/properties`, {
+      name: "When",
+      type: "date",
+      config: { includeTime: true },
+    }),
+  ).property.id;
+  const durationProperty = ok(
+    await f.browser.post(`/api/databases/${database.id}/properties`, {
+      name: "Minutes",
+      type: "number",
+    }),
+  ).property.id;
+  const { tracker } = ok(
+    await f.browser.put(api + "/trackers/work", {
+      name: "Work",
+      databaseId: database.id,
+      whenProperty,
+      durationProperty,
+      defaultMode,
+      minMinutes: 0,
+      pomodoroLog: "focus",
+      ...settings,
+    }),
+  );
+  await f.setPrefs({ durations: { countdown: 1, focus: 1 } });
+  return tracker;
+}
+
+const startTracked = (device, tracker) => device.timer.command({ startTracker: { id: tracker.id, fields: {}, comment: "Tracked run" } });
+const logRequests = (f) => f.commands.filter(({ route }) => route === "log");
+const rows = async (f, id) => ok(await f.browser.get(`/api/databases/${id}`)).database.rows;
+const claims = (d) => d.replica.read("SELECT run_key, command_id FROM timer_log_claims");
+async function readyTracking(d) {
+  await d.sync();
+  await d.tracking.refresh();
+}
+
+it("completes fully offline, relaunches, retries a lost reply using the same ID, and syncs one normal database row", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f);
+  let d = await f.open();
+  await readyTracking(d);
+  f.offline(true);
+  await startTracked(d, tracker);
+  await d.close();
+  f.advance(web.MINUTE + 1_000);
+  await crashAtClaim(f);
+  f.restartConnection();
+  d = await f.open();
+  expect(d.timer.getSnapshot().state.status).toBe("idle");
+  const [claim] = await claims(d);
+  expect(claim).toBeDefined();
+  expect(await d.replica.read("SELECT id FROM sync_outbox WHERE json_extract(command, '$.type') = 'timer.log'")).toEqual([{ id: claim.command_id }]);
+  expect(await rows(f, tracker.databaseId)).toHaveLength(0);
+  f.offline(false);
+  f.advanceRetry();
+  f.loseReply("log");
+  expect((await d.engine.sync()).phase).toBe("retry");
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+  await d.close();
+  f.restartConnection();
+  f.advanceRetry();
+  d = await f.open();
+  await d.sync();
+  const attempts = logRequests(f);
+  expect(attempts.map(({ command }) => command.id)).toEqual([claim.command_id, claim.command_id]);
+  expect(attempts[0].bytes).toBe(attempts[1].bytes);
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+  expect(await d.engine.readNotSent()).toEqual([]);
+  const db = new DatabaseReplica(d.replica, databaseTransport(d.client, f.identity));
+  const selection = { databaseId: tracker.databaseId };
+  await db.follow(selection);
+  expect(await db.refresh(selection)).toBe("current");
+  const [row] = await rows(f, tracker.databaseId);
+  expect(await d.replica.read("SELECT subject FROM database_frames WHERE kind = 'row'")).toEqual([{ subject: row.id }]);
+  await d.tracking.history(tracker.id);
+  const cached = await d.tracking.read(tracker.id);
+  expect(cached.history.value).toMatchObject({ entries: [{ id: row.id, minutes: 1 }] });
+  f.offline(true);
+  await expect(d.tracking.removeEntry(tracker.id, row.id)).rejects.toMatchObject({ code: "offline" });
+  expect((await d.tracking.read(tracker.id)).history).toEqual(cached.history);
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+}, 60_000);
+
+it.each(["browser-first", "ipad-first"])(
+  "merges one run from two iPads and an open browser when %s",
+  async (order) => {
+    const f = await fixture();
+    const tracker = await trackerFixture(f);
+    const primary = await f.open();
+    const second = await f.secondDevice();
+    await readyTracking(primary);
+    await startTracked(primary, tracker);
+    await primary.sync();
+    await readyTracking(second);
+    const running = await f.state();
+    const boundary = running.sessionStart + web.MINUTE;
+    const browserLog = () => {
+      const { entry } = web.stop(running, boundary, tracker);
+      return f.browser.post(api + "/log", {
+        ...entry,
+        entryId: entry.entryId + ":browser-write",
+        start: web.localTime(entry.start),
+        end: web.localTime(Math.ceil(entry.end / web.MINUTE) * web.MINUTE),
+        now: web.localTime(entry.end),
+      });
+    };
+    f.offline(true);
+    f.advance(boundary - primary.timer.getSnapshot().sync.clock.serverMs + 1_500);
+    await primary.timer.refresh();
+    await second.timer.refresh();
+    const [a] = await claims(primary);
+    const [b] = await claims(second);
+    expect(a.run_key).toBe(b.run_key);
+    expect(a.command_id).not.toBe(b.command_id);
+    if (order === "browser-first") ok(await browserLog());
+    f.offline(false);
+    f.advanceRetry();
+    await primary.sync();
+    await second.sync();
+    if (order === "ipad-first") ok(await browserLog());
+    expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+    expect(logRequests(f).filter(({ outcome }) => outcome.outcome === "applied")).toHaveLength(2);
+    expect(await primary.engine.readNotSent()).toEqual([]);
+    expect(await second.engine.readNotSent()).toEqual([]);
+  },
+  60_000,
+);
+
+it.each(["before-send", "lost-reply"])(
+  "keeps the fixed claim on a new login %s",
+  async (when) => {
+    const f = await fixture();
+    const tracker = await trackerFixture(f, "stopwatch");
+    const d = await f.open();
+    await readyTracking(d);
+    await startTracked(d, tracker);
+    await d.sync();
+    f.advance(60_000);
+    await d.timer.command("stop");
+    const [claim] = await claims(d);
+    if (when === "lost-reply") {
+      f.loseReply("log");
+      expect((await d.engine.sync()).phase).toBe("retry");
+    }
+    const recovery = recoveryFor(f);
+    d.engine.freeze();
+    await recovery.begin("session_expired", d.replica);
+    await f.signIn();
+    f.advanceRetry();
+    expect(await recovery.resumeAfterSignIn(f.partition(f.identity), d.engine)).toBe(true);
+    await d.sync();
+    expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+    expect(logRequests(f).map(({ command }) => command.id)).toEqual(when === "before-send" ? [claim.command_id] : [claim.command_id, claim.command_id]);
+    expect(await d.engine.readNotSent()).toEqual([]);
+  },
+  60_000,
+);
+
+it.each([false, true])(
+  "holds the original command after a generation change (possibly sent: %s)",
+  async (sent) => {
+    const f = await fixture();
+    const tracker = await trackerFixture(f, "stopwatch");
+    const d = await f.open();
+    await readyTracking(d);
+    await startTracked(d, tracker);
+    await d.sync();
+    f.advance(60_000);
+    await d.timer.command("stop");
+    if (sent) {
+      f.loseReply("log");
+      expect((await d.engine.sync()).phase).toBe("retry");
+    }
+    const [claim] = await claims(d);
+    const sqlite = f.instance.app.db.$client;
+    sqlite.prepare("UPDATE sync_instance SET rotate_on_start = 1").run();
+    startMobileGeneration(sqlite, join(f.instance.dataDir, "nibloft.db"));
+    f.advanceRetry();
+    await d.sync();
+    const held = (await d.engine.readNotSent()).find(({ command }) => command.type === "timer.log");
+    expect(held).toMatchObject({
+      command: { id: claim.command_id, type: "timer.log" },
+      reason: sent ? "delivery_unconfirmed_after_reset" : "timer_log_generation_changed",
+    });
+    expect(logRequests(f)).toHaveLength(Number(sent));
+    expect(await rows(f, tracker.databaseId)).toHaveLength(Number(sent));
+    expect((await d.tracking.read(tracker.id)).list).toBeUndefined();
+  },
+  60_000,
+);
+
+it.each([false, true])(
+  "can explicitly save an unsent log after restore when a browser row survived: %s",
+  async (survived) => {
+    const f = await fixture();
+    const tracker = await trackerFixture(f, "stopwatch");
+    const d = await f.open();
+    await readyTracking(d);
+    await startTracked(d, tracker);
+    await d.sync();
+    f.advance(60_000);
+    await d.timer.command("stop");
+    const [claim] = await claims(d);
+
+    const running = await f.state();
+    const { entry } = web.stop(running, running.sessionStart + web.MINUTE, tracker);
+    const earlier = survived
+      ? ok(
+          await f.browser.post(api + "/log", {
+            ...entry,
+            entryId: claim.run_key + ":browser",
+            start: web.localTime(entry.start),
+            end: web.localTime(entry.end),
+            now: web.localTime(entry.end),
+            comment: "Retained browser log",
+          }),
+        )
+      : undefined;
+    const sqlite = f.instance.app.db.$client;
+    sqlite.prepare("UPDATE sync_instance SET rotate_on_start = 1").run();
+    startMobileGeneration(sqlite, join(f.instance.dataDir, "nibloft.db"));
+    f.advanceRetry();
+    await d.sync();
+    const held = (await d.engine.readNotSent()).find(({ command }) => command.type === "timer.log");
+    expect(held).toMatchObject({ command: { id: claim.command_id }, reason: "timer_log_generation_changed" });
+    await d.tracking.refresh();
+    await d.sync();
+    expect(logRequests(f)).toHaveLength(0);
+    await d.engine.resubmitNotSent(claim.command_id);
+    await d.sync();
+    expect(logRequests(f).map(({ command }) => command.id)).toEqual([claim.command_id]);
+    const hits = await rows(f, tracker.databaseId);
+    expect(hits).toHaveLength(1);
+    if (earlier) expect(hits[0]).toMatchObject({ id: earlier.rowId, title: "Retained browser log" });
+  },
+  60_000,
+);
+
+it("allows browser and iPad logs when the database structure is locked", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "stopwatch");
+  const d = await f.open();
+  await readyTracking(d);
+  ok(await f.browser.patch(`/api/pages/${tracker.databaseId}`, { locked: true }));
+  await d.sync();
+  const browser = ok(
+    await f.browser.post(api + "/log", {
+      entryId: "1765184400000:work:tab",
+      trackerId: "work",
+      mode: "stopwatch",
+      start: "2026-12-08T09:00",
+      end: "2026-12-08T09:25",
+      focusMs: 25 * 60_000,
+    }),
+  );
+  await startTracked(d, tracker);
+  await d.sync();
+  f.advance(60_000);
+  await d.timer.command("stop");
+  await d.sync();
+  const logged = await rows(f, tracker.databaseId);
+  expect(logged).toHaveLength(2);
+  expect(logRequests(f)[0].outcome.outcome).toBe("applied");
+  expect(await d.engine.readNotSent()).toEqual([]);
+  await d.tracking.removeEntry(tracker.id, browser.rowId);
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+  expect((await d.tracking.read(tracker.id)).history.value.entries).toHaveLength(1);
+}, 60_000);
+
+it("manages only the account's trackers, validates mapped columns, and blocks viewers and guest templates", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f);
+  const primary = await f.open();
+  await readyTracking(primary);
+  await primary.tracking.save({ ...tracker, name: "Renamed" });
+  expect((await primary.tracking.read()).list.value.trackers[0].name).toBe("Renamed");
+  const invalid = { ...tracker, durationProperty: tracker.whenProperty, name: "Invalid" };
+  await expect(primary.tracking.save(invalid)).rejects.toMatchObject({ details: { serverCode: "timer_columns" } });
+  const apiPath = "/api/mobile/v1/personal/timer";
+  const request = (who, suffix, method = "GET", body) =>
+    f
+      .connection()
+      .forAccount(who)
+      .request(apiPath + suffix, { method, body });
+  await expect(request(f.identity, "/trackers/" + tracker.id, "PUT", invalid)).rejects.toMatchObject({ details: { serverCode: "timer_columns" } });
+
+  const member = await inviteUser(f.instance.app, f.browser, { name: "Viewer", email: "track-viewer@example.test", password: "test-password" });
+  const memberId = await member.id();
+  ok(await f.browser.put(`/api/pages/${tracker.databaseId}/shares`, { userId: memberId, role: "viewer" }));
+  const other = await f.signIn(member);
+  expect((await request(other, "/trackers")).data.trackers).toEqual([]);
+  await expect(request(other, "/trackers/" + tracker.id, "PUT", tracker)).rejects.toMatchObject({ details: { status: 403 } });
+  await expect(request(other, "/trackers/" + tracker.id + "/history")).rejects.toMatchObject({ details: { status: 404 } });
+
+  f.instance.app.db.$client.prepare("UPDATE users SET role = 'guest' WHERE id = ?").run(memberId);
+  expect((await request(other, "/template-spaces")).data.workspaces).toEqual([]);
+  await expect(request(other, "/templates/study", "POST", { workspaceId: await f.browser.personalWorkspace() })).rejects.toMatchObject({
+    details: { status: 403, serverCode: "timer_access" },
+  });
+  const workspaceId = await f.browser.personalWorkspace();
+  await primary.tracking.template("study", workspaceId);
+  expect((await primary.tracking.read()).list.value.trackers.map(({ name }) => name)).toEqual(expect.arrayContaining(["Renamed", "Study sessions"]));
+  await primary.tracking.remove(tracker.id);
+  expect((await primary.tracking.read()).list.value.trackers.find(({ id }) => id === tracker.id)).toBeUndefined();
+}, 60_000);
+
+it("skips a focus phase on the iPad and holds a single entry until save is confirmed", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "pomodoro");
+  await f.setPrefs({ askBeforeSaving: true });
+  const d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  f.advance(12_000);
+  await d.timer.command("skip");
+  await d.sync();
+  expect(d.timer.getSnapshot().state.phase).toBe("short");
+  const [claim] = await claims(d);
+  expect(claim.run_key).toMatch(/:work:focus:1$/);
+  expect(await d.engine.readNotSent()).toContainEqual(expect.objectContaining({ reason: "timer_log_review" }));
+  expect(logRequests(f)).toHaveLength(0);
+  await d.engine.resubmitNotSent(claim.command_id);
+  await d.sync();
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+}, 60_000);
+
+it("holds an already claimed log when the tracker is retargeted and allows discarding it", async () => {
+  const f = await fixture();
+  const original = await trackerFixture(f, "stopwatch");
+  const d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, original);
+  await d.sync();
+  f.advance(60_000);
+  await d.timer.command("stop");
+  const [claim] = await claims(d);
+  const target = await trackerFixture(f, "stopwatch");
+  expect(target.databaseId).not.toBe(original.databaseId);
+  await d.sync();
+  expect(await d.engine.readNotSent()).toContainEqual(
+    expect.objectContaining({
+      command: expect.objectContaining({ type: "timer.log", id: claim.command_id }),
+      reason: "definition_edited",
+    }),
+  );
+  expect(await rows(f, original.databaseId)).toHaveLength(0);
+  expect(await rows(f, target.databaseId)).toHaveLength(0);
+  const held = (await d.engine.readNotSent()).find(({ command }) => command.id === claim.command_id);
+  expect(describeNotSent(held, {}, (key) => key)).toMatchObject({
+    title: "Work",
+    copyText: expect.stringContaining("mobileTracker.logDuration"),
+    canRetry: false,
+    message: "mobileTracker.logRetargeted",
+  });
+  await expect(d.engine.resubmitNotSent(claim.command_id)).rejects.toThrow("cannot be retried");
+  expect(await d.engine.discardNotSent(claim.command_id)).toBe(true);
+  expect(await d.engine.readNotSent()).toEqual([]);
+  expect(await claims(d)).toEqual([claim]);
+}, 60_000);
+
+it.each([
+  ["stopwatch", "discarded"],
+  ["countdown", "too short"],
+  ["pomodoro", "discarded"],
+  ["countdown", "saved after reconnect"],
+  ["pomodoro", "saved before reconnect"],
+])(
+  "does not log a phantom %s run when the browser's earlier stop was %s",
+  async (mode, choice) => {
+    const f = await fixture();
+    const tracker = await trackerFixture(f, mode, { minMinutes: choice === "too short" ? 1 : 0 });
+    if (choice === "discarded") await f.setPrefs({ askBeforeSaving: true });
+    if (mode === "pomodoro") await f.setPrefs({ autoStartFocus: true, durations: { short: 1 } });
+    const d = await f.open();
+    await readyTracking(d);
+    await startTracked(d, tracker);
+    await d.sync();
+
+    f.offline(true);
+    const running = await f.state();
+    const { entry, state } = web.stop(running, running.sessionStart + 25_000, tracker);
+    await f.setState(state, running.rev);
+    const saveBrowser = () =>
+      f.browser.post(api + "/log", {
+        ...entry,
+        entryId: entry.entryId + ":browser",
+        start: web.localTime(entry.start),
+        end: web.localTime(Math.ceil(entry.end / web.MINUTE) * web.MINUTE),
+        now: web.localTime(entry.end),
+        comment: "Confirmed short run",
+      });
+    if (choice === "too short") expect(web.isLongEnough(entry, tracker)).toBe(false);
+    const before = choice === "saved before reconnect" ? ok(await saveBrowser()) : undefined;
+    f.advance(mode === "pomodoro" ? 3.5 * web.MINUTE : web.MINUTE + 1_500);
+    if (mode === "stopwatch") await d.timer.command("stop");
+    else await d.timer.refresh();
+    expect(await claims(d)).toHaveLength(mode === "pomodoro" ? 2 : 1);
+
+    f.offline(false);
+    f.advanceRetry();
+    await d.sync();
+    expect(logRequests(f)).toHaveLength(0);
+    expect(await rows(f, tracker.databaseId)).toHaveLength(before ? 1 : 0);
+    const held = (await d.engine.readNotSent()).filter(({ command }) => command.type === "timer.log");
+    expect(held).toHaveLength(mode === "pomodoro" ? 2 : 1);
+    for (const record of held) {
+      expect(record.reason).toBe("dependency_failed");
+      expect(describeNotSent(record, {}, (key) => key)).toMatchObject({ canRetry: false, message: "mobileTracker.logSessionChanged" });
+      await expect(d.engine.resubmitNotSent(record.command.id)).rejects.toThrow("cannot be retried");
+    }
+    if (choice.startsWith("saved")) {
+      const saved = before ?? ok(await saveBrowser());
+      const [row] = await rows(f, tracker.databaseId);
+      expect(row).toMatchObject({ id: saved.rowId, title: "Confirmed short run", values: { [tracker.durationProperty]: 0.42 } });
+    }
+  },
+  60_000,
+);
+
+it("RS1 two iPads and the browser correct the same run after a browser pause/resume: one row", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f);
+  const primary = await f.open();
+  const second = await f.secondDevice();
+  await readyTracking(primary);
+  await startTracked(primary, tracker);
+  await primary.sync();
+  await readyTracking(second);
+  const running = await f.state();
+  f.offline(true);
+  const paused = await f.setState(web.pause(running, running.sessionStart + 10_000), running.rev);
+  const resumed = await f.setState(web.resume(paused, running.sessionStart + 30_000), paused.rev);
+  const boundary = running.sessionStart + web.MINUTE;
+  f.advance(boundary - primary.timer.getSnapshot().sync.clock.serverMs + 1_500);
+  await primary.timer.refresh();
+  await second.timer.refresh();
+  expect((await claims(primary)).length).toBe(1);
+  expect((await claims(second)).length).toBe(1);
+  f.offline(false);
+  f.advanceRetry();
+  await primary.sync();
+  await second.sync();
+  expect(await claims(primary)).toEqual([]);
+  expect(await claims(second)).toEqual([]);
+  f.advance(21_000);
+  await primary.timer.refresh();
+  await second.timer.refresh();
+  f.advanceRetry();
+  await primary.sync();
+  await second.sync();
+  await primary.sync();
+  await second.sync();
+  const { entry } = web.stop(resumed, resumed.runningSince + web.MINUTE - 10_000, tracker);
+  ok(
+    await f.browser.post(api + "/log", {
+      ...entry,
+      entryId: entry.entryId + ":browser-write",
+      start: web.localTime(entry.start),
+      end: web.localTime(Math.ceil(entry.end / web.MINUTE) * web.MINUTE),
+      now: web.localTime(entry.end),
+    }),
+  );
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+}, 120_000);
+
+it("RS2 a browser-created tracker missing from the iPad's cached list: the accepted end gets a row", async () => {
+  const f = await fixture();
+  const d = await f.open();
+  await readyTracking(d); // list fetched before the tracker exists
+  const tracker = await trackerFixture(f);
+  const now = d.timer.getSnapshot().sync.clock.serverMs;
+  await f.setState(
+    web.start(
+      { ...web.initialState({ ...web.defaults.durations, countdown: 1, focus: 1 }), mode: "countdown", trackerId: tracker.id, fields: {}, comment: "" },
+      now,
+    ),
+  );
+  await d.sync();
+  expect(d.timer.getSnapshot().state).toMatchObject({ status: "running", trackerId: tracker.id });
+  cleanup.push(d.tracking.watchPendingLogs());
+  f.advance(web.MINUTE + 1_500);
+  await d.timer.refresh();
+  f.advanceRetry();
+  await d.sync();
+  expect((await f.state()).status).toBe("idle"); // the server accepted the iPad's end of the session
+  // The pending observation wakes the same refresh watcher used by the Timer provider.
+  await vi.waitFor(async () => expect(await rows(f, tracker.databaseId)).toHaveLength(1), { timeout: 15_000 });
+  await d.sync();
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+  expect(logRequests(f)).toHaveLength(1);
+  expect((await d.engine.readNotSent()).filter(({ command }) => command.type === "timer.log")).toEqual([]);
+}, 120_000);

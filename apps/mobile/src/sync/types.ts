@@ -73,6 +73,7 @@ export type NotSent = {
   reason: string;
   outcome: MobileCommandOutcome | null;
   values: EditComparison;
+  timerLog?: TimerEffect["log"];
   currentTaskText?: string;
   taskDates?: { intended: string | null; current: string | null; repeated: boolean };
   personal?: LocalEffect["personal"];
@@ -99,7 +100,10 @@ export interface SyncTransport {
     session: string,
     guard: Pick<RequestOptions, "signal" | "beforeSend">,
   ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
-  timerCommand?(input: { incarnation: string; command: TimerCommand }, session: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
+  timerCommand?(
+    input: { incarnation: string; command: TimerCommand; retry?: true },
+    session: string,
+  ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarProjection?(): boolean;
   supportsSidebarCommands?(): boolean;
   supportsPropertyCommands?(): boolean;

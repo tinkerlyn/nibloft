@@ -137,7 +137,7 @@ export type MobilePersonalCommand = z.infer<typeof mobilePersonalCommandSchema>;
 export const mobileTimerRequest = {
   start: z.strictObject({ incarnation, command: timerStart }),
   stop: z.strictObject({ incarnation, command: timerStop }),
-  log: z.strictObject({ incarnation, command: timerLog }),
+  log: z.strictObject({ incarnation, command: timerLog, retry: z.literal(true).optional() }),
   pause: z.strictObject({ incarnation, command: timerPause }),
   resume: z.strictObject({ incarnation, command: timerResume }),
   prefs: z.strictObject({ incarnation, command: timerPrefs }),

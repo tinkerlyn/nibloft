@@ -1,3 +1,4 @@
+import type { ClaimTimerLog } from "../../plugins/timer/tracking/journal";
 import { ConnectionError } from "../../connection/errors";
 import { applyTimerFrame, changeTimerCapability, readTimer } from "../../plugins/timer/core/store";
 import { MOBILE_PERSONAL_FRAME_MAX, type MobilePersonalFrame } from "../../reuse/personal";
@@ -64,6 +65,7 @@ export class PersonalReplica {
     private readonly transport: PersonalTransport,
     private readonly active: () => boolean,
     private readonly now = Date.now,
+    private readonly claimTimerLog?: ClaimTimerLog,
   ) {}
 
   subscribe = (listener: () => void) =>
@@ -201,6 +203,7 @@ export class PersonalReplica {
       kept.add(key);
     }
     const active = this.active;
+    const claim = this.transport.support().timerTracking ? this.claimTimerLog : undefined;
     const timerKey = frameKey({ kind: "timer", id: "timer" });
     const previousTimer = previous.find((frame) => frame.kind === "timer");
     const timerFrame = upserts.get(timerKey) ?? (kept.has(timerKey) ? previousTimer : undefined);
@@ -209,7 +212,7 @@ export class PersonalReplica {
     await this.replica.write(function* (tx) {
       yield* assertPersonalContext(tx, context, active);
       yield* writePersonalBatch(tx, { session, cursor: page.cursor, limited, fetchedAt, tasksTruncated }, state, removed, [...upserts.values()]);
-      if (timerFrame?.kind === "timer" && timerClock) yield* applyTimerFrame(tx, timerFrame, context, timerClock);
+      if (timerFrame?.kind === "timer" && timerClock) yield* applyTimerFrame(tx, timerFrame, context, timerClock, claim);
       else if (timer || previousTimer || !state) {
         const current = yield* readTimer(tx);
         if (current.synced) yield* changeTimerCapability(tx, current, false, Boolean(timer));

@@ -24,7 +24,18 @@ export const mobileOperationsSchema = z.object({
   database: z.object({ projection: flag, deltas: flag }).optional(),
   surfaces: z.object({ read: flag, commands: flag }).optional(),
   personal: z
-    .object({ tasks: flag, reminders: flag, comments: flag, commentPages: flag, commentWrites: flag, notifications: flag, timer: flag, timerSync: flag, reminderBadge: flag })
+    .object({
+      tasks: flag,
+      reminders: flag,
+      comments: flag,
+      commentPages: flag,
+      commentWrites: flag,
+      notifications: flag,
+      timer: flag,
+      timerSync: flag,
+      timerTracking: flag,
+      reminderBadge: flag,
+    })
     .optional(),
   spaceAdmin: z
     .object({ spaces: flag, membership: flag, memberLookup: flag, tour: flag, setupAssistant: flag, bootstrap: flag, writeReceipts: flag, expectedRoles: flag })

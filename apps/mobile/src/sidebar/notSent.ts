@@ -1,3 +1,6 @@
+import { MINUTE } from "../plugins/timer/core/clock";
+import { previewLogCandidate } from "../plugins/timer/tracking/model";
+import { canRetryTimerLog } from "../plugins/timer/tracking/journal";
 import { canWriteProperties } from "../database/schema/choices";
 import { describeViewFailure } from "../database/view-config/notSent";
 import { isViewCommand } from "../database/view-config/command";
@@ -72,6 +75,42 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
       message: t(reason === "conflicted" ? "mobileSidebar.syncConflicted" : "mobileReminders.updateFailed"),
       canRetry: !!page && (reason === "clock_skew" || reason === "conflicted" || reason === "inbox_unavailable"),
       copyText: undefined,
+    };
+  }
+  if (command.type === "timer.log") {
+    const candidate = record.timerLog?.candidate;
+    const comment = candidate?.state.comment ?? command.payload.input.comment;
+    const details = candidate ? previewLogCandidate(candidate) : command.payload.input;
+    const title = record.timerLog?.trackerName || t("mobileTimer.timer");
+    const showTime = (time: unknown) => typeof time === "string" && time.replace("T", " ");
+    const duration =
+      typeof details?.focusMs === "number"
+        ? new Intl.NumberFormat(format?.locale, { style: "unit", unit: "minute", maximumFractionDigits: 2 }).format(details.focusMs / MINUTE)
+        : undefined;
+    const start = showTime(details?.start);
+    const end = showTime(details?.end);
+    const intent = [
+      start && t("mobileTracker.logStarts", { time: start }),
+      end && t("mobileTracker.logEnds", { time: end }),
+      duration && t("mobileTracker.logDuration", { duration }),
+      typeof comment === "string" && comment,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const message =
+      reason === "dependency_failed" && record.timerLog?.endedElsewhere
+        ? t("mobileTracker.logSessionChanged")
+        : outcome?.outcome === "refused" && outcome.reason === "validation"
+          ? outcome.message || t("mobileTracker.logValidation")
+          : t(timerLogRefusal(reason));
+    return {
+      title,
+      label: t("mobileTracker.logEntry"),
+      message,
+      canRetry: !record.timerLog?.candidate && canRetryTimerLog(reason),
+      intent,
+      current: undefined,
+      copyText: intent ? [title, intent].join("\n") : undefined,
     };
   }
   if (isTimerCommand(command)) {
@@ -160,6 +199,36 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
           ? t("mobileSidebar.moveFailed")
           : t("mobileSidebar.editFailed");
   return { title, label, intent, current, message, canRetry: true, copyText: undefined };
+}
+
+function timerLogRefusal(reason: string): Parameters<Translate>[0] {
+  switch (reason) {
+    case "dependency_failed":
+      return "mobileTracker.logBoundaryUnconfirmed";
+    case "definition_edited":
+      return "mobileTracker.logRetargeted";
+    case "no_permission":
+      return "mobileTracker.logAccess";
+    case "locked":
+      return "error.pageLocked";
+    case "target_deleted":
+    case "target_trashed":
+      return "mobileTracker.logDeleted";
+    case "validation":
+    case "invalid_input":
+      return "mobileTracker.logValidation";
+    case "delivery_unconfirmed_after_reset":
+    case "delivery_unconfirmed_after_expiry":
+      return "mobileTracker.logUnknown";
+    case "timer_log_generation_changed":
+      return "mobileTracker.logRestore";
+    case "timer_log_review":
+      return "mobileTracker.logReview";
+    case "timer_tracker_needs_refresh":
+      return "mobileTracker.logRefresh";
+    default:
+      return timerRefusal(reason);
+  }
 }
 
 function timerRefusal(reason: string): Parameters<Translate>[0] {

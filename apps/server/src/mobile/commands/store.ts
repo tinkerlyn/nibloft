@@ -46,6 +46,7 @@ type ReceiptHooks<C extends Command> = {
   recoverCreate?: typeof recoverDatabaseCreate;
   recoverDependency?: typeof recoverDatabaseDependency;
   accountCaptures?: boolean;
+  retryRefusal?: (command: C, reason: Refused["reason"]) => boolean;
 };
 
 function refuse(id: string, reason: Exclude<Refused["reason"], "already_created">, message: string): Refused {
@@ -160,7 +161,7 @@ function applyBatch<C extends Command>(
   hashes: Map<C, string>,
   now: number,
   apply: Apply<C>,
-  { replay, encode, accountCaptures, recoverCreate, recoverDependency }: ReceiptHooks<C>,
+  { replay, encode, accountCaptures, recoverCreate, recoverDependency, retryRefusal }: ReceiptHooks<C>,
   request?: CommandRequest,
 ) {
   const cutoff = advanceCommandRetention(tx, now);
@@ -204,7 +205,8 @@ function applyBatch<C extends Command>(
     if (capture && !previous && captures?.usedOnAnotherDevice(id)) return reused(id);
     if (previous) {
       const outcome = stored(previous);
-      if (outcome.outcome !== "blocked") {
+      const retrying = outcome.outcome === "refused" && retryRefusal?.(command, outcome.reason);
+      if (outcome.outcome !== "blocked" && !retrying) {
         try {
           if (capture && outcome.outcome === "applied") return { ...outcome, target: revisions.reissue(outcome.target) };
           if (outcome.outcome === "applied" || outcome.outcome === "conflicted") {

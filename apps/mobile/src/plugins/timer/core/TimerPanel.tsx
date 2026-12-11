@@ -4,6 +4,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { EmptyState, Skeleton, StatusPill, Toast } from "../../../design/feedback";
 import { breakpoints, colors, hitTarget, radius, space, typeScale, typography } from "../../../design/tokens";
+import { TrackingPanel } from "../tracking/TrackingPanel";
+import { hasTimerTracking } from "../tracking/remote";
 import { badgeCount } from "./alerts";
 import { durationLimits, modes, type Durations, type TimerState } from "./clock";
 import { canToggleTimer, trackedTimer, type TimerController } from "./controller";
@@ -98,12 +100,13 @@ function TimerClock({ controller, state, compact = false }: { controller?: Timer
 export function TimerWidget({ onOpen }: { onOpen: () => void }) {
   const { snapshot, controller } = useTimer();
   const { scheme, t } = useAccountPresentation();
+  const { profile } = useAccountPreferences();
   const [hovered, setHovered] = useState(false);
   if (!snapshot.enabled) return null;
   const { state } = snapshot;
   const idle = state.status === "idle";
-  const tracked = trackedTimer(snapshot);
-  const canToggle = canToggleTimer(snapshot);
+  const tracked = trackedTimer(snapshot) && !hasTimerTracking(profile?.profile);
+  const canToggle = canToggleTimer(snapshot, hasTimerTracking(profile?.profile));
   const toggle = t(toggleKey[state.status]);
   const stop = t("mobileTimer.stop");
   const caption = t(timerCaption(state));
@@ -189,13 +192,14 @@ function DurationInput({ field, amount, onCommit }: { field: keyof Durations; am
 }
 
 export function TimerPanel() {
-  const { snapshot, controller } = useTimer();
-  const { account } = useAccountPreferences();
+  const { snapshot, controller, tracking } = useTimer();
+  const { account, profile } = useAccountPreferences();
   const { scheme, t } = useAccountPresentation();
   const { width, fontScale } = useWindowDimensions();
   const { state, prefs } = snapshot;
   const idle = state.status === "idle";
-  const tracked = trackedTimer(snapshot);
+  const trackerSupported = hasTimerTracking(profile?.profile);
+  const tracked = trackedTimer(snapshot) && !trackerSupported;
   const phase = state.mode === "pomodoro" && !idle ? state.phase : null;
   const phaseLabel = phase ? t(phaseKey[phase]) : null;
   const caption = state.status === "paused" ? t("mobileTimer.paused") : phaseLabel;
@@ -262,11 +266,14 @@ export function TimerPanel() {
         )}
       </View>
       <View style={styles.actions}>
-        <TimerButton title={t(toggleKey[state.status])} primary disabled={!canToggleTimer(snapshot)} onPress={() => run(controller, "toggle")} />
+        <TimerButton
+          title={t(toggleKey[state.status])}
+          primary
+          disabled={!canToggleTimer(snapshot, trackerSupported)}
+          onPress={() => run(controller, "toggle")}
+        />
         {!idle && <TimerButton title={t("mobileTimer.stop")} disabled={tracked} onPress={() => run(controller, "stop")} />}
-        {!idle && state.mode === "pomodoro" && (
-          <TimerButton title={t("mobileTimer.skip")} symbol="forward.end.fill" disabled={tracked} onPress={() => run(controller, "skip")} />
-        )}
+        {!idle && state.mode === "pomodoro" && <TimerButton title={t("mobileTimer.skip")} disabled={tracked} onPress={() => run(controller, "skip")} />}
       </View>
       {tracked && <Text style={[styles.explanation, { color: colors.labelSecondary[scheme] }]}>{t("mobileTimer.tracked")}</Text>}
       {idle && state.mode !== "stopwatch" && (
@@ -292,6 +299,7 @@ export function TimerPanel() {
             ))}
         </View>
       )}
+      {trackerSupported && tracking && <TrackingPanel key={account?.identity.userId} remote={tracking} controller={controller} idle={idle} />}
     </View>
   );
 }

@@ -1,3 +1,4 @@
+import { clearTrackingCache } from "../../plugins/timer/tracking/cache";
 import { ConnectionError } from "../../connection/errors";
 import { fenceTimer } from "../../plugins/timer/core/store";
 import type { MobilePersonalFrame, MobilePersonalLimit, MobilePersonalPage } from "../../reuse/personal";
@@ -176,6 +177,7 @@ export function* replaceCommentPage(tx: WriteTransaction, id: string, sequence: 
 
 export function* fencePersonal(tx: WriteTransaction): Task<void> {
   yield* fenceTimer(tx);
+  yield* clearTrackingCache(tx);
   yield* tx.run(sync, "DELETE FROM personal_sync");
   yield* tx.run(frames, "DELETE FROM personal_frames");
   yield* tx.run(threads, "DELETE FROM personal_comment_threads");
@@ -184,6 +186,7 @@ export function* fencePersonal(tx: WriteTransaction): Task<void> {
 }
 
 export function* scrubPersonal(tx: WriteTransaction): Task<void> {
+  yield* clearTrackingCache(tx);
   yield* tx.run({ table: "timer_snapshot" }, "DELETE FROM timer_snapshot");
   yield* tx.run(sync, "DELETE FROM personal_sync");
   yield* tx.run(frames, "DELETE FROM personal_frames");

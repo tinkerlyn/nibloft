@@ -13,10 +13,11 @@ import { TimerController } from "./controller";
 import { phaseKey, timerFeedbackKey } from "./labels";
 import { timerNative } from "./native";
 import { observeTimerCapability, refreshAccountTimer } from "./remote";
+import { TrackingRemote } from "../tracking/remote";
 import { emptyTimer, type TimerNotice } from "./store";
 
 type Feedback = { id: string; message: string; expiresAt: number };
-const TimerContext = createContext<{ controller?: TimerController; feedback?: Feedback }>({});
+const TimerContext = createContext<{ controller?: TimerController; tracking?: TrackingRemote; feedback?: Feedback }>({});
 const noSubscribe = () => () => undefined;
 const noSnapshot = () => emptyTimer;
 const noClock = () => "";
@@ -24,8 +25,8 @@ const noClock = () => "";
 export function TimerProvider({ children }: { children: ReactNode }) {
   const { account } = useAccountPreferences();
   const { t } = useAccountPresentation();
-  const publishFeedback = useEffectEvent((account: string, id: string, notice: TimerNotice | TimerAlert) => {
-    const feedbackKey = typeof notice === "string" ? timerFeedbackKey(notice) : "mobileTimer.phaseEnded";
+  const publishFeedback = useEffectEvent((account: string, id: string, notice: TimerNotice | TimerAlert | "shortLog") => {
+    const feedbackKey = notice === "shortLog" ? "mobileTracker.shortLog" : typeof notice === "string" ? timerFeedbackKey(notice) : "mobileTimer.phaseEnded";
     if (!feedbackKey) return;
     const message = t(feedbackKey, typeof notice === "string" ? undefined : { phase: t(phaseKey[notice.kind]) });
     setToast({ key: account, feedback: { id, message, expiresAt: Date.now() + motion.toast } });
@@ -37,7 +38,7 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       : undefined;
   const key = identity && accountKey(identity);
   const { issuer, instanceId, userId } = identity ?? {};
-  const [runtime, setRuntime] = useState<{ key: string; controller: TimerController }>();
+  const [runtime, setRuntime] = useState<{ key: string; controller: TimerController; tracking: TrackingRemote }>();
   const [toast, setToast] = useState<{ key: string; feedback: Feedback }>();
   useEffect(() => {
     if (!key || !issuer || !instanceId || !userId) return;
@@ -50,6 +51,8 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       const replica = await replicaStorage.open({ canonicalOrigin: account.issuer, instanceId: account.instanceId, accountId: account.userId });
       const partition = await partitionId(account);
       if (life.signal.aborted) return;
+      let shortLog: string | undefined;
+      let shortLogSignal: string | undefined;
       const timer = new TimerController(replica, engine, {
         alerts: scopeTimerAlerts(partition, foregroundTimerAlerts()),
         readClock: () => connectionKeychain.clock(),
@@ -59,15 +62,21 @@ export function TimerProvider({ children }: { children: ReactNode }) {
         },
         phaseEnded: (alert) => {
           if (timer.getSnapshot().prefs.sound) timerNative.playTimerChime();
-          publishFeedback(key, alert.id, alert);
+          if (shortLogSignal !== alert.id) publishFeedback(key, alert.id, alert);
         },
       });
-      setRuntime({ key, controller: timer });
+      const tracking = new TrackingRemote(replica, connection, account, engine);
+      const stopTrackerRefresh = tracking.watchPendingLogs();
+      setRuntime({ key, controller: timer, tracking });
       let active = AppState.currentState === "active";
       let checking: Promise<void> | undefined;
       const check = () => {
         if (!active || checking) return;
-        checking = refreshAccountTimer(timer, connection, account, life.signal, () => engine.sync())
+        checking = refreshAccountTimer(timer, connection, account, life.signal, async () => {
+          await tracking.refresh().catch(() => undefined);
+          await engine.sync();
+          if (!life.signal.aborted && !(await tracking.read()).list) await tracking.refresh().catch(() => undefined);
+        })
           .catch(() => undefined)
           .finally(() => {
             checking = undefined;
@@ -76,7 +85,14 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       let lastNotice: TimerNotice | undefined;
       let notices = 0;
       const timerStatus = timer.subscribe(() => {
-        const { notice } = timer.getSnapshot();
+        const current = timer.getSnapshot();
+        if (current.shortLog && shortLog !== current.shortLog) {
+          shortLog = current.shortLog;
+          shortLogSignal = current.signal?.id;
+          publishFeedback(key, shortLog, "shortLog");
+          return;
+        }
+        const { notice } = current;
         if (notice === lastNotice) return;
         lastNotice = notice;
         if (notice === "permissionRefused") check();
@@ -112,6 +128,8 @@ export function TimerProvider({ children }: { children: ReactNode }) {
         path.remove();
         time.remove();
         app.remove();
+        stopTrackerRefresh();
+        tracking.dispose();
         timer.dispose();
       };
       void timer.setForeground(active).catch(() => undefined);
@@ -128,6 +146,7 @@ export function TimerProvider({ children }: { children: ReactNode }) {
     <TimerContext.Provider
       value={{
         controller: runtime?.key === key ? runtime?.controller : undefined,
+        tracking: runtime?.key === key ? runtime?.tracking : undefined,
         feedback: toast?.key === key ? toast?.feedback : undefined,
       }}
     >

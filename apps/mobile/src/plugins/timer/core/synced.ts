@@ -1,3 +1,5 @@
+import type { TimerTracker } from "../../../reuse/timer";
+import { canStartTracker, completedCandidates, manualCandidate, type TrackerStart } from "../tracking/model";
 import {
   advance,
   durationLimits,
@@ -20,16 +22,17 @@ export type TimerAction =
   | "toggle"
   | "stop"
   | "skip"
+  | { startTracker: TrackerStart }
   | { mode: TimerMode }
   | { duration: keyof Durations; minutes: number }
   | { autoStart: "autoStartBreaks" | "autoStartFocus"; enabled: boolean };
 
-export function planSyncedTimer(current: TimerSnapshot, now: number, action?: TimerAction) {
+export function planSyncedTimer(current: TimerSnapshot, now: number, action?: TimerAction, tracking?: { tracker?: TimerTracker; editable: boolean }) {
   const { state: before, server, sync } = current;
   if (!server || !sync) return;
   const moved = advance(before, now, current.prefs);
   const drafts: PlannedTimerDraft[] = [];
-  const manual = typeof action === "string";
+  const manual = typeof action === "string" || (action && "startTracker" in action);
   let state = manual && current.phaseBase ? current.phaseBase : before;
   let prefs = current.prefs;
 
@@ -40,6 +43,8 @@ export function planSyncedTimer(current: TimerSnapshot, now: number, action?: Ti
       base: {},
       dependsOn: [],
       payload: { id: "", input: { baseRev, state: next } },
+      ...(tracking &&
+        next.trackerId && { local: { trackedState: true, intent: { sessionStart: state.sessionStart, phase: state.phase, round: state.round } } }),
     });
     state = { ...next, rev: baseRev + 1 };
   }
@@ -52,7 +57,10 @@ export function planSyncedTimer(current: TimerSnapshot, now: number, action?: Ti
         base: {},
         dependsOn: [],
         payload: { id: "", input: { baseRev, runningMs: interval } },
-        local: { intent: { sessionStart: state.sessionStart, phase: state.phase, round: state.round } },
+        local: {
+          intent: { sessionStart: state.sessionStart, phase: state.phase, round: state.round },
+          ...(tracking && state.trackerId && { trackedState: true }),
+        },
       });
       state = { ...pause(state, instant), rev: baseRev + 1 };
     } else {
@@ -61,7 +69,10 @@ export function planSyncedTimer(current: TimerSnapshot, now: number, action?: Ti
         base: {},
         dependsOn: [],
         payload: { id: "", input: { baseRev, pausedMs: interval } },
-        local: { intent: { sessionStart: state.sessionStart, phase: state.phase, round: state.round } },
+        local: {
+          intent: { sessionStart: state.sessionStart, phase: state.phase, round: state.round },
+          ...(tracking && state.trackerId && { trackedState: true }),
+        },
       });
       state = { ...resume(state, instant), rev: baseRev + 1 };
     }
@@ -76,24 +87,39 @@ export function planSyncedTimer(current: TimerSnapshot, now: number, action?: Ti
     } else write(next);
   }
 
-  const tracked = Boolean(server.trackerId && (server.status !== "idle" || before.status !== "idle"));
-  if (tracked || !manual) state = moved.state;
+  const tracked = tracking
+    ? Boolean(before.trackerId && before.status !== "idle")
+    : Boolean(server.trackerId && (server.status !== "idle" || before.status !== "idle"));
+  if ((!tracking && tracked) || (!manual && !tracked)) state = moved.state;
   else moveTo(moved.state);
+  const boundaryDraft = drafts.length - 1;
+  const logs = tracking ? completedCandidates(before, moved.events, prefs) : [];
+  let manualLog: ReturnType<typeof manualCandidate>;
 
   if (action === "toggle") {
-    if (!tracked && before.status === "idle") write(start(state, now));
+    if (!tracked && before.status === "idle") write(start({ ...state, trackerId: null, fields: {}, comment: "" }, now));
     else if (
       state.status !== "idle" &&
       (before.status === "paused" || state.status === "running") &&
-      (!tracked || (state === before && state.phase === server.phase && state.round === server.round && state.sessionStart === server.sessionStart))
+      (!tracked ||
+        (state === before &&
+          ((tracking && current.pending.length) ||
+            (state.phase === server.phase && state.round === server.round && state.sessionStart === server.sessionStart))))
     ) {
       if (current.legacyPaused && current.server?.status === "idle" && before.status === "paused") write(resume(state, now));
       else transition(now);
     }
-  } else if (action === "stop" && !tracked) {
+  } else if (action === "stop" && (!tracked || tracking)) {
+    if (tracking) manualLog = manualCandidate(state, now, action, prefs);
     moveTo(stop(state, now));
-  } else if (action === "skip" && !tracked && moved.state === before) {
+  } else if (action === "skip" && (!tracked || tracking) && moved.state === before) {
+    if (tracking) manualLog = manualCandidate(state, now, action, prefs);
     moveTo(skip(state, now, prefs));
+  } else if (action && typeof action === "object" && "startTracker" in action && tracking && state.status === "idle") {
+    const { tracker, editable } = tracking;
+    if (!tracker || !canStartTracker(tracker, editable, action.startTracker)) throw new Error("Tracker unavailable for starting.");
+    const { id, fields, comment } = action.startTracker;
+    write(start({ ...state, trackerId: id, fields, comment, mode: tracker.defaultMode }, now));
   }
 
   const upgrade = current.upgradePatch && !current.pending.length ? mergeLegacyPatch(current.upgradePatch, sync.prefs) : undefined;
@@ -145,6 +171,9 @@ export function planSyncedTimer(current: TimerSnapshot, now: number, action?: Ti
   const phaseBase = !tracked && !manual && moved.state !== before ? (current.phaseBase ?? before) : manual && !tracked ? undefined : current.phaseBase;
   return {
     drafts,
+    logs,
+    boundaryDraft,
+    manualLog,
     next: {
       ...completed,
       state,
@@ -152,6 +181,7 @@ export function planSyncedTimer(current: TimerSnapshot, now: number, action?: Ti
       phaseBase,
       upgradePatch: upgrade ? undefined : current.upgradePatch,
       legacyPaused: manual && drafts.length ? undefined : current.legacyPaused,
+      shortLog: action ? undefined : current.shortLog,
       notice: upgrade?.overlap ? "conflict" : action ? undefined : current.notice,
     },
   };

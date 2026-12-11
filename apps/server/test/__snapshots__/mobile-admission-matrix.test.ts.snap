@@ -28,6 +28,8 @@ exports[`preserves legacy admission across the registered route table 1`] = `
   ],
   "browser=401:unauthorized desktop=401:unauthorized apiRead=401:unauthorized apiWrite=401:unauthorized oauthRead=401:unauthorized oauthWrite=401:unauthorized mcp=401:unauthorized deviceQuery=401:unauthorized deviceCookieOnly=401:unauthorized": [
     "DELETE /api/mobile/v1/account",
+    "DELETE /api/mobile/v1/personal/timer/log/:rowId",
+    "DELETE /api/mobile/v1/personal/timer/trackers/:id",
     "DELETE /api/mobile/v1/push/registration",
     "GET /api/mobile/v1/account/preferences",
     "GET /api/mobile/v1/actions/revisions",
@@ -48,7 +50,15 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
     "GET /api/mobile/v1/personal/comments/page",
+    "GET /api/mobile/v1/personal/timer/context/:databaseId",
+    "GET /api/mobile/v1/personal/timer/databases",
+    "GET /api/mobile/v1/personal/timer/databases/:id/columns",
     "GET /api/mobile/v1/personal/timer/state",
+    "GET /api/mobile/v1/personal/timer/template-spaces",
+    "GET /api/mobile/v1/personal/timer/trackers",
+    "GET /api/mobile/v1/personal/timer/trackers/:id/history",
+    "GET /api/mobile/v1/personal/timer/trackers/:id/options/:propertyId",
+    "GET /api/mobile/v1/personal/timer/trackers/:id/totals",
     "GET /api/mobile/v1/push/registration",
     "GET /api/mobile/v1/surfaces/:id/body",
     "GET /api/mobile/v1/surfaces/:id/manifest",
@@ -78,12 +88,15 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/personal/commands",
     "POST /api/mobile/v1/personal/comments/pages",
     "POST /api/mobile/v1/personal/snapshot",
+    "POST /api/mobile/v1/personal/timer/databases/:id/columns",
     "POST /api/mobile/v1/personal/timer/log",
     "POST /api/mobile/v1/personal/timer/pause",
     "POST /api/mobile/v1/personal/timer/prefs",
     "POST /api/mobile/v1/personal/timer/resume",
     "POST /api/mobile/v1/personal/timer/start",
     "POST /api/mobile/v1/personal/timer/stop",
+    "POST /api/mobile/v1/personal/timer/templates/:kind",
+    "POST /api/mobile/v1/personal/timer/trackers/:id/options/:propertyId",
     "POST /api/mobile/v1/push/pending",
     "POST /api/mobile/v1/push/registration/commit",
     "POST /api/mobile/v1/push/registration/prepare",
@@ -91,6 +104,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/surfaces/:id/ops",
     "POST /api/mobile/v1/surfaces/pages",
     "POST /api/mobile/v1/surfaces/rows",
+    "PUT /api/mobile/v1/personal/timer/trackers/:id",
   ],
   "browser=404 desktop=404 apiRead=404 apiWrite=404 oauthRead=404 oauthWrite=404 mcp=404 deviceQuery=404 deviceCookieOnly=404": [
     "GET /collab",
@@ -772,6 +786,38 @@ exports[`snapshots device admission and every registered declaration > declared 
     ],
     "minimum": "full",
     "stepUp": "account-deletion",
+    "target": "self",
+  },
+  "DELETE /api/mobile/v1/personal/timer/log/:rowId": {
+    "credentials": "device",
+    "guests": {
+      "method": "DELETE",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "DELETE",
+    ],
+    "minimum": "full",
+    "nonResourceParams": {
+      "rowId": "timer",
+    },
+    "target": "self",
+  },
+  "DELETE /api/mobile/v1/personal/timer/trackers/:id": {
+    "credentials": "device",
+    "guests": {
+      "method": "DELETE",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "DELETE",
+    ],
+    "minimum": "full",
+    "nonResourceParams": {
+      "id": "timer",
+    },
     "target": "self",
   },
   "DELETE /api/mobile/v1/push/registration": {
@@ -1682,6 +1728,52 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "viewer",
     "target": "self",
   },
+  "GET /api/mobile/v1/personal/timer/context/:databaseId": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "nonResourceParams": {
+      "databaseId": "timer",
+    },
+    "target": "self",
+  },
+  "GET /api/mobile/v1/personal/timer/databases": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "nonResourceParams": {},
+    "target": "self",
+  },
+  "GET /api/mobile/v1/personal/timer/databases/:id/columns": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "nonResourceParams": {
+      "id": "timer",
+    },
+    "target": "self",
+  },
   "GET /api/mobile/v1/personal/timer/state": {
     "credentials": "device",
     "guests": {
@@ -1693,6 +1785,83 @@ exports[`snapshots device admission and every registered declaration > declared 
       "GET",
     ],
     "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/personal/timer/template-spaces": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "nonResourceParams": {},
+    "target": "self",
+  },
+  "GET /api/mobile/v1/personal/timer/trackers": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "nonResourceParams": {},
+    "target": "self",
+  },
+  "GET /api/mobile/v1/personal/timer/trackers/:id/history": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "nonResourceParams": {
+      "id": "timer",
+    },
+    "target": "self",
+  },
+  "GET /api/mobile/v1/personal/timer/trackers/:id/options/:propertyId": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "nonResourceParams": {
+      "id": "timer",
+      "propertyId": "timer",
+    },
+    "target": "self",
+  },
+  "GET /api/mobile/v1/personal/timer/trackers/:id/totals": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "nonResourceParams": {
+      "id": "timer",
+    },
     "target": "self",
   },
   "GET /api/mobile/v1/push/registration": {
@@ -2873,6 +3042,22 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "POST /api/mobile/v1/personal/timer/databases/:id/columns": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "nonResourceParams": {
+      "id": "timer",
+    },
+    "target": "self",
+  },
   "POST /api/mobile/v1/personal/timer/log": {
     "credentials": "device",
     "guests": {
@@ -2949,6 +3134,39 @@ exports[`snapshots device admission and every registered declaration > declared 
       "POST",
     ],
     "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/personal/timer/templates/:kind": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "nonResourceParams": {
+      "kind": "timer",
+    },
+    "target": "self",
+  },
+  "POST /api/mobile/v1/personal/timer/trackers/:id/options/:propertyId": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "nonResourceParams": {
+      "id": "timer",
+      "propertyId": "timer",
+    },
     "target": "self",
   },
   "POST /api/mobile/v1/push/pending": {
@@ -3295,6 +3513,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "minimum": "full",
       "target": "self",
     },
+  },
+  "PUT /api/mobile/v1/personal/timer/trackers/:id": {
+    "credentials": "device",
+    "guests": {
+      "method": "PUT",
+      "route": "/api/plugins/:id/*",
+    },
+    "kind": "account",
+    "methods": [
+      "PUT",
+    ],
+    "minimum": "full",
+    "nonResourceParams": {
+      "id": "timer",
+    },
+    "target": "self",
   },
   "PUT /api/pages/:id/group-shares": {
     "credentials": "legacy",
@@ -3822,6 +4056,8 @@ exports[`snapshots device admission and every registered declaration > device ad
   "device=device deviceCookie=device": [
     "DELETE /api/auth/me/avatar",
     "DELETE /api/buttons/public-link",
+    "DELETE /api/mobile/v1/personal/timer/log/:rowId",
+    "DELETE /api/mobile/v1/personal/timer/trackers/:id",
     "DELETE /api/mobile/v1/push/registration",
     "DELETE /api/pages/:id/group-shares/:groupId",
     "DELETE /api/pages/:id/guests/:invitationId",
@@ -3874,7 +4110,15 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
     "GET /api/mobile/v1/personal/comments/page",
+    "GET /api/mobile/v1/personal/timer/context/:databaseId",
+    "GET /api/mobile/v1/personal/timer/databases",
+    "GET /api/mobile/v1/personal/timer/databases/:id/columns",
     "GET /api/mobile/v1/personal/timer/state",
+    "GET /api/mobile/v1/personal/timer/template-spaces",
+    "GET /api/mobile/v1/personal/timer/trackers",
+    "GET /api/mobile/v1/personal/timer/trackers/:id/history",
+    "GET /api/mobile/v1/personal/timer/trackers/:id/options/:propertyId",
+    "GET /api/mobile/v1/personal/timer/trackers/:id/totals",
     "GET /api/mobile/v1/push/registration",
     "GET /api/mobile/v1/sessions",
     "GET /api/mobile/v1/sessions/current",
@@ -3923,12 +4167,15 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/personal/commands",
     "POST /api/mobile/v1/personal/comments/pages",
     "POST /api/mobile/v1/personal/snapshot",
+    "POST /api/mobile/v1/personal/timer/databases/:id/columns",
     "POST /api/mobile/v1/personal/timer/log",
     "POST /api/mobile/v1/personal/timer/pause",
     "POST /api/mobile/v1/personal/timer/prefs",
     "POST /api/mobile/v1/personal/timer/resume",
     "POST /api/mobile/v1/personal/timer/start",
     "POST /api/mobile/v1/personal/timer/stop",
+    "POST /api/mobile/v1/personal/timer/templates/:kind",
+    "POST /api/mobile/v1/personal/timer/trackers/:id/options/:propertyId",
     "POST /api/mobile/v1/push/pending",
     "POST /api/mobile/v1/push/registration/commit",
     "POST /api/mobile/v1/push/registration/prepare",
@@ -3942,6 +4189,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/auth/me/sidebar",
     "PUT /api/buttons/public-link",
     "PUT /api/databases/:id/default-template",
+    "PUT /api/mobile/v1/personal/timer/trackers/:id",
     "PUT /api/pages/:id/group-shares",
     "PUT /api/pages/:id/public-link",
     "PUT /api/pages/:id/recurrence",

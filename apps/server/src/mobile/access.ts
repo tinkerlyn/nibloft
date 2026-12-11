@@ -134,7 +134,8 @@ function authorizeScope(db: DbLike, principal: MobilePrincipal, scope: DeviceRou
   const params = req.params as Record<string, string | undefined>;
   for (const [name, type] of Object.entries(scope.nonResourceParams ?? {})) {
     const value = params[name];
-    const valid = value && (type === "cursor" ? /^\d{1,16}$/.test(value) : ["json", "csv", "tsv"].includes(value));
+    const valid =
+      value && (type === "timer" ? /^[A-Za-z0-9_-]{1,64}$/.test(value) : type === "cursor" ? /^\d{1,16}$/.test(value) : ["json", "csv", "tsv"].includes(value));
     if (!valid) throw accessError("invalid_input", t("error.invalidInput"));
   }
   if (scope.kind === "instance") return { access: "viewer" };

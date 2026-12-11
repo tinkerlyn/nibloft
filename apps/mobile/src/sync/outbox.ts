@@ -1,3 +1,4 @@
+import { releaseTimerRun } from "../plugins/timer/tracking/journal";
 import { isViewCommand, viewCommandSql, viewScopeKey, viewScopeSql } from "../database/view-config/command";
 import { hasUnsentTrashDocument } from "../page-actions/trashGuard";
 import { saveLifecycleReceipt } from "../page-actions/revisions";
@@ -135,6 +136,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
         ...(entry.command.type === "task.check" && typeof current.taskText === "string" && { currentTaskText: current.taskText }),
         ...(taskDates && { taskDates }),
         ...(entry.effect.personal && { personal: entry.effect.personal }),
+        ...(entry.effect.timer?.log && { timerLog: entry.effect.timer.log }),
       },
     ];
   });
@@ -218,8 +220,9 @@ export function* enqueueIn(
   context?: CommandContext | RevisionObservation,
   supersedes?: string,
   guard?: (tx: WriteTransaction) => Task<void> | void,
+  timerLogClaimId?: string,
 ): Task<string> {
-  const candidate = { ...draft, id: newCommandId(services) };
+  const candidate = { ...draft, id: draft.type === "timer.log" && timerLogClaimId ? timerLogClaimId : newCommandId(services) };
   const command = isTimerCommand(candidate)
     ? parseTimerCommand(candidate)
     : isPersonalCommand(candidate)
@@ -289,8 +292,9 @@ export function* enqueueIn(
 }
 
 export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean> {
-  const [entry] = yield* tx.all<{ command: string }>("SELECT command FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
+  const [entry] = yield* tx.all<{ command: string; reason: string }>("SELECT command, reason FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
   if (!entry) return false;
+  if (entry.reason === "timer_log_generation_changed") yield* releaseTimerRun(tx, id);
   const result = yield* tx.run(outboxChange(JSON.parse(entry.command) as JournalCommand), "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
   return result.changes > 0;
 }
@@ -346,6 +350,7 @@ async function canReplay(
     case "timer.pause":
     case "timer.resume":
     case "timer.prefs.set":
+    case "timer.log":
     case "preferences.set":
       return true;
     case "history.restore":
@@ -479,7 +484,7 @@ function resolveCommand(
     entry.receipt.reason === "clock_skew" &&
     commandTime(entry.wire_command?.id ?? command.id) > now + MOBILE_COMMAND_FUTURE_MS
   ) {
-    return withCommandId(resolved, newId());
+    return command.type === "timer.log" ? (entry.wire_command ?? command) : withCommandId(resolved, newId());
   }
   if (entry.wire_command && sameContext(entry, context)) {
     if (equivalent(entry.wire_command)) return entry.wire_command;
@@ -550,7 +555,17 @@ export async function planBatch(
             ? personalSupport?.notifications
             : personalSupport?.comments;
     const retryUnavailable = inbox && supported && entry.state === "not_sent" && entry.reason === "inbox_unavailable";
-    if ((!pending(entry) && !retryUnavailable) || deferred.has(id)) continue;
+    const timerLog = command.type === "timer.log";
+    const logPrerequisite = entry.effect.timer?.log?.prerequisite;
+    const checkHeldLog =
+      timerLog &&
+      entry.state === "not_sent" &&
+      entry.reason !== "dependency_failed" &&
+      !entry.wire_command &&
+      !entry.receipt &&
+      ((!!logPrerequisite && entry.generation === context.generation) ||
+        (entry.generation !== context.generation && entry.reason !== "timer_log_generation_changed"));
+    if ((!pending(entry) && !retryUnavailable && !checkHeldLog) || deferred.has(id)) continue;
     // A later tap waits while its earlier wire envelope is still in flight.
     if (command.type === "task.check" && supported && (entry.effect.task?.after || !sameContext(entry, context) || !readyTasks?.has(id))) continue;
     const commentWrite = isCommentWrite(command);
@@ -594,6 +609,18 @@ export async function planBatch(
     }
     const knownUnapplied =
       entry.state === "queued" || entry.receipt?.outcome === "blocked" || (entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew");
+    if (timerLog && entry.generation !== context.generation) {
+      rejected.set(id, entry.wire_command && !entry.receipt ? "delivery_unconfirmed_after_reset" : "timer_log_generation_changed");
+      continue;
+    }
+    if (timerLog && logPrerequisite && !generationProofs.has(logPrerequisite)) {
+      const prerequisite = byId.get(logPrerequisite);
+      if (prerequisite?.state !== "applied") {
+        if (!prerequisite || prerequisite.state === "not_sent" || rejected.has(logPrerequisite)) rejected.set(id, "dependency_failed");
+        continue;
+      }
+    }
+    if (checkHeldLog || (timerLog && entry.effect.timer?.log?.candidate)) continue;
     const timerCanRebind = timer && knownUnapplied && entry.generation === context.generation;
     // Unsent favourites have no field base. Duplicate keeps its client-assigned copy ID.
     const sidebarCanRebind =
@@ -639,7 +666,12 @@ export async function planBatch(
       );
       continue;
     }
-    if (timer && (personalSupport?.timer === false || (personalSupport?.timerSync === false && usesTimerSync(command)))) {
+    if (
+      timer &&
+      (personalSupport?.timer === false ||
+        (personalSupport?.timerSync === false && usesTimerSync(command)) ||
+        (timerLog && personalSupport?.timerTracking !== true))
+    ) {
       rejected.set(id, "timer_unavailable");
       continue;
     }
@@ -864,7 +896,7 @@ export async function planBatch(
     // transaction must invalidate the entire stale plan, including its dependents.
     for (const id of [...rejected.keys(), ...batch.map(({ entry }) => entry.id)]) {
       const entry = byId.get(id)!;
-      if (!isDiscussionCommand(entry.command) && entry.command.type !== "task.check") continue;
+      if (!isDiscussionCommand(entry.command) && entry.command.type !== "task.check" && entry.command.type !== "timer.log") continue;
       const [current] = yield* tx.all(
         `SELECT 1 FROM sync_outbox WHERE id = ? AND state = ? AND json(command) = json(?) AND json(effect) = json(?)
           AND json(base_values) = json(?)`,
@@ -902,6 +934,7 @@ export async function planBatch(
           id,
         ]);
       const { command } = byId.get(id)!;
+      if (command.type === "timer.log" && reason === "dependency_failed" && !byId.get(id)!.wire_command) yield* releaseTimerRun(tx, id);
       if (isTimerCommand(command)) yield* receiveTimerOutcome(tx, id, now, undefined, usesTimerSync(command));
     }
     for (const { entry, command } of batch) {
@@ -995,6 +1028,18 @@ export async function acknowledge(
       if (outcome.outcome === "conflicted" && isTimerCommand(dispatch.command)) {
         const decision = yield* reviewTimerConflict(tx, id, dispatch.command, dispatch.entry.effect.timer, outcome);
         if (decision === "satisfied") {
+          if (dispatch.entry.effect.timer?.trackedState) {
+            yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+              id,
+              outcome.id,
+              context.generation,
+              context.session,
+              outcome.current.id,
+              null,
+              null,
+              commandTime(outcome.id) + MOBILE_COMMAND_RETENTION_MS,
+            ]);
+          }
           yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ?", [id]);
           continue;
         }
@@ -1029,7 +1074,7 @@ export async function acknowledge(
       if (dispatch.command.type === "page.trash" || dispatch.command.type === "page.restore") {
         yield* saveLifecycleReceipt(tx, dispatch.command.payload.id, context, outcome);
       }
-      if (isTimerCommand(dispatch.command)) yield* receiveTimerOutcome(tx, id, now, outcome, usesTimerSync(dispatch.command));
+      if (isTimerCommand(dispatch.command)) yield* receiveTimerOutcome(tx, id, now, outcome, usesTimerSync(dispatch.command), dispatch.entry.effect.timer?.intent);
       if (applied) {
         const commentId = dispatch.command.type === "comment.reply" && outcome.outcome === "applied" ? outcome.target.fields.commentId?.value : undefined;
         if (typeof commentId === "string") {

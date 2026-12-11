@@ -7,6 +7,7 @@ import { personalMigration } from "../sync/personal/migration";
 import { downloadRecheckMigration } from "../downloads/recheck-migration";
 import { downloadsMigration } from "../downloads/migration";
 import { pushMigration } from "../notifications/migration";
+import { timerTrackingMigration } from "../plugins/timer/tracking/migration";
 import { timerMigration } from "../plugins/timer/core/migration";
 import { preferencesMigration, preferenceRecoveryMigration } from "../account/preferences/migration";
 import { sharingMigration } from "../sharing/migration";
@@ -66,6 +67,7 @@ export const replicaMigrations: readonly Migration[] = [
   discoveryMigration,
   spaceAdminMigration,
   spaceReplayMigration,
+  timerTrackingMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

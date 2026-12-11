@@ -25,6 +25,9 @@ import {
   type Locale,
   type MobileTimerPreferences,
   type MobileTimerState,
+  trackerColumnsValid,
+  trackerInputSchema,
+  readTimerRunKey,
 } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { attachments, pluginUserData, pluginUserStore, plugins, users } from "./db/schema.js";
@@ -69,6 +72,7 @@ export interface PluginRequest {
   query: Record<string, string>;
   body: unknown;
   headers: Record<string, string | string[] | undefined>;
+  recheck?: () => void;
 }
 
 type TimerUser = NonNullable<PluginRequest["user"]>;
@@ -81,9 +85,14 @@ export interface MobileTimerHandlers {
   ) => { state: MobileTimerState };
   preferences: (user: TimerUser) => MobileTimerPreferences;
   writePreferences: (user: TimerUser, patch: unknown, write: { now: number; writeId: string }) => { prefs: MobileTimerPreferences; stateRev?: number };
-  prepareLog: (user: TimerUser, input: unknown, history: (databaseId: string) => ReturnType<typeof listProperties>) =>
-    { trackerId: string; databaseId: string; entryId: string; title: string; values: Record<string, unknown> };
+  prepareLog: (
+    user: TimerUser,
+    input: unknown,
+    history: (databaseId: string) => ReturnType<typeof listProperties>,
+  ) => { trackerId: string; databaseId: string; entryId: string; title: string; values: Record<string, unknown> };
   rememberLog: (user: TimerUser, record: { entryId: string; rowId: string; trackerId: string; databaseId: string }) => void;
+  trackerDatabase: (user: TimerUser, trackerId: string) => string | undefined;
+  findLog: (user: TimerUser, entryId: string, run?: string) => { rowId: string; databaseId: string } | undefined;
 }
 
 /** Sends the browser to another address (e.g. a sign-in page of another service). */
@@ -127,6 +136,8 @@ export interface ServerPluginApi {
   /** Adds an API route, served at /api/plugins/<id><path>. Paths may hold parameters: /items/:itemId. */
   route: (method: Method, path: string, handler: (req: PluginRequest) => unknown, opts?: { public?: boolean }) => void;
   registerMobileTimer?: (handlers: MobileTimerHandlers) => void;
+  timerTracker?: { schema: typeof trackerInputSchema; columnsValid: typeof trackerColumnsValid; readRunKey: typeof readTimerRunKey };
+  writeTimerLog?: (userId: string, input: unknown) => Promise<{ rowId: string }>;
   /** Runs a task every `ms` milliseconds (at least one second) while the plugin is enabled. */
   every: (ms: number, task: () => unknown) => void;
   /** Adds a formula function, computed on the server: register("tva", { min: 1, max: 1, help, run: ([x]) => x * 0.2 }). */
@@ -256,6 +267,7 @@ export class PluginManager {
       /** Calls the API in the process, as the given user. */
       inject: (userId: string, method: Method, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
       sendEvent: LiveEvents["send"];
+      writeTimerLog?: ServerPluginApi["writeTimerLog"];
       /** Called after a plugin attached a file (to read its text for search). */
       onAttachment?: () => void;
       onSidebarChanged?: (items: import("./mobile/catalog/extras.js").SidebarPlugin[]) => void;
@@ -382,9 +394,14 @@ export class PluginManager {
         if (!routePath.startsWith("/")) throw new Error('A route path starts with "/".');
         runtime.routes.push({ method, parts: routePath.split("/").filter(Boolean), handler, public: !!opts?.public });
       },
-      ...(p.builtin && id === "timer" && {
-        registerMobileTimer: (handlers: MobileTimerHandlers) => { runtime.mobileTimer = handlers; },
-      }),
+      ...(p.builtin &&
+        id === "timer" && {
+          registerMobileTimer: (handlers: MobileTimerHandlers) => {
+            runtime.mobileTimer = handlers;
+          },
+          timerTracker: { schema: trackerInputSchema, columnsValid: trackerColumnsValid, readRunKey: readTimerRunKey },
+          writeTimerLog: this.opts.writeTimerLog,
+        }),
       every: (ms, task) => {
         const t = setInterval(
           () => {
@@ -728,7 +745,7 @@ export class PluginManager {
   }
 
   /** Serves /api/plugins/<id>/<path> from the plugin's routes. */
-  async handle(id: string, rest: string, req: FastifyRequest, reply: FastifyReply) {
+  async handle(id: string, rest: string, req: FastifyRequest, reply: FastifyReply, recheck?: () => void) {
     const p = this.installed.get(id);
     if (!p?.runtime) throw notFound();
     const parts = rest.split("?")[0]!.split("/").filter(Boolean).map(decodeURIComponent);
@@ -745,7 +762,9 @@ export class PluginManager {
         query: (req.query ?? {}) as Record<string, string>,
         body: req.body,
         headers: req.headers,
+        recheck,
       });
+      recheck?.();
       if (result instanceof PluginRedirect) return reply.redirect(result.url);
       if (result instanceof PluginStream) {
         const stream = result.data;

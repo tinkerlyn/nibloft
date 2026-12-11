@@ -29,6 +29,7 @@ export interface PersonalTransport {
     notifications?: boolean;
     timer?: boolean;
     timerSync?: boolean;
+    timerTracking?: boolean;
   };
   revalidateTimer?(): Promise<unknown>;
   snapshot(input: StreamRequest, session: string): Promise<PersonalStreamPage>;

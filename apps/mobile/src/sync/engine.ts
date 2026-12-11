@@ -1,4 +1,5 @@
 import { DiscoveryReplica } from "../library/replica";
+import { canRetryTimerLog, prepareTimerLog, readTrackerAccess, reserveTimerRun, trackerRefreshChange, type ClaimTimerLog } from "../plugins/timer/tracking/journal";
 import { isViewCommand, type ViewDraft } from "../database/view-config/command";
 import { isSidebarCommand } from "../page-actions/commands";
 import { primePageActionRevisions, readLifecycleRevision, readRemoteLifecycle, rememberLifecycle } from "../page-actions/revisions";
@@ -122,7 +123,13 @@ export class SyncEngine {
     this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
     this.spaceAdmin = new SpaceAdminStore(replica, () => !this.frozen && !replica.restoredFromBackup);
     if (services.transport.personal)
-      this.personal = new PersonalReplica(replica, services.transport.personal, () => !this.frozen && !replica.restoredFromBackup, this.now);
+      this.personal = new PersonalReplica(
+        replica,
+        services.transport.personal,
+        () => !this.frozen && !replica.restoredFromBackup,
+        this.now,
+        this.claimTimerLog,
+      );
   }
 
   readonly sharing: SharingCache;
@@ -386,6 +393,7 @@ export class SyncEngine {
     });
     if (!entry) throw new Error("The edit is no longer available for review.");
     const { command } = entry;
+    if (command.type === "timer.log") return this.retryTimerLog(entry);
     if (command.type === "task.check") {
       if (this.running) await this.running;
       const session = await this.services.transport.session();
@@ -541,6 +549,83 @@ export class SyncEngine {
     return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
   }
 
+  private async retryTimerLog(entry: Entry) {
+    if (!this.supportsTimerTracking()) throw new Error("Tracker operations are unavailable.");
+    const context = await this.onlineWriteContext();
+    const trackerId = entry.command.type === "timer.log" && entry.command.payload.input.trackerId;
+    if (!context || typeof trackerId !== "string") throw new Error("Refresh the account before retrying this log.");
+    const restored = entry.generation !== context.generation && entry.reason === "timer_log_generation_changed";
+    if ((!restored && entry.generation !== context.generation) || (entry.wire_command && !entry.receipt)) {
+      throw new Error("The original delivery could not be confirmed.");
+    }
+    if (!canRetryTimerLog(entry.reason) || entry.effect.timer?.log?.candidate) throw new Error("This Timer entry cannot be retried.");
+    await this.replica.write(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      if (
+        (yield* recoveryLocked(tx)) ||
+        !catalog ||
+        catalog.reset ||
+        catalog.session !== context.session ||
+        catalog.watermark.incarnation !== context.generation
+      )
+        throw new Error("Refresh the account before retrying this log.");
+      const { reason } = yield* readTrackerAccess(tx, context, trackerId);
+      if (reason) throw new Error(reason);
+      const log = { ...entry.effect.timer?.log, retry: true };
+      if (restored) delete log.prerequisite;
+      const result = yield* tx.run(
+        { table: "sync_outbox" },
+        `UPDATE sync_outbox
+        SET state = 'queued', reason = NULL, receipt = NULL, receipt_visible = 0, wire_command = NULL, session = ?, generation = ?,
+          effect = json_set(effect, '$.timer.log', json(?))
+        WHERE id = ? AND state = 'not_sent' AND generation = ? AND reason = ? AND (wire_command IS NULL OR receipt IS NOT NULL)`,
+        [context.session, context.generation, JSON.stringify(log), entry.id, entry.generation, entry.reason],
+      );
+      if (restored && result.changes)
+        yield* tx.run({ table: "timer_log_claims" }, "UPDATE timer_log_claims SET generation = ? WHERE command_id = ?", [context.generation, entry.id]);
+      if (!result.changes) throw new Error("The log is no longer available for review.");
+    });
+    return entry.id;
+  }
+
+  supportsTimerTracking = () => this.services.transport.personal?.support().timerTracking === true;
+
+  private claimTimerLog: ClaimTimerLog = (tx, candidate, context, prerequisite) => {
+    const { services, supportsTimerTracking } = this;
+    return (function* () {
+      const sessionStart = candidate.state.sessionStart;
+      const effect = { prerequisite, sessionStart, candidate };
+      const prepared = yield* prepareTimerLog(tx, context, candidate, effect);
+      if (prepared.kind === "short") return prepared.runKey;
+      if (prepared.kind === "skip") return;
+
+      const id = newCommandId(services);
+      if (prepared.kind === "ready" && !(yield* reserveTimerRun(tx, context.generation, prepared.input.runKey, id))) return;
+      const reason = supportsTimerTracking() ? prepared.reason : "timer_unavailable";
+      yield* enqueueIn(
+        tx,
+        services,
+        {
+          type: "timer.log",
+          base: {},
+          dependsOn: [],
+          payload: { id, input: prepared.kind === "ready" ? prepared.input : { trackerId: candidate.state.trackerId } },
+        },
+        { timer: { log: prepared.kind === "ready" ? prepared.effect : effect } },
+        context,
+        undefined,
+        undefined,
+        id,
+      );
+      if (reason)
+        yield* tx.run(
+          { table: "sync_outbox", key: reason === "timer_tracker_needs_refresh" ? trackerRefreshChange : undefined },
+          "UPDATE sync_outbox SET state = 'not_sent', reason = ? WHERE id = ?",
+          [reason, id],
+        );
+    })();
+  };
+
   enqueueViews<T>(
     plan: (tx: WriteTransaction, queue: (draft: ViewDraft, effect: LocalEffect, context: CommandContext, supersedes?: string) => Task<string>) => Task<T>,
   ) {
@@ -574,11 +659,11 @@ export class SyncEngine {
   enqueueTimer(
     drafts: PlannedTimerDraft[],
     context: CommandContext,
-    project: (tx: WriteTransaction, ids: string[]) => Task<void>,
+    project: (tx: WriteTransaction, ids: string[], claim: ClaimTimerLog) => Task<void>,
     guard: (tx: WriteTransaction) => Task<void>,
   ) {
     if (!this.personalDataAvailable()) return Promise.reject(new Error("Refresh the account before editing."));
-    const { replica, services } = this;
+    const { replica, services, claimTimerLog } = this;
     return replica.write(function* (tx) {
       yield* guard(tx);
       const ids: string[] = [];
@@ -587,7 +672,7 @@ export class SyncEngine {
         const command = previous ? { ...draft, dependsOn: [previous, ...draft.dependsOn] } : draft;
         ids.push(yield* enqueueIn(tx, services, command, local ? { timer: local } : {}, context));
       }
-      yield* project(tx, ids);
+      yield* project(tx, ids, claimTimerLog);
     });
   }
 
@@ -1038,7 +1123,14 @@ export class SyncEngine {
           const first = batch[0]!.command;
           const commands = batch.map(({ command }) => command);
           const response = isTimerCommand(first)
-            ? await transport.timerCommand?.({ incarnation, command: first }, session)
+            ? await transport.timerCommand?.(
+                {
+                  incarnation,
+                  command: first,
+                  ...(first.type === "timer.log" && batch[0]?.entry.effect.timer?.log?.retry && { retry: true }),
+                },
+                session,
+              )
             : isPersonalCommand(first)
               ? await personal?.commands({ incarnation, commands: commands.filter(isPersonalCommand) }, session)
               : await transport.commands(

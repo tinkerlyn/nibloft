@@ -4,6 +4,7 @@ import { Queue } from "../../../storage/transaction";
 import type { SyncEngine } from "../../../sync";
 import { readCatalogState } from "../../../sync/catalog";
 import { recoveryLocked } from "../../../sync/outbox";
+import { readTrackerAccess, type ClaimTimerLog } from "../tracking/journal";
 import type { TimerAlerts } from "./alerts";
 import {
   advance,
@@ -26,13 +27,17 @@ import { changeTimerCapability, collectCompletions, emptyTimer, expectTimer, rea
 import { planSyncedTimer, type TimerAction } from "./synced";
 
 export function trackedTimer(snapshot: TimerSnapshot) {
-  return Boolean(snapshot.server?.trackerId && (snapshot.server.status !== "idle" || snapshot.state.status !== "idle"));
+  const { state, server } = snapshot;
+  return Boolean((state.trackerId && state.status !== "idle") || (server?.trackerId && server.status !== "idle"));
 }
-export function canToggleTimer(snapshot: TimerSnapshot) {
-  const { state, server, synced } = snapshot;
+export function canToggleTimer(snapshot: TimerSnapshot, tracking = false) {
+  const { state, server, synced, pending } = snapshot;
   return (
     !trackedTimer(snapshot) ||
-    Boolean(synced && server && state.sessionStart === server.sessionStart && state.round === server.round && state.phase === server.phase)
+    Boolean(
+      synced &&
+      ((tracking && pending.length) || (server && state.sessionStart === server.sessionStart && state.round === server.round && state.phase === server.phase)),
+    )
   );
 }
 
@@ -43,6 +48,7 @@ type TimerServices = {
   phaseEnded: (alert: TimerAlert) => void;
   wakeSync?: () => void;
   checkBeforeCompletion?: () => Promise<unknown>;
+  trackingAvailable?: () => boolean;
 };
 
 export class TimerController {
@@ -59,7 +65,8 @@ export class TimerController {
 
   constructor(
     private readonly replica: Replica,
-    private readonly engine: Pick<SyncEngine, "enqueue"> & Partial<Pick<SyncEngine, "enqueueTimer" | "personalDataAvailable" | "subscribeStatus">>,
+    private readonly engine: Pick<SyncEngine, "enqueue"> &
+      Partial<Pick<SyncEngine, "enqueueTimer" | "personalDataAvailable" | "subscribeStatus" | "supportsTimerTracking">>,
     private readonly services: TimerServices,
   ) {
     const detachReplica = replica.subscribe(({ changes }) => {
@@ -113,6 +120,7 @@ export class TimerController {
 
   getSnapshot = () => this.snapshot;
   isActive = () => this.active();
+  trackingAvailable = () => this.active() && (this.services.trackingAvailable?.() ?? this.engine.supportsTimerTracking?.() ?? false);
   getClock = () => this.time;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -308,11 +316,18 @@ export class TimerController {
   }
 
   private async applySynced(current: TimerSnapshot, now: number, action?: TimerAction) {
-    const plan = planSyncedTimer(current, now, action);
+    const { context } = current.sync!;
+    const start = action && typeof action === "object" && "startTracker" in action ? action.startTracker : undefined;
+    const trackerId = start?.id ?? current.state.trackerId;
+    const tracking = this.trackingAvailable();
+    if (start && !tracking) throw new Error("Tracker operations are unavailable.");
+    const access = tracking && trackerId ? await this.replica.readSnapshot((tx) => readTrackerAccess(tx, context, trackerId)) : undefined;
+    const plan = planSyncedTimer(current, now, action, tracking ? { tracker: access?.tracker, editable: !!access && !access.reason } : undefined);
     if (!plan) return;
-    const { drafts, next } = plan;
+    const { drafts, next, logs, boundaryDraft, manualLog } = plan;
     const active = () => this.active();
-    if (!drafts.length) {
+    const trackingAvailable = this.trackingAvailable;
+    if (!drafts.length && !logs.length && !manualLog) {
       await this.replica.write(function* (tx) {
         yield* expectTimer(tx, current);
         if (active() && !(yield* recoveryLocked(tx))) yield* saveTimer(tx, next, "controller");
@@ -323,11 +338,15 @@ export class TimerController {
     await this.engine.enqueueTimer(
       drafts,
       current.sync!.context,
-      function* (tx, ids) {
+      function* (tx, ids, claim: ClaimTimerLog) {
+        let shortLog = next.shortLog;
+        for (const log of logs) shortLog = (yield* claim(tx, log, context, ids[boundaryDraft])) ?? shortLog;
+        if (manualLog) shortLog = (yield* claim(tx, manualLog, context, ids[drafts.findLastIndex(({ type }) => type !== "timer.prefs.set")])) ?? shortLog;
         yield* saveTimer(
           tx,
           {
             ...next,
+            shortLog,
             pending: [...current.pending, ...ids],
             pendingPrefs: drafts.at(-1)?.type === "timer.prefs.set" ? ids.at(-1) : current.pendingPrefs,
           },
@@ -337,7 +356,11 @@ export class TimerController {
       function* (tx) {
         if (!active()) throw new TimerChanged();
         yield* expectTimer(tx, current);
-        if ((yield* readCatalogState(tx))?.reset) throw new TimerChanged();
+        if ((yield* readCatalogState(tx))?.reset || tracking !== trackingAvailable()) throw new TimerChanged();
+        if (tracking && trackerId) {
+          const latest = yield* readTrackerAccess(tx, context, trackerId);
+          if (JSON.stringify(latest) !== JSON.stringify(access)) throw new TimerChanged();
+        }
       },
     );
     this.services.wakeSync?.();

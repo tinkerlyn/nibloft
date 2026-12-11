@@ -1,0 +1,415 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
+import { and, eq } from "drizzle-orm";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { mobileCommandResultsSchema, type MobilePersonalCommand } from "@nibloft/shared";
+import { validateMobileScope } from "../src/mobile/access/registry.js";
+import { pagePermissions, users } from "../src/db/schema.js";
+import * as templates from "../src/templates.js";
+import { bearer, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
+import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { edit, prefix, uuidAt } from "./mobile-personal-test-helpers.js";
+
+let app: FastifyInstance;
+let admin: Client;
+let anon: Client;
+let workspace: string;
+let afterColumns: ((url: string) => void) | undefined;
+let workspaceReads = 0;
+let rowDeletes = 0;
+let afterWorkspaces: (() => void) | undefined;
+
+beforeEach(async () => {
+  app = await makeApp();
+  afterColumns = undefined;
+  workspaceReads = 0;
+  rowDeletes = 0;
+  afterWorkspaces = undefined;
+  app.addHook("onRequest", async (req) => {
+    if (req.method === "POST" && req.url.endsWith("/rows/delete")) rowDeletes++;
+  });
+  app.addHook("onSend", async (req, _reply, payload) => {
+    if (req.method === "GET" && req.url.endsWith("/properties")) afterColumns?.(req.url);
+    if (req.method === "GET" && req.url === "/api/workspaces") {
+      workspaceReads++;
+      afterWorkspaces?.();
+    }
+    return payload;
+  });
+  admin = await setupAdmin(app);
+  anon = new Client(app);
+  workspace = await admin.personalWorkspace();
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await app.close();
+  app.db.$client.close();
+  removeTestTempDirSync(app.config.dataDir);
+});
+
+function json(res: LightMyRequestResponse, status = 200) {
+  expect(res.statusCode, res.body).toBe(status);
+  return res.json();
+}
+const call = (device: TokenPair, route: string, input: unknown) => anon.post(prefix + route, input, bearer(device.access_token));
+const get = (device: TokenPair, route: string) => anon.request("GET", prefix + route, undefined, bearer(device.access_token));
+
+async function setup(browser: Client) {
+  const database = json(await admin.post("/api/databases", { workspaceId: workspace, title: "Logs" })).database.id as string;
+  const when = json(await admin.post(`/api/databases/${database}/properties`, { name: "When", type: "date", config: { includeTime: true } })).property.id;
+  if (browser !== admin) json(await admin.put(`/api/pages/${database}/shares`, { userId: await browser.id(), role: "editor" }));
+  json(await browser.put("/api/plugins/timer/trackers/work", { name: "Work", databaseId: database, whenProperty: when }));
+  const device = await signInDevice(anon, browser);
+  const generation = json(await call(device, "/snapshot", { limit: 100 })).cursor.generation as string;
+  const rows = async () => (json(await admin.get(`/api/databases/${database}`)).database.rows as unknown[]).length;
+  return { database, device, generation, rows };
+}
+
+const base = { trackerId: "work", mode: "stopwatch", start: "2026-12-08T09:00", end: "2026-12-08T09:25", focusMs: 25 * 60_000 };
+function logCommand(input: Record<string, unknown>, id = uuidAt()) {
+  return edit("timer.log", { id, input: input as never }, {}, id) as MobilePersonalCommand;
+}
+async function send(device: TokenPair, generation: string, command: MobilePersonalCommand, retry = false) {
+  return mobileCommandResultsSchema.parse(json(await call(device, "/timer/log", { incarnation: generation, command, ...(retry && { retry: true }) })))
+    .outcomes[0]!;
+}
+
+it("two browser tabs with different write suffixes for the same run create one row", async () => {
+  const { rows } = await setup(admin);
+  const a = json(await admin.post("/api/plugins/timer/log", { ...base, entryId: "1765184400000:work:tab-a" })).rowId;
+  const b = json(await admin.post("/api/plugins/timer/log", { ...base, entryId: "1765184400000:work:tab-b" })).rowId;
+  expect(b).toBe(a);
+  expect(await rows()).toBe(1);
+});
+
+it("a browser log and an iPad log of the same run create one row in either order", async () => {
+  const { device, generation, rows } = await setup(admin);
+  const web = json(await admin.post("/api/plugins/timer/log", { ...base, entryId: "1765184400000:work:tab-a" })).rowId;
+  const outcome = await send(device, generation, logCommand({ ...base, runKey: "1765184400000:work" }));
+  expect(outcome).toMatchObject({ outcome: "applied", target: { fields: { rowId: { value: web } } } });
+  const second = await send(device, generation, logCommand({ ...base, runKey: "1765184500000:work" }));
+  expect(second.outcome).toBe("applied");
+  const again = json(await admin.post("/api/plugins/timer/log", { ...base, entryId: "1765184500000:work:tab-b" })).rowId;
+  expect(second.outcome === "applied" && second.target.fields.rowId?.value).toBe(again);
+  expect(await rows()).toBe(2);
+});
+
+it("focus-round keys from browser and iPad coalesce, and differ from the session key", async () => {
+  const { device, generation, rows } = await setup(admin);
+  json(await admin.post("/api/plugins/timer/log", { ...base, mode: "pomodoro", entryId: "1765184400000:work:focus:2:tab-a" }));
+  expect((await send(device, generation, logCommand({ ...base, mode: "pomodoro", runKey: "1765184400000:work:focus:2" }))).outcome).toBe("applied");
+  expect(await rows()).toBe(1);
+});
+
+it("refuses a run key that names another tracker or carries extra parts", async () => {
+  const { device, generation, rows } = await setup(admin);
+  for (const runKey of ["1765184400000:other", "1765184400000:work:focus:1:extra", "x:work", "1765184400000:work:focus:0"]) {
+    expect((await send(device, generation, logCommand({ ...base, runKey }))).outcome).toBe("refused");
+  }
+  expect(await rows()).toBe(0);
+});
+
+it("retry re-evaluates a refused log once access is back and still yields one row with a browser log of the same run", async () => {
+  const member = await inviteUser(app, admin, { name: "m", email: "m@example.test", password: "passphrase" });
+  const { database, device, generation, rows } = await setup(member);
+  const userId = await member.id();
+  json(await admin.delete(`/api/pages/${database}/shares/${userId}`));
+  const command = logCommand({ ...base, runKey: "1765184400000:work" });
+  expect(await send(device, generation, command)).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  // Without retry the stored refusal is returned.
+  json(await admin.put(`/api/pages/${database}/shares`, { userId, role: "editor" }));
+  expect(await send(device, generation, command)).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  const web = json(await member.post("/api/plugins/timer/log", { ...base, entryId: "1765184400000:work:tab" })).rowId;
+  const retried = await send(device, generation, command, true);
+  expect(retried).toMatchObject({ outcome: "applied", target: { fields: { rowId: { value: web } } } });
+  expect(await send(device, generation, command, true)).toEqual(retried);
+  expect(await rows()).toBe(1);
+});
+
+it("retry is ignored for other command families and for an applied log", async () => {
+  const { device, generation, rows } = await setup(admin);
+  const command = logCommand({ ...base, runKey: "1765184400000:work" });
+  const first = await send(device, generation, command);
+  expect(first.outcome).toBe("applied");
+  expect(await send(device, generation, command, true)).toEqual(first);
+  expect(await rows()).toBe(1);
+  const id = uuidAt();
+  const pause = edit("timer.pause", { id, input: { baseRev: 0, runningMs: 0 } }, {}, id);
+  const res = await call(device, "/timer/pause", { incarnation: generation, command: pause, retry: true });
+  expect(res.statusCode).toBe(400);
+});
+
+it("device tracker routes keep browser rights: unshared database, guests and malformed keys", async () => {
+  const member = await inviteUser(app, admin, { name: "m2", email: "m2@example.test", password: "passphrase" });
+  const { database, device } = await setup(member);
+  expect(json(await get(device, "/timer/trackers")).trackers).toHaveLength(1);
+  expect((await get(device, "/timer/trackers/work/history")).statusCode).toBe(200);
+  json(await admin.delete(`/api/pages/${database}/shares/${await member.id()}`));
+  expect((await get(device, "/timer/trackers/work/history")).statusCode).toBe(404);
+  expect((await get(device, "/timer/trackers/work/totals")).statusCode).toBe(404);
+  expect((await get(device, `/timer/databases/${database}/columns`)).statusCode).toBe(404);
+  expect((await get(device, "/timer/trackers/a.b/history")).statusCode).toBe(400);
+  app.db
+    .update(users)
+    .set({ role: "guest" })
+    .where(eq(users.id, await member.id()))
+    .run();
+  const guestTemplate = await call(device, "/timer/templates/study", { workspaceId: workspace });
+  expect([403, 404]).toContain(guestTemplate.statusCode);
+  const spaces = await get(device, "/timer/template-spaces");
+  if (spaces.statusCode === 200) expect(spaces.json().workspaces).toEqual([]);
+});
+
+it("requires the enabled Timer service for each device tracker route", async () => {
+  const { database, device } = await setup(admin);
+  const routes = [
+    ["GET", "/trackers"],
+    ["PUT", "/trackers/work"],
+    ["DELETE", "/trackers/work"],
+    ["GET", "/databases"],
+    ["GET", `/databases/${database}/columns`],
+    ["POST", `/databases/${database}/columns`],
+    ["GET", `/context/${database}`],
+    ["GET", "/trackers/work/options/property"],
+    ["POST", "/trackers/work/options/property"],
+    ["GET", "/trackers/work/totals"],
+    ["GET", "/trackers/work/history"],
+    ["DELETE", "/log/row"],
+    ["GET", "/template-spaces"],
+    ["POST", "/templates/study"],
+  ] as const;
+  const assertUnavailable = async () => {
+    for (const [method, suffix] of routes) {
+      const response = await anon.request(method, prefix + "/timer" + suffix, undefined, bearer(device.access_token));
+      expect(response.statusCode, method + " " + suffix + " " + response.body).toBe(404);
+    }
+  };
+
+  // Keep the plugin routes registered so the HTTP guard is tested independently of plugin routing.
+  const unregistered = vi.spyOn(app.plugins, "mobileTimer").mockReturnValue(undefined);
+  await assertUnavailable();
+  unregistered.mockRestore();
+  json(await admin.patch("/api/admin/plugins/timer", { enabled: false }));
+  await assertUnavailable();
+});
+
+it("validates a Timer resource key before the browser handler sees it", async () => {
+  const { device } = await setup(admin);
+  // A well-formed but unknown context is allowed and returns a null match.
+  expect(json(await get(device, "/timer/context/unknown"))).toEqual({ match: null });
+  for (const key of ["a.b", "a%2Fb", "x".repeat(65)]) {
+    expect(json(await get(device, "/timer/context/" + key), 400)).toMatchObject({ error: "invalid_input" });
+  }
+});
+
+it("uses the entry's database grant when tracker history spans two databases", async () => {
+  const member = await inviteUser(app, admin, { name: "history", email: "history@example.test", password: "passphrase" });
+  const old = await setup(member);
+  const posted = json(await member.post("/api/plugins/timer/log", { ...base, entryId: "1765184400000:work:old" }));
+  const current = await setup(member); // Retargets the same tracker, which still owns the old log.
+  expect(json(await get(current.device, "/timer/trackers/work/history")).entries).toMatchObject([{ id: posted.rowId }]);
+  const userId = await member.id();
+  json(await admin.put(`/api/pages/${old.database}/shares`, { userId, role: "viewer" }));
+  expect(json(await member.get(`/api/databases/${old.database}/rows/${posted.rowId}`)).row.id).toBe(posted.rowId);
+  expect(json(await get(current.device, "/timer/trackers/work/history")).entries).toEqual([]);
+});
+
+it("rechecks the tracker database's editor grant after loading columns and before saving", async () => {
+  const member = await inviteUser(app, admin, { name: "editor", email: "editor@example.test", password: "passphrase" });
+  const { database, device } = await setup(member);
+  const userId = await member.id();
+  const {
+    trackers: [tracker],
+  } = json(await get(device, "/timer/trackers"));
+  let revoked = false;
+  afterColumns = (url) => {
+    if (url !== `/api/databases/${database}/properties`) return;
+    app.db
+      .update(pagePermissions)
+      .set({ role: "viewer" })
+      .where(and(eq(pagePermissions.pageId, database), eq(pagePermissions.userId, userId)))
+      .run();
+    revoked = true;
+  };
+  const res = await anon.request("PUT", prefix + "/timer/trackers/work", { ...tracker, name: "Should not be stored" }, bearer(device.access_token));
+  expect(revoked).toBe(true);
+  expect(res.statusCode, res.body).toBe(403);
+  expect(json(await get(device, "/timer/trackers")).trackers).toMatchObject([{ name: "Work" }]);
+});
+
+it("returns no template workspaces for a guest before querying workspaces", async () => {
+  const member = await inviteUser(app, admin, { name: "guest", email: "guest@example.test", password: "passphrase" });
+  const device = await signInDevice(anon, member);
+  expect(json(await get(device, "/timer/template-spaces")).workspaces.length).toBeGreaterThan(0);
+  app.db
+    .update(users)
+    .set({ role: "guest" })
+    .where(eq(users.id, await member.id()))
+    .run();
+  const before = workspaceReads;
+  expect(json(await get(device, "/timer/template-spaces"))).toEqual({ workspaces: [] });
+  expect(workspaceReads).toBe(before);
+});
+
+it("allows ordinary rows and browser and device logs in a locked database", async () => {
+  const { database, device, generation, rows } = await setup(admin);
+  json(await admin.patch(`/api/pages/${database}`, { locked: true }));
+  const ordinary = await admin.post(`/api/databases/${database}/rows`, { title: "Ordinary row" });
+  const log = await admin.post("/api/plugins/timer/log", { ...base, entryId: "1765184400000:work:tab" });
+  expect(ordinary.statusCode).toBe(200);
+  expect(log.statusCode, log.body).toBe(ordinary.statusCode);
+  expect(await send(device, generation, logCommand({ ...base, runKey: "1765184500000:work" }))).toMatchObject({ outcome: "applied" });
+  expect(await rows()).toBe(3);
+});
+
+it("coalesces overlapping browser writes after both have begun staging the default row template", async () => {
+  const { database, rows } = await setup(admin);
+  const templateId = json(await admin.post(`/api/databases/${database}/templates`, {})).template.id;
+  json(await admin.put(`/api/databases/${database}/default-template`, { templateId }));
+  const original = templates.copyTree;
+  let entered = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  vi.spyOn(templates, "copyTree").mockImplementation(async (...args) => {
+    if (++entered === 2) release();
+    await gate;
+    return original(...args);
+  });
+  const results = await Promise.all(
+    ["a", "b"].map((suffix) =>
+      admin.post("/api/plugins/timer/log", {
+        ...base,
+        entryId: "1765184400000:work:" + suffix,
+      }),
+    ),
+  );
+  expect(entered).toBe(2);
+  expect(json(results[0]!).rowId).toBe(json(results[1]!).rowId);
+  expect(await rows()).toBe(1);
+}, 30_000);
+
+it("rejects a read-only API token on the browser log route (RECHECK S1)", async () => {
+  const { rows } = await setup(admin);
+  const { token } = json(await admin.post("/api/tokens", { name: "Reader", workspaceIds: [workspace], readOnly: true, expiresInDays: null }));
+  const posted = await anon.post("/api/plugins/timer/log", { ...base, entryId: "1765184400000:work:tab" }, bearer(token));
+  expect(posted.statusCode).toBeGreaterThanOrEqual(400);
+  expect(await rows()).toBe(0);
+});
+
+it("coalesces two simultaneous browser logs and an iPad log for the same run (RECHECK S2)", async () => {
+  const { device, generation, rows } = await setup(admin);
+  const input = { ...base, runKey: "1765184400000:work" };
+  const [a, ios, b] = await Promise.all([
+    admin.post("/api/plugins/timer/log", { ...base, entryId: input.runKey + ":tab-a" }),
+    send(device, generation, logCommand(input)),
+    admin.post("/api/plugins/timer/log", { ...base, entryId: input.runKey + ":tab-b" }),
+  ]);
+  const rowId = json(a).rowId;
+  expect(ios).toMatchObject({ outcome: "applied", target: { fields: { rowId: { value: rowId } } } });
+  expect(json(b).rowId).toBe(rowId);
+  expect(await rows()).toBe(1);
+});
+
+it("replays the same log command after a lost reply as one row (RECHECK S3)", async () => {
+  const { device, generation, rows } = await setup(admin);
+  const command = logCommand({ ...base, runKey: "1765184400000:work" });
+  const a = await send(device, generation, command);
+  expect(a).toMatchObject({ outcome: "applied" });
+  expect(await send(device, generation, command)).toEqual(a);
+  expect(await rows()).toBe(1);
+});
+
+it("refuses a device log for a tracker whose database was trashed", async () => {
+  const { database, device, generation } = await setup(admin);
+  json(await admin.delete(`/api/pages/${database}`));
+  expect(await send(device, generation, logCommand({ ...base, databaseId: database }))).toMatchObject({ outcome: "refused", reason: "target_trashed" });
+});
+
+async function loggedThenViewer() {
+  const member = await inviteUser(app, admin, { name: "logger", email: "logger@example.test", password: "passphrase" });
+  const rig = await setup(member);
+  const key = "1765184400000:work";
+  const { rowId } = json(await member.post("/api/plugins/timer/log", { ...base, entryId: key + ":first-tab" }));
+  json(await admin.put(`/api/pages/${rig.database}/shares`, { userId: await member.id(), role: "viewer" }));
+  return { ...rig, member, rowId, key };
+}
+
+it("checks editor access again on a different device command for a previously logged run", async () => {
+  const { device, generation, database, key, rows } = await loggedThenViewer();
+  expect(await send(device, generation, logCommand({ ...base, databaseId: database, runKey: key }))).toMatchObject({
+    outcome: "refused",
+    reason: "no_permission",
+  });
+  expect(await rows()).toBe(1);
+});
+
+it("checks editor access again before coalescing a browser log with an earlier run", async () => {
+  const { member, key, rows } = await loggedThenViewer();
+  const response = await member.post("/api/plugins/timer/log", { ...base, entryId: key + ":second-tab" });
+  expect(json(response, 404)).toMatchObject({ error: "not_found" });
+  expect(await rows()).toBe(1);
+});
+
+it("requires editor on the log database before attempting device deletion", async () => {
+  const { device, rowId, rows } = await loggedThenViewer();
+  const response = await anon.request("DELETE", prefix + "/timer/log/" + rowId + "?trackerId=work", undefined, bearer(device.access_token));
+  expect(response.statusCode, response.body).toBe(403);
+  expect(rowDeletes).toBe(0);
+  expect(await rows()).toBe(1);
+});
+
+it("restricts timer keys to account/self scopes on Timer URLs", () => {
+  const scope = {
+    credentials: "device",
+    methods: ["GET"],
+    guests: false,
+    minimum: "viewer",
+    kind: "account",
+    target: "self",
+    nonResourceParams: { id: "timer" },
+  };
+  const path = prefix + "/timer/trackers/:id";
+  expect(validateMobileScope(path, scope)).toEqual(scope);
+  const reason = /Timer resource keys must use the authenticated Timer account handlers/;
+  expect(() => validateMobileScope(prefix + "/other/:id", scope)).toThrow(reason);
+  expect(() => validateMobileScope(path + "/:person", { ...scope, target: { userParam: "person" } })).toThrow(reason);
+  const { target: _target, ...instance } = scope;
+  expect(() => validateMobileScope(path, { ...instance, kind: "instance" })).toThrow(reason);
+});
+
+it("lists only owner and editor spaces for Timer templates", async () => {
+  const member = await inviteUser(app, admin, { name: "template", email: "template@example.test", password: "passphrase" });
+  const userId = await member.id();
+  const own = await member.personalWorkspace();
+  const ids = await Promise.all(
+    ["editor", "viewer"].map(async (role) => {
+      const {
+        workspace: { id },
+      } = json(await admin.post("/api/workspaces", { name: "Template " + role }));
+      json(await admin.put(`/api/workspaces/${id}/members`, { userId, role }));
+      return id;
+    }),
+  );
+  const device = await signInDevice(anon, member);
+  const { workspaces } = json(await get(device, "/timer/template-spaces"));
+  expect(workspaces.map((space: { id: string }) => space.id)).toEqual(expect.arrayContaining([own, ids[0]]));
+  expect(workspaces.map((space: { id: string }) => space.id)).not.toContain(ids[1]);
+});
+
+it("rechecks device authorization after a Timer handler's asynchronous read", async () => {
+  const device = await signInDevice(anon, admin);
+  expect(json(await get(device, "/timer/template-spaces")).workspaces.length).toBeGreaterThan(0);
+  let ran = false;
+  afterWorkspaces = () => {
+    ran = true;
+    app.db.$client
+      .prepare("UPDATE mobile_device_sessions SET revoked_at = ?, revoke_reason = 'manual' WHERE user_id = (SELECT id FROM users WHERE role = 'admin')")
+      .run(Date.now());
+  };
+  const response = await get(device, "/timer/template-spaces");
+  expect(ran).toBe(true);
+  expect(json(response, 401)).toMatchObject({ error: "session_revoked" });
+});

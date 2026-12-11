@@ -9,7 +9,7 @@ import {
 } from "@nibloft/shared";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { DbLike } from "../../db/index.js";
-import { HttpError, parseBody } from "../../http.js";
+import { HttpError, notFound, parseBody } from "../../http.js";
 import { dispatchStandardRowCreation } from "../../standard-row-creation.js";
 import { recheckMobileAccess, type MobileRouteScope } from "../access.js";
 import { catalogClockQuery, CatalogCheckpointUnavailable, observeMobileWatermark, type CatalogClock } from "../changes/generation.js";
@@ -27,10 +27,18 @@ import { readTimer, withTimerLog, type TimerLogWrite } from "./timer.js";
 export { personalEventRecipients } from "./recipients.js";
 
 const prefix = "/v1/personal";
-function accountScope(method: "GET" | "POST", route: string): { mobileScopes: MobileRouteScope[] } {
+function accountScope(method: "GET" | "POST" | "PUT" | "DELETE", route: string, timerPath?: string): { mobileScopes: MobileRouteScope[] } {
   return {
     mobileScopes: [
-      { credentials: "device", methods: [method], kind: "account", target: "self", minimum: method === "GET" ? "viewer" : "full", guests: { method, route } },
+      {
+        credentials: "device",
+        methods: [method],
+        kind: "account",
+        target: "self",
+        minimum: method === "GET" ? "viewer" : "full",
+        guests: { method, route },
+        ...(timerPath && { nonResourceParams: Object.fromEntries([...timerPath.matchAll(/:([a-zA-Z]+)/g)].map((match) => [match[1]!, "timer"])) }),
+      },
     ],
   };
 }
@@ -67,6 +75,7 @@ export const mobileArea: MobileArea = {
           notifications: true,
           timer,
           timerSync: timer,
+          timerTracking: timer,
           reminderBadge: true,
         },
       },
@@ -143,10 +152,21 @@ export const mobileArea: MobileArea = {
       });
     }
 
-    async function apply(req: FastifyRequest, reply: FastifyReply, batch: ReturnType<typeof mobilePersonalCommandBatch.parse>, input: unknown[]) {
+    async function apply(
+      req: FastifyRequest,
+      reply: FastifyReply,
+      batch: ReturnType<typeof mobilePersonalCommandBatch.parse>,
+      input: unknown[],
+      retryLog = false,
+    ) {
       const updates: Parameters<typeof publishLiveTasks>[1] = [];
       const execute = (writeLog?: TimerLogWrite) => {
-        const store = createScopedCommandStore(db, secret, personalHandlers(app, updates, writeLog), { replay: personalReplay(app), encode: encodeCommentReceipt });
+        const store = createScopedCommandStore(db, secret, personalHandlers(app, updates, writeLog), {
+          replay: personalReplay(app),
+          encode: encodeCommentReceipt,
+          retryRefusal: (command, reason) =>
+            retryLog && command.type === "timer.log" && ["no_permission", "locked", "target_deleted", "target_trashed", "validation"].includes(reason),
+        });
         return store.execute(
           batch,
           (tx) => {
@@ -202,6 +222,39 @@ export const mobileArea: MobileArea = {
       async (req) => db.transaction((tx) => readTimer(app, tx, authorize(tx, req).user.id)),
     );
 
+    for (const [method, suffix] of [
+      ["GET", "/trackers"],
+      ["PUT", "/trackers/:id"],
+      ["DELETE", "/trackers/:id"],
+      ["GET", "/databases"],
+      ["GET", "/databases/:id/columns"],
+      ["POST", "/databases/:id/columns"],
+      ["GET", "/context/:databaseId"],
+      ["GET", "/trackers/:id/options/:propertyId"],
+      ["POST", "/trackers/:id/options/:propertyId"],
+      ["GET", "/trackers/:id/totals"],
+      ["GET", "/trackers/:id/history"],
+      ["DELETE", "/log/:rowId"],
+      ["GET", "/template-spaces"],
+      ["POST", "/templates/:kind"],
+    ] as const) {
+      app.route({
+        method,
+        url: prefix + "/timer" + suffix,
+        exposeHeadRoute: false,
+        bodyLimit: 256 * 1024,
+        config: accountScope(method, "/api/plugins/:id/*", suffix),
+        async handler(req, reply) {
+          const recheck = () => authorize(db, req);
+          recheck();
+          if (!app.plugins.mobileTimer()) throw notFound();
+          const params = req.params as Record<string, string>;
+          const path = suffix.replace(/:([a-zA-Z]+)/g, (_, key) => encodeURIComponent(params[key]!));
+          return app.plugins.handle("timer", path, req, reply, recheck);
+        },
+      });
+    }
+
     for (const operation of ["start", "stop", "log", "pause", "resume", "prefs"] as const) {
       app.post(
         prefix + "/timer/" + operation,
@@ -214,7 +267,7 @@ export const mobileArea: MobileArea = {
           if (!parsed.success) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
           const { incarnation, command } = parsed.data;
           const input = (req.body as { command: unknown }).command;
-          return apply(req, reply, { incarnation, commands: [command] }, [input]);
+          return apply(req, reply, { incarnation, commands: [command] }, [input], "retry" in parsed.data && parsed.data.retry === true);
         },
       );
     }
