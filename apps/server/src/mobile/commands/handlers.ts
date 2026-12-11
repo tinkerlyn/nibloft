@@ -154,7 +154,7 @@ const handlers: Handlers = {
     const base = retypedCellBases(ctx, command);
     revisions.assertIdentity(tx, id, base);
     revisions.compareCellTypes(tx, databaseId, id, base, fields);
-    const stamp = revisions.compare(tx, command, base, fields);
+    const stamp = revisions.compare(tx, command, base, fields, true);
     const before = rowSnapshot(tx, databaseId, id);
     writeRowEdit(tx, actor.userId, databaseId, id, edit);
     stamp();

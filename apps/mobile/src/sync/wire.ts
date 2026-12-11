@@ -50,6 +50,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     },
     supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
     supportsPropertyCommands: () => operations()?.commands?.properties === true,
+    supportsExactCellDependencies: () => operations()?.commands?.exactCellDependencies === true,
     async propertyRevision(databaseId, id, session, signal) {
       const query = new URLSearchParams({ kind: "property", databaseId, id });
       const target = mobileCommandRevisionSchema.parse(await request(pinned(session), "/commands/revisions?" + query, { signal }));

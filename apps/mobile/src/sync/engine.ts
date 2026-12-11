@@ -649,11 +649,12 @@ export class SyncEngine {
     const frozen = () => this.frozen;
     return replica.write(function* (tx) {
       if (frozen() || replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
-      const dependsOn = [...link.draft.dependsOn];
+      const relatedRowCreates: string[] = [];
       for (const { draft, context, guard } of rows) {
-        dependsOn.push(yield* enqueueIn(tx, services, draft, {}, context, undefined, guard));
+        relatedRowCreates.push(yield* enqueueIn(tx, services, draft, {}, context, undefined, guard));
       }
-      return yield* enqueueIn(tx, services, { ...link.draft, dependsOn }, effect, link.context, undefined, link.guard);
+      const dependsOn = [...link.draft.dependsOn, ...relatedRowCreates];
+      return yield* enqueueIn(tx, services, { ...link.draft, dependsOn }, { ...effect, relatedRowCreates }, link.context, undefined, link.guard);
     });
   }
 

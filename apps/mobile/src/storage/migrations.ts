@@ -13,7 +13,7 @@ import { preferencesMigration, preferenceRecoveryMigration } from "../account/pr
 import { sharingMigration } from "../sharing/migration";
 import { spaceAdminMigration, spaceReplayMigration } from "../spaces/store";
 import { sidebarRevisionMigration } from "../sidebar/migration";
-import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration } from "../sync/migrations";
+import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration, syncRowReceiptMigration } from "../sync/migrations";
 import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
@@ -68,6 +68,7 @@ export const replicaMigrations: readonly Migration[] = [
   spaceAdminMigration,
   spaceReplayMigration,
   timerTrackingMigration,
+  syncRowReceiptMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

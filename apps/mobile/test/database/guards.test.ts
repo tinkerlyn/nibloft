@@ -1,16 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import type { ConnectionClient } from "../../src/connection/client";
 import { DatabaseModel, type DatabaseSelection, type DatabaseTransport } from "../../src/database/model";
 import { selectionKey, readDatabasePage } from "../../src/database/model/selection";
 import { databaseTransport } from "../../src/database/model/wire";
+import type { MobileCommandTarget } from "../../src/reuse/contracts";
 import { mobileDatabaseFrameKey, type MobileDatabasePage } from "../../src/reuse/database";
 import type { Binding, Replica } from "../../src/storage";
 import { purgeDatabasePage } from "../../src/database/model/purge";
-import { planBatch } from "../../src/sync/outbox";
+import { acknowledge, planBatch, readOutbox } from "../../src/sync/outbox";
 import { markReset, replaceCatalog } from "../../src/sync/catalog";
-import type { PageFrame } from "../../src/sync/types";
+import type { PageFrame, SyncTransport } from "../../src/sync/types";
 import { amount, at, dataset, device, fakeProjection, follow, generation, property, row, selection, session, target } from "./fixture";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -429,14 +430,14 @@ it("pins the wire transport to the verified user and current session", async () 
   await expect(transport.page(selection, "projection", "another-session")).rejects.toMatchObject({ code: "cancelled" });
 });
 
-it.each(["birth", "clock", "value", "missing target"])("validates the offline %s before dispatching", async (guard) => {
+it.each(["birth", "value", "missing target"])("validates the offline %s before dispatching", async (guard) => {
   const { model, replica } = await open(fakeProjection(standard).transport);
   await follow(model);
   await model.setCells(selection, "row-0", { amount: 9 });
   const [stored] = await replica.read<{ base_values: string; effect: string }>("SELECT base_values, effect FROM sync_outbox");
   expect(JSON.parse(stored!.base_values)).toEqual({ "p:amount": 1 });
-  expect(JSON.parse(stored!.effect)).toEqual({ rowBase: { createdAt: at, updatedAt: at } });
-  const revision = [at + (guard === "clock" ? 1 : 0), at + (guard === "birth" ? 1 : 0), "0".repeat(64), "0".repeat(64)].join(".");
+  expect(JSON.parse(stored!.effect)).toEqual({ rowBase: { createdAt: at } });
+  const revision = [at + 1_000, at + (guard === "birth" ? 1 : 0), "0".repeat(64), "0".repeat(64)].join(".");
   const services = { now: () => at, randomBytes };
   const observed = guard === "missing target" ? undefined : { id: "row-0", revision, fields: { "p:amount": { revision, value: guard === "value" ? 11 : 1 } } };
   expect(
@@ -785,4 +786,196 @@ it("removes its applied row receipt when access to a shared database row is lost
   });
   expect(await model.refresh(rowOnly)).toBe("unavailable");
   expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id: queued, state: "queued" }]);
+});
+
+it("keeps the create dependency and no frame base when editing an offline-created row", async () => {
+  const { model, replica } = await open(fakeProjection(dataset(1, 5)).transport);
+  await follow(model);
+  const rowId = "c9d01a5a-de00-4f37-8bf2-4c064ab4e466";
+  const first = await model.createRow(selection, { id: rowId, title: "New" });
+  const second = await model.setCells(selection, rowId, { amount: 4 });
+  const [entry] = await replica.read<{ command: string; effect: string }>("SELECT command, effect FROM sync_outbox WHERE id = ?", [second]);
+  expect(JSON.parse(entry!.command)).toMatchObject({ dependsOn: [first], base: { "p:amount": { commandId: first } } });
+  expect(JSON.parse(entry!.effect)).not.toHaveProperty("rowBase");
+});
+
+it("rejects a related-row ID absent from the draft relation", async () => {
+  const source = fakeProjection(dataset(1, 5));
+  source.snapshot(target.databaseId, [{ type: "schema", ...target, properties: [], role: "full" }, row("target-b", null, {})]);
+  const { model, replica } = await open(source.transport);
+  await follow(model);
+  await follow(model, target);
+  const rowId = "c9d01a5a-de00-4f37-8bf2-4c064ab4e466";
+  await expect(
+    model.setCells(
+      selection,
+      "row-0",
+      { relation: ["target-a", "target-b"] },
+      {
+        checkAdvancedChoices: true,
+        relatedRows: { propertyId: "relation", rows: [{ id: rowId, title: "Wrong row" }] },
+      },
+    ),
+  ).rejects.toThrow("The new rows must belong to this relation edit.");
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+});
+
+it.each(["frozen", "restored"] as const)("conceals related rows when the replica is %s", async (mode) => {
+  const source = fakeProjection(dataset(1, 5));
+  const { replica, sync } = await open(source.transport);
+  let frozen = false;
+  const model = new DatabaseModel(replica, { accountId: "account", sync, transport: source.transport, canRead: () => !frozen });
+  await follow(model);
+  expect((await model.readRelationChoices(selection, "relation"))?.rows).toMatchObject([{ id: "target-a" }]);
+  const read = vi.spyOn(replica, "readSnapshot");
+  if (mode === "frozen") frozen = true;
+  else Object.defineProperty(replica, "restoredFromBackup", { configurable: true, value: true });
+  expect(await model.readRelationChoices(selection, "relation")).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  read.mockRestore();
+});
+
+it("holds an offline edit when the live row no longer supplies the edited field", async () => {
+  const { model, replica } = await open(fakeProjection(standard).transport);
+  await follow(model);
+  const id = await model.setCells(selection, "row-0", { amount: 4 });
+  const target = { id: "row-0", revision: [at, at, "a".repeat(64), "b".repeat(64)].join("."), fields: {} };
+  expect(
+    await planBatch(
+      replica,
+      { session, generation },
+      async () => true,
+      new Set(),
+      { now: () => at, randomBytes },
+      async () => target,
+    ),
+  ).toEqual([]);
+  expect(await model.readWriteFailures(selection)).toMatchObject([{ command: { id }, reason: "conflicted" }]);
+});
+
+it("checks an adopted receipt against the live field before binding it", async () => {
+  const { model, replica } = await open(fakeProjection(standard).transport);
+  await follow(model);
+  const first = await model.setCells(selection, "row-0", { amount: 4 });
+  const second = await model.setCells(selection, "row-0", { amount: 6 });
+  const field = "p:amount";
+  const revision = [at, at, "a".repeat(64), "b".repeat(64)].join(".");
+  const live = [at + 1, at, "c".repeat(64), "b".repeat(64)].join(".");
+  await run(replica, "sync_outbox", "DELETE FROM sync_outbox WHERE id = ?", [first]);
+  await run(
+    replica,
+    "sync_command_proofs",
+    "INSERT INTO sync_command_proofs (id, wire_id, generation, session, target_id, adopted_bases, expires_at) VALUES (?, ?, ?, ?, 'row-0', ?, ?)",
+    [first, first, generation, session, JSON.stringify({ [field]: revision }), at + 10_000],
+  );
+  expect(
+    await planBatch(
+      replica,
+      { generation, session },
+      async () => true,
+      new Set(),
+      {
+        now: () => at,
+        randomBytes,
+        transport: { supportsExactCellDependencies: () => true } as SyncTransport,
+      },
+      async () => ({ id: "row-0", revision: live, fields: { [field]: { revision: live, value: 5 } } }),
+    ),
+  ).toEqual([]);
+  expect(await model.readWriteFailures(selection)).toMatchObject([
+    { command: { id: second }, reason: "conflicted", values: { [field]: { intent: 6, current: 5 } } },
+  ]);
+});
+
+it("requires a cached base value even when an incomplete live observation also lacks a value", async () => {
+  const { model, replica } = await open(fakeProjection(standard).transport);
+  await follow(model);
+  const id = await model.setCells(selection, "row-0", { amount: 4 });
+  await run(replica, "sync_outbox", "UPDATE sync_outbox SET base_values = '{}' WHERE id = ?", [id]);
+  const revision = [at, at, "a".repeat(64), "b".repeat(64)].join(".");
+  const incomplete = { id: "row-0", revision, fields: { "p:amount": { revision } } } as unknown as MobileCommandTarget;
+  expect(
+    await planBatch(
+      replica,
+      { generation, session },
+      async () => true,
+      new Set(),
+      { now: () => at, randomBytes },
+      async () => incomplete,
+    ),
+  ).toEqual([]);
+  expect(await model.readWriteFailures(selection)).toMatchObject([{ command: { id }, reason: "conflicted" }]);
+});
+
+it.each(["applied", "already_created"] as const)("marks related links only in the creation scope after a %s receipt", async (mode) => {
+  const { model, replica } = await open(fakeProjection(standard).transport);
+  await follow(model);
+  const rowId = "c9d01a5a-de00-4f37-8bf2-4c064ab4e466";
+  const creation = await model.createRow(selection, { id: rowId, title: "New" });
+  const [entry] = await replica.readSnapshot((tx) => readOutbox(tx));
+  const effect = JSON.stringify({ relatedRowCreates: [creation] });
+  for (const [id, entryGeneration, entrySession, state] of [
+    ["current", generation, session, "not_sent"],
+    ["older-generation", "b".repeat(32), session, "not_sent"],
+    ["other-session", generation, "other-session", "not_sent"],
+    ["already-applied", generation, session, "applied"],
+  ]) {
+    await run(replica, "sync_outbox", "INSERT INTO sync_outbox (id, command, effect, generation, session, state) VALUES (?, ?, ?, ?, ?, ?)", [
+      id!,
+      JSON.stringify({
+        id,
+        type: "row.setCells",
+        payload: { id: "row-0", databaseId: selection.databaseId, values: { amount: 4 } },
+        base: {},
+        dependsOn: [creation],
+      }),
+      effect,
+      entryGeneration!,
+      entrySession!,
+      state!,
+    ]);
+  }
+  const created = { id: rowId, revision: "revision", fields: {} };
+  const outcome =
+    mode === "applied"
+      ? { id: creation, outcome: "applied" as const, target: created }
+      : { id: creation, outcome: "refused" as const, reason: "already_created" as const, current: created, message: "Already created" };
+  await acknowledge(
+    replica,
+    [{ entry: entry!, command: entry!.command }],
+    { generation, session },
+    { incarnation: generation, outcomes: [outcome] },
+    new Set(),
+    at,
+  );
+  expect(await replica.read("SELECT id FROM sync_outbox WHERE effect->>'relatedRowCreated' = 1")).toEqual(mode === "applied" ? [{ id: "current" }] : []);
+});
+
+it("keeps a legacy dependent for review when its original receipt revision is unavailable", async () => {
+  const { model, replica } = await open(fakeProjection(standard).transport);
+  await follow(model);
+  const first = await model.setCells(selection, "row-0", { amount: 4 });
+  const second = await model.setCells(selection, "row-0", { amount: 6 });
+  const field = "p:amount";
+  const revision = [at, at, "a".repeat(64), "b".repeat(64)].join(".");
+  await run(replica, "sync_outbox", "DELETE FROM sync_outbox WHERE id = ?", [first]);
+  await run(
+    replica,
+    "sync_command_proofs",
+    "INSERT INTO sync_command_proofs (id, wire_id, generation, session, target_id, expires_at) VALUES (?, ?, ?, ?, 'row-0', ?)",
+    [first, first, generation, session, at + 10_000],
+  );
+  expect(
+    await planBatch(
+      replica,
+      { generation, session },
+      async () => true,
+      new Set(),
+      { now: () => at, randomBytes },
+      async () => ({ id: "row-0", revision, fields: { [field]: { revision, value: 4 } } }),
+    ),
+  ).toEqual([]);
+  expect(await model.readWriteFailures(selection)).toMatchObject([
+    { command: { id: second }, reason: "edit_base_requires_review", values: { [field]: { intent: 6, current: 4 } } },
+  ]);
 });

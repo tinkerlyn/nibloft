@@ -198,7 +198,7 @@ function* recoverDefinitionReceipts(tx: WriteTransaction, state: ProjectionState
       [id, state.session, state.generation, wire]);
     if (result.changes) {
       const issuedAt = Number.parseInt(wire.replaceAll("-", "").slice(0, 12), 16);
-      yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs (id, wire_id, generation, session, target_id, scope_id, adopted_bases, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [id, wire, state.generation, state.session, target, scope.databaseId, null, issuedAt + MOBILE_COMMAND_RETENTION_MS]);
     }
   }

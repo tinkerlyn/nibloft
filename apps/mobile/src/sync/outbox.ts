@@ -62,6 +62,7 @@ type CommandProof = {
   session: string;
   target_id: string;
   adopted_bases: string | null;
+  row_revisions: string | null;
 };
 export type Dispatch = { entry: Entry; command: JournalCommand };
 
@@ -140,6 +141,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
         ...(entry.effect.personal && { personal: entry.effect.personal }),
         ...(entry.effect.propertyName && { propertyName: entry.effect.propertyName }),
         ...(entry.effect.timer?.log && { timerLog: entry.effect.timer.log }),
+        ...(entry.effect.relatedRowCreated && { relatedRowCreated: true }),
       },
     ];
   });
@@ -251,7 +253,7 @@ export function* enqueueIn(
     ...effect,
     propertyBase: undefined,
     view: effect.view?.created && { created: effect.view.created },
-    rowBase: effect.rowBase && { createdAt: effect.rowBase.createdAt, updatedAt: effect.rowBase.updatedAt },
+    rowBase: effect.rowBase && { createdAt: effect.rowBase.createdAt },
   });
   if (effect.create && (!creation(command) || effect.create.id !== targetId(command))) throw new Error("The new frame must match its command.");
   const bases = Object.values(command.base);
@@ -556,6 +558,8 @@ export async function planBatch(
   const rowConflicts = new Map<string, MobileCommandTarget>();
   const delivered = new Set<string>();
   const newId = () => uuid7(services.randomBytes(16), now);
+  const exactCellDependencies = services.transport?.supportsExactCellDependencies?.() === true;
+  const atomicRowWires = new Set<string>();
 
   for (const entry of entries) {
     const { command, id } = entry;
@@ -608,7 +612,14 @@ export async function planBatch(
     const sidebar = isSidebarCommand(command);
     const view = isViewCommand(command);
     const property = command.type === "property.create" || command.type === "property.update";
-    const uncertain = (sidebar || view || property) && sameContext(entry, context) && entry.state === "sent" && !entry.receipt ? entry.wire_command : null;
+    const rowEdit = command.type === "row.setCells";
+    const cellDependencies = rowEdit ? Object.values(command.base).flatMap((base) => (typeof base === "string" ? [] : [base.commandId])) : [];
+    const previousWire = entry.wire_command;
+    const replayRow =
+      rowEdit &&
+      (exactCellDependencies ||
+        (previousWire && (entry.effect.atomicRowWire === previousWire.id || Object.values(previousWire.base).every((base) => typeof base === "string"))));
+    const uncertain = (sidebar || view || property || replayRow) && !lineageChanged && entry.state === "sent" && !entry.receipt ? entry.wire_command : null;
     if (property && services.transport?.supportsPropertyCommands?.() !== true) {
       rejected.set(id, uncertain ? "delivery_unconfirmed_after_reset" : "edit_base_requires_review");
       continue;
@@ -662,6 +673,21 @@ export async function planBatch(
       continue;
     }
     if (dependencies.some((dependency) => !proofs.has(dependency) && !selected.has(dependency))) continue;
+    // Send a fresh chain together. After a lost reply, replay only the prerequisite
+    // so the dependent can check its receipt against the live field.
+    if (
+      !uncertain &&
+      cellDependencies.some((dependency) => {
+        if (proofs.has(dependency)) return false;
+        const prerequisite = selected.get(dependency)?.entry;
+        return prerequisite?.state !== "queued" || prerequisite.wire_command !== null;
+      })
+    )
+      continue;
+    const legacyFreshChain = !exactCellDependencies && !uncertain && cellDependencies.some((dependency) => !proofs.has(dependency));
+    // Keep an unconfirmed legacy chain within one transaction. Other commands
+    // can commit a prefix of the request before preparing files.
+    if (legacyFreshChain && batch.some(({ command }) => command.type === "page.restore" || command.type === "page.duplicate")) continue;
     if (!uncertain && command.type === "page.trash" && (await replica.readSnapshot((tx) => hasUnsentTrashDocument(tx, command.payload.id)))) {
       rejected.set(id, "trash_unsent_document");
       continue;
@@ -796,6 +822,7 @@ export async function planBatch(
           session: context.session,
           target_id: target.id,
           adopted_bases: JSON.stringify(Object.fromEntries(Object.entries(target.fields).map(([field, value]) => [field, value.revision]))),
+          row_revisions: null,
         });
         continue;
       }
@@ -833,44 +860,61 @@ export async function planBatch(
         wire_command: null,
       };
     }
-    if (!lineageChanged && command.type === "row.setCells" && entry.effect.rowBase) {
+    if (!lineageChanged && !uncertain && rowEdit) {
       const rowBase = entry.effect.rowBase;
-      const fields = Object.keys(editedValues(command, entry.base_values)).filter((field) => !Object.hasOwn(command.base, field));
-      if (entry.wire_command) {
-        rebased = {
-          ...entry,
-          command: { ...command, base: { ...command.base, ...Object.fromEntries(fields.map((field) => [field, entry.wire_command!.base[field]!])) } },
-        };
-      } else {
+      const base = { ...command.base };
+      const fields = Object.keys(editedValues(command, entry.base_values)).filter((field) => {
+        const reference = base[field];
+        return reference === undefined ? !!rowBase : typeof reference === "string" || proofs.has(reference.commandId);
+      });
+      if (fields.length) {
         const target = await observeTarget(entry);
         if (!target) {
           rejected.set(id, "access_changed");
           continue;
         }
-        const unchanged = fields.every((field) => {
+        let missingLegacyProof = false;
+        const lost = fields.filter((field) => {
           const value = target.fields[field];
-          if (!value) return false;
-          const [clock, birth] = value.revision.split(".").map(Number);
-          return (
-            birth === rowBase.createdAt &&
-            clock! <= rowBase.updatedAt &&
-            Object.hasOwn(entry.base_values, field) &&
-            equalValue(entry.base_values[field], value.value)
-          );
+          if (!value) return true;
+          const reference = base[field];
+          if (typeof reference === "string") return reference !== value.revision;
+          if (reference) {
+            const proof = proofs.get(reference.commandId)!;
+            const stored = proof.row_revisions ?? proof.adopted_bases;
+            // A migrated replica may have compacted the receipt before keeping its revisions.
+            // The server can still compare its stored receipt when sending the reference.
+            if (!stored) {
+              missingLegacyProof ||= !exactCellDependencies;
+              return false;
+            }
+            return (JSON.parse(stored) as Record<string, string>)[field] !== value.revision;
+          }
+          const birth = Number(value.revision.split(".")[1]);
+          // A projection carries a value and row identity. The revision clock is the
+          // accepted edit order and may be ahead of the server timestamp in the frame.
+          return birth !== rowBase!.createdAt || !Object.hasOwn(entry.base_values, field) || !equalValue(entry.base_values[field], value.value);
         });
-        if (!unchanged) {
+        if (lost.length) {
           rowConflicts.set(id, {
             ...target,
-            fields: Object.fromEntries(fields.flatMap((field) => (target.fields[field] ? [[field, target.fields[field]]] : []))),
+            fields: Object.fromEntries(lost.flatMap((field) => (target.fields[field] ? [[field, target.fields[field]]] : []))),
           });
           rejected.set(id, "conflicted");
           continue;
         }
-        rebased = {
-          ...entry,
-          command: { ...command, base: { ...command.base, ...Object.fromEntries(fields.map((field) => [field, target.fields[field]!.revision])) } },
-        };
+        if (missingLegacyProof) {
+          observed.set(id, fieldValues(target));
+          rejected.set(id, "edit_base_requires_review");
+          continue;
+        }
+        for (const field of fields) {
+          if (base[field] === undefined || (!exactCellDependencies && typeof base[field] === "object")) {
+            base[field] = target.fields[field]!.revision;
+          }
+        }
       }
+      rebased = { ...entry, command: { ...command, base } };
     }
     if (view && !uncertain && Object.keys(editedValues(command, entry.base_values)).some((field) => !Object.hasOwn(rebased.command.base, field))) {
       rejected.set(id, "edit_base_requires_review");
@@ -899,6 +943,7 @@ export async function planBatch(
     const dispatch = { entry, command: wire };
     batch.push(dispatch);
     selected.set(id, dispatch);
+    if (legacyFreshChain) atomicRowWires.add(id);
     if (creation(command)) creates.set(targetId(command), entry);
     if (timer || batch.length === limit) break;
   }
@@ -924,16 +969,20 @@ export async function planBatch(
     for (const id of delivered) {
       const proof = proofs.get(id)!;
       const command = byId.get(id)!.command;
-      yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
-        id,
-        proof.wire_id,
-        proof.generation,
-        proof.session,
-        proof.target_id,
-        "databaseId" in command.payload && typeof command.payload.databaseId === "string" ? command.payload.databaseId : null,
-        proof.adopted_bases,
-        now + MOBILE_COMMAND_RETENTION_MS,
-      ]);
+      yield* tx.run(
+        { table: "sync_command_proofs" },
+        "INSERT OR REPLACE INTO sync_command_proofs (id, wire_id, generation, session, target_id, scope_id, adopted_bases, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+          id,
+          proof.wire_id,
+          proof.generation,
+          proof.session,
+          proof.target_id,
+          "databaseId" in command.payload && typeof command.payload.databaseId === "string" ? command.payload.databaseId : null,
+          proof.adopted_bases,
+          now + MOBILE_COMMAND_RETENTION_MS,
+        ],
+      );
       yield* tx.run(outboxChange(command), "DELETE FROM sync_outbox WHERE id = ? AND state IN ('queued', 'sent')", [id]);
     }
     for (const [id, reason] of rejected) {
@@ -968,6 +1017,9 @@ export async function planBatch(
         ],
       );
       if (!result.changes) cancelled.add(entry.id);
+      else if (atomicRowWires.has(entry.id)) {
+        yield* tx.run(change, "UPDATE sync_outbox SET effect = json_set(effect, '$.atomicRowWire', ?) WHERE id = ?", [command.id, entry.id]);
+      }
     }
     return true;
   });
@@ -1043,16 +1095,11 @@ export async function acknowledge(
         const decision = yield* reviewTimerConflict(tx, id, dispatch.command, dispatch.entry.effect.timer, outcome);
         if (decision === "satisfied") {
           if (dispatch.entry.effect.timer?.trackedState) {
-            yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
-              id,
-              outcome.id,
-              context.generation,
-              context.session,
-              outcome.current.id,
-              null,
-              null,
-              commandTime(outcome.id) + MOBILE_COMMAND_RETENTION_MS,
-            ]);
+            yield* tx.run(
+              { table: "sync_command_proofs" },
+              "INSERT OR REPLACE INTO sync_command_proofs (id, wire_id, generation, session, target_id, scope_id, adopted_bases, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+              [id, outcome.id, context.generation, context.session, outcome.current.id, null, null, commandTime(outcome.id) + MOBILE_COMMAND_RETENTION_MS],
+            );
           }
           yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ?", [id]);
           continue;
@@ -1088,8 +1135,18 @@ export async function acknowledge(
       if (dispatch.command.type === "page.trash" || dispatch.command.type === "page.restore") {
         yield* saveLifecycleReceipt(tx, dispatch.command.payload.id, context, outcome);
       }
-      if (isTimerCommand(dispatch.command)) yield* receiveTimerOutcome(tx, id, now, outcome, usesTimerSync(dispatch.command), dispatch.entry.effect.timer?.intent);
+      if (isTimerCommand(dispatch.command))
+        yield* receiveTimerOutcome(tx, id, now, outcome, usesTimerSync(dispatch.command), dispatch.entry.effect.timer?.intent);
       if (applied) {
+        if (dispatch.command.type === "row.create" && outcome.outcome === "applied") {
+          yield* tx.run(
+            change,
+            `UPDATE sync_outbox SET effect = json_set(effect, '$.relatedRowCreated', json('true'))
+            WHERE generation = ? AND session = ? AND state <> 'applied'
+            AND EXISTS (SELECT 1 FROM json_each(effect, '$.relatedRowCreates') WHERE value = ?)`,
+            [context.generation, context.session, id],
+          );
+        }
         const commentId = dispatch.command.type === "comment.reply" && outcome.outcome === "applied" ? outcome.target.fields.commentId?.value : undefined;
         if (typeof commentId === "string") {
           yield* tx.run(
@@ -1101,20 +1158,29 @@ export async function acknowledge(
         }
         const payload = dispatch.command.payload;
         const scope = dispatch.entry.effect.personal?.pageId ?? ("databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null);
-        yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
-          id,
-          outcome.id,
-          context.generation,
-          context.session,
-          typeof commentId === "string" ? commentId : targetId(dispatch.command),
-          scope,
-          // A recovered database create can supply its original field proofs on the server.
-          // Replacing references with current revisions would bypass intervening browser changes.
-          adopted && dispatch.command.type !== "view.create"
-            ? JSON.stringify(Object.fromEntries(Object.entries(adopted.fields).map(([field, value]) => [field, value.revision])))
-            : null,
-          commandTime(outcome.id) + MOBILE_COMMAND_RETENTION_MS,
-        ]);
+        const rowReceipt =
+          (dispatch.command.type === "row.create" || dispatch.command.type === "row.setCells") && outcome.outcome === "applied"
+            ? JSON.stringify(Object.fromEntries(Object.entries(outcome.target.fields).map(([field, value]) => [field, value.revision])))
+            : null;
+        yield* tx.run(
+          { table: "sync_command_proofs" },
+          "INSERT OR REPLACE INTO sync_command_proofs (id, wire_id, generation, session, target_id, scope_id, adopted_bases, expires_at, row_revisions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          [
+            id,
+            outcome.id,
+            context.generation,
+            context.session,
+            typeof commentId === "string" ? commentId : targetId(dispatch.command),
+            scope,
+            // A recovered database create can supply its original field proofs on the server.
+            // Replacing references with current revisions would bypass intervening browser changes.
+            adopted && dispatch.command.type !== "view.create"
+              ? JSON.stringify(Object.fromEntries(Object.entries(adopted.fields).map(([field, value]) => [field, value.revision])))
+              : null,
+            commandTime(outcome.id) + MOBILE_COMMAND_RETENTION_MS,
+            rowReceipt,
+          ],
+        );
       }
     }
   });

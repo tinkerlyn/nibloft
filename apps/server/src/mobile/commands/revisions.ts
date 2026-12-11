@@ -292,7 +292,10 @@ export function createRevisions(actor: Actor, secret: string) {
     };
   }
 
-  function compareFields(state: ReturnType<typeof project>, command: Write, base: Record<string, string>, fields: string[], workspaceMoveClock?: number) {
+  function compareFields(
+    state: ReturnType<typeof project>, command: Write, base: Record<string, string>, fields: string[], workspaceMoveClock?: number,
+    exactDependencies = false,
+  ) {
     if (Object.keys(base).length !== fields.length) throw invalidCommand("Supply a base revision for each field being edited.");
     const id = command.payload.id;
     const changed = new Map<string, number>();
@@ -309,17 +312,18 @@ export function createRevisions(actor: Actor, secret: string) {
       const current =
         field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, workspaceMoveClock ?? 0) : cell.clock;
       const incoming = fresh ? Math.max(editedAt, current + 1) : editedAt;
-      if (!newerSyncClock(incoming, current)) lost.push(field);
+      const needsExactBase = exactDependencies && typeof command.base[field] === "object";
+      if ((!fresh && needsExactBase) || !newerSyncClock(incoming, current)) lost.push(field);
       else changed.set(field, incoming);
     }
     if (lost.length) throw new CommandConflict(state.snapshot(lost));
     return changed;
   }
 
-  function compare(db: DbLike, command: Write, base: Record<string, string>, fields: string[]) {
+  function compare(db: DbLike, command: Write, base: Record<string, string>, fields: string[], exactDependencies = false) {
     const id = command.payload.id;
     const state = target(db, id);
-    const changed = compareFields(state, command, base, fields, state.syncClock);
+    const changed = compareFields(state, command, base, fields, state.syncClock, exactDependencies);
     return () => {
       const { clocks } = db.select({ clocks: pages.fieldClock }).from(pages).where(eq(pages.id, id)).get()!;
       const { now } = db.get<{ now: number }>(sql`SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now`)!;

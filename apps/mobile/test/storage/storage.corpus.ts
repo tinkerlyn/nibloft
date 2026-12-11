@@ -21,7 +21,7 @@ const thirdIdentity = { ...testIdentity, canonicalOrigin: "https://clone.example
 const fourthIdentity = { ...testIdentity, instanceId: "0123456789abcdef0123456789abcdee" };
 const base = replicaMigrations[0]!;
 const feature: Migration = { owner: "R05", id: 402, statements: ["CREATE TABLE search_feature(id TEXT PRIMARY KEY)"] };
-const other: Migration = { owner: "R02", id: 103, statements: ["CREATE TABLE journal_feature(id TEXT PRIMARY KEY)"] };
+const other: Migration = { owner: "R02", id: 104, statements: ["CREATE TABLE journal_feature(id TEXT PRIMARY KEY)"] };
 
 const expectedMigrationOrder = [
   1,
@@ -47,6 +47,7 @@ const expectedMigrationOrder = [
   1500,
   1501,
   1101,
+  103,
   feature.id,
   other.id,
 ];

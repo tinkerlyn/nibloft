@@ -1504,3 +1504,25 @@ it("RS2 a browser-created tracker missing from the iPad's cached list: the accep
   expect(logRequests(f)).toHaveLength(1);
   expect((await d.engine.readNotSent()).filter(({ command }) => command.type === "timer.log")).toEqual([]);
 }, 120_000);
+
+it.each(["pause", "resume"])("records a boundary proof when a browser %s satisfies a tracked Timer command", async (route) => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f);
+  const d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  const running = await f.state();
+  const initial = route === "pause" ? running : await f.setState(web.pause(running, running.sessionStart + 1_000), running.rev);
+  if (route === "resume") await d.sync();
+  await d.timer.command("toggle");
+  const browser = await f.setState(route === "pause" ? web.pause(initial, initial.sessionStart + 2_000) : web.resume(initial, initial.sessionStart + 2_000), initial.rev);
+  await d.sync();
+  const request = f.commands.at(-1);
+  expect(request).toMatchObject({ route, outcome: { outcome: "conflicted" } });
+  expect(await d.replica.read("SELECT target_id, row_revisions FROM sync_command_proofs WHERE id = ?", [request.command.id])).toEqual([
+    { target_id: request.outcome.current.id, row_revisions: null },
+  ]);
+  expect(d.timer.getSnapshot().state).toEqual(browser);
+  expect(await d.engine.readNotSent()).toEqual([]);
+}, 60_000);

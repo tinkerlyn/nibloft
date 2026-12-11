@@ -257,3 +257,99 @@ it("uses the web field clock after a web rename supersedes a fast iPad's order e
   expect(await outcomes([later], second)).toMatchObject([{ outcome: "applied" }]);
   expect(q("SELECT title FROM pages WHERE id = ?", id)).toBe("Second iPad");
 });
+
+it("conflicts only stale dependent fields and replays the original applied and conflict receipts", async () => {
+  const db = ok(await admin.post("/api/databases", { workspaceId, title: "DB" })).database;
+  const route = `/api/databases/${db.id}`;
+  const number = ok(await admin.post(route + "/properties", { name: "Amount", type: "number" })).property.id as string;
+  const notes = ok(await admin.post(route + "/properties", { name: "Notes", type: "text" })).property.id as string;
+  const id = ok(await admin.post(route + "/rows", { values: { [number]: 1 } })).row.id as string;
+  const field = "p:" + number;
+  const noteField = "p:" + notes;
+  const before = await revise(id);
+  const edit = (values: Record<string, unknown>, base: MobileCommand["base"], dependsOn: string[] = []) =>
+    make("row.setCells", { id, databaseId: db.id, values }, base, dependsOn, uuidAt(Date.now() + 30_000));
+  const first = edit({ [number]: 2 }, { [field]: before.fields[field]!.revision });
+  const [applied] = await outcomes([first]);
+  expect(applied).toMatchObject({ outcome: "applied", target: { fields: { [field]: { value: 2 } } } });
+  ok(await admin.patch(route + "/rows/" + id, { values: { [number]: 5 } }));
+  const second = edit({ [number]: 3, [notes]: "independent" }, { [field]: { commandId: first.id }, [noteField]: before.fields[noteField]!.revision }, [
+    first.id,
+  ]);
+  const [replayed, conflict] = await outcomes([first, second]);
+  expect(replayed).toEqual(applied);
+  expect(conflict).toMatchObject({ outcome: "conflicted", current: { id, fields: { [field]: { value: 5 } } } });
+  expect(Object.keys(conflict!.outcome === "conflicted" ? conflict!.current.fields : {})).toEqual([field]);
+  expect(ok(await admin.get(route + "/rows/" + id)).row.values[notes] ?? null).toBeNull();
+  ok(await admin.patch(route + "/rows/" + id, { values: { [number]: 6 } }));
+  expect(await outcomes([second, first])).toEqual([conflict, applied]);
+
+  // A direct base from an older client still uses timestamps.
+  const legacy = edit({ [number]: 7 }, { [field]: before.fields[field]!.revision });
+  expect(await outcomes([legacy])).toMatchObject([{ outcome: "applied", target: { fields: { [field]: { value: 7 } } } }]);
+
+  const fresh = await revise(id);
+  const a = edit({ [number]: 8 }, { [field]: fresh.fields[field]!.revision });
+  const b = edit({ [number]: 9 }, { [field]: { commandId: a.id } }, [a.id]);
+  const together = await outcomes([a, b]);
+  expect(together).toMatchObject([
+    { outcome: "applied", target: { fields: { [field]: { value: 8 } } } },
+    { outcome: "applied", target: { fields: { [field]: { value: 9 } } } },
+  ]);
+  expect(await outcomes([a, b])).toEqual(together);
+});
+
+it("lets desktop pull a browser cell edit after an iPad with a fast clock", async () => {
+  const db = ok(await admin.post("/api/databases", { workspaceId, title: "DB" })).database;
+  const route = `/api/databases/${db.id}`;
+  const field = ok(await admin.post(route + "/properties", { name: "Amount", type: "number" })).property.id as string;
+  const id = ok(await admin.post(route + "/rows", { values: { [field]: 1 } })).row.id as string;
+  const key = "p:" + field;
+  const initial = await revise(id);
+  const ahead = Date.now() + 299_000;
+  const ipad = make("row.setCells", { id, databaseId: db.id, values: { [field]: 2 } }, { [key]: initial.fields[key]!.revision }, [], uuidAt(ahead));
+  expect(await outcomes([ipad])).toMatchObject([{ outcome: "applied" }]);
+  const readClock = () => (JSON.parse(q("SELECT field_clock FROM pages WHERE id = ?", id) as string) as Record<string, number>)[key]!;
+  const ipadClock = readClock();
+  expect(ipadClock).toBeLessThan(ahead);
+  expect(Date.parse(ok(await admin.get(route + "/rows/" + id)).row.updatedAt)).toBeLessThan(ahead);
+  const desktop = openDb(":memory:");
+  try {
+    desktop.insert(workspaces).values({ id: workspaceId, name: "Desktop replica", kind: "shared" }).run();
+    const first = changesSince(app.db, workspaceId, 0, null);
+    await applyChanges(desktop, null, workspaceId, "server", first.changes);
+    const readCell = () => JSON.parse(desktop.$client.prepare("SELECT props FROM pages WHERE id = ?").pluck().get(id) as string)[field];
+    expect(readCell()).toBe(2);
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    ok(await admin.patch(route + "/rows/" + id, { values: { [field]: 3 } }));
+    expect(readClock()).toBeGreaterThan(ipadClock);
+    const after = changesSince(app.db, workspaceId, first.seq, null);
+    await applyChanges(desktop, null, workspaceId, "server", after.changes);
+    expect(readCell()).toBe(3);
+    expect(ok(await admin.get(route + "/rows/" + id)).row.values[field]).toBe(3);
+  } finally {
+    desktop.$client.close();
+  }
+});
+
+it("accepts a dependent no-op but conflicts after the browser changes the cell and puts it back", async () => {
+  const db = ok(await admin.post("/api/databases", { workspaceId, title: "DB" })).database;
+  const route = `/api/databases/${db.id}`;
+  const property = ok(await admin.post(route + "/properties", { name: "Amount", type: "number" })).property.id as string;
+  const row = ok(await admin.post(route + "/rows", { values: { [property]: 1 } })).row.id as string;
+  const field = "p:" + property;
+  const edit = (value: number, base: MobileCommand["base"], dependsOn: string[] = []) =>
+    make("row.setCells", { id: row, databaseId: db.id, values: { [property]: value } }, base, dependsOn, uuidAt(Date.now() + 30_000));
+  const first = edit(2, { [field]: (await revise(row)).fields[field]!.revision });
+  const noOp = edit(2, { [field]: { commandId: first.id } }, [first.id]);
+  expect(await outcomes([noOp, first])).toMatchObject([{ outcome: "applied" }, { outcome: "applied" }]);
+
+  const rowRoute = route + "/rows/" + row;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  ok(await admin.patch(rowRoute, { values: { [property]: 5 } }));
+  ok(await admin.patch(rowRoute, { values: { [property]: 2 } }));
+  const dependent = edit(3, { [field]: { commandId: noOp.id } }, [noOp.id]);
+  expect(await outcomes([dependent])).toMatchObject([{ outcome: "conflicted", current: { fields: { [field]: { value: 2 } } } }]);
+  expect(ok(await admin.get(rowRoute)).row.values[property]).toBe(2);
+});

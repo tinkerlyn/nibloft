@@ -395,3 +395,20 @@ it("keeps an unchanged draft local and rejects a competing value observed during
   expect(editDisposition("start", "start", undefined)).toBe("invalid");
   expect(editDisposition("start", "start", null)).toBe("commit");
 });
+
+it.each([
+  ["dependency_failed", "mobileView.dependencyFailed"],
+  ["edit_base_requires_review", "mobileSidebar.reviewEditBase"],
+] as const)("explains a queued %s draft in Changes not sent", (reason, message) => {
+  const catalog = indexCatalog(emptyTree);
+  const base = { id: "edit", base: {}, dependsOn: [] };
+  const draft: NotSent = {
+    command: { ...base, type: "row.setCells", payload: { id: "row", databaseId: "db", values: { amount: 2 } } },
+    reason,
+    outcome: null,
+    values: { "p:amount": { intent: 2, current: 3 } },
+  };
+  expect(describeNotSent(draft, catalog, (key) => key).message).toBe(message);
+  const title: NotSent = { ...draft, command: { ...base, type: "page.rename", payload: { id: "page", title: "Edit" } } };
+  expect(describeNotSent(title, catalog, (key) => key).message).toBe(message);
+});

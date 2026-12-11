@@ -605,8 +605,7 @@ export class DatabaseModel {
     const base: CommandDraft["base"] = {};
     const dependsOn = new Set<string>();
     const originals: NonNullable<NonNullable<LocalEffect["rowBase"]>["values"]> = {};
-    let birth = frame && Date.parse(frame.row.createdAt);
-    let clock = frame ? Date.parse(frame.row.updatedAt) : 0;
+    const birth = frame && Date.parse(frame.row.createdAt);
     const title = schema.properties.find((p) => p.type === "title");
     for (const id of Object.keys(values)) {
       const field = "p:" + id;
@@ -625,8 +624,7 @@ export class DatabaseModel {
           const [observedClock, observedBirth] = observed.revision.split(".").map(Number);
           if (!Number.isSafeInteger(observedClock) || !Number.isSafeInteger(observedBirth) || (birth !== undefined && birth !== observedBirth))
             throw new Error("The row changed. Refresh it before editing.");
-          birth ??= observedBirth!;
-          clock = Math.max(clock, observedClock!);
+          base[field] = observed.revision;
           originals[field] = observed.value;
           break;
         }
@@ -684,7 +682,7 @@ export class DatabaseModel {
     };
     if (additions.length) for (const id of await this.replica.readSnapshot(verifyChoices)) dependsOn.add(id);
     const effect: LocalEffect =
-      birth !== undefined && Object.keys(originals).length ? { rowBase: { createdAt: birth, updatedAt: clock, values: originals } } : {};
+      frame && Object.keys(originals).length ? { rowBase: { createdAt: Date.parse(frame.row.createdAt), values: originals } } : {};
     const draft: RowCommandWrite<"row.setCells">["draft"] = {
       type: "row.setCells",
       payload: { id: rowId, databaseId: selection.databaseId, values },

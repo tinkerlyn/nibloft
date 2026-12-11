@@ -114,7 +114,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         library: { pageLinks: true },
         catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true, lifecycleRevisions: true, coverRevisions: true, libraryMetadata: true },
         changes: { deltas: true },
-        commands: { pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true, deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true },
+        commands: { pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true, deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true },
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
         assets: { manifest: true, resumableUpload: true, coverUpload: true, coverGallery: true },
         annotations: { reconcile: true },
@@ -158,6 +158,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     });
     const old = { ...descriptor, operations: { ...descriptor.operations, commands: { pages: true, rows: true, sidebar: true } } };
     expect(mobileDiscoverySchema.parse(old).operations.commands?.inboxCapture).toBeUndefined();
+    expect(mobileDiscoverySchema.parse(old).operations.commands?.exactCellDependencies).toBeUndefined();
     expect({ ...legacyDescriptor, operatorAdmission }).toEqual(descriptor);
     expect(operatorAdmission).toMatchObject({ requestStepUp: 1, families: { backupDownload: true, backupRestore: false } });
     expect((await app.inject("/api/capabilities")).statusCode).toBe(401);

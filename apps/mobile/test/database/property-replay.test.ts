@@ -305,9 +305,9 @@ it.each(["applied", "conflicted", "refused"] as const)("uses the value visible a
   const second = await model.setCells(selection, "source-row", { value: "New edit" });
   const journal = (await replica.readSnapshot((tx) => readOutbox(tx))).find(({ id }) => id === second);
   expect(journal).toMatchObject({
-    command: { base: {}, dependsOn: [] },
+    command: { base: outcome === "refused" ? {} : { "p:value": revision }, dependsOn: [] },
     base_values: { "p:value": seen },
-    effect: { rowBase: { createdAt: at, updatedAt: clock } },
+    effect: { rowBase: { createdAt: at } },
   });
   const [delivery] = await planBatch(
     replica,
@@ -318,4 +318,23 @@ it.each(["applied", "conflicted", "refused"] as const)("uses the value visible a
     async () => observed,
   );
   expect(delivery?.command.base).toEqual({ "p:value": revision });
+});
+
+it("refuses to queue an edit from a receipt belonging to an earlier creation of the row", async () => {
+  const prop = property("value", "text");
+  const source = fakeProjection([{ type: "schema", ...selection, properties: [prop], role: "full" }, row("source-row", null, { value: "Before" })]);
+  const { model, replica, close } = await device(source.transport);
+  cleanup.push(close);
+  await follow(model);
+  const first = await model.setCells(selection, "source-row", { value: "First" });
+  const revision = [at, at - 1, "a".repeat(64), "b".repeat(64)].join(".");
+  const receipt = { id: first, outcome: "applied", target: { id: "source-row", revision, fields: { "p:value": { revision, value: "First" } } } };
+  await replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied', receipt_visible = 1, receipt = ? WHERE id = ?", [
+      JSON.stringify(receipt),
+      first,
+    ]);
+  });
+  await expect(model.setCells(selection, "source-row", { value: "Second" })).rejects.toThrow("The row changed");
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id: first }]);
 });

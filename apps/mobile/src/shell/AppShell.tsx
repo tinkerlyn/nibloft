@@ -94,7 +94,7 @@ import { DatabasePage } from "../database/DatabasePage";
 import { useSavedViews } from "../database/savedViews";
 import { useWeekStart } from "../database/useWeekStart";
 import { DatabaseRowPage } from "../database/DatabaseRowPage";
-import { collectDatabaseFailures, isRowFailure, type DatabaseFailure } from "../database/notSent";
+import { collectDatabaseFailures, isRowFailure, relatedRowDiscardMessage, type DatabaseFailure } from "../database/notSent";
 import { canEditCatalogRow } from "../database/writes";
 import { DownloadedPluginDocument } from "../plugins/fallback/PluginDocument";
 import { PluginPage } from "../plugins/fallback/PluginPage";
@@ -1337,6 +1337,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                         replica.send();
                         return;
                       }
+                      if (command.type === "row.setCells" && ["conflicted", "edit_base_requires_review"].includes(record.reason)) {
+                        Alert.alert(t("mobileDatabase.replaceValue"), current, [
+                          { text: t("common.cancel"), style: "cancel" },
+                          {
+                            text: t("mobileDatabase.replaceValue"),
+                            onPress: () => void replica.engine?.resubmitNotSent(command.id, { overwrite: true }).then(replica.send).catch(editError),
+                          },
+                        ]);
+                        return;
+                      }
                       if (command.type === "property.update") {
                         Alert.alert(t("mobileSidebar.syncConflicted"), current, [
                           { text: t("common.cancel"), style: "cancel" },
@@ -1422,7 +1432,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 {copyText &&
                   button(t(copyLabel ?? (command.type === "timer.log" ? "common.copy" : write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText")), () => void copyShellText(copyText).catch(editError))}
                 {button(t("mobileSidebar.discard"), () =>
-                  Alert.alert(t("mobileSidebar.discard"), undefined, [
+                  Alert.alert(t("mobileSidebar.discard"), relatedRowDiscardMessage(record, t), [
                     { text: t("common.cancel"), style: "cancel" },
                     {
                       text: t("mobileSidebar.discard"),

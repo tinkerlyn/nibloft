@@ -225,9 +225,13 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
       ? t("error.pageLocked")
       : reason === "conflict"
         ? t("mobileSidebar.syncConflicted")
-        : command.type === "page.move"
-          ? t("mobileSidebar.moveFailed")
-          : t("mobileSidebar.editFailed");
+        : reason === "dependency_failed"
+          ? t("mobileView.dependencyFailed")
+          : reason === "edit_base_requires_review"
+            ? t("mobileSidebar.reviewEditBase")
+            : command.type === "page.move"
+              ? t("mobileSidebar.moveFailed")
+              : t("mobileSidebar.editFailed");
   return { title, label, intent, current, message, canRetry: true, copyText: undefined };
 }
 

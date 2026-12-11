@@ -90,3 +90,18 @@ export const syncReauthorizationMigration: Migration = {
     "ALTER TABLE sync_outbox ADD COLUMN review_values TEXT NOT NULL DEFAULT '{}'",
   ],
 };
+
+export const syncRowReceiptMigration: Migration = {
+  owner: "R02",
+  id: 103,
+  statements: [
+    "ALTER TABLE sync_command_proofs ADD COLUMN row_revisions TEXT",
+    `UPDATE sync_command_proofs AS proof SET row_revisions = NULLIF((
+      SELECT json_group_object(field.key, field.value->>'revision')
+      FROM sync_outbox AS entry, json_each(entry.receipt, '$.target.fields') AS field
+      WHERE entry.id = proof.id AND entry.generation = proof.generation AND entry.session = proof.session
+        AND entry.state = 'applied' AND entry.receipt->>'outcome' = 'applied'
+        AND entry.command->>'type' IN ('row.create', 'row.setCells')
+    ), '{}') WHERE EXISTS (SELECT 1 FROM sync_outbox WHERE id = proof.id)`,
+  ],
+};

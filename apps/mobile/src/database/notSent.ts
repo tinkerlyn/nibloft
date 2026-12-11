@@ -16,6 +16,10 @@ export function isRowFailure({ command }: NotSent) {
   return command.type === "row.create" || command.type === "row.setCells";
 }
 
+export function relatedRowDiscardMessage(failure: NotSent, t: Translate) {
+  if (failure.relatedRowCreated) return t("mobileDatabase.discardCreatedRowLink");
+}
+
 export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fallbackTitle: string | undefined, t: Translate, presentation?: FailureFormat) {
   const { command, values, reason } = failure;
   if (command.type !== "row.create" && command.type !== "row.setCells") return;
@@ -56,7 +60,11 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
         ? t("error.pageLocked")
         : reason === "conflict" || reason === "conflicted"
           ? t("mobileSidebar.syncConflicted")
-          : t("mobileSidebar.editFailed"),
+          : reason === "dependency_failed"
+            ? t("mobileView.dependencyFailed")
+            : reason === "edit_base_requires_review"
+              ? t("mobileSidebar.reviewEditBase")
+              : t("mobileSidebar.editFailed"),
   };
 }
 

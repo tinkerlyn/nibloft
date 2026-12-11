@@ -53,7 +53,12 @@ export type LocalEffect = {
   propertyName?: string;
   propertyBase?: MobileCommandTarget["fields"][string]["value"];
   /** Database projection values to check before obtaining signed row revisions. */
-  rowBase?: { createdAt: number; updatedAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
+  rowBase?: { createdAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
+  /** Wire ID sent with its cell prerequisites in a single transaction on a legacy server. */
+  atomicRowWire?: string;
+  /** IDs of new rows created alongside this relation edit. */
+  relatedRowCreates?: string[];
+  relatedRowCreated?: true;
   /** JSON field values owned by this command, using the server's target and field names. */
   fields?: Readonly<Record<string, MobileCommandTarget["fields"][string]["value"]>>;
   /** The temporary frame for a new page or row. Its ID must match the command. */
@@ -81,6 +86,7 @@ export type NotSent = {
   currentTaskText?: string;
   taskDates?: { intended: string | null; current: string | null; repeated: boolean };
   personal?: LocalEffect["personal"];
+  relatedRowCreated?: boolean;
 };
 
 export type SyncState =
@@ -111,6 +117,7 @@ export interface SyncTransport {
   sidebarProjection?(): boolean;
   supportsSidebarCommands?(): boolean;
   supportsPropertyCommands?(): boolean;
+  supportsExactCellDependencies?(): boolean;
   propertyRevision?(databaseId: string, id: string, session: string, signal?: AbortSignal): Promise<MobileCommandTarget & { incarnation: string }>;
   supportsViewCommands?(): boolean;
   viewRevisions?(target: ViewTarget, session: string): Promise<MobileCommandTarget & { incarnation: string }>;

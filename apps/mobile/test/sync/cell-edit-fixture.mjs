@@ -1,0 +1,247 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { expect } from "vitest";
+import { startMobileGeneration } from "../../../server/src/mobile/changes/generation.ts";
+import { Client, inviteUser } from "../../../server/test/helpers.ts";
+import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
+import { ConnectionError } from "../../src/connection/errors";
+import { DatabaseModel } from "../../src/database/model";
+import { databaseTransport } from "../../src/database/model/wire";
+import { ReplicaManager } from "../../src/storage/manager";
+import { SyncEngine } from "../../src/sync";
+import { connectionTransport } from "../../src/sync/wire";
+import { startConnectionServers } from "../connection/real-server.mjs";
+import { nodeFiles, nodeSql } from "../storage/node-driver";
+import { join } from "node:path";
+
+export function ok(response) {
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json();
+}
+
+export async function fixture(cleanup, { legacy = false } = {}) {
+  const local = await startConnectionServers();
+  cleanup.push(local.close);
+  const instance = local.instances[0];
+  const browser = new Client(instance.app);
+  browser.cookie = instance.cookie;
+  const root = makeTestTempDir("nibloft-cell-edits-");
+  cleanup.push(() => removeTestTempDir(root));
+  const calls = [];
+  let beforeSend,
+    onReply,
+    offset = 0;
+
+  async function connect(cookie = instance.cookie) {
+    let catalog = { profiles: [], accounts: [] };
+    const tokens = new Map();
+    const client = new ConnectionClient({
+      vault: {
+        loadCatalog: async () => structuredClone(catalog),
+        saveCatalog: async (value) => {
+          catalog = structuredClone(value);
+        },
+        loadRevocations: async () => [],
+        saveRevocations: async () => {},
+        read: async (key) => structuredClone(tokens.get(key) ?? null),
+        write: async (key, value) => {
+          tokens.set(key, structuredClone(value));
+        },
+        remove: async (key) => {
+          tokens.delete(key);
+        },
+      },
+      transport: async (request) => {
+        const commands = request.url.endsWith(mobileApiPrefix + "/commands");
+        if (commands && beforeSend) {
+          const hook = beforeSend;
+          beforeSend = undefined;
+          await hook(JSON.parse(request.body));
+        }
+        const response = await local.transport(request);
+        if (legacy && response.status === 200 && request.url.endsWith("/api/mobile/discovery")) {
+          const body = JSON.parse(response.body);
+          delete body.operations.commands.exactCellDependencies;
+          return { ...response, body: JSON.stringify(body) };
+        }
+        if (commands) {
+          calls.push({ request: JSON.parse(request.body), response: JSON.parse(response.body) });
+          if (onReply) {
+            const hook = onReply;
+            onReply = undefined;
+            await hook();
+          }
+        }
+        return response;
+      },
+      crypto: {
+        randomToken: () => randomBytes(32).toString("base64url"),
+        pkceChallenge: async (value) => createHash("sha256").update(value).digest("base64url"),
+      },
+      clock: () => ({ elapsedMs: performance.now(), wallMs: Date.now(), bootId: "cell-edits" }),
+    });
+    const profile = await client.connectServer(instance.issuer);
+    const signIn = async () => {
+      const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+      return client.completeAuthorization(handle, await instance.approve(authorizeUrl, cookie));
+    };
+    return { client, identity: await signIn(), signIn };
+  }
+
+  async function open({ client, identity }, directory = root) {
+    const manager = new ReplicaManager(nodeSql, nodeFiles(directory));
+    const replica = await manager.open({ canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId });
+    cleanup.push(() => replica.close());
+    const transport = connectionTransport(client, identity);
+    const engine = SyncEngine.open(replica, {
+      transport,
+      randomBytes,
+      now: () => Date.now() + offset,
+      digest: async (value) => createHash("sha256").update(value).digest(),
+      jitter: () => 0.5,
+    });
+    const model = new DatabaseModel(replica, {
+      accountId: identity.userId,
+      sync: engine,
+      transport: databaseTransport(client, identity),
+      plugins: () => [{ id: "rating", enabled: true }],
+    });
+    return { replica, engine, transport, model };
+  }
+
+  return {
+    browser,
+    instance,
+    connect,
+    open,
+    calls,
+    beforeSend: (hook) => {
+      beforeSend = hook;
+    },
+    onReply: (hook) => {
+      onReply = hook;
+    },
+    dropReply: () => {
+      onReply = () => {
+        throw new ConnectionError("timeout", { delivery: "unknown" });
+      };
+    },
+    dropRequest: () => {
+      beforeSend = () => {
+        throw new ConnectionError("timeout", { delivery: "unknown" });
+      };
+    },
+    skew: (ms) => {
+      offset = ms;
+    },
+    rotate: () => {
+      const sqlite = instance.app.db.$client;
+      sqlite.prepare("UPDATE sync_instance SET rotate_on_start = 1").run();
+      startMobileGeneration(sqlite, join(instance.dataDir, "nibloft.db"));
+    },
+    secondDevice: async () => open(await connect(), join(root, "second-device")),
+  };
+}
+
+export async function follow(model, ...selections) {
+  for (const selection of selections) {
+    await model.follow(selection);
+    expect(await model.refresh(selection)).toBe("current");
+  }
+}
+
+async function upload(browser, rowId, name) {
+  const boundary = "file-" + randomUUID();
+  const body = Buffer.from(
+    "--" +
+      boundary +
+      '\r\nContent-Disposition: form-data; name="file"; filename="' +
+      name +
+      '"\r\nContent-Type: text/plain\r\n\r\n' +
+      name +
+      "\r\n--" +
+      boundary +
+      "--\r\n",
+  );
+  const { attachment } = ok(await browser.post("/api/pages/" + rowId + "/attachments", body, { "content-type": "multipart/form-data; boundary=" + boundary }));
+  return { id: attachment.id, name: attachment.filename };
+}
+
+export async function cells(cleanup, { all = false, member = false, ...options } = {}) {
+  const f = await fixture(cleanup, options);
+  const { browser } = f;
+  const editor = member
+    ? await inviteUser(f.instance.app, browser, {
+        name: "Reporter",
+        email: "reporter@example.test",
+        password: "reporter-password",
+      })
+    : browser;
+  const workspaceId = member ? ok(await browser.post("/api/workspaces", { name: "Reports" })).workspace.id : await browser.personalWorkspace();
+  if (member) ok(await browser.put("/api/workspaces/" + workspaceId + "/members", { userId: await editor.id(), role: "editor" }));
+  const makeDatabase = async (title) => ok(await browser.post("/api/databases", { workspaceId, parentId: null, title })).database;
+  const database = await makeDatabase("Field reports");
+  const db = "/api/databases/" + database.id;
+  const selection = { databaseId: database.id };
+  const makeProperty = async (type, name, config, twoWay) => ok(await browser.post(db + "/properties", { type, name, config, twoWay })).property;
+  const { row } = ok(await browser.post(db + "/rows", { title: "Morning log" }));
+  const route = db + "/rows/" + row.id;
+  const number = await makeProperty("number", "Amount");
+  const kinds = { number: [number, 2, 5, 3] };
+  let target, places, sourceRows, twin;
+  if (all) {
+    const related = await makeDatabase("Places");
+    target = { databaseId: related.id };
+    const relatedDb = "/api/databases/" + related.id;
+    places = await Promise.all(["Dunes", "Harbour", "Marsh"].map(async (title) => ok(await browser.post(relatedDb + "/rows", { title })).row.id));
+    sourceRows = [
+      row.id,
+      ...(await Promise.all(["Second report", "Third report"].map(async (title) => ok(await browser.post(db + "/rows", { title })).row.id))),
+    ];
+    const relation = await makeProperty("relation", "Place", { databaseId: related.id }, true);
+    twin = relation.config.twinPropertyId;
+    const person = await makeProperty("person", "Reporter");
+    const self = await browser.id();
+    const other = await inviteUser(f.instance.app, browser, {
+      name: "Reporter",
+      email: "reporter@example.test",
+      password: "reporter-password",
+    });
+    const otherId = await other.id();
+    const file = await makeProperty("file", "Evidence");
+    const one = await upload(browser, row.id, "one.txt");
+    const two = await upload(browser, row.id, "two.txt");
+    const three = await upload(browser, row.id, "three.txt");
+    const opts = ["a", "b", "c"].map((id) => ({ id, name: id.toUpperCase(), color: "gray" }));
+    ok(await browser.patch("/api/admin/plugins/rating", { enabled: true }));
+    Object.assign(kinds, {
+      title: [ok(await browser.get(db)).database.properties.find((prop) => prop.type === "title"), "First", "Browser", "Second"],
+      text: [await makeProperty("text", "Notes"), "first", "browser", "second"],
+      currency: [await makeProperty("currency", "Cost"), 2.5, 5.5, 3.5],
+      percent: [await makeProperty("percent", "Rate"), 0.2, 0.5, 0.3],
+      date: [await makeProperty("date", "Day"), { start: "2026-01-01", end: null }, { start: "2026-01-02", end: null }, { start: "2026-01-03", end: null }],
+      range: [
+        await makeProperty("date", "Trip"),
+        { start: "2026-01-01", end: "2026-01-03" },
+        { start: "2026-01-04", end: "2026-01-05" },
+        { start: "2026-01-06", end: "2026-01-09" },
+      ],
+      select: [await makeProperty("select", "Stage", { options: opts }), "a", "b", "c"],
+      multi: [await makeProperty("multi_select", "Tags", { options: opts }), ["a"], ["a", "b"], ["a", "c"]],
+      status: [await makeProperty("status", "Progress", { options: opts }), "a", "b", "c"],
+      checkbox: [await makeProperty("checkbox", "Done"), true, false, null],
+      url: [await makeProperty("url", "Link"), "https://example.test/a", "https://example.test/b", "https://example.test/c"],
+      email: [await makeProperty("email", "Email"), "a@example.test", "b@example.test", "c@example.test"],
+      phone: [await makeProperty("phone", "Phone"), "+12345551", "+12345552", "+12345553"],
+      person: [person, [self], [otherId], null],
+      file: [file, [one], [one, two], [one, three]],
+      relation: [relation, [places[0]], places.slice(0, 2), [places[0], places[2]]],
+      rating: [await makeProperty("plugin", "Rating", { plugin: { id: "rating", type: "stars" } }), "1", "5", "3"],
+    });
+  }
+  const credentials = await f.connect(editor.cookie);
+  const account = await f.open(credentials);
+  expect(await account.engine.sync()).toEqual({ phase: "idle" });
+  await follow(account.model, selection, ...(target ? [target] : []));
+  return { f, ...account, credentials, workspaceId, db, route, selection, target, row, kinds, places, sourceRows, twin };
+}
