@@ -1,5 +1,7 @@
+import { lifecycleMenu } from "../page-actions/model";
 import type { SearchLocator } from "../search/query";
 import { canReadShares } from "../sharing/model";
+import { MOBILE_COMMAND_REORDER_IDS_MAX } from "../reuse/contracts";
 import type { MessageKey } from "../reuse/i18n";
 import { SIDEBAR_ITEMS, canOrganise, hasDocumentBody, resolvePageType, type SidebarItem } from "../reuse/sidebar";
 import type { PageNode, PageTree } from "../sync";
@@ -61,8 +63,31 @@ export function pageActions(options: {
   commands: boolean;
   creatable: readonly string[];
   imports?: readonly RowAction[];
+  sidebarCommands?: boolean;
+  starred?: boolean;
+  home?: boolean;
 }): RowAction[] {
   const { page, variant, editable, t } = options;
+  if (options.sidebarCommands !== undefined) {
+    const canEditTree = variant === "space" && editable;
+    return [
+      { id: "open", title: t("mobileSidebar.open") },
+      ...lifecycleMenu({
+        page,
+        t,
+        editable: canEditTree,
+        sidebarCommands: options.sidebarCommands,
+        pageCommands: options.commands,
+        starred: options.starred === true,
+        home: options.home === true,
+        creatable: options.creatable,
+        imports: options.imports,
+      }),
+      { id: "side", title: t("split.openToSide"), group: 2 },
+      ...(canReadShares(page.role) ? [{ id: "share", title: t("share.button"), group: 2 }] : []),
+      ...(canEditTree && options.commands && hasDocumentBody(page) && options.creatable.length ? [{ id: "new", title: t("tree.addSubpage"), group: 2 }] : []),
+    ];
+  }
   const unavailable = t("mobileSidebar.commandUnavailable");
   const noCommands = options.commands ? undefined : unavailable;
   // The mobile command requires full page access in addition to the space role.
@@ -99,6 +124,8 @@ export type SidebarOptions = {
   status?: string;
   timer?: boolean;
   commands: boolean;
+  sidebarCommands?: boolean;
+  trash?: boolean;
   creatable: readonly string[];
   hidden?: readonly string[];
   importActions?: { spaces: ReadonlyMap<string, RowAction[]>; pages: ReadonlyMap<string, RowAction[]> };
@@ -109,6 +136,8 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
   const hidden = new Set(options.hidden ?? tree.sidebar?.hidden);
   const rows: SidebarRow[] = [];
   const menus = new Map<string, RowAction[]>();
+  const favoriteIds = tree.favorites.map(({ id }) => id);
+  const favorites = new Set(favoriteIds);
   const append = (row: Pick<SidebarRow, "id" | "kind" | "title"> & Partial<SidebarRow>) =>
     rows.push({
       depth: 0,
@@ -141,7 +170,9 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     const id = variant === "favorite" ? "favorite:" + page.id : "page:" + page.id;
     const imports = options.importActions?.pages.get(page.id);
     const importKey = imports?.map(({ id }) => id).join(",") ?? "";
-    const menuKey = `${variant}:${editable}:${page.role}:${hasDocumentBody(page)}:${importKey}`;
+    const starred = favorites.has(page.id);
+    const home = page.id === tree.sidebar?.homePageId;
+    const menuKey = JSON.stringify([variant, editable, page.role, page.kind, page.pageType, page.locked, starred, home, importKey]);
     let actions = menus.get(menuKey);
     if (!actions) {
       actions = pageActions({
@@ -151,9 +182,17 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
         editable,
         t,
         commands: options.commands,
+        sidebarCommands: options.sidebarCommands,
+        starred,
+        home,
         creatable: options.creatable,
       });
       menus.set(menuKey, actions);
+    }
+    if (variant === "favorite" && options.sidebarCommands) {
+      actions = [...actions];
+      if (siblings.earlier) actions.push({ id: "favoriteEarlier", title: t("mobileSidebar.moveEarlier"), group: 2 });
+      if (siblings.later) actions.push({ id: "favoriteLater", title: t("mobileSidebar.moveLater"), group: 2 });
     }
     const drag = actions.some(({ id, reason }) => id === "move" && !reason);
     append({
@@ -228,7 +267,11 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
   if (options.timer) destination("timer", t("mobileTimer.timer"), "timer");
   const bodyStart = rows.length;
   if (tree.favorites.length && !hidden.has("favorites") && section("favorites", t("favorites.title"), "star")) {
-    for (const page of tree.favorites) appendPage(page, "favorite", 0, false, "favorites", false);
+    for (const [index, page] of tree.favorites.entries()) {
+      const earlier = index > 0 && favoriteIds.length <= MOBILE_COMMAND_REORDER_IDS_MAX;
+      const later = index < favoriteIds.length - 1 && favoriteIds.length <= MOBILE_COMMAND_REORDER_IDS_MAX;
+      appendPage(page, "favorite", 0, false, "favorites", false, { earlier, later });
+    }
   }
   for (const { space, roots } of tree.spaces) {
     const id = "space:" + space.id;
@@ -246,7 +289,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
   if (tree.shared.length && !hidden.has("shared") && section("shared", t("sidebar.shared"), "person.2")) forest(tree.shared, "shared", "shared", false);
   if (!guest && !hidden.has("newSpace")) destination("newSpace", t("workspace.new"), "plus", "action");
   const footerStart = rows.length;
-  if (!guest && !hidden.has("trash")) destination("trash", t("trash.title"), "trash");
+  if (!guest && options.trash !== false && !hidden.has("trash")) destination("trash", t("trash.title"), "trash");
   destination("offline", t("offline.label"), "arrow.down.to.line");
   destination("account", t("account.title"), "person");
   if (options.admin) destination("admin", t("admin.title"), "gearshape");

@@ -1,6 +1,8 @@
 import { clearDatabaseProjections, purgeDatabasePage, revokeDatabaseGrants } from "../database/model/purge";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { finishSearchPurges, indexCatalogTitle, refreshLinkedDocuments, removeEntries } from "../search/indexing";
+import { lifecycleKey } from "../page-actions/commands";
+import { pruneTrashRevisions, saveDeltaRevisions } from "../page-actions/revisions";
 import { fencePersonal, removePersonalPage } from "./personal/store";
 import {
   MOBILE_CATALOG_FINGERPRINT_VERSION,
@@ -84,7 +86,7 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
     );
   if (removed) {
     yield* purgeDatabasePage(tx, pageId);
-    yield* tx.run({ table: "sidebar_revisions", key: pageId }, "DELETE FROM sidebar_revisions WHERE page_id = ?", [pageId]);
+    yield* tx.run({ table: "sidebar_revisions", key: pageId }, "DELETE FROM sidebar_revisions WHERE page_id IN (?, ?)", [pageId, lifecycleKey(pageId)]);
     yield* removePersonalPage(tx, pageId);
     yield* tx.run(
       { table: "sync_outbox", key: pageId },
@@ -156,6 +158,7 @@ export async function replaceCatalog(
     }
     yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
     for (const frame of frames) yield* putFrame(tx, frame);
+    yield* pruneTrashRevisions(tx);
     const priorTitles = new Map(before.map(({ id, title }) => [id, title]));
     yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id, title }) => priorTitles.get(id) !== title).map(({ id }) => id)]);
     yield* saveCatalogState(tx, session, watermark, null, now);
@@ -198,7 +201,7 @@ export function base64url(bytes: Uint8Array): string {
 }
 
 export function decodeBase64url(encoded: string, size: number): Uint8Array {
-  if (encoded.length !== Math.ceil(size * 4 / 3)) throw new ConnectionError("malformed");
+  if (encoded.length !== Math.ceil((size * 4) / 3)) throw new ConnectionError("malformed");
   const bytes = new Uint8Array(size);
   let bits = 0;
   let value = 0;
@@ -275,6 +278,8 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
     }
     yield* refreshLinkedDocuments(tx, titlesChanged);
     yield* saveCatalogState(tx, session, batch.watermark, batch.cursor, now);
+    yield* saveDeltaRevisions(tx, batch, session);
+    if (upserts.has("sidebar")) yield* pruneTrashRevisions(tx);
     yield* clearVisibleReceipts(tx);
     if (verifyGrants) yield* markReset(tx, "access_changed");
   });

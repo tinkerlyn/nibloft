@@ -1,3 +1,6 @@
+import { hasUnsentTrashDocument } from "../page-actions/trashGuard";
+import { saveLifecycleReceipt } from "../page-actions/revisions";
+import { isSidebarCommand } from "../page-actions/commands";
 import { receiveTimerOutcome, reviewTimerConflict } from "../plugins/timer/core/store";
 import { patchesUnchanged } from "../plugins/timer/core/preferences";
 import { isTimerCommand, parseTimerCommand, usesTimerSync } from "../plugins/timer/core/wire";
@@ -10,7 +13,9 @@ import {
   MOBILE_COMMAND_BATCH_MAX,
   MOBILE_COMMAND_FUTURE_MS,
   MOBILE_COMMAND_RETENTION_MS,
+  MOBILE_COMMAND_REORDER_IDS_MAX,
   mobileCommandSchema,
+  mobileSidebarCommandSchema,
   type MobileCatalogEntry,
   type MobileCommandOutcome,
   type MobileCommandTarget,
@@ -117,6 +122,8 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
 }
 
 export function targetId(command: JournalCommand): string {
+  if (command.type === "favorites.reorder") return "favorites";
+  if (command.type === "spaces.reorder") return "spaces";
   if ("id" in command.payload) return command.payload.id;
   if ("source" in command.payload) {
     return command.payload.source.kind === "block" ? command.payload.source.pageId : command.payload.source.rowId;
@@ -198,7 +205,9 @@ export function* enqueueIn(
     ? parseTimerCommand(candidate)
     : isPersonalCommand(candidate)
       ? mobilePersonalCommandSchema.parse(candidate)
-      : mobileCommandSchema.parse(candidate);
+      : isSidebarCommand(candidate)
+        ? mobileSidebarCommandSchema.parse(candidate)
+        : mobileCommandSchema.parse(candidate);
   if (isPersonalCommand(command) && (!(isDiscussionCommand(command) || isInboxCommand(command)) || !effect.personal?.pageId)) {
     throw new Error("The personal command needs a supported local scope.");
   }
@@ -217,7 +226,7 @@ export function* enqueueIn(
   yield* assertEditable(tx);
   if (guard) yield* guard(tx);
   const catalog = yield* readCatalogState(tx);
-  if (!catalog) throw new Error("Refresh the account before editing.");
+  if (!catalog || (catalog.reset && isSidebarCommand(command))) throw new Error("Refresh the account before editing.");
   const {
     session,
     watermark: { incarnation },
@@ -235,7 +244,7 @@ export function* enqueueIn(
     if (!dependency) throw new Error("The prerequisite must be queued or confirmed in this sync session.");
   }
   if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
-  const observation = context && "target" in context ? (context.target as MobileCommandTarget) : undefined;
+  const observation = context && "target" in context ? context.target : undefined;
   const base: FieldValues = { ...effect.rowBase?.values };
   if (effect.personal?.awaitBody !== undefined) base.body = effect.personal.awaitBody;
   for (const [field, reference] of Object.entries(command.base)) {
@@ -294,6 +303,7 @@ async function canReplay(
   };
   const row = (id: string) => (page(id) || local(id) ? editor(id) : probeRow(id));
 
+  if (isSidebarCommand(command)) return true;
   switch (command.type) {
     case "reminder.dismiss":
     case "notification.read": {
@@ -442,7 +452,7 @@ export async function planBatch(
   context: CommandContext,
   probeRow: (id: string) => Promise<boolean>,
   deferred: Set<string>,
-  services: Pick<SyncServices, "now" | "randomBytes">,
+  services: Pick<SyncServices, "now" | "randomBytes"> & Partial<Pick<SyncServices, "transport">>,
   observeTarget: (entry: Entry) => Promise<MobileCommandTarget | undefined>,
   limit = MOBILE_COMMAND_BATCH_MAX,
   personalSupport?: ReturnType<PersonalTransport["support"]>,
@@ -465,6 +475,7 @@ export async function planBatch(
   const proofs = new Map([...generationProofs].filter(([, proof]) => proof.session === context.session));
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const batch: Dispatch[] = [];
+  let reorderedIds = 0;
   const selected = new Map<string, Dispatch>();
   const creates = new Map(
     entries.flatMap((entry) =>
@@ -510,14 +521,24 @@ export async function planBatch(
     // Timer routes take single commands. Settle an earlier refusal before sending its dependent edit.
     const timer = isTimerCommand(command);
     if (timer && batch.length) break;
+    // A pull may remove the source or a cached prerequisite before a lost reply is retried.
+    // The device server looks up a receipt before checking current page access.
+    const sidebar = isSidebarCommand(command);
+    const uncertain = sidebar && sameContext(entry, context) && entry.state === "sent" && !entry.receipt ? entry.wire_command : null;
+    if (sidebar && services.transport?.supportsSidebarCommands?.() !== true) {
+      rejected.set(id, uncertain ? "sidebar_delivery_unconfirmed" : "sidebar_commands_unavailable");
+      continue;
+    }
     const knownUnapplied =
       entry.state === "queued" || entry.receipt?.outcome === "blocked" || (entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew");
     const timerCanRebind = timer && knownUnapplied && entry.generation === context.generation;
     // Earlier accepted Timer actions already affected the state's base revision. Their
     // session-local proof IDs are unnecessary on the new wire and would be blocked there.
-    const dependencies = lineageChanged && timerCanRebind
-      ? command.dependsOn.filter((id) => generationProofs.get(id)?.session !== entry.session)
-      : command.dependsOn;
+    const dependencies = uncertain
+      ? []
+      : lineageChanged && timerCanRebind
+        ? command.dependsOn.filter((id) => generationProofs.get(id)?.session !== entry.session)
+        : command.dependsOn;
     if (
       dependencies.some(
         (dependency) => !proofs.has(dependency) && (!byId.has(dependency) || byId.get(dependency)?.state === "not_sent" || rejected.has(dependency)),
@@ -527,6 +548,10 @@ export async function planBatch(
       continue;
     }
     if (dependencies.some((dependency) => !proofs.has(dependency) && !selected.has(dependency))) continue;
+    if (!uncertain && command.type === "page.trash" && (await replica.readSnapshot((tx) => hasUnsentTrashDocument(tx, command.payload.id)))) {
+      rejected.set(id, "trash_unsent_document");
+      continue;
+    }
 
     if (isPersonalCommand(command) && (!supported || (commentWrite && !personalSupport?.commentWrites))) {
       rejected.set(id, inbox ? "inbox_unavailable" : entry.state === "sent" && !entry.receipt ? "comment_delivery_unconfirmed" : "comments_unavailable");
@@ -712,7 +737,7 @@ export async function planBatch(
       continue;
     }
 
-    const resolved = recoverTimer ?? resolveCommand(rebased, context, selected, proofs, newId, now);
+    const resolved = uncertain ?? recoverTimer ?? resolveCommand(rebased, context, selected, proofs, newId, now);
     const wire = resolved && rebased !== entry && lineageChanged ? withCommandId(resolved, newId()) : resolved;
     if (!wire) {
       rejected.set(id, "edit_base_requires_review");
@@ -723,6 +748,9 @@ export async function planBatch(
       continue;
     }
     if (batchBytes(context.generation, [...batch.map((next) => next.command), wire]) > maxPayload) break;
+    const orderSize = wire.type === "favorites.reorder" ? wire.payload.pageIds.length : wire.type === "spaces.reorder" ? wire.payload.workspaceIds.length : 0;
+    if (reorderedIds + orderSize > MOBILE_COMMAND_REORDER_IDS_MAX) break;
+    reorderedIds += orderSize;
     const dispatch = { entry, command: wire };
     batch.push(dispatch);
     selected.set(id, dispatch);
@@ -898,6 +926,9 @@ export async function acknowledge(
         visible ? 1 : 0,
         id,
       ]);
+      if (dispatch.command.type === "page.trash" || dispatch.command.type === "page.restore") {
+        yield* saveLifecycleReceipt(tx, dispatch.command.payload.id, context, outcome);
+      }
       if (isTimerCommand(dispatch.command)) yield* receiveTimerOutcome(tx, id, now, outcome, usesTimerSync(dispatch.command));
       if (applied) {
         const commentId = dispatch.command.type === "comment.reply" && outcome.outcome === "applied" ? outcome.target.fields.commentId?.value : undefined;

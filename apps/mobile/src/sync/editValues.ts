@@ -20,7 +20,7 @@ export function projectedFields(frames: MobileCatalogEntry[], id: string): Field
   return { title: page.title, location: { workspaceId: page.workspaceId, parentId: page.parentId, position: page.position } };
 }
 
-export function fieldValues(target?: MobileCommandTarget): FieldValues {
+export function fieldValues(target?: Pick<MobileCommandTarget, "fields">): FieldValues {
   return Object.fromEntries(Object.entries(target?.fields ?? {}).map(([field, observation]) => [field, observation.value]));
 }
 

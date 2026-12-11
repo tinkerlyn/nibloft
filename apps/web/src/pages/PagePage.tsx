@@ -22,7 +22,17 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { atLeast, hasDocumentBody, PROPERTIES_VIEWS, t, type CoverCredit, type PageDetail, type PageSummary, type PropertiesView } from "@nibloft/shared";
+import {
+  atLeast,
+  canEditPageTitle,
+  hasDocumentBody,
+  PROPERTIES_VIEWS,
+  t,
+  type CoverCredit,
+  type PageDetail,
+  type PageSummary,
+  type PropertiesView,
+} from "@nibloft/shared";
 import { api } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
 import { keys, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
@@ -91,7 +101,7 @@ function PageView({ page }: { page: PageDetail }) {
   const { user } = useSession();
   // Who can edit may lock the page; while it is locked, nobody changes its content, title, icon or cover.
   const canWrite = atLeast(page.role, "editor");
-  const canEdit = canWrite && !page.locked;
+  const canEdit = canEditPageTitle(page);
   const canManage = page.role === "full";
   const [title, setTitle] = useState(page.title);
   const [sharing, setSharing] = useState(false);

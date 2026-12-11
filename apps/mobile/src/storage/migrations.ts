@@ -1,3 +1,4 @@
+import { preloadBudgetMigration } from "../page-actions/migration";
 import { captureMigration } from "../capture/migration";
 import { databaseMigration } from "../database/model/migration";
 import { searchMigration } from "../search/migration";
@@ -56,6 +57,7 @@ export const replicaMigrations: readonly Migration[] = [
   databaseMigration,
   searchMigration,
   captureMigration,
+  preloadBudgetMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

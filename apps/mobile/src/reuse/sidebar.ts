@@ -1,6 +1,8 @@
 export {
   SIDEBAR_ITEMS,
   canDuplicateTypes,
+  canEditPageTitle,
+  sidebarPageMenuActions,
   canOrganise,
   compareMobileCatalogSiblings,
   hasDocumentBody,

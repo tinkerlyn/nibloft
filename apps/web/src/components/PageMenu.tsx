@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { AppWindow, Columns2, Copy, CornerUpRight, ExternalLink, FileText, FileUp, Link2, Pencil, Star, Trash2 } from "lucide-react";
@@ -6,7 +6,7 @@ import { useTabs } from "../lib/tabs";
 import { openInTab } from "./TabBar";
 import { hasSplitRoom, openInSidePane } from "../lib/panes";
 import { FileImportDialog } from "./FileImport";
-import { hasDocumentBody, t, type PageSummary } from "@nibloft/shared";
+import { hasDocumentBody, sidebarPageMenuActions, t, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { usePageActions } from "../lib/pageActions";
 import { useRefreshPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
@@ -91,36 +91,55 @@ export function PageMenu({
   return (
     <Popover anchor={element} onClose={onClose} width={260}>
       <div role="menu" aria-label={t("page.options")} data-page-menu>
-        <PageMenuItem icon={<Star size={15} className={starred ? "fill-amber-400 text-amber-400" : ""} />} onClick={run(actions.toggleFavorite)}>
-          {starred ? t("favorites.remove") : t("favorites.add")}
-        </PageMenuItem>
-        <Separator />
-        <PageMenuItem icon={<Link2 size={15} />} onClick={run(actions.copyLink)}>
-          {t("page.copyLink")}
-        </PageMenuItem>
-        {editable && (
-          <>
-            {canDuplicate && (
-              <PageMenuItem icon={<Copy size={15} />} onClick={run(actions.duplicate)}>
-                {t("page.duplicate")}
-              </PageMenuItem>
-            )}
-            <PageMenuItem icon={<Pencil size={15} />} onClick={run(onRename)}>
-              {t("common.rename")}
-            </PageMenuItem>
-            <PageMenuItem icon={<CornerUpRight size={15} />} onClick={() => setMoving(true)}>
-              {t("page.moveTo")}
-            </PageMenuItem>
-            {page.kind === "page" && hasDocumentBody(page) && (
-              <PageMenuItem icon={<FileUp size={15} />} onClick={() => setImporting(true)}>
-                {t("fileImport.menu")}
-              </PageMenuItem>
-            )}
-            <PageMenuItem icon={<Trash2 size={15} />} onClick={run(trash)} danger>
-              {t("page.trash")}
-            </PageMenuItem>
-          </>
-        )}
+        {sidebarPageMenuActions({ editable, duplicate: canDuplicate, imports: page.kind === "page" && hasDocumentBody(page) }).map((action) => {
+          switch (action) {
+            case "favorite":
+              return (
+                <Fragment key={action}>
+                  <PageMenuItem icon={<Star size={15} className={starred ? "fill-amber-400 text-amber-400" : ""} />} onClick={run(actions.toggleFavorite)}>
+                    {starred ? t("favorites.remove") : t("favorites.add")}
+                  </PageMenuItem>
+                  <Separator />
+                </Fragment>
+              );
+            case "copy":
+              return (
+                <PageMenuItem key={action} icon={<Link2 size={15} />} onClick={run(actions.copyLink)}>
+                  {t("page.copyLink")}
+                </PageMenuItem>
+              );
+            case "duplicate":
+              return (
+                <PageMenuItem key={action} icon={<Copy size={15} />} onClick={run(actions.duplicate)}>
+                  {t("page.duplicate")}
+                </PageMenuItem>
+              );
+            case "rename":
+              return (
+                <PageMenuItem key={action} icon={<Pencil size={15} />} onClick={run(onRename)}>
+                  {t("common.rename")}
+                </PageMenuItem>
+              );
+            case "move":
+              return (
+                <PageMenuItem key={action} icon={<CornerUpRight size={15} />} onClick={() => setMoving(true)}>
+                  {t("page.moveTo")}
+                </PageMenuItem>
+              );
+            case "import":
+              return (
+                <PageMenuItem key={action} icon={<FileUp size={15} />} onClick={() => setImporting(true)}>
+                  {t("fileImport.menu")}
+                </PageMenuItem>
+              );
+            case "trash":
+              return (
+                <PageMenuItem key={action} icon={<Trash2 size={15} />} onClick={run(trash)} danger>
+                  {t("page.trash")}
+                </PageMenuItem>
+              );
+          }
+        })}
         <Separator />
         {hasSplitRoom() && (
           <PageMenuItem icon={<Columns2 size={15} />} onClick={run(() => openInSidePane(`/page/${page.id}`))}>

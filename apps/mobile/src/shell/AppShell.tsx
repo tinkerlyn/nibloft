@@ -1,3 +1,7 @@
+import { PageActions, type LifecycleResult } from "../page-actions/edits";
+import { headerMenu, lifecycleMessages, offersPageAction, trashUnavailableMessage } from "../page-actions/model";
+import { TrashView } from "../page-actions/TrashView";
+import type { MobileCatalogTrashedPage } from "../reuse/contracts";
 import { CaptureSheet } from "../capture/CaptureSheet";
 import type { Capture } from "../capture/queue";
 import { useCaptures } from "../capture/useCaptures";
@@ -78,7 +82,7 @@ type Props = {
 };
 
 export function AppShell({ account, server, hidden, openAccount, openOffline }: Props) {
-  const { scheme, t } = useAccountPresentation();
+  const { scheme, t, locale } = useAccountPresentation();
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
   const downloads = useDownloadStatuses();
@@ -156,6 +160,29 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const tab = activeTab?.id ?? inspectorTabs[inspectorType];
   const InspectorContent = activeTab?.Content;
   const commands = server?.descriptor.operations.commands?.pages === true;
+  const sidebarCommands = server?.descriptor.operations.commands?.sidebar === true;
+  const trashSupported = server?.descriptor.operations.catalog?.trash === true && server?.descriptor.operations.catalog?.sidebarExtras === true;
+  const pageEdits = replica.engine && PageActions.for(replica.engine);
+  const loadTrash = useCallback(
+    async (cursor: Parameters<NonNullable<typeof replica.engine>["loadTrash"]>[0]) => replica.engine?.loadTrash(cursor),
+    [replica.engine],
+  );
+  const titleMenu = page
+    ? headerMenu(
+        {
+          page,
+          t,
+          editable: canOrganize(catalog.spaces.get(page.workspaceId)),
+          pageCommands: commands,
+          sidebarCommands,
+          starred: replica.tree.favorites.some(({ id }) => id === page.id),
+          home: page.id === replica.tree.sidebar?.homePageId,
+          creatable: server?.descriptor.pageTypes.creatable ?? [],
+          imports: importMenus.pages.get(page.id),
+        },
+        page.parentId ? catalog.pages.get(page.parentId) : undefined,
+      )
+    : [];
   const sharing = supportsSharing(server?.descriptor.operations);
   const sharingPage = sharing && sharingId ? catalog.pages.get(sharingId) : undefined;
   const shareClient = useMemo(() => sharingClient(connection.forAccount(account.identity).request), [account.identity]);
@@ -213,10 +240,30 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         status,
         timer: timer.enabled,
         commands,
+        sidebarCommands,
+        trash: trashSupported,
         creatable: types,
         hidden,
       }),
-    [replica.tree, t, opened, closed, guest, replica.profile, account.displayName, replica.avatar, server, status, timer.enabled, commands, types, hidden, importMenus],
+    [
+      replica.tree,
+      t,
+      opened,
+      closed,
+      guest,
+      replica.profile,
+      account.displayName,
+      replica.avatar,
+      server,
+      status,
+      timer.enabled,
+      commands,
+      sidebarCommands,
+      trashSupported,
+      types,
+      hidden,
+      importMenus,
+    ],
   );
   const rows = useMemo(() => new Map(model.rows.map((row) => [row.id, row])), [model]);
   useEffect(() => {
@@ -241,6 +288,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   function prime(target: Target) {
     const frame = target.type === "page" ? catalog.pages.get(target.id) : undefined;
+    if (frame?.role === "full" && frame.id !== replica.tree.sidebar?.homePageId && replica.canPrefetch && sidebarCommands) {
+      replica.engine?.prioritizePageAction(frame.id);
+    }
     if (frame && frame.role !== "viewer" && replica.canPrefetch && commands) {
       void replica.edits?.prime(frame).catch(() => undefined);
     }
@@ -445,7 +495,65 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     Alert.alert(t("mobileSidebar.editFailed"));
   }
 
+  function rename(source: PageFrame, title: string) {
+    if (!commands || source.locked || (source.role !== "full" && source.role !== "editor")) return;
+    void replica.edits
+      ?.rename(source, title, !replica.offline)
+      .then((result) => (result === "needsRevision" ? Alert.alert(t("mobileSidebar.needsRevision")) : replica.send()))
+      .catch(editError);
+  }
+
+  function runPageAction(action: string, source: PageFrame) {
+    switch (action) {
+      case "favorite.add":
+      case "favorite.remove":
+        void pageEdits
+          ?.favorite(source.id, action === "favorite.add")
+          .then(replica.send)
+          .catch(editError);
+        return;
+      case "favoriteEarlier":
+      case "favoriteLater":
+        void pageEdits
+          ?.reorder(source.id, action === "favoriteEarlier" ? -1 : 1)
+          .then(replica.send)
+          .catch(editError);
+        return;
+      case "page.duplicate":
+        void pageEdits?.duplicate(source.id, nativePageId()).then(replica.send).catch(editError);
+        return;
+      case "page.trash":
+        Alert.alert(t("page.trash"), t("mobilePageActions.confirmTrash", { title: pageTitle(source, t) }), [
+          { text: t("common.cancel"), style: "cancel" },
+          {
+            text: t("page.trash"),
+            style: "destructive",
+            onPress: () => {
+              void pageEdits
+                ?.trash(source.id, !replica.offline)
+                .then((result) => {
+                  if (result === "queued" && selected.type === "page" && selected.id === source.id) go({ type: "destination", id: "home" });
+                  finishLifecycle(result);
+                })
+                .catch(editError);
+            },
+          },
+        ]);
+        return;
+    }
+  }
+
+  function finishLifecycle(result: LifecycleResult) {
+    if (result === "queued" || result === "refreshTrash") replica.send();
+    if (result !== "queued" && result !== "unchanged") Alert.alert(t(lifecycleMessages[result]));
+  }
+
+  function restorePage(entry: MobileCatalogTrashedPage) {
+    void pageEdits?.restore(entry, !replica.offline).then(finishLifecycle).catch(editError);
+  }
+
   function moved(source: PageFrame, placement: Placement) {
+    if (!commands || source.role !== "full" || source.kind === "row" || source.id === replica.tree.sidebar?.homePageId) return;
     const destination = insertAtEnd(catalog, source, placement);
     const queue = () => {
       void replica.edits
@@ -567,12 +675,26 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
     if (action.startsWith("breadcrumb:")) return go({ type: "page", id: action.slice(11) });
     if (action.startsWith("title:")) {
-      if (!page) return;
-      if (action === "title:importFiles" || action === "title:importCsv") return openImport(action.slice(6), page.workspaceId, page.id);
-      const row = rows.get("page:" + page.id);
-      if (row && action === "title:rename" && !sidebarVisible) setSidebar(true);
-      if (row) navigateEvent({ action: action.slice(6), row: row.id });
-      return;
+      const id = action.slice(6);
+      if (!page || !offersPageAction(titleMenu, id)) return;
+      if (id === "importFiles" || id === "importCsv") return openImport(id, page.workspaceId, page.id);
+      if (id === "rename")
+        return Alert.prompt(
+          t("common.rename"),
+          undefined,
+          [
+            { text: t("common.cancel"), style: "cancel" },
+            { text: t("common.save"), onPress: (value) => rename(page, value ?? "") },
+          ],
+          "plain-text",
+          page.title,
+        );
+      if (id === "copy") return void copyShellLink(account.identity.issuer + "/page/" + encodeURIComponent(page.id));
+      if (id === "move") {
+        setQuery("");
+        return setMove(page);
+      }
+      return runPageAction(id, page);
     }
     if (action === "timerToggle") {
       void timerController?.command("toggle").catch(() => undefined);
@@ -598,15 +720,18 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         if (action === "drop") Alert.alert(t("mobileSidebar.moveFailed"));
         return;
       }
-      if (action === "rename") {
+      if (
+        row.actions.some(({ id, reason }) => id === action && !reason) &&
+        (action.startsWith("favorite") || action === "page.trash" || action === "page.duplicate")
+      ) {
+        return runPageAction(action, source);
+      }
+      if (action === "rename" && row.actions.some(({ id, reason }) => id === action && !reason)) {
         setRenameId(source.id);
         prime(row.target!);
       } else if (action === "renameCommit") {
         setRenameId(undefined);
-        void replica.edits
-          ?.rename(source, event.text ?? "", !replica.offline)
-          .then((result) => (result === "needsRevision" ? Alert.alert(t("mobileSidebar.needsRevision")) : replica.send()))
-          .catch(editError);
+        rename(source, event.text ?? "");
       } else if (action === "side" && row.target) {
         shell.panes.openBeside(row.target);
       } else if (action === "share" && canReadShares(source.role)) {
@@ -731,9 +856,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     focus,
     scheme,
     titleActions: [
-      ...((page && importMenus.pages.get(page.id)) ?? []).map((item) => ({ ...item, id: "title:" + item.id })),
       ...(crumbs?.ancestors.map(({ id, title }) => ({ id: "breadcrumb:" + id, title })) ?? []),
-      ...(pageRow?.actions.filter(({ id }) => ["rename", "copy", "move"].includes(id)).map((item) => ({ ...item, id: "title:" + item.id })) ?? []),
+      ...titleMenu.map((item) => ({ ...item, group: (item.group ?? 0) + 1, id: "title:" + item.id })),
     ],
     backHistory: history.entries
       .slice(0, history.current)
@@ -945,12 +1069,24 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         </>
       );
     }
-    if (target.type === "destination" && target.id === "trash") {
+    if (target.type === "destination" && target.id === "trash" && trashSupported && !guest) {
+      const trash = replica.tree.sidebar?.trash;
+      if (!trash) return <Text style={foreground}>{t(trashUnavailableMessage(!replica.offline))}</Text>;
       return (
-        <>
-          <Text style={[styles.pageTitle, foreground]}>{t("trash.title")}</Text>
-          <Text style={[styles.message, foreground]}>{t("mobileSidebar.notAvailable")}</Text>
-        </>
+        <TrashView
+          key={replica.tree.trashScope}
+          stamp={replica.tree.catalogStamp ?? ""}
+          trash={trash}
+          pending={replica.tree.pendingTrash ?? []}
+          restoring={new Set(replica.pending.filter(({ type }) => type === "page.restore").map(({ target }) => target))}
+          spaces={catalog.spaces}
+          scheme={scheme}
+          locale={locale}
+          t={t}
+          online={!replica.offline}
+          load={loadTrash}
+          restore={sidebarCommands && pageEdits ? restorePage : undefined}
+        />
       );
     }
     if (target.type === "page") {

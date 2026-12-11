@@ -127,6 +127,7 @@ export const mobileCatalogSnapshotSchema = z.strictObject({
 export const mobileCatalogRevisionsInput = z.strictObject({ ids: z.array(id).min(1).max(MOBILE_CATALOG_MAX_LIMIT) });
 export const mobileCommandFieldRevisionSchema = z.string().regex(/^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.[a-f0-9]{64}\.[a-f0-9]{64}$/);
 export const mobileCatalogPageRevisionsSchema = z.strictObject({
+  lifecycle: z.strictObject({ value: z.int().nonnegative().nullable(), revision: mobileCommandFieldRevisionSchema }).optional(),
   title: z.strictObject({ value: z.string(), revision: mobileCommandFieldRevisionSchema }),
   icon: z.strictObject({ value: z.string().nullable(), revision: mobileCommandFieldRevisionSchema }),
   location: z

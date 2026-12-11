@@ -1,4 +1,11 @@
-import { mobileCatalogChangesSchema, mobileCatalogSnapshotSchema, mobileCommandResultsSchema, mobileCommandRevisionSchema } from "../reuse/contracts";
+import {
+  mobileCatalogChangesSchema,
+  mobileCatalogRevisionsSchema,
+  mobileCatalogSnapshotSchema,
+  mobileCatalogTrashPage,
+  mobileCommandResultsSchema,
+  mobileCommandRevisionSchema,
+} from "../reuse/contracts";
 import type { ConnectionClient, RequestOptions } from "../connection/client";
 import { mobileApiPrefix } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
@@ -22,6 +29,10 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     if (response.notModified || response.data === undefined) throw new ConnectionError("malformed");
     return response.data;
   }
+  const operations = () =>
+    connection.getSnapshot().profiles.find(({ profile }) => profile.issuer === identity.issuer && profile.instanceId === identity.instanceId)?.profile
+      .descriptor.operations;
+
   async function commands(
     input: { incarnation: string; commands: MobileDeviceCommand[] },
     session?: string,
@@ -31,22 +42,21 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
   }
 
   return {
+    sidebarProjection: () => operations()?.catalog?.sidebarExtras === true,
+    supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
     personal: personalTransport(
       (session, path, options) => request(pinned(session), path, options),
       () => {
-        const operations = connection
-          .getSnapshot()
-          .profiles.find(({ profile }) => profile.issuer === identity.issuer && profile.instanceId === identity.instanceId)?.profile.descriptor
-          .operations.personal;
+        const personal = operations()?.personal;
         return {
-          stream: !!(operations?.comments || operations?.tasks || operations?.reminders || operations?.notifications || operations?.timerSync),
-          pages: !!operations?.commentPages,
-          comments: !!operations?.comments,
-          commentWrites: operations?.commentWrites === true && operations.comments === true && operations.commentPages === true,
-          reminders: operations?.reminders,
-          notifications: operations?.notifications,
-          timer: operations && (operations.timer === true || operations.timerSync === true),
-          timerSync: operations && operations.timerSync === true,
+          stream: !!(personal?.comments || personal?.tasks || personal?.reminders || personal?.notifications || personal?.timerSync),
+          pages: !!personal?.commentPages,
+          comments: !!personal?.comments,
+          commentWrites: personal?.commentWrites === true && personal.comments === true && personal.commentPages === true,
+          reminders: personal?.reminders,
+          notifications: personal?.notifications,
+          timer: personal && (personal.timer === true || personal.timerSync === true),
+          timerSync: personal && personal.timerSync === true,
         };
       },
       () => connection.checkServerProfile(identity),
@@ -59,8 +69,19 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       pin = { id, account };
       return id;
     },
-    async snapshot(cursor, session) {
-      return mobileCatalogSnapshotSchema.parse(await request(pinned(session), "/catalog/snapshot" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : "")));
+    async snapshot(cursor, session, sidebarVersion) {
+      const query = new URLSearchParams();
+      if (cursor) query.set("cursor", cursor);
+      if (sidebarVersion) query.set("sidebarVersion", String(sidebarVersion));
+      const search = query.toString();
+      return mobileCatalogSnapshotSchema.parse(await request(pinned(session), "/catalog/snapshot" + (search ? "?" + search : "")));
+    },
+    async catalogRevisions(ids, session) {
+      return mobileCatalogRevisionsSchema.parse(await request(pinned(session), "/catalog/revisions", { method: "POST", body: { ids } }));
+    },
+    async trash(cursor, session) {
+      const query = cursor ? "?cursor=" + encodeURIComponent(JSON.stringify(cursor)) : "";
+      return mobileCatalogTrashPage.parse(await request(pinned(session), "/catalog/trash" + query));
     },
     async changes(input, session) {
       return mobileCatalogChangesSchema.parse(await request(pinned(session), "/catalog/changes", { method: "POST", body: input }));
@@ -71,8 +92,8 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       const operation = timerRoutes[input.command.type];
       return mobileCommandResultsSchema.parse(await request(pinned(session), "/personal/timer/" + operation, { method: "POST", body: input }));
     },
-    async revisions(id, session) {
-      const route = id === "preferences" ? "/account/preferences" : "/commands/revisions?id=" + encodeURIComponent(id);
+    async revisions(id, session, field) {
+      const route = id === "preferences" ? "/account/preferences" : "/commands/revisions?id=" + encodeURIComponent(id) + (field ? "&field=" + field : "");
       const target = mobileCommandRevisionSchema.parse(await request(pinned(session), route));
       if (target.id !== id) throw new ConnectionError("malformed");
       return target;

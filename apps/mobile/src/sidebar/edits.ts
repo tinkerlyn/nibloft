@@ -1,3 +1,4 @@
+import { canEditPageTitle } from "../reuse/sidebar";
 import type { CommandDraft, RevisionObservation, SyncEngine } from "../sync";
 import { equalValue } from "../sync/editValues";
 import type { PageFrame } from "../sync/types";
@@ -20,11 +21,12 @@ export class SidebarEdits {
 
   constructor(private readonly engine: EditEngine) {}
 
-  private async observe(id: string) {
-    const existing = this.reading.get(id);
+  private async observe(id: string, field?: "location") {
+    const key = field ? id + ":" + field : id;
+    const existing = this.reading.get(key);
     if (existing) return existing;
     const promise = this.engine
-      .revisions(id)
+      .revisions(id, field)
       .then(async (value) => {
         await this.engine.rememberSidebarRevision(value);
         this.failures.delete(id);
@@ -34,8 +36,8 @@ export class SidebarEdits {
         this.failures.set(id, Date.now() + 30_000);
         throw error;
       })
-      .finally(() => this.reading.delete(id));
-    this.reading.set(id, promise);
+      .finally(() => this.reading.delete(key));
+    this.reading.set(key, promise);
     return promise;
   }
 
@@ -47,8 +49,14 @@ export class SidebarEdits {
     const id = typeof target === "string" ? target : target.id;
     if ((this.failures.get(id) ?? 0) > Date.now()) return;
     const cached = await this.engine.readSidebarRevision(id);
-    if (!cached || (typeof target !== "string" && (!observes(target, cached, "title") || !observes(target, cached, "location")))) {
-      await this.observe(id);
+    if (typeof target === "string") {
+      if (!cached) await this.observe(id);
+      return;
+    }
+    const canMove = target.role === "full" && target.kind !== "row";
+    const canRename = canEditPageTitle(target);
+    if ((canRename && (!cached || !observes(target, cached, "title"))) || (canMove && (!cached || !observes(target, cached, "location")))) {
+      await this.observe(id, canRename ? undefined : "location");
     }
   }
 
@@ -64,7 +72,10 @@ export class SidebarEdits {
     if (prior) return { base: { [field]: { commandId: prior.id } }, dependsOn: [prior.id] };
     const cached = await this.engine.readSidebarRevision(page.id);
     // Keep the saved base offline. Online, refresh if the displayed field has advanced.
-    const observation = online && (!cached || !observes(page, cached, field)) ? await this.observe(page.id) : cached;
+    const observation =
+      online && (!cached || !observes(page, cached, field))
+        ? await this.observe(page.id, field === "location" && page.locked ? "location" : undefined)
+        : cached;
     const revision = observation?.target.fields[field]?.revision;
     if (!observation || !revision) return null;
     return { base: { [field]: revision }, dependsOn: [], observation };

@@ -1,3 +1,4 @@
+import { lifecycleLabels, type PageAction } from "../page-actions/model";
 import type { NotSent } from "../sync";
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
@@ -18,7 +19,7 @@ function location(catalog: Catalog, value: Value | undefined, t: Translate) {
   if (space) return [space.name, t("page.moveRoot")].join(" › ");
 }
 
-export function describeNotSent({ command, values, reason, personal }: NotSent, catalog: Catalog, t: Translate) {
+export function describeNotSent({ command, values, reason, outcome, personal }: NotSent, catalog: Catalog, t: Translate) {
   if (isInboxCommand(command)) {
     const page = personal && catalog.pages.get(personal.pageId);
     return {
@@ -67,6 +68,18 @@ export function describeNotSent({ command, values, reason, personal }: NotSent, 
   const id = "id" in command.payload && typeof command.payload.id === "string" ? command.payload.id : undefined;
   const page = id ? catalog.pages.get(id) : undefined;
   const title = page ? pageTitle(page, t) : t("common.untitled");
+  if (Object.hasOwn(lifecycleLabels, command.type)) {
+    const key = command.type as PageAction;
+    return {
+      title: key === "favorites.reorder" ? t("favorites.title") : title,
+      label: t(lifecycleLabels[key]),
+      intent: undefined,
+      current: undefined,
+      message: t(pageActionRefusal(reason, outcome?.outcome === "refused")),
+      canRetry: false,
+      copyText: undefined,
+    };
+  }
   const label =
     command.type === "page.rename"
       ? t("common.rename")
@@ -168,5 +181,35 @@ export function commentRefusal(reason: string | null, type: DiscussionCommand["t
       return "mobileDiscussion.held";
     default:
       return type === "comment.reply" ? "mobileDiscussion.replyHeld" : "mobileDiscussion.held";
+  }
+}
+
+function pageActionRefusal(reason: string, refused: boolean): Parameters<Translate>[0] {
+  switch (reason) {
+    case "access_changed":
+    case "no_permission":
+      return "error.forbidden";
+    case "target_trashed":
+      return "error.pageTrashed";
+    case "target_deleted":
+      return "error.notFound";
+    case "locked":
+      return "error.pageLocked";
+    case "conflict":
+    case "conflicted":
+    case "edit_base_requires_review":
+      return "mobilePageActions.review";
+    case "dependency_failed":
+      return "mobilePageActions.dependencyRefused";
+    case "trash_unsent_document":
+      return "mobilePageActions.unsentDocument";
+    case "delivery_unconfirmed_after_reset":
+    case "delivery_unconfirmed_after_expiry":
+    case "sidebar_delivery_unconfirmed":
+      return "mobilePageActions.unconfirmed";
+    case "sidebar_commands_unavailable":
+      return "mobileSidebar.commandUnavailable";
+    default:
+      return refused ? "mobilePageActions.refused" : "mobilePageActions.unsaved";
   }
 }

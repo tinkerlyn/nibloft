@@ -64,9 +64,9 @@ async function fixture(driver = nodeSql) {
   const submissions: string[] = [];
   const receipts = new Map<string, MobileCommandOutcome>();
   const writes = new Map<string, number>();
-  let commandFault: ((commands: MobileCommand[]) => void) | undefined;
+  let commandFault: ((commands: Parameters<SyncTransport["commands"]>[0]["commands"]) => void) | undefined;
   let loseReply = false;
-  let nextOutcome: ((command: MobileCommand) => MobileCommandOutcome | undefined) | undefined;
+  let nextOutcome: ((command: Parameters<SyncTransport["commands"]>[0]["commands"][number]) => MobileCommandOutcome | undefined) | undefined;
   let faultAfterSnapshot: SyncTransport["changes"] | undefined;
   let change: SyncTransport["changes"] | undefined;
 

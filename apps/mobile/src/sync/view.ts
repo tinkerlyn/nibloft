@@ -1,3 +1,5 @@
+import { isSidebarCommand } from "../page-actions/commands";
+import { projectPageActions } from "../page-actions/projection";
 import { compareMobileCatalogSiblings, type MobileCatalogEntry, type MobileCommandTarget } from "../reuse/contracts";
 import { readCatalogState, readFrames } from "./catalog";
 import { readOutbox, targetId, type Entry } from "./outbox";
@@ -10,6 +12,9 @@ export type PageTree = {
   shared: PageNode[];
   favorites: PageFrame[];
   recents: PageFrame[];
+  trashScope?: string;
+  catalogStamp?: string;
+  pendingTrash?: { id: string; title: string; workspaceId: string }[];
   unlisted?: PageFrame[];
   sidebar: Extract<MobileCatalogEntry, { type: "sidebar" }> | undefined;
 };
@@ -119,7 +124,8 @@ function overlay(frames: MobileCatalogEntry[], entries: Entry[]) {
   return pages;
 }
 
-function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>): PageTree {
+function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, commands: Entry[] = []): PageTree {
+  const lifecycle = projectPageActions(frames, pages, commands);
   const spaces = frames.filter((frame): frame is SpaceFrame => frame.type === "space").sort((a, b) => a.order - b.order);
   const sections = new Map(spaces.map((space) => [space.id, { space, roots: [] as PageNode[] }]));
   const shared: PageNode[] = [];
@@ -169,21 +175,33 @@ function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>): Page
     ...(unlisted.length && { unlisted }),
     spaces: [...sections.values()],
     shared,
-    favorites: orderedReferences("favorite"),
+    favorites: lifecycle.favorites,
+    ...(lifecycle.pendingTrash.length && { pendingTrash: lifecycle.pendingTrash }),
     recents: orderedReferences("recent"),
-    sidebar: frames.find((entry) => entry.type === "sidebar"),
+    sidebar: lifecycle.sidebar,
   };
 }
 
 export async function readPageTree(replica: Replica, frozen = false): Promise<PageTree> {
   if (frozen) return tree([], new Map());
-  const { frames, commands } = await replica.readSnapshot(function* (tx) {
+  const { frames, commands, catalogStamp, trashScope } = await replica.readSnapshot(function* (tx) {
     const catalog = yield* readCatalogState(tx);
     const recovery = yield* tx.all("SELECT 1 FROM sync_recovery");
     if (recovery.length || !catalog || replica.restoredFromBackup) return { frames: [], commands: [] };
-    return { frames: yield* readFrames(tx), commands: yield* readOutbox(tx) };
+    const frames = yield* readFrames(tx);
+    const commands = yield* readOutbox(tx);
+    if (!catalog.reset) {
+      const trashScope = frames.some((frame) => frame.type === "sidebar" && frame.trash)
+        ? JSON.stringify([catalog.session, catalog.watermark.incarnation])
+        : undefined;
+      return { frames, commands, trashScope, catalogStamp: trashScope && catalog.watermark.seq };
+    }
+    return {
+      frames: frames.map((frame) => (frame.type === "sidebar" ? { ...frame, trash: undefined } : frame)),
+      commands: commands.filter(({ command }) => !isSidebarCommand(command)),
+    };
   });
-  return tree(frames, overlay(frames, commands));
+  return { ...tree(frames, overlay(frames, commands), commands), ...(trashScope && { trashScope, catalogStamp }) };
 }
 
 export async function readLocalFields(replica: Replica, target: string): Promise<Fields> {

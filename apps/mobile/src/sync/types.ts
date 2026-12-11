@@ -11,8 +11,9 @@ import type {
   MobileCatalogWatermark,
   MobileChangeCursor,
   MobileCommand,
-  MobileCommandBatch,
   MobileSidebarCommand,
+  mobileCatalogRevisionsSchema,
+  MobileCatalogTrashPage,
   MobileCommandOutcome,
   MobileCommandTarget,
 } from "../reuse/contracts";
@@ -22,13 +23,14 @@ export type SpaceFrame = Extract<MobileCatalogEntry, { type: "space" }>;
 export type CatalogCursor = MobileCatalogChanges["cursor"];
 export type ChangesRequest = {
   fingerprintVersion: 1;
+  sidebarVersion?: 2;
   baseline?: string;
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
-export type JournalCommand = MobileCommand | MobilePersonalCommand;
+export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePersonalCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
-export type RevisionObservation = CommandContext & { target: MobileCommandTarget };
+export type RevisionObservation = CommandContext & { target: Pick<MobileCommandTarget, "id" | "fields">; editVersion?: number };
 export type LocalEffect = {
   timer?: TimerEffect;
   /** Database projection values to check before obtaining signed row revisions. */
@@ -68,16 +70,23 @@ export interface SyncTransport {
   personal?: PersonalTransport;
   /** Revalidate the authenticated account and refresh an expired access credential. */
   session(): Promise<string>;
-  snapshot(cursor?: string, session?: string): Promise<MobileCatalogSnapshot>;
+  snapshot(cursor?: string, session?: string, sidebarVersion?: 2): Promise<MobileCatalogSnapshot>;
   changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
-  commands(input: MobileCommandBatch, session?: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
+  commands(
+    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand)[] },
+    session?: string,
+  ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarCommands?(
     input: { incarnation: string; commands: MobileSidebarCommand[] },
     session: string,
     guard: Pick<RequestOptions, "signal" | "beforeSend">,
   ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   timerCommand?(input: { incarnation: string; command: TimerCommand }, session: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
-  revisions(id: string, session?: string): Promise<MobileCommandTarget & { incarnation: string }>;
+  sidebarProjection?(): boolean;
+  supportsSidebarCommands?(): boolean;
+  catalogRevisions?(ids: string[], session: string): Promise<ReturnType<typeof mobileCatalogRevisionsSchema.parse>>;
+  trash?(cursor: MobileCatalogTrashPage["cursor"], session: string): Promise<MobileCatalogTrashPage>;
+  revisions(id: string, session?: string, field?: "lifecycle" | "location"): Promise<MobileCommandTarget & { incarnation: string }>;
 }
 
 export type SyncServices = {

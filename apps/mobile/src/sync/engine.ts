@@ -1,3 +1,6 @@
+import { isSidebarCommand } from "../page-actions/commands";
+import { primePageActionRevisions, readLifecycleRevision, readRemoteLifecycle, rememberLifecycle } from "../page-actions/revisions";
+import type { MobileCatalogTrashPage } from "../reuse/contracts";
 import { CaptureQueue } from "../capture/queue";
 import { resumeSearchIndex } from "../search/indexing";
 import { querySearch, readSearchPassage, type SearchLocator, type SearchResponse } from "../search/query";
@@ -244,7 +247,7 @@ export class SyncEngine {
 
   readLocalFields = (target: string) => (this.frozen ? Promise.resolve({}) : readLocalFields(this.replica, target));
   readNotSent = () =>
-    this.frozen
+    this.frozen || this.replica.restoredFromBackup
       ? Promise.resolve([])
       : this.replica.readSnapshot(function* (tx) {
           if (yield* recoveryLocked(tx)) return [];
@@ -252,7 +255,7 @@ export class SyncEngine {
         });
 
   readNotSentCount = () =>
-    this.frozen
+    this.frozen || this.replica.restoredFromBackup
       ? Promise.resolve(0)
       : this.replica.readSnapshot(function* (tx) {
           if (yield* recoveryLocked(tx)) return 0;
@@ -262,14 +265,18 @@ export class SyncEngine {
 
   /** The sidebar uses pending targets for badges and bases for dependent edits. */
   readPendingPageCommands = () =>
-    this.frozen
+    this.frozen || this.replica.restoredFromBackup
       ? Promise.resolve([])
       : this.replica.readSnapshot(function* (tx) {
           if (yield* recoveryLocked(tx)) return [];
-          return yield* tx.all<{ id: string; type: "page.create" | "page.rename" | "page.move"; target: string }>(
-            `SELECT id, json_extract(command, '$.type') AS type, json_extract(command, '$.payload.id') AS target
-             FROM sync_outbox WHERE state IN ('queued', 'sent') AND type IN ('page.create', 'page.rename', 'page.move')
+          const resetting = !!(yield* readCatalogState(tx))?.reset;
+          return yield* tx.all<{ id: string; type: CommandDraft["type"]; target: string }>(
+            `SELECT id, json_extract(command, '$.type') AS type, coalesce(json_extract(command, '$.payload.id'), 'favorites') AS target
+             FROM sync_outbox WHERE state IN ('queued', 'sent') AND type IN
+               ('page.create', 'page.rename', 'page.move', 'page.trash', 'page.restore', 'page.duplicate', 'favorite.add', 'favorite.remove', 'favorites.reorder')
+             AND (? = 0 OR type IN ('page.create', 'page.rename', 'page.move'))
              ORDER BY sequence`,
+            [Number(resetting)],
           );
         });
 
@@ -284,7 +291,12 @@ export class SyncEngine {
     };
     this.listeners.add(recoveryChanged);
     const detach = this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table }) => table === "sync_frames" || table === "sync_outbox" || table === "sync_recovery" || (catalog && table === "sync_catalog")))
+      if (
+        changes.some(
+          ({ table, key }) =>
+            table === "sync_frames" || table === "sync_outbox" || table === "sync_recovery" || (table === "sync_catalog" && (catalog || key === "reset")),
+        )
+      )
         listener();
     });
     return () => {
@@ -339,6 +351,7 @@ export class SyncEngine {
     ) {
       throw new Error("Refresh the action definition in its feature before submitting it again.");
     }
+    if (isSidebarCommand(command)) throw new Error("Review the current page before performing the action again.");
     const edited = Object.keys(compareEdit(command, entry.base_values, {}));
     const fields = edited.length ? edited : Object.keys(command.base);
     let observation: RevisionObservation | undefined;
@@ -428,6 +441,9 @@ export class SyncEngine {
     supersedes?: string,
   ) {
     if (this.frozen) return Promise.reject(new Error("Finish account recovery before editing."));
+    if (isSidebarCommand(command) && !this.services.transport.supportsSidebarCommands?.()) {
+      return Promise.reject(new Error("Page commands are unavailable on this server."));
+    }
     return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
   }
 
@@ -451,10 +467,10 @@ export class SyncEngine {
     });
   }
 
-  async revisions(id: string) {
+  async revisions(id: string, field?: "location") {
     if (this.frozen) throw new Error("Finish account recovery before loading revisions.");
     const session = await this.services.transport.session();
-    const target = await this.services.transport.revisions(id, session);
+    const target = await this.services.transport.revisions(id, session, field);
     return { session, generation: target.incarnation, target };
   }
 
@@ -466,7 +482,7 @@ export class SyncEngine {
           const [row] = yield* tx.all<{ observation: string }>(
             `SELECT observation FROM sidebar_revisions AS revisions JOIN sync_catalog AS catalog
                ON revisions.session = catalog.session AND revisions.generation = json_extract(catalog.watermark, '$.incarnation')
-             WHERE revisions.page_id = ? AND EXISTS (SELECT 1 FROM sync_frames WHERE key = ?)`,
+             WHERE revisions.page_id = ? AND catalog.reset IS NULL AND EXISTS (SELECT 1 FROM sync_frames WHERE key = ?)`,
             [id, "page:" + id],
           );
           if (row) return JSON.parse(row.observation) as RevisionObservation;
@@ -485,6 +501,46 @@ export class SyncEngine {
         [target.id, generation, JSON.stringify(observation), session, generation, "page:" + target.id],
       );
     });
+  }
+
+  async lifecycleRevision(id: string, expected: number | null, online: boolean) {
+    const context = await this.onlineWriteContext();
+    if (!context) return;
+    if (!online) return readLifecycleRevision(this.replica, id, expected);
+    const transport = this.services.transport;
+    try {
+      if ((await transport.session()) !== context.session || this.frozen) return;
+      const observation = await readRemoteLifecycle(transport, context, id, expected);
+      const current = await this.onlineWriteContext();
+      if (!observation || current?.session !== context.session || current.generation !== context.generation) return;
+      await rememberLifecycle(this.replica, observation, expected);
+      return observation;
+    } catch (error) {
+      if (!(error instanceof ConnectionError)) throw error;
+      if (error.details.status === 404) return;
+      if (!["offline", "timeout", "server_error", "throttled"].includes(error.code)) throw error;
+      const current = await this.onlineWriteContext();
+      if (current?.session === context.session && current.generation === context.generation) {
+        return readLifecycleRevision(this.replica, id, expected);
+      }
+    }
+  }
+
+  private recentPageActions: string[] = [];
+
+  prioritizePageAction(id: string) {
+    this.recentPageActions = [id, ...this.recentPageActions.filter((previous) => previous !== id)].slice(0, 20);
+  }
+
+  async loadTrash(cursor: MobileCatalogTrashPage["cursor"]) {
+    const context = await this.onlineWriteContext();
+    const transport = this.services.transport;
+    if (!context || !transport.trash || (await transport.session()) !== context.session || this.frozen) return;
+    const result = await transport.trash(cursor, context.session);
+    const current = await this.onlineWriteContext();
+    if (current?.session !== context.session || current.generation !== context.generation || (result.cursor && result.cursor.generation !== context.generation))
+      return;
+    return result;
   }
 
   /** Fences the next replay and lets accepted work drain. Recovery owns the replica from here. */
@@ -627,7 +683,8 @@ export class SyncEngine {
     const entries: MobileCatalogEntry[] = [];
     const seen = new Set<string>();
     const transport = this.services.transport;
-    let page = await transport.snapshot(undefined, session);
+    const version = transport.sidebarProjection?.() ? 2 : undefined;
+    let page = await transport.snapshot(undefined, session, version);
     const watermark = page.watermark;
     for (;;) {
       if (!sameWatermark(watermark, page.watermark)) throw new ConnectionError("malformed");
@@ -636,7 +693,7 @@ export class SyncEngine {
       if (!page.nextCursor) break;
       if (!page.entries.length || seen.has(page.nextCursor)) throw new ConnectionError("malformed");
       seen.add(page.nextCursor);
-      page = await transport.snapshot(page.nextCursor, session);
+      page = await transport.snapshot(page.nextCursor, session, version);
     }
     await replaceCatalog(this.replica, session, watermark, entries, this.now(), reauthenticated);
     await finishFilePurges(this.replica);
@@ -646,7 +703,9 @@ export class SyncEngine {
 
   private async delta(state: CatalogState, frames: MobileCatalogEntry[], session: string): Promise<CompleteChanges> {
     const transport = this.services.transport;
+    const version = transport.sidebarProjection?.() ? { sidebarVersion: 2 as const } : {};
     let input: ChangesRequest = {
+      ...version,
       fingerprintVersion,
       ...(state.cursor && state.session === session ? { cursor: state.cursor } : { watermark: state.watermark }),
     };
@@ -655,7 +714,7 @@ export class SyncEngine {
       reply = await transport.changes(input, session);
     } catch (error) {
       if (error instanceof ConnectionError && error.details.status === 400 && "cursor" in input && error.details.serverCode === "invalid_input") {
-        input = { fingerprintVersion, watermark: state.watermark };
+        input = { ...version, fingerprintVersion, watermark: state.watermark };
         reply = await transport.changes(input, session).catch((failure: unknown) => this.withBaseline(failure, input, frames, session));
       } else {
         reply = await this.withBaseline(error, input, frames, session);
@@ -678,7 +737,7 @@ export class SyncEngine {
 
       if (!reply.changes.length || seen.has(reply.cursor.position) || changes.length > 10_001) throw new ConnectionError("malformed");
       seen.add(reply.cursor.position);
-      reply = await transport.changes({ fingerprintVersion, cursor: reply.cursor }, session);
+      reply = await transport.changes({ ...version, fingerprintVersion, cursor: reply.cursor }, session);
     }
   }
 
@@ -703,7 +762,8 @@ export class SyncEngine {
         return { state: yield* readCatalogState(tx), frames: yield* readFrames(tx) };
       });
       try {
-        const needsSnapshot = !state || state.reset || this.replica.restoredFromBackup;
+        const extended = frames.some((frame) => frame.type === "sidebar" && frame.plugins !== undefined);
+        const needsSnapshot = !state || state.reset || this.replica.restoredFromBackup || extended !== !!this.services.transport.sidebarProjection?.();
         if (needsSnapshot) await this.snapshot(session, false, announce);
         if (retryAfter) return retryAfter;
         const current = needsSnapshot
@@ -833,6 +893,11 @@ export class SyncEngine {
       if (this.personal && !delay && !this.frozen) {
         const catalog = await this.replica.readSnapshot(readCatalogState);
         if (catalog) await this.personal.pull({ session, generation: catalog.watermark.incarnation });
+      }
+      if (!delay && !this.frozen && this.services.transport.sidebarProjection?.()) {
+        await primePageActionRevisions(this.replica, this.services.transport, session, () => !this.frozen, this.now(), this.recentPageActions).catch(
+          () => undefined,
+        );
       }
       this.attempts = 0;
       if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });

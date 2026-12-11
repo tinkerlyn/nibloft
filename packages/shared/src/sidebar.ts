@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { atLeast, type PageRole } from "./pages.js";
 import type { WorkspaceSummary } from "./workspaces.js";
 
 /** Items of the sidebar a person may hide (My account › Appearance). The account and administration links always stay. */
@@ -15,3 +16,14 @@ export type SidebarInput = z.infer<typeof sidebarInput>;
 
 /** Spaces a page can be taken out of, or put into: those where one can add pages. */
 export const canOrganise = (ws: WorkspaceSummary | undefined) => ws?.role === "owner" || ws?.role === "editor";
+
+/** The lifecycle entries of the web sidebar's page menu, in display order. */
+export function sidebarPageMenuActions({ editable, duplicate, imports }: { editable: boolean; duplicate: boolean; imports: boolean }) {
+  return [
+    "favorite",
+    "copy",
+    ...(editable ? ([...(duplicate ? ["duplicate" as const] : []), "rename", "move", ...(imports ? ["import" as const] : []), "trash"] as const) : []),
+  ] as const;
+}
+
+export const canEditPageTitle = (page: { role: PageRole; locked?: boolean }) => !page.locked && atLeast(page.role, "editor");

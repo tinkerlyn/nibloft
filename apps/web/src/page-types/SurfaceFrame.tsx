@@ -19,7 +19,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { atLeast, t, type PageDetail } from "@nibloft/shared";
+import { atLeast, canEditPageTitle, t, type PageDetail } from "@nibloft/shared";
 import { CommentsPanel } from "../comments/CommentsPanel";
 import { useComments } from "../comments/queries";
 import { Backlinks } from "../components/Backlinks";
@@ -77,7 +77,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const actions = usePageActions(page);
   const capabilities = useCapabilities();
   const canWrite = atLeast(page.role, "editor");
-  const canEdit = canWrite && !page.locked;
+  const canEdit = canEditPageTitle(page);
   const canManage = page.role === "full";
   const canCopyType = canWrite && !!original && page.pageType === "file" && capabilities.creatable.includes("file");
   const space = useWorkspaces().data?.find((w) => w.id === page.workspaceId);
