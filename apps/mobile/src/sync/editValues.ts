@@ -36,6 +36,12 @@ export function editedValues(command: JournalCommand, base: FieldValues): FieldV
       return { body: command.payload.body };
     case "page.rename":
       return { title: command.payload.title };
+    case "property.update": {
+      const previous = base.property;
+      const { id, name, config, type } = command.payload;
+      const fields = previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {};
+      return { property: { ...fields, id, ...(name !== undefined && { name }), ...(type && { type }), ...(config && { config }) } as FieldValue };
+    }
     case "row.setCells":
       return Object.fromEntries(Object.entries(command.payload.values).map(([field, value]) => ["p:" + field, value as FieldValue]));
     case "page.move": {

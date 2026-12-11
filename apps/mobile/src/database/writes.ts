@@ -1,7 +1,8 @@
 import type { CellValue, DatabaseProperty } from "../reuse/database";
+import { advancedCells, scopedCellReason } from "./cells/advanced/registry";
 import { cellWriteReason, createReason, writeReason } from "./cells/core/value";
 import { rowDefaults } from "./defaults";
-import type { DatabaseModel, DatabaseSelection, ViewInfo } from "./model";
+import type { DatabaseModel, DatabaseSelection, RelatedRowDraft, ViewInfo } from "./model";
 import type { PageFrame } from "../sync/types";
 import type { PluginCatalog } from "../plugins/fallback/catalog";
 
@@ -19,15 +20,21 @@ export async function commitDatabaseCell(
   value: CellValue,
   previous: CellValue = value,
   expected?: CellValue,
+  relatedRows?: readonly RelatedRowDraft[],
 ) {
-  if (prop.type === "plugin" ? writeReason(info, canEdit) || expected === undefined : cellWriteReason(info, canEdit, prop, previous)) {
-    throw new Error("This cell cannot be edited.");
-  }
+  const reason =
+    prop.type === "plugin" ? writeReason(info, canEdit) : (scopedCellReason(prop.type, !!selection.rowId) ?? cellWriteReason(info, canEdit, prop, previous));
+  if (reason || (prop.type === "plugin" && expected === undefined)) throw new Error("This cell cannot be edited.");
   const release = model.protectViewing?.(selection);
   try {
     const values = { [prop.id]: value };
-    if (expected === undefined) await model.setCells(selection, rowId, values);
-    else await model.setCells(selection, rowId, values, { expected: { [prop.id]: expected } });
+    if (advancedCells.has(prop.type))
+      await model.setCells(selection, rowId, values, {
+        checkAdvancedChoices: true,
+        ...(relatedRows?.length && { relatedRows: { propertyId: prop.id, rows: relatedRows } }),
+      });
+    else if (expected !== undefined) await model.setCells(selection, rowId, values, { expected: { [prop.id]: expected } });
+    else await model.setCells(selection, rowId, values);
   } finally {
     release?.();
   }

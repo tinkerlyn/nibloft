@@ -1,3 +1,4 @@
+import { canWriteProperties } from "../database/schema/choices";
 import { describeViewFailure } from "../database/view-config/notSent";
 import { isViewCommand } from "../database/view-config/command";
 import { describeDatabaseFailure, type DatabaseFailure, type FailureFormat } from "../database/notSent";
@@ -104,6 +105,20 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
       message: t(commentRefusal(reason, command.type)),
       canRetry: !!page && page.role !== "viewer" && commentCanRetry(reason, command.type),
       copyText: body,
+    };
+  }
+  if (command.type === "property.create" || command.type === "property.update") {
+    const source = catalog.pages.get(command.payload.databaseId);
+    const current = values.property?.current;
+    const intent = { name: command.payload.name, config: command.payload.config };
+    return {
+      title: source ? pageTitle(source, t) : t("common.untitled"),
+      label: command.payload.name ?? t("row.properties"),
+      intent: command.payload.config?.expression,
+      current: source && typeof current === "object" && current && !Array.isArray(current) ? JSON.stringify(current, null, 2) : undefined,
+      message: t(reason === "conflicted" ? "mobileSidebar.syncConflicted" : reason === "locked" ? "error.pageLocked" : "mobileSidebar.editFailed"),
+      canRetry: command.type === "property.update" && reason === "conflicted" && !!current && canWriteProperties(source),
+      copyText: JSON.stringify(intent, null, 2),
     };
   }
   const id = "id" in command.payload && typeof command.payload.id === "string" ? command.payload.id : undefined;

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   beginCellSave: vi.fn<() => Promise<number>>(),
   endCellSave: vi.fn<(_task: number) => Promise<void>>(),
   copy: vi.fn(),
+  dismissDatabaseFile: vi.fn(async () => {}),
   snapshot: vi.fn<() => { accounts: []; profiles: unknown[] }>(() => ({ accounts: [], profiles: [] })),
 }));
 
@@ -29,6 +30,7 @@ vi.mock("../../modules/nibloft-core", () => ({
     beginCellSave: mocks.beginCellSave,
     endCellSave: mocks.endCellSave,
     copyAccountSecret: mocks.copy,
+    dismissDatabaseFile: mocks.dismissDatabaseFile,
   },
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "unused", getRandomValues: (bytes: Uint8Array) => bytes.fill(7) }));

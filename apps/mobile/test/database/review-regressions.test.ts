@@ -402,19 +402,10 @@ it("applies both action gates before invoking the writing model", async () => {
   await commitDatabaseCell(model, selection, locked, true, "r", amount, 2);
   await expect(commitDatabaseCell(model, selection, db, false, "r", amount, 2)).rejects.toThrow("cannot be edited");
   await expect(
-    commitDatabaseCell(
-      model,
-      selection,
-      db,
-      true,
-      "r",
-      date,
-      { start: "2026-03-28" },
-      {
-        start: "2026-03-28",
-        end: "2026-03-30",
-      },
-    ),
+    commitDatabaseCell(model, { ...selection, rowId: "r" }, db, true, "r", date, {
+      start: "2026-03-28",
+      end: "2026-03-30",
+    }),
   ).rejects.toThrow("cannot be edited");
   const id = vi.fn(() => "r");
   expect(await createDatabaseRow(model, selection, { ...db, canCreate: false }, "me", 1, id)).toBeUndefined();

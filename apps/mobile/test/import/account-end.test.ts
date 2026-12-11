@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { AccountRecoveryReason } from "../../src/connection/client";
 import type { AccountIdentity } from "../../src/connection/types";
+import { accountKey } from "../../src/connection/types";
 import { finishDeletedAccount } from "../../src/sync/native";
 
 const mock = vi.hoisted(() => ({
@@ -10,11 +11,12 @@ const mock = vi.hoisted(() => ({
   endImports: vi.fn(async () => {}),
   count: vi.fn(async () => 2),
   retire: vi.fn(async () => {}),
+  dismissDatabaseFile: vi.fn(async () => {}),
   replica: {},
 }));
 
 vi.mock("expo-crypto", () => ({ randomUUID: () => "unused" }));
-vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: {} }));
+vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: { dismissDatabaseFile: mock.dismissDatabaseFile } }));
 vi.mock("react-native", () => ({ AppState: { currentState: "active" } }));
 vi.mock("../../src/account/recovery/flow", () => ({
   AccountRecovery: class {
@@ -44,11 +46,14 @@ beforeEach(() => {
   mock.finish.mockClear();
   mock.endImports.mockClear();
   mock.retire.mockClear();
+  mock.dismissDatabaseFile.mockClear();
 });
 
 it.each(["session_expired", "needs_sign_in", "sign_out"] as const)("counts unfinished imports and stops the runtime on %s", async (reason) => {
   const preserve = reason !== "sign_out";
   await beginRecovery(identity, reason);
+  expect(mock.dismissDatabaseFile).toHaveBeenCalledExactlyOnceWith(accountKey(identity));
+  expect(mock.dismissDatabaseFile.mock.invocationCallOrder[0]).toBeLessThan(mock.begin.mock.invocationCallOrder[0]!);
   expect(mock.begin).toHaveBeenCalledExactlyOnceWith(reason, preserve ? mock.replica : undefined, 2);
   expect(mock.endImports).toHaveBeenCalledExactlyOnceWith(identity, preserve);
   expect(mock.retire).toHaveBeenCalledExactlyOnceWith(identity);

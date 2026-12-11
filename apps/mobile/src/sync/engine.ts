@@ -60,6 +60,7 @@ import type {
   CompleteChanges,
   LocalEffect,
   RevisionObservation,
+  RowCommandWrite,
   SyncServices,
   SyncState,
   SpaceCatalog,
@@ -432,6 +433,8 @@ export class SyncEngine {
     if (
       command.type === "button.press" ||
       command.type === "form.submit" ||
+      command.type === "property.create" ||
+      command.type === "property.update" ||
       command.type.startsWith("automation.") ||
       isTimerCommand(command) ||
       isInboxCommand(command)
@@ -532,14 +535,14 @@ export class SyncEngine {
     if (isSidebarCommand(command) && !this.services.transport.supportsSidebarCommands?.()) {
       return Promise.reject(new Error("Page commands are unavailable on this server."));
     }
+    if ((command.type === "property.create" || command.type === "property.update") && !this.supportsPropertyCommands()) {
+      return Promise.reject(new Error("Property commands are unavailable on this server."));
+    }
     return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
   }
 
   enqueueViews<T>(
-    plan: (
-      tx: WriteTransaction,
-      queue: (draft: ViewDraft, effect: LocalEffect, context: CommandContext, supersedes?: string) => Task<string>,
-    ) => Task<T>,
+    plan: (tx: WriteTransaction, queue: (draft: ViewDraft, effect: LocalEffect, context: CommandContext, supersedes?: string) => Task<string>) => Task<T>,
   ) {
     const { replica, services } = this;
     if (this.frozen || replica.restoredFromBackup || services.transport.supportsViewCommands?.() !== true) {
@@ -552,6 +555,19 @@ export class SyncEngine {
       const queue = (draft: ViewDraft, effect: LocalEffect, context: CommandContext, supersedes?: string) =>
         enqueueIn(tx, services, draft, effect, context, supersedes, guard);
       return yield* plan(tx, queue);
+    });
+  }
+
+  enqueueRelatedRows(link: RowCommandWrite<"row.setCells">, effect: LocalEffect, rows: readonly RowCommandWrite<"row.create">[]): Promise<string> {
+    const { replica, services } = this;
+    const frozen = () => this.frozen;
+    return replica.write(function* (tx) {
+      if (frozen() || replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
+      const dependsOn = [...link.draft.dependsOn];
+      for (const { draft, context, guard } of rows) {
+        dependsOn.push(yield* enqueueIn(tx, services, draft, {}, context, undefined, guard));
+      }
+      return yield* enqueueIn(tx, services, { ...link.draft, dependsOn }, effect, link.context, undefined, link.guard);
     });
   }
 
@@ -573,6 +589,18 @@ export class SyncEngine {
       }
       yield* project(tx, ids);
     });
+  }
+
+  supportsPropertyCommands() {
+    return this.services.transport.supportsPropertyCommands?.() === true;
+  }
+
+  async propertyRevision(databaseId: string, id: string): Promise<RevisionObservation> {
+    const { transport } = this.services;
+    if (this.frozen || !this.supportsPropertyCommands() || !transport.propertyRevision) throw new Error("Property revisions are unavailable.");
+    const session = await transport.session();
+    const target = await transport.propertyRevision(databaseId, id, session);
+    return { session, generation: target.incarnation, target };
   }
 
   async revisions(id: string, field?: "location") {
@@ -962,13 +990,16 @@ export class SyncEngine {
           try {
             const target = isViewCommand(entry.command)
               ? await this.services.transport.viewRevisions?.(entry.command.payload, session)
-              : await this.services.transport.revisions(id, session);
+              : entry.command.type === "property.update"
+                ? await this.services.transport.propertyRevision?.(entry.command.payload.databaseId, id, session)
+                : await this.services.transport.revisions(id, session);
             if (!target) return undefined;
             if (target.incarnation !== context.generation) throw new ResetRequired("generation_changed");
             if (target.id !== id) throw new ConnectionError("malformed");
             return target;
           } catch (error) {
-            if (error instanceof ConnectionError && (error.details.status === 404 || (isViewCommand(entry.command) && error.details.status === 403))) return undefined;
+            if (error instanceof ConnectionError && (error.details.status === 404 || (isViewCommand(entry.command) && error.details.status === 403)))
+              return undefined;
             throw error;
           }
         };

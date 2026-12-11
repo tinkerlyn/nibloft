@@ -1,12 +1,11 @@
-import { memo, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
-import { AccessibilityInfo, Alert, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from "react-native";
+import { memo } from "react";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { type CellValue, type DatabaseProperty, type MessageKey } from "../../../reuse/database";
-import { useAccountPresentation } from "../../../account/preferences/AccountProvider";
+import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { colors, hitTarget, optionChip, radius, space, typography } from "../../../design/tokens";
-import { createEditSession } from "./editSession";
-import type { CellDraft, CellDraftSlot, DraftInput } from "./drafts";
-import { editKind, editText, formatCell, markLabel, parseCellText, type CellFormat } from "./value";
+import type { useCellDraftEditor } from "./useCellDraftEditor";
+import { formatCell, markLabel, type CellFormat, type editKind } from "./value";
 import type { CellMark } from "../../model";
 
 type Action = { label: string; run: () => void };
@@ -42,7 +41,8 @@ export const Cell = memo(function Cell({
   lines = 1,
 }: CellProps) {
   const { scheme, t } = useAccountPresentation();
-  const text = formatCell(prop, value, format) || (prop.type === "title" ? t("common.untitled") : "");
+  const { account } = useAccountPreferences();
+  const text = formatCell(prop, value, format, account) || (prop.type === "title" ? t("common.untitled") : "");
   const markText = mark && t(markLabel(mark));
   const checked = prop.type === "checkbox" && typeof value === "boolean";
   const spoken = checked ? t(value ? "group.checked" : "group.unchecked") : text || t("cell.empty");
@@ -87,211 +87,41 @@ export const Cell = memo(function Cell({
   );
 });
 
-export type CellEditorHandle = { submit: () => Promise<boolean>; cancel: () => void };
-
-type EditorProps = {
+type CoreEditorProps = Omit<ReturnType<typeof useCellDraftEditor>, "dismissEdit" | "unparsed" | "copyDraft"> & {
   prop: DatabaseProperty;
-  value: CellValue;
-  format: CellFormat;
-  editorRef?: Ref<CellEditorHandle>;
-  rowTitle?: string;
-  commit: (value: CellValue) => Promise<void>;
-  cancel: () => void;
+  kind: ReturnType<typeof editKind>;
+  label: string;
+  spokenLabel: string;
+  close: () => void;
   returnKey: () => void;
-  retainDraft?: () => () => void;
-  draftSlot?: CellDraftSlot;
 };
 
-export function CellEditor({ prop, value, format, editorRef, rowTitle, commit, cancel, returnKey, retainDraft, draftSlot }: EditorProps) {
-  const { scheme, t, dateOrder } = useAccountPresentation();
-  const [slot] = useState(draftSlot);
-  const [initial] = useState(value);
-  const kind = editKind(prop, initial);
-  const [recovery] = useState(() => {
-    try {
-      const entry = slot?.read();
-      return { draft: entry && ((kind === "options") === Array.isArray(entry.input)) ? entry : undefined, failed: false };
-    } catch {
-      return { failed: true };
-    }
-  });
-  const [error, setError] = useState<MessageKey | undefined>(() => recovery.failed ? "mobileSidebar.editFailed" : undefined);
-  const [session] = useState(() => createEditSession(initial, slot?.fingerprint, recovery.draft?.base));
-  const [input, setInput] = useState<DraftInput>(() => {
-    if (recovery.draft) return recovery.draft.input;
-    if (kind !== "options") return editText(prop, initial, format);
-    if (typeof initial === "string") return [initial];
-    return Array.isArray(initial) ? initial.filter((id): id is string => typeof id === "string") : [];
-  });
-  const inputRef = useRef(input);
-  const dirty = useRef(Boolean(recovery.draft));
-  const checkpoint = useRef(recovery.draft);
-  const savedWhileTyping = useRef<{ before: CellValue; after: CellValue } | undefined>(undefined);
-  const pending = useRef<{ input: DraftInput; result: Promise<boolean> } | undefined>(undefined);
-  const mounted = useRef(false);
-  const latest = useRef<{ submit: (reason?: "unmount" | "background" | "replace") => Promise<boolean>; close: () => void; discard: () => void } | undefined>(undefined);
+export function CoreCellEditor({
+  prop,
+  kind,
+  label,
+  spokenLabel,
+  input,
+  change,
+  error,
+  recovered,
+  submit,
+  cancel: cancelEdit,
+  blur,
+  showError,
+  close,
+  returnKey,
+}: CoreEditorProps) {
+  const { scheme, t } = useAccountPresentation();
   const ink = { color: colors.labelPrimary[scheme] };
   const accent = { color: colors.tint[scheme] };
-  const label = t("mobileDatabase.editing", { property: prop.name });
-  const spokenLabel = rowTitle ? label + ", " + rowTitle : label;
-
-  useEffect(() => {
-    AccessibilityInfo.announceForAccessibility(spokenLabel);
-  }, [spokenLabel]);
-
-  function showError(key: MessageKey, input: DraftInput) {
-    const text = Array.isArray(input) ? input.join(", ") : input;
-    Alert.alert(t(key), recovery.draft || checkpoint.current ? t("mobileDatabase.recoveredDraft") : undefined, [
-      ...(slot ? [{ text: t("common.copy"), onPress: () => void slot.copy(text).catch(() => undefined) }] : []),
-      { text: t("common.close") },
-    ]);
-  }
-
-  function refuse(key: MessageKey, input: DraftInput, reason?: "unmount" | "background" | "replace") {
-    if (!mounted.current) showError(key, input);
-    else {
-      setError(key);
-      AccessibilityInfo.announceForAccessibility(t(key));
-      if (key === "mobileSidebar.syncConflicted" && reason !== "background") {
-        Alert.alert(t(key), undefined, [
-          { text: t("common.cancel"), style: "cancel" },
-          { text: t("mobileDiscussion.keepServer"), onPress: () => latest.current?.discard() },
-          {
-            text: t("mobileDatabase.replaceValue"),
-            onPress: () => void latest.current?.submit("replace").then((saved) => { if (saved && mounted.current) latest.current?.close(); }),
-          },
-        ]);
-      }
-    }
-    return false;
-  }
-
-  function persist(input: DraftInput) {
-    if (!slot) return;
-    const entry: CellDraft = { base: session.base, input };
-    try {
-      // Checkpoint while the app is active. iOS can terminate before an AppState callback reaches JS.
-      slot.write(entry);
-      checkpoint.current = entry;
-    } catch {
-      if (mounted.current) setError("mobileSidebar.editFailed");
-      else showError("mobileSidebar.editFailed", input);
-    }
-  }
-
-  function clearDraft() {
-    if (!slot || !checkpoint.current) return;
-    try {
-      if (JSON.stringify(slot.read()) === JSON.stringify(checkpoint.current)) slot.write(null);
-      checkpoint.current = undefined;
-    } catch {
-      showError("mobileSidebar.editFailed", inputRef.current);
-    }
-  }
-
-  function change(input: DraftInput) {
-    setError(undefined);
-    inputRef.current = input;
-    dirty.current = true;
-    persist(input);
-    setInput(input);
-  }
-
-  async function save(input: DraftInput, reason?: "unmount" | "background" | "replace") {
-    const candidate = Array.isArray(input)
-      ? prop.type === "multi_select" ? (input.length ? input : null) : (input[0] ?? null)
-      : !recovery.draft && input === editText(prop, initial, format)
-        ? initial
-        : parseCellText(prop, input, format.numberLocale, dateOrder);
-    // The journal can finish before the view delivers its optimistic value as a prop.
-    const justSaved = savedWhileTyping.current;
-    const current = justSaved && JSON.stringify(value) === JSON.stringify(justSaved.before) ? justSaved.after : value;
-    const outcome = await session.submit(current, candidate, commit, reason === "replace");
-    if (outcome === "saved" || outcome === "unchanged") {
-      if (inputRef.current !== input) {
-        const nextBase = outcome === "saved" ? candidate! : current;
-        if (outcome === "saved") savedWhileTyping.current = { before: value, after: nextBase };
-        session.continueFrom(nextBase);
-        persist(inputRef.current);
-        return false;
-      }
-      clearDraft();
-      dirty.current = false;
-      if (outcome === "saved") AccessibilityInfo.announceForAccessibility(t("common.saved"));
-      return true;
-    }
-    if (outcome === "invalid") return refuse(["number", "currency", "percent"].includes(prop.type) ? "cell.invalidNumber" : "mobileDatabase.invalidValue", input, reason);
-    if (outcome === "conflict") return refuse("mobileSidebar.syncConflicted", input, reason);
-    if (outcome === "failed") return refuse("mobileSidebar.editFailed", input, reason);
-    return false;
-  }
-
-  function submit(reason?: "unmount" | "background" | "replace"): Promise<boolean> {
-    const active = pending.current;
-    if (active) {
-      return active.result.then(() => {
-        const leaving = reason === "unmount" || reason === "background";
-        if (leaving && dirty.current && active.input !== inputRef.current) return latest.current?.submit(reason) ?? false;
-        return false;
-      });
-    }
-    const input = inputRef.current;
-    const result = save(input, reason).finally(() => { pending.current = undefined; });
-    pending.current = { input, result };
-    return result;
-  }
 
   function saveOption(choices: string[]) {
     change(choices);
-    void submit().then((saved) => { if (saved && mounted.current) cancel(); });
-  }
-
-  function cancelEdit() {
-    session.cancel();
-    dirty.current = false;
-    clearDraft();
-    cancel();
-  }
-
-  useLayoutEffect(() => {
-    latest.current = { submit, close: cancel, discard: cancelEdit };
-  });
-  useEffect(() => {
-    let suspending = false;
-    const subscription = AppState.addEventListener("change", async (state) => {
-      if ((state !== "inactive" && state !== "background") || suspending || !dirty.current) return;
-      suspending = true;
-      const save = async () => {
-        if (await latest.current?.submit("background") && mounted.current) latest.current?.close();
-      };
-      try {
-        if (slot) await slot.background(save);
-        else await save();
-      } finally {
-        suspending = false;
-      }
+    void submit().then((saved) => {
+      if (saved) close();
     });
-    return () => subscription.remove();
-  }, [slot]);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    const release = retainDraft?.();
-    return () => {
-      mounted.current = false;
-      // React can immediately remount effects in development. Only a genuine removal closes this draft.
-      queueMicrotask(() => {
-        if (mounted.current) {
-          release?.();
-          return;
-        }
-        const editor = latest.current;
-        if (editor) void editor.submit("unmount").finally(release);
-        else release?.();
-        editor?.close();
-      });
-    };
-  }, [kind, retainDraft]);
-  useImperativeHandle(editorRef, () => ({ submit, cancel: cancelEdit }));
+  }
 
   if (kind === "options") {
     const multiple = prop.type === "multi_select";
@@ -308,11 +138,7 @@ export function CellEditor({ prop, value, format, editorRef, rowTitle, commit, c
             </Pressable>
           </View>
           <ScrollView keyboardShouldPersistTaps="handled">
-            <Pressable
-              accessibilityRole="button"
-              style={styles.option}
-              onPress={() => saveOption([])}
-            >
+            <Pressable accessibilityRole="button" style={styles.option} onPress={() => saveOption([])}>
               <Text style={accent}>{t("cell.empty")}</Text>
             </Pressable>
             {prop.config.options?.map((option) => {
@@ -346,7 +172,7 @@ export function CellEditor({ prop, value, format, editorRef, rowTitle, commit, c
               accessibilityRole="button"
               onPress={() => {
                 void submit().then((ok) => {
-                  if (ok) cancel();
+                  if (ok) close();
                 });
               }}
               style={styles.option}
@@ -363,7 +189,7 @@ export function CellEditor({ prop, value, format, editorRef, rowTitle, commit, c
       <TextInput
         autoFocus
         accessibilityLabel={spokenLabel}
-        accessibilityHint={error ? t(error) : recovery.draft ? t("mobileDatabase.recoveredDraft") : undefined}
+        accessibilityHint={error ? t(error) : recovered ? t("mobileDatabase.recoveredDraft") : undefined}
         value={input as string}
         onChangeText={change}
         autoCapitalize={prop.type === "title" || prop.type === "text" ? "sentences" : "none"}
@@ -372,11 +198,7 @@ export function CellEditor({ prop, value, format, editorRef, rowTitle, commit, c
         returnKeyType="done"
         submitBehavior="submit"
         onSubmitEditing={returnKey}
-        onBlur={() => {
-          void submit().then((saved) => {
-            if (saved && mounted.current) cancel();
-          });
-        }}
+        onBlur={blur}
         style={[styles.value, styles.input, ink]}
         selectionColor={colors.tint[scheme]}
       />
@@ -384,7 +206,7 @@ export function CellEditor({ prop, value, format, editorRef, rowTitle, commit, c
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t(error)}
-          onPress={() => error === "mobileSidebar.syncConflicted" ? void submit() : showError(error, input)}
+          onPress={() => (error === "mobileSidebar.syncConflicted" ? void submit() : showError(error, input))}
           style={styles.cancel}
         >
           <Text style={{ color: colors.danger[scheme] }}>!</Text>

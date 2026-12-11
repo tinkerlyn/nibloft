@@ -4,14 +4,16 @@ import type { CellValue } from "../reuse/database";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
 import { colors, hitTarget, space, typography } from "../design/tokens";
-import { CellEditor, type CellEditorHandle } from "./cells/core/Cell";
+import { AdvancedCellContext } from "./cells/advanced/context";
+import { scopedCellReason } from "./cells/advanced/registry";
+import { Cell, CellEditor, type CellEditorHandle } from "./cells";
 import { cellFormat, cellValue, cellWriteReason, writeReason } from "./cells/core/value";
-import { DatabaseCell } from "../plugins/DatabaseCell";
 import { DownloadedPluginDocument } from "../plugins/fallback/PluginDocument";
 import { PluginPage } from "../plugins/fallback/PluginPage";
 import { fallbackPageType } from "../plugins/fallback/page";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { commitDatabaseCell } from "./writes";
+import type { RelatedRowDraft } from "./model";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
 
 type Props = {
@@ -21,13 +23,14 @@ type Props = {
   online: boolean;
   weekStartsOn: 0 | 1;
   canEdit: boolean;
+  scoped?: boolean;
   openFull?: () => void;
   send: () => void;
 };
 
-export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStartsOn, canEdit, openFull, send }: Props) {
+export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStartsOn, canEdit, scoped, openFull, send }: Props) {
   const { locale, dateOrder, t, scheme } = useAccountPresentation();
-  const selection = useMemo(() => ({ databaseId }), [databaseId]);
+  const selection = useMemo(() => (scoped ? { databaseId, rowId } : { databaseId }), [databaseId, rowId, scoped]);
   const { model, failed, refreshing } = useDatabase(identity, selection, online);
   const state = useDatabaseRow(model, selection, rowId, weekStartsOn);
   const [editing, setEditing] = useState<{ propertyId: string }>();
@@ -63,9 +66,9 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
       {schema.properties.map((prop) => {
         const value = cellValue(row, prop);
         const mark = row.marks[prop.id];
-        const reason = cellWriteReason(window.info, canEdit, prop, value, mark);
-        const commit = async (value: CellValue, expected?: CellValue) => {
-          await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop), expected);
+        const reason = scopedCellReason(prop.type, !!scoped) ?? cellWriteReason(window.info, canEdit, prop, value, mark);
+        const commit = async (value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[]) => {
+          await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop), expected, relatedRows);
           send();
         };
         return (
@@ -73,24 +76,27 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
             <Text style={[styles.label, secondary]}>{prop.name}</Text>
             <View style={styles.field}>
               {editing?.propertyId === prop.id && !reason ? (
-                <CellEditor
-                  prop={prop}
-                  value={value}
-                  format={format}
-                  rowTitle={row.row.title}
-                  editorRef={editor}
-                  retainDraft={retainDraft}
-                  draftSlot={model.cellDraft(selection, rowId, prop.id)}
-                  commit={commit}
-                  cancel={() => setEditing((current) => (current === editing ? undefined : current))}
-                  returnKey={() => {
-                    void editor.current?.submit().then((ok) => {
-                      if (ok) setEditing(undefined);
-                    });
-                  }}
-                />
+                <AdvancedCellContext.Provider value={{ model, selection, weekStartsOn, online }}>
+                  <CellEditor
+                    prop={prop}
+                    rowId={rowId}
+                    value={value}
+                    format={format}
+                    rowTitle={row.row.title}
+                    editorRef={editor}
+                    retainDraft={retainDraft}
+                    draftSlot={model.cellDraft(selection, rowId, prop.id)}
+                    commit={(next, rows) => commit(next, undefined, rows)}
+                    cancel={() => setEditing((current) => (current === editing ? undefined : current))}
+                    returnKey={() => {
+                      void editor.current?.submit().then((ok) => {
+                        if (ok) setEditing(undefined);
+                      });
+                    }}
+                  />
+                </AdvancedCellContext.Provider>
               ) : (
-                <DatabaseCell
+                <Cell
                   rowId={rowId}
                   prop={prop}
                   value={value}
@@ -115,7 +121,11 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
         );
       })}
       {!openFull &&
-        (pluginType ? <PluginPage type={pluginType} pageId={rowId} /> : hasDocumentBody(typedRow) ? <DownloadedPluginDocument pageId={rowId} otherwise={null} /> : null)}
+        (pluginType ? (
+          <PluginPage type={pluginType} pageId={rowId} />
+        ) : hasDocumentBody(typedRow) ? (
+          <DownloadedPluginDocument pageId={rowId} otherwise={null} />
+        ) : null)}
     </ScrollView>
   );
 }

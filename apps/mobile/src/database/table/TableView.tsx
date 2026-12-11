@@ -3,9 +3,8 @@ import { AccessibilityInfo, Alert, Animated, Pressable, ScrollView, StyleSheet, 
 import { formatCalc } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
-import { CellEditor, type CellEditorHandle } from "../cells/core/Cell";
+import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellValue, cellWriteReason, writeReason, type CellFormat } from "../cells/core/value";
-import { DatabaseCell } from "../../plugins/DatabaseCell";
 import { propertyPlugin } from "../../plugins/registry";
 import { ratingGridAction } from "../../plugins/rating/keyboard";
 import { ratingEdits } from "../../plugins/rating/save";
@@ -266,13 +265,15 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
               prop={prop}
               value={value}
               format={format}
+              rowId={id}
               rowTitle={row.row.title}
               editorRef={editor}
               retainDraft={rowActions.retainDraft}
               draftSlot={rowActions.draft?.(id, prop.id)}
-              commit={(next) => rowActions.commit(id, prop, next)}
+              commit={(next, relatedRows) => rowActions.commit(id, prop, next, undefined, relatedRows)}
               cancel={() => setEditing((current) => (current === editing ? undefined : current))}
               returnKey={() => onKey("return")}
+              tabKey={onKey}
             />
           ) : (
             <TableCell
@@ -421,7 +422,7 @@ const TableCell = memo(function TableCell({
   const menu = rowMenu(t, info, row, rowActions, group);
   const press = () => activate(index, item, column, !reason);
   return (
-    <DatabaseCell
+    <Cell
       rowId={row.row.id}
       prop={prop}
       value={cellValue(row, prop)}

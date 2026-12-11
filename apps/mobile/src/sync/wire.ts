@@ -49,6 +49,13 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       return mobileCommandRevisionSchema.parse(await request(pinned(session), viewRevisionQuery(target)));
     },
     supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
+    supportsPropertyCommands: () => operations()?.commands?.properties === true,
+    async propertyRevision(databaseId, id, session) {
+      const query = new URLSearchParams({ kind: "property", databaseId, id });
+      const target = mobileCommandRevisionSchema.parse(await request(pinned(session), "/commands/revisions?" + query));
+      if (target.id !== id || !target.fields.property) throw new ConnectionError("malformed");
+      return target;
+    },
     personal: personalTransport(
       (session, path, options) => request(pinned(session), path, options),
       () => {

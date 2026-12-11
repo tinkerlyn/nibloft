@@ -1,6 +1,8 @@
 export {
   affectedDatabaseCells,
   calcFunctionsFor,
+  createPropertyInput,
+  type PropertyConfig,
   canGroupBy,
   canSortBy,
   FILTER_OPERATORS_BY_KIND,
@@ -36,6 +38,7 @@ export {
   type DatabaseFormat,
   type DateOrder,
   type DateValue,
+  type FileValue,
   type FormulaResult,
   type Locale,
   type MessageKey,

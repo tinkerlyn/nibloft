@@ -1326,6 +1326,7 @@ it.each(["guest editor", "guest viewer", "member", "viewer"])(
     const { database } = ok(await browser.post("/api/databases", { workspaceId, parentId: null, title: "Shared rows" }));
     const route = "/api/databases/" + database.id;
     const amount = ok(await browser.post(route + "/properties", { name: "Amount", type: "number" })).property;
+    const date = ok(await browser.post(route + "/properties", { name: "During", type: "date" })).property;
     const row = ok(await browser.post(route + "/rows", { values: { [amount.id]: 1 } })).row;
     ok(await browser.post(route + "/rows", { title: "Not shared" }));
     let reader;
@@ -1353,6 +1354,12 @@ it.each(["guest editor", "guest viewer", "member", "viewer"])(
     const view = model.openView(selected);
     cleanup.push(async () => view.close());
     expect((await view.read()).info.canEditCells).toBe(!readOnly);
+    if (readOnly || !member) {
+      await expect(model.setCells(selected, row.id, { [date.id]: { start: "2026-03-29", end: null } }, { checkAdvancedChoices: true })).rejects.toThrow(
+        readOnly ? "does not permit edits" : "require access to the database",
+      );
+      expect(await model.schemaChoices(selected)).toBeUndefined();
+    }
     if (readOnly) {
       await expect(model.setCells(selected, row.id, { [amount.id]: 5 })).rejects.toThrow("does not permit edits");
       expect((await reader.patch(route + "/rows/" + row.id, { values: { [amount.id]: 6 } })).statusCode).toBeGreaterThanOrEqual(400);
@@ -1490,4 +1497,567 @@ it("D03 writes and creates rows in a locked database and reports a locked-row re
     { command: { id: command }, reason: "locked", propertyNames: { ["p:" + amount.id]: "Amount" } },
   ]);
   expect(ok(await f.browser.get(db)).database.rows[0].values[amount.id]).toBe(8);
+}, 120_000);
+
+async function advancedDatabase(f) {
+  const workspaceId = await f.browser.personalWorkspace();
+  const { database } = ok(await f.browser.post("/api/databases", { workspaceId, parentId: null, title: "Advanced cells" }));
+  const db = "/api/databases/" + database.id;
+  const { database: related } = ok(await f.browser.post("/api/databases", { workspaceId, parentId: null, title: "Places" }));
+  const { row: place } = ok(await f.browser.post("/api/databases/" + related.id + "/rows", { title: "Dunes" }));
+  const { row: otherPlace } = ok(await f.browser.post("/api/databases/" + related.id + "/rows", { title: "Harbour" }));
+  const { row } = ok(await f.browser.post(db + "/rows", { title: "Field report" }));
+  const properties = {};
+  for (const [type, name] of [
+    ["date", "During"],
+    ["person", "Reporter"],
+    ["file", "Evidence"],
+    ["relation", "Place"],
+  ]) {
+    const config = type === "relation" ? { databaseId: related.id } : undefined;
+    properties[type] = ok(await f.browser.post(db + "/properties", { type, name, config, ...(config && { twoWay: true }) })).property;
+  }
+
+  const boundary = "advanced-existing-file";
+  const bytes = Buffer.from("Field evidence.\n");
+  const upload = Buffer.concat([
+    Buffer.from("--" + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="notes.txt"\r\nContent-Type: text/plain\r\n\r\n'),
+    bytes,
+    Buffer.from("\r\n--" + boundary + "--\r\n"),
+  ]);
+  const { attachment } = ok(
+    await f.browser.post("/api/pages/" + row.id + "/attachments", upload, { "content-type": "multipart/form-data; boundary=" + boundary }),
+  );
+  const file = { id: attachment.id, name: attachment.filename };
+  return { db, selection: { databaseId: database.id }, target: { databaseId: related.id }, row, place, otherPlace, properties, file };
+}
+
+it("D06a persists advanced edits across an offline replica reopen and sends them once", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const { db, selection, target, row, place, properties: p, file } = await advancedDatabase(f);
+  ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.file.id]: [file] } }));
+  // Keep the existing model's observed row clock ahead of the browser's attachment-cell clock.
+  ok(await f.browser.patch(db + "/rows/" + row.id, { title: "Morning field report" }));
+  const build = ({ replica, engine }) =>
+    new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
+  let account = await f.open(identity);
+  expect(await account.engine.sync()).toEqual({ phase: "idle" });
+  let model = build(account);
+  for (const selected of [selection, target]) {
+    await model.follow(selected);
+    expect(await model.refresh(selected)).toBe("current");
+  }
+  expect((await model.readRelationChoices(selection, p.relation.id, { text: "Dunes" })).rows).toEqual([{ id: place.id, title: "Dunes" }]);
+
+  f.instance.setOffline(true);
+  const values = {
+    [p.date.id]: { start: "2026-03-28T22:15", end: "2026-03-29T02:30" },
+    [p.person.id]: [identity.userId],
+    [p.file.id]: null,
+    [p.relation.id]: [place.id],
+  };
+  const ids = [];
+  for (const [propertyId, value] of Object.entries(values)) ids.push(await model.setCells(selection, row.id, { [propertyId]: value }));
+  await account.replica.close();
+  account = await f.open(identity);
+  model = build(account);
+  const view = model.openView(selection);
+  cleanup.push(async () => view.close());
+  expect((await view.readRow(row.id)).row.values).toMatchObject(values);
+  expect((await view.readRowWindow(row.id)).related[place.id]?.title).toBe("Dunes");
+  const reciprocal = model.openView(target);
+  cleanup.push(async () => reciprocal.close());
+  expect((await reciprocal.readRow(place.id)).row.values[p.relation.config.twinPropertyId]).toEqual([row.id]);
+
+  f.instance.setOffline(false);
+  expect(await account.engine.sync()).toEqual({ phase: "idle" });
+  await model.refresh(selection);
+  expect(await account.engine.sync()).toEqual({ phase: "idle" });
+  const commands = f.calls.flatMap(({ request }) => JSON.parse(request).commands.map(({ id }) => id));
+  const failures = await model.readWriteFailures(selection);
+  for (const [index, id] of ids.entries()) {
+    expect(
+      commands.filter((command) => command === id),
+      JSON.stringify({ type: Object.keys(p)[index], failures }),
+    ).toHaveLength(1);
+  }
+  expect(ok(await f.browser.get(db + "/rows/" + row.id)).row.values).toMatchObject(values);
+  const peer = ok(await f.browser.get("/api/databases/" + target.databaseId + "/rows/" + place.id)).row;
+  expect(peer.values[p.relation.config.twinPropertyId]).toEqual([row.id]);
+  expect(failures).toEqual([]);
+}, 120_000);
+
+it.each(["browser-first", "ipad-first"])(
+  "D06a reconciles the four advanced property types with %s writes",
+  async (order) => {
+    const f = await fixture();
+    const identity = await f.signIn();
+    const { db, selection, target, row, place, otherPlace, properties: p, file } = await advancedDatabase(f);
+    const { engine, replica } = await f.open(identity);
+    await engine.sync();
+    const model = new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
+    for (const selected of [selection, target]) {
+      await model.follow(selected);
+      expect(await model.refresh(selected)).toBe("current");
+    }
+    const view = model.openView(selection);
+    cleanup.push(async () => view.close());
+
+    const mobileValues = {
+      [p.date.id]: { start: "2026-11-03T11:00", end: null },
+      [p.person.id]: [identity.userId],
+      [p.file.id]: [file],
+      [p.relation.id]: [place.id],
+    };
+    const browserValues = {
+      [p.date.id]: { start: "2026-11-01", end: null },
+      [p.person.id]: null,
+      [p.file.id]: null,
+      [p.relation.id]: [otherPlace.id],
+    };
+    // Establish nonempty browser state for the fields the browser is about to clear.
+    ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.person.id]: [identity.userId], [p.file.id]: [file] } }));
+    ok(await f.browser.patch(db + "/rows/" + row.id, { title: "Morning field report" }));
+    await model.refresh(selection);
+    const oppositeMobileValues = { ...mobileValues, [p.person.id]: null, [p.file.id]: null };
+    // The competing browser edit uses different values for those two fields.
+    browserValues[p.person.id] = [identity.userId];
+    browserValues[p.file.id] = [file];
+
+    const edit = await model.setCells(selection, row.id, oppositeMobileValues);
+    const browserEdit = () => f.browser.patch(db + "/rows/" + row.id, { values: browserValues });
+    if (order === "browser-first") {
+      // Update the two list fields first so writing the original value is also a real browser edit.
+      ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.person.id]: null, [p.file.id]: null } }));
+      ok(await browserEdit());
+    }
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    if (order === "ipad-first") {
+      expect(ok(await f.browser.get(db + "/rows/" + row.id)).row.values, JSON.stringify(await model.readWriteFailures(selection))).toMatchObject(
+        oppositeMobileValues,
+      );
+      ok(await browserEdit());
+    }
+    await model.refresh(selection);
+    expect((await view.readRow(row.id)).row.values).toMatchObject(browserValues);
+    const failures = await model.readWriteFailures(selection);
+    if (order === "ipad-first") expect(failures).toEqual([]);
+    else {
+      expect(failures).toMatchObject([{ command: { id: edit } }]);
+      expect(failures[0].propertyNames).toMatchObject({ ["p:" + p.date.id]: "During", ["p:" + p.relation.id]: "Place" });
+    }
+  },
+  120_000,
+);
+
+it("D06a stops offering a revoked relation target and labels its refused offline edit", async () => {
+  const f = await fixture();
+  const { browser } = f;
+  const member = await inviteUser(f.instance.app, browser, { name: "Reporter", email: "reporter@example.test", password: "reporter-password" });
+  const userId = ok(await member.get("/api/auth/me")).user.id;
+  const makeSpace = async (name, role) => {
+    const { workspace } = ok(await browser.post("/api/workspaces", { name }));
+    ok(await browser.put("/api/workspaces/" + workspace.id + "/members", { userId, role }));
+    return workspace.id;
+  };
+  const reports = await makeSpace("Reports", "editor");
+  const places = await makeSpace("Places", "viewer");
+  const makeDatabase = async (workspaceId, title) => ok(await browser.post("/api/databases", { workspaceId, parentId: null, title })).database.id;
+  const databaseId = await makeDatabase(reports, "Field reports");
+  const targetId = await makeDatabase(places, "Sites");
+  const route = "/api/databases/" + databaseId;
+  const { property: relation } = ok(await browser.post(route + "/properties", { type: "relation", name: "Site", config: { databaseId: targetId } }));
+  const { row } = ok(await browser.post(route + "/rows", { title: "Morning log" }));
+  const { row: restricted } = ok(await browser.post("/api/databases/" + targetId + "/rows", { title: "Restricted marsh" }));
+
+  const identity = await f.signIn(member.cookie);
+  const { engine, replica } = await f.open(identity);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const selection = { databaseId };
+  const target = { databaseId: targetId };
+  const model = new DatabaseModel(replica, { accountId: userId, sync: engine, transport: databaseTransport(f.client, identity) });
+  for (const picked of [selection, target]) {
+    await model.follow(picked);
+    expect(await model.refresh(picked)).toBe("current");
+  }
+  expect((await model.readRelationChoices(selection, relation.id)).rows).toEqual([{ id: restricted.id, title: "Restricted marsh" }]);
+  f.instance.setOffline(true);
+  const id = await model.setCells(selection, row.id, { [relation.id]: [restricted.id] });
+  ok(await browser.delete("/api/workspaces/" + places + "/members/" + userId));
+  f.instance.setOffline(false);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await model.refresh(target)).toBe("unavailable");
+  expect(await model.refresh(selection)).toBe("current");
+  expect(await model.readRelationChoices(selection, relation.id)).toBeUndefined();
+  expect(ok(await browser.get(route + "/rows/" + row.id)).row.values[relation.id] ?? null).toBeNull();
+  expect(await model.readWriteFailures(selection)).toMatchObject([{ command: { id }, propertyNames: { ["p:" + relation.id]: "Site" } }]);
+}, 120_000);
+
+it("D06a property definitions use browser validation and reject a stale signed update", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const { db, selection, target, properties } = await advancedDatabase(f);
+  const targetRoute = "/api/databases/" + target.databaseId;
+  const { property: count } = ok(await f.browser.post(targetRoute + "/properties", { type: "number", name: "Visits" }));
+  const { engine, replica } = await f.open(identity);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const model = new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
+  for (const picked of [selection, target]) {
+    await model.follow(picked);
+    expect(await model.refresh(picked)).toBe("current");
+  }
+  expect(model.supportsPropertyCommands()).toBe(true);
+  expect((await model.schemaChoices(selection)).relations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ property: expect.objectContaining({ id: properties.relation.id }), targets: expect.arrayContaining([count]) }),
+    ]),
+  );
+
+  const definitions = [
+    { type: "formula", name: "Two plus two", config: { expression: "2 + 2" } },
+    { type: "relation", name: "Another site", config: { databaseId: target.databaseId }, twoWay: true },
+    { type: "rollup", name: "Total visits", config: { relationPropertyId: properties.relation.id, targetPropertyId: count.id, rollupFunction: "sum" } },
+  ];
+  for (const input of definitions) {
+    const { property: browser } = ok(await f.browser.post(db + "/properties", { ...input, name: "Browser " + input.name }));
+    const id = randomUUID();
+    await model.saveProperty(selection, id, input.type, input);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(await model.refresh(selection)).toBe("current");
+    const { properties: projected } = ok(await f.browser.get(db)).database;
+    const mobile = projected.find((property) => property.id === id);
+    expect(mobile).toMatchObject({ name: input.name, type: browser.type, config: input.config });
+    if (input.type === "relation") {
+      expect(mobile.config.twinPropertyId).toBeTruthy();
+      const { properties: twins } = ok(await f.browser.get(targetRoute)).database;
+      expect(twins.find(({ id }) => id === mobile.config.twinPropertyId).config.twinPropertyId).toBe(id);
+    } else expect(mobile.config).toEqual(browser.config);
+  }
+
+  const invalid = { name: "Broken", type: "formula", config: { expression: "2 +" } };
+  expect((await f.browser.post(db + "/properties", invalid)).statusCode).toBe(400);
+  const bad = await model.saveProperty(selection, randomUUID(), invalid.type, invalid);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await engine.readNotSent()).toMatchObject([{ command: { id: bad }, reason: "validation" }]);
+
+  const { properties: projected } = ok(await f.browser.get(db)).database;
+  const formula = projected.find((property) => property.name === "Two plus two");
+  const proof = await model.schemaRevision(selection, formula);
+  expect(proof?.target.fields.property.revision).toBeTruthy();
+  f.instance.setOffline(true);
+  const pending = await model.saveProperty(
+    selection,
+    formula.id,
+    formula.type,
+    {
+      type: "formula",
+      name: formula.name,
+      config: { expression: "6" },
+    },
+    formula,
+    proof,
+  );
+  ok(await f.browser.patch(db + "/properties/" + formula.id, { config: { expression: "5" } }));
+  f.instance.setOffline(false);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await engine.readNotSent()).toEqual(
+    expect.arrayContaining([expect.objectContaining({ command: expect.objectContaining({ id: pending }), reason: "conflicted" })]),
+  );
+  expect(ok(await f.browser.get(db)).database.properties.find(({ id }) => id === formula.id).config.expression).toBe("5");
+  const conflict = (await engine.readNotSent()).find(({ command }) => command.id === pending);
+  await expect(model.replacePropertyFailure({ ...conflict, values: {} })).rejects.toThrow("changed again");
+  const replacement = await model.replacePropertyFailure(conflict);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect((await engine.readNotSent()).map(({ command }) => command.id)).toEqual([bad]);
+  expect(f.calls.flatMap(({ request }) => JSON.parse(request).commands).filter(({ id }) => id === replacement)).toHaveLength(1);
+  expect(ok(await f.browser.get(db)).database.properties.find(({ id }) => id === formula.id).config.expression).toBe("6");
+}, 120_000);
+
+async function setupOverwriteProbe() {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const d = await advancedDatabase(f);
+  const { row: third } = ok(await f.browser.post("/api/databases/" + d.target.databaseId + "/rows", { title: "Marsh" }));
+  const account = await f.open(identity);
+  expect(await account.engine.sync()).toEqual({ phase: "idle" });
+  const model = new DatabaseModel(account.replica, { accountId: identity.userId, sync: account.engine, transport: databaseTransport(f.client, identity) });
+  for (const selected of [d.selection, d.target]) {
+    await model.follow(selected);
+    expect(await model.refresh(selected)).toBe("current");
+  }
+  return { f, identity, d, third, model, ...account };
+}
+
+it("zz-268 A: offline relation add from a fresh base keeps another person's addition (expect conflict)", async () => {
+  const { f, d, model, engine } = await setupOverwriteProbe();
+  const { db, selection, row, place, otherPlace, properties: p } = d;
+  f.instance.setOffline(true);
+  ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.relation.id]: [otherPlace.id] } }));
+  f.turn(30_000);
+  const id = await model.setCells(selection, row.id, { [p.relation.id]: [place.id] }, { checkAdvancedChoices: true });
+  f.instance.setOffline(false);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const server = ok(await f.browser.get(db + "/rows/" + row.id)).row.values[p.relation.id];
+  const failures = await model.readWriteFailures(selection);
+  console.log(
+    "A server",
+    server,
+    "failures",
+    failures.map((x) => x.reason ?? x.record?.reason),
+  );
+  expect(server).toEqual([otherPlace.id]);
+  expect(failures).toMatchObject([{ command: { id } }]);
+}, 120_000);
+
+it("zz-268 B: holds a second relation edit after an unrefreshed receipt and preserves the browser backlink", async () => {
+  const { f, d, third, model, engine } = await setupOverwriteProbe();
+  const { db, selection, row, place, otherPlace, properties: p } = d;
+  await model.setCells(selection, row.id, { [p.relation.id]: [place.id] }, { checkAdvancedChoices: true });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  // The device goes offline before the database projection is refreshed.
+  f.instance.setOffline(true);
+  ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.relation.id]: [place.id, otherPlace.id] } }));
+  f.turn(30_000);
+  const view = model.openView(selection);
+  const before = (await view.readRow(row.id)).row.values[p.relation.id];
+  console.log("B device sees", before);
+  const id = await model.setCells(selection, row.id, { [p.relation.id]: [...before, third.id] }, { checkAdvancedChoices: true });
+  f.instance.setOffline(false);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const server = ok(await f.browser.get(db + "/rows/" + row.id)).row.values[p.relation.id];
+  const failures = await model.readWriteFailures(selection);
+  console.log("B server", server, "failures", failures.length);
+  view.close();
+  expect(server).toEqual([place.id, otherPlace.id]);
+  expect(failures).toMatchObject([{ command: { id }, reason: "conflicted", values: { ["p:" + p.relation.id]: { intent: [place.id, third.id] } } }]);
+  const reciprocal = ok(await f.browser.get("/api/databases/" + d.target.databaseId + "/rows/" + otherPlace.id)).row;
+  expect(reciprocal.values[p.relation.config.twinPropertyId]).toEqual([row.id]);
+}, 120_000);
+
+async function upload(f, rowId, name) {
+  const boundary = "zz" + randomUUID();
+  const body = Buffer.concat([
+    Buffer.from("--" + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' + name + '"\r\nContent-Type: text/plain\r\n\r\n'),
+    Buffer.from(name),
+    Buffer.from("\r\n--" + boundary + "--\r\n"),
+  ]);
+  const { attachment } = ok(
+    await f.browser.post("/api/pages/" + rowId + "/attachments", body, { "content-type": "multipart/form-data; boundary=" + boundary }),
+  );
+  return { id: attachment.id, name: attachment.filename };
+}
+
+it("zz-268 C: holds a second file edit after an unrefreshed receipt and preserves the browser attachment", async () => {
+  const { f, d, model, engine } = await setupOverwriteProbe();
+  const { db, selection, row, properties: p, file } = d;
+  const second = await upload(f, row.id, "second.txt");
+  const third = await upload(f, row.id, "third.txt");
+  ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.file.id]: [file, second] } }));
+  ok(await f.browser.patch(db + "/rows/" + row.id, { title: "Field report with evidence" }));
+  expect(await model.refresh(selection)).toBe("current");
+  const first = await model.setCells(selection, row.id, { [p.file.id]: [file] }, { checkAdvancedChoices: true });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(ok(await f.browser.get(db + "/rows/" + row.id)).row.values[p.file.id]).toEqual([file]);
+  expect(await model.readWriteFailures(selection)).not.toEqual(
+    expect.arrayContaining([expect.objectContaining({ command: expect.objectContaining({ id: first }) })]),
+  );
+  f.instance.setOffline(true);
+  ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.file.id]: [file, third] } }));
+  f.turn(30_000);
+  const id = await model.setCells(selection, row.id, { [p.file.id]: null }, { checkAdvancedChoices: true });
+  f.instance.setOffline(false);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const server = ok(await f.browser.get(db + "/rows/" + row.id)).row.values[p.file.id];
+  const failures = await model.readWriteFailures(selection);
+  console.log("C server", server, "failures", failures.length);
+  expect(server).toEqual([file, third]);
+  expect(failures).toMatchObject([{ command: { id }, reason: "conflicted", values: { ["p:" + p.file.id]: { intent: null } } }]);
+}, 120_000);
+
+it("zz-268 D: two chained offline relation edits while another person adds one: both held, nothing lost", async () => {
+  const { f, d, third, model, engine } = await setupOverwriteProbe();
+  const { db, selection, row, place, otherPlace, properties: p } = d;
+  f.instance.setOffline(true);
+  ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.relation.id]: [otherPlace.id] } }));
+  f.turn(30_000);
+  const a = await model.setCells(selection, row.id, { [p.relation.id]: [place.id] }, { checkAdvancedChoices: true });
+  const b = await model.setCells(selection, row.id, { [p.relation.id]: [place.id, third.id] }, { checkAdvancedChoices: true });
+  f.instance.setOffline(false);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const server = ok(await f.browser.get(db + "/rows/" + row.id)).row.values[p.relation.id];
+  const failures = await model.readWriteFailures(selection);
+  const notSent = await engine.readNotSent();
+  console.log(
+    "D server",
+    server,
+    "failures",
+    failures.map((x) => (x.command.id === a ? "a" : x.command.id === b ? "b" : "?")),
+    notSent.map((x) => [x.command.id === a ? "a" : "b", x.reason]),
+  );
+  expect(server).toEqual([otherPlace.id]);
+  expect(failures.map((x) => x.command.id).sort()).toEqual([a, b].sort());
+}, 120_000);
+
+it("zz-268 E: holds a second multi-select edit after an unrefreshed receipt and preserves the browser option", async () => {
+  const { f, d, model, engine } = await setupOverwriteProbe();
+  const { db, selection, row } = d;
+  const { property: tags } = ok(
+    await f.browser.post(db + "/properties", {
+      type: "multi_select",
+      name: "Tags",
+      config: {
+        options: [
+          { id: "a", name: "A", color: "gray" },
+          { id: "b", name: "B", color: "gray" },
+          { id: "c", name: "C", color: "gray" },
+        ],
+      },
+    }),
+  );
+  expect(await model.refresh(selection)).toBe("current");
+  await model.setCells(selection, row.id, { [tags.id]: ["a"] });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  f.instance.setOffline(true);
+  ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [tags.id]: ["a", "b"] } }));
+  f.turn(30_000);
+  const id = await model.setCells(selection, row.id, { [tags.id]: ["a", "c"] });
+  f.instance.setOffline(false);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const server = ok(await f.browser.get(db + "/rows/" + row.id)).row.values[tags.id];
+  const failures = await model.readWriteFailures(selection);
+  console.log("E server", server, "failures", failures.length);
+  expect(server).toEqual(["a", "b"]);
+  expect(failures).toMatchObject([{ command: { id }, reason: "conflicted", values: { ["p:" + tags.id]: { intent: ["a", "c"] } } }]);
+}, 120_000);
+
+it("zz-268 F: an offline related-row creation refused by the server keeps the linked edit visible; discarding the creation", async () => {
+  const f = await fixture();
+  const { browser } = f;
+  const member = await inviteUser(f.instance.app, browser, { name: "Reporter", email: "reporter@example.test", password: "reporter-password" });
+  const userId = ok(await member.get("/api/auth/me")).user.id;
+  const makeSpace = async (name) => {
+    const { workspace } = ok(await browser.post("/api/workspaces", { name }));
+    ok(await browser.put("/api/workspaces/" + workspace.id + "/members", { userId, role: "editor" }));
+    return workspace.id;
+  };
+  const reports = await makeSpace("Reports");
+  const places = await makeSpace("Places");
+  const databaseId = ok(await browser.post("/api/databases", { workspaceId: reports, parentId: null, title: "Field reports" })).database.id;
+  const targetId = ok(await browser.post("/api/databases", { workspaceId: places, parentId: null, title: "Sites" })).database.id;
+  const route = "/api/databases/" + databaseId;
+  const { property: relation } = ok(await browser.post(route + "/properties", { type: "relation", name: "Site", config: { databaseId: targetId } }));
+  const { row } = ok(await browser.post(route + "/rows", { title: "Morning log" }));
+  const identity = await f.signIn(member.cookie);
+  const { engine, replica } = await f.open(identity);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const selection = { databaseId };
+  const target = { databaseId: targetId };
+  const model = new DatabaseModel(replica, { accountId: userId, sync: engine, transport: databaseTransport(f.client, identity) });
+  for (const picked of [selection, target]) {
+    await model.follow(picked);
+    expect(await model.refresh(picked)).toBe("current");
+  }
+  f.instance.setOffline(true);
+  const newId = randomUUID();
+  const create = await model.createRelatedRow(selection, relation.id, newId, "New marsh");
+  const link = await model.setCells(selection, row.id, { [relation.id]: [newId] }, { checkAdvancedChoices: true });
+  ok(await browser.put("/api/workspaces/" + places + "/members", { userId, role: "viewer" }));
+  f.instance.setOffline(false);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const notSent = await engine.readNotSent();
+  console.log(
+    "F notSent",
+    notSent.map((x) => [x.command.id === create ? "create" : x.command.id === link ? "link" : "?", x.reason]),
+  );
+  const failures = await model.readWriteFailures(selection);
+  console.log(
+    "F source failures",
+    failures.map((x) => (x.command.id === link ? "link" : "?")),
+  );
+  expect(ok(await browser.get(route + "/rows/" + row.id)).row.values[relation.id] ?? null).toBeNull();
+  // Discard the refused creation. The dependent link must not be sent or vanish silently.
+  const before = await replica.read("SELECT id, state FROM sync_outbox ORDER BY sequence");
+  console.log(
+    "F outbox before discard",
+    before.map((x) => [x.id === create ? "create" : x.id === link ? "link" : x.id, x.state]),
+  );
+  const discarded = await engine.discardNotSent(create).catch((e) => "error: " + e.message);
+  console.log("F discard result", discarded);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const after = await replica.read("SELECT id, state FROM sync_outbox ORDER BY sequence");
+  console.log(
+    "F outbox after discard",
+    after.map((x) => [x.id === create ? "create" : x.id === link ? "link" : x.id, x.state]),
+  );
+  const view = model.openView(selection);
+  console.log("F device row value", (await view.readRow(row.id)).row.values[relation.id]);
+  view.close();
+}, 120_000);
+
+it.each(["viewer", "locked", "row-share"])(
+  "zz-268 G: the server independently refuses property.create for a %s",
+  async (mode) => {
+    const f = await fixture();
+    const { browser } = f;
+    const member = await inviteUser(f.instance.app, browser, { name: "Reporter", email: "reporter@example.test", password: "reporter-password" });
+    const userId = ok(await member.get("/api/auth/me")).user.id;
+    const { workspace } = ok(await browser.post("/api/workspaces", { name: "Reports" }));
+    ok(
+      await browser.put("/api/workspaces/" + workspace.id + "/members", {
+        userId,
+        role: mode === "viewer" ? "viewer" : mode === "row-share" ? "viewer" : "editor",
+      }),
+    );
+    const databaseId = ok(await browser.post("/api/databases", { workspaceId: workspace.id, parentId: null, title: "Field reports" })).database.id;
+    const { row } = ok(await browser.post("/api/databases/" + databaseId + "/rows", { title: "Morning log" }));
+    if (mode === "locked") ok(await browser.patch("/api/pages/" + databaseId, { locked: true }));
+    if (mode === "row-share") {
+      ok(await browser.delete("/api/workspaces/" + workspace.id + "/members/" + userId));
+      ok(await browser.put("/api/pages/" + row.id + "/shares", { userId, role: "editor" }));
+    }
+    const identity = await f.signIn(member.cookie);
+    const { engine, replica, transport } = await f.open(identity);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    const state = await replica.readSnapshot((tx) => readCatalogState(tx));
+    const session = await transport.session();
+    const command = {
+      id: "019b0000-0000-7000-8000-" + randomBytes(6).toString("hex"),
+      type: "property.create",
+      payload: { id: randomUUID(), databaseId, name: "Sneaky", type: "formula", config: { expression: "1" } },
+      base: {},
+      dependsOn: [],
+    };
+    command.id = (await import("../../src/sync/outbox")).uuid7(randomBytes(16), Date.now());
+    const result = await transport.commands({ incarnation: state.watermark.incarnation, commands: [command] }, session).catch((e) => ({ error: String(e) }));
+    console.log("G", mode, JSON.stringify(result.outcomes ?? result));
+    const props = ok(await browser.get("/api/databases/" + databaseId)).database.properties;
+    expect(props.some(({ name }) => name === "Sneaky")).toBe(false);
+  },
+  120_000,
+);
+
+it("recovers a property update after sign-in by reading the property revision", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const { db, selection } = await advancedDatabase(f);
+  const { property: original } = ok(await f.browser.post(db + "/properties", { type: "formula", name: "Original", config: { expression: "1" } }));
+  const { engine, replica, transport } = await f.open(identity);
+  const previousSession = await transport.session();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const model = new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
+  await model.follow(selection);
+  expect(await model.refresh(selection)).toBe("current");
+  const proof = await model.schemaRevision(selection, original);
+  const id = await model.saveProperty(selection, original.id, "formula", { ...original, name: "Renamed" }, original, proof);
+  const again = await f.signIn();
+  expect(again).toEqual(identity);
+  expect(await transport.session()).not.toBe(previousSession);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(f.calls.flatMap(({ request }) => JSON.parse(request).commands)).toMatchObject([
+    { type: "property.update", payload: { id: original.id, name: "Renamed" } },
+  ]);
+  expect(ok(await f.browser.get(db)).database.properties.find((prop) => prop.id === original.id)?.name).toBe("Renamed");
+  expect(JSON.parse(f.calls[0].request).commands[0].id).not.toBe(id);
 }, 120_000);

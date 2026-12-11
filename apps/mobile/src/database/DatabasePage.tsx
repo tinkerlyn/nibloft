@@ -7,10 +7,12 @@ import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
 import { colors, hitTarget, radius, space, typography } from "../design/tokens";
 import { nativePageId } from "../sync/native";
+import { AdvancedCellContext } from "./cells/advanced/context";
 import { createReason } from "./cells/core/value";
 import { commitDatabaseCell, createDatabaseRow } from "./writes";
 import { ListView } from "./list/ListView";
 import type { DatabaseModel, DatabaseSelection } from "./model";
+import { PropertySettings } from "./schema/PropertySettings";
 import type { RowActions } from "./rowActions";
 import { TableView } from "./table/TableView";
 import { useDatabase, useViewport } from "./useDatabase";
@@ -121,9 +123,9 @@ function DatabaseView({
       send();
       if (info?.view?.type === "list") inspectRow(id);
     },
-    async commit(rowId, prop, value, expected) {
+    async commit(rowId, prop, value, expected, relatedRows) {
       if (!model) return;
-      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, undefined, expected);
+      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, undefined, expected, relatedRows);
       send();
     },
   };
@@ -185,6 +187,7 @@ function DatabaseView({
             );
           })}
         </ScrollView>
+        {model && <PropertySettings {...{ model, selection, info, online, send }} />}
         {viewCommands && info.canConfigureViews && model && (
           <ViewControls
             info={info}
@@ -220,19 +223,21 @@ function DatabaseView({
         </Text>
       )}
       {!info.count && <Text style={[styles.note, secondary]}>{t("view.noRows")}</Text>}
-      <Renderer
-        info={info}
-        source={layout}
-        rows={rows}
-        range={range}
-        anchor={anchor}
-        onRange={changeRange}
-        groupFold={groupFold}
-        subItemFold={subItemFold}
-        subItemFolded={subFolds}
-        rowActions={actions}
-        scale={fontScale}
-      />
+      <AdvancedCellContext.Provider value={{ model, selection, weekStartsOn, online }}>
+        <Renderer
+          info={info}
+          source={layout}
+          rows={rows}
+          range={range}
+          anchor={anchor}
+          onRange={changeRange}
+          groupFold={groupFold}
+          subItemFold={subItemFold}
+          subItemFolded={subFolds}
+          rowActions={actions}
+          scale={fontScale}
+        />
+      </AdvancedCellContext.Provider>
     </View>
   );
 }

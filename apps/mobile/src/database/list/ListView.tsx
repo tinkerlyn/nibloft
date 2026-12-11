@@ -3,13 +3,13 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-nati
 import { formatCalc } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
-import { CellEditor, type CellEditorHandle } from "../cells/core/Cell";
+import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
-import { DatabaseCell } from "../../plugins/DatabaseCell";
 import { rowMenu } from "../rowActions";
 import { tableColumns } from "../table/columns";
 import { RecyclingRows } from "../table/RecyclingRows";
 import type { RendererProps } from "../table/TableView";
+import { advancedCells } from "../cells/advanced/registry";
 
 export function ListView({ info, source, rows, range, anchor, onRange, groupFold, subItemFold, subItemFolded, rowActions, scale }: RendererProps) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
@@ -137,7 +137,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                 {properties
                   .filter((prop) => {
                     if (prop.type === "title") return false;
-                    if (cellValue(row, prop) != null) return true;
+                    if (advancedCells.has(prop.type) || cellValue(row, prop) != null) return true;
                     if (prop.type === "plugin") return false;
                     return row.marks[prop.id] || (editing?.propertyId === prop.id && editing.rowId === id);
                   })
@@ -153,13 +153,15 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                             prop={prop}
                             value={value}
                             format={format}
-                            commit={(next) => rowActions.commit(id, prop, next)}
+                            rowId={id}
+                            rowTitle={row.row.title}
+                            commit={(next, relatedRows) => rowActions.commit(id, prop, next, undefined, relatedRows)}
                             retainDraft={rowActions.retainDraft}
                             draftSlot={rowActions.draft?.(id, prop.id)}
                             done={() => setEditing((current) => (current === editing ? undefined : current))}
                           />
                         ) : (
-                          <DatabaseCell
+                          <Cell
                             rowId={id}
                             lines={scale >= 1.6 ? 2 : 1}
                             prop={prop}

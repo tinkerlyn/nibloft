@@ -1321,8 +1321,30 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                   (!write || replica.engine?.supportsCommentWrites()) &&
                   (!isViewCommand(command) || server?.descriptor.operations.commands?.views === true) &&
                   button(
-                    t(isViewCommand(command) && record.reason !== "clock_skew" ? "mobileView.reapply" : "surfaceSync.retry"),
+                    t(
+                      command.type === "property.update"
+                        ? "mobileDatabase.replaceValue"
+                        : isViewCommand(command) && record.reason !== "clock_skew"
+                          ? "mobileView.reapply"
+                          : "surfaceSync.retry",
+                    ),
                     () => {
+                      if (command.type === "property.update") {
+                        Alert.alert(t("mobileSidebar.syncConflicted"), current, [
+                          { text: t("common.cancel"), style: "cancel" },
+                          { text: t("mobileDiscussion.keepServer"), onPress: () => void replica.engine?.discardNotSent(command.id).catch(editError) },
+                          {
+                            text: t("mobileDatabase.replaceValue"),
+                            onPress: () => {
+                              void openAccountDatabaseModel(account.identity)
+                                .then((model) => model.replacePropertyFailure(record))
+                                .then(replica.send)
+                                .catch(editError);
+                            },
+                          },
+                        ]);
+                        return;
+                      }
                       if (record.reason === "clock_skew") {
                         replica.send();
                         return;
@@ -1330,8 +1352,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                       if (isViewCommand(command)) {
                         Alert.alert(t("mobileView.reapply"), t("mobileView.applyToCurrent"), [
                           { text: t("common.cancel"), style: "cancel" },
-                          { text: t("mobileView.reapply"), onPress: () => void openAccountDatabaseModel(account.identity)
-                            .then((model) => model.reapplyView(command.id)).then(replica.send).catch(editError) },
+                          {
+                            text: t("mobileView.reapply"),
+                            onPress: () =>
+                              void openAccountDatabaseModel(account.identity)
+                                .then((model) => model.reapplyView(command.id))
+                                .then(replica.send)
+                                .catch(editError),
+                          },
                         ]);
                         return;
                       }
@@ -1513,6 +1541,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           online={replica.canPrefetch}
           weekStartsOn={weekStartsOn}
           canEdit={canEditRow(target.id)}
+          scoped={!catalog.pages.has(databaseId)}
           send={replica.send}
         />
       );

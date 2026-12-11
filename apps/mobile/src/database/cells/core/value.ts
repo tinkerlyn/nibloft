@@ -22,6 +22,8 @@ import {
   type RollupValue,
 } from "../../../reuse/database";
 import type { CellMark, ViewInfo, ViewRow } from "../../model";
+import { advancedCells } from "../advanced/registry";
+import type { AccountConnection } from "../../../connection/types";
 
 export type CellLabels = {
   people: Record<string, string>;
@@ -112,9 +114,18 @@ export function parseCellText(prop: DatabaseProperty, input: string, locale: str
   return parsed.success ? parsed.data : undefined;
 }
 
-export function formatCell(prop: DatabaseProperty, value: CellValue, format: CellFormat): string {
+export function formatCell(
+  prop: DatabaseProperty,
+  value: CellValue,
+  format: CellFormat,
+  account?: Pick<AccountConnection, "identity" | "displayName">,
+): string {
   if (value == null) return "";
   switch (prop.type) {
+    case "person":
+      return (value as string[])
+        .map((id) => format.people[id] ?? (id === account?.identity.userId ? account?.displayName : undefined) ?? tIn(format.locale, "cell.unknownUser"))
+        .join(", ");
     case "checkbox":
       return value ? "☑" : "☐";
     case "relation":
@@ -172,7 +183,7 @@ export function writeReason(info: ViewInfo, rowCanEdit = true): MessageKey | und
 }
 
 export function cellWriteReason(info: ViewInfo, rowCanEdit: boolean, prop: DatabaseProperty, value: CellValue, mark?: CellMark): MessageKey | undefined {
-  return writeReason(info, rowCanEdit) ?? (mark || !editKind(prop, value) ? "mobileDatabase.propertyReadOnly" : undefined);
+  return writeReason(info, rowCanEdit) ?? (mark || (!advancedCells.has(prop.type) && !editKind(prop, value)) ? "mobileDatabase.propertyReadOnly" : undefined);
 }
 
 export function createReason(info: ViewInfo): MessageKey | undefined {

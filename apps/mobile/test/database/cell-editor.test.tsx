@@ -5,17 +5,28 @@ import { join } from "node:path";
 import { act, createRef, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
-import { CellEditor, type CellEditorHandle } from "../../src/database/cells/core/Cell";
+import { AdvancedCellContext } from "../../src/database/cells/advanced/context";
+import { CellEditor, type CellEditorHandle } from "../../src/database/cells";
 import { decodeCellDraft, type CellDraft, type CellDraftSlot } from "../../src/database/cells/core/drafts";
 import { cellFormat } from "../../src/database/cells/core/value";
-import type { CellValue } from "../../src/reuse/database";
-import { amount, device, fakeProjection, follow, row, selection } from "./fixture";
+import { PropertySettings } from "../../src/database/schema/PropertySettings";
+import { commitDatabaseCell } from "../../src/database/writes";
+import type { PageFrame } from "../../src/sync/types";
+import type { CellValue, DatabaseProperty } from "../../src/reuse/database";
+import { amount, device, fakeProjection, follow, formula, linkedRow, price, property, relation, row, selection, target } from "./fixture";
 
 type Input = { value: string; onChangeText: (value: string) => void; onBlur: () => void };
 type AppListener = (state: "active" | "inactive" | "background") => Promise<void>;
 type AlertAction = { text: string; onPress?: () => void };
 const native = vi.hoisted(() => ({
   input: undefined as Input | undefined,
+  buttons: new Map<string, () => void>(),
+  inputs: new Map<string, Input>(),
+  pickers: new Map<string, (event: { nativeEvent: { value: string } }) => void>(),
+  switches: new Map<string, (value: boolean) => void>(),
+  modalClose: undefined as (() => void) | undefined,
+  text: new Set<string>(),
+  id: "00000000-0000-4000-8000-000000000001",
   state: undefined as AppListener | undefined,
   alert: vi.fn<(_title: string, _message: string | undefined, _buttons: AlertAction[]) => void>(),
 }));
@@ -26,20 +37,69 @@ vi.mock("react-native", () => ({
   AppState: {
     addEventListener(_type: string, listener: AppListener) {
       native.state = listener;
-      return { remove: () => { native.state = undefined; } };
+      return {
+        remove: () => {
+          native.state = undefined;
+        },
+      };
     },
   },
-  Modal: ({ children }: { children: ReactNode }) => children,
-  Pressable: () => null,
+  Modal: ({ children, onRequestClose }: { children: ReactNode; onRequestClose: () => void }) => {
+    native.modalClose = onRequestClose;
+    return children;
+  },
+  useWindowDimensions: () => ({ fontScale: 1 }),
+  KeyboardAvoidingView: ({ children }: { children: ReactNode }) => children,
+  Pressable: ({
+    accessibilityLabel,
+    disabled,
+    onPress,
+    children,
+  }: {
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+    children?: { props?: { children?: string } }[];
+  }) => {
+    const label = accessibilityLabel ?? children?.[0]?.props?.children;
+    if (label && onPress && !disabled) native.buttons.set(label, onPress);
+    return null;
+  },
+  Switch: ({ accessibilityLabel, onValueChange }: { accessibilityLabel: string; onValueChange: (value: boolean) => void }) => {
+    native.switches.set(accessibilityLabel, onValueChange);
+    return null;
+  },
   ScrollView: ({ children }: { children: ReactNode }) => children,
   StyleSheet: { create: (rules: unknown) => rules },
-  Text: () => null,
-  TextInput: (props: Input) => { native.input = props; return null; },
+  Text: ({ children }: { children: unknown }) => {
+    if (typeof children === "string") native.text.add(children);
+    return null;
+  },
+  TextInput: (props: Input & { accessibilityLabel?: string }) => {
+    native.input = props;
+    if (props.accessibilityLabel) native.inputs.set(props.accessibilityLabel, props);
+    return null;
+  },
   View: ({ children }: { children: ReactNode }) => children,
 }));
+vi.mock("expo", () => ({
+  requireNativeView:
+    (_module: string, view: string) =>
+    ({ children, fieldLabel, onPicked }: { children?: ReactNode; fieldLabel?: string; onPicked?: (event: { nativeEvent: { value: string } }) => void }) => {
+      if (view === "DatabaseDatePickerView" && fieldLabel && onPicked) native.pickers.set(fieldLabel, onPicked);
+      return children ?? null;
+    },
+  requireNativeModule: () => ({}),
+}));
+vi.mock("../../src/downloads/context", () => ({
+  useDownloadQueue: () => undefined,
+  useDownloadView: () => ({ pages: new Map() }),
+}));
+vi.mock("../../src/sync/native", () => ({ nativePageId: () => "00000000-0000-4000-8000-000000000010" }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children: ReactNode }) => children }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
-  useAccountPresentation: () => ({ scheme: "light", dateOrder: "mdy", t: (key: string) => key }),
+  useAccountPreferences: () => ({ account: { identity: { userId: native.id }, displayName: "Riley" } }),
+  useAccountPresentation: () => ({ scheme: "light", dateOrder: "mdy", locale: "en", t: (key: string) => key }),
 }));
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
@@ -57,6 +117,13 @@ let container: unknown;
 beforeEach(() => {
   native.alert.mockClear();
   native.input = undefined;
+  native.buttons.clear();
+  native.inputs.clear();
+  native.pickers.clear();
+  native.switches.clear();
+  native.modalClose = undefined;
+  native.text.clear();
+  vi.stubGlobal("requestAnimationFrame", (callback: () => void) => queueMicrotask(callback));
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
@@ -76,22 +143,21 @@ afterEach(() => vi.unstubAllGlobals());
 
 function slotAt(path: string) {
   return {
-    read: () => existsSync(path) ? decodeCellDraft(readFileSync(path, "utf8")) : undefined,
+    read: () => (existsSync(path) ? decodeCellDraft(readFileSync(path, "utf8")) : undefined),
     write(draft: CellDraft | null) {
       if (draft) writeFileSync(path, JSON.stringify(draft));
       else rmSync(path, { force: true });
     },
     fingerprint: (value: CellValue) => createHash("sha256").update(JSON.stringify(value)).digest("hex"),
-    background: vi.fn(async (save: () => Promise<void>) => { await save(); }),
+    background: vi.fn(async (save: () => Promise<void>) => {
+      await save();
+    }),
     copy: vi.fn(async () => {}),
   } satisfies CellDraftSlot;
 }
 
 async function fixture() {
-  const server = fakeProjection([
-    { type: "schema", ...selection, properties: [amount], role: "full" },
-    row("row-0", null, { amount: 1 }),
-  ]);
+  const server = fakeProjection([{ type: "schema", ...selection, properties: [amount], role: "full" }, row("row-0", null, { amount: 1 })]);
   const { model, replica, close } = await device(server.transport);
   await follow(model);
   const view = model.openView(selection);
@@ -101,7 +167,9 @@ async function fixture() {
   const draftPath = join(temp, "checkpoint");
   const format = cellFormat("en", "mdy", { people: {}, related: {}, rollupTargets: {} });
   const dismissed = vi.fn();
-  const write = async (value: CellValue) => { await model.setCells(selection, "row-0", { amount: value }); };
+  const write = async (value: CellValue) => {
+    await model.setCells(selection, "row-0", { amount: value });
+  };
   const commit = vi.fn(write);
   let mounted = false;
   return {
@@ -112,16 +180,31 @@ async function fixture() {
     write,
     dismissed,
     async render(slot: CellDraftSlot, value: CellValue = 1) {
-      await act(async () => { root.render(
-        <CellEditor prop={amount} value={value} format={format} editorRef={editor} draftSlot={slot} commit={commit} cancel={dismissed} returnKey={() => {}} />,
-      ); });
+      await act(async () => {
+        root.render(
+          <CellEditor
+            prop={amount}
+            value={value}
+            format={format}
+            editorRef={editor}
+            draftSlot={slot}
+            commit={commit}
+            cancel={dismissed}
+            returnKey={() => {}}
+          />,
+        );
+      });
       mounted = true;
     },
     async type(text: string) {
-      await act(async () => { native.input!.onChangeText(text); });
+      await act(async () => {
+        native.input!.onChangeText(text);
+      });
     },
     async remove() {
-      await act(async () => { root.render(null); });
+      await act(async () => {
+        root.render(null);
+      });
       mounted = false;
     },
     async browserEdit(value: number) {
@@ -131,8 +214,13 @@ async function fixture() {
     value: async () => (await view.readRowWindow("row-0"))?.rows[0]?.row.values.amount,
     queue: () => replica.read("SELECT state FROM sync_outbox"),
     async close() {
-      if (mounted) await act(async () => { root.render(null); });
-      await act(async () => { root.unmount(); });
+      if (mounted)
+        await act(async () => {
+          root.render(null);
+        });
+      await act(async () => {
+        root.unmount();
+      });
       // Drain editor cleanup before closing its replica.
       if (commit.mock.results.length) await commit.mock.results.at(-1)?.value.catch(() => undefined);
       view.close();
@@ -148,17 +236,24 @@ it.each(["blur", "unmount", "inactive", "background"] as const)("saves a mounted
     await f.render(f.slot);
     await f.type("42");
     if (trigger === "unmount") await f.remove();
-    else if (trigger === "blur") await act(async () => { native.input!.onBlur(); });
+    else if (trigger === "blur")
+      await act(async () => {
+        native.input!.onBlur();
+      });
     else {
       let release!: () => void;
-      const hold = new Promise<void>((resolve) => { release = resolve; });
+      const hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       f.commit.mockImplementationOnce(async (value) => {
         await hold;
         await f.write(value);
       });
       await act(async () => {
         let finished = false;
-        const transition = native.state!(trigger).then(() => { finished = true; });
+        const transition = native.state!(trigger).then(() => {
+          finished = true;
+        });
         try {
           await Promise.resolve();
           expect(finished).toBe(false);
@@ -185,7 +280,9 @@ it.each(["blur", "unmount", "inactive", "background"] as const)("saves a mounted
 it("flushes newer text before releasing the background lease when a prior save is in flight", async () => {
   const f = await fixture();
   let release!: () => void;
-  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   try {
     f.commit.mockImplementationOnce(async (value) => {
       await hold;
@@ -194,7 +291,9 @@ it("flushes newer text before releasing the background lease when a prior save i
     await f.render(f.slot);
     await f.type("42");
     let firstSave: Promise<boolean> | undefined;
-    await act(async () => { firstSave = f.editor.current?.submit(); });
+    await act(async () => {
+      firstSave = f.editor.current?.submit();
+    });
     await f.type("43");
     await act(async () => {
       const background = native.state!("background");
@@ -220,15 +319,21 @@ it("checkpoints a draft while typing and offers an invalid unmounted draft again
     const reopened = slotAt(f.draftPath);
     expect(reopened.read()?.input).toBe("not a number");
     await f.remove();
-    await vi.waitFor(() => expect(native.alert).toHaveBeenCalledWith(
-      "cell.invalidNumber", "mobileDatabase.recoveredDraft", expect.arrayContaining([expect.objectContaining({ text: "common.copy" })]),
-    ));
+    await vi.waitFor(() =>
+      expect(native.alert).toHaveBeenCalledWith(
+        "cell.invalidNumber",
+        "mobileDatabase.recoveredDraft",
+        expect.arrayContaining([expect.objectContaining({ text: "common.copy" })]),
+      ),
+    );
     native.alert.mock.lastCall?.[2].find(({ text }) => text === "common.copy")?.onPress?.();
     expect(f.slot.copy).toHaveBeenCalledWith("not a number");
     await f.render(reopened);
     expect(native.input?.value).toBe("not a number");
     expect(await f.queue()).toEqual([]);
-    await act(async () => { f.editor.current?.cancel(); });
+    await act(async () => {
+      f.editor.current?.cancel();
+    });
     expect(reopened.read()).toBeUndefined();
   } finally {
     await f.close();
@@ -241,11 +346,15 @@ it("keeps a failed background write recoverable and leaves the editor open", asy
     f.commit.mockRejectedValueOnce(new Error("replica unavailable"));
     await f.render(f.slot);
     await f.type("42");
-    await act(async () => { await native.state!("background"); });
+    await act(async () => {
+      await native.state!("background");
+    });
     expect(f.dismissed).not.toHaveBeenCalled();
     expect(await f.queue()).toEqual([]);
     expect(slotAt(f.draftPath).read()?.input).toBe("42");
-    await act(async () => { f.editor.current?.cancel(); });
+    await act(async () => {
+      f.editor.current?.cancel();
+    });
   } finally {
     await f.close();
   }
@@ -259,12 +368,18 @@ it("offers a conflicted draft after unmount and keeps its original comparison on
     await f.browserEdit(10);
     await f.render(f.slot, 10);
     await f.remove();
-    await vi.waitFor(() => expect(native.alert).toHaveBeenCalledWith(
-      "mobileSidebar.syncConflicted", "mobileDatabase.recoveredDraft", expect.arrayContaining([expect.objectContaining({ text: "common.copy" })]),
-    ));
+    await vi.waitFor(() =>
+      expect(native.alert).toHaveBeenCalledWith(
+        "mobileSidebar.syncConflicted",
+        "mobileDatabase.recoveredDraft",
+        expect.arrayContaining([expect.objectContaining({ text: "common.copy" })]),
+      ),
+    );
     await f.render(slotAt(f.draftPath), 10);
     expect(native.input?.value).toBe("42");
-    await act(async () => { expect(await f.editor.current?.submit()).toBe(false); });
+    await act(async () => {
+      expect(await f.editor.current?.submit()).toBe(false);
+    });
     expect(f.commit).not.toHaveBeenCalled();
     expect(await f.value()).toBe(10);
   } finally {
@@ -279,7 +394,9 @@ it.each(["mobileDatabase.replaceValue", "mobileDiscussion.keepServer"] as const)
     await f.type("42");
     await f.browserEdit(10);
     await f.render(f.slot, 10);
-    await act(async () => { expect(await f.editor.current?.submit()).toBe(false); });
+    await act(async () => {
+      expect(await f.editor.current?.submit()).toBe(false);
+    });
     expect(f.commit).not.toHaveBeenCalled();
     expect(f.slot.read()?.input).toBe("42");
     expect(native.alert.mock.lastCall?.[0]).toBe("mobileSidebar.syncConflicted");
@@ -293,6 +410,427 @@ it.each(["mobileDatabase.replaceValue", "mobileDiscussion.keepServer"] as const)
     expect(f.slot.read()).toBeUndefined();
     expect(await f.value()).toBe(replace ? 42 : 10);
     expect(await f.queue()).toEqual(replace ? [{ state: "queued" }] : []);
+  } finally {
+    await f.close();
+  }
+});
+
+const advancedExamples: [DatabaseProperty, CellValue, CellValue, string?][] = [
+  [property("when", "date"), null, { start: "2026-03-29", end: null }],
+  [property("who", "person"), null, [native.id], "mobileDatabase.addItem"],
+  [property("files", "file"), [{ id: native.id, name: "field-notes.txt" }], null, "mobileDatabase.removeItem"],
+  [relation, null, ["target-a"], "mobileDatabase.addItem"],
+];
+
+it.each(
+  advancedExamples.flatMap(([prop, initial, expected, action]) =>
+    (prop.type === "file" ? (["save", "unmount", "background"] as const) : (["blur", "unmount", "background"] as const)).map((trigger) => ({
+      prop,
+      initial,
+      expected,
+      action,
+      trigger,
+      type: prop.type,
+    })),
+  ),
+)("checkpoints and commits a $type editor on $trigger", async ({ prop, initial, expected, action, trigger }) => {
+  const projection = fakeProjection([
+    { type: "schema", ...selection, properties: [prop], role: "full" },
+    row("row-0", null, { [prop.id]: initial }),
+    linkedRow,
+  ]);
+  const { model, close } = await device(projection.transport);
+  await follow(model);
+  const view = model.openView(selection);
+  const root = createRoot(container);
+  const temp = makeTestTempDir("nibloft-advanced-editor-");
+  const path = join(temp, "checkpoint");
+  const slot = slotAt(path);
+  const format = cellFormat("en", "mdy", { people: {}, related: {}, rollupTargets: {} });
+  const commit = vi.fn(async (value: CellValue) => {
+    await model.setCells(selection, "row-0", { [prop.id]: value });
+  });
+  const cancel = vi.fn();
+  let unmounted = false;
+  try {
+    await act(async () =>
+      root.render(
+        <AdvancedCellContext.Provider value={{ model, selection, online: false, weekStartsOn: 1 }}>
+          <CellEditor
+            prop={prop}
+            value={initial}
+            rowId="row-0"
+            rowTitle="Morning log"
+            format={format}
+            draftSlot={slot}
+            commit={commit}
+            cancel={cancel}
+            returnKey={() => {}}
+          />
+        </AdvancedCellContext.Provider>,
+      ),
+    );
+    if (action) {
+      if (prop.type === "person" || prop.type === "relation") {
+        const query = prop.type === "person" ? "Ril" : "Target";
+        native.buttons.delete(action);
+        await act(async () => native.input!.onChangeText(query));
+        expect(native.input!.value).toBe(query);
+        expect(slot.read()).toBeUndefined();
+      }
+      await vi.waitFor(() => expect(native.buttons.has(action)).toBe(true));
+      await act(async () => native.buttons.get(action)!());
+    } else await act(async () => native.input!.onChangeText("03/29/2026"));
+
+    expect(existsSync(path)).toBe(true);
+    if (trigger === "unmount") {
+      await act(async () => root.unmount());
+      unmounted = true;
+    } else if (trigger === "background") {
+      await act(async () => native.state!("background"));
+    } else if (trigger === "save") {
+      // The file picker has no text field to blur.
+      await act(async () => native.buttons.get("common.save")!());
+    } else {
+      await act(async () => native.input!.onBlur());
+    }
+
+    await vi.waitFor(async () => expect((await view.readRow("row-0"))?.row.values[prop.id]).toEqual(expected));
+    expect(commit).toHaveBeenCalledExactlyOnceWith(expected);
+    await vi.waitFor(() => expect(existsSync(path)).toBe(false));
+  } finally {
+    if (!unmounted) await act(async () => root.unmount());
+    view.close();
+    await close();
+    await removeTestTempDir(temp);
+  }
+});
+
+it.each(["formula", "relation", "rollup"] as const)("saves typed %s settings on blur, unmount and background", async (type) => {
+  for (const trigger of ["blur", "unmount", "background"] as const) {
+    native.buttons.clear();
+    native.inputs.clear();
+    const projection = fakeProjection([
+      { type: "schema", ...selection, properties: [relation], role: "full" },
+      { type: "relatedSchema", databaseId: target.databaseId, properties: [price] },
+      row("row-0", null, {}),
+    ]);
+    const database = (id: string, title: string): PageFrame => ({
+      type: "page",
+      id,
+      title,
+      kind: "database",
+      role: "full",
+      icon: null,
+      pageType: null,
+      parentId: null,
+      workspaceId: "workspace",
+      position: 0,
+      tree: null,
+      locked: false,
+    });
+    const temp = makeTestTempDir("nibloft-schema-editor-");
+    const path = join(temp, "checkpoint");
+    const account = await device(projection.transport, undefined, {
+      catalog: [database(selection.databaseId, "Field journal"), database(target.databaseId, "Places")],
+      propertyCommands: true,
+      cellDraft: () => slotAt(path),
+    });
+    const { model, replica } = account;
+    await follow(model);
+    const view = model.openView(selection);
+    const info = (await view.read())!.info;
+    const root = createRoot(container);
+    let unmounted = false;
+    async function press(label: string) {
+      await act(async () => vi.waitFor(() => expect(native.buttons.has(label)).toBe(true)));
+      await act(async () => native.buttons.get(label)!());
+    }
+    try {
+      await act(async () => root.render(<PropertySettings model={model} selection={selection} info={info} online={false} send={() => {}} />));
+      await press("row.properties");
+      await press("type." + type);
+      await act(async () => native.inputs.get("property.name")!.onChangeText("Updated property"));
+      if (type === "formula") {
+        await act(async () => native.inputs.get("formula.expression")!.onChangeText("1 + 1"));
+      } else if (type === "relation") {
+        await press("Places");
+      } else {
+        await press(relation.name);
+        await press(price.name);
+        await press("calc.sum");
+      }
+      expect(existsSync(path)).toBe(true);
+      if (trigger === "blur") {
+        await act(async () => native.inputs.get("property.name")!.onBlur());
+      } else if (trigger === "background") {
+        await act(async () => native.state!("background"));
+      } else {
+        await act(async () => root.unmount());
+        unmounted = true;
+      }
+      await vi.waitFor(async () =>
+        expect(
+          await replica.read<{ name: string; type: string }>(
+            "SELECT json_extract(command, '$.payload.name') AS name, json_extract(command, '$.payload.type') AS type FROM sync_outbox",
+          ),
+        ).toEqual([{ name: "Updated property", type }]),
+      );
+      expect(existsSync(path)).toBe(false);
+    } finally {
+      if (!unmounted) await act(async () => root.unmount());
+      view.close();
+      await account.close();
+      await removeTestTempDir(temp);
+    }
+  }
+});
+
+async function reviewCell(prop: DatabaseProperty, initial: CellValue = null) {
+  const projection = fakeProjection([
+    { type: "schema", ...selection, properties: [prop], role: "full" },
+    row("row-0", null, { [prop.id]: initial }),
+    linkedRow,
+  ]);
+  projection.snapshot(target.databaseId, [{ type: "schema", ...target, properties: [price], role: "full" }, row("target-a", null, {})]);
+  const local = await device(projection.transport);
+  await follow(local.model);
+  if (prop.type === "relation") await follow(local.model, target);
+  const view = local.model.openView(selection);
+  const info = (await view.read())!.info;
+  const root = createRoot(container);
+  const ref = createRef<CellEditorHandle>();
+  const temp = makeTestTempDir("nibloft-review-cell-");
+  const slot = slotAt(join(temp, "checkpoint"));
+  const format = cellFormat("en", "mdy", { people: {}, related: {}, rollupTargets: {} });
+  const commit = vi.fn<Parameters<typeof CellEditor>[0]["commit"]>(async (value, rows) => {
+    await commitDatabaseCell(local.model, selection, info, true, "row-0", prop, value, initial, undefined, rows);
+  });
+  const cancel = vi.fn();
+  const render = (key = "cell", value = initial) =>
+    act(async () => {
+      root.render(
+        <AdvancedCellContext.Provider value={{ model: local.model, selection, online: false, weekStartsOn: 1 }}>
+          <CellEditor
+            key={key}
+            prop={prop}
+            value={value}
+            rowId="row-0"
+            format={format}
+            editorRef={ref}
+            draftSlot={slot}
+            commit={commit}
+            cancel={cancel}
+            returnKey={() => {}}
+          />
+        </AdvancedCellContext.Provider>,
+      );
+    });
+  const press = async (label: string) => {
+    await vi.waitFor(() => expect([...native.buttons.keys()].some((key) => key.startsWith(label))).toBe(true));
+    await act(async () => [...native.buttons].find(([key]) => key.startsWith(label))![1]());
+  };
+  return {
+    ...local,
+    root,
+    ref,
+    view,
+    slot,
+    render,
+    press,
+    commit,
+    cancel,
+    async close() {
+      await act(async () => root.unmount());
+      view.close();
+      await local.close();
+      await removeTestTempDir(temp);
+    },
+  };
+}
+
+it("clamps each native calendar pick before editing the other endpoint", async () => {
+  const f = await reviewCell(property("date", "date"));
+  const pick = (label: string, value: string) => act(async () => native.pickers.get(label)!({ nativeEvent: { value } }));
+  try {
+    await f.render();
+    await f.press("cell.date, ");
+    await pick("cell.date", "2026-05-10");
+    await act(async () => native.switches.get("cell.endDate")!(true));
+    await f.press("cell.end, ");
+    await pick("cell.end", "2026-05-05");
+    await f.press("cell.start, ");
+    await pick("cell.start", "2026-05-03");
+    await f.press("common.save");
+    await vi.waitFor(() => expect(f.commit).toHaveBeenCalledExactlyOnceWith({ start: "2026-05-03", end: "2026-05-10" }));
+  } finally {
+    await f.close();
+  }
+});
+
+it("keeps the editor open after a blur commit and rebases before the next change", async () => {
+  const f = await reviewCell(property("date", "date"));
+  try {
+    await f.render();
+    await act(async () => native.inputs.get("cell.date")!.onChangeText("2026-05-10"));
+    await act(async () => native.inputs.get("cell.date")!.onBlur());
+    await vi.waitFor(() => expect(f.slot.read()).toBeUndefined());
+    expect(f.cancel).not.toHaveBeenCalled();
+    await act(async () => native.inputs.get("cell.date")!.onChangeText("2026-05-11"));
+    await f.press("common.save");
+    await vi.waitFor(() => expect(f.commit.mock.calls).toEqual([[{ start: "2026-05-10", end: null }], [{ start: "2026-05-11", end: null }]]));
+  } finally {
+    await f.close();
+  }
+});
+
+it("reopens a protected legacy date and preserves it when the sheet is swiped away", async () => {
+  const f = await reviewCell(property("date", "date"));
+  try {
+    const original = { base: f.slot.fingerprint(null), input: "2026-05-10" };
+    f.slot.write(original);
+    await f.render();
+    expect(native.inputs.get("cell.date")?.value).toBe("05/10/2026");
+    await act(async () => native.modalClose!());
+    expect(f.cancel).toHaveBeenCalledOnce();
+    await act(async () => f.root.render(null));
+    expect(f.slot.read()).toEqual(original);
+    expect(f.commit).not.toHaveBeenCalled();
+    await f.render("reopened");
+    await f.press("common.save");
+    await vi.waitFor(() => expect(f.commit).toHaveBeenCalledExactlyOnceWith({ start: "2026-05-10", end: null }));
+  } finally {
+    await f.close();
+  }
+});
+
+it("shows an invalid legacy date with Copy and retains the original until explicit Save", async () => {
+  const f = await reviewCell(property("date", "date"));
+  try {
+    const original = { base: f.slot.fingerprint(null), input: "2026-05-10T18:35:01Z" };
+    f.slot.write(original);
+    await f.render();
+    expect(native.text.has(original.input)).toBe(true);
+    await f.press("common.copy");
+    expect(f.slot.copy).toHaveBeenCalledExactlyOnceWith(original.input);
+    await act(async () => native.inputs.get("cell.date")!.onChangeText("2026-05-11"));
+    await act(async () => native.inputs.get("cell.date")!.onBlur());
+    expect(f.slot.read()).toEqual(original);
+    expect(f.commit).not.toHaveBeenCalled();
+    await f.press("common.save");
+    await vi.waitFor(() => expect(f.slot.read()).toBeUndefined());
+    expect(f.commit).toHaveBeenCalledExactlyOnceWith({ start: "2026-05-11", end: null });
+  } finally {
+    await f.close();
+  }
+});
+
+it("rechecks added relation rows in the editor before calling the writer", async () => {
+  const f = await reviewCell(relation);
+  try {
+    await f.render();
+    await f.press("mobileDatabase.addItem");
+    vi.spyOn(f.model, "readRelationChoices").mockResolvedValue(undefined);
+    await act(async () => expect(await f.ref.current!.submit()).toBe(false));
+    expect(f.commit).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => f.ref.current?.cancel());
+    await f.close();
+  }
+});
+
+it("stages New row without touching the outbox, discards it on Cancel, and saves row and link together", async () => {
+  const f = await reviewCell(relation);
+  const entries = () => f.replica.read<{ id: string; command: string }>("SELECT id, command FROM sync_outbox ORDER BY sequence");
+  const staged = async () => {
+    await act(async () => native.input!.onChangeText("New observation"));
+    await f.press("table.newRow");
+    expect(await entries()).toEqual([]);
+  };
+  try {
+    await f.render();
+    await staged();
+    await act(async () => native.input!.onBlur());
+    expect(await entries()).toEqual([]);
+    await f.press("common.cancel");
+    expect(f.slot.read()).toBeUndefined();
+    await f.render("try-again");
+    await staged();
+    await f.press("common.save");
+    await vi.waitFor(async () => expect(await entries()).toHaveLength(2));
+    const [create, link] = await entries();
+    const id = "00000000-0000-4000-8000-000000000010";
+    expect(JSON.parse(create!.command)).toMatchObject({ type: "row.create", payload: { id, title: "New observation" } });
+    expect(JSON.parse(link!.command)).toMatchObject({ type: "row.setCells", dependsOn: [create!.id], payload: { values: { [relation.id]: [id] } } });
+  } finally {
+    await f.close();
+  }
+});
+
+it("rolls back related row creation if the link fails its final access check", async () => {
+  const f = await reviewCell(relation);
+  try {
+    await f.render();
+    await act(async () => native.input!.onChangeText("New observation"));
+    await f.press("table.newRow");
+    const queue = f.sync.enqueueRelatedRows.bind(f.sync);
+    vi.spyOn(f.sync, "enqueueRelatedRows").mockImplementationOnce((link, effect, rows) =>
+      queue(
+        {
+          ...link,
+          *guard(tx) {
+            yield* link.guard(tx);
+            throw new Error("The row is locked.");
+          },
+        },
+        effect,
+        rows,
+      ),
+    );
+    await act(async () => expect(await f.ref.current!.submit()).toBe(false));
+    expect(await f.replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+    expect(f.slot.read()?.input).toContain("New observation");
+  } finally {
+    await f.close();
+  }
+});
+
+it("hides the property form on a linked placement", async () => {
+  const f = await reviewCell(formula);
+  try {
+    vi.spyOn(f.model, "supportsPropertyCommands").mockReturnValue(true);
+    const info = (await f.view.read())!.info;
+    const linked = { ...selection, owner: { pageId: "owner", blockId: "database-block" } };
+    await act(async () => f.root.render(<PropertySettings model={f.model} selection={linked} info={info} online={false} send={() => {}} />));
+    expect(native.buttons.has("row.properties")).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
+it("offers Replace in the property form for a conflict with a live update only", async () => {
+  const f = await reviewCell(formula);
+  try {
+    vi.spyOn(f.model, "supportsPropertyCommands").mockReturnValue(true);
+    vi.spyOn(f.model, "schemaChoices").mockResolvedValue({ databases: [], relations: [] });
+    const info = (await f.view.read())!.info;
+    const render = (properties: DatabaseProperty[]) =>
+      act(async () =>
+        f.root.render(
+          <PropertySettings model={f.model} selection={selection} info={{ ...info, schema: { ...info.schema, properties } }} online={false} send={() => {}} />,
+        ),
+      );
+    await render([formula]);
+    await f.press("row.properties");
+    await f.press(formula.name);
+    await act(async () => native.inputs.get("property.name")!.onChangeText("iPad formula"));
+    await render([{ ...formula, name: "Browser formula" }]);
+    await f.press("common.save");
+    expect(native.alert.mock.calls.at(-1)?.[2].some(({ text }) => text === "mobileDatabase.replaceValue")).toBe(true);
+    native.alert.mockClear();
+    await render([]);
+    await f.press("common.save");
+    expect(native.alert).not.toHaveBeenCalled();
   } finally {
     await f.close();
   }

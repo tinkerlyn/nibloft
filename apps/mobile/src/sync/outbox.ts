@@ -93,7 +93,8 @@ export function decodeOutbox(rows: EntryRow[]): Entry[] {
   }));
 }
 
-const unsent = "state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete')))";
+const unsent =
+  "state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete')))";
 export const notSentFilter = "state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')";
 
 export const pendingSyncWork = {
@@ -207,11 +208,11 @@ export async function enqueue(
   });
 }
 
-export const newCommandId = (services: SyncServices) => uuid7(services.randomBytes(16), (services.now ?? Date.now)());
+export const newCommandId = (services: Pick<SyncServices, "randomBytes" | "now">) => uuid7(services.randomBytes(16), (services.now ?? Date.now)());
 
 export function* enqueueIn(
   tx: WriteTransaction,
-  services: SyncServices,
+  services: Pick<SyncServices, "randomBytes" | "now">,
   draft: CommandDraft,
   effect: LocalEffect,
   context?: CommandContext | RevisionObservation,
@@ -225,8 +226,8 @@ export function* enqueueIn(
       ? mobilePersonalCommandSchema.parse(candidate)
       : isSidebarCommand(candidate)
         ? mobileSidebarCommandSchema.parse(candidate)
-        : isViewCommand(candidate)
-          ? mobileDatabaseCommandSchema.parse(candidate) as typeof candidate
+        : isViewCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
+          ? (mobileDatabaseCommandSchema.parse(candidate) as typeof candidate)
           : mobileCommandSchema.parse(candidate);
   if (isPersonalCommand(command) && (!(isDiscussionCommand(command) || isInboxCommand(command) || command.type === "task.check") || !effect.personal?.pageId)) {
     throw new Error("The personal command needs a supported local scope.");
@@ -368,6 +369,17 @@ async function canReplay(
       if (destination !== sourceSpace && (!workspace(sourceSpace) || !workspace(destination))) return false;
       const parent = parentId && page(parentId);
       return parentId ? editor(parentId) && (!parent || parent.workspaceId === destination) : workspace(destination);
+    }
+    case "property.create":
+    case "property.update": {
+      const database = page(command.payload.databaseId);
+      if (database?.kind !== "database" || database.locked || !pageWritable(database)) return false;
+      if (entry.effect.rollupTarget && page(entry.effect.rollupTarget)?.kind !== "database") return false;
+      if (command.type === "property.create" && command.payload.type === "relation") {
+        const target = command.payload.config.databaseId && page(command.payload.config.databaseId);
+        return !!target && target.kind === "database" && (!command.payload.twoWay || (!target.locked && pageWritable(target)));
+      }
+      return true;
     }
     case "view.create":
     case "view.update":
@@ -566,7 +578,12 @@ export async function planBatch(
     // The device server looks up a receipt before checking current page access.
     const sidebar = isSidebarCommand(command);
     const view = isViewCommand(command);
-    const uncertain = (sidebar || view) && sameContext(entry, context) && entry.state === "sent" && !entry.receipt ? entry.wire_command : null;
+    const property = command.type === "property.create" || command.type === "property.update";
+    const uncertain = (sidebar || view || property) && sameContext(entry, context) && entry.state === "sent" && !entry.receipt ? entry.wire_command : null;
+    if (property && services.transport?.supportsPropertyCommands?.() !== true) {
+      rejected.set(id, uncertain ? "delivery_unconfirmed_after_reset" : "edit_base_requires_review");
+      continue;
+    }
     if (sidebar && services.transport?.supportsSidebarCommands?.() !== true) {
       rejected.set(id, uncertain ? "sidebar_delivery_unconfirmed" : "sidebar_commands_unavailable");
       continue;
@@ -592,15 +609,13 @@ export async function planBatch(
         ? command.dependsOn.filter((id) => generationProofs.get(id)?.session !== entry.session)
         : command.dependsOn;
     if (
-      dependencies.some(
-        (dependency) => {
-          const prerequisite = byId.get(dependency);
-          return !proofs.has(dependency) && (
-            !prerequisite || prerequisite.state === "not_sent" || rejected.has(dependency) ||
-            (view && prerequisite.state === "applied")
-          );
-        },
-      )
+      dependencies.some((dependency) => {
+        const prerequisite = byId.get(dependency);
+        return (
+          !proofs.has(dependency) &&
+          (!prerequisite || prerequisite.state === "not_sent" || rejected.has(dependency) || (view && prerequisite.state === "applied"))
+        );
+      })
     ) {
       rejected.set(id, "dependency_failed");
       continue;
@@ -637,7 +652,9 @@ export async function planBatch(
         creation(command) ||
         command.type === "view.create" ||
         (command.type === "comment.reply" && entry.generation === context.generation) ||
-        (knownUnapplied && dependencies.length > 0 && (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view)));
+        (knownUnapplied &&
+          dependencies.length > 0 &&
+          (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view)));
     if (isDiscussionCommand(command)) {
       const pageId = entry.effect.personal?.pageId;
       const frame = pageId ? frames.get("page:" + pageId) : undefined;

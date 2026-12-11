@@ -2,14 +2,14 @@ import { ActionSheetIOS, Alert } from "react-native";
 import type { CellValue, DatabaseProperty } from "../reuse/database";
 import type { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { createReason, reorderReason } from "./cells/core/value";
-import type { ViewInfo, ViewRow } from "./model";
+import type { RelatedRowDraft, ViewInfo, ViewRow } from "./model";
 import type { CellDraftSlot } from "./cells/core/drafts";
 
 export type RowActions = {
   open(rowId: string): void;
   inspect(rowId: string): void;
   create(after?: string, group?: string): Promise<void>;
-  commit(rowId: string, prop: DatabaseProperty, value: CellValue, expected?: CellValue): Promise<void>;
+  commit(rowId: string, prop: DatabaseProperty, value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[]): Promise<void>;
   canEdit(rowId: string): boolean;
   retainDraft?: () => () => void;
   draft?: (rowId: string, propertyId: string) => CellDraftSlot | undefined;

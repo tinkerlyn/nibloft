@@ -229,6 +229,31 @@ it("refuses opaque, noncanonical and unbased writes without losing any of the ro
   expect((await view.readRow(first.id)).row.values).toMatchObject({ [rating.id]: "3", [external.id]: opaqueValue, [note.id]: "Original" });
 }, 120_000);
 
+it("keeps both relation authorization and the rating comparison in a mixed cell write", async () => {
+  const { browser, databaseId, engine, first, model, rating, readBrowser, replica, route, selection, view } = await setup();
+  const linked = ok(await browser.post(route + "/rows", { title: "Linkable observation" })).row;
+  const { property: relation } = ok(await browser.post(route + "/properties", { name: "Related observations", type: "relation", config: { databaseId } }));
+  expect(await model.refresh(selection)).toBe("current");
+  const edit = (related, expected) =>
+    model.setCells(
+      selection,
+      first.id,
+      { [rating.id]: "4", [relation.id]: [related] },
+      {
+        expected: { [rating.id]: expected },
+        checkAdvancedChoices: true,
+      },
+    );
+  await expect(edit(randomUUID(), "3")).rejects.toThrow("related row is unavailable");
+  await expect(edit(linked.id, "2")).rejects.toBeInstanceOf(RatingConflict);
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+  await edit(linked.id, "3");
+  const expected = { [rating.id]: "4", [relation.id]: [linked.id] };
+  expect((await view.readRow(first.id)).row.values).toMatchObject(expected);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await readBrowser()).toMatchObject(expected);
+}, 120_000);
+
 it("prefills an enabled rating from the view filter and keeps unsupported, disabled and invalid plugin values out", async () => {
   const { view, identity, external, note, rating, profile, model, selection, engine, browser, route, connection } = await setup();
   const { info } = await view.read();

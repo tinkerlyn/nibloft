@@ -11,6 +11,8 @@ export const nibloftCore = requireNativeModule<{
   replicaProtect(path: string, excluded: boolean): Promise<void>;
   replicaCreate(path: string, excluded: boolean): Promise<void>;
   replicaSize(path: string): Promise<number>;
+  previewDatabaseFile(path: string, filename: string, account: string): Promise<void>;
+  dismissDatabaseFile(account: string): Promise<void>;
   replicaFingerprint(path: string): Promise<{ size: number; modified: string; changed: string; inode: string }>;
   replicaAppend(path: string, data: Uint8Array): Promise<void>;
   replicaDigest(path: string): Promise<{ hash: string; size: number }>;

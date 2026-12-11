@@ -22,12 +22,16 @@ export type PageTree = {
 type FieldValue = MobileCommandTarget["fields"][string]["value"];
 type Fields = Record<string, FieldValue>;
 
-export function receiptFields(entry: Entry): Fields | undefined {
+export function visibleReceiptTarget(entry: Entry): MobileCommandTarget | undefined {
   const receipt = entry.receipt;
   if (!receipt || !entry.receipt_visible) return;
   const target = receipt.outcome === "applied" ? receipt.target : "current" in receipt ? receipt.current : undefined;
-  if (target?.id !== targetId(entry.command)) return;
-  return Object.fromEntries(Object.entries(target.fields).map(([field, state]) => [field, state.value]));
+  if (target?.id === targetId(entry.command)) return target;
+}
+
+export function receiptFields(entry: Entry): Fields | undefined {
+  const target = visibleReceiptTarget(entry);
+  return target && Object.fromEntries(Object.entries(target.fields).map(([field, state]) => [field, state.value]));
 }
 
 export function pendingFields(entry: Entry): Fields | undefined {

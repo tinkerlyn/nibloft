@@ -5,6 +5,7 @@ import type { PersonalTransport } from "./personal/wire";
 import type { TimerCommand, TimerEffect } from "../plugins/timer/core/wire";
 import type { MobilePersonalCommand } from "../reuse/personal";
 import type { EditComparison } from "./editValues";
+import type { Task, WriteTransaction } from "../storage";
 import type {
   MobileCatalogChange,
   MobileCatalogChanges,
@@ -13,6 +14,7 @@ import type {
   MobileCatalogWatermark,
   MobileChangeCursor,
   MobileCommand,
+  MobileDatabaseCommand,
   MobileSidebarCommand,
   mobileCatalogRevisionsSchema,
   MobileCatalogTrashPage,
@@ -29,11 +31,19 @@ export type ChangesRequest = {
   baseline?: string;
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
-export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePersonalCommand | ViewCommand;
+export type PropertyCommand = Extract<MobileDatabaseCommand, { type: "property.create" | "property.update" }>;
+export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePersonalCommand | PropertyCommand | ViewCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
+export type RowCommandWrite<T extends "row.create" | "row.setCells"> = {
+  draft: Extract<CommandDraft, { type: T }>;
+  context: CommandContext;
+  guard: (tx: WriteTransaction) => Task<void>;
+};
 export type RevisionObservation = CommandContext & { target: Pick<MobileCommandTarget, "id" | "fields">; editVersion?: number };
 export type LocalEffect = {
+  /** The readable target of a locally configured rollup. */
+  rollupTarget?: string;
   /** Identity observed at the tap, plus any immutable attempt a later tap follows. */
   task?: { date: string | null; repeat: string | null; after?: string };
   timer?: TimerEffect;
@@ -81,7 +91,7 @@ export interface SyncTransport {
   snapshot(cursor?: string, session?: string, sidebarVersion?: 2): Promise<MobileCatalogSnapshot>;
   changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
   commands(
-    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | ViewCommand)[] },
+    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | PropertyCommand | ViewCommand)[] },
     session?: string,
   ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarCommands?(
@@ -92,6 +102,8 @@ export interface SyncTransport {
   timerCommand?(input: { incarnation: string; command: TimerCommand }, session: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarProjection?(): boolean;
   supportsSidebarCommands?(): boolean;
+  supportsPropertyCommands?(): boolean;
+  propertyRevision?(databaseId: string, id: string, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   supportsViewCommands?(): boolean;
   viewRevisions?(target: ViewTarget, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   catalogRevisions?(ids: string[], session: string): Promise<ReturnType<typeof mobileCatalogRevisionsSchema.parse>>;

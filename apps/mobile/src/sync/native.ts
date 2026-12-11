@@ -18,6 +18,7 @@ import { Queue } from "../storage/transaction";
 import { SyncEngine } from "./engine";
 import { pendingSyncWork } from "./outbox";
 import { connectionTransport } from "./wire";
+import { nibloftCore } from "../../modules/nibloft-core";
 
 replicaStorage.registerUnsentWork(pendingSyncWork);
 replicaStorage.registerUnsentWork(pendingCaptureWork);
@@ -125,6 +126,7 @@ async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryR
   slot.ending = true;
   slot.engine?.freeze();
   clearTimeout(slot.timer);
+  await nibloftCore.dismissDatabaseFile(accountKey(identity));
   // Persist the intent before connection discards credentials. A request may
   // have invoked this hook, so wait for that request only after the hook returns.
   const recovery = await slot.recovery;

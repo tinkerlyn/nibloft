@@ -18,6 +18,8 @@ public final class NibloftCoreModule: Module {
   public func definition() -> ModuleDefinition {
     Name("NibloftCore")
 
+    OnCreate { DispatchQueue.main.async { DatabaseFilePreview.clearStale() } }
+
     Events("timerClockChanged")
     OnStartObserving("timerClockChanged") {
       self.timerClockObservers = [UIApplication.significantTimeChangeNotification, .NSSystemClockDidChange].map { name in
@@ -75,6 +77,28 @@ public final class NibloftCoreModule: Module {
     }.runOnQueue(.main)
     AsyncFunction("endCellSave") { (task: Int) in
       MainActor.assumeIsolated { self.endCellSave(UIBackgroundTaskIdentifier(rawValue: task)) }
+    }.runOnQueue(.main)
+
+    View(DatabaseDatePickerView.self) {
+      Events("onPicked")
+      Prop("value") { (view: DatabaseDatePickerView, value: String) in view.value = value }
+      Prop("language") { (view: DatabaseDatePickerView, value: String) in view.language = value }
+      Prop("timeOnly") { (view: DatabaseDatePickerView, value: Bool) in view.timeOnly = value }
+      Prop("mondayFirst") { (view: DatabaseDatePickerView, value: Bool) in view.mondayFirst = value }
+      Prop("fieldLabel") { (view: DatabaseDatePickerView, value: String) in view.fieldLabel = value }
+    }
+
+    AsyncFunction("previewDatabaseFile") { (path: String, filename: String, account: String) in
+      try MainActor.assumeIsolated {
+        guard let presenter = self.appContext?.utilities?.currentViewController() else {
+          throw CocoaError(.fileReadUnknown)
+        }
+        presenter.present(try DatabaseFilePreview(path: path, filename: filename, account: account), animated: true)
+      }
+    }.runOnQueue(.main)
+
+    AsyncFunction("dismissDatabaseFile") { (account: String) in
+      MainActor.assumeIsolated { DatabaseFilePreview.dismiss(for: account) }
     }.runOnQueue(.main)
 
     Function("smokeRequested") {

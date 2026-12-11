@@ -14,6 +14,7 @@ import {
   type MobileDatabasePage,
 } from "../../src/reuse/database";
 import type { MobileCatalogEntry } from "../../src/reuse/contracts";
+import type { CellDraftSlot } from "../../src/database/cells/core/drafts";
 import type { SqlDriver } from "../../src/storage/driver";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replaceCatalog } from "../../src/sync/catalog";
@@ -171,13 +172,18 @@ function answer(seq: number, generation: string, position: string, changes: Mobi
   };
 }
 
-export async function device(transport: DatabaseTransport, driver: SqlDriver = nodeSql) {
+export async function device(
+  transport: DatabaseTransport,
+  driver: SqlDriver = nodeSql,
+  options: { catalog?: MobileCatalogEntry[]; propertyCommands?: boolean; cellDraft?: () => CellDraftSlot; canRead?: () => boolean } = {},
+) {
   const root = await mkdtemp(join(tmpdir(), "nibloft-database-"));
   const manager = new ReplicaManager(driver, nodeFiles(root));
   const replica = await manager.open(testIdentity);
-  const catalog: MobileCatalogEntry[] = [{ ...sidebar, hidden: [] }];
+  const catalog: MobileCatalogEntry[] = [{ ...sidebar, hidden: [] }, ...(options.catalog ?? [])];
   await replaceCatalog(replica, session, { incarnation: generation, seq: "0", proof: "0".repeat(43), frameCount: catalog.length }, catalog, at);
   const syncTransport: SyncTransport = {
+    supportsPropertyCommands: () => options.propertyCommands === true,
     session: async () => session,
     snapshot: async () => {
       throw new Error("No simulated catalog transport");
@@ -199,7 +205,14 @@ export async function device(transport: DatabaseTransport, driver: SqlDriver = n
     randomBytes,
     digest: async (value) => createHash("sha256").update(value).digest(),
   });
-  const model = new DatabaseModel(replica, { accountId: testIdentity.accountId, sync, transport, now: () => now });
+  const model = new DatabaseModel(replica, {
+    accountId: testIdentity.accountId,
+    sync,
+    transport,
+    now: () => now,
+    cellDraft: options.cellDraft,
+    canRead: options.canRead,
+  });
   return {
     model,
     replica,
