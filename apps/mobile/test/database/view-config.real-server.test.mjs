@@ -11,6 +11,7 @@ import { SyncEngine } from "../../src/sync";
 import { readOutbox } from "../../src/sync/outbox";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
+import { advanceCatalogWindow } from "../fixtures/catalog-clock.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 const cleanup = [];
@@ -210,6 +211,7 @@ it("keeps an inherited placement independent and refuses its queued edit when th
   expect(await f.model.refresh(linked)).toBe("current");
   await f.model.changeView(linked, { kind: "update", id: placementId, patch: { name: "Locked edit" } });
   ok(await f.browser.patch("/api/pages/" + owner.pageId, { locked: true }));
+  advanceCatalogWindow();
   expect(await f.engine.sync()).toEqual({ phase: "idle" });
   expect(await f.engine.readNotSent()).toMatchObject([{ reason: "locked" }]);
   expect((await f.read(linked)).canConfigureViews).toBe(false);

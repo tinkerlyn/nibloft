@@ -347,8 +347,9 @@ it("validates the page size, requires a device, expires old snapshots and retain
   expect((await request(headers, 0)).statusCode).toBe(400);
   expect((await request(headers, 1, "bad")).statusCode).toBe(400);
   const first = await batch(headers, 1);
+  const through = app.db.$client.prepare("SELECT seq FROM mobile_catalog_clock").pluck().get();
   const id = await admin.createPage(space, "After the watermark");
-  expect(app.db.$client.prepare("SELECT entity, entity_id FROM mobile_catalog_changes WHERE seq > ? ORDER BY seq").all(first.watermark.seq)).toContainEqual({
+  expect(app.db.$client.prepare("SELECT entity, entity_id FROM mobile_catalog_changes WHERE seq > ? ORDER BY seq").all(through)).toContainEqual({
     entity: "page",
     entity_id: id,
   });
@@ -400,11 +401,16 @@ it("accepts only issued cursor positions and keeps another account's live cursor
   const other = await catalogMember(app, admin, "Other");
   const devices = [await signIn(other), await signIn(other), await signIn(other)];
   const otherFirst = await batch(devices[0]!, 1);
-  for (let i = 1; i < 8; i++) await batch(devices[Math.floor(i / 3)]!, 1);
+  const otherSpace = await other.personalWorkspace();
+  for (let i = 1; i < 8; i++) {
+    await other.createPage(otherSpace, `New revision ${i}`);
+    await batch(devices[Math.floor(i / 3)]!, 1);
+  }
   const refusedAccount = await request(devices[2]!, 1);
   expect(refusedAccount.statusCode).toBe(429);
   expect(refusedAccount.headers["retry-after"]).toMatch(/^[1-9]\d*$/);
-  // A fourth start on the first device can replace its own oldest snapshot.
+  // A fourth distinct snapshot on the first device replaces its oldest.
+  await other.createPage(otherSpace, "One more revision");
   await batch(devices[0]!, 1);
   await assertReset(devices[0]!, otherFirst.nextCursor, "snapshot_unavailable");
 
@@ -548,19 +554,45 @@ it("reauthorizes a frozen referenced row even if its last reference is removed b
   expect((await member.get(`/api/pages/${row}`)).statusCode).toBe(404);
 });
 
-it("resets a continuation if the journal prunes past its watermark", async () => {
-  const personal = await admin.personalWorkspace();
-  await admin.createPage(personal, "Page");
-  const headers = await signIn(admin);
+it("keeps a frozen snapshot after unrelated pruning and still detects a pruned revoke-and-regrant", async () => {
+  const f = await catalogFixture(app, admin);
+  const headers = await signIn(f.guest);
+  const userId = await f.guest.id();
   const first = await batch(headers, 1);
+  const expected = await batch(headers, 1, first.nextCursor);
   const sqlite = app.db.$client;
-  const insert = sqlite.prepare("INSERT INTO mobile_catalog_changes(entity, entity_id) VALUES ('page', 'bulk-import')");
-  sqlite.transaction(() => {
-    for (let i = 0; i < 201_000; i++) insert.run();
-  })();
+  const prune = sqlite.prepare(`
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 201000)
+    INSERT INTO mobile_catalog_changes(entity, entity_id, scope_id, structural) SELECT 'page', ?, ?, 0 FROM n
+  `);
+  const through = sqlite.prepare<[], string>("SELECT seq FROM mobile_catalog_clock").pluck().get()!;
+  prune.run(f.hidden, f.outside);
   const stats = sqlite.prepare<[], { floor: number; n: number }>("SELECT min(seq) - 1 AS floor, count(*) AS n FROM mobile_catalog_changes").get()!;
-  expect(BigInt(stats.floor)).toBeGreaterThan(BigInt(first.watermark.seq));
+  expect(BigInt(stats.floor)).toBeGreaterThan(BigInt(through));
   expect(stats.n).toBeGreaterThanOrEqual(200_000);
   expect(stats.n).toBeLessThan(201_000);
-  await assertReset(headers, first.nextCursor, "snapshot_unavailable");
+  expect(await batch(headers, 1, first.nextCursor)).toEqual(expected);
+  ok(await admin.delete(`/api/pages/${f.shared}/shares/${userId}`));
+  ok(await admin.put(`/api/pages/${f.shared}/shares`, { userId, role: "viewer" }));
+  prune.run(f.hidden, f.outside);
+  await assertReset(headers, first.nextCursor);
+});
+
+it.each(["lifecycle", "hierarchy"] as const)("reauthorizes snapshot %s after the relevant journal entry is pruned", async (mode) => {
+  const reader = await catalogMember(app, admin, "Reader");
+  const space = await reader.personalWorkspace();
+  const hidden = await admin.personalWorkspace();
+  const id = await reader.createPage(space, "Frozen page");
+  const auth = await signIn(reader);
+  const query = `?limit=1${mode === "lifecycle" ? "&sidebarVersion=1" : ""}`;
+  const first = mobileCatalogSnapshotSchema.parse(ok(await anon.request("GET", PATH + query, undefined, auth)));
+  expect(first.nextCursor).toBeTruthy();
+  const sqlite = app.db.$client;
+  if (mode === "lifecycle") sqlite.prepare("UPDATE pages SET deleted_at = ? WHERE id = ?").run(Date.now(), id);
+  else sqlite.prepare("UPDATE pages SET workspace_id = ?, parent_id = NULL WHERE id = ?").run(hidden, id);
+  sqlite.exec(`INSERT INTO mobile_catalog_changes(entity, entity_id) VALUES ('recent', 'ambient'), ('recent', 'ambient');
+    DELETE FROM mobile_catalog_changes WHERE seq < (SELECT max(seq) FROM mobile_catalog_changes)`);
+  const next = await anon.request("GET", `${PATH}${query}&cursor=${first.nextCursor}`, undefined, auth);
+  expect(next.statusCode).toBe(409);
+  expect(next.json()).toMatchObject({ reason: "grants_changed" });
 });

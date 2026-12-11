@@ -25,7 +25,7 @@ export function libraryMetadataBindings(db: Db, user: MobilePrincipal["user"]) {
   };
 }
 
-type AuthorProof = { digest: string; actors: string; spaces: string; metadataRevision: string; metadataSeq: string };
+export type AuthorProof = { digest: string; actors: string; spaces: string; metadataRevision: string; metadataSeq: string };
 type Principal = MobilePrincipal;
 
 export function libraryMetadataCheckpoints(db: Db) {
@@ -74,27 +74,28 @@ export function libraryMetadataCheckpoints(db: Db) {
     )
     .pluck();
   const possible = sql
-    .prepare<{ since: string; metadataSeq: string; userId: string; actors: string; spaces: string }, number>(
+    .prepare<{ since: string; metadataSeq: string; userId: string; actors: string; spaces: string; guest: number }, number>(
       `
     WITH actors(id) AS MATERIALIZED (SELECT value FROM json_each(@actors) UNION SELECT @userId),
-      spaces(id) AS MATERIALIZED (SELECT value FROM json_each(@spaces))
+      spaces(id) AS MATERIALIZED (SELECT value FROM json_each(@spaces)),
+    guest_ancestors(id) AS (
+      SELECT page_id FROM page_permissions WHERE user_id = @userId AND @guest
+      UNION SELECT p.parent_id FROM guest_ancestors a JOIN pages p ON p.id = a.id WHERE p.parent_id IS NOT NULL
+    )
     SELECT EXISTS (SELECT 1 FROM mobile_catalog_changes c WHERE c.seq > @since AND (
       -- Cascaded grant deletion is also covered by the page delete below.
       (c.entity IN ('user_grants', 'user_page_grant_delete') AND c.entity_id IN (SELECT id FROM actors))
       OR (c.entity IN ('group_grants', 'group_page_grant_delete') AND EXISTS (
         SELECT 1 FROM group_members gm WHERE gm.group_id = c.entity_id AND gm.user_id IN (SELECT id FROM actors)
       ))
-      OR (c.entity IN ('page_move', 'page_delete') AND (
+      OR (c.entity IN ('page_move', 'page_delete') AND c.entity_id IN (SELECT id FROM guest_ancestors))
+      OR (NOT @guest AND c.entity = 'page_move' AND c.scope_id IS NOT c.previous_scope_id AND (
         c.scope_id IN (SELECT id FROM spaces) OR c.previous_scope_id IN (SELECT id FROM spaces)
-      ))
+      ) AND EXISTS (SELECT 1 FROM effective_page_permissions p
+        WHERE p.page_id = c.entity_id AND p.user_id IN (SELECT id FROM actors)))
     )) OR EXISTS (SELECT 1 FROM mobile_library_metadata_changes c WHERE c.seq > @metadataSeq AND (
       (c.entity = 'library_identity' AND c.entity_id IN (SELECT id FROM actors))
-      OR (c.entity = 'library_directory_page' AND EXISTS (
-        WITH RECURSIVE ancestors(id) AS (
-          SELECT page_id FROM effective_page_permissions WHERE user_id = @userId
-          UNION SELECT p.parent_id FROM ancestors a JOIN pages p ON p.id = a.id WHERE p.parent_id IS NOT NULL
-        ) SELECT 1 FROM ancestors WHERE id = c.entity_id
-      ))
+      OR (c.entity = 'library_directory_page' AND c.entity_id IN (SELECT id FROM guest_ancestors))
     ))
   `,
     )
@@ -119,6 +120,8 @@ export function libraryMetadataCheckpoints(db: Db) {
     };
   }
 
+  const possiblyChanged = (user: Principal["user"], since: string, checkpoint: AuthorProof) =>
+    possible.get({ userId: user.id, guest: Number(user.role === "guest"), since, ...checkpoint }) === 1;
   return {
     proof,
     sequence: () => sequence.get()!,
@@ -129,8 +132,9 @@ export function libraryMetadataCheckpoints(db: Db) {
       save.run({ session, projection, ...mark, ...value });
       trim.run({ session, projection });
     },
-    changed(user: Principal["user"], since: string, checkpoint: AuthorProof) {
-      if (!possible.get({ userId: user.id, since, ...checkpoint })) return false;
+    possible: possiblyChanged,
+    changed(user: Principal["user"], since: string, checkpoint: AuthorProof, gap = false) {
+      if (!gap && !possiblyChanged(user, since, checkpoint)) return false;
       stage.run({ ...catalogBindings(user), snapshotId: "" });
       try {
         return proof(user).digest !== checkpoint.digest;

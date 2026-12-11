@@ -12,6 +12,7 @@ import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
+import { advanceCatalogWindow } from "../fixtures/catalog-clock.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 const cleanup = [];
@@ -558,6 +559,7 @@ it("keeps a new thread draft recoverable when comment rights are lost and allows
   expect(held).toMatchObject([{ reason: "access_changed", command: { payload: { id, body: "Draft to retry" } } }]);
   await expect(f.engine.resubmitNotSent(held[0].id)).rejects.toThrow("unavailable");
   json(await f.share("commenter"));
+  advanceCatalogWindow();
   await f.engine.sync();
   await f.engine.resubmitNotSent(held[0].id);
   expect(await f.engine.sync()).toEqual({ phase: "idle" });

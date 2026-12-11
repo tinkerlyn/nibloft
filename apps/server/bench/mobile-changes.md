@@ -65,3 +65,38 @@ The reorder uses 1,000 siblings ranked after the other pages. The subtree worklo
 | 50,000 | Drop a group, losing 10,000 pages | 610.10 | 610.92 | 1 | 0 | 10,000 | 8,711 |
 
 The larger group loss now returns one removal mask. Surviving workspace frame keys stay stable, so the batch fits without a reset.
+
+
+## Reader-local positions
+
+Run `pnpm --filter @nibloft/server exec tsx bench/mobile-catalog-positions.ts` with Node 22. The on-disk fixture has 100,000 pages and 5,000 readable pages, spanning a member space and a shared subtree. Each of 100 timed polls follows 100 title edits and 10 moves on unreadable pages. Times include authentication, the SQLite transaction and response serialization through Fastify injection. They exclude writes and network transport. Both runs used a shared Apple M3 Pro with Node 22.23.5. The second ran during the server test suite.
+
+| Run | Projection | Poll median | Poll p95 | First poll after an unchecked, pruned burst of 201,000 private events |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Plain | 9.22 ms | 20.99 ms | 84.34 ms |
+| 1 | Metadata, sidebar and extended revisions | 18.25 ms | 31.33 ms | 161.47 ms |
+| 2 | Plain | 21.23 ms | 112.01 ms | 1,607.44 ms |
+| 2 | Metadata, sidebar and extended revisions | 94.21 ms | 171.57 ms | 1,455.07 ms |
+
+The steady-state polls each used an account/projection head lookup, a probe of the new journal span and up to one checkpoint update. They staged zero catalog projections and returned byte-identical bodies. Each pruned burst required one live projection to verify the gap and returned the same body. A possible readable change also verifies the live projection. Only a changed projection needs the client’s baseline. The server keeps at most 64 position records per account and projection, along with Library’s author checkpoint data where applicable.
+
+
+## PR #353 review benchmarks
+
+Node 22.23.5 on a shared Apple M3 Pro. Each cell reports median wall milliseconds as `main / original PR / fix`. Main is `8de982b9`. The original PR head is `79ff4208`. The reviewer’s first benchmark sampled 60 quiet polls, 60 polls after 110 private writes, eight after 10,000 private writes and eight visible rename handshakes per reader. The visible loop reuses its original watermark, so a first poll can already have an observed reader position to compare against. For 50,000 pages the fix’s slowest first poll in that sequence took 454.69 ms. The focused regression counts projection work through the probe and baseline request.
+
+| Readable pages | Quiet | After 110 private writes | After 10,000 private writes | Visible first poll | With baseline |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 1.59 / 1.68 / 3.18 | 2.94 / 3.20 / 3.48 | 10.09 / 15.84 / 19.54 | 2.41 / 29.26 / 1.81 | 27.99 / 19.77 / 34.42 |
+| 1000 | 0.90 / 1.07 / 1.00 | 2.62 / 3.18 / 2.93 | 20.24 / 16.07 / 27.01 | 3.37 / 39.23 / 1.86 | 40.18 / 33.57 / 50.26 |
+| 50000 | 0.89 / 0.97 / 0.90 | 2.83 / 2.94 / 2.72 | 20.39 / 20.50 / 15.65 | 8.24 / 796.66 / 7.51 | 631.18 / 1150.99 / 754.80 |
+
+The second benchmark uses the same watermark across 20 rapid visit-and-poll requests per mode. The Trash sample is 40 continuation pages with 50 rows each from 20,000 trashed pages.
+
+| Measurement | Main | Original PR | Fix |
+| --- | ---: | ---: | ---: |
+| 20 visit polls, no baseline, total | 117 ms | 12,663 ms | 618 ms |
+| 20 visit polls, with baseline, total | 10,528 ms | 20,155 ms | 201 ms |
+| Trash continuation, median | 1.2 ms | 21.0 ms | 0.9 ms |
+
+Both earlier versions returned 10 successful comparisons and 10 `429` responses during the baseline burst. All 20 baseline polls in the fixed run landed inside the two-second window and returned the quiet response. The focused test advances past that window, requires the baseline and verifies that the subsequent response applies the visible change without a second projection. The original reviewer measured 95 ms versus 13.7 s for the no-baseline burst, and 7.3 s versus 23.0 s for the baseline burst. Shared-machine wall time varies with contention.

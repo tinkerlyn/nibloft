@@ -1,3 +1,4 @@
+import { CATALOG_DIGEST_INTERVAL_MS } from "../src/mobile/changes/store.js";
 // REVIEW_SEEDS=2000-2299 REVIEW_STEPS=100 pnpm exec vitest run test/mobile-changes-property
 import { appendFileSync } from "node:fs";
 import type { FastifyInstance } from "fastify";
@@ -409,7 +410,7 @@ it.each(seeds())(
       tick(7_000);
       replicas.push(await snap(i, 50));
     }
-    const stats = { reads: 0, pages: 0, removes: 0, batchChanged: 0, abandoned: 0, continuedPastUnrelated: 0, resets: {} as Record<string, number>, ops: 0 };
+    const stats = { reads: 0, pages: 0, removes: 0, batchChanged: 0, abandoned: 0, resets: {} as Record<string, number>, ops: 0 };
     const log: string[] = [];
 
     function checkLeak(i: number, body: string, ctx: string) {
@@ -433,6 +434,7 @@ it.each(seeds())(
     const debugBodies: string[] = [];
     async function post(i: number, input: MobileCatalogChangesInput) {
       if (input.baseline !== undefined) tick(7_000);
+      else tick(CATALOG_DIGEST_INTERVAL_MS);
       let res = await anon.post(changesPath, input, headers[i]);
       if (res.statusCode === 401 && res.json().error === "access_token_expired") {
         await refresh(i);
@@ -476,6 +478,7 @@ it.each(seeds())(
       const ctx = `seed ${seed} step ${stats.ops} caller ${names[i]}`;
       for (let attempt = 0; attempt < 6; attempt++) {
         const replica = replicas[i]!;
+        const beforeScan = process.env.REVIEW_DEBUG ? sqlite.prepare("SELECT seq FROM mobile_catalog_clock").pluck().get() : undefined;
         let input: MobileCatalogChangesInput = {
           fingerprintVersion: MOBILE_CATALOG_FINGERPRINT_VERSION,
           watermark: replica.watermark,
@@ -542,10 +545,8 @@ it.each(seeds())(
         if (done) {
           stats.reads++;
           const fresh = await snap(i, 50 + roll(400));
-          // A batch that continued past unrelated events ends at its target; the fresh projection must still match.
-          expect(replicas[i]!.watermark.incarnation, `${ctx}: incarnation`).toBe(fresh.watermark.incarnation);
-          expect(BigInt(replicas[i]!.watermark.seq) <= BigInt(fresh.watermark.seq), `${ctx}: watermark ahead`).toBe(true);
-          if (replicas[i]!.watermark.seq !== fresh.watermark.seq) stats.continuedPastUnrelated++;
+          // Catch-up and a fresh snapshot of the same view identify the same reader position.
+          expect(replicas[i]!.watermark, `${ctx}: watermark`).toEqual(fresh.watermark);
           if (process.env.REVIEW_DEBUG && JSON.stringify(ordered(replicas[i]!.entries)) !== JSON.stringify(ordered(fresh.entries))) {
             const freshIds = new Set(fresh.entries.map((e) => JSON.stringify(e)));
             const extra = replicas[i]!.entries.filter((e) => !freshIds.has(JSON.stringify(e)));
@@ -579,10 +580,7 @@ it.each(seeds())(
                   JSON.stringify(sqlite.prepare("SELECT * FROM effective_workspace_members WHERE user_id = ?").all(callerIds[i])),
                 );
               }
-            console.log(
-              "DEBUG events",
-              JSON.stringify(sqlite.prepare("SELECT * FROM mobile_catalog_changes WHERE seq > ? ORDER BY seq").all(replica.watermark.seq)),
-            );
+            console.log("DEBUG events", JSON.stringify(sqlite.prepare("SELECT * FROM mobile_catalog_changes WHERE seq > ? ORDER BY seq").all(beforeScan)));
           }
           expect(ordered(replicas[i]!.entries), `${ctx}: entries (ops: ${log.slice(-12).join(",")})`).toEqual(ordered(fresh.entries));
           if (roll(3) === 0) await checkOrder(i, ctx);

@@ -198,7 +198,7 @@ it("retracts a group-only shared page after permanent delete removes its group g
   expect(ordered(entries)).toEqual(ordered((await snapshot(anon, auth)).entries));
 });
 
-it("treats a guest policy change as relevant across a policy toggle", async () => {
+it("keeps the applied guest position when a low-level policy toggle leaves authorization unchanged", async () => {
   const f = await catalogFixture(app, admin);
   const auth = await device(f.guest);
   const base = await snapshot(anon, auth);
@@ -209,7 +209,7 @@ it("treats a guest policy change as relevant across a policy toggle", async () =
     UPDATE instance_settings SET config = json_set(config, '$.allowGuests', json('true')) WHERE id = 'default';
   `);
   const response = await anon.post(changesPath, { fingerprintVersion: 1, watermark: base.watermark }, auth);
-  expect(response.json().reason).toBe("baseline_required");
+  expect(ok(response)).toMatchObject({ changes: [], more: false, watermark: base.watermark });
 });
 
 it("follows a shared parent's grant to a sibling reorder with no direct child grant", async () => {

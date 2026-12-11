@@ -69,7 +69,10 @@ export const mobileArea: MobileArea = {
       },
       async (req, reply) => {
         const { cursor, limit, sidebarVersion, libraryMetadata, extendedRevisions } = parseBody(mobileCatalogSnapshotQuery, req.query);
-        if (!cursor) await startLimit.call(app, req, reply);
+        if (!cursor) {
+          await startLimit.call(app, req, reply);
+          reply.removeHeader("x-ratelimit-limit").removeHeader("x-ratelimit-remaining").removeHeader("x-ratelimit-reset");
+        }
         let result;
         try {
           if (libraryMetadata) flushMetadata();
@@ -122,7 +125,7 @@ export const mobileArea: MobileArea = {
         const query = parseBody(mobileCatalogTrashQuery, req.query);
         return app.db.transaction((tx) => {
           recheckMobileAccess(tx, req);
-          return trash.page(req.mobilePrincipal!, clock.get()!, query);
+          return trash.page(req.mobilePrincipal!, query);
         });
       },
     );

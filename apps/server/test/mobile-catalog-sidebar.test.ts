@@ -4,7 +4,7 @@ import { mobileCatalogChangesSchema, mobileCatalogEntrySchema, mobileCatalogRevi
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { catalogGuest, catalogMember, ok } from "./fixtures/mobile-catalog.js";
-import { applyChanges, baselineOf, changesPath, snapshotPath } from "./fixtures/mobile-changes.js";
+import { advanceCatalogDigestWindow, applyChanges, baselineOf, changesPath, snapshotPath } from "./fixtures/mobile-changes.js";
 import { catalogRevisionQuery } from "../src/mobile/catalog/revisions.js";
 import { catalogChangesPageBytes } from "../src/mobile/changes/reconcile.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
@@ -54,6 +54,7 @@ beforeEach(async () => {
   workspace = await admin.personalWorkspace();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await app.close();
   app.db.$client.close();
 });
@@ -177,6 +178,7 @@ it("replicates lock and unlock to a second device using the browser's write role
   expect(lock.changes).toContainEqual(expect.objectContaining({ type: "upsert", entry: expect.objectContaining({ id, locked: true }) }));
   expect((await snapshot(ownerDevice)).entries).toContainEqual(expect.objectContaining({ type: "page", id, locked: true }));
   ok(await admin.patch(`/api/pages/${id}`, { locked: false }));
+  advanceCatalogDigestWindow();
   const unlock = await pull(headers, { ...initial, watermark: lock.watermark!, entries: applyChanges(initial.entries, lock.changes) });
   expect(unlock.changes).toContainEqual(expect.objectContaining({ type: "upsert", entry: expect.objectContaining({ id, locked: false }) }));
 });

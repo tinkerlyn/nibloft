@@ -12,9 +12,10 @@ import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { assertMobileGeneration } from "../src/mobile/changes/index.js";
+import { readerCatalogSecrets } from "../src/mobile/catalog/positions.js";
 import { catalogWatermarks } from "../src/mobile/changes/watermark.js";
 import { catalogFixture, catalogMember, ok } from "./fixtures/mobile-catalog.js";
-import { applyChanges, baselineOf, changesPath, ordered, pull, snapshot, type Replica } from "./fixtures/mobile-changes.js";
+import { advanceCatalogDigestWindow, applyChanges, baselineOf, changesPath, ordered, pull, snapshot, type Replica } from "./fixtures/mobile-changes.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -60,6 +61,7 @@ it("retracts a moved subtree, a deleted group's scope and an unshared ancestor b
   let groupBase = await snapshot(anon, grouped);
   let guestBase = await snapshot(anon, guest);
   const expectRetractions = async (base: Replica, auth: Record<string, string>, lost: string[]) => {
+    advanceCatalogDigestWindow();
     const delta = await pull(anon, auth, base, () => 1);
     expect(delta.changes[0]?.type).toBe("remove");
     expect(delta.responses.join("")).not.toContain("Hidden ancestor");
@@ -97,7 +99,7 @@ it("reports each reset reason, including a batch that exceeds its frame budget",
   const base = await snapshot(anon, auth);
   const { watermark } = base;
   const sqlite = app.db.$client;
-  const sign = catalogWatermarks(app.config.appSecret);
+  const sign = catalogWatermarks(readerCatalogSecrets(app.config.appSecret)[0]!);
   const userId = await admin.id();
   expect(reset(await post({ watermark: sign.issue(userId, { ...watermark, incarnation: "e".repeat(32) }, watermark.frameCount) }, auth))).toMatchObject({
     reason: "generation_changed",
@@ -120,10 +122,9 @@ it("reports each reset reason, including a batch that exceeds its frame budget",
   const large = await post({ watermark, baseline: baselineOf(base.entries), limit: 1 }, auth);
   expect(reset(large).reason).toBe("change_too_large");
   expect(large.body).not.toContain("Private new page");
-  sqlite.prepare("DELETE FROM mobile_catalog_changes WHERE seq <= ?").run(BigInt(watermark.seq) + 1n);
-  expect(reset(await post({ watermark }, auth)).reason).toBe("cursor_pruned");
-  const floor = (BigInt(watermark.seq) + 1n).toString();
-  expect((await post({ watermark: { ...watermark, seq: floor } }, auth)).statusCode).toBe(400);
+  const altered = (BigInt(watermark.seq) + 1n).toString();
+  expect((await post({ watermark: { ...watermark, seq: altered } }, auth)).statusCode).toBe(400);
+  expect((await post({ watermark: { ...watermark, frameCount: watermark.frameCount + 1 } }, auth)).statusCode).toBe(400);
 });
 
 it("authenticates completed and pending cursors and treats their positions as opaque", async () => {
@@ -171,6 +172,7 @@ it("pages past another account's visit and restarts from the applied cursor afte
   const interrupted = await post({ cursor: second.cursor }, auth);
   expect(retry(interrupted).reason).toBe("batch_changed");
   expect(interrupted.body).not.toContain("Shared child renamed");
+  advanceCatalogDigestWindow();
   const final = parse(await post({ ...request, limit: 500 }, auth));
   expect(final.more).toBe(false);
   expect(final.changes[0]?.type).toBe("remove");

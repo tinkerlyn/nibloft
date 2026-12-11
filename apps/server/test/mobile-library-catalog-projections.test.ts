@@ -8,12 +8,12 @@ import {
   type MobileCatalogChanges,
   type MobileCatalogSnapshot,
 } from "@nibloft/shared";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { pagePermissions, pages, users } from "../src/db/schema.js";
 import { libraryMetadataPublisher } from "../src/mobile/library/metadata.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
-import { catalogGuest, catalogMember } from "./fixtures/mobile-catalog.js";
-import { applyChanges, baselineOf, ordered } from "./fixtures/mobile-changes.js";
+import { catalogGuest, catalogMember, catalogSpace } from "./fixtures/mobile-catalog.js";
+import { advanceCatalogDigestWindow, applyChanges, baselineOf, ordered } from "./fixtures/mobile-changes.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
 const prefix = "/api/mobile/v1/catalog";
@@ -97,6 +97,10 @@ it("completes separate and combined Library metadata and S19 revision deltas for
   expect(publish()).toBeGreaterThan(0);
 
   const firstRevisions = mobileCatalogChangesSchema.parse(json(await changes(auth, fields(beforeRevisions, revisions))));
+  advanceCatalogDigestWindow();
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
   const firstNames = mobileCatalogChangesSchema.parse(json(await changes(auth, fields(beforeNames, names, 1))));
   const firstBoth = mobileCatalogChangesSchema.parse(json(await changes(auth, fields(beforeBoth, both, 1))));
   expect(firstNames.more).toBe(true);
@@ -264,4 +268,87 @@ it("keeps a metadata cursor usable after an S19 upgrade that found no changes", 
 
   json(await changes(auth, { ...next, cursor: upgraded.cursor, baseline }));
   json(await changes(auth, { ...next, watermark: upgraded.watermark, baseline }));
+});
+
+it("uses the signed metadata revision to catch up a second device at the same sequence", async () => {
+  const space = await admin.personalWorkspace();
+  const page = await admin.createPage(space, "Multiple Library revisions");
+  const firstDevice = await signIn(admin);
+  const secondDevice = await signIn(admin);
+  const before = await snapshot(secondDevice);
+  editBody(page, "Different Library body", await admin.id());
+  expect(publish()).toBe(1);
+  const latest = await snapshot(firstDevice);
+  expect(before.watermark.seq).toBe(latest.watermark.seq);
+  expect(before.watermark.metadataRevision).not.toBe(latest.watermark.metadataRevision);
+  expect(json(await changes(secondDevice, { ...metadata, watermark: before.watermark }), 409)).toMatchObject({ reason: "baseline_required" });
+  const delta = mobileCatalogChangesSchema.parse(json(await changes(secondDevice, fields(before))));
+  expect(delta.watermark).toEqual(latest.watermark);
+  expect(ordered(applyChanges(before.entries, delta.changes))).toEqual(ordered(latest.entries));
+});
+
+it("upgrades a signed non-extended watermark and continues from its new proof", async () => {
+  const auth = await signIn(admin);
+  await admin.createPage(await admin.personalWorkspace(), "Page");
+  const old = { ...metadata, sidebarVersion: 2 as const };
+  const before = await snapshot(auth, old);
+  const extended = { ...old, extendedRevisions: true };
+  const upgraded = mobileCatalogChangesSchema.parse(json(await changes(auth, { ...extended, watermark: before.watermark })));
+  expect(upgraded.changes).toEqual([]);
+  expect(upgraded.watermark?.seq).toBe(before.watermark.seq);
+  expect(upgraded.watermark?.proof).not.toBe(before.watermark.proof);
+  expect(json(await changes(auth, { ...extended, cursor: upgraded.cursor }))).toEqual(upgraded);
+});
+
+const metadataSnapshotPath = `${prefix}/snapshot?libraryMetadata=1&limit=1`;
+async function readFrozenMetadata(auth: Auth) {
+  const initial = mobileCatalogSnapshotSchema.parse(json(await anon.request("GET", metadataSnapshotPath, undefined, auth)));
+  return () => anon.request("GET", `${metadataSnapshotPath}&cursor=${initial.nextCursor!}`, undefined, auth);
+}
+
+it("rechecks the guest's author directory when an unreadable ancestor moves", async () => {
+  const writer = await catalogMember(app, admin, "Writer");
+  const writerId = await writer.id();
+  const space = await admin.personalWorkspace();
+  const branch = await admin.createPage(space, "Private old root");
+  const other = await admin.createPage(space, "Private new root");
+  const ancestor = await admin.createPage(space, "Unreadable ancestor", branch);
+  const page = await admin.createPage(space, "Shared", ancestor);
+  const guest = await catalogGuest(app, admin, page);
+  json(await admin.put(`/api/pages/${branch}/shares`, { userId: writerId, role: "viewer" }));
+  editBody(page, "Guest sees writer label initially", writerId);
+  publish();
+  const auth = await signIn(guest);
+  expect(libraryOf(await snapshot(auth), page)?.updatedByName).toBe("Writer");
+  const continueSnapshot = await readFrozenMetadata(auth);
+  app.db.$client.prepare("UPDATE pages SET parent_id = ? WHERE id = ?").run(other, ancestor);
+  expect(json(await continueSnapshot(), 409)).toMatchObject({ reason: "grants_changed" });
+  expect(libraryOf(await snapshot(auth), page)?.updatedByName).toBeNull();
+});
+
+it.each([false, true])("rechecks author names after an off-catalog cross-space move, pruned = %s", async (pruned) => {
+  const writer = await catalogMember(app, admin, "Writer");
+  const reader = await catalogMember(app, admin, "Reader");
+  const space = await catalogSpace(admin, "Shared workspace");
+  const hidden = await admin.personalWorkspace();
+  const writerId = await writer.id();
+  const readerId = await reader.id();
+  json(await admin.put(`/api/workspaces/${space}/members`, { userId: readerId, role: "viewer" }));
+  const page = await admin.createPage(space, "Visible page with a known editor");
+  const writerShare = "off-catalog-row";
+  app.db.$client.prepare("INSERT INTO pages (id, workspace_id, title, kind) VALUES (?, ?, 'Writer share', 'row')").run(writerShare, space);
+  json(await admin.put(`/api/pages/${writerShare}/shares`, { userId: writerId, role: "viewer" }));
+  editBody(page, "Edited by writer", writerId);
+  publish();
+  const auth = await signIn(reader);
+  expect(libraryOf(await snapshot(auth), page)?.updatedByName).toBe("Writer");
+  const continueSnapshot = await readFrozenMetadata(auth);
+  const sqlite = app.db.$client;
+  sqlite.prepare("UPDATE pages SET workspace_id = ?, parent_id = NULL WHERE id = ?").run(hidden, writerShare);
+  if (pruned) {
+    sqlite.exec(`INSERT INTO mobile_catalog_changes(entity, entity_id) VALUES ('recent', 'ambient'), ('recent', 'ambient');
+      DELETE FROM mobile_catalog_changes WHERE seq < (SELECT max(seq) FROM mobile_catalog_changes)`);
+  }
+  expect(json(await continueSnapshot(), 409)).toMatchObject({ reason: "grants_changed" });
+  expect(libraryOf(await snapshot(auth), page)?.updatedByName).toBeNull();
 });

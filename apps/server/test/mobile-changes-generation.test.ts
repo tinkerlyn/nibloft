@@ -10,7 +10,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
-import { baselineOf, pull, snapshot, changesPath, snapshotPath } from "./fixtures/mobile-changes.js";
+import { advanceCatalogDigestWindow, baselineOf, pull, snapshot, changesPath, snapshotPath } from "./fixtures/mobile-changes.js";
 import { Client, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -205,13 +205,18 @@ it("keeps returning a retryable 503 and preserves snapshot and delta state throu
       expect(mobileCatalogCheckpointUnavailableSchema.parse(result.json()).error).toBe("catalog_checkpoint_unavailable");
     }
     expectUnavailable(await client.request("GET", snapshotPath, undefined, auth));
-    for (let i = 0; i < 11; i++) expectUnavailable(await delta());
+    for (let i = 0; i < 11; i++) {
+      advanceCatalogDigestWindow();
+      expectUnavailable(await delta());
+    }
+    advanceCatalogDigestWindow();
     expectUnavailable(await delta(1));
     expect(count.get()).toBe(before);
     expect(fs.readFileSync(sidecar, "utf8")).toBe(previous);
     expect(fs.readdirSync(dir).filter((entry) => entry.endsWith(".part"))).toEqual([]);
     expect(warn.mock.calls.filter(([line]) => String(line).includes("ENOSPC"))).toHaveLength(1);
     fault.mockRestore();
+    advanceCatalogDigestWindow();
     const recovered = await pull(client, auth, base, () => 1);
     expect(recovered.watermark.incarnation).toBe(base.watermark.incarnation);
     expect(recovered.changes).toHaveLength(2);

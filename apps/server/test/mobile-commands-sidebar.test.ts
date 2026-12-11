@@ -20,7 +20,7 @@ import { PrepareSidebarCommand, prepareSidebarCommand } from "../src/mobile/comm
 import { listDescendants } from "../src/pages.js";
 import { linkDuplicate } from "../src/sidebar-actions.js";
 import { catalogGuest, catalogMember, catalogSpace } from "./fixtures/mobile-catalog.js";
-import { ordered, pull, snapshot } from "./fixtures/mobile-changes.js";
+import { advanceCatalogDigestWindow, ordered, pull, snapshot } from "./fixtures/mobile-changes.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -495,6 +495,7 @@ it("restores shared descendants, preserves other people's favourites, and moves 
   expect(replica.entries).not.toEqual(expect.arrayContaining([expect.objectContaining({ type: "page", id: child })]));
   expect(starPositions(await guest.id())).toHaveLength(1);
   await send([await fixtureCommand("page.restore", [parent], [space])]);
+  advanceCatalogDigestWindow();
   replica = await pull(anon, guestDevice, replica, () => 50);
   shared();
 

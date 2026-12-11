@@ -9,6 +9,7 @@ import { apiError } from "../../src/connection/errors";
 import { downloadWire } from "../../src/downloads/wire";
 import { SyncEngine } from "../../src/sync";
 import { fixture, hash } from "../downloads/fixtures";
+import { advanceCatalogWindow } from "../fixtures/catalog-clock.mjs";
 
 const prefix = "/api/mobile/v1";
 const mention = (pageId, title) => ({ type: "pageMention", attrs: { pageId, title } });
@@ -222,6 +223,7 @@ it("matches browser discovery for members and guest backlinks, and purges link r
     ok(await owner.put(`/api/pages/${revoked}/shares`, { userId: await browser.id(), role: "viewer" }));
     const bodyFetches = f.calls.bodies.length;
     setOffline(false);
+    advanceCatalogWindow();
     expect(await engine.signedIn()).toEqual({ phase: "idle" });
     setOffline(true);
     expect(await f.replica.read("SELECT page_id FROM discovery_links WHERE target_id = ? ORDER BY page_id", [revoked])).toEqual(

@@ -18,6 +18,7 @@ import { SyncEngine } from "../../src/sync";
 import { uuid7 } from "../../src/sync/outbox";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
+import { advanceCatalogWindow } from "../fixtures/catalog-clock.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 const roles = ["admin", "owner", "editor", "commenter", "viewer", "guest"];
@@ -164,7 +165,9 @@ it.each(roles.slice(0, -1))(
     const expected = storedOrder(userId);
     ok(await browser.post("/api/workspaces/order", { workspaceIds: before.spaces.map(({ id }) => id) }));
     if (role === "owner") client.wire.dropReply = true;
+    const started = performance.now();
     expect(await client.operation.run(client.plan(await client.engine.refreshSpaceCatalog(), team), signal)).toEqual({ notice: "saved" });
+    expect(performance.now() - started).toBeLessThan(1_500);
     expect(client.wire.count).toBe(1);
     expect(storedOrder(userId)).toEqual(expected);
     expect((await second.engine.refreshSpaceCatalog()).spaces.map(({ id }) => id)).toEqual(expected);
@@ -193,6 +196,7 @@ it("fences an open sheet when the browser changes the account’s space role", a
   const intent = ipad.plan(before, team, before.spaces[0].id === team ? 1 : -1);
   const order = storedOrder(ipad.identity.userId);
   ok(await browsers.owner.put(`/api/workspaces/${team}/members`, { userId: ipad.identity.userId, role: "editor" }));
+  advanceCatalogWindow();
   expect(await ipad.operation.run(intent, signal)).toEqual({ notice: "changed" });
   expect(ipad.wire.count).toBe(0);
   expect(storedOrder(ipad.identity.userId)).toEqual(order);
@@ -369,13 +373,16 @@ it("replays the persisted create after relaunch and applies the icon exactly onc
   ({ engine } = await ipad.relaunch());
   await expect(writeSpace(adminServices(ipad, engine), { ...change, name: "Changed after send" }, signal)).rejects.toMatchObject({ code: "locked" });
   expect(ipad.wire.writes).toHaveLength(1);
-  const { created } = await writeSpace(adminServices(ipad, engine), undefined, signal);
+  const { created, refreshed } = await writeSpace(adminServices(ipad, engine), undefined, signal);
+  expect(refreshed).toBe(true);
+  expect((await engine.readSpaceCatalog()).spaces.find(({ id }) => id === created)).toMatchObject({ name: change.name, icon: "🌊" });
   expect(ipad.wire.writes[1]).toEqual(first);
   expect(ipad.wire.writes[2]).toMatchObject({ method: "PATCH", body: '{"icon":"🌊"}' });
   expect(ipad.wire.writes[2].key).not.toBe(first.key);
   expect(db.prepare("SELECT count(*) FROM workspaces WHERE name = ?").pluck().get(change.name)).toBe(1);
   const renamed = { kind: "identity", space: created, name: "Renamed and re-iconed", icon: "🌿" };
-  await writeSpace(adminServices(ipad, engine), renamed, signal);
+  expect(await writeSpace(adminServices(ipad, engine), renamed, signal)).toMatchObject({ refreshed: true });
+  expect((await engine.readSpaceCatalog()).spaces.find(({ id }) => id === created)).toMatchObject({ name: renamed.name, icon: renamed.icon });
   expect(ok(await browsers.owner.get("/api/workspaces")).workspaces.find(({ id }) => id === created)).toMatchObject({
     name: renamed.name,
     icon: renamed.icon,

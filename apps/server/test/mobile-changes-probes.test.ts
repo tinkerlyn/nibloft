@@ -1,10 +1,10 @@
 import type { FastifyInstance } from "fastify";
 import { MOBILE_CATALOG_FINGERPRINT_VERSION } from "@nibloft/shared";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { catalogProbeCheckpoints } from "../src/mobile/changes/probes.js";
+import { readerCatalogSecrets } from "../src/mobile/catalog/positions.js";
 import { catalogWatermarks } from "../src/mobile/changes/watermark.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { catalogFixture, catalogMember, ok } from "./fixtures/mobile-catalog.js";
-import { baselineOf, changesPath, pull, snapshot } from "./fixtures/mobile-changes.js";
+import { advanceCatalogDigestWindow, baselineOf, changesPath, pull, snapshot } from "./fixtures/mobile-changes.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -28,84 +28,76 @@ const device = async (browser = admin) => bearer((await signInDevice(anon, brows
 const post = (body: object, headers: Record<string, string>) =>
   anon.post(changesPath, { fingerprintVersion: MOBILE_CATALOG_FINGERPRINT_VERSION, ...body }, headers);
 
-it("keeps polling past pruning with a durable checkpoint bound to the session, watermark and generation", async () => {
+it.each([false, true])("crosses private journal pruning and preserves catch-up for a visible edit: %s", async (visible) => {
   const f = await catalogFixture(app, admin);
   const auth = await device(f.guest);
-  const otherSession = await device(f.guest);
-  const userId = await f.guest.id();
+  const anotherSession = await device(f.guest);
   const base = await snapshot(anon, auth);
   const sqlite = app.db.$client;
-  const owner = await admin.id();
-  const produce = sqlite.prepare(`
-    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-    INSERT INTO mobile_catalog_changes (entity, entity_id, scope_id) SELECT 'recent', 'some-page', ? FROM n
-  `);
+  const through = sqlite.prepare<[], string>("SELECT seq FROM mobile_catalog_clock").pluck().get()!;
   const original = await post({ watermark: base.watermark }, auth);
   expect(original.statusCode).toBe(200);
-  const count = sqlite.prepare("SELECT count(*) FROM mobile_catalog_probe_checkpoints").pluck();
-  produce.run(255, owner);
-  expect((await post({ watermark: base.watermark }, auth)).body).toBe(original.body);
-  expect(count.get()).toBe(0);
-  produce.run(1, owner);
-  expect((await post({ watermark: base.watermark }, auth)).body).toBe(original.body);
-  expect(count.get()).toBe(1);
-
-  for (const n of [100_000, 99_744, 1_000]) {
-    produce.run(n, owner);
+  if (visible) ok(await admin.patch(`/api/pages/${f.shared}`, { title: "Visible before pruning" }));
+  sqlite
+    .prepare(
+      `
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 201000)
+    INSERT INTO mobile_catalog_changes (entity, entity_id, scope_id, structural) SELECT 'page', ?, ?, 0 FROM n
+  `,
+    )
+    .run(f.hidden, f.outside);
+  const floor = sqlite.prepare<[], string>("SELECT floor FROM mobile_catalog_clock").pluck().get()!;
+  expect(BigInt(floor)).toBeGreaterThan(BigInt(through));
+  if (visible) {
+    const result = await post({ watermark: base.watermark }, auth);
+    expect(result.json()).toMatchObject({ reason: "baseline_required" });
+    const delta = await pull(anon, anotherSession, base, () => 1);
+    const fresh = await snapshot(anon, auth);
+    expect(delta.watermark).toEqual(fresh.watermark);
+    expect(delta.entries.find((entry) => entry.type === "page" && entry.id === f.shared)).toMatchObject({ title: "Visible before pruning" });
+  } else {
     expect((await post({ watermark: base.watermark }, auth)).body).toBe(original.body);
+    const sameOtherSession = await post({ watermark: base.watermark }, anotherSession);
+    expect(sameOtherSession.statusCode).toBe(200);
+    expect(sameOtherSession.json()).toMatchObject({ changes: [], watermark: base.watermark });
+    expect((await snapshot(anon, auth)).watermark).toEqual(base.watermark);
   }
-  const clock = sqlite.prepare<[], { incarnation: string; seq: string; floor: string }>("SELECT incarnation, seq, floor FROM mobile_catalog_clock").get()!;
-  expect(BigInt(clock.floor)).toBeGreaterThan(BigInt(base.watermark.seq));
-  const sessionId = sqlite.prepare<[], string>("SELECT session_id FROM mobile_catalog_probe_checkpoints").pluck().get()!;
-  expect(catalogProbeCheckpoints(sqlite).through(sessionId, userId, base.watermark, clock.seq, clock.floor)).toBe(clock.seq);
-  expect((await post({ watermark: base.watermark }, otherSession)).json().reason).toBe("cursor_pruned");
-
-  const newGeneration = "b".repeat(32);
-  sqlite.prepare("UPDATE sync_instance SET incarnation = ?").run(newGeneration);
+  sqlite.prepare("UPDATE sync_instance SET incarnation = ?").run("b".repeat(32));
   expect((await post({ watermark: base.watermark }, auth)).json().reason).toBe("generation_changed");
-  const oldSeqNewGeneration = catalogWatermarks(app.config.appSecret).issue(userId, { ...base.watermark, incarnation: newGeneration }, base.entries.length);
-  expect((await post({ watermark: oldSeqNewGeneration }, auth)).json().reason).toBe("cursor_pruned");
-}, 120_000);
+});
 
-it.each(["other account", "same account", "unscoped"])(
-  "crosses a 201,000-visit burst only if the missed events belong to another account: %s",
-  async (missed) => {
-    const f = await catalogFixture(app, admin);
-    const auth = await device(f.guest);
-    const checkpointless = await device(f.guest);
-    const userId = await f.guest.id();
-    const owner = await admin.id();
-    const sqlite = app.db.$client;
-    const base = await snapshot(anon, auth);
-    const unchanged = (await post({ watermark: base.watermark }, auth)).body;
-    ok(await admin.patch(`/api/pages/${f.hidden}`, { title: "Hidden edit" }));
-    expect((await post({ watermark: base.watermark }, auth)).body).toBe(unchanged);
-    const count = sqlite.prepare("SELECT count(*) FROM mobile_catalog_probe_checkpoints").pluck();
-    expect(count.get()).toBe(0);
+it("keeps 64 reader positions and reconciles older signed positions using their baselines", async () => {
+  const f = await catalogFixture(app, admin);
+  const auth = await device(f.guest);
+  const old = await snapshot(anon, auth);
+  const complete = (await post({ watermark: old.watermark }, auth)).json().cursor;
+  const otherDevice = await device(f.guest);
+  const retained = app.db.$client.prepare("SELECT count(*) FROM mobile_catalog_reader_positions").pluck();
+  const now = Date.now();
+  const time = vi.spyOn(Date, "now");
+  for (let i = 1; i <= 64; i++) {
+    time.mockReturnValue(now + Math.floor(i / 8) * 61_000);
+    app.db.$client.prepare("UPDATE pages SET title = ? WHERE id = ?").run(`Visible revision ${i}`, f.shared);
+    const current = await snapshot(anon, auth);
+    expect(BigInt(current.watermark.seq)).toBe(BigInt(old.watermark.seq) + BigInt(i));
+    expect(retained.get()).toBe(Math.min(i + 1, 64));
+  }
+  const response = await post({ cursor: complete }, auth);
+  expect(response.statusCode).toBe(409);
+  expect(response.json()).toMatchObject({ error: "catalog_changes_retry", reason: "baseline_required" });
+  expect((await post({ watermark: old.watermark }, otherDevice)).json()).toMatchObject({ reason: "baseline_required" });
+  const caughtUp = await pull(anon, otherDevice, old, () => 1);
+  const fromCursor = ok(await post({ cursor: complete, baseline: baselineOf(old.entries) }, auth));
+  expect(fromCursor.watermark).toEqual(caughtUp.watermark);
+  expect(caughtUp.entries.find((entry) => entry.type === "page" && entry.id === f.shared)).toMatchObject({ title: "Visible revision 64" });
+  expect((await post({ watermark: (await snapshot(anon, auth)).watermark }, auth)).statusCode).toBe(200);
 
-    if (missed === "same account") sqlite.prepare("INSERT INTO mobile_catalog_changes(entity, entity_id, scope_id) VALUES ('recent', 'page', ?)").run(userId);
-    if (missed === "unscoped") sqlite.prepare("INSERT INTO mobile_catalog_changes(entity, entity_id) VALUES ('guest_policy', 'instance')").run();
-    sqlite
-      .prepare(
-        `
-        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 201000)
-        INSERT INTO mobile_catalog_changes (entity, entity_id, scope_id) SELECT 'recent', 'some-page', ? FROM n
-      `,
-      )
-      .run(owner);
-    const response = await post({ watermark: base.watermark }, auth);
-    if (missed !== "other account") {
-      expect(response.statusCode).toBe(409);
-      expect(response.json().reason).toBe("cursor_pruned");
-      return;
-    }
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toBe(unchanged);
-    expect(count.get()).toBe(1);
-    expect((await post({ watermark: base.watermark }, checkpointless)).json().reason).toBe("cursor_pruned");
-  },
-  120_000,
-);
+  const newGeneration = "f".repeat(32);
+  app.db.$client.prepare("UPDATE sync_instance SET incarnation = ?").run(newGeneration);
+  const sign = catalogWatermarks(readerCatalogSecrets(app.config.appSecret)[0]!);
+  const watermark = sign.issue(await f.guest.id(), { ...old.watermark, incarnation: newGeneration }, old.entries.length);
+  expect((await post({ watermark }, auth)).json()).toMatchObject({ reason: "cursor_pruned", generation: newGeneration });
+});
 
 it("uses the checkpoint instead of rescanning 150,000 unrelated events behind the watermark", async () => {
   const f = await catalogFixture(app, admin);
@@ -124,10 +116,16 @@ it("uses the checkpoint instead of rescanning 150,000 unrelated events behind th
     produce.run(n, privatePage, f.outside, f.hidden);
     expect((await post(request, auth)).body).toBe(expected);
     const clock = sqlite.prepare("SELECT seq FROM mobile_catalog_clock").pluck().get();
-    const checkpoint = sqlite.prepare("SELECT CAST(scanned_seq AS TEXT) FROM mobile_catalog_probe_checkpoints").pluck().get();
+    const checkpoint = sqlite.prepare("SELECT CAST(scanned_seq AS TEXT) FROM mobile_catalog_reader_positions ORDER BY ordinal DESC LIMIT 1").pluck().get();
     expect(checkpoint).toBe(clock);
     return clock;
   }
+  const persisted = () => sqlite.prepare("SELECT CAST(scanned_seq AS TEXT) FROM mobile_catalog_reader_positions ORDER BY ordinal DESC LIMIT 1").pluck().get();
+  const start = persisted();
+  produce.run(255, privatePage, f.outside, f.hidden);
+  expect((await post(request, auth)).body).toBe(expected);
+  expect(persisted()).toBe(start);
+  await warmCheckpoint(1);
   await warmCheckpoint(1_000);
   const through = await warmCheckpoint(149_000);
   const guestId = await f.guest.id();
@@ -159,7 +157,9 @@ it("replays an older watermark on a session with a checkpoint for a newer waterm
     )
     .run(f.hidden, f.outside);
   expect((await post({ watermark: newer.watermark }, auth)).body).toBe(baseline);
-  expect(app.db.$client.prepare("SELECT CAST(base_seq AS TEXT) FROM mobile_catalog_probe_checkpoints").pluck().get()).toBe(newer.watermark.seq);
+  expect(app.db.$client.prepare("SELECT CAST(seq AS TEXT) FROM mobile_catalog_reader_positions ORDER BY ordinal DESC LIMIT 1").pluck().get()).toBe(
+    newer.watermark.seq,
+  );
   const replay = await pull(anon, auth, old, () => 500);
   expect(replay.entries.find((entry) => entry.type === "page" && entry.id === f.shared)).toMatchObject({ title: "Renamed shared root" });
 });
@@ -306,6 +306,7 @@ it("ignores edits to rows only another member visited", async () => {
   const referenced = await pull(anon, auth, base, () => 500);
   expect(referenced.entries.some((entry) => entry.type === "page" && entry.id === rows[0])).toBe(true);
   sqlite.prepare("UPDATE pages SET title = 'visible edit' WHERE id = ?").run(rows[0]);
+  advanceCatalogDigestWindow();
   const changed = await pull(anon, auth, referenced, () => 500);
   expect(changed.entries.find((entry) => entry.type === "page" && entry.id === rows[0])).toMatchObject({ title: "visible edit" });
 });
@@ -338,6 +339,27 @@ it("R6: moving one page within a 10,000-page space upserts one frame", async () 
   expect(delta.changes.filter((c) => c.type === "upsert")).toHaveLength(1);
   replica = delta;
   app.db.$client.prepare("UPDATE pages SET parent_id = NULL, position = 3 WHERE id = 'm-5'").run();
+  advanceCatalogDigestWindow();
   delta = await pull(anon, auth, replica, () => 500);
   expect(delta.changes.filter((c) => c.type === "upsert")).toHaveLength(1);
 }, 120_000);
+
+it("keeps earlier positions replayable after more than 64 unchanged snapshots and private writes", async () => {
+  const f = await catalogFixture(app, admin);
+  const auth = await device(f.guest);
+  const old = await snapshot(anon, auth);
+  ok(await admin.patch(`/api/pages/${f.shared}`, { title: "Visible revision after the old replica" }));
+  const latest = await snapshot(anon, auth);
+  expect(latest.watermark.seq).not.toBe(old.watermark.seq);
+  const now = Date.now();
+  const time = vi.spyOn(Date, "now");
+  const rename = app.db.$client.prepare("UPDATE pages SET title = ? WHERE id = ?");
+  for (let i = 1; i <= 66; i++) {
+    time.mockReturnValue(now + Math.floor(i / 8) * 61_000);
+    rename.run(`Private rename ${i}`, f.hidden);
+    expect((await snapshot(anon, auth)).watermark).toEqual(latest.watermark);
+  }
+  const replay = await pull(anon, auth, old, () => 1);
+  expect(replay.watermark).toEqual(latest.watermark);
+  expect(replay.entries.find((entry) => entry.type === "page" && entry.id === f.shared)).toMatchObject({ title: "Visible revision after the old replica" });
+});

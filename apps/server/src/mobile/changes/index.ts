@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import {
   MOBILE_CATALOG_FINGERPRINT_VERSION,
   mobileCatalogChangesInput,
@@ -58,10 +59,20 @@ export const mobileArea: MobileArea = {
         let result;
         try {
           if (input.libraryMetadata) flushMetadata();
-          result = store.read((tx) => {
-            recheckMobileAccess(tx, req);
-            return req.mobilePrincipal!;
-          }, input);
+          const read = (resumedAt?: number) =>
+            store.read(
+              (tx) => {
+                recheckMobileAccess(tx, req);
+                return req.mobilePrincipal!;
+              },
+              input,
+              resumedAt,
+            );
+          result = read();
+          while ("waitFor" in result) {
+            await delay(result.waitFor);
+            result = read(result.resumeAt);
+          }
         } catch (error) {
           return catalogPublicationError(reply, error);
         }

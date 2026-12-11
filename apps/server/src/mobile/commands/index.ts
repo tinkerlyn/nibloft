@@ -8,6 +8,7 @@ import {
 } from "@nibloft/shared";
 import { HttpError, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
+import { catalogCommandWrites } from "../changes/writes.js";
 import type { MobileArea } from "../index.js";
 import { PrepareCaptureCommand, prepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { actionHandler } from "../parity/actions/execute.js";
@@ -26,6 +27,7 @@ export const mobileArea: MobileArea = {
   routes: async (app) => {
     const { db } = app;
     const store = createCommandStore(db, app.config.appSecret, actionHandler(app));
+    const catalogWrites = catalogCommandWrites(db);
     const effects = commandEffects(app);
     const parseJson = app.getDefaultJsonParser("error", "error");
     app.removeContentTypeParser("application/json");
@@ -112,16 +114,18 @@ export const mobileArea: MobileArea = {
         let applied = false;
         function execute(prepared?: { command: MobileDeviceCommand; value: SidebarPreparation | CapturePreparation }) {
           const step = app.liveEvents.routeRowCreationSeparately(() =>
-            store.execute(
-              batch,
-              (tx) => {
-                recheckMobileAccess(tx, req);
-                const { user, sessionId } = req.mobilePrincipal!;
-                return { userId: user.id, sessionId };
-              },
-              now,
-              input,
-              { request: req, prepared, excessReorders },
+            catalogWrites.record(req.mobilePrincipal!.user.id, () =>
+              store.execute(
+                batch,
+                (tx) => {
+                  recheckMobileAccess(tx, req);
+                  const { user, sessionId } = req.mobilePrincipal!;
+                  return { userId: user.id, sessionId };
+                },
+                now,
+                input,
+                { request: req, prepared, excessReorders },
+              ),
             ),
           );
           applied ||= step.applied;

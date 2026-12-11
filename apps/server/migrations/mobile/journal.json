@@ -31,5 +31,6 @@
   "0031_s18_library_device_api",
   "0032_s19_page_commands",
   "0033_s20_task_commands",
-  "0034_s19_retired_page_ids"
+  "0034_s19_retired_page_ids",
+  "0035_s05b_catalog_reader_positions"
 ]

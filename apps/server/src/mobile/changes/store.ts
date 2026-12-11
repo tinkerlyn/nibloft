@@ -1,11 +1,9 @@
-import { randomBytes } from "node:crypto";
+import { createHmac } from "node:crypto";
 import {
   MOBILE_CATALOG_FINGERPRINT_BYTES,
   MOBILE_CATALOG_FINGERPRINT_VERSION,
   MOBILE_CATALOG_MAX_BASELINE_FRAMES,
-  type MobileCatalogClock,
   type MobileCatalogChange,
-  type MobileCatalogSidebarVersion,
   type MobileCatalogChanges,
   type MobileCatalogChangesInput,
   type MobileCatalogChangesReset,
@@ -16,14 +14,17 @@ import type { Db, DbLike } from "../../db/index.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { catalogCursors } from "./cursor.js";
 import { catalogClockQuery, observeMobileWatermark, type CatalogClock } from "./generation.js";
-import { catalogProbeCheckpoints } from "./probes.js";
 import { catalogRelevance } from "./relevance.js";
 import { catalogWatermarks } from "./watermark.js";
-import { catalogChangesPageBytes, createCatalogReconciler, decodeBaseline } from "./reconcile.js";
+import { catalogChangesPageBytes, compareCatalogFrames, createCatalogReconciler, decodeBaseline } from "./reconcile.js";
 import { catalogProjection, catalogProjectionSecrets, libraryMetadataCheckpoints } from "../library/metadata.js";
 import { catalogRevisionReader } from "../catalog/revisions.js";
 import { catalogSidebarExtras } from "../catalog/extras.js";
+import { catalogAccessHead, catalogReaderPositions, readerCatalogSecrets } from "../catalog/positions.js";
 import { catalogTrash } from "../catalog/trash.js";
+import { CATALOG_DIGEST_INTERVAL_MS, catalogCommandWrites } from "./writes.js";
+
+export { CATALOG_DIGEST_INTERVAL_MS } from "./writes.js";
 
 const batchTtl = 5 * 60_000;
 const maxBatches = 16;
@@ -33,11 +34,11 @@ interface Batch {
   id: string;
   sessionId: string;
   userId: string;
-  base: MobileCatalogWatermark;
+  digest: string;
+  access: string;
   target: MobileCatalogWatermark;
   expiresAt: number;
   operations: string[];
-  extended: boolean;
   projection: number;
 }
 
@@ -47,21 +48,16 @@ type Result =
   | { retry: MobileCatalogChangesRetry["reason"] }
   | { snapshotOnly: "catalog_too_large" | "projection_budget"; generation: string }
   | { invalid: true }
-  | { retryAfter: number };
-
-type PreparedResult = Result | { batch: Batch; first: MobileCatalogChanges };
-
-function resetCheck(base: MobileCatalogClock, current: CatalogClock, through = base.seq): MobileCatalogChangesReset["reason"] | null {
-  if (base.incarnation !== current.incarnation) return "generation_changed";
-  if (BigInt(through) < BigInt(current.floor)) return "cursor_pruned";
-  if (BigInt(base.seq) > BigInt(current.seq)) return "cursor_ahead";
-  return null;
-}
+  | { retryAfter: number }
+  | { waitFor: number; resumeAt: number };
 
 export function createCatalogChangesStore(db: Db, secret: string) {
   const sqlite = db.$client;
   const clock = sqlite.prepare<[], CatalogClock>(catalogClockQuery);
-  const secrets = catalogProjectionSecrets(secret);
+  const secrets = readerCatalogSecrets(secret);
+  const oldSecrets = catalogProjectionSecrets(secret);
+  const oldCursors = oldSecrets.map(catalogCursors);
+  const oldWatermarks = oldSecrets.map(catalogWatermarks);
   const cursors = secrets.map(catalogCursors);
   const extras = catalogSidebarExtras(db, catalogTrash(db, secret));
   const reconcile = createCatalogReconciler(db);
@@ -70,8 +66,18 @@ export function createCatalogChangesStore(db: Db, secret: string) {
   const revisions = catalogRevisionReader(db, secret);
   const changed = catalogRelevance(sqlite);
   const authors = libraryMetadataCheckpoints(db);
-  const checkpoints = secrets.map((_, projection) => catalogProbeCheckpoints(sqlite, projection));
+  const positions = catalogReaderPositions(db);
+  const accessHead = catalogAccessHead(db);
   const comparisons = new Map<string, { until: number; count: number }>();
+
+  const writes = catalogCommandWrites(db);
+  const evaluations = new Map<string, { until: number; usedExtra: boolean }>();
+  let cached: { key: string; digest: string; frames: string[]; expiresAt: number } | undefined;
+
+  function comparisonDelay(userId: string, now: number) {
+    const budget = comparisons.get(userId);
+    if (budget && budget.until > now && budget.count >= 10) return Math.ceil((budget.until - now) / 1000);
+  }
 
   function takeComparison(userId: string, now: number) {
     const budget = comparisons.get(userId);
@@ -79,7 +85,6 @@ export function createCatalogChangesStore(db: Db, secret: string) {
       comparisons.set(userId, { until: now + 60_000, count: 1 });
       return;
     }
-    if (budget.count >= 10) return Math.ceil((budget.until - now) / 1000);
     budget.count++;
   }
 
@@ -93,32 +98,14 @@ export function createCatalogChangesStore(db: Db, secret: string) {
     };
   }
 
-  function page(
-    principal: MobilePrincipal,
-    batch: Batch,
-    after: number,
-    limit: number,
-    sidebar: MobileCatalogSidebarVersion,
-    projection: number,
-  ): MobileCatalogChanges {
+  function page(principal: MobilePrincipal, batch: Batch, after: number, limit: number, projection: number): MobileCatalogChanges {
     const changes: MobileCatalogChange[] = [];
-    const readRevisions = sidebar
-      ? revisions.forDelta({ userId: principal.user.id, sessionId: principal.sessionId, incarnation: batch.target.incarnation }, batch.extended)
-      : null;
     let bytes = 0;
     for (let i = after; i < Math.min(after + limit, batch.operations.length); i++) {
       const operation = batch.operations[i]!;
-      const change = JSON.parse(operation) as MobileCatalogChange;
-      if (readRevisions && change.type === "upsert" && change.entry.type === "page") {
-        change.revisions = readRevisions.page(change.entry);
-      }
-      if (readRevisions && batch.extended && change.type === "upsert" && change.entry.type === "sidebar" && change.entry.trash) {
-        change.trashRevisions = readRevisions.trash(change.entry.trash.pages.map(({ id }) => id));
-      }
-      const withProofs = change.type === "upsert" && (change.revisions || change.trashRevisions);
-      bytes += Buffer.byteLength(withProofs ? JSON.stringify(change) : operation) + 1;
+      bytes += Buffer.byteLength(operation) + 1;
       if (bytes > catalogChangesPageBytes) break;
-      changes.push(change);
+      changes.push(JSON.parse(operation) as MobileCatalogChange);
     }
     const next = after + changes.length;
     return next === batch.operations.length
@@ -135,6 +122,9 @@ export function createCatalogChangesStore(db: Db, secret: string) {
   function expire(now = Date.now()) {
     for (const [id, batch] of batches) if (batch.expiresAt <= now) batches.delete(id);
     for (const [id, budget] of comparisons) if (budget.until <= now) comparisons.delete(id);
+    for (const [key, window] of evaluations) if (window.until <= now) evaluations.delete(key);
+    writes.expire(now);
+    if (cached && cached.expiresAt <= now) cached = undefined;
   }
 
   function retain(batch: Batch, now: number): number | undefined {
@@ -147,124 +137,202 @@ export function createCatalogChangesStore(db: Db, secret: string) {
     batches.set(batch.id, batch);
   }
 
-  function prepare(authorize: (tx: DbLike) => MobilePrincipal, input: MobileCatalogChangesInput): PreparedResult {
-    return db.transaction((tx): PreparedResult => {
-      const principal = authorize(tx);
-      const { incarnation, seq, floor } = clock.get()!;
-      const current = { incarnation, seq };
-      const now = Date.now();
-      const sidebar = input.sidebarVersion ?? 0;
-      const metadata = input.libraryMetadata === 1;
-      const extended = !!input.extendedRevisions;
-      if (extended && !sidebar) return { invalid: true };
-      const projection = catalogProjection(sidebar, metadata, extended);
-      // S19 clients can opt in to revision fields using an existing baseline of identical catalog entries.
-      const compatible = catalogProjection(sidebar, metadata);
-      const metadataSeq = metadata ? authors.sequence() : undefined;
-      const positions = cursors[projection]!;
-      const marks = watermarks[projection]!;
-      let base: MobileCatalogWatermark;
-      let baseProjection = projection;
-      if ("cursor" in input) {
-        let position = positions.read(principal, input.cursor);
-        if (!position && extended) {
-          const previous = cursors[compatible]!.read(principal, input.cursor);
-          if (previous && "seq" in previous) {
-            position = previous;
+  function read(authorize: (tx: DbLike) => MobilePrincipal, input: MobileCatalogChangesInput, resumedAt = 0): Result {
+    return db.transaction(
+      (tx): Result => {
+        const principal = authorize(tx);
+        const { user, sessionId } = principal;
+        const current = clock.get()!;
+        const { incarnation, seq, floor } = current;
+        const now = Date.now();
+        const sidebar = input.sidebarVersion ?? 0;
+        const metadata = input.libraryMetadata === 1;
+        const extended = !!input.extendedRevisions;
+        if (extended && !sidebar) return { invalid: true };
+        const projection = catalogProjection(sidebar, metadata, extended);
+        // Extended revisions add proofs to upserts, while both projections apply identical frames.
+        const compatible = catalogProjection(sidebar, metadata);
+        const scope = { userId: user.id, projection: compatible, incarnation };
+        const marks = watermarks[projection]!;
+        const reset = (reason: MobileCatalogChangesReset["reason"]) => ({ reset: reason, generation: incarnation });
+        const oldFormat = (generation: string) => reset(generation === incarnation ? "cursor_pruned" : "generation_changed");
+        let base: MobileCatalogWatermark;
+        let baseProjection = projection;
+        let pending: { batch: Batch; after: number } | undefined;
+        if ("cursor" in input) {
+          let position = cursors[projection]!.read(principal, input.cursor);
+          if (!position && extended) {
+            const previous = cursors[compatible]!.read(principal, input.cursor);
+            if (previous && "seq" in previous) {
+              position = previous;
+              baseProjection = compatible;
+            }
+          }
+          if (!position) {
+            const legacy = oldCursors[projection]!.read(principal, input.cursor) ?? (extended && oldCursors[compatible]!.read(principal, input.cursor));
+            return legacy ? oldFormat(input.cursor.generation) : { invalid: true };
+          }
+          if (incarnation !== input.cursor.generation) return reset("generation_changed");
+          if ("batchId" in position) {
+            if (input.baseline !== undefined) return { invalid: true };
+            const batch = batches.get(position.batchId);
+            if (!batch || batch.expiresAt <= now) {
+              batches.delete(position.batchId);
+              return { retry: "batch_unavailable" };
+            }
+            if (batch.projection !== projection || batch.sessionId !== sessionId || batch.userId !== user.id) return { invalid: true };
+            pending = { batch, after: position.after };
+            base = batch.target;
+          } else base = marks.issue(user.id, { incarnation, ...position }, position.frameCount);
+        } else {
+          if (marks.valid(user.id, input.watermark)) base = input.watermark;
+          else if (extended && watermarks[compatible]!.valid(user.id, input.watermark)) {
+            base = marks.issue(user.id, input.watermark, input.watermark.frameCount);
             baseProjection = compatible;
+          } else {
+            const legacy =
+              oldWatermarks[projection]!.valid(user.id, input.watermark) || (extended && oldWatermarks[compatible]!.valid(user.id, input.watermark));
+            return legacy ? oldFormat(input.watermark.incarnation) : { invalid: true };
           }
         }
-        if (!position) return { invalid: true };
-        if (incarnation !== input.cursor.generation) return { reset: "generation_changed", generation: incarnation };
-        if ("batchId" in position) {
-          if (input.baseline !== undefined) return { invalid: true };
-          const batch = batches.get(position.batchId);
-          if (!batch || batch.expiresAt <= now) {
-            batches.delete(position.batchId);
-            return { retry: "batch_unavailable" };
-          }
-          const reset = resetCheck(batch.base, { ...current, floor }, batch.target.seq);
-          if (reset) return { reset, generation: incarnation };
-          // Never send another frozen frame once a relevant event could have changed its authorization.
-          const proof = metadata && authors.read(principal.sessionId, projection, batch.target);
-          if (
-            BigInt(seq) < BigInt(batch.target.seq) ||
-            changed(principal, batch.target.seq, seq, sidebar, proof && proof.metadataSeq !== metadataSeq ? proof.metadataSeq : undefined) ||
-            (metadata && (!proof || authors.changed(principal.user, batch.target.seq, proof)))
-          ) {
-            batches.delete(batch.id);
+        if (base.incarnation !== incarnation) return reset("generation_changed");
+        const latest = positions.head(scope);
+        if (!latest) return reset("cursor_pruned");
+        let head = latest;
+        if (BigInt(base.seq) > BigInt(head.seq) || BigInt(head.through) > BigInt(seq)) return reset("cursor_ahead");
+        const saved = base.seq === head.seq && base.metadataRevision === head.authorProof?.metadataRevision ? head : positions.find(scope, base);
+        if (saved && saved.count !== base.frameCount) return { invalid: true };
+        if (Math.max(base.frameCount, head.count) > MOBILE_CATALOG_MAX_BASELINE_FRAMES) return { snapshotOnly: "catalog_too_large", generation: incarnation };
+        if (!pending && saved?.digest !== head.digest && input.baseline === undefined) return { retry: "baseline_required" };
+        const baseAuthorProof = metadata && authors.read(sessionId, baseProjection, base);
+        if (metadata) authors.subscribe(sessionId);
+        const access = accessHead(user.id, user.role === "guest");
+        if (pending && pending.batch.access !== access) {
+          batches.delete(pending.batch.id);
+          return { retry: "batch_changed" };
+        }
+
+        const metadataSeq = metadata ? authors.sequence() : undefined;
+        const proof = head.authorProof;
+        const metadataSince = proof && metadataSeq !== proof.metadataSeq ? proof.metadataSeq : undefined;
+        const key = JSON.stringify(scope);
+        const accountWindow = JSON.stringify([user.id, incarnation]);
+        const digestNow = Math.max(now, resumedAt);
+        const window = evaluations.get(accountWindow);
+        const ownWrite = writes.pending(user.id, incarnation, head.through, now);
+        const targetMark = () => marks.issue(user.id, { incarnation, seq: head.seq, metadataRevision: head.authorProof?.metadataRevision }, head.count);
+        const quiet = () => result(principal, saved?.digest === head.digest ? targetMark() : base, [], projection);
+        const wait = () => (window && !(ownWrite && !window.usedExtra) ? Math.max(0, window.until - digestNow) : 0);
+        const defer = (waitFor: number) => ({ waitFor, resumeAt: digestNow + waitFor });
+        const evaluate = (baseline?: Map<string, number>) => {
+          if (window && window.until > digestNow) window.usedExtra = true;
+          else evaluations.set(accountWindow, { until: digestNow + CATALOG_DIGEST_INTERVAL_MS, usedExtra: false });
+          const projected = reconcile(user, baseline, sidebar, sidebar === 2 ? JSON.stringify(extras(principal)) : undefined, metadata, extended);
+          if (typeof projected === "string") return projected;
+          const recorded = positions.record(scope, head, projected, seq);
+          if (recorded.changed) observeMobileWatermark(db, current);
+          head = recorded;
+          cached = projected.frames && { key, digest: head.digest, frames: projected.frames, expiresAt: now + 60_000 };
+          return projected.comparison;
+        };
+        const snapshotOnly = (reason: "catalog_too_large" | "projection_budget"): Result =>
+          pending ? { retry: "batch_changed" } : { snapshotOnly: reason, generation: incarnation };
+        const readBaseline = () =>
+          input.baseline !== undefined && input.baseline.length === Math.ceil((base.frameCount * MOBILE_CATALOG_FINGERPRINT_BYTES * 4) / 3)
+            ? decodeBaseline(input.baseline)
+            : undefined;
+        const batchId = (target: MobileCatalogWatermark) =>
+          createHmac("sha256", secrets[projection]!)
+            .update(JSON.stringify([sessionId, base.proof, target.proof, input.baseline]))
+            .digest("base64url")
+            .slice(0, 22);
+        const replay = (target: MobileCatalogWatermark) => {
+          const batch = batches.get(batchId(target));
+          return batch && batch.expiresAt > now && batch.access === access ? batch : undefined;
+        };
+        let baseline: ReturnType<typeof readBaseline>;
+        const budgetDelay = comparisonDelay(user.id, now);
+        // A previously verified difference can be throttled without looking at new events.
+        if (budgetDelay !== undefined && !pending && saved?.digest !== head.digest && !replay(targetMark())) {
+          return readBaseline() ? { retryAfter: budgetDelay } : { invalid: true };
+        }
+        let compared: Exclude<ReturnType<typeof evaluate>, string>;
+        const possible =
+          ownWrite ||
+          BigInt(head.through) < BigInt(floor) ||
+          changed(principal, head.through, seq, sidebar, metadataSince) ||
+          (proof && (head.through !== seq || metadataSince !== undefined) && authors.possible(user, head.through, proof));
+        if (possible || (metadata && !baseAuthorProof && saved?.digest === head.digest)) {
+          const delay = wait();
+          // Wait outside SQLite for a frozen page or the caller's own write. Other
+          // applied polls keep their prior watermark until a later check.
+          if (delay) return pending || ownWrite ? defer(delay) : quiet();
+          if (budgetDelay === undefined) baseline = readBaseline();
+          const evaluated = evaluate(baseline ?? undefined);
+          if (typeof evaluated === "string") return snapshotOnly(evaluated);
+          compared = evaluated;
+        } else {
+          positions.scan(scope, head, seq, metadataSeq);
+        }
+
+        if (pending) {
+          if (pending.batch.digest !== head.digest) {
+            batches.delete(pending.batch.id);
             return { retry: "batch_changed" };
           }
-          if (batch.projection !== projection || batch.extended !== extended) return { invalid: true };
-          return page(principal, batch, position.after, input.limit, sidebar, projection);
+          return page(principal, pending.batch, pending.after, input.limit, projection);
         }
-        base = marks.issue(principal.user.id, { incarnation: input.cursor.generation, ...position }, position.frameCount);
-      } else {
-        if (marks.valid(principal.user.id, input.watermark)) base = input.watermark;
-        else if (extended && watermarks[compatible]!.valid(principal.user.id, input.watermark)) {
-          base = marks.issue(principal.user.id, input.watermark, input.watermark.frameCount);
-          baseProjection = compatible;
-        } else return { invalid: true };
-      }
 
-      const probes = checkpoints[projection]!;
-      const through = probes.through(principal.sessionId, principal.user.id, base, seq, floor);
-      const reset = resetCheck(base, { ...current, floor }, through);
-      if (reset) return { reset, generation: incarnation };
-      const proof = metadata && authors.read(principal.sessionId, baseProjection, base);
-      if (metadata && !proof) return { reset: "cursor_pruned", generation: incarnation };
-      if (
-        !changed(principal, through, seq, sidebar, proof && proof.metadataSeq !== metadataSeq ? proof.metadataSeq : undefined) &&
-        !(proof && authors.changed(principal.user, through, proof))
-      ) {
-        probes.advance(principal.sessionId, base, through, seq);
-        if (proof && baseProjection !== projection) authors.remember(principal.sessionId, projection, base, proof);
-        return result(principal, base, [], projection);
-      }
-      if (base.frameCount > MOBILE_CATALOG_MAX_BASELINE_FRAMES) return { snapshotOnly: "catalog_too_large", generation: incarnation };
-      if (input.baseline === undefined) return { retry: "baseline_required" };
-      if (input.baseline.length !== Math.ceil((base.frameCount * MOBILE_CATALOG_FINGERPRINT_BYTES * 4) / 3)) return { invalid: true };
-      const baseline = decodeBaseline(input.baseline);
-      if (!baseline) return { invalid: true };
-      const budgetDelay = takeComparison(principal.user.id, now);
-      if (budgetDelay !== undefined) return { retryAfter: budgetDelay };
-      const compared = reconcile(principal.user, baseline, sidebar, sidebar === 2 ? JSON.stringify(extras(principal)) : undefined, metadata, extended);
-      if (compared === "change_too_large") return { reset: compared, generation: incarnation };
-      if (typeof compared === "string") return { snapshotOnly: compared, generation: incarnation };
-      const batch: Batch = {
-        id: randomBytes(16).toString("base64url"),
-        sessionId: principal.sessionId,
-        userId: principal.user.id,
-        base,
-        target: marks.issue(principal.user.id, { ...current, metadataRevision: compared.authorProof?.metadataRevision }, compared.count),
-        expiresAt: now + batchTtl,
-        operations: compared.operations,
-        extended,
-        projection,
-      };
-      if (compared.authorProof) authors.remember(principal.sessionId, projection, current, compared.authorProof);
-      return { batch, first: page(principal, batch, 0, input.limit, sidebar, projection) };
-    });
-  }
-
-  function read(authorize: (tx: DbLike) => MobilePrincipal, input: MobileCatalogChangesInput): Result {
-    const prepared = prepare(authorize, input);
-    if ("batch" in prepared) {
-      const { batch, first } = prepared;
-      try {
-        // Publish the target before exposing a cursor or replacing an existing batch.
-        observeMobileWatermark(db, batch.target);
-      } catch (error) {
-        const budget = comparisons.get(batch.userId)!;
-        budget.count--;
-        throw error;
-      }
-      if (!first.more) return first;
-      const retryAfter = retain(batch, Date.now());
-      return retryAfter === undefined ? first : { retryAfter };
-    }
-    if ("watermark" in prepared && prepared.watermark) observeMobileWatermark(db, prepared.watermark);
-    return prepared;
+        const remember = (mark: MobileCatalogWatermark) => {
+          if (head.authorProof) authors.remember(sessionId, projection, mark, head.authorProof);
+        };
+        let target = targetMark();
+        if (saved?.digest === head.digest) {
+          if (baseProjection !== projection || base.proof !== target.proof || (metadata && !baseAuthorProof)) remember(target);
+          return result(principal, target, [], projection);
+        }
+        if (input.baseline === undefined) return { retry: "baseline_required" };
+        baseline ??= readBaseline();
+        if (!baseline) return { invalid: true };
+        const retry = replay(target);
+        if (retry) return page(principal, retry, 0, input.limit, projection);
+        if (budgetDelay !== undefined) return { retryAfter: budgetDelay };
+        if (!compared && cached?.key === key && cached.digest === head.digest && cached.expiresAt > now) {
+          compared = compareCatalogFrames(cached.frames, baseline, sidebar, extended);
+        }
+        if (!compared) {
+          const delay = wait();
+          // The reader already knows their catalog changed. A quiet reply here would
+          // make the device drop its own applied edit, so wait for the window instead.
+          if (delay) return defer(delay);
+          const evaluated = evaluate(baseline);
+          if (typeof evaluated === "string") return snapshotOnly(evaluated);
+          compared = evaluated!;
+          target = targetMark();
+        }
+        takeComparison(user.id, now);
+        if (compared.tooLarge) return reset("change_too_large");
+        const id = batchId(target);
+        remember(target);
+        const readRevisions = sidebar ? revisions.forDelta({ userId: user.id, sessionId, incarnation }, extended) : null;
+        const operations = readRevisions
+          ? compared.operations.map((operation) => {
+              const change = JSON.parse(operation) as MobileCatalogChange;
+              if (change.type === "upsert" && change.entry.type === "page") change.revisions = readRevisions.page(change.entry);
+              if (extended && change.type === "upsert" && change.entry.type === "sidebar" && change.entry.trash) {
+                change.trashRevisions = readRevisions.trash(change.entry.trash.pages.map(({ id }) => id));
+              }
+              return JSON.stringify(change);
+            })
+          : compared.operations;
+        const batch: Batch = { id, sessionId, userId: user.id, target, digest: head.digest, access, expiresAt: now + batchTtl, operations, projection };
+        const first = page(principal, batch, 0, input.limit, projection);
+        if (!first.more) return first;
+        const retryAfter = retain(batch, now);
+        return retryAfter === undefined ? first : { retryAfter };
+      },
+      { behavior: "immediate" },
+    );
   }
 
   return { read, expire };

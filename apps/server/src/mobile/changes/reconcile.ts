@@ -7,7 +7,8 @@ import {
   type MobileCatalogSidebarVersion,
 } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
-import { catalogBindings, catalogEntriesFor, stageCatalogPages } from "../catalog/projection.js";
+import { catalogBindings, catalogEntriesFor, catalogEntryOrder, stageCatalogPages } from "../catalog/projection.js";
+import { catalogProjectionDigest } from "../catalog/positions.js";
 import { pageRevisionAccess } from "../catalog/revisions.js";
 import { catalogProjection, catalogProjectionVariants, libraryMetadataBindings, libraryMetadataCheckpoints } from "../library/metadata.js";
 import type { MobilePrincipal } from "../sessions/store.js";
@@ -16,6 +17,9 @@ import type { MobilePrincipal } from "../sessions/store.js";
 const maxCandidateVisits = 160_000;
 const maxAncestorVisits = 1_000_000;
 export const catalogChangesPageBytes = 512 * 1024;
+// Only the latest evaluated projection is cached by the store. A larger honest
+// baseline can still be reconciled in one streaming pass.
+const maxCachedProjectionBytes = 32 * 1024 * 1024;
 const maxUpserts = 10_000;
 const maxUpsertBytes = 4 * 1024 * 1024;
 // At most five field tokens of 163 bytes each, with their JSON keys.
@@ -31,6 +35,49 @@ export function decodeBaseline(baseline: string) {
     keys.set(key, keys.size);
   }
   return keys;
+}
+
+function catalogComparison(baseline: Map<string, number>, sidebar: MobileCatalogSidebarVersion, extended: boolean) {
+  const size = baseline.size;
+  const mask = Buffer.alloc(Math.ceil(size / 8), 0xff);
+  if (size % 8) mask[mask.length - 1] = (1 << (size % 8)) - 1;
+  let removed = size;
+  let upsertBytes = 0;
+  const upserts: string[] = [];
+  return {
+    add(payload: string, entry: MobileCatalogEntry) {
+      const fingerprint = hash("sha256", mobileCatalogFingerprintInput(entry));
+      const retained = baseline.get(fingerprint);
+      if (retained !== undefined) {
+        mask[retained >> 3]! &= ~(1 << (retained & 7));
+        removed--;
+        return;
+      }
+      const operation = `{"type":"upsert","entry":${payload}}`;
+      const proofBytes =
+        sidebar && entry.type === "page" && (extended || pageRevisionAccess(entry).canEdit)
+          ? extended
+            ? sidebarProofBytes
+            : 640
+          : extended && entry.type === "sidebar"
+            ? (entry.trash?.pages.length ?? 0) * 312 + 32
+            : 0;
+      const bytes = Buffer.byteLength(operation) + 1 + proofBytes;
+      upsertBytes += bytes;
+      if (upserts.length < maxUpserts && bytes <= catalogChangesPageBytes && upsertBytes <= maxUpsertBytes) upserts.push(operation);
+    },
+    finish(count: number) {
+      const tooLarge = count !== upserts.length + size - removed;
+      if (removed) upserts.unshift(JSON.stringify({ type: "remove", mask: mask.toString("base64url") }));
+      return { operations: upserts, tooLarge };
+    },
+  };
+}
+
+export function compareCatalogFrames(frames: string[], baseline: Map<string, number>, sidebar: MobileCatalogSidebarVersion, extended: boolean) {
+  const comparison = catalogComparison(baseline, sidebar, extended);
+  for (const payload of frames) comparison.add(payload, JSON.parse(payload) as MobileCatalogEntry);
+  return comparison.finish(frames.length);
 }
 
 export function createCatalogReconciler(db: Db) {
@@ -51,7 +98,7 @@ export function createCatalogReconciler(db: Db) {
     read: sqlite
       .prepare<ReturnType<typeof catalogBindings> & { sidebarExtras?: string }, string>(
         `
-      ${catalogEntriesFor(sidebar, metadata)} SELECT payload FROM entries LIMIT ${MOBILE_CATALOG_MAX_BASELINE_FRAMES + 1}
+      ${catalogEntriesFor(sidebar, metadata)} SELECT payload FROM entries ORDER BY ${catalogEntryOrder} LIMIT ${MOBILE_CATALOG_MAX_BASELINE_FRAMES + 1}
     `,
       )
       .pluck(),
@@ -61,16 +108,12 @@ export function createCatalogReconciler(db: Db) {
 
   return (
     user: MobilePrincipal["user"],
-    baseline: Map<string, number>,
+    baseline: Map<string, number> | undefined,
     sidebar: MobileCatalogSidebarVersion,
     sidebarExtras?: string,
     metadata = false,
     extended = false,
-  ):
-    | { operations: string[]; count: number; authorProof?: ReturnType<typeof authors.proof> }
-    | "catalog_too_large"
-    | "projection_budget"
-    | "change_too_large" => {
+  ) => {
     const bindings = catalogBindings(user);
     const { stage, read } = projectors[catalogProjection(sidebar, metadata)]!;
     // All real snapshot IDs are non-empty. A changes read has no pinned row dependencies.
@@ -78,43 +121,27 @@ export function createCatalogReconciler(db: Db) {
     candidateVisits = 0;
     try {
       stage.run({ ...bindings, snapshotId: "" });
-      const mask = Buffer.alloc(Math.ceil(baseline.size / 8), 0xff);
-      if (baseline.size % 8) mask[mask.length - 1] = (1 << (baseline.size % 8)) - 1;
-      let removed = baseline.size;
+      const comparison = baseline && catalogComparison(baseline, sidebar, extended);
+      const projectionDigest = catalogProjectionDigest(metadata);
+      let frames: string[] | undefined = [];
+      let bytes = 0;
       let count = 0;
-      let upsertBytes = 0;
-      const upserts: string[] = [];
       const metadataBindings = metadata ? libraryMetadataBindings(db, user) : undefined;
       const authorProof = metadata ? authors.proof(user, metadataBindings) : undefined;
       for (const payload of read.iterate({ ...bindings, ...metadataBindings, sidebarExtras })) {
-        if (++count > MOBILE_CATALOG_MAX_BASELINE_FRAMES) return "catalog_too_large";
-        const entry = JSON.parse(payload) as MobileCatalogEntry;
-        const fingerprint = hash("sha256", mobileCatalogFingerprintInput(entry));
-        const retained = baseline.get(fingerprint);
-        if (retained !== undefined) {
-          mask[retained >> 3]! &= ~(1 << (retained & 7));
-          removed--;
-          continue;
+        if (++count > MOBILE_CATALOG_MAX_BASELINE_FRAMES) return "catalog_too_large" as const;
+        const entry = metadata || baseline ? (JSON.parse(payload) as MobileCatalogEntry) : undefined;
+        projectionDigest.add(payload, entry);
+        comparison?.add(payload, entry!);
+        if (frames) {
+          bytes += Buffer.byteLength(payload) + 32;
+          if (bytes > maxCachedProjectionBytes) frames = undefined;
+          else frames.push(payload);
         }
-        const operation = `{"type":"upsert","entry":${payload}}`;
-        const proofBytes = sidebar && entry.type === "page" && (extended || pageRevisionAccess(entry).canEdit)
-          ? (extended ? sidebarProofBytes : 640)
-          : extended && entry.type === "sidebar" ? (entry.trash?.pages.length ?? 0) * 312 + 32 : 0;
-        const bytes = Buffer.byteLength(operation) + 1 + proofBytes;
-        upsertBytes += bytes;
-
-        // Finish counting even after a delta overflow, so a permanently oversized
-        // projection receives the snapshot-only status rather than a reset loop.
-        if (upserts.length === maxUpserts || bytes > catalogChangesPageBytes || upsertBytes > maxUpsertBytes) {
-          continue;
-        }
-        upserts.push(operation);
       }
-      if (count !== upserts.length + baseline.size - removed) return "change_too_large";
-      if (!removed) return { operations: upserts, count, authorProof };
-      return { operations: [JSON.stringify({ type: "remove", mask: mask.toString("base64url") }), ...upserts], count, authorProof };
+      return { comparison: comparison?.finish(count), frames, ...projectionDigest.finish(), authorProof };
     } catch (error) {
-      if (error === budgetExceeded) return "projection_budget";
+      if (error === budgetExceeded) return "projection_budget" as const;
       throw error;
     } finally {
       clear.run();

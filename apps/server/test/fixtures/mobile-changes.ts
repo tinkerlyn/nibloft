@@ -10,12 +10,18 @@ import {
   type MobileCatalogChangesInput,
   type MobileCatalogChanges,
 } from "@nibloft/shared";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
+import { CATALOG_DIGEST_INTERVAL_MS } from "../../src/mobile/changes/store.js";
 import { ok } from "./mobile-catalog.js";
 import type { Client } from "../helpers.js";
 
 export const changesPath = "/api/mobile/v1/catalog/changes";
 export const snapshotPath = "/api/mobile/v1/catalog/snapshot";
+
+export function advanceCatalogDigestWindow() {
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + CATALOG_DIGEST_INTERVAL_MS);
+}
 
 export interface Replica {
   watermark: MobileCatalogWatermark;

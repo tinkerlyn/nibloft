@@ -26,7 +26,7 @@ afterEach(() => {
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function stageMobile(target: string, excluded: string[]) {
+function stageMobile(target: string, excluded: readonly string[]) {
   fs.cpSync(mobileDir, target, { recursive: true, filter: (source) => !excluded.some((slot) => path.basename(source).startsWith(slot.slice(0, 4))) });
   fs.writeFileSync(path.join(target, "journal.json"), JSON.stringify(journal.filter((tag) => !excluded.includes(tag))));
   return target;
@@ -67,7 +67,10 @@ it.each([true, false])("applies 0033 on populated data with 0032 already present
   sqlite.prepare("INSERT INTO mobile_personal_field_orders VALUES (?, ?, ?, ?, ?)").run("task:task:old", "checked", pageId, "state", 1);
   sqlite.prepare("INSERT INTO mobile_personal_field_orders VALUES (?, ?, ?, ?, ?)").run("thread:old", "resolved", pageId, "state", 1);
 
-  const taskOnly = stageMobile(path.join(dir, "with-task-slot"), excluded.filter((tag) => tag !== taskSlot));
+  const taskOnly = stageMobile(
+    path.join(dir, "with-task-slot"),
+    excluded.filter((tag) => tag !== taskSlot),
+  );
   migrateMobile(sqlite, taskOnly, { strict: true });
   expect(sqlite.prepare("SELECT count(*) FROM page_tasks_stale WHERE page_id = ?").pluck().get(pageId)).toBe(1);
   expect(sqlite.prepare("SELECT name FROM sqlite_schema WHERE name = 'mobile_personal_task_clocks'").get()).toBeUndefined();
@@ -82,11 +85,13 @@ it.each([true, false])("applies 0033 on populated data with 0032 already present
   expect(applied.filter((tag) => slots.includes(tag))).toEqual(hasPageSlot ? [pageSlot, taskSlot, librarySlot] : [taskSlot, librarySlot, pageSlot]);
 });
 
-it("gets the fresh schema in all six arrival orders for Library, page commands and task commands", () => {
+it.each([
+  ["Library, page commands and task commands", [librarySlot, pageSlot, taskSlot]],
+  ["task commands, retired page IDs and catalog positions", [taskSlot, "0034_s19_retired_page_ids", "0035_s05b_catalog_reader_positions"]],
+] as const)("gets the fresh schema in all six arrival orders for %s", (_name, slots: readonly string[]) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-s20-orders-"));
   dir = root;
-  const slots = [librarySlot, pageSlot, taskSlot];
-  function run(steps: string[], order: string[]) {
+  function run(steps: string[], order: readonly string[]) {
     const sqlite = new Database(":memory:");
     try {
       sqlite.pragma("foreign_keys = ON");

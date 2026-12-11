@@ -6,6 +6,7 @@ import type { DbLike } from "../../../db/index.js";
 import { HttpError, parseBody } from "../../../http.js";
 import { recheckMobileAccess } from "../../access.js";
 import { assertMobileGeneration } from "../../changes/assert-generation.js";
+import { catalogCommandWrites } from "../../changes/writes.js";
 import { assertOnlineWriteWindow, onlineWriteKey } from "../../commands/online-keys.js";
 import { enforceOnlineReceiptQuota, sealedOnlineReceipt, type OnlineReceiptQuota } from "../../commands/sealed-receipts.js";
 
@@ -33,7 +34,7 @@ export function spaceAdminWrite<T extends object>(
   if (!req.mobilePrincipal) return db.transaction(write, { behavior: "immediate" });
   const { id, issuedAt, incarnation } = onlineWriteKey(req);
   const { payloadHash, encode, decode } = sealedOnlineReceipt<Outcome<T>>(req, "space-admin");
-  const outcome = db.transaction(
+  const commit = () => db.transaction(
     (tx): Outcome<T> => {
       recheckMobileAccess(tx, req);
       const { user, sessionId } = req.mobilePrincipal!;
@@ -73,6 +74,7 @@ export function spaceAdminWrite<T extends object>(
     },
     { behavior: "immediate" },
   );
+  const outcome = catalogCommandWrites(db).record(req.mobilePrincipal.user.id, commit);
   if ("result" in outcome) return outcome.result;
   const { status, code, message, data } = outcome.refusal;
   throw new HttpError(status, code, message, data);

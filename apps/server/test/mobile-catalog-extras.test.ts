@@ -11,10 +11,12 @@ import {
 } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { catalogTrash } from "../src/mobile/catalog/trash.js";
+import { deviceCredential } from "../src/mobile/sessions/store.js";
 import { buildApp } from "../src/app.js";
 import { pageMentions, reminders } from "../src/db/schema.js";
 import { catalogGuest, catalogMember, catalogSpace, ok } from "./fixtures/mobile-catalog.js";
-import { applyChanges, baselineOf, changesPath, snapshotPath } from "./fixtures/mobile-changes.js";
+import { advanceCatalogDigestWindow, applyChanges, baselineOf, changesPath, snapshotPath } from "./fixtures/mobile-changes.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -36,6 +38,7 @@ const trash = (headers: Record<string, string>, options: { limit?: number; curso
   return anon.request("GET", `${pathToTrash}?${query}`, undefined, headers);
 };
 async function advance(headers: Record<string, string>, base: MobileCatalogSnapshot) {
+  advanceCatalogDigestWindow();
   const delta = mobileCatalogChangesSchema.parse(
     ok(
       await anon.post(
@@ -372,7 +375,10 @@ it("drops an unread mention from the badge when the account loses page access", 
   const userId = await member.id();
   const pageId = await admin.createPage(workspace, "Shared mention");
   ok(await admin.put(`/api/pages/${pageId}/shares`, { userId, role: "viewer" }));
-  app.db.insert(pageMentions).values({ id: randomUUID(), mentionId: randomUUID(), pageId, userId, actorId: await admin.id() }).run();
+  app.db
+    .insert(pageMentions)
+    .values({ id: randomUUID(), mentionId: randomUUID(), pageId, userId, actorId: await admin.id() })
+    .run();
   const headers = await device(member);
   const read = () => anon.post("/api/mobile/v1/personal/snapshot", { reminderBadge: true }, headers);
   expect(ok(await read()).reminderBadge).toBe(1);
@@ -388,7 +394,10 @@ it("drops a descendant's unread mention from the badge when its ancestor is tras
   const parent = await admin.createPage(workspace, "Mention ancestor");
   const pageId = await admin.createPage(workspace, "Mention descendant", parent);
   ok(await admin.put(`/api/pages/${pageId}/shares`, { userId, role: "viewer" }));
-  app.db.insert(pageMentions).values({ id: randomUUID(), mentionId: randomUUID(), pageId, userId, actorId: await admin.id() }).run();
+  app.db
+    .insert(pageMentions)
+    .values({ id: randomUUID(), mentionId: randomUUID(), pageId, userId, actorId: await admin.id() })
+    .run();
   const headers = await device(member);
   const read = () => anon.post("/api/mobile/v1/personal/snapshot", { reminderBadge: true }, headers);
   expect(ok(await read()).reminderBadge).toBe(1);
@@ -402,7 +411,10 @@ it("does not count a dismissed reminder in the badge", async () => {
   const userId = await admin.id();
   const pageId = await admin.createPage(workspace, "Reminder page");
   const id = randomUUID();
-  app.db.insert(reminders).values({ id, mentionId: randomUUID(), pageId, userId, date: "2026-12-10", remindAt: new Date(Date.now() - 20_000) }).run();
+  app.db
+    .insert(reminders)
+    .values({ id, mentionId: randomUUID(), pageId, userId, date: "2026-12-10", remindAt: new Date(Date.now() - 20_000) })
+    .run();
   const headers = await device();
   const read = () => anon.post("/api/mobile/v1/personal/snapshot", { reminderBadge: true }, headers);
   expect(ok(await read()).reminderBadge).toBe(1);
@@ -549,7 +561,7 @@ it("rechecks the online Trash reader's credentials inside the transaction", asyn
   }
 });
 
-it("restarts Trash cursors across expiry, a pruned journal range, and a restore generation", async () => {
+it("restarts Trash cursors across expiry and restore, and survives unrelated pruning", async () => {
   const first = await admin.createPage(workspace, "First Trash");
   const second = await admin.createPage(workspace, "Second Trash");
   ok(await admin.delete(`/api/pages/${first}`));
@@ -562,12 +574,15 @@ it("restarts Trash cursors across expiry, a pruned journal range, and a restore 
   expect(expired).not.toBeNull();
   expect((await trash(headers, { cursor: expired })).statusCode).toBe(409);
 
-  const pruned = mobileCatalogTrashPage.parse(ok(await trash(headers, { limit: 1 }))).cursor;
+  const firstPage = await trash(headers, { limit: 1 });
+  const pruned = mobileCatalogTrashPage.parse(ok(firstPage)).cursor;
   expect(pruned).not.toBeNull();
+  const before = await trash(headers, { cursor: pruned });
   const sqlite = app.db.$client;
   sqlite.exec("INSERT INTO mobile_catalog_changes(entity, entity_id) VALUES ('recent', 'other'), ('recent', 'other')");
   sqlite.exec("DELETE FROM mobile_catalog_changes WHERE seq < (SELECT max(seq) FROM mobile_catalog_changes)");
-  expect((await trash(headers, { cursor: pruned })).statusCode).toBe(409);
+  expect((await trash(headers, { limit: 1 })).body).toBe(firstPage.body);
+  expect((await trash(headers, { cursor: pruned })).body).toBe(before.body);
 
   const old = mobileCatalogTrashPage.parse(ok(await trash(headers, { limit: 1 }))).cursor;
   expect(old).not.toBeNull();
@@ -603,4 +618,47 @@ it("keeps the browser update warning off until the process checks again and clea
   expect(release()).toBeNull();
   expect(await browser()).toMatchObject({ available: false, latest: null });
   expect(sidebar(await snapshot(headers))).not.toHaveProperty("updateWarning");
+});
+
+it("uses keyset reads for Trash continuations and rechecks the list after a pruned change", async () => {
+  const sqlite = app.db.$client;
+  sqlite
+    .prepare(
+      `
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 80)
+    INSERT INTO pages(id, workspace_id, title, deleted_at) SELECT 'trash-' || i, ?, 'Trash ' || i, i FROM n
+  `,
+    )
+    .run(workspace);
+  const headers = await device();
+  const credential = deviceCredential(app.db, headers.authorization!.slice("Bearer ".length));
+  if (credential.error) throw new Error(credential.error);
+  const prepare = sqlite.prepare.bind(sqlite);
+  let stampReads = 0;
+  vi.spyOn(sqlite, "prepare").mockImplementation((query) => {
+    const statement = prepare(query);
+    if (query.includes("INDEXED BY mobile_catalog_trash_order_idx")) {
+      const iterate = statement.iterate.bind(statement);
+      statement.iterate = (...args) => {
+        stampReads++;
+        return iterate(...args);
+      };
+    }
+    return statement;
+  });
+  const store = catalogTrash(app.db, app.config.appSecret);
+  const read = (cursor?: NonNullable<ReturnType<typeof store.page>["cursor"]>) => store.page(credential.principal, { limit: 1, cursor });
+  const first = read();
+  expect(stampReads).toBe(1);
+  let cursor = first.cursor!;
+  for (let i = 0; i < 10; i++) {
+    sqlite.exec("INSERT INTO mobile_catalog_changes(entity, entity_id) VALUES ('page', 'private-unreadable')");
+    cursor = read(cursor).cursor!;
+  }
+  expect(stampReads).toBe(1);
+  sqlite.exec(`UPDATE pages SET title = 'Changed outside the current page' WHERE id = 'trash-1';
+    INSERT INTO mobile_catalog_changes(entity, entity_id) VALUES ('recent', 'ambient'), ('recent', 'ambient');
+    DELETE FROM mobile_catalog_changes WHERE seq < (SELECT max(seq) FROM mobile_catalog_changes)`);
+  expect(() => read(cursor)).toThrow("Refresh Trash to continue paging");
+  expect(stampReads).toBe(2);
 });

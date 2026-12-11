@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import type { LightMyRequestResponse } from "fastify";
 import { expect, it, vi, type TestContext } from "vitest";
 import { catalogGuest, ok } from "./fixtures/mobile-catalog.js";
-import { baselineOf, changesPath, snapshot } from "./fixtures/mobile-changes.js";
+import { advanceCatalogDigestWindow, baselineOf, changesPath, snapshot } from "./fixtures/mobile-changes.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -76,5 +76,9 @@ it("paces snapshots when a caller's private ancestor walk exceeds one million vi
 
   visitsPerStep++;
   ok(await admin.patch(`/api/pages/${leaf}`, { title: "Renamed shared leaf" }));
+  advanceCatalogDigestWindow();
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
   expectProjectionBudget(await compare());
 });

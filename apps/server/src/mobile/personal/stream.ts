@@ -38,6 +38,7 @@ type Batch = {
   pages: Map<string, PageRole | null>;
   references: string[];
   referenceStamp: string;
+  probeStamp: string;
   final: Cursor;
   changes: MobilePersonalOperation[];
   limited: MobilePersonalPage["limited"];
@@ -88,12 +89,16 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
     )
     .pluck();
 
-  // The signed cursor carries a digest, and the bounded cache remembers which IDs to check.
+  // Keep the replica and grant clocks in a bounded probe cache keyed by the signed cursor.
   // Eviction or a server restart falls back to projection, including the usual access checks.
-  const cursorReferences = new Map<string, { ids: string[]; bytes: number }>();
+  const cursorReferences = new Map<string, { ids: string[]; stamp: string; bytes: number }>();
   let referenceBytes = 0;
-  function rememberReferences(cursor: Cursor, ids: string[]) {
-    if (!ids.length || cursorReferences.has(cursor.position)) return;
+  function rememberReferences(cursor: Cursor, ids: string[], stamp: string) {
+    const existing = cursorReferences.get(cursor.position);
+    if (existing) {
+      existing.stamp = stamp;
+      return;
+    }
     const bytes = ids.reduce((size, id) => size + Buffer.byteLength(id) + 32, Buffer.byteLength(cursor.position) + 64);
     if (bytes > REFERENCE_CACHE_BYTES) return;
     while (cursorReferences.size >= REFERENCE_CACHE_CURSORS || referenceBytes + bytes > REFERENCE_CACHE_BYTES) {
@@ -101,7 +106,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
       referenceBytes -= cursorReferences.get(oldest)!.bytes;
       cursorReferences.delete(oldest);
     }
-    cursorReferences.set(cursor.position, { ids, bytes });
+    cursorReferences.set(cursor.position, { ids, stamp, bytes });
     referenceBytes += bytes;
   }
 
@@ -110,7 +115,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
     if (!cached) return undefined;
     cursorReferences.delete(cursor.position);
     cursorReferences.set(cursor.position, cached);
-    return cached.ids;
+    return cached;
   }
 
   function referenceStamp(tx: DbLike, userId: string, ids: string[]) {
@@ -137,7 +142,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
     const more = after < batch.changes.length;
     if (!more) {
       batches.delete(principal.sessionId);
-      rememberReferences(batch.final, batch.references);
+      rememberReferences(batch.final, batch.references, batch.probeStamp);
     }
     return { changes, more, limited: batch.limited, cursor: more ? positions.issue(principal, batch.generation, `p.${batch.id}.${after}`) : batch.final };
   }
@@ -209,9 +214,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
                 "reminder-tie-order",
                 "task-edit-targets",
                 directoryStamp,
-                "page-reference-access-v2",
-                replicaClock.get(),
-                revision,
+                "page-reference-access-v3",
                 locale,
                 ...(includeSavedSearches ? [savedSearchStamp] : []),
                 referenceState,
@@ -220,6 +223,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
             )
             .digest("base64url")
             .slice(0, 22);
+        const probeStamp = (referenceState: string) => JSON.stringify([replicaClock.get(), revision, stamp(referenceState)]);
         const last = position && committed.exec(position);
         const previous: string[] = [];
         if (mode === "changes") {
@@ -230,12 +234,16 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           if (bytes.length !== count * 32 || bytes.toString("base64url") !== baseline) throw invalid();
           for (let offset = 0; offset < bytes.length; offset += 32) previous.push(bytes.subarray(offset, offset + 32).toString("base64url"));
           const next = Number(last[3]);
-          const hasReferences = (Number(last[4]) & HAS_PAGE_REFERENCES) !== 0;
-          const previousReferences = hasReferences ? referencesFor(cursor) : [];
+          const previousProbe = referencesFor(cursor);
           // Indexed tasks may lag a source write, including a page inserted with content.
           const refreshed = refreshPageTasks(db, TASK_REFRESH);
-          if (refreshed < TASK_REFRESH && previousReferences && (!next || now < next) &&
-              stamp(referenceStamp(tx, userId, previousReferences)) === last[2] && digest([...previous]) === last[5]) {
+          if (
+            refreshed < TASK_REFRESH &&
+            previousProbe &&
+            (!next || now < next) &&
+            probeStamp(referenceStamp(tx, userId, previousProbe.ids)) === previousProbe.stamp &&
+            digest([...previous]) === last[5]
+          ) {
             batches.delete(principal.sessionId);
             return { result: { changes: [], more: false, limited: limitations(Number(last[4])), cursor } };
           }
@@ -276,6 +284,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           pages,
           references: referenceIds,
           referenceStamp: referenceState,
+          probeStamp: probeStamp(referenceState),
           changes,
           final: positions.issue(principal, incarnation, `c.${frames.length}.${stamp(referenceState)}.${next}.${flags}.${digest([...current])}`),
           limited: limitations(limitMask),

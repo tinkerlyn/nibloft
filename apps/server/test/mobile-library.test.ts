@@ -1,3 +1,4 @@
+import { advanceCatalogDigestWindow } from "./fixtures/mobile-changes.js";
 import { createHash, randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { eq } from "drizzle-orm";
@@ -320,6 +321,7 @@ it("keeps distinct visible metadata revisions and resumes deltas at the same cat
   expect(after.watermark).toEqual(first.watermark);
   stored(id, body({ type: "text", text: "Second" }), by, new Date(now + 2000));
   expect(publish(now + 120_000)).toBe(1);
+  advanceCatalogDigestWindow();
   const fromCursor = json(
     await post(auth, "/catalog/changes", {
       cursor: first.cursor,

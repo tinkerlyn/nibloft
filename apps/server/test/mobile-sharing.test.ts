@@ -5,7 +5,7 @@ import * as passwords from "../src/auth/password.js";
 import { auditEvents, invitations, pagePermissions, publicForms, publicLinks, users } from "../src/db/schema.js";
 import type { MailSender } from "../src/mail.js";
 import * as protection from "../src/public-access.js";
-import { pull, snapshot, ordered } from "./fixtures/mobile-changes.js";
+import { advanceCatalogDigestWindow, pull, snapshot, ordered } from "./fixtures/mobile-changes.js";
 import { catalogGuest, catalogMember, ok } from "./fixtures/mobile-catalog.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
@@ -306,6 +306,7 @@ it.each(["member", "group", "guest"] as const)("sends new grants and removals to
   }
   const removal = kind === "group" ? `group-shares/${group}` : `shares/${recipient}`;
   ok(await anon.request("DELETE", parent + "/" + removal, undefined, writeHeaders(writer)));
+  advanceCatalogDigestWindow();
   for (const [index, gone] of (await changes()).entries()) {
     expect(gone.changes[0]?.type).toBe("remove");
     expect(retake(gone.entries)).toEqual([]);

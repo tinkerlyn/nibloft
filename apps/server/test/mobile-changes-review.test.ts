@@ -17,7 +17,7 @@ import { openDb } from "../src/db/index.js";
 import { assertMobileGeneration } from "../src/mobile/changes/index.js";
 import { observeMobileWatermark } from "../src/mobile/changes/generation.js";
 import { catalogFixture, catalogMember, ok } from "./fixtures/mobile-catalog.js";
-import { baselineOf, changesPath, ordered, pull, snapshot, snapshotPath } from "./fixtures/mobile-changes.js";
+import { advanceCatalogDigestWindow, baselineOf, changesPath, ordered, pull, snapshot, snapshotPath } from "./fixtures/mobile-changes.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -112,11 +112,13 @@ it("charges only actual comparisons to the account budget", async () => {
   const page = await admin.createPage(await admin.personalWorkspace(), "First");
   for (let i = 0; i < 10; i++) {
     ok(await admin.patch(`/api/pages/${page}`, { title: `Change ${i}` }));
+    advanceCatalogDigestWindow();
     replica = await pull(anon, i % 2 ? a : b, replica, () => 500);
   }
   for (let i = 0; i < 12; i++)
     expect((await post({ watermark: replica.watermark, baseline: baselineOf(replica.entries) }, i % 2 ? a : b)).statusCode).toBe(200);
   ok(await admin.patch(`/api/pages/${page}`, { title: "Budget spent" }));
+  advanceCatalogDigestWindow();
   const limited = await post({ watermark: replica.watermark, baseline: baselineOf(replica.entries) }, b);
   expect(limited.statusCode).toBe(429);
   expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
@@ -282,7 +284,7 @@ it("tells a large account to use paced snapshots when its catalog exceeds 60,000
     expect(response.headers["retry-after"]).toBe("300");
     expect(mobileCatalogSnapshotOnlySchema.parse(response.json()).reason).toBe("catalog_too_large");
   };
-  expectSnapshotOnly(await post({ watermark: base.watermark, baseline: baselineOf(base.entries) }, auth));
+  expectSnapshotOnly(await post({ watermark: base.watermark }, auth));
   const large = mobileCatalogSnapshotSchema.parse(ok(await anon.request("GET", snapshotPath, undefined, auth)));
   expect(large.watermark.frameCount).toBeGreaterThan(60_000);
   await admin.createPage(space, "After the snapshot");
@@ -299,6 +301,7 @@ it("treats a group grant change and a sidebar change as relevant without a page 
   const noGrant = await pull(anon, auth, base, () => 500);
   expect(noGrant.changes[0]?.type).toBe("remove");
   ok(await f.grouped.put("/api/auth/me/sidebar", { hidden: ["favorites"] }));
+  advanceCatalogDigestWindow();
   expect((await post({ watermark: noGrant.watermark }, auth)).json().reason).toBe("baseline_required");
   const hidden = await pull(anon, auth, noGrant, () => 500);
   expect(hidden.entries.find((entry) => entry.type === "sidebar")).toMatchObject({ hidden: ["favorites"] });
@@ -323,10 +326,12 @@ it.each([1000, 10000])(
     expect(delta.changes.map((change) => change.type)).toEqual(["upsert"]);
     replica = delta;
     await admin.createPage(space, "First child starts at rank zero", "local-1");
+    advanceCatalogDigestWindow();
     delta = await pull(anon, auth, replica, () => 500);
     expect(delta.changes.map((change) => change.type)).toEqual(["upsert"]);
     replica = delta;
     ok(await admin.delete("/api/pages/local-2"));
+    advanceCatalogDigestWindow();
     delta = await pull(anon, auth, replica, () => 500);
     expect(delta.changes.map((change) => change.type)).toEqual(["remove"]);
     expect(ordered(delta.entries)).toEqual(ordered((await snapshot(anon, auth)).entries));

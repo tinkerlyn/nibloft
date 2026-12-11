@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getPageRole } from "../src/permissions.js";
+import { CATALOG_DIGEST_INTERVAL_MS } from "../src/mobile/changes/store.js";
 import { catalogReorder } from "../src/mobile/catalog/reorder.js";
 import { catalogFixture, catalogMember, ok } from "./fixtures/mobile-catalog.js";
 import { ordered, pull, snapshot, type Replica } from "./fixtures/mobile-changes.js";
@@ -85,7 +86,7 @@ it.each([144, 0x5ca7a109])(
     const created: string[] = [];
     let row: string | null = null;
     const now = Date.now();
-    const serverTime = vi.spyOn(Date, "now").mockImplementation(() => now + Math.floor(rounds / 7) * 61_000 + step);
+    const serverTime = vi.spyOn(Date, "now").mockImplementation(() => now + Math.floor(rounds / 7) * 61_000 + rounds * CATALOG_DIGEST_INTERVAL_MS + step);
     const run = (query: string, ...args: unknown[]) => sqlite.prepare(query).run(...args);
     const operations: Array<() => void> = [
       () => {

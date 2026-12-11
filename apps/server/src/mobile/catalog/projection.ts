@@ -301,7 +301,11 @@ WITH ${members}, ${personal},
     FROM recent
   )`;
 
+export const catalogEntryOrder = `CASE json_extract(payload, '$.type')
+  WHEN 'sidebar' THEN 0 WHEN 'space' THEN 1 WHEN 'page' THEN 2 WHEN 'favorite' THEN 3 ELSE 4 END,
+  page_id, json_extract(payload, '$.order'), payload`;
+
 export const catalogEntries = catalogEntriesFor();
 export const materializeCatalog = (sidebar: MobileCatalogSidebarVersion = 0, metadata = false) => `${catalogEntriesFor(sidebar, metadata)}
 INSERT INTO mobile_catalog_entries (snapshot_id, ordinal, page_id, role_rank, payload)
-SELECT @snapshotId, row_number() OVER (), page_id, role_rank, payload FROM entries`;
+SELECT @snapshotId, row_number() OVER (ORDER BY ${catalogEntryOrder}), page_id, role_rank, payload FROM entries`;
