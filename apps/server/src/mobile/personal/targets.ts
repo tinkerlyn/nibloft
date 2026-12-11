@@ -1,52 +1,51 @@
 import { and, eq, sql } from "drizzle-orm";
-import { t } from "@nibloft/shared";
+import { t, type MobileCommandTarget } from "@nibloft/shared";
 import type { DbLike } from "../../db/index.js";
-import { pages, pageTasks, reminders, type comments } from "../../db/schema.js";
+import { pageTasks, reminders, type comments } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
 import { requirePageRole } from "../../permissions.js";
 import { commentPageAccess, commentThread } from "../../routes/comments.js";
 import type { createRevisions } from "../commands/revisions.js";
-import { personalTarget, taskTargetId } from "./revisions.js";
+import { personalTarget } from "./revisions.js";
+import { taskAssignees } from "./task-assignees.js";
 
 type Revisions = ReturnType<typeof createRevisions>;
 
 export const deletedPersonalTarget = () => new HttpError(404, "target_deleted", t("error.notFound"));
 
 export function taskState(
-  db: DbLike,
   revisions: Revisions,
-  page: Pick<typeof pages.$inferSelect, "id" | "createdAt">,
-  key: string,
-  task: {
-    position: number;
-    checked: boolean;
-    blockId: string | null;
-    text: string;
-    date: string | null;
-    repeat: string | null;
-  },
+  id: string,
+  created: Date,
+  task: { checked: boolean; date: string | null; mentions: string[] },
+  lineIdentity: string,
+  text: string,
 ) {
-  const taskFields = [Number(task.checked), task.date, task.repeat];
-  const identity = [task.blockId, task.text, ...taskFields];
-  const stored = db.get<{ state: string; clock: number }>(sql`
-    SELECT state, clock FROM mobile_personal_task_clocks WHERE page_id = ${page.id} AND position = ${task.position}
-  `);
-  const clock = stored?.state === JSON.stringify(identity) ? stored.clock : Math.max(Date.now(), (stored?.clock ?? 0) + 1);
-  // The database clock follows the true text. The wire revision binds it without exposing a guessable hash.
-  const wireIdentity = [task.blockId, revisions.privateTaskText(task.text), ...taskFields];
-  return personalTarget(db, revisions, "task", taskTargetId(page.id, key), page.createdAt.getTime(), {
-    checked: { value: task.checked, clock, identity, wireIdentity },
-  });
+  type Value = MobileCommandTarget["fields"][string]["value"];
+  const values: [string, Value, unknown][] = [
+    ["checked", task.checked, [lineIdentity, text]],
+    ["dueDate", task.date, lineIdentity],
+    ["assignees", taskAssignees(task.mentions), lineIdentity],
+  ];
+  // The line identity includes unrendered document content. Only the keyed digest crosses the wire.
+  const cells = new Map(
+    values.map(([field, value, identity]) => [field, { value, clock: 0, hash: revisions.privateTaskHash(id, field, value, identity) }]),
+  );
+  return revisions.project(id, created.getTime(), 0, cells);
 }
 
-export function taskStateFromList(db: DbLike, revisions: Revisions, pageId: string, key: string) {
-  const page = db.select({ id: pages.id, createdAt: pages.createdAt }).from(pages).where(eq(pages.id, pageId)).get();
-  const task = db
+export function indexedTask(db: DbLike, pageId: string, key: string) {
+  return db
     .select()
     .from(pageTasks)
     .where(and(eq(pageTasks.pageId, pageId), key.startsWith("b:") ? eq(pageTasks.blockId, key.slice(2)) : eq(pageTasks.position, Number(key.slice(2)))))
     .get();
-  return page && task ? taskState(db, revisions, page, key, task).snapshot() : null;
+}
+
+export function indexedTaskIdentity(db: DbLike, pageId: string, position: number) {
+  return db.get<{ identity: string }>(sql`
+    SELECT identity FROM mobile_personal_task_lines WHERE page_id = ${pageId} AND position = ${position}
+  `)?.identity;
 }
 
 export function threadAccess(db: DbLike, userId: string, id: string, write: boolean) {

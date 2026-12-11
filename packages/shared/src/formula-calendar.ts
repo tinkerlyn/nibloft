@@ -1,5 +1,4 @@
 import { calendarDay, DATE_LIMIT, DAY_MS, GREGORIAN_CYCLE_MS, parseFormulaTime } from "./formula-date-parser.js";
-import { dateTimeFormat } from "./i18n/index.js";
 
 const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
@@ -64,6 +63,7 @@ function readWallFields(formatter: Intl.DateTimeFormat, at: number) {
 type WallFields = ReturnType<typeof readWallFields>;
 const dayOrder = ({ year, month, day }: WallFields) => (year * 12 + month) * 32 + day;
 const GREGORIAN_REFORM = Date.UTC(1582, 9, 16);
+let utcFormatter: Intl.DateTimeFormat | undefined;
 
 function readOffset(formatter: Intl.DateTimeFormat, at: number): number {
   const wall = readWallFields(formatter, at);
@@ -74,7 +74,8 @@ function readOffset(formatter: Intl.DateTimeFormat, at: number): number {
   // Older civil dates can be displayed on a Julian calendar by Intl. Compare
   // both clocks in the same display calendar and use the civil dates only to
   // tell whether the offset crosses midnight.
-  const utc = readWallFields(dateTimeFormat({ ...OFFSET_FORMAT, timeZone: "UTC" }, "en-US"), at);
+  utcFormatter ??= new Intl.DateTimeFormat("en-US", { ...OFFSET_FORMAT, timeZone: "UTC" });
+  const utc = readWallFields(utcFormatter, at);
   return wall.clock - utc.clock + Math.sign(dayOrder(wall) - dayOrder(utc)) * DAY_MS;
 }
 
@@ -124,12 +125,7 @@ export function formulaCalendar(timeZone?: string) {
 
 function createCalendar(timeZone?: string) {
   const local = timeZone === undefined;
-  const formatter = local
-    ? undefined
-    : dateTimeFormat(
-        { ...OFFSET_FORMAT, timeZone },
-        "en-US",
-      );
+  const formatter = local ? undefined : new Intl.DateTimeFormat("en-US", { ...OFFSET_FORMAT, timeZone });
   const offsetAt = formatter && formatter.resolvedOptions().timeZone !== "UTC" ? offsetsFor(formatter) : undefined;
   const wallTime = offsetAt
     ? (time: number) => Number.isFinite(time) ? time + offsetAt(time) : NaN

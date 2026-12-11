@@ -93,8 +93,8 @@ export function createRevisions(actor: Actor, secret: string) {
     return sign(id, "location", `catalog-location:${hash}`);
   }
 
-  function privateTaskText(text: string) {
-    return createHmac("sha256", secret).update("personal-task-text\0").update(text).digest("hex");
+  function privateTaskHash(id: string, field: string, value: FieldState["value"], identity: unknown) {
+    return createHmac("sha256", secret).update(JSON.stringify(["personal-task-field-v1", id, field, [value, identity]])).digest("hex");
   }
 
   function catalogPage(
@@ -272,6 +272,14 @@ export function createRevisions(actor: Actor, secret: string) {
     );
   }
 
+  function exactBase(id: string, field: string, base: Record<string, string>) {
+    const revision = base[field];
+    if (Object.keys(base).length !== 1 || !revision || !verified(id, field, revision)) {
+      throw invalidCommand("Supply a valid base revision for the field being edited.");
+    }
+    return revision;
+  }
+
   function reissue({ id, revision, fields }: MobileCommandTarget): MobileCommandTarget {
     function resign(field: string | null, revision: string) {
       const body = revision.slice(0, revision.lastIndexOf("."));
@@ -395,6 +403,7 @@ export function createRevisions(actor: Actor, secret: string) {
     assertIdentity,
     assertTargetIdentity,
     bases,
+    exactBase,
     compare,
     compareLifecycle,
     comparePageField,
@@ -405,7 +414,7 @@ export function createRevisions(actor: Actor, secret: string) {
     reissue,
     boundRevision,
     catalogPage,
-    privateTaskText,
+    privateTaskHash,
   };
 }
 

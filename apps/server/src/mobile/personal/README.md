@@ -56,6 +56,7 @@ All routes start with `/api/mobile/v1/personal`. Use a device access token. Disc
 | --- | --- | --- |
 | POST /snapshot | `{ limit?, cursor?, includeTimer?: true }`. Omit the cursor to start. | Personal page. |
 | POST /changes | `{ cursor, baseline?, limit?, includeTimer?: true }`. Include the baseline with a completed cursor. | Personal page. |
+| GET /tasks/assignees | `pageId` query, optional `If-None-Match` header. | Page-authorized directory and revision, or 304. |
 | POST /comments/pages | `{ incarnation, pages: [{ id, sequence? }] }` | Changed heads and unavailable page IDs. |
 | GET /comments/page | `id`, `incarnation`, optional `cursor` and `limit` query | One page of thread fragments. |
 | POST /commands | `{ incarnation, commands }` | S06 command outcomes. |
@@ -75,11 +76,15 @@ An upsert is `{ op: "upsert", frame: { kind, id, pageId, value, fingerprint, tar
 
 Task and reminder values use the browser projections. Tasks include the active and recent-done lists. Reminder values contain `remindAt` and the due flag at the cutoff. Notifications cover the latest 50 items in the browser Inbox before personal dismissals. A read or dismiss affects the same account across its devices.
 
+Task frames keep `value.date` and `value.mentionsMe` and add `assignees: { userIds, groupIds }` beside `value`. These are explicit mentions on the task's first line. Group membership still contributes to `mentionsMe`. Resolve labels through the same directory as the editor's @ picker. The frame carries IDs and omits the inline labels of users and groups outside that directory. Task and reminder text shows live titles for page references the reader can open. An unreadable reference contributes a space. Treat a missing `assignees` on an older server as unknown.
+
 Save each frame's fingerprint as opaque data. For the next changes call, choose a fixed ordering for the applied frames. Decode each fingerprint from base64url, concatenate the 32-byte values in that order and base64url-encode the bytes without padding. A `{ op: "remove", mask }` operation, when present, comes first. The mask is base64url without padding. Its low bit addresses the first frame in that baseline. A changed entry can be removed and upserted under the same key. Purge derived data for entries removed from the final replica. Losing a grant removes every affected frame in the next complete delta.
 
 The S05 restore generation governs cursor validation and command execution. A personal high-water mark shares the catalog's sidecar checkpoint so a database file rollback that only lost personal writes also rotates the generation.
 
-A completed cursor binds the personal replica clock, the account's grant revision, locale and applied fingerprints. The server refreshes up to 500 pending task index entries before checking the shortcut. A delta with unchanged inputs and no time transition returns without projecting the replica. A change runs a bounded comparison.
+A completed cursor binds the personal replica clock, the account's grant revision, locale, task mention visibility, applied fingerprints and a digest of the readable titles for referenced pages. The server refreshes up to 500 pending task index entries before checking the shortcut. A bounded cache keeps the reference IDs for each cursor. If the cached IDs are gone, the poll projects the replica to rebuild them. Quiet polls can also reuse the account's mention visibility digest until SQLite records another write. A delta with unchanged inputs and no time transition returns without projecting the replica. A rename, revoked access or Trash can change reference text on the next poll and invalidates a staged batch carrying the old projection.
+
+When discovery advertises `operations.personal.savedSearches`, use `includeSavedSearches: true` to include saved searches in a snapshot or a changes request that starts a batch. Include their fingerprints in the same baseline. A saved-search change can reset a staged batch that includes them and leaves task-only cursors valid. Omit the option while continuing a staged batch.
 
 If a category exceeds its work, frame or byte budget, `limited` includes `{ category, reason: "projection_limit" }` and the other categories still advance. The comments limit means some threads were left out. Within its budget, the stream keeps the most recently active readable threads. Read older or unusually large threads through the page routes. Apply the removal mask and keep applying deltas.
 
@@ -98,6 +103,8 @@ Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and
 | Type | Payload | Base field | Live right |
 | --- | --- | --- | --- |
 | `task.check` | `{ id, pageId, key, text, checked, today? }`. Use `true` to complete and `false` to reopen. | `checked` | Editor on an unlocked document. |
+| `task.setDueDate` | `{ id, pageId, key, date, timeZone? }` | `dueDate` | Editor on an unlocked, readable document outside Trash. |
+| `task.setAssignees` | `{ id, pageId, key, userIds, groupIds }` | `assignees` | Editor on an unlocked, readable document outside Trash. |
 | `comment.create` | `{ id: threadId, pageId, commentId, body }`. Supply lowercase UUIDs for the new thread and first comment. | Empty. The outcome includes `commentId`. | Commenter on a page that accepts browser comments. |
 | `comment.reply` | `{ id: threadId, body }` | Empty. The outcome includes `commentId`. | Commenter. |
 | `comment.resolve` | `{ id: threadId, resolved }` | `resolved` | Commenter. |
@@ -117,7 +124,31 @@ Fold edits into a create or reply before its first send. After sending, preserve
 
 A create replay stays applied while the thread survives and the account can still comment on its page. A reply replayed from another device session returns the thread's current state. If the thread is gone, reply replay returns `no_permission` and create replay returns `target_deleted`. Resolve has a device-session receipt. Replaying a resolve on a different device session can return `conflicted` or `validation`; refresh the thread and use that session's current revision if resolution is still needed.
 
-Task completion uses the browser recurrence rule. The document retains its next repeat day, and the reminder is updated when the document date moves. Notification dismissal is a personal Inbox preference for the mobile projection. The browser continues to list the notification with its read state. Use a fresh base when reconciling a conflict.
+Notification dismissal is a personal Inbox preference for the mobile projection. The browser continues to list the notification with its read state. Use a fresh base when reconciling a conflict.
+
+### Editing tasks
+
+Enable the controls independently using `operations.personal.taskSetDueDate` and `operations.personal.taskSetAssignees`. Take `id`, `pageId` and `value.key` from the same task frame. Use the corresponding signed field revision from `target.fields`. The two fields return a floating date string or null and an object with sorted `userIds` and `groupIds`, respectively. A null target or missing field revision means the device has no base for that edit.
+
+- Set `date` to `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm` and send the device's IANA `timeZone` as observed at the edit. The document stores the wall date and time. Reminder scheduling uses that zone, including the browser's earlier instant for a repeated clock time and forward adjustment for a skipped time. All-day reminders count back from 09:00. An existing reminder keeps its owner and reuses its offset when the new date supports it. An offset outside the new set defaults to zero. A new date inserts an unreminded mention at the end of the task line.
+- Set `date` to null to remove the current date mention and its reminder. If the line has more dates, the browser's first-date rule promotes the next one.
+- Send both assignee arrays for a replacement. Empty arrays remove all explicit assignees. Keep the IDs of existing mentions the user wants to retain, including IDs missing from the directory. Kept mentions keep their node, position, ID and attributes. New mentions go at the end of the line and must be in the browser's @ directory, including its guest rules. Assignment changes affect the browser's My Tasks filter and the personal replica. Existing mention rules notify only newly mentioned readers and skip the author.
+- Send the exact original envelope after a lost reply. The receipt is scoped to the device session. Replay checks the current page instance, grant, Trash and lock state before returning the saved outcome. The directory can change after an applied write without changing its receipt. Another device gets updated values in its stream and must use its own signed base for a new edit. Reusing an ID with different input in the same session returns `id_reused`.
+- A malformed payload returns `400 invalid_input`. Bad or foreign bases, mismatched IDs, an invalid time zone, or an unknown or unavailable assignee return `refused` with `validation`. Insufficient access, locked documents, and documents in Trash return `no_permission`, `locked`, and `target_trashed`. A stale signed base returns `conflicted` with the current task fields. If the key no longer identifies a task, the new commands return empty current fields. Refresh the replica and let the user review a proposed retry with a new command ID.
+
+Each exact base contains an HMAC-SHA-256 of the field value and Yjs line identity, scoped to the task and field and keyed by the server secret. The identity binds the task and first block to the full line, item attributes and the latest Yjs completion update. A browser check followed by a reopen invalidates all three task bases even if the visible values match again. The signed `checked` field also binds the reader's rendered task text. The server issues editable proofs once it has indexed the line identity and compares them against the live document in the write transaction. Treat the signed bases as opaque tokens.
+
+A browser date or assignee edit that restores the prior content on the same line leaves the original base usable. Any edit to the task's own text makes its date and assignee bases stale. After a change to `APP_SECRET`, the server refuses submitted bases signed with the old secret as `validation`. Refresh the replica and show the queued intent for review before retrying with a new base.
+
+A queued `task.check` with a pre-upgrade base or changed task text goes to Changes not sent for review. This includes changed rendering after a reference is renamed, trashed or no longer readable. An old signed check submitted directly to the server returns `conflicted` with the current fields. A due-date or assignee edit can still apply when only the rendered title changes. A check with an otherwise current base and mismatched payload text returns `refused` with `validation`. The browser check reports HTTP 409 with `task_changed`. Applied document changes record a history version with the device editor and publish the stored update to any open browser room.
+
+When discovery has `operations.personal.taskAssigneeDirectory === true`, request `GET /tasks/assignees?pageId=<id>` with the device bearer. The page must be an editable, unlocked document outside Trash. The result is `{ revision, users: [{ id, name }], groups: [{ id, name }] }` and an `ETag`. Candidates follow the browser editor's directory, including its administrator, member and guest visibility rules. The payload contains display labels and IDs. It omits contact details and group membership lists.
+
+Cache a successful result under the account, device session and page for offline use. Revalidate it with `If-None-Match` on reconnect. The server checks authorization before returning a 304. Update the cache on 200, and discard it when the session or page access is lost. An unavailable directory still allows the client to keep the explicit IDs it received in the task frame.
+
+Queue edits to the same task in the intended order. Use `base: { <field>: { commandId } }` with the prior command's ID in `dependsOn`, or wait for a fresh replica. An applied task write supplies `checked`, `dueDate` and `assignees` for the next command. A dependent `task.check` still needs the task's current projected text, so refresh before sending it after an assignee edit that changes the text. Independent commands using the same pre-edit bases can conflict. A failed dependency blocks its successors.
+
+Completing an open repeat schedules it from the later of `today` and the then-current due day. Set the date first if completion should use the new day. Changing or clearing the date on an already completed repeat leaves its scheduled reopening day intact, as editing the date in the browser does. When the scheduled day arrives, the browser advances any remaining date mention to that day and updates its reminder. Reopening manually clears the pending repeat day.
 
 ### Timer
 
@@ -154,7 +185,7 @@ For logs the command ID becomes the entry ID. One entry ID creates at most one r
 
 The default replica page has 100 operations. Request up to 200. Each reply sends at most 512 KiB of operations. The snapshot body allows 1 KiB, changes 684 KiB, comment heads 16 KiB, command batches 256 KiB and Timer writes 24 KiB. Command batches hold up to 50 commands. Comment head probes accept up to 64 pages. Comment page reads accept up to 100 comments or thread fragments per reply and send at most 512 KiB.
 
-Comment activity checks live page access before applying the 2,400-thread projection limit. It allows up to 12,000 frames and 8 MiB. Task projection checks up to 20,000 candidates and uses the browser's active and recent-done limits. Reminders check up to 2,000 candidates. Tasks, reminders and notifications each allow up to 2 MiB. The server holds up to one partial replica batch per device, two per account and 16 per process, for five minutes. Serving the final page or returning a reset releases its staging slot. Each device can start 12 replica batches per minute and shares the normal device request budget. A throttle returns `429 too_many_requests` with `Retry-After`.
+Comment activity checks live page access before applying the 2,400-thread projection limit. It allows up to 12,000 frames and 8 MiB. Task projection checks up to 20,000 candidates, uses the browser's active and recent-done limits, and allows up to 4 MiB. Reminders check up to 2,000 candidates. Reminders and notifications each allow up to 2 MiB. The server holds up to one partial replica batch per device, two per account and 16 per process, for five minutes. Serving the final page or returning a reset releases its staging slot. Each device can start 12 replica batches per minute and shares the normal device request budget. A throttle returns `429 too_many_requests` with `Retry-After`.
 
 - `400 invalid_input` covers an altered, foreign, or incorrectly paired cursor, an invalid baseline, and malformed input.
 - `401 session_revoked` ends replication and replay for that device. Discard its staged data.

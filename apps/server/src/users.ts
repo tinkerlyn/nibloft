@@ -90,7 +90,7 @@ export function assertEmailAvailable(db: DbLike, userId: string, email: string):
  * of the shared spaces they belong to (groups counted), the people of their groups, the people their pages are shared with, and, for pages shared with them, the
  * people of those pages (their space's members and the others they are shared with). Administrators see everyone (null).
  */
-export function knownUserIds(db: Db, user: Pick<UserRow, "id" | "role">): Set<string> | null {
+export function knownUserIds(db: DbLike, user: Pick<UserRow, "id" | "role">): Set<string> | null {
   if (user.role === "admin") return null;
   if (user.role === "guest") return guestKnownUserIds(db, user.id);
   const ids = (rows: { id: string }[]) => rows.map((r) => r.id);

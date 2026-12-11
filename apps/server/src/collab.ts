@@ -167,7 +167,14 @@ export function createCollab(db: Db) {
     recordRoomBaseline(documentName, row?.json);
   }
 
-  function storeDocument(tx: DbLike, documentName: string, encoded: ReturnType<typeof encodeContent>, now: Date, author?: string) {
+  function storeDocument(
+    tx: DbLike,
+    documentName: string,
+    encoded: ReturnType<typeof encodeContent>,
+    now: Date,
+    author?: string,
+    { forceVersion = false } = {},
+  ) {
     const authors = new Set(editors.get(documentName));
     if (author) authors.add(author);
     const room = hocuspocus.documents.get(documentName);
@@ -181,7 +188,7 @@ export function createCollab(db: Db) {
       recordStoredVersion(tx, documentName, previous?.json, { now: new Date(now.getTime() - 1) });
     }
     saveProjectedBody(tx, documentName, encoded, { updatedAt: now, updatedBy: author ?? lastEditors.get(documentName) });
-    return recordSnapshot(tx, documentName, { content: encoded.json, authors, now });
+    return recordSnapshot(tx, documentName, { content: encoded.json, authors, now, force: forceVersion });
   }
 
   function didStore(documentName: string, version: boolean) {

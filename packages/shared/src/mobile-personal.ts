@@ -38,6 +38,15 @@ export const mobilePersonalChanges = z.strictObject({
 const incarnation = mobilePersonalCursor.shape.generation;
 const sequence = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
 const pageId = z.string().min(1).max(128);
+export const mobileTaskAssigneeDirectoryQuery = z.strictObject({ pageId });
+const assigneeEntry = z.object({ id: pageId, name: z.string() });
+export const mobileTaskAssigneeDirectorySchema = z.object({
+  revision: z.string(),
+  users: z.array(assigneeEntry),
+  groups: z.array(assigneeEntry),
+});
+export type MobileTaskAssigneeDirectory = z.infer<typeof mobileTaskAssigneeDirectorySchema>;
+
 export const mobilePersonalCommentHeads = z.strictObject({
   incarnation,
   pages: z
@@ -68,6 +77,8 @@ type Event = {
   createdAt: string;
 };
 type Item<K extends string, V> = { kind: K; id: string; pageId: string; value: V };
+const taskAssignees = z.object({ userIds: z.array(z.string()), groupIds: z.array(z.string()) });
+export type MobileTaskAssignees = z.infer<typeof taskAssignees>;
 export type MobilePersonalTimer = {
   kind: "timer";
   id: "timer";
@@ -78,7 +89,7 @@ export type MobilePersonalTimer = {
 export type MobileSavedSearch = SavedSearch & { order: number; revision: string };
 export type MobilePersonalItem =
   | { kind: "savedSearch"; id: string; pageId: null; value: MobileSavedSearch }
-  | (Item<"task", TaskEntry> & Editable & { order?: { updatedAt: number; position: number } })
+  | (Item<"task", TaskEntry> & Editable & { assignees?: MobileTaskAssignees; order?: { updatedAt: number; position: number } })
   | (Item<"reminder", Reminder> & Editable & { tieOrder?: number })
   | (Item<"thread", Thread> & Editable)
   | (Item<"comment", CommentInfo & { threadId: string }> & Editable)
@@ -170,6 +181,7 @@ const personalFrame = z.discriminatedUnion("kind", [
   z.object({
     ...frame,
     kind: z.literal("task"),
+    assignees: taskAssignees.optional(),
     target,
     order: z.object({ updatedAt: z.int().nonnegative(), position: z.int().nonnegative() }).optional(),
     value: z.object({

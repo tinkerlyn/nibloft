@@ -1,15 +1,20 @@
+import { createHmac } from "node:crypto";
 import {
+  hasDocumentBody,
   mobilePersonalChanges,
   mobilePersonalCommentHeads,
   mobilePersonalCommentPage,
   mobilePersonalCommandBatch,
   mobilePersonalSnapshot,
+  mobileTaskAssigneeDirectoryQuery,
   mobileTimerRequest,
   t,
 } from "@nibloft/shared";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { DbLike } from "../../db/index.js";
 import { HttpError, notFound, parseBody } from "../../http.js";
+import { assertUnlocked } from "../../locks.js";
+import { requirePageRole } from "../../permissions.js";
 import { dispatchStandardRowCreation } from "../../standard-row-creation.js";
 import { recheckMobileAccess, type MobileRouteScope } from "../access.js";
 import { catalogClockQuery, CatalogCheckpointUnavailable, observeMobileWatermark, type CatalogClock } from "../changes/generation.js";
@@ -22,6 +27,7 @@ import { encodeCommentReceipt } from "./comment-commands.js";
 import { personalHandlers, personalReplay, publishLiveTasks } from "./commands.js";
 import { personalSequence } from "./generation.js";
 import { createPersonalStream } from "./stream.js";
+import { taskMentionDirectory } from "./task-assignees.js";
 import { readTimer, withTimerLog, type TimerLogWrite } from "./timer.js";
 
 export { personalEventRecipients } from "./recipients.js";
@@ -68,6 +74,9 @@ export const mobileArea: MobileArea = {
       operations: {
         personal: {
           tasks: true,
+          taskSetDueDate: true,
+          taskSetAssignees: true,
+          taskAssigneeDirectory: true,
           savedSearches: true,
           reminders: true,
           comments: true,
@@ -134,6 +143,36 @@ export const mobileArea: MobileArea = {
       },
     );
     app.get(
+      prefix + "/tasks/assignees",
+      {
+        exposeHeadRoute: false,
+        // A document task can belong to a page or a database row. Resolve the live grant before listing candidates.
+        config: accountScope("GET", "/api/users"),
+      },
+      async (req, reply) => {
+        const { pageId } = parseBody(mobileTaskAssigneeDirectoryQuery, req.query);
+        const directory = db.transaction((tx) => {
+          const { user, sessionId } = authorize(tx, req);
+          const { page } = requirePageRole(tx, user.id, pageId, "editor");
+          if (!hasDocumentBody(page) || page.template) throw notFound();
+          assertUnlocked(page);
+          const { people, groups } = taskMentionDirectory(tx, user);
+          const revision = createHmac("sha256", secret)
+            .update(JSON.stringify(["task-assignee-directory", sessionId, user.id, user.role, pageId, page.createdAt, people, groups]))
+            .digest("base64url");
+          return { revision, users: people, groups };
+        });
+        const tag = `"${directory.revision}"`;
+        const condition = req.headers["if-none-match"];
+        reply.header("cache-control", "private, no-cache").header("vary", "authorization").header("etag", tag);
+        if (condition?.trim() === "*" || condition?.match(/(?:W\/)?"[^"]*"/g)?.some((candidate) => candidate === tag || candidate === `W/${tag}`)) {
+          return reply.code(304).send();
+        }
+        return directory;
+      },
+    );
+
+    app.get(
       prefix + "/comments/page",
       {
         exposeHeadRoute: false,
@@ -161,6 +200,12 @@ export const mobileArea: MobileArea = {
       retryLog = false,
     ) {
       const updates: Parameters<typeof publishLiveTasks>[1] = [];
+      const loading = batch.commands.flatMap((command) => {
+        if (command.type !== "task.check" && command.type !== "task.setDueDate" && command.type !== "task.setAssignees") return [];
+        const pending = app.collab.loadingDocuments.get(command.payload.pageId);
+        return pending ? [pending] : [];
+      });
+      if (loading.length) await Promise.allSettled(loading);
       const execute = (writeLog?: TimerLogWrite) => {
         const store = createScopedCommandStore(db, secret, personalHandlers(app, updates, writeLog), {
           replay: personalReplay(app),

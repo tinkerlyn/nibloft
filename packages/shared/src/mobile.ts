@@ -27,6 +27,9 @@ export const mobileOperationsSchema = z.object({
   personal: z
     .object({
       tasks: flag,
+      taskSetDueDate: flag,
+      taskSetAssignees: flag,
+      taskAssigneeDirectory: flag,
       savedSearches: flag,
       reminders: flag,
       comments: flag,

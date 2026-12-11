@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
-import { readContent, writeInitialContent } from "../../../server/src/collab.ts";
+import { CONTENT_FIELD, editContent, readContent, writeInitialContent } from "../../../server/src/collab.ts";
+import { createRevisions } from "../../../server/src/mobile/commands/revisions.ts";
 import { Client, inviteUser, makeApp, setupAdmin } from "../../../server/test/helpers.ts";
 import { bearer, signInDevice } from "../../../server/test/mobile-session-helpers.ts";
 import { AccountRecovery } from "../../src/account/recovery/flow";
@@ -90,7 +91,7 @@ async function setup({ role = "editor", guest = false, regularCommands = false }
       personalPulls.push(route);
       if (failPersonal) throw new ConnectionError("throttled", { retryAfterMs: 1000 });
     }
-    if (route === "/personal/commands" && beforeWrite) await beforeWrite();
+    if (route === "/personal/commands" && beforeWrite) await beforeWrite(options.body);
     const result = await app.inject({
       method: options.method ?? "GET",
       url: "/api/mobile/v1" + route,
@@ -357,6 +358,82 @@ it("holds an ambiguous edit even if the web checked the renamed task, then retri
   await idle(engine);
   expect(f.content()[0].attrs.checked).toBe(true);
   expect(await engine.readNotSent()).toEqual([]);
+});
+
+it.each(["pre-upgrade base", "browser formatting", "linked title"])("holds a queued check for review after a %s change", async (change) => {
+  const f = await setup();
+  let linked;
+  if (change === "linked title") {
+    linked = await f.owner.createPage(f.personal, "Old title");
+    json(await f.owner.put(`/api/pages/${linked}/shares`, { userId: f.readerId, role: "viewer" }));
+    const item = task("a-repeat", "Water plants ", { repeat: "1d" });
+    item.content[0].content.push({ type: "pageLink", attrs: { pageId: linked, title: "Stale embedded title" } });
+    f.seed(f.pageId, task("z-first", "Other"), item);
+  }
+  const { engine, replica } = await f.open();
+  await idle(engine);
+  if (change === "pre-upgrade base") {
+    // Simulate the cached field proof from the previous clock-based server.
+    const row = await one(engine);
+    const { session, generation } = (await engine.readTasks()).context;
+    const revisions = createRevisions({ userId: f.accountId, sessionId: session, incarnation: generation }, f.app.config.appSecret);
+    const [, created] = row.target.fields.checked.revision.split(".");
+    const hash = createHash("sha256").update(JSON.stringify([false, ["a-repeat", "Water plants", 0, null, "1d"]])).digest("hex");
+    const old = revisions.reissue({ ...row.target, fields: { checked: { value: false, revision: `${Date.now()}.${created}.${hash}.00` } } });
+    const fingerprint = createHash("sha256").update(JSON.stringify(old)).digest("base64url");
+    await replica.write((tx) =>
+      tx.run({ table: "personal_frames" }, "UPDATE personal_frames SET frame = json_set(frame, '$.target', json(?), '$.fingerprint', ?) WHERE id = ?", [
+        JSON.stringify(old), fingerprint, row.id,
+      ]),
+    );
+  }
+  const old = await one(engine);
+  await engine.queueTask(old, true);
+  if (linked) {
+    expect(old.value.text).toBe("Water plants Old title");
+    json(await f.owner.patch(`/api/pages/${linked}`, { title: "New title" }));
+  } else if (change === "browser formatting") {
+    await editContent(f.app.collab, f.app.db, f.pageId, (doc) => {
+      const line = doc.getXmlFragment(CONTENT_FIELD).get(0).get(1).get(0);
+      line.get(0).format(0, 5, { bold: {} });
+    });
+  }
+  await idle(engine);
+  const [held] = await engine.readNotSent();
+  expect(held).toMatchObject({
+    reason: "conflicted",
+    currentTaskText: linked ? "Water plants New title" : "Water plants",
+    values: { checked: { intent: true, current: false } },
+  });
+  const catalog = { pages: new Map([[f.pageId, { id: f.pageId, title: "Project notes", role: "editor" }]]) };
+  expect(describeNotSent(held, catalog, (key, params) => tIn("en", key, params))).toMatchObject({
+    message: tIn("en", "tasks.changed"),
+    canRetry: true,
+  });
+  expect(f.writes).toEqual([]);
+  expect(f.content()[1].attrs.checked).toBe(false);
+});
+
+it("shows a reviewable change when a fresh check reaches the server with mismatched text", async () => {
+  const f = await setup();
+  const { engine } = await f.open();
+  await idle(engine);
+  await engine.queueTask(await one(engine), true);
+  f.beforeWrite((body) => {
+    body.commands[0].payload.text = "Mismatched text";
+  });
+  await idle(engine);
+  expect(f.writes[0].result.outcomes).toMatchObject([{ outcome: "refused", reason: "validation" }]);
+  // The next Tasks preflight refreshes the values used to review a refusal.
+  await idle(engine);
+  const [held] = await engine.readNotSent();
+  expect(held).toMatchObject({ reason: "conflicted", currentTaskText: "Water plants" });
+  const catalog = { pages: new Map([[f.pageId, { id: f.pageId, title: "Project notes", role: "editor" }]]) };
+  expect(describeNotSent(held, catalog, (key, params) => tIn("en", key, params))).toMatchObject({
+    message: tIn("en", "tasks.changed"),
+    canRetry: true,
+  });
+  expect(f.content()[1].attrs.checked).toBe(false);
 });
 
 it.each(["lock", "viewer", "trash", "revoke"])("blocks a queued edit and a stale row after %s", async (change) => {

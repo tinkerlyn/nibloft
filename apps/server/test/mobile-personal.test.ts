@@ -1,5 +1,7 @@
 import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
+import Database from "better-sqlite3";
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -13,15 +15,18 @@ import {
   type MobilePersonalFrame,
   type MobilePersonalPage,
 } from "@nibloft/shared";
-import { CONTENT_FIELD, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../src/collab.js";
-import { automationRuns, comments, commentNotifications, pageMentions, pages, reminders, users, workspaceMembers } from "../src/db/schema.js";
+import { CONTENT_FIELD, appendContent, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../src/collab.js";
+import { openDb } from "../src/db/index.js";
+import { automationRuns, comments, commentNotifications, pageMentions, pages, reminders, users, workspaceMembers, workspaces } from "../src/db/schema.js";
 import { advanceCommandRetention } from "../src/mobile/commands/store.js";
 import * as projection from "../src/mobile/personal/projection.js";
+import { createPersonalStream } from "../src/mobile/personal/stream.js";
+import * as taskDirectory from "../src/mobile/personal/task-assignees.js";
+import { indexedTaskIdentity } from "../src/mobile/personal/targets.js";
 import { applyChanges, changesSince } from "../src/sync.js";
 import { noteTaskChecked } from "../src/tasks.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
 import { syncMentions } from "../src/mentions.js";
-import { canonicalPayloadHash } from "../src/page-creation.js";
 import { personalInventory } from "./mobile-personal-inventory.js";
 import { bearer, PATH, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -60,9 +65,9 @@ const signIn = (browser: Client) => signInDevice(anon, browser);
 const submit = async (device: TokenPair, incarnation: string, commands: MobilePersonalCommand[]) =>
   mobileCommandResultsSchema.parse(json(await call(device, "/commands", { incarnation, commands }))).outcomes;
 
-async function snapshot(device: TokenPair, limit = 100) {
+async function snapshot(device: TokenPair, limit = 100, includeSavedSearches?: true) {
   const frames: MobilePersonalFrame[] = [];
-  let page: MobilePersonalPage = json(await call(device, "/snapshot", { limit }));
+  let page: MobilePersonalPage = json(await call(device, "/snapshot", { limit, includeSavedSearches }));
   for (;;) {
     for (const change of page.changes) {
       expect(change.op).toBe("upsert");
@@ -205,9 +210,17 @@ it("checks a device task using its visible text when it mentions a private page"
   await writeTask("Field notes");
   const device = await signIn(browser);
   const initial = await snapshot(device);
-  const initialRevision = frame(initial.frames, "task").target!.fields.checked!.revision;
-  const hiddenText = createHmac("sha256", app.config.appSecret).update("personal-task-text\0").update("Review Field notes").digest("hex");
-  expect(initialRevision.split(".")[2]).toBe(canonicalPayloadHash([false, ["task", hiddenText, 0, null, null]]));
+  const initialTask = frame(initial.frames, "task");
+  const initialRevision = initialTask.target!.fields.checked!.revision;
+  const lineIdentity = indexedTaskIdentity(app.db, pageId, 0);
+  expect(lineIdentity).toEqual(expect.any(String));
+  for (const [field, { value, revision }] of Object.entries(initialTask.target!.fields)) {
+    const identity = field === "checked" ? [lineIdentity, "Review"] : lineIdentity;
+    const hash = createHmac("sha256", app.config.appSecret)
+      .update(JSON.stringify(["personal-task-field-v1", initialTask.id, field, [value, identity]]))
+      .digest("hex");
+    expect(revision.split(".")[2]).toBe(hash);
+  }
   await writeTask("Revised notes");
   const { frames, generation } = await snapshot(device);
   const task = frame(frames, "task");
@@ -216,8 +229,45 @@ it("checks a device task using its visible text when it mentions a private page"
   const command = edit("task.check", { id: task.id, pageId, key: task.value.key, text: task.value.text, checked: true }, {
     checked: task.target!.fields.checked!.revision,
   });
+  const guess = edit("task.check", { ...command.payload, text: "Review Revised notes" }, command.base);
+  expect((await submit(device, generation, [guess]))[0]).toMatchObject({ outcome: "refused", reason: "validation" });
   expect((await submit(device, generation, [command]))[0]).toMatchObject({ outcome: "applied" });
 });
+
+it("a reader cannot confirm a guessed hidden title by writing the same text in a task of their own", async () => {
+  const reader = await account("guessing-reader");
+  const shared = await admin.createPage(workspace, "Shared tasks");
+  const hidden = await admin.createPage(workspace, "Layoffs 2027");
+  const mine = await reader.createPage(await reader.personalWorkspace(), "Mine");
+  await share(shared, reader, "editor");
+  const body = taskBody(await reader.id(), "Review ");
+  const line: ProseMirrorNode[] = body.content[0]!.content[0]!.content[0]!.content;
+  line.splice(1, 0, { type: "pageLink", attrs: { pageId: hidden, title: "Layoffs 2027" } });
+  await writeContent(app.collab, app.db, shared, body);
+  line[1] = { type: "text", text: "Layoffs 2027" };
+  await writeContent(app.collab, app.db, mine, body);
+
+  const device = await signIn(reader);
+  const { frames } = await snapshot(device);
+  const [target, guess] = [shared, mine].map((pageId) => frames.find((entry) => entry.kind === "task" && entry.pageId === pageId));
+  if (target?.kind !== "task" || guess?.kind !== "task") throw new Error("Missing task");
+  expect(target.value.text).toBe("Review");
+  expect(guess.value.text).toBe("Review Layoffs 2027");
+  for (const field of ["checked", "dueDate", "assignees"]) {
+    const revision = target.target!.fields[field]!.revision;
+    expect(revision.split(".")[2]).not.toBe(guess.target!.fields[field]!.revision.split(".")[2]);
+  }
+
+  await share(shared, reader, "viewer");
+  const viewer = (await snapshot(device)).frames.find((entry) => entry.kind === "task" && entry.pageId === shared)!;
+  expect(viewer).toMatchObject({ target: null });
+});
+
+function checkTask(task: Extract<MobilePersonalFrame, { kind: "task" }>) {
+  return edit("task.check", { id: task.id, pageId: task.pageId, key: task.value.key, text: task.value.text, checked: true }, {
+    checked: task.target!.fields.checked!.revision,
+  });
+}
 
 it("updates synced task and reminder text when the linked page's ancestor is trashed", async () => {
   const source = await admin.createPage(workspace, "Shared work");
@@ -238,6 +288,12 @@ it("updates synced task and reminder text when the linked page's ancestor is tra
   const updated = await follow(device, initial);
   expect(frame(updated.frames, "task").value.text).toBe("Review");
   expect(frame(updated.frames, "reminder").value.text).toBe("Review");
+  const task = frame(updated.frames, "task");
+  expect((await submit(device, initial.generation, [checkTask(frame(initial.frames, "task"))]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: task.target,
+  });
+  expect((await submit(device, updated.generation, [checkTask(task)]))[0]).toMatchObject({ outcome: "applied" });
 });
 
 it("refreshes linked task and reminder text on rename and revocation, including during a batch", async () => {
@@ -262,6 +318,12 @@ it("refreshes linked task and reminder text on rename and revocation, including 
   const renamed = await follow(device, initial);
   expect(frame(renamed.frames, "task").value.text).toBe("Review Survey notes");
   expect(frame(renamed.frames, "reminder").value.text).toBe("Review Survey notes");
+  const original = frame(initial.frames, "task");
+  const renamedTask = frame(renamed.frames, "task");
+  expect((await submit(device, initial.generation, [checkTask(original)]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: renamedTask.target,
+  });
   const pendingChanges = json(await call(device, "/changes", { cursor: initial.cursor, baseline: fingerprint(initial.frames), limit: 1 }));
   expect(pendingChanges.more).toBe(true);
   json(await admin.delete(`/api/pages/${linked}/shares/${userId}`));
@@ -269,14 +331,18 @@ it("refreshes linked task and reminder text on rename and revocation, including 
   const revoked = await follow(device, renamed);
   expect(frame(revoked.frames, "task").value.text).toBe("Review");
   expect(frame(revoked.frames, "reminder").value.text).toBe("Review");
+  const revokedTask = frame(revoked.frames, "task");
+  expect((await submit(device, renamed.generation, [checkTask(renamedTask)]))[0]).toMatchObject({
+    outcome: "conflicted",
+    current: revokedTask.target,
+  });
+  expect(revokedTask.target!.fields.dueDate).toEqual(original.target!.fields.dueDate);
+  expect(revokedTask.target!.fields.assignees).toEqual(original.target!.fields.assignees);
   await share(linked, reader, "viewer");
   const restored = await follow(device, revoked);
   const task = frame(restored.frames, "task");
   expect(task.value.text).toBe("Review Survey notes");
-  const command = edit("task.check", { id: task.id, pageId: source, key: task.value.key, text: task.value.text, checked: true }, {
-    checked: task.target!.fields.checked!.revision,
-  });
-  expect((await submit(device, restored.generation, [command]))[0]).toMatchObject({ outcome: "applied" });
+  expect((await submit(device, restored.generation, [checkTask(task)]))[0]).toMatchObject({ outcome: "applied" });
 });
 
 it("keeps the task fast path after unrelated page insertion, move and trash", async () => {
@@ -329,6 +395,96 @@ it("keeps the task fast path after unrelated page insertion, move and trash", as
   const trash = await measure();
   expect(json(await call(secondDevice, "/snapshot", { cursor: pending.cursor, limit: 1 })).more).toBe(true);
   if (process.env.PERSONAL_REFERENCE_COST) console.log({ quiet, insert, move, trash });
+});
+
+it("keeps task cursors independent while a mixed feed follows saved-search writes", async () => {
+  const linked = await admin.createPage(workspace, "Guide");
+  const source = await admin.createPage(workspace, "Checklist");
+  const other = await admin.createPage(workspace, "Second task");
+  plainTask(other);
+  const body = taskBody(ownerId, "Review ");
+  const line: ProseMirrorNode[] = body.content[0]!.content[0]!.content[0]!.content;
+  line.splice(1, 0, { type: "pageLink", attrs: { pageId: linked, title: "Guide" } });
+  await writeContent(app.collab, app.db, source, body);
+  const { id } = json(await admin.post("/api/search/saved", { name: "Original", query: "", filters: {} }), 201) as { id: string };
+  const device = await signIn(admin);
+  const tasksOnly = await snapshot(device);
+  const mixed = await snapshot(device, 100, true);
+  expect(mixed.frames.filter(({ kind }) => kind !== "savedSearch")).toEqual(tasksOnly.frames);
+  expect(frame(mixed.frames, "savedSearch", id).value.name).toBe("Original");
+  expect(mixed.frames.find(({ kind, pageId }) => kind === "task" && pageId === source)?.value).toMatchObject({ text: "Review Guide" });
+  const poll = (previous: Replica, includeSavedSearches?: true) =>
+    call(device, "/changes", { cursor: previous.cursor, baseline: fingerprint(previous.frames), includeSavedSearches });
+
+  // Prime the visibility stamp after the snapshot's task index work.
+  expect(json(await poll(mixed, true))).toMatchObject({ changes: [], cursor: mixed.cursor });
+  const loadDirectory = vi.spyOn(taskDirectory, "taskMentionDirectory");
+  const project = vi.spyOn(projection, "projectPersonal");
+  expect(json(await poll(mixed, true))).toMatchObject({ changes: [], cursor: mixed.cursor });
+  expect(loadDirectory).not.toHaveBeenCalled();
+  await admin.createPage(workspace, "Unrelated");
+  expect(json(await poll(mixed, true))).toMatchObject({ changes: [], cursor: mixed.cursor });
+  expect(project).not.toHaveBeenCalled();
+
+  const taskBatch = json(await call(device, "/snapshot", { limit: 1 }));
+  expect(taskBatch.more).toBe(true);
+  const search = frame(mixed.frames, "savedSearch", id);
+  const rename = edit("savedSearch.rename", { id, name: "From device" }, { search: search.value.revision });
+  expect(await submit(device, mixed.generation, [rename])).toMatchObject([{ outcome: "applied" }]);
+  expect(await submit(device, mixed.generation, [rename])).toMatchObject([{ outcome: "applied" }]);
+  expect(json(await call(device, "/snapshot", { cursor: taskBatch.cursor, limit: 1 })).changes).toHaveLength(1);
+  expect(json(await poll(tasksOnly))).toMatchObject({ changes: [], cursor: tasksOnly.cursor });
+  const delta = await follow(device, mixed, true);
+  expect(delta.frames.filter(({ kind }) => kind !== "savedSearch")).toEqual(tasksOnly.frames);
+  expect(frame(delta.frames, "savedSearch", id).value.name).toBe("From device");
+
+  const mixedBatch = json(await call(device, "/snapshot", { limit: 1, includeSavedSearches: true }));
+  expect(mixedBatch.more).toBe(true);
+  json(await admin.patch(`/api/search/saved/${id}`, { name: "From browser" }));
+  expect(json(await call(device, "/snapshot", { cursor: mixedBatch.cursor, limit: 1 }), 409)).toMatchObject({ error: "personal_reset" });
+  expect(frame((await follow(device, delta, true)).frames, "savedSearch", id).value.name).toBe("From browser");
+});
+
+it("revalidates cached task mention visibility after external commits and ignores rolled-back directory reads", () => {
+  const file = join(app.config.dataDir, "directory-stamp.sqlite");
+  const db = openDb(file);
+  const writer = new Database(file);
+  try {
+    const user = db.insert(users)
+      .values({ id: "reader", name: "Reader", email: "reader@example.test", passwordHash: "fixture", role: "admin" })
+      .returning().get();
+    db.insert(users).values({ id: "subject", name: "Private label", email: "subject@example.test", passwordHash: "fixture" }).run();
+    db.insert(workspaces).values({ id: "space", name: "Space", kind: "shared" }).run();
+    db.insert(workspaceMembers).values({ workspaceId: "space", userId: user.id, role: "owner" }).run();
+    db.insert(pages).values({ id: "page", workspaceId: "space" }).run();
+    const body = taskBody(user.id, "Review ");
+    const line: ProseMirrorNode[] = body.content[0]!.content[0]!.content[0]!.content;
+    line.push({ type: "userMention", attrs: { id: "mention", userId: "subject", name: "Private label" } });
+    writeInitialContent(db, "page", body);
+
+    const read = createPersonalStream(db, app.config.appSecret, () => undefined);
+    const authorize = () => ({ kind: "mobile" as const, user, sessionId: "session", clientId: "client" });
+    const snapshot = read("snapshot", authorize, { limit: 100 });
+    const entries = snapshot.changes.flatMap((entry) => (entry.op === "upsert" ? [entry.frame] : []));
+    const poll = () => read("changes", authorize, { limit: 100, cursor: snapshot.cursor, baseline: fingerprint(entries) });
+    expect(frame(entries, "task").value.text).toBe("Review @Private label");
+    expect(poll()).toMatchObject({ changes: [], cursor: snapshot.cursor });
+
+    expect(() => db.transaction((tx) => {
+      tx.update(users).set({ disabled: true }).where(eq(users.id, "subject")).run();
+      read("snapshot", authorize, { limit: 100 });
+      throw new Error("rollback");
+    })).toThrow("rollback");
+    expect(poll()).toMatchObject({ changes: [], cursor: snapshot.cursor });
+
+    writer.prepare("UPDATE users SET disabled = true WHERE id = 'subject'").run();
+    const updated = poll();
+    const upserts = updated.changes.flatMap((entry) => (entry.op === "upsert" ? [entry.frame] : []));
+    expect(frame(upserts, "task")).toMatchObject({ value: { text: "Review" }, assignees: { userIds: ["subject"] } });
+  } finally {
+    writer.close();
+    db.$client.close();
+  }
 });
 
 it("deduplicates replies across sessions and uses the browser mention rules", async () => {
@@ -933,9 +1089,9 @@ it("uses the browser row template and queues the same automation once for a dupl
 
 type Replica = Awaited<ReturnType<typeof snapshot>>;
 
-async function follow(device: TokenPair, previous: Replica): Promise<Replica> {
+async function follow(device: TokenPair, previous: Replica, includeSavedSearches?: true): Promise<Replica> {
   const frames = [...previous.frames];
-  let page: MobilePersonalPage = json(await call(device, "/changes", { cursor: previous.cursor, baseline: fingerprint(previous.frames) }));
+  let page: MobilePersonalPage = json(await call(device, "/changes", { cursor: previous.cursor, baseline: fingerprint(previous.frames), includeSavedSearches }));
   for (;;) {
     for (const change of page.changes) {
       if (change.op === "upsert") frames.push(change.frame);
@@ -1062,8 +1218,7 @@ it("keeps the delta shortcut after unrelated content and unrelated identity chan
   json(await other.patch("/api/auth/me", { name: "New name" }));
   await request();
   // A new paragraph also leaves the indexed task on a task-bearing page unchanged.
-  const body = readContent(null, app.db, sharedPage);
-  writeInitialContent(app.db, sharedPage, { ...body, content: [...body.content!, { type: "paragraph", content: [{ type: "text", text: "Footnote" }] }] });
+  await appendContent(app.collab, app.db, sharedPage, [{ type: "paragraph", content: [{ type: "text", text: "Footnote" }] }]);
   await request();
 });
 

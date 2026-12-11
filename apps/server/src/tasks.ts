@@ -1,10 +1,13 @@
 import * as Y from "yjs";
-import { and, eq, gte, inArray, type SQL } from "drizzle-orm";
+import { and, eq, gte, inArray, sql, type SQL } from "drizzle-orm";
 import { atLeast, dayString, documentPageReferenceIds, nextTaskDay, parseTaskRepeat, TASKS_DONE_DAYS, type TaskEntry, type TasksResponse } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pageTasks } from "./db/schema.js";
-import { CONTENT_FIELD, prosemirrorToText, readStoredContents, type ProseMirrorNode } from "./collab.js";
+import { CONTENT_FIELD, prosemirrorToText, readStoredContents, yDocToProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
+import { canonicalPayloadHash } from "./page-creation.js";
 import { groupIdsOf, memberWorkspaceIds, pageReader, pageRolesForReaders, readablePageTitles, sharedPageIdsOf } from "./permissions.js";
+
+type MentionVisibility = (attrs: ProseMirrorNode["attrs"]) => boolean;
 
 export interface FoundTask {
   position: number;
@@ -17,14 +20,22 @@ export interface FoundTask {
   repeat: string | null;
 }
 
-const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/;
+export const TASK_DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/;
 const TEXT_MAX = 500;
 
 const isChecked = (v: unknown) => v === true || v === "true";
 
-export function taskText(line: ProseMirrorNode | undefined, canReadPage?: (id: string) => boolean, pageTitle?: (id: string) => string | undefined): string {
+export function taskText(
+  line: ProseMirrorNode | undefined,
+  canReadPage?: (id: string) => boolean,
+  pageTitle?: (id: string) => string | undefined,
+  canShowMention?: MentionVisibility,
+): string {
   if (!line) return "";
-  return prosemirrorToText({ ...line, content: (line.content ?? []).filter((c) => c.type !== "dateMention") }, canReadPage, pageTitle)
+  const content = (line.content ?? []).filter(
+    (node) => node.type !== "dateMention" && (node.type !== "userMention" || !canShowMention || canShowMention(node.attrs)),
+  );
+  return prosemirrorToText({ ...line, content }, canReadPage, pageTitle)
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, TEXT_MAX);
@@ -36,25 +47,25 @@ export function findTasks(content: ProseMirrorNode | null | undefined): FoundTas
   const walk = (node: ProseMirrorNode) => {
     if (node.type === "taskItem") {
       // Its own line: the first block in it (the to-dos nested under it are theirs).
-      const line = node.content?.[0];
-      const inline = line && line.type !== "taskList" ? (line.content ?? []) : [];
+      const first = node.content?.[0];
+      const line = first?.type === "taskList" ? undefined : first;
+      const inline = line?.content ?? [];
       let date: string | null = null;
       const mentions: string[] = [];
       for (const c of inline) {
-        if (c.type === "dateMention" && !date && typeof c.attrs?.date === "string" && DATE.test(c.attrs.date)) date = c.attrs.date;
+        if (c.type === "dateMention" && !date && typeof c.attrs?.date === "string" && TASK_DATE.test(c.attrs.date)) date = c.attrs.date;
         if (c.type === "userMention" && typeof c.attrs?.userId === "string" && c.attrs.userId && !mentions.includes(c.attrs.userId))
           mentions.push(c.attrs.userId);
         // A group mentioned: "group:<id>", for everyone in it.
         if (c.type === "userMention" && typeof c.attrs?.groupId === "string" && c.attrs.groupId && !mentions.includes(`group:${c.attrs.groupId}`))
           mentions.push(`group:${c.attrs.groupId}`);
       }
-      const taskLine = line?.type !== "taskList" ? line : undefined;
       const repeat = parseTaskRepeat(node.attrs?.repeat) ? String(node.attrs!.repeat) : null;
       out.push({
         position: out.length,
         blockId: typeof node.attrs?.blockId === "string" && node.attrs.blockId ? node.attrs.blockId : null,
-        text: taskText(taskLine),
-        line: taskLine,
+        text: taskText(line),
+        line,
         checked: isChecked(node.attrs?.checked),
         date,
         mentions,
@@ -144,11 +155,12 @@ export function refreshPageTasks(db: Db, max = 500): number {
   const client = db.$client;
   const stale = client
     .prepare(
-      `SELECT s.page_id AS id, p.content_json AS json, p.template AS template
+      `SELECT s.page_id AS id, p.content_json AS json, p.template AS template,
+                CASE WHEN NOT p.template AND instr(p.content_json, '"taskItem"') > 0 THEN p.content_state END AS state
          FROM page_tasks_stale s LEFT JOIN pages p ON p.id = s.page_id
         LIMIT ?`,
     )
-    .all(max) as { id: string; json: string | null; template: number | null }[];
+    .all(max) as { id: string; json: string | null; state: Buffer | null; template: number | null }[];
   if (!stale.length) return 0;
   const done = client.prepare(`DELETE FROM page_tasks_stale WHERE page_id = ?`);
   for (const r of stale) {
@@ -160,7 +172,20 @@ export function refreshPageTasks(db: Db, max = 500): number {
         content = null;
       }
     }
-    if (r.template !== null) rebuildPageTasks(db, r.id, content);
+    if (r.template !== null) {
+      rebuildPageTasks(db, r.id, content);
+      if (content && r.state) {
+        const doc = new Y.Doc();
+        try {
+          Y.applyUpdate(doc, r.state);
+          indexTaskLines(db, r.id, taskLines(doc, content));
+        } finally {
+          doc.destroy();
+        }
+      } else {
+        indexTaskLines(db, r.id, []);
+      }
+    }
     done.run(r.id);
   }
   return stale.length;
@@ -236,6 +261,7 @@ export function listTasks(
   now = new Date(),
   budget?: number,
   deviceReferences?: Set<string>,
+  canShowMention?: MentionVisibility,
 ): TasksResponse {
   // Pages changed since the last reading first: the list is always up to date.
   let refreshed = 0;
@@ -354,7 +380,7 @@ export function listTasks(
   const canReadPage = titles ? (id: string) => titles.has(id) : pageReader(db, userId, ids);
   const pageTitle = titles ? (id: string) => titles.get(id) : undefined;
   const render = ({ updatedAt: _u, position, ...e }: (typeof tasks)[number]): TaskEntry =>
-    ({ ...e, text: taskText(lines.get(e.pageId)?.[position]?.line, canReadPage, pageTitle) });
+    ({ ...e, text: taskText(lines.get(e.pageId)?.[position]?.line, canReadPage, pageTitle, canShowMention) });
   return { tasks: openTasks.map(render), done: doneTasks.map(render), truncated: tasks.length > MAX_TASKS };
 }
 
@@ -370,6 +396,37 @@ function yTaskItems(doc: Y.Doc): Y.XmlElement[] {
   };
   walk(doc.getXmlFragment(CONTENT_FIELD));
   return out;
+}
+
+/** Bind the full line to the Yjs identities of both its task item and its first block. */
+export function taskLines(doc: Y.Doc, content = yDocToProsemirrorJSON(doc)) {
+  const items = yTaskItems(doc);
+  const typeId = (element: Y.XmlElement) => Y.createRelativePositionFromTypeIndex(element, 0).type;
+  return findTasks(content).map((task) => {
+    const first = task.line;
+    const item = items[task.position];
+    const line = item?.get(0);
+    if (item && first?.type === "paragraph" && line instanceof Y.XmlElement && line.nodeName === first.type) {
+      // The Yjs register's latest item changes even when a check and reopen restore the same JSON.
+      const completion = item._map.get("checked")?.id ?? null;
+      const identity = canonicalPayloadHash([typeId(item), typeId(line), completion, item.getAttributes(), first]);
+      return { task, line, identity };
+    }
+    return { task };
+  });
+}
+
+export function indexTaskLines(db: DbLike, pageId: string, lines: ReturnType<typeof taskLines>) {
+  const payload = JSON.stringify(lines.flatMap(({ task, identity }) => (identity ? [[task.position, identity]] : [])));
+  db.run(sql`
+    DELETE FROM mobile_personal_task_lines
+    WHERE page_id = ${pageId} AND position NOT IN (SELECT value ->> 0 FROM json_each(${payload}))
+  `);
+  db.run(sql`
+    INSERT INTO mobile_personal_task_lines (page_id, position, identity)
+    SELECT ${pageId}, value ->> 0, value ->> 1 FROM json_each(${payload}) WHERE true
+    ON CONFLICT (page_id, position) DO UPDATE SET identity = excluded.identity WHERE identity IS NOT excluded.identity
+  `);
 }
 
 /**

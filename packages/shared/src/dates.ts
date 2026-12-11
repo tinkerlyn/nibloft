@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { formulaCalendar } from "./formula-calendar.js";
 
 /** The day weeks start on, for the whole server ("Administration › Security"). */
 export const WEEK_STARTS = ["monday", "sunday"] as const;
@@ -311,7 +312,11 @@ export const TIME_REMINDERS = [0, 5, 15, 30, 60, 1440] as const;
 export const DAY_REMINDER_HOUR = 9;
 
 /** When a reminder set `minutesBefore` a date goes off, in this device's time zone. */
-export function reminderTime(date: string, minutesBefore: number): Date {
+export function reminderTime(date: string, minutesBefore: number, timeZone?: string): Date {
+  if (timeZone !== undefined) {
+    const wall = date.includes("T") ? date : `${date}T${pad(DAY_REMINDER_HOUR)}:00`;
+    return new Date(formulaCalendar(timeZone).parseTime(wall) - minutesBefore * 60_000);
+  }
   const at = dateFromString(date);
   if (!date.includes("T")) at.setHours(DAY_REMINDER_HOUR, 0, 0, 0);
   return new Date(at.getTime() - minutesBefore * 60_000);

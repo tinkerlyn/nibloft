@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@nibloft/shared";
 import { and, eq, sql } from "drizzle-orm";
-import type { Db, DbLike } from "./db/index.js";
+import type { DbLike } from "./db/index.js";
 import { invitations, pagePermissions, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getChain, isTrashed, roleFromChain } from "./permissions.js";
@@ -52,7 +52,7 @@ export const guestsOff = () => new HttpError(403, "guests_off", t("error.guestsO
  * The people a guest sees in the directory: those the pages shared with them are shared with (on the page itself or
  * above it), and those who shared them. Never the members of the space the page is in.
  */
-export function guestKnownUserIds(db: Db, guestId: string): Set<string> {
+export function guestKnownUserIds(db: DbLike, guestId: string): Set<string> {
   const known = new Set<string>([guestId]);
   const grants = db
     .select({ pageId: pagePermissions.pageId, grantedBy: pagePermissions.grantedBy })

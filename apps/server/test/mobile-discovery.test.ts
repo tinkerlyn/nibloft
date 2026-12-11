@@ -122,6 +122,9 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         surfaces: { read: true, commands: true },
         personal: {
           tasks: true,
+          taskSetDueDate: true,
+          taskSetAssignees: true,
+          taskAssigneeDirectory: true,
           savedSearches: true,
           reminders: true,
           comments: true,

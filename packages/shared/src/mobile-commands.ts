@@ -107,6 +107,11 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("automation.resume", mobileActionPayloads["automation.resume"]),
 ]);
 
+const taskAddress = checkTaskInput.pick({ pageId: true, key: true }).strict().extend({ id });
+const dueDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}(T(?:[01]\d|2[0-3]):[0-5]\d)?$/)
+  .refine((value) => z.iso.date().safeParse(value.slice(0, 10)).success);
 const savedSearchCommands = [
   command("savedSearch.create", savedSearchInput.strict().extend({ id: targetId })),
   command("savedSearch.rename", z.strictObject({ id, name: savedSearchInput.shape.name })),
@@ -118,6 +123,13 @@ export type MobileSavedSearchCommand = z.infer<(typeof savedSearchCommands)[numb
 const personalCommands = [
   ...savedSearchCommands,
   command("task.check", checkTaskInput.strict().extend({ id })),
+  command(
+    "task.setDueDate",
+    taskAddress
+      .extend({ date: dueDate.nullable(), timeZone: z.string().min(1).max(64).optional() })
+      .refine(({ date, timeZone }) => date === null || timeZone !== undefined),
+  ),
+  command("task.setAssignees", taskAddress.extend({ userIds: z.array(id), groupIds: z.array(id) })),
   command("comment.create", commentBodyInput.strict().extend({ id: targetId, pageId: id, commentId: targetId })),
   command("comment.reply", commentBodyInput.strict().extend({ id })),
   command("comment.resolve", resolveThreadInput.strict().extend({ id })),

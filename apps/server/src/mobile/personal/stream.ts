@@ -14,11 +14,12 @@ import type { MobileTimerHandlers } from "../../plugins.js";
 import { refreshPageTasks } from "../../tasks.js";
 import { streamPositions } from "../changes/cursor.js";
 import { catalogClockQuery, observeMobileWatermark, type CatalogClock } from "../changes/generation.js";
+import { deviceSavedSearches } from "../library/saved-searches.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { personalSequence } from "./generation.js";
 import { PERSONAL_PAGE_BYTES, projectPersonal } from "./projection.js";
 import { personalReminderBadge } from "./sidebar.js";
-import { deviceSavedSearches } from "../library/saved-searches.js";
+import { taskMentionDirectory } from "./task-assignees.js";
 import { timerClocks } from "./timer.js";
 
 type Cursor = MobilePersonalPage["cursor"];
@@ -33,6 +34,7 @@ type Batch = {
   checkedThrough: string;
   savedSearchStamp?: string;
   timerAvailable: boolean | undefined;
+  taskDirectory: string;
   pages: Map<string, PageRole | null>;
   references: string[];
   referenceStamp: string;
@@ -44,6 +46,7 @@ const TTL = 5 * 60_000;
 const TASK_REFRESH = 500;
 const REFERENCE_CACHE_BYTES = 4 * 1024 * 1024;
 const REFERENCE_CACHE_CURSORS = 512;
+const DIRECTORY_CACHE_ACCOUNTS = 512;
 const pending = /^p\.([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,4})$/;
 const committed = /^c\.(0|[1-9][0-9]{0,4})\.([A-Za-z0-9_-]{22})\.(0|[1-9][0-9]{0,15})\.([0-9]|[12][0-9]|3[01])\.([A-Za-z0-9_-]{22})$/;
 const HAS_PAGE_REFERENCES = 1 << MOBILE_PERSONAL_CATEGORIES.length;
@@ -60,6 +63,16 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
   const batches = new Map<string, Batch>();
   const clock = db.$client.prepare<[], CatalogClock>(catalogClockQuery);
   const replicaClock = db.$client.prepare<[], string>("SELECT CAST(replica_seq AS TEXT) FROM mobile_personal_clock WHERE id = 1").pluck();
+  // SQLite counts this connection's writes and reports commits from other connections separately.
+  // These counters only invalidate the cache. The cursor still carries the account's visibility digest.
+  const directoryClock = db.$client.prepare<[], string>("SELECT data_version || ':' || total_changes() FROM pragma_data_version").pluck();
+  let directoryVersion = "";
+  const directoryStamps = new Map<string, string>();
+  const cacheDirectoryStamp = (version: string, key: string, stamp: string) => {
+    if (version !== directoryVersion || directoryStamps.size >= DIRECTORY_CACHE_ACCOUNTS) directoryStamps.clear();
+    directoryVersion = version;
+    directoryStamps.set(key, stamp);
+  };
   const grants = db.$client
     .prepare<[string, string, string, string], string>(
       `
@@ -141,11 +154,24 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
       reminderBadge: includeBadge,
     }: { limit: number; cursor?: Cursor; baseline?: string; includeTimer?: true; includeSavedSearches?: true; reminderBadge?: true },
   ): MobilePersonalPage {
+    let rememberDirectory = () => {};
     const { result, batch, mark, personal } = db.transaction(
       (tx) => {
         const principal = authorize(tx);
         const mark = clock.get()!;
         const { incarnation } = mark;
+        const directoryKey = `${principal.user.role}:${principal.user.id}`;
+        const version = `${incarnation}:${directoryClock.get()!}`;
+        let currentDirectory: ReturnType<typeof taskMentionDirectory> | undefined;
+        function directory() {
+          if (!currentDirectory) {
+            currentDirectory = taskMentionDirectory(tx, principal.user);
+            const { stamp } = currentDirectory;
+            rememberDirectory = () => cacheDirectoryStamp(version, directoryKey, stamp);
+          }
+          return currentDirectory;
+        }
+        const directoryStamp = (directoryVersion === version ? directoryStamps.get(directoryKey) : undefined) ?? directory().stamp;
         const now = Date.now();
         if (cursor && cursor.generation !== incarnation) reset(principal, "generation_changed");
         const position = cursor && positions.read(principal, cursor);
@@ -159,7 +185,8 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           if (batch.savedSearchStamp !== undefined && batch.savedSearchStamp !== searchStamp(deviceSavedSearches(db, principal, incarnation, secret)))
             reset(principal, "access_changed");
           const userId = principal.user.id;
-          if (batch.referenceStamp !== referenceStamp(tx, userId, batch.references)) reset(principal, "access_changed");
+          if (batch.taskDirectory !== directoryStamp || batch.referenceStamp !== referenceStamp(tx, userId, batch.references))
+            reset(principal, "access_changed");
           if (batch.checkedThrough !== mark.seq) {
             const roleOf = pageRolesForReaders(tx, [userId], batch.pages.keys());
             if ([...batch.pages].some(([id, role]) => roleOf(userId, id) !== role)) reset(principal, "access_changed");
@@ -180,6 +207,8 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
               JSON.stringify([
                 "comment-edit-targets",
                 "reminder-tie-order",
+                "task-edit-targets",
+                directoryStamp,
                 "page-reference-access-v2",
                 replicaClock.get(),
                 revision,
@@ -212,7 +241,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           }
         } else if (cursor || baseline !== undefined) throw invalid();
 
-        const { frames, limited, next, references } = projectPersonal(db, principal, incarnation, secret, now, timer, searches?.searches);
+        const { frames, limited, next, references } = projectPersonal(db, principal, incarnation, secret, now, directory(), timer, searches?.searches);
         const seen = new Set<string>();
         const mask = Buffer.alloc(Math.ceil(previous.length / 8));
         const current = new Set(frames.map(({ fingerprint }) => fingerprint));
@@ -243,6 +272,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           checkedThrough: mark.seq,
           savedSearchStamp,
           timerAvailable: includeTimer && !!timer,
+          taskDirectory: directoryStamp,
           pages,
           references: referenceIds,
           referenceStamp: referenceState,
@@ -260,6 +290,8 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
       },
       { behavior: "immediate" },
     );
+    // Publish only a committed view. A caller's outer transaction may still roll back.
+    if (!db.$client.inTransaction) rememberDirectory();
     // The task projection can refresh its derived index. Publish only after committing that transaction.
     if (mark) observeMobileWatermark(db, mark, personal);
     if (batch && result.more) {

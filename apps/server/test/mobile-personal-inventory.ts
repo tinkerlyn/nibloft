@@ -4,6 +4,7 @@ export const personalInventory = [
   ["POST", "changes", "Yes", "Read changes to the personal replica."],
   ["POST", "comments/pages", "Yes", "Read changed comment heads for known pages."],
   ["GET", "comments/page", "Yes", "Read comment threads for one page."],
+  ["GET", "tasks/assignees", "Yes", "Read the browser mention directory for an editable task page."],
   ["POST", "commands", "No", "Apply queued personal edits."],
   ["GET", "timer/state", "Yes", "Read the account's timer."],
   ["POST", "timer/start", "No", "Apply a queued timer start."],

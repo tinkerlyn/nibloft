@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import {
   atLeast,
+  hasDocumentBody,
   MOBILE_PERSONAL_CATEGORIES,
   TASKS_DONE_DAYS,
   type Locale,
@@ -12,6 +13,7 @@ import {
 } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
 import { comments, commentThreads } from "../../db/schema.js";
+import { getPageMeta } from "../../pages.js";
 import { getPageRole } from "../../permissions.js";
 import type { MobileTimerHandlers } from "../../plugins.js";
 import { listReminders, ReminderProjectionLimit } from "../../reminders.js";
@@ -20,7 +22,18 @@ import { listTasks, TaskProjectionLimit } from "../../tasks.js";
 import { createRevisions } from "../commands/revisions.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { taskTargetId } from "./revisions.js";
-import { commentState, notificationAccess, notificationState, reminderAccess, reminderState, taskStateFromList, threadState } from "./targets.js";
+import {
+  commentState,
+  indexedTask,
+  indexedTaskIdentity,
+  notificationAccess,
+  notificationState,
+  reminderAccess,
+  reminderState,
+  taskState,
+  threadState,
+} from "./targets.js";
+import { taskAssignees, type TaskMentionDirectory } from "./task-assignees.js";
 import { projectTimer } from "./timer.js";
 
 type ThreadEvent = Extract<MobilePersonalItem, { kind: "event" }>["value"];
@@ -130,6 +143,7 @@ export function projectPersonal(
   incarnation: string,
   secret: string,
   now: number,
+  directory: TaskMentionDirectory,
   timer?: { handlers: MobileTimerHandlers; prefsRev: number },
   searches?: MobileSavedSearch[],
 ) {
@@ -144,12 +158,20 @@ export function projectPersonal(
   }
 
   function* tasks(): Generator<MobilePersonalItem> {
-    const result = listTasks(db, user.id, {}, new Date(now), TASK_WORK, references);
+    const result = listTasks(db, user.id, {}, new Date(now), TASK_WORK, references, directory.canShowMention);
+    const metadata = new Map<string, ReturnType<typeof getPageMeta>>();
     for (const task of [...result.tasks, ...result.done]) {
       if (task.checkedAt) transition(Date.parse(task.checkedAt) + TASKS_DONE_DAYS * 86_400_000 + 1);
       const id = taskTargetId(task.pageId, task.key);
-      const target = task.canEdit ? taskStateFromList(db, revisions, task.pageId, task.key) : null;
-      yield { kind: "task", id, pageId: task.pageId, value: task, target };
+      const { pageId, key } = task;
+      const indexed = indexedTask(db, pageId, key);
+      if (!metadata.has(pageId)) metadata.set(pageId, getPageMeta(db, pageId));
+      const page = metadata.get(pageId);
+      const canEdit = task.canEdit && !!page && hasDocumentBody(page);
+      const identity = indexed && canEdit ? indexedTaskIdentity(db, pageId, indexed.position) : undefined;
+      const target = page && indexed && identity ? taskState(revisions, id, page.createdAt, indexed, identity, task.text).snapshot() : null;
+      const assignees = taskAssignees(indexed?.mentions ?? []);
+      yield { kind: "task", id, pageId, value: { ...task, canEdit: !!target }, assignees, target };
     }
   }
 
@@ -188,7 +210,8 @@ export function projectPersonal(
       for (const item of projectors[category]()) {
         const { size, value } = frame(item);
         bytes += size;
-        if (size > PERSONAL_PAGE_BYTES || bytes > MAX_BYTES / 4) throw new PersonalProjectionLimit();
+        const categoryBytes = category === "tasks" ? MAX_BYTES / 2 : MAX_BYTES / 4;
+        if (size > PERSONAL_PAGE_BYTES || bytes > categoryBytes) throw new PersonalProjectionLimit();
         frames.push(value);
       }
     } catch (error) {
