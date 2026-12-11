@@ -331,6 +331,8 @@ describe("migrations", () => {
       { id: 1300, owner: "Sharing", checksum: "247f0a0d955e4b6c137ba5b1c3d272f80d9b93880beafe8e0aadd865013836da" },
       { id: 900, owner: "Push", checksum: "e039acd91ee7fc5b747a64781cd8ca00152fcd2ca75e541337607f82b640d333" },
       { id: 500, owner: "D02", checksum: "d640b52f234b31d1f4299db22e5c80567c3d74fed8291da9a57e52abcebcd9b3" },
+      { id: 400, owner: "R05", checksum: "1e0cad7e712a164e6c27dcaee777702d5604ce84e600698edd02938332f48042" },
+      { id: 401, owner: "R05", checksum: "651f2b02c64e633ab1fc05ca0c6153dd06fef8e0ce987852931d9248ada1dd53" },
     ]);
   });
 
@@ -367,7 +369,7 @@ describe("migrations", () => {
     const { files } = await fixture();
     const broken = [
       ...replicaMigrations,
-      { owner: "R05" as const, id: 400, statements: ["CREATE VIRTUAL TABLE x USING fts5(t)", "INSERT INTO missing VALUES (1)"] },
+      { owner: "R05" as const, id: 402, statements: ["CREATE VIRTUAL TABLE x USING fts5(t)", "INSERT INTO missing VALUES (1)"] },
     ];
     expect(await code(new ReplicaManager(nodeSql, files, broken).open(identity))).toBe("migration");
     const store = await new ReplicaManager(nodeSql, files).open(identity);

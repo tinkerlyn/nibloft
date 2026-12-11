@@ -302,7 +302,12 @@ it("R04 migration upgrades a live replica and its reverse leaves the pre-R04 cat
   expect(last).toBeGreaterThan(first);
   const preceding = replicaMigrations.slice(0, first);
   const old = await new ReplicaManager(nodeSql, files, preceding).open(identity);
-  await catalog(old, [space(), page("existing")]);
+  // Seed the historical schema without the current catalog writer, which also writes the R05 index.
+  await old.write(function* (tx) {
+    for (const frame of [space(), page("existing")]) {
+      yield* tx.run({ table: "sync_frames" }, "INSERT INTO sync_frames VALUES (?, ?)", [frame.type + ":" + frame.id, JSON.stringify(frame)]);
+    }
+  });
   await old.close();
   const upgraded = await new ReplicaManager(nodeSql, files, replicaMigrations.slice(0, last + 1)).open(identity);
   expect(await upgraded.read("SELECT automatic, wifi, budget FROM download_settings")).toEqual([{ automatic: 1, wifi: 1, budget: null }]);

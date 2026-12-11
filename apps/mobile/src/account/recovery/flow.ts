@@ -1,3 +1,4 @@
+import { captureFromRow, readCaptures } from "../../capture/queue";
 import { isReauthentication, type AccountRecoveryReason } from "../../connection/types";
 import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type Replica } from "../../storage";
 import type { ReplicaManager } from "../../storage/manager";
@@ -169,12 +170,12 @@ export class AccountRecovery {
     const [data, stagedFiles, otherWork] = await Promise.all([
       readPendingWork(replica),
       replica.countAuthoredStaging(),
-      this.manager.hasOtherUnsentWork(replica, "R02"),
+      this.manager.hasOtherUnsentWork(replica, "R02", "R05"),
     ]);
     const notSent = data.entries.filter(({ state, reason }) => state === "not_sent" || (state === "sent" && reason === "clock_skew")).length;
     return {
       queued: data.entries.length - notSent,
-      notSent,
+      notSent: notSent + data.captures.length,
       documentUpdates: data.updates.length,
       pendingUploads: data.pendingUploads,
       stagedFiles,
@@ -191,14 +192,18 @@ export class AccountRecovery {
       // The manager also recognizes authored staging files and future features.
       // Keep that work until explicit confirmation if we cannot include it.
       canPurge =
-        !includeUpdatesInCount && !data.pendingUploads && !(await replica.hasAuthoredStaging()) && !(await this.manager.hasOtherUnsentWork(replica, "R02"));
+        !includeUpdatesInCount &&
+        !data.pendingUploads &&
+        !(await replica.hasAuthoredStaging()) &&
+        !(await this.manager.hasOtherUnsentWork(replica, "R02", "R05"));
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
       const recovered = await this.manager.salvageQuarantined(this.identity);
       const rows = recovered.featureWork.R02?.sync_outbox?.rows ?? [];
+      const captures = (recovered.featureWork.R05?.capture_queue?.rows ?? []).map((row) => captureFromRow(row as Parameters<typeof captureFromRow>[0]));
       const updates = [...recovered.documentUpdates, ...(recovered.featureWork.R02?.sync_detached_updates?.rows ?? [])];
       const shared = await share(
-        formatExport(summary(rows.length + (includeUpdatesInCount ? updates.length : 0)), {
+        formatExport(summary(rows.length + captures.length + (includeUpdatesInCount ? updates.length : 0)), {
           commands: rows.flatMap(({ command, effect, reason }) =>
             typeof command === "string"
               ? [
@@ -221,6 +226,7 @@ export class AccountRecovery {
                 ]
               : [],
           ),
+          ...(captures.length && { captures }),
           unreadable: recovered.unreadable,
         }),
       );
@@ -232,7 +238,14 @@ export class AccountRecovery {
       operationId: operation_id,
       updateBase64url: base64url(bytes),
     }));
-    const shared = await share(formatExport(summary(commands.length + (includeUpdatesInCount ? documentUpdates.length : 0)), { commands, documentUpdates }));
+    const { captures } = data;
+    const shared = await share(
+      formatExport(summary(commands.length + captures.length + (includeUpdatesInCount ? documentUpdates.length : 0)), {
+        commands,
+        documentUpdates,
+        ...(captures.length && { captures }),
+      }),
+    );
     return { shared, canPurge };
   }
 }
@@ -245,7 +258,7 @@ function readPendingWork(replica: Replica) {
        UNION SELECT page_id, operation_id, bytes FROM sync_detached_updates`,
     );
     const [assets] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM replica_blob_holds WHERE reason = 'pending_upload'");
-    return { entries, updates, pendingUploads: assets!.count };
+    return { entries, updates, captures: yield* readCaptures(tx), pendingUploads: assets!.count };
   });
 }
 

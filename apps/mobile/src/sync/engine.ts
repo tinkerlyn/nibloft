@@ -1,3 +1,6 @@
+import { CaptureQueue } from "../capture/queue";
+import { resumeSearchIndex } from "../search/indexing";
+import { querySearch, readSearchPassage, type SearchLocator, type SearchResponse } from "../search/query";
 import { readDiscussion } from "./personal/discussion";
 import { isInboxCommand } from "../reminders/model";
 import { queueInboxAction, readDownloadedReminders, readReminderInbox } from "../reminders/replica";
@@ -76,6 +79,7 @@ export class SyncEngine {
   private attempts = 0;
   private retryStartedAt = 0;
   private frozen = false;
+  readonly capture: CaptureQueue;
   private readonly now: () => number;
   private readonly jitter: () => number;
 
@@ -85,6 +89,7 @@ export class SyncEngine {
   ) {
     this.now = services.now ?? Date.now;
     this.jitter = services.jitter ?? Math.random;
+    this.capture = new CaptureQueue(replica, () => !this.frozen);
     this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
     if (services.transport.personal)
       this.personal = new PersonalReplica(replica, services.transport.personal, () => !this.frozen && !replica.restoredFromBackup, this.now);
@@ -107,6 +112,70 @@ export class SyncEngine {
     if (state.phase === "retry") this.retryStartedAt = this.now();
     for (const listener of this.listeners) listener();
   }
+
+  resumeSearch = () => resumeSearchIndex(this.replica, () => !this.frozen);
+  querySearch = async (input: string, signal?: AbortSignal): Promise<SearchResponse> => {
+    const unavailable: SearchResponse = { status: "unavailable", hits: [], shortScanLimited: false };
+    if (this.frozen) return unavailable;
+    let invalidated = false;
+    const stop = this.subscribeSearch((change) => {
+      if (change) invalidated = true;
+    });
+    try {
+      const results = await querySearch(this.replica, input, { signal });
+      return invalidated ? unavailable : results;
+    } finally {
+      stop();
+    }
+  };
+  search = async (input: string, signal?: AbortSignal) => (await this.querySearch(input, signal)).hits;
+  searchPassage = async (locator: SearchLocator) => {
+    if (this.frozen) return;
+    const text = await readSearchPassage(this.replica, locator);
+    if (!this.frozen) return text;
+  };
+  subscribeSearch = (listener: (change?: "reset" | "hide" | ReadonlySet<string>) => void) => {
+    let hidden = this.frozen || this.replica.restoredFromBackup;
+    const visibilityChanged = () => {
+      const current = this.frozen || this.replica.restoredFromBackup;
+      if (hidden === current) return;
+      hidden = current;
+      listener(hidden ? "hide" : undefined);
+    };
+    this.listeners.add(visibilityChanged);
+    const detach = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table, key }) => table === "sync_catalog" && key === "reset")) return listener("reset");
+      if (
+        changes.some(
+          ({ table, key }) =>
+            table === "sync_recovery" ||
+            (table === "sync_frames" && key === undefined) ||
+            (table === "replica_search_entries" && key === "linked-title") ||
+            (table === "download_pages" && key === "unavailable"),
+        )
+      )
+        return listener("hide");
+      const pages = new Set(
+        changes.flatMap(({ table, key }) => {
+          if (table === "replica_search_entries" && key?.startsWith("removed:")) return [key.slice("removed:".length)];
+          if (table === "download_pages" && key?.startsWith("unavailable:")) return [key.slice("unavailable:".length)];
+          return [];
+        }),
+      );
+      if (pages.size) return listener(pages);
+      if (
+        changes.some(
+          ({ table, key }) =>
+            (table === "replica_search_entries" && key !== "retired") || ["sync_frames", "sync_catalog", "download_pages", "download_visits"].includes(table),
+        )
+      )
+        listener();
+    });
+    return () => {
+      this.listeners.delete(visibilityChanged);
+      detach();
+    };
+  };
 
   onlineWriteContext = () =>
     this.frozen || this.replica.restoredFromBackup
@@ -210,7 +279,7 @@ export class SyncEngine {
 
   subscribeNotSent = (listener: () => void) =>
     this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table }) => table === "sync_outbox")) listener();
+      if (changes.some(({ table }) => table === "sync_outbox" || table === "capture_queue" || table === "sync_recovery")) listener();
     });
 
   discardNotSent = (id: string) =>
@@ -435,6 +504,7 @@ export class SyncEngine {
     await replaceCatalog(this.replica, session, watermark, entries, this.now(), reauthenticated);
     await finishFilePurges(this.replica);
     if (this.replica.restoredFromBackup) await this.replica.acknowledgeRestore();
+    void this.resumeSearch().catch(() => undefined);
   }
 
   private async delta(state: CatalogState, frames: MobileCatalogEntry[], session: string): Promise<CompleteChanges> {
@@ -508,7 +578,10 @@ export class SyncEngine {
         const batch = await this.delta(current.state, current.frames, session);
         const verify = await applyChanges(this.replica, session, current.frames, batch, this.now());
         await finishFilePurges(this.replica);
-        if (!verify) return 0;
+        if (!verify) {
+          void this.resumeSearch().catch(() => undefined);
+          return 0;
+        }
         this.publish({ phase: "reset", reason: "access_changed" });
       } catch (error) {
         const code = error instanceof ConnectionError ? error.details.serverCode : undefined;

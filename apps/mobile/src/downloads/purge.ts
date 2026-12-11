@@ -34,7 +34,11 @@ export function* removePages(tx: WriteTransaction, ids: string[]): Task<void> {
     "DELETE FROM replica_blob_owners WHERE owner IN (SELECT 'download:' || value FROM json_each(?))",
     [pages],
   );
-  yield* tx.run({ table: "download_pages" }, "DELETE FROM download_pages WHERE page_id IN (SELECT value FROM json_each(?))", [pages]);
+  yield* tx.run(
+    { table: "download_pages", key: ids.length === 1 ? "unavailable:" + ids[0] : "unavailable" },
+    "DELETE FROM download_pages WHERE page_id IN (SELECT value FROM json_each(?))",
+    [pages],
+  );
 }
 
 /** Execute inside the existing page grant-loss or generation-reset transaction. */
@@ -68,7 +72,7 @@ export function* purgePageDownloads(tx: WriteTransaction, pageId: string, keepSe
 
 export function* purgeReplicaDownloads(tx: WriteTransaction): Task<void> {
   if (!(yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'download_pages'")).length) return;
-  yield* tx.run({ table: "download_pages" }, "DELETE FROM download_pages");
+  yield* tx.run({ table: "download_pages", key: "unavailable" }, "DELETE FROM download_pages");
   yield* tx.run({ table: "download_pins" }, "DELETE FROM download_pins");
   yield* tx.run({ table: "download_visits" }, "DELETE FROM download_visits");
   yield* tx.run({ table: "download_gc" }, "DELETE FROM download_gc");

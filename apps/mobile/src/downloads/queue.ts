@@ -1,3 +1,5 @@
+import { documentEntries } from "../search/document";
+import { finishSearchPurges, indexDocumentEntries } from "../search/indexing";
 import { ConnectionError } from "../connection/errors";
 import { ReplicaError, type Replica, type Task, type WriteTransaction } from "../storage";
 import type { FileFingerprint } from "../storage/driver";
@@ -397,6 +399,7 @@ export class DownloadQueue {
   }
 
   private async collect() {
+    if (this.accountAllowed()) await finishSearchPurges(this.replica);
     const jobs = await this.replica.read<{ kind: "stage" | "blob"; id: string }>("SELECT kind, id FROM download_gc ORDER BY rowid");
     for (const { kind, id } of jobs) {
       if (!this.accountAllowed()) return;
@@ -523,7 +526,7 @@ export class DownloadQueue {
           );
         } else {
           yield* tx.run(
-            { table: "download_pages", key: pageId },
+            { table: "download_pages", key: reason === "body_unavailable" ? "unavailable:" + pageId : pageId },
             "UPDATE download_pages SET attempts = ?, retry_at = ?, reason = ?, body_estimate = coalesce(?, body_estimate) WHERE page_id = ?",
             [attempts, retryAt, reason, estimate, pageId],
           );
@@ -568,6 +571,7 @@ export class DownloadQueue {
     const size = adapter.bytes(result);
     if (!result.version || !Number.isSafeInteger(size) || size < 0 || !adapter.verify(result)) throw new DownloadFailure("integrity");
     guard();
+    const entries = kind === "document" ? documentEntries(result.bytes) : undefined;
     try {
       await this.reserve(key, input.pageId, Math.max(0, size - (state?.bodyBytes ?? 0)), size);
     } catch (error) {
@@ -581,6 +585,7 @@ export class DownloadQueue {
         bytes = ?, body_estimate = ?, dependencies = ?, required_assets = ?, manifest_due = 1, manifest_retry_at = 0, attempts = 0, retry_at = 0, reason = NULL WHERE page_id = ?`,
         [result.version, result.bytes, size, size, JSON.stringify(result.dependencies), JSON.stringify(result.requiredAssets), input.pageId],
       );
+      if (entries) yield* indexDocumentEntries(tx, input.pageId, entries);
     };
   }
 
@@ -844,7 +849,7 @@ export class DownloadQueue {
       allowed();
       yield* fence(tx, generation);
       yield* tx.run(
-        { table: "download_pages" },
+        { table: "download_pages", key: updates.some(({ unavailable }) => unavailable) ? "unavailable" : undefined },
         `UPDATE download_pages SET
         wanted_version = coalesce(json_extract(changes.value, '$.version'), wanted_version),
         manifest_due = max(manifest_due, coalesce(json_extract(changes.value, '$.manifest'), 0)),

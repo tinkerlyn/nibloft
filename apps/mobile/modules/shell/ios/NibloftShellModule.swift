@@ -66,6 +66,35 @@ public final class NibloftShellModule: Module {
       AsyncFunction("focusMenu") { (view: SharingMenuButton) in view.focusMenu() }.runOnQueue(.main)
     }
 
+    View(SearchFieldView.self) {
+      Events("onInput", "onCommand")
+      Prop("prompt") { (view: SearchFieldView, value: String) in
+        view.field.placeholder = value
+        view.field.accessibilityLabel = value
+      }
+      Prop("autoFocus") { (view: SearchFieldView, value: Bool) in
+        if value { view.focus() }
+      }
+    }
+
+    View(SearchGlyphView.self) {
+      Prop("symbol") { (view: SearchGlyphView, value: String) in
+        view.glyph.image = UIImage(systemName: value)
+      }
+    }
+    View(SheetContentView.self) {
+      Events("onSheetCommand")
+      Prop("prefersLargeDetent") { (view: SheetContentView, value: Bool) in view.prefersLargeDetent = value }
+      Prop("acceptsSubmit") { (view: SheetContentView, value: Bool) in view.acceptsSubmit = value }
+    }
+    View(SheetBarView.self) {
+      Events("onSheetCommand")
+      Prop("title") { (view: SheetBarView, value: String) in view.setTitle(value) }
+      Prop("cancel") { (view: SheetBarView, value: String) in view.setCancel(value) }
+      Prop("primary") { (view: SheetBarView, value: String) in view.setPrimary(value) }
+      Prop("canSubmit") { (view: SheetBarView, value: Bool) in view.setCanSubmit(value) }
+    }
+
     View(ReplyKeysView.self) {
       ViewName("ReplyKeys")
       Events("onReplyKey")
@@ -187,5 +216,78 @@ extension ShellConfiguration {
       .compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
     guard parts.count == 4 else { return fallback }
     return UIColor(red: parts[0] / 255, green: parts[1] / 255, blue: parts[2] / 255, alpha: parts[3])
+  }
+}
+
+final class SearchFieldView: ExpoView, UITextFieldDelegate {
+  let field = SearchTextField()
+  let onInput = EventDispatcher()
+  let onCommand = EventDispatcher()
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    field.delegate = self
+    field.adjustsFontForContentSizeCategory = true
+    field.font = .preferredFont(forTextStyle: .body)
+    field.returnKeyType = .search
+    field.addTarget(self, action: #selector(edited), for: .editingChanged)
+    field.route = { [weak self] value in self?.onCommand(["command": value]) }
+    addSubview(field)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    field.frame = bounds
+  }
+
+  func focus() {
+    DispatchQueue.main.async { [weak self] in self?.field.becomeFirstResponder() }
+  }
+
+  @objc private func edited() {
+    if field.markedTextRange == nil { onInput(["text": field.text ?? ""]) }
+  }
+
+  func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    onCommand(["command": "open"])
+    return false
+  }
+}
+
+final class SearchTextField: UISearchTextField {
+  var route: (String) -> Void = { _ in }
+
+  override var keyCommands: [UIKeyCommand]? {
+    let keys = [
+      (UIKeyCommand.inputUpArrow, "previous"),
+      (UIKeyCommand.inputDownArrow, "next"),
+      (UIKeyCommand.inputEscape, "close")
+    ]
+    return (super.keyCommands ?? []) + keys.map { input, command in
+      let action = UIKeyCommand(title: "", action: #selector(pressed), input: input, propertyList: command)
+      action.wantsPriorityOverSystemBehavior = true
+      return action
+    }
+  }
+
+  @objc private func pressed(_ command: UIKeyCommand) {
+    if let value = command.propertyList as? String { route(value) }
+  }
+}
+
+final class SearchGlyphView: ExpoView {
+  let glyph = UIImageView()
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    glyph.contentMode = .scaleAspectFit
+    glyph.tintColor = .secondaryLabel
+    glyph.isAccessibilityElement = false
+    addSubview(glyph)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    glyph.frame = bounds
   }
 }

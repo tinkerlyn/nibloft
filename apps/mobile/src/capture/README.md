@@ -1,0 +1,5 @@
+# Quick capture
+
+Confirmation validates the shared capture input, reads the catalog destination, and commits the note and local time before reporting success. Reconfirming an unsent draft with the same ID replaces its input and keeps the original destination and time. A process restart can replay a dispatch using the same client ID and payload. The queue pauses after an ambiguous response, so a later capture cannot overtake it. A refused capture remains in the not-sent list with its original text. Editing a refused capture changes its dispatch ID so the server can keep the earlier refusal receipt.
+
+A definite retry-later outcome returns the capture to the editable queue. The replica records the next send time using exponential backoff and any longer server delay. The foreground sender schedules the next attempt while the account is online. The adapter requires the discovery capability and authenticated capture wire in issue #239. Pending captures are part of the account recovery export and use the R05 recovery registration for deletion checks and quarantine salvage.

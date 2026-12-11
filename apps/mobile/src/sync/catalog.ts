@@ -1,4 +1,6 @@
 import { clearDatabaseProjections, purgeDatabasePage, revokeDatabaseGrants } from "../database/model/purge";
+import { hasDocumentBody } from "../reuse/sidebar";
+import { finishSearchPurges, indexCatalogTitle, refreshLinkedDocuments, removeEntries } from "../search/indexing";
 import { fencePersonal, removePersonalPage } from "./personal/store";
 import {
   MOBILE_CATALOG_FINGERPRINT_VERSION,
@@ -37,7 +39,7 @@ export function* readFrames(tx: ReadTransaction): Task<MobileCatalogEntry[]> {
 export function* markReset(tx: WriteTransaction, reason: string): Task<void> {
   if (reason === "grants_changed") yield* revokeDatabaseGrants(tx);
   else if (reason === "generation_changed") yield* clearDatabaseProjections(tx);
-  yield* tx.run({ table: "sync_catalog" }, "UPDATE sync_catalog SET reset = ?", [reason]);
+  yield* tx.run({ table: "sync_catalog", key: "reset" }, "UPDATE sync_catalog SET reset = ?", [reason]);
   if (reason === "generation_changed") yield* fencePersonal(tx);
 }
 
@@ -56,6 +58,10 @@ function* putFrame(tx: WriteTransaction, entry: MobileCatalogEntry): Task<void> 
     key,
     JSON.stringify(entry),
   ]);
+  if (entry.type === "page") {
+    yield* indexCatalogTitle(tx, entry);
+    if (!hasDocumentBody(entry)) yield* removeEntries(tx, { pageId: entry.id, kind: "document" });
+  }
 }
 
 type FilePurge = { kind: "blob" | "stage" | "cache"; id: string };
@@ -64,7 +70,7 @@ function* schedulePurge(tx: WriteTransaction, kind: FilePurge["kind"], id: strin
   yield* tx.run({ table: "sync_file_purges" }, "INSERT OR IGNORE INTO sync_file_purges VALUES (?, ?)", [kind, id]);
 }
 
-function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now: number): Task<void> {
+function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now: number, deferSearch: boolean): Task<void> {
   if (removed)
     yield* tx.run(
       { table: "sync_detached_updates", key: pageId },
@@ -92,7 +98,7 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
       [pageId, pageId],
     );
   }
-  for (const hash of yield* purgePageData(tx, pageId, !removed, now)) yield* schedulePurge(tx, "blob", hash);
+  for (const hash of yield* purgePageData(tx, pageId, !removed, now, deferSearch)) yield* schedulePurge(tx, "blob", hash);
   const stages = yield* tx.all<{ stage_id: string }>("SELECT stage_id FROM sync_page_staging WHERE page_id = ?", [pageId]);
   for (const { stage_id } of stages) yield* schedulePurge(tx, "stage", stage_id);
   yield* tx.run({ table: "sync_page_staging", key: pageId }, "DELETE FROM sync_page_staging WHERE page_id = ?", [pageId]);
@@ -100,6 +106,7 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
 }
 
 export async function finishFilePurges(replica: Replica) {
+  await finishSearchPurges(replica);
   const jobs = await replica.read<FilePurge>("SELECT kind, id FROM sync_file_purges ORDER BY kind, id");
   for (const { kind, id } of jobs) {
     if (kind === "blob") await replica.collectBlob(id);
@@ -136,13 +143,17 @@ export async function replaceCatalog(
       ]);
       yield* fencePersonal(tx);
     }
-    for (const frame of yield* readFrames(tx)) {
-      if (frame.type !== "page") continue;
-      const removed = !kept.has(frameKey(frame));
-      if (removed || changedGeneration || replica.restoredFromBackup) yield* purgePage(tx, frame.id, removed, now);
+    const before = (yield* readFrames(tx)).filter((frame) => frame.type === "page");
+    const after = frames.filter((frame) => frame.type === "page");
+    const lost = before.filter((frame) => !kept.has(frameKey(frame)));
+    const purge = changedGeneration || replica.restoredFromBackup ? before : lost;
+    for (const frame of purge) {
+      yield* purgePage(tx, frame.id, !kept.has(frameKey(frame)), now, purge.length > 1);
     }
     yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
     for (const frame of frames) yield* putFrame(tx, frame);
+    const priorTitles = new Map(before.map(({ id, title }) => [id, title]));
+    yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id, title }) => priorTitles.get(id) !== title).map(({ id }) => id)]);
     yield* saveCatalogState(tx, session, watermark, null);
     yield* clearVisibleReceipts(tx);
     if (reauthenticated) {
@@ -233,9 +244,11 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
   // A page replacement in the same batch is an update. A missing page or an
   // explicit role change can signal grant loss and calls for revalidation.
   let verifyGrants = false;
+  const toPurge = [...removed].filter(([key, frame]) => frame.type === "page" && !upserts.has(key)).length;
   await replica.write(function* (tx) {
     const previous = yield* readCatalogState(tx);
     if (previous && previous.session !== session) yield* fencePersonal(tx);
+    const titlesChanged: string[] = [];
     for (const [key, frame] of removed) {
       const replacement = upserts.get(key);
       if (replacement) {
@@ -243,10 +256,20 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
         continue;
       }
       yield* tx.run({ table: "sync_frames", key }, "DELETE FROM sync_frames WHERE key = ?", [key]);
-      if (frame.type === "page") yield* purgePage(tx, frame.id, true, now);
+      if (frame.type === "page") {
+        yield* purgePage(tx, frame.id, true, now, toPurge > 1);
+        titlesChanged.push(frame.id);
+      }
       if (frame.type === "page" || frame.type === "space") verifyGrants = true;
     }
-    for (const frame of upserts.values()) yield* putFrame(tx, frame);
+    for (const [key, frame] of upserts) {
+      if (frame.type === "page") {
+        const old = removed.get(key);
+        if (old?.type !== "page" || old.title !== frame.title) titlesChanged.push(frame.id);
+      }
+      yield* putFrame(tx, frame);
+    }
+    yield* refreshLinkedDocuments(tx, titlesChanged);
     yield* saveCatalogState(tx, session, batch.watermark, batch.cursor);
     yield* clearVisibleReceipts(tx);
     if (verifyGrants) yield* markReset(tx, "access_changed");

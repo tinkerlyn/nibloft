@@ -13,6 +13,7 @@ export const expoSql: SqlDriver = {
       all: <T extends Row>(sql: string, args: readonly Binding[] = []) => db.getAllAsync<T>(sql, [...args]),
       run: (sql, args = []) => db.runAsync(sql, [...args]),
       inTransaction: () => db.isInTransactionAsync(),
+      interrupt: () => db.interruptSync(),
       close: () => db.closeAsync(),
     };
   },

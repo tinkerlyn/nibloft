@@ -1,12 +1,12 @@
 import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
-import { purgeSearchPage } from "./search";
+import { purgeSearchBackfill, purgeSearchPage } from "./search";
 
 /** File unlinks run after commit. The caller must persist the returned hashes in the same write. */
-export function* purgePageData(tx: WriteTransaction, pageId: string, keepLocal: boolean, now: number): Task<string[]> {
+export function* purgePageData(tx: WriteTransaction, pageId: string, keepLocal: boolean, now: number, deferSearch: boolean): Task<string[]> {
   const writer = storageTransaction(tx);
+  yield* purgeSearchPage(tx, pageId, deferSearch);
   yield* purgePageDownloads(tx, pageId, keepLocal, now);
-  yield* purgeSearchPage(tx, pageId);
   yield* writer.runInternal({ table: "document_snapshots", key: pageId }, "DELETE FROM document_snapshots WHERE page_id = ?", [pageId]);
   yield* writer.runInternal({ table: "document_updates", key: pageId }, "DELETE FROM document_updates WHERE page_id = ? AND (? = 0 OR acknowledged = 1)", [
     pageId,
@@ -35,6 +35,8 @@ export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
   yield* writer.runInternal({ table: "document_updates" }, "DELETE FROM document_updates WHERE acknowledged = 1");
   yield* writer.runInternal({ table: "replica_cursors" }, "DELETE FROM replica_cursors");
   yield* writer.runInternal({ table: "replica_search_entries" }, "DELETE FROM replica_search_entries");
+  if ((yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'search_links'")).length) yield* tx.run({ table: "search_links" }, "DELETE FROM search_links");
+  yield* purgeSearchBackfill(tx);
   yield* writer.runInternal({ table: "replica_blob_owners" }, "DELETE FROM replica_blob_owners");
   yield* writer.runInternal({ table: "replica_blob_holds" }, "DELETE FROM replica_blob_holds WHERE reason <> 'pending_upload'");
   yield* writer.runInternal({ table: "replica_blob_upload_receipts" }, "DELETE FROM replica_blob_upload_receipts");

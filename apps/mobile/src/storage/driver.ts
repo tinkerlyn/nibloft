@@ -6,6 +6,7 @@ export interface SqlConnection {
   all<T extends Row>(sql: string, args?: readonly Binding[]): Promise<T[]>;
   run(sql: string, args?: readonly Binding[]): Promise<{ changes: number; lastInsertRowId: number }>;
   inTransaction(): Promise<boolean>;
+  interrupt?(): void;
   close(): Promise<void>;
 }
 

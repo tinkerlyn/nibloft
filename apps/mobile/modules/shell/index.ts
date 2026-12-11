@@ -50,6 +50,25 @@ export const copyShellText = shell.copyText;
 export const shellTextScales = shell.textScales;
 export const smokeShellWidth = shell.smokeWidth;
 
+export const NativeSearchField = requireNativeView<
+  ViewProps & {
+    prompt: string;
+    autoFocus: boolean;
+    onInput: (event: { nativeEvent: { text: string } }) => void;
+    onCommand: (event: { nativeEvent: { command: "previous" | "next" | "open" | "close" } }) => void;
+  }
+>("NibloftShell", "SearchFieldView");
+
+export const NativeSearchGlyph = requireNativeView<ViewProps & { symbol: string }>("NibloftShell", "SearchGlyphView");
+
+type SheetEvent = { nativeEvent: { command: "close" | "submit" } };
+export const NativeSheetContent = requireNativeView<
+  ViewProps & { children?: ReactNode; prefersLargeDetent: boolean; acceptsSubmit?: boolean; onSheetCommand(event: SheetEvent): void }
+>("NibloftShell", "SheetContentView");
+export const NativeSheetBar = requireNativeView<
+  ViewProps & { title: string; cancel: string; primary: string; canSubmit: boolean; onSheetCommand(event: SheetEvent): void }
+>("NibloftShell", "SheetBarView");
+
 export const NativeReplyKeys = requireNativeView<
   ViewProps & {
     children?: ReactNode;

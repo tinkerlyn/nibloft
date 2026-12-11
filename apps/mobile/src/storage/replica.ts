@@ -45,6 +45,7 @@ export interface RestoreStatus {
 
 export interface SnapshotOptions {
   readonly onRefreshRequested?: () => void;
+  readonly signal?: AbortSignal;
 }
 
 interface ReaderState extends SnapshotOptions {
@@ -255,17 +256,27 @@ export class Replica {
   async readSnapshot<T>(work: (tx: ReadTransaction) => Task<T>, options?: SnapshotOptions): Promise<T> {
     this.#assertOpen();
     return this.#read(async () => {
+      const signal = options?.signal;
+      if (signal?.aborted) throw new Error("Replica read cancelled.");
       const { all } = transactionContext(this.#reader, () => undefined);
+      const interrupt = () => this.#reader.interrupt?.();
+      // A synchronous driver resolves its SQL promises before timers can run.
+      // Yield between statements so the caller can cancel that snapshot.
+      const betweenSteps = signal && !this.#reader.interrupt ? () => new Promise<void>((resolve) => setTimeout(resolve, 0)) : undefined;
+      signal?.addEventListener("abort", interrupt);
       try {
         await this.#reader.exec("BEGIN");
         const result = await executeTask(
           this.#resume(() => work({ all })),
           this.#resume,
+          betweenSteps,
         );
         await this.#reader.exec("COMMIT");
         return result;
       } catch (error) {
         return this.#rollback(this.#reader, error);
+      } finally {
+        signal?.removeEventListener("abort", interrupt);
       }
     }, options);
   }

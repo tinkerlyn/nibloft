@@ -554,8 +554,8 @@ export class ReplicaManager {
   }
 
   /** Recovery may finish an export only if every other feature is clear. */
-  async hasOtherUnsentWork(replica: Replica, owner: string): Promise<boolean> {
-    const checks = [...this.#work.values()].filter((entry) => entry.owner !== owner);
+  async hasOtherUnsentWork(replica: Replica, ...owners: string[]): Promise<boolean> {
+    const checks = [...this.#work.values()].filter((entry) => !owners.includes(entry.owner));
     return replica.readSnapshot(function* (tx) {
       for (const check of checks) {
         if ((yield* tx.all(check.query)).length) return true;

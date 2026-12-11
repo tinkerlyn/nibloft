@@ -13,6 +13,8 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | `sidebar` | `@nibloft/shared` sidebar keys, space permissions and page-type rules shared with the web | Sidebar layout and row menus (R03) |
 | `fileImport` | `@nibloft/shared` supported document extensions and file-job types | File import (A06a) |
 | `surface` | `@nibloft/surface` portable codec, geometry, base64, order and request/response contracts | Notebook and Whiteboard sync, storage and PencilKit conversion (C05, R01) |
+| `capture` | `@nibloft/shared` capture input validation | Quick capture (R05) |
+| `search` | `@nibloft/shared` search result contracts | Offline search (R05) |
 | `document` | Reserved for `@nibloft/document-model` | Native Document binding (C04) |
 
 When `@nibloft/document-model` lands on `main`, add `"@nibloft/document-model": "workspace:*"` to the mobile dependencies and replace `export {}` in `document.ts` with `export * from "@nibloft/document-model"`. Register the model's portable corpus and run `ios:runtime-tests`. Metro needs the same raw TypeScript `.js` fallback as shared only if that package uses `.js` specifiers in its TypeScript source.

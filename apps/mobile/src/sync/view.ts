@@ -10,6 +10,7 @@ export type PageTree = {
   shared: PageNode[];
   favorites: PageFrame[];
   recents: PageFrame[];
+  unlisted?: PageFrame[];
   sidebar: Extract<MobileCatalogEntry, { type: "sidebar" }> | undefined;
 };
 
@@ -163,7 +164,9 @@ function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>): Page
       .filter((entry): entry is Extract<MobileCatalogEntry, { type: "favorite" | "recent" }> => entry.type === type)
       .sort((a, b) => a.order - b.order)
       .flatMap(({ pageId }) => pages.get(pageId) ?? []);
+  const unlisted = [...pages.values()].filter((page) => !page.tree);
   return {
+    ...(unlisted.length && { unlisted }),
     spaces: [...sections.values()],
     shared,
     favorites: orderedReferences("favorite"),

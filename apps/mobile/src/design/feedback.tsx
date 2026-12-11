@@ -24,17 +24,17 @@ export function StatusPill({ children, scheme }: { children: string; scheme: Sch
   return <Text style={[styles.pill, { color: syncStatus.offline.label[scheme], backgroundColor: syncStatus.offline.background[scheme] }]}>{children}</Text>;
 }
 
-export function EmptyState({ glyph, title, message, scheme }: { glyph: ReactNode; title: string; message: string; scheme: Scheme }) {
+export function EmptyState({ glyph, title, message, scheme }: { glyph: ReactNode; title: string; message?: string; scheme: Scheme }) {
   return (
     <View style={styles.empty}>
       {glyph}
       <Text
         accessibilityRole="header"
-        style={{ fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, color: colors.labelPrimary[scheme] }}
+        style={{ fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, color: colors.labelPrimary[scheme], textAlign: "center" }}
       >
         {title}
       </Text>
-      <Text style={[styles.emptyMessage, { color: colors.labelSecondary[scheme] }]}>{message}</Text>
+      {message && <Text style={[styles.emptyMessage, { color: colors.labelSecondary[scheme] }]}>{message}</Text>}
     </View>
   );
 }

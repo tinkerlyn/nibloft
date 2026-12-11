@@ -94,7 +94,7 @@ export function transactionContext(db: SqlConnection, changed: (change: Change) 
   return tx;
 }
 
-export async function executeTask<T>(task: Task<T>, resume: <V>(fn: () => V) => V): Promise<T> {
+export async function executeTask<T>(task: Task<T>, resume: <V>(fn: () => V) => V, betweenSteps?: () => Promise<void>): Promise<T> {
   try {
     let next = resume(() => task.next());
     while (!next.done) {
@@ -102,6 +102,7 @@ export async function executeTask<T>(task: Task<T>, resume: <V>(fn: () => V) => 
       // SQLITE_FULL can roll back inside SQLite. Never run more SQL steps
       // from the callback after a driver error.
       const value = await next.value[step]();
+      if (betweenSteps) await betweenSteps();
       next = resume(() => task.next(value));
     }
     return next.value;

@@ -1,3 +1,4 @@
+import type { SearchLocator } from "../search/query";
 import { canReadShares } from "../sharing/model";
 import type { MessageKey } from "../reuse/i18n";
 import { SIDEBAR_ITEMS, canOrganise, hasDocumentBody, resolvePageType, type SidebarItem } from "../reuse/sidebar";
@@ -5,7 +6,7 @@ import type { PageNode, PageTree } from "../sync";
 import type { PageFrame } from "../sync/types";
 
 export type Translate = (key: MessageKey, variables?: Record<string, string | number>) => string;
-export type Target = { type: "page" | "destination"; id: string };
+export type Target = { type: "page"; id: string; locator?: SearchLocator } | { type: "destination"; id: string };
 export type RowKind = "destination" | "page" | "favorite" | "section" | "action" | "account" | "brand" | "status" | "empty";
 export type RowAction = { id: string; title: string; reason?: string; destructive?: boolean; group?: number };
 export type SidebarRow = {
@@ -273,6 +274,7 @@ export function indexCatalog(tree: PageTree) {
     }
   }
   for (const page of [...tree.favorites, ...tree.recents]) if (!pages.has(page.id)) pages.set(page.id, page);
+  for (const page of tree.unlisted ?? []) if (!pages.has(page.id)) pages.set(page.id, page);
   return { pages, spaces, siblings };
 }
 

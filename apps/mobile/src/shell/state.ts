@@ -8,7 +8,13 @@ export function sameTarget(a: Target, b: Target) {
   return a.type === b.type && a.id === b.id;
 }
 export function visit(history: History, target: Target): History {
-  if (sameTarget(history.entries[history.current]!, target)) return history;
+  const previous = history.entries[history.current]!;
+  if (sameTarget(previous, target)) {
+    if (previous.type === "page" && target.type === "page" && previous.locator !== target.locator) {
+      return { ...history, entries: history.entries.map((entry, index) => (index === history.current ? target : entry)) };
+    }
+    return history;
+  }
   return { entries: [...history.entries.slice(0, history.current + 1), target], current: history.current + 1 };
 }
 export function step(history: History, offset: number): History {

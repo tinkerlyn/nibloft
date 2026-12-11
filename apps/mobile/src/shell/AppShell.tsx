@@ -1,3 +1,8 @@
+import { CaptureSheet } from "../capture/CaptureSheet";
+import type { Capture } from "../capture/queue";
+import { useCaptures } from "../capture/useCaptures";
+import { SearchSheet } from "../search/SearchSheet";
+import { SearchPassage } from "../search/SearchPassage";
 import { TimerFeedback, TimerSheet, TimerWidget } from "../plugins/timer/core/TimerPanel";
 import { useTimer } from "../plugins/timer/core/TimerProvider";
 import { sharingClient } from "../sharing/client";
@@ -30,6 +35,7 @@ import {
   typography,
 } from "../design/tokens";
 import { useDiscussionInspector } from "../discussion/DiscussionInspector";
+import { useDownloadStatuses } from "../downloads/context";
 import { ImportSheet, type ImportEntry } from "../import/ImportSheet";
 import { countUnfinishedImports } from "../import/native";
 import { importActions } from "../import/entries";
@@ -74,6 +80,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const { scheme, t } = useAccountPresentation();
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
+  const downloads = useDownloadStatuses();
+  const { captures, supported: captureSupported } = useCaptures(replica.engine, server?.descriptor.operations, replica.offline);
+  const [search, setSearch] = useState(false);
+  const [capture, setCapture] = useState<true | Capture>();
   const imports = useImports(account, server, replica);
   const [importEntry, setImportEntry] = useState<ImportEntry>();
   const importMenus = useMemo(() => importActions(imports.files, imports.csv, !imports.online, t), [imports.files, imports.csv, imports.online, t]);
@@ -173,7 +183,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         : t("offline.label")
       : count
         ? t("sync.pending", { count })
-        : undefined;
+        : captures.length
+          ? t("mobileSidebar.changesNotSent")
+          : undefined;
   const badges = useMemo(() => {
     const counts = new Map<string, number>();
     for (const { target } of replica.pending) counts.set(target, (counts.get(target) ?? 0) + 1);
@@ -238,6 +250,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   function go(target: Target, keepFocus = false) {
     if (target.type === "destination") {
+      if (target.id === "search") return setSearch(true);
+      if (target.id === "capture") {
+        if (!guest) setCapture(true);
+        return;
+      }
       if (target.id === "account") return openAccount();
       if (target.id === "offline") return openOffline();
       if (target.id === "logout") {
@@ -817,6 +834,47 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       return (
         <>
           <Text style={[styles.pageTitle, foreground]}>{status ?? t("mobileSidebar.changesNotSent")}</Text>
+          {captures.map((note) => (
+            <View key={note.id} style={styles.held}>
+              {!!note.input.title && (
+                <Text selectable style={[styles.title, foreground]}>
+                  {note.input.title}
+                </Text>
+              )}
+              {!!note.input.text && (
+                <Text selectable style={foreground}>
+                  {note.input.text}
+                </Text>
+              )}
+              {!!note.input.url && (
+                <Text selectable style={foreground}>
+                  {note.input.url}
+                </Text>
+              )}
+              <Text style={foreground}>
+                {t(
+                  note.state === "refused"
+                    ? "mobileCapture.refused"
+                    : note.state === "dispatching"
+                      ? "mobileCapture.dispatching"
+                      : captureSupported
+                        ? "mobileCapture.saved"
+                        : "mobileCapture.unsupported",
+                )}
+              </Text>
+              {note.state !== "dispatching" && (
+                <>
+                  {button(t("mobileCapture.edit"), () => setCapture(note))}
+                  {button(t("common.delete"), () =>
+                    Alert.alert(t("common.delete"), undefined, [
+                      { text: t("common.cancel"), style: "cancel" },
+                      { text: t("common.delete"), style: "destructive", onPress: () => void replica.engine?.capture.delete(note.id).catch(editError) },
+                    ]),
+                  )}
+                </>
+              )}
+            </View>
+          ))}
           {replica.held.map((record) => {
             const { command } = record;
             const { title, label, intent, current, message, canRetry, copyText } = describeNotSent(record, catalog, t);
@@ -883,12 +941,17 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
     if (target.type === "page") {
       const frame = catalog.pages.get(target.id);
+      const readiness = downloads.get(target.id);
+      // A block locator was produced from a cached body, even if its attachments are still incomplete.
+      const needsDownload = replica.offline && !target.locator?.block && readiness !== "ready" && readiness !== "stale";
       return (
         <>
           <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>
             {targetTitle(target)}
           </Text>
-          {frame && replica.offline ? (
+          {frame && target.locator?.block && hasDocumentBody(frame) ? (
+            <SearchPassage key={JSON.stringify(target.locator)} engine={replica.engine} locator={target.locator} />
+          ) : frame && needsDownload ? (
             <>
               <Text style={[styles.title, foreground]}>{t("mobileSidebar.notDownloaded")}</Text>
               <Text style={[styles.message, foreground]}>{t("mobileSidebar.notDownloadedMessage")}</Text>
@@ -915,6 +978,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     );
   }
 
+  const captureTarget = capture === true ? (replica.tree.sidebar?.captureTargetPageId ?? replica.tree.sidebar?.inboxPageId) : capture?.destination.pageId;
+  const capturePage = captureTarget ? catalog.pages.get(captureTarget) : undefined;
+  const captureDestination = capturePage ? pageTitle(capturePage, t) : t("inbox.title");
   const destinations = move ? moveDestinations(catalog, move, query, t) : [];
 
   return (
@@ -983,6 +1049,26 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           <TimerWidget onOpen={() => setTimerOpen(true)} />
         </View>
       </NativeShell>
+      {search && (
+        <SearchSheet
+          engine={replica.engine}
+          offline={replica.offline}
+          close={() => setSearch(false)}
+          open={({ id, locator }) => {
+            setSearch(false);
+            go({ type: "page", id, locator });
+          }}
+        />
+      )}
+      {capture && (
+        <CaptureSheet
+          queue={replica.engine?.capture}
+          edit={capture === true ? undefined : capture}
+          destination={captureDestination}
+          supported={captureSupported}
+          close={() => setCapture(undefined)}
+        />
+      )}
       {importEntry && imports.files.length > 0 && (
         <ImportSheet entry={importEntry} identity={account.identity} imports={imports} close={() => setImportEntry(undefined)} />
       )}

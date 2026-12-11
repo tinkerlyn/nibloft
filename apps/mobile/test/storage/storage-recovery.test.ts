@@ -559,7 +559,7 @@ describe("namespace recovery and feature hooks", () => {
     await store.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "kept", bytes: Uint8Array.of(1), origin: "local" }));
     await store.close();
     const db = await nodeSql.open(join(root, "accounts", keyOf(identity)));
-    await db.run("UPDATE replica_migrations SET checksum = 'edited' WHERE version = 1");
+    await db.run("UPDATE replica_migrations SET checksum = 'edited' WHERE id = ?", [replicaMigrations[0]!.id]);
     await db.close();
     await expect(manager.open(identity)).rejects.toMatchObject({ code: "migration" });
     expect((await manager.salvageQuarantined(identity)).documentUpdates.map((row) => row.operation_id)).toEqual(["kept"]);

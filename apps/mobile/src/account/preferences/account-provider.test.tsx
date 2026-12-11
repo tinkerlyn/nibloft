@@ -33,6 +33,7 @@ vi.mock("./runtime", () => ({
   subscribeEmpty: () => () => {},
   PreferenceSession: vi.fn(),
 }));
+vi.mock("../../reminders/alerts", () => ({ startLocalReminderAlerts: vi.fn() }));
 vi.mock("../../../modules/connection-keychain", () => ({ connectionKeychain: { preferredLanguages: () => ["fr-CA"] } }));
 vi.mock("react-native", () => ({ Appearance: { setColorScheme() {} }, useColorScheme: () => setup.systemScheme }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ setOptions: setup.setOptions }) }));

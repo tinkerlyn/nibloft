@@ -1,3 +1,4 @@
+import { pendingCaptureWork } from "../capture/queue";
 import { CryptoDigestAlgorithm, digest, getRandomValues, randomUUID } from "expo-crypto";
 import { AppState } from "react-native";
 import { AccountRecovery, type RecoveryIntent } from "../account/recovery/flow";
@@ -17,6 +18,7 @@ import { pendingSyncWork } from "./outbox";
 import { connectionTransport } from "./wire";
 
 replicaStorage.registerUnsentWork(pendingSyncWork);
+replicaStorage.registerUnsentWork(pendingCaptureWork);
 
 type Slot = {
   state?: ConnectionState;
@@ -85,6 +87,7 @@ export async function openAccountSync(identity: AccountIdentity): Promise<SyncEn
     throw new Error("Finish account recovery before opening sync.");
   const engine = await accountEngine(identity, slot);
   if (slot.ending) throw new Error("Finish account recovery before opening sync.");
+  void engine.resumeSearch().catch(() => undefined);
   return engine;
 }
 
