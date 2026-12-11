@@ -69,9 +69,14 @@ function mobile(access: string, url = PATH + "/current", method = "GET") {
   return anon.request(method, url, undefined, bearer(access));
 }
 
-async function assertRevoked(token: TokenPair) {
-  expect((await mobile(token.access_token)).json()).toMatchObject({ error: "session_revoked" });
-  expect((await refresh(token.refresh_token)).json()).toMatchObject({ error: "invalid_grant", error_reason: "session_revoked" });
+async function assertRevoked(token: TokenPair, reason?: "account_deleted") {
+  const access = await mobile(token.access_token);
+  const grant = await refresh(token.refresh_token);
+  expect(access.statusCode).toBe(401);
+  expect(access.json()).toMatchObject({ error: "session_revoked" });
+  expect(grant.json()).toMatchObject({ error: "invalid_grant", error_reason: "session_revoked" });
+  expect(access.json().reason).toBe(reason);
+  expect(grant.json().reason).toBe(reason);
 }
 
 function auditReasons() {
@@ -513,7 +518,7 @@ describe("device token tombstones", () => {
     const rows = app.db.$client.prepare("SELECT * FROM mobile_device_token_tombstones").all();
     expect(rows).toHaveLength(3);
     for (const token of [original.refresh_token, latest.refresh_token, latest.access_token]) {
-      expect(rows).toContainEqual({ token_hash: hashToken(token), error, retain_until: retentionDeadline });
+      expect(rows).toContainEqual({ token_hash: hashToken(token), error, retain_until: retentionDeadline, reason: null });
     }
 
     expect((await mobile(latest.access_token)).json().error).toBe(error);
@@ -788,16 +793,40 @@ describe("device principal and session revocation", () => {
     expect(auditReasons()).toEqual(["account_disabled"]);
   });
 
-  it("cascades device and token rows on account deletion and keeps a revocation audit event", async () => {
+  it("cascades device families and retains the deletion reason only for that account until expiry", async () => {
     const member = await inviteUser(app, admin, MEMBER);
     const token = await signIn(member);
+    const unaffected = await signIn(admin);
     const { user, session } = (await mobile(token.access_token)).json();
+    const endedAt = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"], now: endedAt });
     expect((await member.request("DELETE", "/api/auth/me", { password: MEMBER.password })).statusCode).toBe(200);
     expect(deviceRevocationRecorded(app.db, user.id, session.id)).toBe(true);
-    await assertRevoked(token);
+    await assertRevoked(token, "account_deleted");
     expect(auditReasons()).toEqual(["account_deleted"]);
-    for (const table of ["mobile_authorization_codes", "mobile_device_sessions", "mobile_refresh_tokens"])
-      expect(app.db.$client.prepare(`SELECT count(*) FROM ${table}`).pluck().get()).toBe(0);
+    expect(app.db.$client.prepare("SELECT count(*) FROM mobile_device_sessions WHERE user_id = ?").pluck().get(user.id)).toBe(0);
+    expect((await mobile(unaffected.access_token)).statusCode).toBe(200);
+    expect((await refresh(unaffected.refresh_token)).statusCode).toBe(200);
+
+    vi.setSystemTime(endedAt + DEVICE_TOMBSTONE_RETENTION_MS - 1);
+    purgeExpiredSessions(app.db);
+    await assertRevoked(token, "account_deleted");
+    vi.setSystemTime(endedAt + DEVICE_TOMBSTONE_RETENTION_MS);
+    purgeExpiredSessions(app.db);
+    expect((await mobile(token.access_token)).json()).toMatchObject({ error: "bad_token" });
+    expect((await refresh(token.refresh_token)).json()).toMatchObject({ error_reason: "unknown_refresh_token" });
+  });
+
+  it.each([
+    { reason: "account_deleted", revoked: true, expected: "account_deleted" },
+    { reason: "user_revoked", revoked: true, expected: undefined },
+    { reason: "account_deleted", revoked: false, expected: undefined },
+  ] as const)("only reports a live-row deletion reason for an ended deletion session ($reason, revoked: $revoked)", async ({ reason, revoked, expected }) => {
+    const member = await inviteUser(app, admin, MEMBER);
+    const token = await signIn(member);
+    app.db.$client.prepare("UPDATE mobile_device_sessions SET revoked_at = ?, revoke_reason = ?").run(revoked ? Date.now() : null, reason);
+    if (!revoked) app.db.$client.prepare("UPDATE users SET disabled = 1 WHERE id = ?").run(await member.id());
+    await assertRevoked(token, expected);
   });
 
   it("signs a device out through account-wide logout and leaves it signed in after local browser logout", async () => {

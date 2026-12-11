@@ -4,7 +4,7 @@ import { AccountRecovery, type RecoveryIntent } from "../account/recovery/flow";
 import { fileJournal } from "../account/recovery/native";
 import { type AccountRecoveryReason } from "../connection/client";
 import { connection, onConnectionPathChanged, partitionId } from "../connection/runtime";
-import { accountKey, isReauthentication, type AccountIdentity, type ConnectionState } from "../connection/types";
+import { accountKey, isReauthentication, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
 import { expoReplicaFiles, replicaStorage } from "../storage/expo";
 import { child } from "../storage/layout";
 import { Queue } from "../storage/transaction";
@@ -112,6 +112,7 @@ export async function recoveryAction(identity: AccountIdentity, action: (recover
   const slot = slotFor(identity);
   return slot.queue.add(async () => {
     const recovery = await slot.recovery;
+    const previous = await recovery.getIntent();
     await action(recovery);
     const intent = await recovery.getIntent();
     if (!intent) {
@@ -119,6 +120,42 @@ export async function recoveryAction(identity: AccountIdentity, action: (recover
       slot.ending = false;
     }
     notice(identity, intent);
+    if (!intent && previous?.reason === "account_deleted_recovered") {
+      await connection.finishAccountDeletion(identity);
+      return true;
+    }
+    return false;
+  });
+}
+
+export async function deletionWorkCounts(identity: AccountIdentity) {
+  return (await slotFor(identity).recovery).deletionCounts();
+}
+
+export async function subscribeDeletionWork(identity: AccountIdentity, listener: () => void) {
+  const replica = await replicaStorage.open(replicaIdentity(identity));
+  return replica.subscribe(listener);
+}
+
+export function exportDeletionWork(identity: AccountIdentity, ...args: Parameters<AccountRecovery["exportBeforeDeletion"]>) {
+  const slot = slotFor(identity);
+  return slot.queue.add(async () => (await slot.recovery).exportBeforeDeletion(...args));
+}
+
+export function finishDeletedAccount(identity: AccountIdentity, reason: DeletedAccountRecoveryReason) {
+  const slot = slotFor(identity);
+  return slot.queue.add(async () => {
+    const recovery = await slot.recovery;
+    await slot.engine?.drain();
+    // Recover a failed or interrupted write of the first recovery marker.
+    await recovery.begin(reason);
+    const finished = await recovery.finish();
+    if (finished) {
+      slot.engine = undefined;
+      slot.ending = false;
+    }
+    notice(identity, await recovery.getIntent());
+    return finished;
   });
 }
 
@@ -129,7 +166,10 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
   void slot.queue
     .add(async () => {
       const recovery = await slot.recovery;
-      const pending = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity))?.recoveryPending;
+      const account = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity));
+      // Deletion recovery must use the recorded confirmation source before any purge.
+      if (account?.deletionIntent === "confirmed") return;
+      const pending = account?.recoveryPending;
       if (pending) {
         await beginRecovery(identity, pending);
         await connection.acknowledgeAccountRecovery(identity, pending);

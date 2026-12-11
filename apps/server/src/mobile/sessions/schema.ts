@@ -54,6 +54,7 @@ export const deviceTokenTombstones = sqliteTable("mobile_device_token_tombstones
   tokenHash: text("token_hash").primaryKey(),
   error: text("error", { enum: ["session_expired", "session_revoked"] }).notNull(),
   retainUntil: integer("retain_until").notNull(),
+  reason: text("reason", { enum: ["account_deleted"] }),
 });
 
 export type DeviceTerminalError = typeof deviceTokenTombstones.$inferSelect.error;

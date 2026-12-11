@@ -80,7 +80,10 @@ export const oauthRoutes: FastifyPluginAsync = async (app) => {
   });
 
   const oauthError = (reply: FastifyReply, err: unknown) => {
-    if (err instanceof DeviceGrantError) return reply.status(err.status).send({ error: err.code, error_description: err.message, error_reason: err.reason });
+    if (err instanceof DeviceGrantError)
+      return reply
+        .status(err.status)
+        .send({ error: err.code, error_description: err.message, error_reason: err.reason, ...(err.deletion && { reason: err.deletion }) });
     if (err instanceof OauthError) return reply.status(err.status).send({ error: err.code, error_description: err.message });
     if (err instanceof z.ZodError) return reply.status(400).send({ error: "invalid_request", error_description: z.prettifyError(err) });
     throw err;

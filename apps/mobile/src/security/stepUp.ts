@@ -1,4 +1,4 @@
-import { MOBILE_STEP_UP_DECLINED } from "../reuse/security";
+import { MOBILE_STEP_UP_DECLINED, type MobileStepUpActionClass } from "../reuse/security";
 import { mobileApiPrefix } from "../connection/client";
 import type { ConnectionCrypto } from "../connection/authorization";
 import { ConnectionError } from "../connection/errors";
@@ -9,7 +9,6 @@ import { readSecurityJson, type AccountRequest } from "./request";
 
 const path = `${mobileApiPrefix}/account/step-up`;
 const lifetimeMs = 5 * 60_000;
-const actionClass = "account-security";
 
 export type SecurityBrowser = {
   open(url: string, redirect: string, signal: AbortSignal, state?: string): Promise<string | null>;
@@ -19,6 +18,8 @@ export type SecurityBrowser = {
 export type WithSecurityBrowser = <T>(signal: AbortSignal, run: (browser: SecurityBrowser) => Promise<T>) => Promise<T>;
 
 type StepUpOptions = {
+  actionClass?: MobileStepUpActionClass;
+  force?: boolean;
   issuer: string;
   redirect: string | undefined;
   request: AccountRequest;
@@ -30,13 +31,14 @@ type StepUpOptions = {
 
 export async function withStepUp<T>(options: StepUpOptions, signal: AbortSignal, action: (signal: AbortSignal) => Promise<T>): Promise<T> {
   assertActive(signal);
-  try {
-    return await action(signal);
-  } catch (error) {
-    if (!(error instanceof ConnectionError) || error.details.actionClass !== actionClass) throw error;
+  const { issuer, redirect, request, crypto, withBrowser, elapsed, allowLoopbackHttp, actionClass = "account-security", force } = options;
+  if (!force) {
+    try {
+      return await action(signal);
+    } catch (error) {
+      if (!(error instanceof ConnectionError) || error.details.actionClass !== actionClass) throw error;
+    }
   }
-
-  const { issuer, redirect, request, crypto, withBrowser, elapsed, allowLoopbackHttp } = options;
   assertActive(signal);
   if (!redirect) throw new ConnectionError("callback_mismatch");
 

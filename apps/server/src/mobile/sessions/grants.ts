@@ -19,6 +19,7 @@ import {
   MOBILE_ACCESS_PREFIX,
   MOBILE_CODE_PREFIX,
   MOBILE_REFRESH_PREFIX,
+  deletionReason,
   deviceRequestDetails,
   deviceTerminalError,
   eligibleDeviceUser,
@@ -32,7 +33,10 @@ export const RECOVERY_MS = 30_000;
 type GrantError = "invalid_code" | "code_reused" | "unknown_refresh_token" | "session_expired" | "session_revoked" | "refresh_reused";
 
 export class DeviceGrantError extends OauthError {
-  constructor(readonly reason: GrantError) {
+  constructor(
+    readonly reason: GrantError,
+    readonly deletion?: "account_deleted",
+  ) {
     super(
       "invalid_grant",
       {
@@ -136,7 +140,7 @@ export function deviceGrant(req: FastifyRequest) {
   if (!input.success) throw new OauthError("invalid_request", "Missing or malformed device token parameters.");
 
   const committed = input.data.grant_type === "authorization_code" ? exchangeDeviceCode(req, input.data) : rotateDeviceToken(req, input.data);
-  let result: TokenResponse | GrantError;
+  let result: TokenResponse | GrantError | DeletedGrant;
   if (typeof committed !== "string" && "notice" in committed) {
     req.server.mailer.deviceNoticeLater(committed.notice);
     result = committed.response;
@@ -145,6 +149,7 @@ export function deviceGrant(req: FastifyRequest) {
   }
   // Return errors from the transaction so a replay's revocation commits before sending the OAuth response.
   if (typeof result === "string") throw new DeviceGrantError(result);
+  if ("deletion" in result) throw new DeviceGrantError("session_revoked", result.deletion);
   return result;
 }
 
@@ -153,7 +158,8 @@ function tokenResponse(access: string, refresh: string, accessExpiry: number, no
 }
 
 type TokenResponse = ReturnType<typeof tokenResponse>;
-type GrantResult = TokenResponse | GrantError | { response: TokenResponse | "code_reused" | "refresh_reused"; notice: DeviceNotice };
+type DeletedGrant = { deletion: "account_deleted" };
+type GrantResult = TokenResponse | GrantError | DeletedGrant | { response: TokenResponse | "code_reused" | "refresh_reused"; notice: DeviceNotice };
 
 function exchangeDeviceCode(req: FastifyRequest, input: { code: string; redirect_uri: string; code_verifier: string }) {
   const { db, config } = req.server;
@@ -231,10 +237,16 @@ function rotateDeviceToken(req: FastifyRequest, input: { refresh_token: string; 
         .innerJoin(users, eq(deviceSessions.userId, users.id))
         .where(eq(deviceRefreshTokens.tokenHash, tokenHash))
         .get();
-      if (!row) return deviceTerminalError(tx, tokenHash, now) ?? "unknown_refresh_token";
+      if (!row) {
+        const terminal = deviceTerminalError(tx, tokenHash, now);
+        return terminal?.reason && terminal.error === "session_revoked" ? { deletion: terminal.reason } : (terminal?.error ?? "unknown_refresh_token");
+      }
       if (row.session.clientId !== MOBILE_CLIENT_ID) return "unknown_refresh_token";
       const { token, session, user } = row;
-      if (session.revokedAt !== null || !eligibleDeviceUser(tx, user)) return "session_revoked";
+      if (session.revokedAt !== null || !eligibleDeviceUser(tx, user)) {
+        const deletion = deletionReason(session);
+        return deletion ? { deletion } : "session_revoked";
+      }
       if (session.expiresAt <= now || session.absoluteExpiresAt <= now) return "session_expired";
 
       const access = MOBILE_ACCESS_PREFIX + successor("access");

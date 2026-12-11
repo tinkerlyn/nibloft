@@ -127,7 +127,8 @@ export const MOBILE_ACCESS_ERROR_STATUS = {
 } as const;
 
 export type MobileAccessError =
-  | { error: Exclude<keyof typeof MOBILE_ACCESS_ERROR_STATUS, "step_up_required">; message: string }
+  | { error: Exclude<keyof typeof MOBILE_ACCESS_ERROR_STATUS, "step_up_required" | "session_revoked">; message: string }
+  | { error: "session_revoked"; message: string; reason?: "account_deleted" }
   | { error: "step_up_required"; message: string; actionClass: MobileStepUpActionClass };
 
 export type MobileNegotiation =

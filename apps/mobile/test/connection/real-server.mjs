@@ -47,7 +47,12 @@ function certificate(directory) {
   };
 }
 
-export async function startConnectionServers({ browserConsent = false, securityCheck = false } = {}) {
+export async function startConnectionServers({
+  browserConsent = false,
+  securityCheck = false,
+  allowCustomScheme = browserConsent || securityCheck,
+  webDir,
+} = {}) {
   const directory = mkdtempSync(join(tmpdir(), "nibloft-connection-"));
   const cleanups = [];
   const close = async () => {
@@ -78,11 +83,12 @@ export async function startConnectionServers({ browserConsent = false, securityC
       });
       const config = loadConfig({
         APP_URL: issuer,
+        WEB_DIR: webDir,
         APP_SECRET: randomBytes(32).toString("hex"),
         DATA_DIR: dataDir,
         DEMO_PAGE: "false",
         UPDATE_CHECK: "false",
-        MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME: browserConsent || securityCheck ? "true" : "false",
+        MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME: allowCustomScheme ? "true" : "false",
       });
       app = await buildApp({ db, config });
       await app.ready();

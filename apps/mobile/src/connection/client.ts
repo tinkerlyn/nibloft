@@ -23,6 +23,7 @@ import {
   type AuthorizationOptions,
   type ConnectionSnapshot,
   type ConnectionState,
+  type DeletedAccountRecoveryReason,
   type PendingAuthorization,
   type ServerProfile,
 } from "./types";
@@ -47,6 +48,7 @@ export type RequestOptions = {
   signal?: AbortSignal;
   timeoutMs?: number;
   maxResponseBytes?: number;
+  beforeSend?: () => void;
 };
 
 export type RequestResult<T> = { status: 304; etag?: string; notModified: true } | { status: number; etag?: string; notModified: false; data: T | undefined };
@@ -160,7 +162,7 @@ export class ConnectionClient {
     if (pendingAuthorization) {
       const { identity, id, displayName } = pendingAuthorization;
       const credentials = await this.deps.vault.read(accountKey(identity));
-      if (credentials?.authorizationId === id) this.catalog = this.catalogWithStatus(identity, "active", displayName);
+      if (credentials?.authorizationId === id) this.catalog = this.catalogWithStatus(identity, "active", displayName, undefined, true);
       await this.deps.vault.saveCatalog(this.catalog);
     }
     let needsRecoverySave = false;
@@ -168,13 +170,13 @@ export class ConnectionClient {
       const { identity, status } = entry;
       const key = accountKey(identity);
       const credentials = await this.deps.vault.read(key);
-      if (status !== "active" && credentials) await this.queueRevocationAndRemove(identity, key, credentials);
+      if (status !== "active" && credentials && entry.deletionIntent !== "confirmed") await this.queueRevocationAndRemove(identity, key, credentials);
       const hasCredentials = status === "active" && credentials !== null;
-      if (status === "active" && !hasCredentials && this.beforeAccountEnds) {
+      if (status === "active" && !hasCredentials && this.beforeAccountEnds && !entry.deletionIntent) {
         this.catalog = this.catalogWithStatus(identity, "needs_sign_in", undefined, entry.recoveryPending ?? "needs_sign_in");
         needsRecoverySave = true;
       }
-      this.accountStates.set(key, hasCredentials ? "offline" : status === "signed_out" ? "signed_out" : "needs_sign_in");
+      this.accountStates.set(key, status === "signed_out" ? "signed_out" : hasCredentials || entry.deletionIntent ? "offline" : "needs_sign_in");
     }
     if (needsRecoverySave) await this.deps.vault.saveCatalog(this.catalog).catch(() => undefined);
     this.publish();
@@ -261,9 +263,10 @@ export class ConnectionClient {
       const previous = await this.withLock(key, () =>
         this.mutate(async () => {
           this.assertUsable(profile);
+          if (this.deletionEntry(key)?.deletionIntent === "confirmed") throw new ConnectionError("locked");
           const existing = await this.deps.vault.read(key);
           const authorizationId = this.deps.crypto.randomToken();
-          const next = this.catalogWithStatus(identity, "active", displayName);
+          const next = this.catalogWithStatus(identity, "active", displayName, undefined, true);
           // The atomic Keychain write commits the sign-in. A matching intent can be reconciled on launch.
           await this.deps.vault.saveCatalog({ ...this.catalog, pendingAuthorization: { id: authorizationId, identity, ...(displayName && { displayName }) } });
           try {
@@ -348,6 +351,92 @@ export class ConnectionClient {
     };
   }
 
+  /** Keep deletion and its journal on the same local authorization, including through token rotation. */
+  async pinAccountDeletion(identity: AccountIdentity) {
+    await this.initialize();
+    const account = { ...identity };
+    const key = accountKey(account);
+    const revision = this.revisions.get(key) ?? 0;
+    const mutate = <T>(work: (entry: NonNullable<ReturnType<ConnectionClient["deletionEntry"]>>) => Promise<T>) =>
+      this.mutate(async () => {
+        this.assertRevision(key, revision);
+        const entry = this.deletionEntry(key);
+        if (!entry) throw new ConnectionError("signed_out");
+        return work(entry);
+      });
+    return {
+      request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
+      intent: () => mutate(async (entry) => entry.deletionIntent),
+      begin: (deletionProbeAfter: number) =>
+        mutate(async (entry) => {
+          if (entry.deletionIntent) throw new ConnectionError("locked");
+          if (entry.status !== "active") throw new ConnectionError("signed_out");
+          await this.saveDeletionEntry(key, { ...entry, deletionIntent: "pending", deletionProbeAfter });
+        }),
+      probeAfter: () =>
+        mutate(async (entry) => {
+          if (entry.deletionIntent !== "pending") throw new ConnectionError("cancelled");
+          if (entry.deletionProbeAfter !== undefined) return entry.deletionProbeAfter;
+          // An older catalog may have journaled the request without a deadline.
+          const deletionProbeAfter = this.deps.clock().wallMs + 2 * defaultTimeoutMs;
+          await this.saveDeletionEntry(key, { ...entry, deletionProbeAfter });
+          return deletionProbeAfter;
+        }),
+      clear: () =>
+        mutate((entry) => {
+          if (entry.deletionIntent !== "pending") throw new ConnectionError("cancelled");
+          return this.saveDeletionEntry(key, { ...entry, deletionIntent: undefined, deletionProbeAfter: undefined });
+        }),
+      end: (outcome: "confirmed" | "unconfirmed" | ConnectionError, receivedDeleteReply = false) =>
+        mutate(async (entry) => {
+          if (!entry.deletionIntent) throw new ConnectionError("locked");
+          const confirmed = outcome === "confirmed";
+          const discardReviewed = confirmed && (entry.deletionIntent === "confirmed" ? entry.deletionDiscardReviewed === true : receivedDeleteReply);
+          if (confirmed) {
+            const recoveryReason: DeletedAccountRecoveryReason = discardReviewed ? "account_deleted" : "account_deleted_recovered";
+            // Record how the deletion was confirmed before retiring credentials or starting recovery.
+            if (entry.deletionIntent !== "confirmed") {
+              await this.saveDeletionEntry(key, {
+                ...entry,
+                deletionIntent: "confirmed",
+                deletionDiscardReviewed: discardReviewed ? true : undefined,
+                deletionProbeAfter: undefined,
+              });
+            }
+            if (entry.status !== "signed_out") await this.endAccountStatus(account, "signed_out", recoveryReason);
+          } else {
+            await this.endAccountStatus(account, "needs_sign_in", outcome instanceof ConnectionError ? terminalReason(outcome) : "session_revoked");
+          }
+          this.bump(key);
+          this.setAccountState(key, confirmed ? "signed_out" : "needs_sign_in");
+          await this.deps.vault.remove(key);
+          return discardReviewed;
+        }),
+    };
+  }
+
+  /** Called after recovery has removed the partition and its own journal. */
+  async finishAccountDeletion(identity: AccountIdentity) {
+    await this.initialize();
+    const key = accountKey(identity);
+    await this.mutate(async () => {
+      if (this.deletionEntry(key)?.deletionIntent !== "confirmed") return;
+      if (await this.deps.vault.read(key)) throw new ConnectionError("storage");
+      await this.saveDeletionEntry(key);
+      this.accountStates.delete(key);
+    });
+  }
+
+  private deletionEntry(key: string) {
+    return this.catalog.accounts.find(({ identity }) => accountKey(identity) === key);
+  }
+
+  private async saveDeletionEntry(key: string, entry?: Catalog["accounts"][number]) {
+    const accounts = this.catalog.accounts.flatMap((previous) => (accountKey(previous.identity) === key ? (entry ? [entry] : []) : [previous]));
+    await this.save({ ...this.catalog, accounts });
+    this.publish();
+  }
+
   async checkAccount(identity: AccountIdentity): Promise<void> {
     await this.initialize();
     const key = accountKey(identity);
@@ -396,7 +485,8 @@ export class ConnectionClient {
         assertActive(expected.signal);
         this.assertRevision(key, expected.revision);
       }
-      if (!this.catalog.accounts.some((entry) => accountKey(entry.identity) === key)) return false;
+      const entry = this.deletionEntry(key);
+      if (!entry || entry.deletionIntent === "confirmed") return false;
       const credentials = await this.deps.vault.read(key);
       await this.endAccountStatus(identity, "signed_out", "sign_out");
       this.bump(key);
@@ -528,6 +618,8 @@ export class ConnectionClient {
       maxResponseBytes: options.maxResponseBytes,
       signal: options.signal,
     };
+    assertActive(options.signal);
+    options.beforeSend?.();
     if (asset) {
       if (!this.deps.assetTransport) throw new ConnectionError("invalid_request");
       if (asset.kind === "binary") headers.accept = "*/*";
@@ -731,7 +823,7 @@ export class ConnectionClient {
 
   private async invalidate(identity: AccountIdentity, key: string, revision: number, rejectedAccess: string, reason: AccountRecoveryReason, revoke = false) {
     await this.mutate(async () => {
-      if (!this.revisionIs(key, revision)) return;
+      if (!this.revisionIs(key, revision) || this.deletionEntry(key)?.deletionIntent) return;
       const credentials = await this.deps.vault.read(key);
       if (credentials?.accessToken !== rejectedAccess) return;
       await this.endAccountStatus(identity, "needs_sign_in", reason);
@@ -808,13 +900,27 @@ export class ConnectionClient {
     status: Catalog["accounts"][number]["status"],
     name?: string,
     recoveryPending?: AccountRecoveryReason,
+    replacedAuthorization = false,
   ): Catalog {
     const key = accountKey(identity);
     const accounts = [...this.catalog.accounts];
     const index = accounts.findIndex((entry) => accountKey(entry.identity) === key);
     const displayName = name ?? accounts[index]?.displayName;
     const recovery = recoveryPending ?? accounts[index]?.recoveryPending;
-    const entry = { identity, status, ...(displayName && { displayName }), ...(recovery && { recoveryPending: recovery }) };
+    const previousIntent = accounts[index]?.deletionIntent;
+    const deletionIntent =
+      status === "active" && !replacedAuthorization ? previousIntent : status === "signed_out" && previousIntent === "confirmed" ? previousIntent : undefined;
+    const deletionProbeAfter = deletionIntent === "pending" ? accounts[index]?.deletionProbeAfter : undefined;
+    const deletionDiscardReviewed = deletionIntent === "confirmed" ? accounts[index]?.deletionDiscardReviewed : undefined;
+    const entry = {
+      identity,
+      status,
+      ...(deletionIntent && { deletionIntent }),
+      ...(deletionProbeAfter !== undefined && { deletionProbeAfter }),
+      ...(deletionDiscardReviewed && { deletionDiscardReviewed }),
+      ...(displayName && { displayName }),
+      ...(recovery && { recoveryPending: recovery }),
+    };
     if (index < 0) accounts.push(entry);
     else accounts[index] = entry;
     return { ...this.catalog, accounts };
@@ -837,7 +943,7 @@ export class ConnectionClient {
       state: retired ? ("server_identity_changed" as const) : (this.profileStates.get(profileKey(profile)) ?? ("signed_out" as const)),
     }));
     const accountProfileStates = new Map(profiles.map(({ profile, state }) => [profileKey(profile), state]));
-    const accounts = this.catalog.accounts.map(({ identity, status, displayName, recoveryPending }) => {
+    const accounts = this.catalog.accounts.map(({ identity, status, displayName, recoveryPending, deletionIntent, deletionProbeAfter }) => {
       const profile = accountProfileStates.get(profileKey(identity));
       const state =
         status === "signed_out"
@@ -845,7 +951,14 @@ export class ConnectionClient {
           : profile === "server_identity_changed" || profile === "upgrade_required"
             ? profile
             : (this.accountStates.get(accountKey(identity)) ?? "needs_sign_in");
-      return { identity, state, ...(displayName && { displayName }), ...(recoveryPending && { recoveryPending }) };
+      return {
+        identity,
+        state,
+        ...(deletionIntent && { deletionIntent }),
+        ...(deletionProbeAfter !== undefined && { deletionProbeAfter }),
+        ...(displayName && { displayName }),
+        ...(recoveryPending && { recoveryPending }),
+      };
     });
     this.snapshot = { ready: true, profiles, accounts };
     for (const listener of this.listeners) listener();

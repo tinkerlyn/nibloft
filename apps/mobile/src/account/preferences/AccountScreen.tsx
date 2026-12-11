@@ -11,6 +11,7 @@ import { record } from "../../connection/errors";
 import { colors, layout, space } from "../../design/tokens";
 import { AccountSecurity } from "../../security/AccountSecurity";
 import { supportsSecurity } from "../../security/api";
+import { AccountDeletionRow } from "../deletion/AccountDeletionRow";
 import { ProfileSection } from "../profile/ProfileSection";
 import type { Profile } from "../profile/api";
 import { useAccountPreferences, useAccountPresentation } from "./AccountProvider";
@@ -104,6 +105,7 @@ export function AccountScreen() {
             )
           )}
           <Compatibility />
+          <AccountDeletionRow />
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>

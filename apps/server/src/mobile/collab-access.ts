@@ -162,7 +162,7 @@ export function createMobileCollabAccess(db: Db) {
 
   function credential(digest: string, now: number, allowGuests: () => boolean) {
     const row = sessions.get(digest);
-    if (!row) return { error: deviceTerminalError(db, digest, now) ?? "bad_token" } as const;
+    if (!row) return { error: deviceTerminalError(db, digest, now)?.error ?? "bad_token" } as const;
     const error = deviceSessionError(row, now, () => !row.disabled && (row.role !== "guest" || allowGuests()));
     if (error) return { error } as const;
     return { row, deadline: Math.min(row.expiresAt, row.absoluteExpiresAt, row.accessExpiresAt) } as const;

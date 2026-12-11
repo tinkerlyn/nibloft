@@ -4,7 +4,7 @@ import path from "node:path";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 
-const migrationTag = /^(\d{4})(?:\.([0-9]{2}))?_(s\d{2}[a-z]?)_[a-z0-9_]+$/;
+const migrationTag = /^(\d{4})(?:\.([0-9]{2}))?_([as]\d{2}[a-z]?)_[a-z0-9_]+$/;
 const migrationRecord = z.strictObject({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   dependsOn: z.array(z.string().regex(migrationTag)).default([]),

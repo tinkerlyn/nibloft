@@ -52,7 +52,7 @@ The HTTP methods below are explicit. The [server-wide route inventory](routes.md
 | `GET /api/mobile/v1/sessions/current` | Yes | Device | No | Yes | Existing admission. |
 | `DELETE /api/mobile/v1/sessions/:id` | Yes | Account | `account-security` | Yes | Only owned sessions. Revoking the current device needs no step-up. |
 | `POST /api/mobile/v1/sessions/authorize` | No | Browser cookie | — | — | Browser sign-in approval. |
-| `DELETE /api/mobile/v1/account` | Yes | Device | `account-deletion` | Yes | Uses the same deletion service as the browser. Success includes `purgeLocalData: true`. |
+| `DELETE /api/mobile/v1/account` | Yes | Device | `account-deletion` | Yes | Uses the same deletion service as the browser. Success includes `purgeLocalData: true`. A `sole_owner` refusal includes the blocking `spaces` as `{ id, name }` entries. |
 | `GET /api/mobile/v1/account/preferences` | Yes | Device | No | Yes | Returns revision bases for the caller. |
 | `POST /api/mobile/v1/account/step-up/start` | Yes | Device | No | Yes | Starts the browser ceremony. |
 | `POST /api/mobile/v1/account/step-up/exchange` | Yes | Device | No | Yes | Exchanges the bound code. |

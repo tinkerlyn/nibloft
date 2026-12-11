@@ -7,14 +7,17 @@ import { connection } from "../../connection/runtime";
 import { accountKey } from "../../connection/types";
 import { currentLocale } from "../../reuse/i18n";
 import { getRecoverySnapshot, recoveryAction, startAccountSync, subscribeRecovery } from "../../sync/native";
+import { isDeletionSheetPresented, presentRecoveredDeletion, startDeletionRecovery, subscribeDeletionSheet } from "../deletion/native";
 import type { AccountRecovery } from "./flow";
 import { recoveryMessages } from "./messages";
 import { shareWork } from "./native";
 
 export function RecoveryPresenter({ children }: { children: ReactNode }) {
   useEffect(startAccountSync, []);
+  useEffect(startDeletionRecovery, []);
   const notices = useSyncExternalStore(subscribeRecovery, getRecoverySnapshot);
-  const notice = notices.find((entry) => entry.phase !== "deferred");
+  const sheetPresented = useSyncExternalStore(subscribeDeletionSheet, isDeletionSheetPresented);
+  const notice = sheetPresented ? undefined : notices.find((entry) => entry.phase !== "deferred");
   const deferred = notices.find((entry) => entry.phase === "deferred");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -26,6 +29,9 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
     setBusy(true);
     setFailed(false);
     void recoveryAction(notice.identity, action)
+      .then((deleted) => {
+        if (deleted) presentRecoveredDeletion();
+      })
       .catch(() => setFailed(true))
       .finally(() => setBusy(false));
   }

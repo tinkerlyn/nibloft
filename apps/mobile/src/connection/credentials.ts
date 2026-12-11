@@ -1,4 +1,4 @@
-import type { AccountRecoveryReason } from "./types";
+import type { AccountRecoveryReason, DeletionIntent } from "./types";
 import { ConnectionError, record } from "./errors";
 import { controlResponseLimit, defaultTimeoutMs, exchangeHttp, json, responseError, successful, type WireResponse, type WireTransport } from "./http";
 import { MOBILE_CLIENT_ID, type AccountIdentity, type ServerProfile } from "./types";
@@ -22,7 +22,15 @@ export type Credentials = {
 export type Catalog = {
   version?: 1;
   profiles: { profile: ServerProfile; retired: boolean }[];
-  accounts: { identity: AccountIdentity; status: "active" | "signed_out" | "needs_sign_in"; displayName?: string; recoveryPending?: AccountRecoveryReason }[];
+  accounts: {
+    identity: AccountIdentity;
+    status: "active" | "signed_out" | "needs_sign_in";
+    displayName?: string;
+    recoveryPending?: AccountRecoveryReason;
+    deletionIntent?: DeletionIntent;
+    deletionProbeAfter?: number;
+    deletionDiscardReviewed?: true;
+  }[];
   pendingAuthorization?: { id: string; identity: AccountIdentity; displayName?: string };
 };
 

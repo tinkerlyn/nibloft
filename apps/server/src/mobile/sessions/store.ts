@@ -99,15 +99,23 @@ export function capSsoDevices(db: DbLike, provider: { issuer: string; hours: num
     .all();
 }
 
-export function deviceTerminalError(db: DbLike, tokenHash: string, now: number): DeviceTerminalError | undefined {
-  return db
-    .select({ error: deviceTokenTombstones.error })
-    .from(deviceTokenTombstones)
-    .where(and(eq(deviceTokenTombstones.tokenHash, tokenHash), gt(deviceTokenTombstones.retainUntil, now)))
-    .get()?.error;
+export function deletionReason(session: Pick<DeviceRow, "revokedAt" | "revokeReason">) {
+  return session.revokedAt !== null && session.revokeReason === "account_deleted" ? ("account_deleted" as const) : undefined;
 }
 
-export function deviceCredential(db: DbLike, token: string, now = Date.now()) {
+export function deviceTerminalError(db: DbLike, tokenHash: string, now: number) {
+  return db
+    .select({ error: deviceTokenTombstones.error, reason: deviceTokenTombstones.reason })
+    .from(deviceTokenTombstones)
+    .where(and(eq(deviceTokenTombstones.tokenHash, tokenHash), gt(deviceTokenTombstones.retainUntil, now)))
+    .get();
+}
+
+type DeviceCredential =
+  | { error?: never; principal: MobilePrincipal; session: DeviceRow }
+  | { error: "bad_token" | "access_token_expired" | DeviceTerminalError; reason?: "account_deleted" | null; principal?: never; session?: never };
+
+export function deviceCredential(db: DbLike, token: string, now = Date.now()): DeviceCredential {
   if (!/^nm_at_[A-Za-z0-9_-]{43}$/.test(token)) return { error: "bad_token" } as const;
   return deviceCredentialByHash(db, hashToken(token), now);
 }
@@ -119,9 +127,10 @@ export function deviceCredentialByHash(db: DbLike, tokenHash: string, now = Date
     .innerJoin(users, eq(users.id, deviceSessions.userId))
     .where(eq(deviceSessions.accessHash, tokenHash))
     .get();
-  if (!row) return { error: deviceTerminalError(db, tokenHash, now) ?? "bad_token" } as const;
+  if (!row) return deviceTerminalError(db, tokenHash, now) ?? ({ error: "bad_token" } as const);
   const { session, user } = row;
   const error = deviceSessionError(session, now, () => eligibleDeviceUser(db, user));
+  if (error === "session_revoked") return { error, reason: deletionReason(session) } as const;
   if (error) return { error } as const;
   const principal: MobilePrincipal = { kind: "mobile", user, sessionId: session.id, clientId: session.clientId };
   return { principal, session } as const;
@@ -252,7 +261,10 @@ function tombstoneEndedDevices(db: DbLike, now: number, scope?: SQL) {
   const ended = and(scope, or(isNotNull(deviceSessions.revokedAt), lte(deviceSessions.expiresAt, now), lte(deviceSessions.absoluteExpiresAt, now)));
   const error = sql<DeviceTerminalError>`case when ${deviceSessions.revokedAt} is null then 'session_expired' else 'session_revoked' end`;
   const retainUntil = sql<number>`coalesce(${deviceSessions.revokedAt}, min(${deviceSessions.expiresAt}, ${deviceSessions.absoluteExpiresAt})) + ${DEVICE_TOMBSTONE_RETENTION_MS}`;
-  const terminal = { error: error.as("error"), retainUntil: retainUntil.as("retain_until") };
+  const reason = sql<
+    string | null
+  >`case when ${deviceSessions.revokedAt} is not null and ${deviceSessions.revokeReason} = 'account_deleted' then 'account_deleted' end`;
+  const terminal = { error: error.as("error"), retainUntil: retainUntil.as("retain_until"), reason: reason.as("reason") };
   db.insert(deviceTokenTombstones)
     .select(
       db

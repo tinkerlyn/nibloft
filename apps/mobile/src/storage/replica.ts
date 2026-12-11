@@ -385,6 +385,16 @@ export class Replica {
     );
   }
 
+  countAuthoredStaging(): Promise<number> {
+    return this.#blob(() =>
+      this.#file(async () => {
+        let count = 0;
+        for await (const _stage of authoredStages(this.#files, this.#layout)) count++;
+        return count;
+      }),
+    );
+  }
+
   async createStaging({ authored = false }: { authored?: boolean } = {}): Promise<string> {
     return this.#blob(() =>
       this.#file(async () => {

@@ -344,11 +344,20 @@ it("keeps the existing deletion guards and ends all sessions on success", async 
   const browser = new Client(app);
   expectStatus(await browser.post("/api/auth/login", memberInput), 200);
   await grant(token, memberInput, "account-deletion");
-  expectError(await device(token, "DELETE", ACCOUNT), 409, "sole_owner");
+  const refusal = expectStatus(await device(token, "DELETE", ACCOUNT), 409).json();
+  expect(refusal).toMatchObject({ error: "sole_owner", spaces: [{ id: shared, name: "Shared" }] });
+  expect(refusal.message).toContain("Shared");
+  const browserRefusal = expectStatus(await browser.request("DELETE", "/api/auth/me", { password: memberInput.password }), 409).json();
+  expect(browserRefusal).toEqual({ error: "sole_owner", message: refusal.message });
   app.db.update(workspaceMembers).set({ role: "owner" }).where(eq(workspaceMembers.userId, adminId)).run();
   const done = expectStatus(await device(token, "DELETE", ACCOUNT), 200);
   expect(done.json()).toEqual({ ok: true, purgeLocalData: true });
-  for (const current of [token, second]) expectError(await device(current, "GET", "/api/auth/me"), 401, "session_revoked");
+  for (const current of [token, second]) {
+    expect(expectStatus(await device(current, "GET", "/api/auth/me"), 401).json()).toMatchObject({
+      error: "session_revoked",
+      reason: "account_deleted",
+    });
+  }
   for (const current of [member, browser]) expectStatus(await current.get("/api/auth/me"), 401);
   expectStatus(await device(adminToken, "GET", "/api/auth/me"), 200);
 });

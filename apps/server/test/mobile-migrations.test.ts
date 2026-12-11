@@ -11,10 +11,11 @@ import { build } from "esbuild";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openDb, schema } from "../src/db/index.js";
 import { migrateMobile, readMobileMigrationJournal } from "../src/db/mobile-migrations.js";
-import { deviceRevocationRecorded } from "../src/mobile/sessions/store.js";
+import { deviceRevocationRecorded, deviceTerminalError } from "../src/mobile/sessions/store.js";
 
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const mobileDir = path.join(migrations, "mobile");
+const deletionReasonSlot = "0019_a03a_tombstone_reason";
 const revocationLookupSlot = "0020_s02d_revocation_lookup";
 let dir: string;
 let sqlite: Database.Database;
@@ -48,6 +49,17 @@ it("checks allocations, dependencies and release checksums for all shipped mobil
   migrateMobile(sqlite, mobileDir, { strict: true });
   expect(applied()).toContain("0001_s01_instance_id");
   expect(applied()).toContain(revocationLookupSlot);
+  expect(applied()).toContain(deletionReasonSlot);
+});
+
+it("preserves the generic terminal outcome of a tombstone written before the deletion-reason migration", () => {
+  const db = drizzle(sqlite, { schema });
+  migrate(db, { migrationsFolder: migrations });
+  fs.cpSync(mobileDir, dir, { recursive: true, filter: (source) => !path.basename(source).startsWith(deletionReasonSlot) });
+  migrateMobile(sqlite, dir, { strict: true });
+  sqlite.prepare("INSERT INTO mobile_device_token_tombstones (token_hash, error, retain_until) VALUES (?, ?, ?)").run("old-token", "session_revoked", 2000);
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  expect(deviceTerminalError(db, "old-token", 1000)).toEqual({ error: "session_revoked", reason: null });
 });
 
 it("indexes revocations already present when the migration runs", () => {

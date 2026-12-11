@@ -33,7 +33,8 @@ declare module "fastify" {
 const accessError = (code: MobileAccessError["error"], message: string) => new HttpError(MOBILE_ACCESS_ERROR_STATUS[code], code, message);
 const refused = () => accessError("mobile_route_not_allowed", t("error.mobileRouteNotAllowed"));
 type SessionError = Extract<MobileAccessError["error"], "bad_token" | "access_token_expired" | "session_expired" | "session_revoked">;
-const sessionError = (error: SessionError) => accessError(error, t("error.badToken"));
+const sessionError = (error: SessionError, reason?: "account_deleted" | null) =>
+  new HttpError(MOBILE_ACCESS_ERROR_STATUS[error], error, t("error.badToken"), reason && error === "session_revoked" ? { reason } : undefined);
 
 function scopeFor(req: FastifyRequest) {
   return req.server.mobileScopes.get(mobileRouteKey(req.method, req.routeOptions.url ?? ""));
@@ -52,7 +53,7 @@ export function admitMobileRequest(req: FastifyRequest, reply: FastifyReply, con
   // Some legacy endpoints serialize their own errors (for example SCIM). Keep the mobile envelope on those routes too.
   const reject = (build: () => HttpError) => {
     const error = withLocale(requestLocale(req), build);
-    reply.code(error.statusCode).send({ error: error.code, message: error.message });
+    reply.code(error.statusCode).send({ ...error.data, error: error.code, message: error.message });
     return true;
   };
   const scope = scopeFor(req);
@@ -71,7 +72,7 @@ export function admitMobileRequest(req: FastifyRequest, reply: FastifyReply, con
 
   reply.header("cache-control", "no-store");
   const found = deviceCredential(req.server.db, token);
-  if (found.error) return reject(() => sessionError(found.error));
+  if (found.error) return reject(() => sessionError(found.error, found.reason));
   if (!consumeBudget(found.principal.sessionId)) {
     reply.header("retry-after", "60");
     return reject(() => accessError("too_many_requests", t("error.tooManyRequests")));
@@ -93,7 +94,7 @@ export function recheckMobileAccess(db: DbLike, req: FastifyRequest): MobileGran
   const scope = devicePolicy(entry);
   if (!scope) throw refused();
   const found = deviceCredential(db, mobileBearer(req) ?? "");
-  if (found.error) throw sessionError(found.error);
+  if (found.error) throw sessionError(found.error, found.reason);
   if (found.principal.sessionId !== req.mobilePrincipal.sessionId || found.principal.user.id !== req.mobilePrincipal.user.id) throw sessionError("bad_token");
   req.user = found.principal.user;
   req.mobilePrincipal = found.principal;

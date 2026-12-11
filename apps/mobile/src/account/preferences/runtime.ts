@@ -7,14 +7,23 @@ import { connectionKeychain } from "../../../modules/connection-keychain";
 import { accountKey, connection, type AccountIdentity, type ServerProfile } from "../../connection";
 import { onConnectionPathChanged } from "../../connection/runtime";
 import { replicaStorage } from "../../storage/expo";
+import { Queue } from "../../storage/transaction";
 import { initialPreferences, type Field, type PreferenceEdit, type PreferenceSnapshot } from "./model";
 import { SqlitePreferences } from "./queue";
 import { PreferenceRetry } from "./retry";
 import { preferenceApi, preferenceCommandId, PreferenceSync } from "./sync";
 
 const selectionKey = "active-account-preferences-v1";
+const selectionChanges = new Queue();
 export const readAccountSelection = () => connectionKeychain.readCredential(selectionKey);
-export const saveAccountSelection = (identity: AccountIdentity) => connectionKeychain.writeCredential(selectionKey, accountKey(identity));
+export const saveAccountSelection = (identity: AccountIdentity) =>
+  selectionChanges.add(() => connectionKeychain.writeCredential(selectionKey, accountKey(identity)));
+
+export function clearAccountSelection(identity: AccountIdentity) {
+  return selectionChanges.add(async () => {
+    if ((await readAccountSelection()) === accountKey(identity)) await connectionKeychain.removeCredential(selectionKey);
+  });
+}
 
 replicaStorage.registerUnsentWork({
   owner: "A03",

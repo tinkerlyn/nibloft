@@ -33,6 +33,7 @@ export function SettingsGroup({ title, children }: { title: string; children: Re
 export function SettingsButton({
   label,
   accessibilityLabel,
+  accessibilityHint,
   onPress,
   disabled,
   checked,
@@ -41,6 +42,7 @@ export function SettingsButton({
 }: {
   label: string;
   accessibilityLabel?: string;
+  accessibilityHint?: string;
   onPress: () => void;
   disabled?: boolean;
   checked?: boolean;
@@ -53,6 +55,7 @@ export function SettingsButton({
   return (
     <Pressable
       accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
       accessibilityRole={checked === undefined ? "button" : "radio"}
       accessibilityState={{ disabled, checked }}
       disabled={disabled}

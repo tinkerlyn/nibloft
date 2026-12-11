@@ -1,5 +1,6 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { Linking } from "react-native";
+import { subscribeDeletionSignIn } from "../account/deletion/native";
 import { browserAuth } from "../../modules/browser-auth";
 import {
   accountKey,
@@ -95,6 +96,7 @@ export const authLinking = {
   },
   subscribe(listener: (url: string) => void) {
     let subscribed = true;
+    const removeDeletionSignIn = subscribeDeletionSignIn(() => listener(signInUrl));
     const subscription = Linking.addEventListener("url", ({ url }) => {
       void routeUrl(url).then((nextUrl) => {
         if (subscribed && nextUrl) listener(nextUrl);
@@ -103,6 +105,7 @@ export const authLinking = {
     return () => {
       subscribed = false;
       subscription.remove();
+      removeDeletionSignIn();
     };
   },
 };

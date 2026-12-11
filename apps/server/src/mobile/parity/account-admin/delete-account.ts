@@ -51,13 +51,20 @@ export function deleteAccount(req: FastifyRequest, authenticated: UserRow, autho
           )
           .get()?.n ?? 0;
       const toDelete: string[] = [];
-      const blocking: string[] = [];
+      const blocking: { id: string; name: string }[] = [];
       for (const ws of mine) {
         if (ws.kind === "personal" || members(ws.id) === 0) toDelete.push(ws.id);
         // Others work in it: someone has to own it first.
-        else if (ws.role === "owner" && members(ws.id, "owner") === 0) blocking.push(ws.name);
+        else if (ws.role === "owner" && members(ws.id, "owner") === 0) blocking.push({ id: ws.id, name: ws.name });
       }
-      if (blocking.length) throw new HttpError(409, "sole_owner", t("error.soleOwner", { names: blocking.join(", ") }));
+      if (blocking.length) {
+        throw new HttpError(
+          409,
+          "sole_owner",
+          t("error.soleOwner", { names: blocking.map(({ name }) => name).join(", ") }),
+          req.mobilePrincipal ? { spaces: blocking } : undefined,
+        );
+      }
 
       // Written before the account goes: the line keeps the person's name.
       audit(tx, req, { action: "account.deleted", details: { spacesDeleted: toDelete.length } }, { atomic: !!req.mobilePrincipal });

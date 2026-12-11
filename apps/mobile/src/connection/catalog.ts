@@ -52,12 +52,25 @@ export function decodeCatalog(raw: string | null): Catalog {
   });
   const keys = new Set(profiles.map(({ profile }) => profileKey(profile)));
   const accounts: Catalog["accounts"] = value.accounts.map((entry: unknown) => {
-    const { identity: rawIdentity, status, displayName, recoveryPending } = record(entry);
+    const { identity: rawIdentity, status, displayName, recoveryPending, deletionIntent, deletionProbeAfter, deletionDiscardReviewed } = record(entry);
     const identity = decodeIdentity(rawIdentity);
     if ((status !== "active" && status !== "signed_out" && status !== "needs_sign_in") || !keys.has(profileKey(identity)))
       throw new ConnectionError("catalog_corrupt");
     const name = boundedText(displayName, 120);
-    return { identity, status, ...(name && { displayName: name }), ...(isAccountRecoveryReason(recoveryPending) && { recoveryPending }) };
+    return {
+      identity,
+      status,
+      ...(name && { displayName: name }),
+      ...(isAccountRecoveryReason(recoveryPending) && { recoveryPending }),
+      ...((deletionIntent === "pending" || deletionIntent === "confirmed") && { deletionIntent }),
+      ...(deletionIntent === "confirmed" && deletionDiscardReviewed === true && { deletionDiscardReviewed }),
+      ...(deletionIntent === "pending" &&
+        typeof deletionProbeAfter === "number" &&
+        Number.isSafeInteger(deletionProbeAfter) &&
+        deletionProbeAfter > 0 && {
+          deletionProbeAfter,
+        }),
+    };
   });
   let pendingAuthorization;
   if (value.pendingAuthorization !== undefined) {

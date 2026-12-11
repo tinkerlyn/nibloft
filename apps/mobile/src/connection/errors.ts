@@ -75,6 +75,8 @@ export class ConnectionError extends Error {
       delivery?: "unsent" | "unknown";
       serverCode?: string;
       actionClass?: MobileStepUpActionClass;
+      endedBecause?: "account_deleted";
+      deletionRefusal?: { message?: string; spaces: { id: string; name: string }[] };
       reason?: "access_denied" | CatalogReason;
       /** Bounded server text for display only. Never use these fields to identify an account. */
       account?: { name?: string; email?: string };
@@ -109,7 +111,7 @@ const apiCodes: Record<string, ConnectionErrorCode> = {
 };
 
 export function apiError(status: number, body: unknown, retryAfterMs?: number, oauth = false): ConnectionError {
-  const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter } = record(body);
+  const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter, message, spaces } = record(body);
   const actionClass = status === 403 && error === "step_up_required" ? mobileStepUpActionClass.safeParse(requestedClass).data : undefined;
   const wireCode = oauth && error === "invalid_grant" ? reason : error;
   const known = typeof wireCode === "string" && Object.hasOwn(apiCodes, wireCode) ? apiCodes[wireCode] : undefined;
@@ -126,6 +128,22 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
   return new ConnectionError(knownForStatus ?? fallback, {
     status,
     ...(actionClass && { actionClass }),
+    ...(wireCode === "session_revoked" &&
+      resetReason === "account_deleted" &&
+      (oauth ? status === 400 && error === "invalid_grant" : status === 401) && { endedBecause: resetReason }),
+    ...(status === 409 &&
+      (error === "sole_owner" || error === "last_admin") && {
+        deletionRefusal: {
+          message: displayText(message, 8192),
+          spaces: Array.isArray(spaces)
+            ? spaces.slice(0, 1000).flatMap((value: unknown) => {
+                const { id, name } = record(value);
+                const safeName = displayText(name, 512);
+                return typeof id === "string" && /^[!-~]{1,128}$/.test(id) && safeName ? [{ id, name: safeName }] : [];
+              })
+            : [],
+        },
+      }),
     retryAfterMs:
       retryAfterMs ??
       (status === 409 &&
@@ -140,6 +158,15 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
     ...(typeof error === "string" && /^[a-z0-9_]{1,64}$/.test(error) && { serverCode: error }),
     rejectedBeforeGrant: oauth && status === 429 && error === "too_many_requests",
   });
+}
+
+function displayText(value: unknown, limit: number) {
+  return typeof value === "string"
+    ? value
+        .slice(0, limit)
+        .replace(/[\p{Cc}\p{Cf}]/gu, "")
+        .trim() || undefined
+    : undefined;
 }
 
 export const isTerminal = (error: ConnectionError) => ["session_expired", "session_revoked", "needs_sign_in"].includes(error.code);
