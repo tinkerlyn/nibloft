@@ -1,3 +1,4 @@
+import { propertyCommandSql } from "../database/schema/definition";
 import { viewCommandSql } from "../database/view-config/command";
 import { clearDatabaseProjections, purgeDatabasePage, revokeDatabaseGrants } from "../database/model/purge";
 import { hasDocumentBody } from "../reuse/sidebar";
@@ -225,7 +226,7 @@ export async function replaceCatalog(
 
 function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
   // Database and personal receipts are covered by their own projections.
-  const other = `(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR ${viewCommandSql}
+  const other = `(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR ${viewCommandSql} OR ${propertyCommandSql}
     OR json_extract(effect, '$.personal.pageId') IS NOT NULL)`;
   yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE state = 'applied' AND NOT ${other}`);
   yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND NOT ${other}`);

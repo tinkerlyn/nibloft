@@ -1,3 +1,4 @@
+import { propertyCommandSql } from "../database/schema/definition";
 import { releaseTimerRun } from "../plugins/timer/tracking/journal";
 import { isViewCommand, viewCommandSql, viewScopeKey, viewScopeSql } from "../database/view-config/command";
 import { hasUnsentTrashDocument } from "../page-actions/trashGuard";
@@ -95,7 +96,8 @@ export function decodeOutbox(rows: EntryRow[]): Entry[] {
 }
 
 const unsent =
-  "state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete')))";
+  `state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR ${propertyCommandSql}
+    OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete')))`;
 export const notSentFilter = "state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')";
 
 export const pendingSyncWork = {
@@ -136,6 +138,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
         ...(entry.command.type === "task.check" && typeof current.taskText === "string" && { currentTaskText: current.taskText }),
         ...(taskDates && { taskDates }),
         ...(entry.effect.personal && { personal: entry.effect.personal }),
+        ...(entry.effect.propertyName && { propertyName: entry.effect.propertyName }),
         ...(entry.effect.timer?.log && { timerLog: entry.effect.timer.log }),
       },
     ];
@@ -180,6 +183,16 @@ function payloadBytes(value: string) {
 const maxPayload = 256 * 1024;
 const batchBytes = (incarnation: string, commands: JournalCommand[]) => payloadBytes(JSON.stringify({ incarnation, commands }));
 
+function parseDatabaseEdit<T extends JournalCommand>(command: T, generation?: string): T {
+  const parsed = mobileDatabaseCommandSchema.safeParse(command);
+  if (parsed.success) return parsed.data as T;
+  // Keep the command-size feedback when the shared schema rejects the raw config first.
+  if (command.type === "property.update" && command.payload.config?.button && batchBytes(generation ?? "", [command]) > maxPayload) {
+    throw new RangeError("The command exceeds the server's request limit.");
+  }
+  throw parsed.error;
+}
+
 export function* recoveryLocked(tx: ReadTransaction): Task<boolean> {
   const [recovery] = yield* tx.all("SELECT 1 FROM sync_recovery");
   return Boolean(recovery);
@@ -199,7 +212,6 @@ export async function enqueue(
   project?: (tx: WriteTransaction, id: string) => Task<void>,
   guard?: (tx: WriteTransaction) => Task<void>,
 ): Promise<string> {
-  if (replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
   return replica.write(function* (tx) {
     const id = yield* enqueueIn(tx, services, draft, effect, context, supersedes, function* (tx) {
       if (guard) yield* guard(tx);
@@ -230,13 +242,14 @@ export function* enqueueIn(
       : isSidebarCommand(candidate)
         ? mobileSidebarCommandSchema.parse(candidate)
         : isViewCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
-          ? (mobileDatabaseCommandSchema.parse(candidate) as typeof candidate)
+          ? parseDatabaseEdit(candidate, context?.generation)
           : mobileCommandSchema.parse(candidate);
   if (isPersonalCommand(command) && (!(isDiscussionCommand(command) || isInboxCommand(command) || command.type === "task.check") || !effect.personal?.pageId)) {
     throw new Error("The personal command needs a supported local scope.");
   }
   const serializedEffect = JSON.stringify({
     ...effect,
+    propertyBase: undefined,
     view: effect.view?.created && { created: effect.view.created },
     rowBase: effect.rowBase && { createdAt: effect.rowBase.createdAt, updatedAt: effect.rowBase.updatedAt },
   });
@@ -276,6 +289,7 @@ export function* enqueueIn(
   if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
   const observation = context && "target" in context ? context.target : undefined;
   const base: FieldValues = { ...effect.rowBase?.values, ...effect.view?.original };
+  if (effect.propertyBase !== undefined) base.property = effect.propertyBase;
   if (effect.personal?.awaitBody !== undefined) base.body = effect.personal.awaitBody;
   for (const [field, reference] of Object.entries(command.base)) {
     if (typeof reference !== "string") continue;
@@ -640,7 +654,7 @@ export async function planBatch(
         const prerequisite = byId.get(dependency);
         return (
           !proofs.has(dependency) &&
-          (!prerequisite || prerequisite.state === "not_sent" || rejected.has(dependency) || (view && prerequisite.state === "applied"))
+          (!prerequisite || prerequisite.state === "not_sent" || rejected.has(dependency) || ((view || property) && prerequisite.state === "applied"))
         );
       })
     ) {

@@ -1,6 +1,11 @@
 import {
   hasOptions,
+  buttonConfigSchema,
+  mergeButtonForm,
+  preservingButtonUpdateInput,
+  propertyConfigSchema,
   subItemProps,
+  t,
   viewConfigSchema,
   type MobileDatabaseCommand,
   type MobileCommandTarget,
@@ -8,6 +13,7 @@ import {
   type MobileCommandRevisionQuery,
   type MobileCommand,
 } from "@nibloft/shared";
+import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import {
   createDatabaseProperty,
@@ -44,6 +50,14 @@ type ViewTarget = Scoped & { owner?: ViewOwner };
 
 const asValue = (value: unknown) => value as Value;
 const settings = Object.keys(viewConfigSchema.shape);
+
+function dropsStoredKeys(stored: unknown, parsed: unknown): boolean {
+  if (!stored || typeof stored !== "object") return false;
+  if (!parsed || typeof parsed !== "object") return true;
+  const kept = parsed as Record<string, unknown>;
+  return Object.entries(stored).some(([key, value]) => !Object.hasOwn(kept, key) || dropsStoredKeys(value, kept[key]));
+}
+
 const propertyRow = (tx: DbLike, { id, databaseId }: Scoped) =>
   tx
     .select()
@@ -384,7 +398,28 @@ export const databaseHandlers: DatabaseHandlers = {
     const destructive = (!!type && type !== state.property?.type) || (!!config?.options && !!state.property && hasOptions(state.property.type));
     state.compare(base, destructive ? ["property", "cells"] : ["property"]);
     if (destructive || type === "unique_id") checkRowWork(tx, databaseId, type === "unique_id");
-    updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config });
+    if (config?.button) {
+      const current = state.property;
+      const parsed = buttonConfigSchema.parse(config.button);
+      if (current?.type === "button" && (!type || type === "button") && isDeepStrictEqual(config, mergeButtonForm(current.config, parsed.form))) {
+        // The signed base and the raw merge allow only existing opaque JSON
+        // inside a form edit. Keep the original JSON values and key order.
+        if (name && name !== current.name) updateDatabaseProperty(tx, actor.userId, databaseId, id, { name });
+        writePropertyDefinition(tx, id, { config });
+      } else {
+        const known = propertyConfigSchema.safeParse(config);
+        if (!known.success) throw invalidCommand(t("error.buttonSettingsInvalid"));
+        const stored = current?.config;
+        if (stored?.button) {
+          const storedKnown = preservingButtonUpdateInput.shape.config.safeParse(stored);
+          if (!storedKnown.success) throw invalidCommand(t("error.buttonSettingsInvalid"));
+          if (dropsStoredKeys(stored, storedKnown.data)) throw invalidCommand(t("error.buttonSettingsNewer"));
+        }
+        updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config: known.data });
+      }
+    } else {
+      updateDatabaseProperty(tx, actor.userId, databaseId, id, { name, type, config });
+    }
     recordDatabaseReceipt(ctx, command.id, databaseId, false);
     const updated = propertyState(ctx, command.payload);
     const target = updated.snapshot();

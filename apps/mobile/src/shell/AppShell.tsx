@@ -1301,12 +1301,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               date ? formatMentionDate(date, new Date(), presentation.locale, presentation.dateOrder) : t("tasks.group.none");
             const intendedDue = taskDates && t("mobileTasks.intendedDue", { date: dueLabel(taskDates.intended) });
             const currentDue = taskDates && t("mobileTasks.currentDue", { date: dueLabel(taskDates.current) });
-            const { title, label, intent, current, message, canRetry, copyText } = describeNotSent(
+            const description = describeNotSent(
               databaseFailures.get(command.id) ?? record,
               catalog,
               t,
               presentation,
             );
+            const { title, label, intent, current, message, canRetry, copyText } = description;
+            const copyLabel = "copyLabel" in description ? description.copyLabel : undefined;
             return (
               <View key={command.id} style={styles.held}>
                 <Text style={[styles.title, foreground]}>{title}</Text>
@@ -1322,7 +1324,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                   (!isViewCommand(command) || server?.descriptor.operations.commands?.views === true) &&
                   button(
                     t(
-                      command.type === "property.update"
+                      command.type === "property.update" && record.reason !== "clock_skew"
                         ? "mobileDatabase.replaceValue"
                         : command.type === "timer.log" && (record.reason === "timer_log_review" || record.reason === "timer_log_generation_changed")
                           ? "mobileTracker.logEntry"
@@ -1331,6 +1333,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                             : "surfaceSync.retry",
                     ),
                     () => {
+                      if (record.reason === "clock_skew") {
+                        replica.send();
+                        return;
+                      }
                       if (command.type === "property.update") {
                         Alert.alert(t("mobileSidebar.syncConflicted"), current, [
                           { text: t("common.cancel"), style: "cancel" },
@@ -1345,10 +1351,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                             },
                           },
                         ]);
-                        return;
-                      }
-                      if (record.reason === "clock_skew") {
-                        replica.send();
                         return;
                       }
                       if (isViewCommand(command)) {
@@ -1418,7 +1420,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                     replica.offline,
                   )}
                 {copyText &&
-                  button(t(command.type === "timer.log" ? "common.copy" : write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText"), () => void copyShellText(copyText).catch(editError))}
+                  button(t(copyLabel ?? (command.type === "timer.log" ? "common.copy" : write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText")), () => void copyShellText(copyText).catch(editError))}
                 {button(t("mobileSidebar.discard"), () =>
                   Alert.alert(t("mobileSidebar.discard"), undefined, [
                     { text: t("common.cancel"), style: "cancel" },

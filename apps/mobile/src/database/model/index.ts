@@ -1,3 +1,5 @@
+import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../forms/admin/draft";
+import { canConfigureForms } from "../../forms/admin/projection";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
 import { COMPUTED_TYPES, valueSchema, type DatabaseProperty } from "../../reuse/database";
@@ -6,8 +8,17 @@ import type { SyncEngine } from "../../sync/engine";
 import { equalValue, type FieldValue } from "../../sync/editValues";
 import type { CommandDraft, LocalEffect, NotSent, PageFrame, RevisionObservation, RowCommandWrite } from "../../sync/types";
 import { visibleReceiptTarget } from "../../sync/view";
-import { canWriteProperties, readPropertyChoices } from "../schema/choices";
-import { parsePropertyInput, propertyChoicesPermit, propertyDefinition, schemaTypes, type SchemaType } from "../schema/definition";
+import { canConfigureProperties, canWriteProperties, readPropertyChoices } from "../schema/choices";
+import {
+  maxProperties,
+  parsePropertyInput,
+  PropertyEditError,
+  propertyChoicesPermit,
+  propertyDefinition,
+  schemaTypes,
+  type EditablePropertyType,
+} from "../schema/definition";
+import { projectProperties, propertyEntries } from "../schema/projection";
 import type { CellDraftSlot } from "../cells/core/drafts";
 import { overlayRow, pending, rowCommands, sameCell } from "./overlay";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
@@ -25,7 +36,7 @@ export type { ViewOptions, ViewWork } from "./view";
 type Dependencies = {
   accountId: string;
   sync: Pick<SyncEngine, "enqueue" | "readNotSent"> &
-    Partial<Pick<SyncEngine, "supportsPropertyCommands" | "propertyRevision" | "enqueueViews" | "discardNotSent" | "enqueueRelatedRows">>;
+    Partial<Pick<SyncEngine, "supportsPropertyCommands" | "propertyRevision" | "propertyRevisionReader" | "enqueueViews" | "discardNotSent" | "enqueueRelatedRows">>;
   transport: DatabaseTransport;
   now?: () => number;
   canRead?: () => boolean;
@@ -75,7 +86,9 @@ export class DatabaseModel {
   constructor(replica: Replica, dependencies: Dependencies) {
     this.replica = replica;
     this.dependencies = dependencies;
-    this.data = new DatabaseReplica(replica, dependencies.transport);
+    this.data = new DatabaseReplica(replica, dependencies.transport, () =>
+      this.supportsPropertyCommands() ? dependencies.sync.propertyRevisionReader?.bind(dependencies.sync) : undefined,
+    );
     this.canRead = () => dependencies.canRead?.() ?? true;
   }
 
@@ -264,19 +277,49 @@ export class DatabaseModel {
   private *schemaSource(tx: Parameters<typeof readableProjection>[0], selection: DatabaseSelection) {
     if (selection.owner || selection.rowId || !this.canRead() || !this.supportsPropertyCommands() || this.replica.restoredFromBackup) return;
     const state = yield* readableProjection(tx, selectionKey(selection));
-    if (!state) return;
+    if (!state?.session || !state.generation) return;
     const [frame] = yield* frameBodies(tx, state.key, ["schema"]);
     const [catalog] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + selection.databaseId]);
-    if (frame?.type !== "schema" || !writable(frame) || frame.database?.locked || !canWriteProperties(catalog && (JSON.parse(catalog.frame) as PageFrame)))
+    if (frame?.type !== "schema" || !canConfigureProperties(selection, frame) || !canWriteProperties(catalog && (JSON.parse(catalog.frame) as PageFrame)))
       return;
-    return { state, schema: frame };
+    const entries = yield* propertyEntries(tx, selection.databaseId, state);
+    const schema = { ...frame, properties: projectProperties(frame.properties, entries) };
+    return { state, schema, stored: frame, entries, context: { session: state.session, generation: state.generation } };
+  }
+
+  async readForms(selection: DatabaseSelection) {
+    const source = await this.replica.readSnapshot((tx) => this.schemaSource(tx, selection));
+    if (!source || !this.canRead() || !canConfigureForms(selection, source.schema)) return;
+    return {
+      properties: source.schema.properties.filter(({ type }) => type === "button"),
+      canCreate: source.schema.properties.length < maxProperties,
+    };
+  }
+
+  subscribeForms(listener: () => void) {
+    return this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => ["database_frames", "database_selections", "sync_catalog", "sync_frames", "sync_recovery", "sync_outbox"].includes(table)))
+        listener();
+    });
+  }
+
+  async changeForm(selection: DatabaseSelection, edit: FormEdit) {
+    const existing = edit.kind === "update" ? edit.expected : undefined;
+    const { name, config } = formPayload(edit, existing);
+    try {
+      await this.saveProperty(selection, edit.id, "button", { type: "button", name: name ?? existing?.name, config }, existing);
+    } catch (error) {
+      if (!(error instanceof PropertyEditError)) throw error;
+      const keys = { unavailable: "mobileForm.unavailable", changed: "mobileForm.changed", base: "mobileForm.refresh", limit: "mobileForm.limit" } as const;
+      throw new FormError(keys[error.reason]);
+    }
   }
 
   async schemaChoices(selection: DatabaseSelection) {
     const readSource = (tx: Parameters<typeof readableProjection>[0]) => this.schemaSource(tx, selection);
     const choices = await this.replica.readSnapshot(function* (tx) {
       const source = yield* readSource(tx);
-      return source ? yield* readPropertyChoices(tx, source.state, source.schema) : undefined;
+      return source ? yield* readPropertyChoices(tx, source.state, source.stored) : undefined;
     });
     if (this.canRead()) return choices;
   }
@@ -289,50 +332,112 @@ export class DatabaseModel {
   async saveProperty(
     selection: DatabaseSelection,
     id: string,
-    type: SchemaType,
+    type: EditablePropertyType,
     input: unknown,
     existing?: DatabaseProperty,
     proof?: RevisionObservation,
     supersedes?: string,
   ) {
-    const value = parsePropertyInput(input, type, existing);
+    if (existing && existing.type !== type) throw new PropertyEditError("changed", "The property changed.");
+    const parsed = parsePropertyInput(input, type, existing);
     const revision = proof?.target.fields.property;
-    if (!value || (existing && (!revision || proof?.target.id !== id || !equalValue(revision.value, propertyDefinition(existing) as FieldValue)))) {
-      throw new Error("The property edit has no matching base.");
+    if (!parsed || (existing && proof && (!revision || proof.target.id !== id || !equalValue(revision.value, propertyDefinition(existing))))) {
+      throw new PropertyEditError("base", "The property edit has no matching base.");
     }
+    const value = parsed;
     const readSource = (tx: Parameters<typeof readableProjection>[0]) => this.schemaSource(tx, selection);
-    const draft: CommandDraft =
-      existing && revision
+    const target = { id, databaseId: selection.databaseId };
+    function* plan(tx: Parameters<typeof readableProjection>[0]) {
+      const source = yield* readSource(tx);
+      if (!source || (type === "button" && !source.schema.database)) {
+        throw new PropertyEditError("unavailable", "This database does not permit property changes.");
+      }
+      const { state, schema, stored, context, entries } = source;
+      if (proof && (proof.session !== context.session || proof.generation !== context.generation)) {
+        throw new PropertyEditError("unavailable", "The database access changed.");
+      }
+      const current = (type === "button" ? schema : stored).properties.find((property) => property.id === id);
+      if (existing ? !current || !equalValue(propertyDefinition(current), propertyDefinition(existing)) : !!current) {
+        throw new PropertyEditError("changed", "The property changed.");
+      }
+      if (!existing && schema.properties.length >= maxProperties) throw new PropertyEditError("limit", "This database has too many properties.");
+      const rollupTarget =
+        type === "rollup"
+          ? stored.properties.find((property) => property.type === "relation" && property.id === value.config.relationPropertyId)?.config.databaseId
+          : undefined;
+      const config = current && type === "button" && value.config.button ? changeButtonForm(current, value.config.button.form) : value.config;
+      let draft: CommandDraft = current
         ? {
             type: "property.update",
-            payload: { id, databaseId: selection.databaseId, name: value.name, ...(type !== "relation" && { config: value.config }) },
-            base: { property: revision.revision },
+            payload: {
+              ...target,
+              ...(type !== "button" ? { name: value.name } : {}),
+              ...(type !== "relation" && { config }),
+            },
+            base: {},
             dependsOn: [],
           }
-        : { type: "property.create", payload: { ...value, id, databaseId: selection.databaseId }, base: {}, dependsOn: [] };
-    const source = await this.replica.readSnapshot(readSource);
-    if (!source) throw new Error("This database does not permit property changes.");
-    const context = proof ?? { session: source.state.session!, generation: source.state.generation! };
-    const rollupTarget =
-      type === "rollup"
-        ? source.schema.properties.find((property) => property.type === "relation" && property.id === value.config.relationPropertyId)?.config.databaseId
-        : undefined;
+        : { type: "property.create", payload: { ...value, ...target }, base: {}, dependsOn: [] };
+      let replacedQueued: string | undefined;
+      let propertyBase: FieldValue | undefined = current && propertyDefinition(current);
+      if (current) {
+        if (type === "button" && !supersedes && equalValue(current.config, config)) return;
+        const previous =
+          type === "button" &&
+          entries.findLast(({ command }) => (command.type === "property.create" || command.type === "property.update") && command.payload.id === id);
+        if (
+          previous &&
+          !supersedes &&
+          previous.state === "queued" &&
+          !previous.wire_command &&
+          !previous.receipt &&
+          (previous.command.type === "property.create" || previous.command.type === "property.update") &&
+          previous.command.payload.config?.button
+        ) {
+          const { id: _previousId, ...unsent } = previous.command;
+          draft = { ...unsent, payload: { ...unsent.payload, config } } as CommandDraft;
+          replacedQueued = previous.id;
+          propertyBase = previous.base_values.property;
+        } else if (previous) {
+          draft.base.property = { commandId: previous.id };
+          draft.dependsOn = [previous.id];
+        } else {
+          const base = revision?.revision ?? state.environment?.propertyRevisions?.[id];
+          if (typeof base !== "string") throw new PropertyEditError("base", "The property edit has no matching base.");
+          draft.base.property = base;
+        }
+      }
+      if ((type === "relation" || type === "rollup") && !propertyChoicesPermit(value, yield* readPropertyChoices(tx, state, stored), existing)) {
+        throw new Error("The related database or property is unavailable.");
+      }
+      return { context, draft, rollupTarget, propertyBase, replacedQueued, propertyName: type === "button" ? current?.name : undefined };
+    }
+
+    const next = await this.replica.readSnapshot(plan);
+    if (!next) return;
     return this.dependencies.sync.enqueue(
-      draft,
-      { rollupTarget },
-      context,
+      next.draft,
+      { rollupTarget: next.rollupTarget, propertyBase: next.propertyBase, propertyName: next.propertyName },
+      next.context,
       undefined,
       function* (tx) {
-        const live = yield* readSource(tx);
-        if (!live || live.state.session !== context.session || live.state.generation !== context.generation) {
-          throw new Error("The database access changed.");
-        }
-        const current = live.schema.properties.find((property) => property.id === id);
-        if (existing ? !current || !equalValue(propertyDefinition(current) as FieldValue, propertyDefinition(existing) as FieldValue) : !!current) {
-          throw new Error("The property changed.");
-        }
-        if (!propertyChoicesPermit(value, yield* readPropertyChoices(tx, live.state, live.schema), existing)) {
-          throw new Error("The related database or property is unavailable.");
+        const live = yield* plan(tx);
+        if (
+          !live ||
+          !equalValue(next.draft.base, live.draft.base) ||
+          live.replacedQueued !== next.replacedQueued ||
+          live.context.session !== next.context.session ||
+          live.context.generation !== next.context.generation ||
+          live.rollupTarget !== next.rollupTarget
+        )
+          throw new PropertyEditError("changed", "The property changed.");
+        if (live.replacedQueued) {
+          const removed = yield* tx.run(
+            { table: "sync_outbox" },
+            "DELETE FROM sync_outbox WHERE id = ? AND state = 'queued' AND wire_command IS NULL AND receipt IS NULL",
+            [live.replacedQueued],
+          );
+          if (removed.changes !== 1) throw new PropertyEditError("changed", "The property changed.");
         }
       },
       supersedes,
@@ -347,20 +452,22 @@ export class DatabaseModel {
     try {
       if ((await this.refreshForViewing(selection)) !== "current") throw new Error("The property is unavailable.");
       const source = await this.replica.readSnapshot((tx) => this.schemaSource(tx, selection));
-      const property = source?.schema.properties.find(({ id }) => id === command.payload.id);
+      const property = source?.stored.properties.find(({ id }) => id === command.payload.id);
       if (!property || !equalValue(propertyDefinition(property) as FieldValue, record.values.property?.current)) {
         throw new Error("The property changed again.");
       }
-      const type = schemaTypes.find((type) => type === property.type);
+      const button = command.payload.config?.button;
+      const type = property.type === "button" && button ? "button" : schemaTypes.find((type) => type === property.type);
       if (!type) throw new Error("The property type is unavailable for editing.");
       const proof = await this.schemaRevision(selection, property);
+      if (!proof) throw new Error("The property changed again.");
       return await this.saveProperty(
         selection,
         property.id,
         type,
         {
           name: command.payload.name ?? property.name,
-          config: command.payload.config ?? property.config,
+          config: type === "button" && button ? changeButtonForm(property, button.form) : (command.payload.config ?? property.config),
           type,
         },
         property,

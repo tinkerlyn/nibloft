@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { preservingButtonUpdateInput } from "./button-form-config.js";
 import {
   createPropertyInput,
   createRowInput,
@@ -9,6 +10,7 @@ import {
   updateViewInput,
   viewConfigSchema,
   viewOwnerSchema,
+  type PropertyConfig,
 } from "./databases.js";
 import { mobileCatalogWatermarkSchema, mobileCommandFieldRevisionSchema as revision } from "./mobile-catalog.js";
 import { updateMeInput } from "./auth.js";
@@ -21,6 +23,7 @@ import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput
 import { mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
 import { captureInput } from "./inbox.js";
+import { t } from "./i18n/index.js";
 
 export const MOBILE_COMMAND_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const MOBILE_COMMAND_FUTURE_MS = 5 * 60_000;
@@ -58,6 +61,56 @@ const viewTarget = { id, databaseId: id, owner: viewOwnerSchema.strict().optiona
 const propertyTarget = { id, databaseId: id };
 const settings = z.enum(Object.keys(viewConfigSchema.shape) as [keyof typeof viewConfigSchema.shape, ...(keyof typeof viewConfigSchema.shape)[]]);
 
+const hasButton = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && Object.hasOwn(value, "button");
+
+function withinButtonConfigBudget(config: Record<string, unknown>) {
+  const maxDepth = 32;
+  const maxValues = 16_384;
+  const pending: [unknown, number][] = [[config, 0]];
+  let values = 1;
+  let textLength = 0;
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const [value, depth] = next;
+    if (depth > maxDepth) return false;
+    if (typeof value === "string") {
+      textLength += value.length;
+      if (textLength > MOBILE_COMMAND_BATCH_MAX_BYTES) return false;
+    }
+    if (!value || typeof value !== "object") continue;
+    const children = Object.entries(value);
+    values += children.length;
+    if (values > maxValues) return false;
+    for (const [key, child] of children) {
+      textLength += key.length;
+      if (textLength > MOBILE_COMMAND_BATCH_MAX_BYTES) return false;
+      pending.push([child, depth + 1]);
+    }
+  }
+  return true;
+}
+
+// Check opaque JSON before the recursive parser and before the fallback can
+// strip it. The command endpoint also limits the total serialized batch size.
+const buttonUpdateConfig = z
+  .custom<Record<string, unknown>>(hasButton)
+  .pipe(z.record(z.string(), z.json()))
+  .transform((config, ctx): PropertyConfig => {
+    const checked = preservingButtonUpdateInput.shape.config.safeParse(config);
+    if (!checked.success || !checked.data.button) {
+      ctx.addIssue({ code: "custom", message: t("error.buttonSettingsInvalid") });
+      return z.NEVER;
+    }
+    return config as PropertyConfig;
+  });
+const propertyUpdateConfig = z
+  .unknown()
+  .superRefine((config, ctx) => {
+    if (hasButton(config) && !withinButtonConfigBudget(config)) {
+      ctx.addIssue({ code: "custom", message: t("error.buttonSettingsInvalid") });
+    }
+  })
+  .pipe(z.union([buttonUpdateConfig, updatePropertyInput.shape.config.unwrap()]));
+
 export const mobileDatabaseCommandSchema = z.discriminatedUnion("type", [
   command("view.create", createViewInput.strict().extend({ ...viewTarget, id: targetId })),
   command(
@@ -70,7 +123,16 @@ export const mobileDatabaseCommandSchema = z.discriminatedUnion("type", [
   ),
   command("view.delete", z.strictObject(viewTarget)),
   command("property.create", createPropertyInput.strict().extend({ ...propertyTarget, id: targetId })),
-  command("property.update", updatePropertyInput.omit({ position: true }).strict().extend(propertyTarget)),
+  command(
+    "property.update",
+    updatePropertyInput
+      .omit({ position: true })
+      .strict()
+      .extend({
+        ...propertyTarget,
+        config: propertyUpdateConfig.optional(),
+      }),
+  ),
   command("property.delete", z.strictObject(propertyTarget)),
   command("properties.reorder", z.strictObject({ id, propertyIds: z.array(id).min(1).max(128) })),
   command(

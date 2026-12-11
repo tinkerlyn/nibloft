@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   MOBILE_CLIENT_ID,
+  MOBILE_COMMAND_BATCH_MAX_BYTES,
   mobileCommandResultsSchema,
   mobileCommandRevisionSchema,
+  mobileDatabaseCommandSchema,
   type DatabaseData,
   type MobileCommandTarget,
   type MobileDatabaseCommand,
@@ -1119,4 +1121,246 @@ it("does not settle a database command in another database or a single-row selec
   for (const selection of selections) {
     expect((await collect(read, { ...selection, pendingCommands: create.id })).page.settledCommands).toEqual([]);
   }
+});
+
+function storedButtonSettings() {
+  const name = { id: "name", label: "Name", type: "text", required: true, hint: "Full name" };
+  const choice = { id: "choice", label: "Choice", type: "select", required: false, options: ["a", "b"], futureField: { multiple: false } };
+  return {
+    futureProperty: { layout: [1, { enabled: false }] },
+    button: {
+      label: "Open",
+      color: "blue",
+      steps: [{ type: "open", url: "https://example.test/registration", futureStep: { mode: "in-app" } }],
+      futureButton: { separator: "·" },
+      form: { title: "Registration", description: "Form instructions", fields: [name, choice] as const },
+    },
+  };
+}
+
+async function formColumn(config: object) {
+  const db = await database();
+  const id = await property(db, { name: "Register", type: "button" });
+  app.db.$client.prepare("UPDATE database_properties SET config = ? WHERE id = ?").run(JSON.stringify(config), id);
+  const statement = app.db.$client.prepare("SELECT name, type, config FROM database_properties WHERE id = ?");
+  const read = () => statement.get(id) as { name: string; type: string; config: string };
+  const before = read();
+  const revision = await propertyRevision(id, db);
+  const update = (config: object, settings: { name?: string; type?: string } = {}) =>
+    command(
+      "property.update",
+      { id, databaseId: db, config, ...settings },
+      bases(revision, ...(!settings.type || settings.type === "button" ? ["property"] : ["property", "cells"])),
+    );
+  return { db, id, update, read, before };
+}
+
+it("stores an exact button form merge with opaque property, button, form and field settings intact", async () => {
+  const original = storedButtonSettings();
+  const { button } = original;
+  const { update, read } = await formColumn(original);
+  const [name, choice] = button.form.fields;
+  const config = {
+    ...original,
+    button: {
+      ...button,
+      form: {
+        ...button.form,
+        title: "Updated",
+        fields: [{ ...choice, required: true }, { id: "new", label: "Count", type: "number", required: false }, name],
+      },
+    },
+  };
+  expect((await outcomes([update(config)]))[0]).toMatchObject({ outcome: "applied" });
+  expect(read().config).toBe(JSON.stringify(config));
+});
+
+it("refuses changes outside the form and keeps the stored button config byte-identical", async () => {
+  const { button } = storedButtonSettings();
+  const original = { button };
+  const { update, read, before } = await formColumn(original);
+  const [step] = button.steps;
+  const edits = [
+    { ...original, newPropertyKey: "added" },
+    { ...original, button: { ...button, futureButton: { separator: "/" } } },
+    { ...original, button: { ...button, steps: [{ ...step, futureStep: { mode: "outside" } }] } },
+    { ...original, button: { ...button, steps: [{ ...step, url: "https://example.test/another-page" }] } },
+  ];
+  for (const [index, edit] of edits.entries()) {
+    expect((await outcomes([update(edit)]))[0], `edit ${index}`).toMatchObject({ outcome: "refused", reason: "validation" });
+    expect(read()).toEqual(before);
+  }
+});
+
+it("refuses adding or moving opaque keys inside a button form", async () => {
+  const { button } = storedButtonSettings();
+  const original = { button };
+  const { update, read, before } = await formColumn(original);
+  const [name, choice] = button.form.fields;
+  const { hint, ...withoutHint } = name;
+  const edits = [
+    { ...button.form, fields: [withoutHint, { ...choice, hint }] },
+    { ...button.form, fields: [name, choice, { id: "added", label: "Extra", type: "text", required: false, hint }] },
+    { ...button.form, extra: true },
+    { ...button.form, fields: [{ ...name, extra: true }, choice] },
+  ];
+  for (const [index, form] of edits.entries()) {
+    expect((await outcomes([update({ ...original, button: { ...button, form } })]))[0], `edit ${index}`).toMatchObject({
+      outcome: "refused",
+      reason: "validation",
+    });
+    expect(read()).toEqual(before);
+  }
+});
+
+it("matches duplicate button form field IDs to stored occurrences in order", async () => {
+  const { button } = storedButtonSettings();
+  const first = { id: "same", label: "First", type: "text", required: false, hint: "first hint" };
+  const second = { ...first, label: "Second", hint: "second hint" };
+  const original = { button: { ...button, form: { ...button.form, fields: [first, second] } } };
+  const { update, read, before } = await formColumn(original);
+  const withFields = (fields: object[]) => ({ button: { ...button, form: { ...button.form, fields } } });
+  for (const fields of [
+    [second, first],
+    [first, first],
+  ]) {
+    expect((await outcomes([update(withFields(fields))]))[0]).toMatchObject({ outcome: "refused", reason: "validation" });
+    expect(read()).toEqual(before);
+  }
+  const config = withFields([
+    { ...first, label: "Changed first" },
+    { ...second, label: "Changed second" },
+  ]);
+  expect((await outcomes([update(config)]))[0]).toMatchObject({ outcome: "applied" });
+  expect(read().config).toBe(JSON.stringify(config));
+});
+
+it("omits deleted options from a retained button form field", async () => {
+  const original = storedButtonSettings();
+  const { button } = original;
+  const { update, read } = await formColumn(original);
+  const [name, { options: _options, ...choice }] = button.form.fields;
+  const config = { ...original, button: { ...button, form: { ...button.form, fields: [name, { ...choice, type: "text" }] } } };
+  expect((await outcomes([update(config)]))[0]).toMatchObject({ outcome: "applied" });
+  expect(read().config).toBe(JSON.stringify(config));
+});
+
+it("clears a button form and its opaque settings while retaining the rest of the config", async () => {
+  const original = storedButtonSettings();
+  const { update, read } = await formColumn(original);
+  const config = { ...original, button: { ...original.button, form: null } };
+  expect((await outcomes([update(config)]))[0]).toMatchObject({ outcome: "applied" });
+  expect(read().config).toBe(JSON.stringify(config));
+});
+
+it("refuses a label change over opaque button settings and localizes both validation messages", async () => {
+  ok(await owner.patch("/api/auth/me", { locale: "fr" }));
+  const { button } = storedButtonSettings();
+  const { update, read, before } = await formColumn({ button });
+  const changed = { button: { ...button, label: "Different" } };
+  expect((await outcomes([update(changed)]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "validation",
+    message: "Ce bouton utilise des paramètres d’une version plus récente. Modifiez-le dans le navigateur ou mettez Nibloft à jour.",
+  });
+  expect(read()).toEqual(before);
+  expect((await outcomes([update({ ...changed, undeliverable: true })]))[0]).toMatchObject({
+    outcome: "refused",
+    reason: "validation",
+    message: "Les paramètres du bouton sont invalides.",
+  });
+  expect(read()).toEqual(before);
+});
+
+it("accepts a label change on a partial button without unknown keys and stores the parsed config", async () => {
+  const form = { title: "Partial", fields: [{ id: "name", label: "Name", type: "text" }] };
+  const { update, read } = await formColumn({ button: { label: "Open", steps: [], form } });
+  const config = { button: { label: "Changed", steps: [], form } };
+  expect((await outcomes([update(config)]))[0]).toMatchObject({ outcome: "applied" });
+  expect(JSON.parse(read().config)).toEqual({
+    button: { label: "Changed", color: "default", steps: [], form: { ...form, fields: [{ ...form.fields[0], required: false }] } },
+  });
+});
+
+it("stores the parsed config when a clean button update sends a new opaque button key", async () => {
+  const original = { button: { label: "Open", color: "default", steps: [], form: null } };
+  const { update, read } = await formColumn(original);
+  const config = { button: { ...original.button, label: "Changed", injectedKey: { unknown: true } } };
+  expect((await outcomes([update(config)]))[0]).toMatchObject({ outcome: "applied" });
+  expect(JSON.parse(read().config)).toEqual({ button: { ...original.button, label: "Changed" } });
+});
+
+it("applies a rename alongside an exact button form merge", async () => {
+  const original = storedButtonSettings();
+  const { update, read } = await formColumn(original);
+  const config = { ...original, button: { ...original.button, form: { ...original.button.form, title: "Updated" } } };
+  const [outcome] = await outcomes([update(config, { name: "New column name", type: "button" })]);
+  expect(outcome).toMatchObject({ outcome: "applied", target: { fields: { property: { value: { name: "New column name" } } } } });
+  expect(read()).toEqual({ name: "New column name", type: "button", config: JSON.stringify(config) });
+});
+
+it("requires the property type to stay unchanged to write the raw form merge", async () => {
+  const original = storedButtonSettings();
+  const { update, read, before } = await formColumn(original);
+  const config = { ...original, button: { ...original.button, form: { ...original.button.form, title: "Updated" } } };
+  expect((await outcomes([update(config, { type: "text" })]))[0]).toMatchObject({ outcome: "refused", reason: "validation" });
+  expect(read()).toEqual(before);
+});
+
+it("replays the first button form receipt without writing again, even after a browser rename", async () => {
+  const original = storedButtonSettings();
+  const { db, id, update, read } = await formColumn(original);
+  const config = { ...original, button: { ...original.button, form: { ...original.button.form, title: "Updated" } } };
+  const input = update(config);
+  const [first] = await outcomes([input]);
+  expect(first).toMatchObject({ outcome: "applied" });
+  const saved = read();
+  expect(saved.config).toBe(JSON.stringify(config));
+  app.db.$client.exec(`
+    CREATE TEMP TABLE form_replay_writes (id TEXT);
+    CREATE TEMP TRIGGER count_form_replay_write AFTER UPDATE OF config ON database_properties
+      BEGIN INSERT INTO form_replay_writes VALUES (NEW.id); END;
+  `);
+  const count = () => app.db.$client.prepare("SELECT count(*) FROM form_replay_writes WHERE id = ?").pluck().get(id);
+  expect((await outcomes([input]))[0]).toEqual(first);
+  expect(count()).toBe(0);
+  expect(read()).toEqual(saved);
+  ok(await owner.patch(web(db, `/properties/${id}`), { name: "Renamed in browser" }));
+  const afterBrowser = read();
+  expect(afterBrowser).toEqual({ ...saved, name: "Renamed in browser" });
+  const writes = count();
+  expect((await outcomes([input]))[0]).toEqual(first);
+  expect(count()).toBe(writes);
+  expect(read()).toEqual(afterBrowser);
+});
+
+it("refuses a button form merge from a member without structure permissions", async () => {
+  const original = storedButtonSettings();
+  const { db, update, read, before } = await formColumn(original);
+  const member = await inviteUser(app, owner, { name: "Form viewer", email: "form-viewer@example.test", password: "form-viewer-password" });
+  app.db
+    .insert(pagePermissions)
+    .values({ pageId: db, userId: await member.id(), role: "viewer" })
+    .run();
+  expect((await member.get(web(db))).statusCode).toBe(200);
+  const config = { ...original, button: { ...original.button, form: null } };
+  expect((await outcomes([update(config)], await device(member)))[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  expect(read()).toEqual(before);
+});
+
+it("rejects deeply nested and oversized opaque button JSON before the parsed fallback", async () => {
+  const original = { button: { label: "Open", color: "default", steps: [], form: null } };
+  const { update, read, before } = await formColumn(original);
+  let deep: unknown = 0;
+  for (let depth = 0; depth < 1_800; depth++) deep = [deep];
+  for (const hidden of [deep, Array.from({ length: 20_000 }, () => 0)]) {
+    const input = update({ button: { ...original.button, label: "Must not apply", hidden } });
+    const response = await send([input]);
+    expect(response.statusCode, response.body).toBe(400);
+    expect(response.json()).toMatchObject({ error: "invalid_input" });
+    expect(read()).toEqual(before);
+  }
+  const tooMuchText = "x".repeat(MOBILE_COMMAND_BATCH_MAX_BYTES + 1);
+  expect(mobileDatabaseCommandSchema.safeParse(update({ button: { ...original.button, description: tooMuchText } })).success).toBe(false);
+  expect(mobileDatabaseCommandSchema.safeParse(update({ button: { ...original.button, [tooMuchText]: true } })).success).toBe(false);
 });

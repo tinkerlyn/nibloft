@@ -49,6 +49,9 @@ export type LocalEffect = {
   timer?: TimerEffect;
   /** Optimistic view values and the original fields for journal review. */
   view?: { created?: DatabaseViewInfo; original?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
+  /** Property definition seen before a dependent edit. */
+  propertyName?: string;
+  propertyBase?: MobileCommandTarget["fields"][string]["value"];
   /** Database projection values to check before obtaining signed row revisions. */
   rowBase?: { createdAt: number; updatedAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
   /** JSON field values owned by this command, using the server's target and field names. */
@@ -69,6 +72,7 @@ export type LocalEffect = {
 };
 
 export type NotSent = {
+  propertyName?: string;
   command: JournalCommand;
   reason: string;
   outcome: MobileCommandOutcome | null;
@@ -107,7 +111,7 @@ export interface SyncTransport {
   sidebarProjection?(): boolean;
   supportsSidebarCommands?(): boolean;
   supportsPropertyCommands?(): boolean;
-  propertyRevision?(databaseId: string, id: string, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
+  propertyRevision?(databaseId: string, id: string, session: string, signal?: AbortSignal): Promise<MobileCommandTarget & { incarnation: string }>;
   supportsViewCommands?(): boolean;
   viewRevisions?(target: ViewTarget, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   catalogRevisions?(ids: string[], session: string): Promise<ReturnType<typeof mobileCatalogRevisionsSchema.parse>>;

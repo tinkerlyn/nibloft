@@ -1,3 +1,4 @@
+import type { PropertyRevisionReader } from "../database/schema/projection";
 import { DiscoveryReplica } from "../library/replica";
 import { canRetryTimerLog, prepareTimerLog, readTrackerAccess, reserveTimerRun, trackerRefreshChange, type ClaimTimerLog } from "../plugins/timer/tracking/journal";
 import { isViewCommand, type ViewDraft } from "../database/view-config/command";
@@ -680,12 +681,19 @@ export class SyncEngine {
     return this.services.transport.supportsPropertyCommands?.() === true;
   }
 
-  async propertyRevision(databaseId: string, id: string): Promise<RevisionObservation> {
+  async propertyRevisionReader(): Promise<PropertyRevisionReader> {
     const { transport } = this.services;
     if (this.frozen || !this.supportsPropertyCommands() || !transport.propertyRevision) throw new Error("Property revisions are unavailable.");
     const session = await transport.session();
-    const target = await transport.propertyRevision(databaseId, id, session);
-    return { session, generation: target.incarnation, target };
+    return async (databaseId, id, signal) => {
+      if (this.frozen) throw new ConnectionError("cancelled");
+      const target = await transport.propertyRevision!(databaseId, id, session, signal);
+      return { session, generation: target.incarnation, target };
+    };
+  }
+
+  async propertyRevision(databaseId: string, id: string): Promise<RevisionObservation> {
+    return (await this.propertyRevisionReader())(databaseId, id);
   }
 
   async revisions(id: string, field?: "location") {

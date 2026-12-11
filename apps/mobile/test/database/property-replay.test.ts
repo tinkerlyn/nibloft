@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { commitDatabaseCell } from "../../src/database/writes";
 import { propertyDefinition, parsePropertyInput } from "../../src/database/schema/definition";
+import { retainedPropertyRevisions } from "../../src/database/schema/projection";
+import type { DatabaseSchema } from "../../src/database/model/types";
 import { selectionKey } from "../../src/database/model/selection";
 import type { ViewInfo } from "../../src/database/model";
 import { describeNotSent } from "../../src/sidebar/notSent";
@@ -137,6 +139,25 @@ it("rejects a matching definition proof for a different property ID", async () =
   await expect(model.saveProperty(selection, formula.id, "formula", input, formula, proof)).rejects.toThrow("no matching base");
 });
 
+it("queues a second formula edit from the last committed projection before the first receipt", async () => {
+  const { model, replica } = await local();
+  const first = await model.saveProperty(selection, formula.id, "formula", input, formula, proofFor());
+  await model.saveProperty(selection, formula.id, "formula", { ...input, config: { expression: "2" } }, formula, proofFor());
+  const queued = await replica.readSnapshot((tx) => readOutbox(tx));
+  expect(queued).toHaveLength(2);
+  expect(queued[0]?.id).toBe(first);
+  expect(queued[1]?.command).toMatchObject({ base: { property: revision }, dependsOn: [], payload: { config: { expression: "2" } } });
+});
+
+it("retains a property revision only for the same definition and server incarnation", () => {
+  const schema: DatabaseSchema = { type: "schema", ...selection, properties: [formula], role: "full" };
+  const previous = { ...context, schema, revisions: { [formula.id]: revision } };
+  expect(retainedPropertyRevisions(schema, context, previous)).toEqual({ [formula.id]: revision });
+  expect(retainedPropertyRevisions({ ...schema, properties: [{ ...formula, name: "renamed" }] }, context, previous)).toEqual({});
+  expect(retainedPropertyRevisions(schema, { ...context, generation: "new" }, previous)).toEqual({});
+  expect(retainedPropertyRevisions(schema, { ...context, session: "new" }, previous)).toEqual({});
+});
+
 it("journals a relation rename without resending the server-owned config", async () => {
   const { model, replica } = await local();
   await model.saveProperty(selection, relation.id, "relation", { name: "Places", type: "relation", config: relation.config }, relation, proofFor(relation));
@@ -203,6 +224,14 @@ it("records the intended property name and offers Replace only for a conflicted 
   expect(describe(command, "conflicted").canRetry).toBe(true);
   expect(describe(command, "validation").canRetry).toBe(false);
   expect(describe({ ...create(), id: "create-command" }, "conflicted").canRetry).toBe(false);
+});
+
+it("shows the server's validation message on a refused property draft", () => {
+  const command = { ...update, dependsOn: [], id: "refused-command" };
+  const message = "A linked column cannot be edited.";
+  const catalog = { pages: new Map([[selection.databaseId, page(selection.databaseId)]]), spaces: new Map(), siblings: new Map() };
+  const outcome = { id: command.id, outcome: "refused", reason: "validation", message } as const;
+  expect(describeNotSent({ command, reason: "validation", values: {}, outcome }, catalog, (key) => key)).toMatchObject({ message, canRetry: false });
 });
 
 it.each(["session", "generation"] as const)("ignores a target projection with a different %s", async (field) => {

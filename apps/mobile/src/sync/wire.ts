@@ -50,9 +50,9 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     },
     supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
     supportsPropertyCommands: () => operations()?.commands?.properties === true,
-    async propertyRevision(databaseId, id, session) {
+    async propertyRevision(databaseId, id, session, signal) {
       const query = new URLSearchParams({ kind: "property", databaseId, id });
-      const target = mobileCommandRevisionSchema.parse(await request(pinned(session), "/commands/revisions?" + query));
+      const target = mobileCommandRevisionSchema.parse(await request(pinned(session), "/commands/revisions?" + query, { signal }));
       if (target.id !== id || !target.fields.property) throw new ConnectionError("malformed");
       return target;
     },

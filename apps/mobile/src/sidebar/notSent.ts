@@ -26,6 +26,17 @@ function location(catalog: Catalog, value: Value | undefined, t: Translate) {
   if (space) return [space.name, t("page.moveRoot")].join(" › ");
 }
 
+function objectValue(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function formSummary(value: unknown) {
+  const form = objectValue(value);
+  if (!form) return;
+  const labels = Array.isArray(form.fields) ? form.fields.map((field) => objectValue(field)?.label) : [];
+  return [form.title, ...labels].filter((label): label is string => typeof label === "string" && !!label.trim()).join("\n") || undefined;
+}
+
 export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Catalog, t: Translate, format?: FailureFormat) {
   const { command, values, reason, outcome, personal } = record;
   if (isViewCommand(command)) {
@@ -149,15 +160,34 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
   if (command.type === "property.create" || command.type === "property.update") {
     const source = catalog.pages.get(command.payload.databaseId);
     const current = values.property?.current;
-    const intent = { name: command.payload.name, config: command.payload.config };
+    const { name, config } = command.payload;
+    const button = config?.button;
+    const currentProperty = source ? objectValue(current) : undefined;
+    const currentName = currentProperty?.name;
+    const currentForm = objectValue(objectValue(currentProperty?.config)?.button)?.form;
+    const message =
+      outcome?.outcome === "refused" && outcome.reason === "validation"
+        ? outcome.message
+        : t(
+            reason === "conflicted"
+              ? "mobileSidebar.syncConflicted"
+              : reason === "locked" || (reason === "access_changed" && source?.locked)
+                ? "error.pageLocked"
+                : reason === "clock_skew"
+                  ? "mobileAccount.checkClock"
+                  : reason === "dependency_failed"
+                    ? "mobileView.dependencyFailed"
+                    : "mobileSidebar.editFailed",
+          );
     return {
-      title: source ? pageTitle(source, t) : t("common.untitled"),
-      label: command.payload.name ?? t("row.properties"),
-      intent: command.payload.config?.expression,
-      current: source && typeof current === "object" && current && !Array.isArray(current) ? JSON.stringify(current, null, 2) : undefined,
-      message: t(reason === "conflicted" ? "mobileSidebar.syncConflicted" : reason === "locked" ? "error.pageLocked" : "mobileSidebar.editFailed"),
-      canRetry: command.type === "property.update" && reason === "conflicted" && !!current && canWriteProperties(source),
-      copyText: JSON.stringify(intent, null, 2),
+      title: source ? pageTitle(source, t) : t(button ? "button.form" : "common.untitled"),
+      label: button ? (typeof currentName === "string" ? currentName : (record.propertyName ?? name ?? t("button.form"))) : (name ?? t("row.properties")),
+      intent: button ? formSummary(button.form) : config?.expression,
+      current: button ? formSummary(currentForm) : currentProperty && JSON.stringify(current, null, 2),
+      message,
+      canRetry: reason === "clock_skew" || (command.type === "property.update" && reason === "conflicted" && !!current && canWriteProperties(source)),
+      copyLabel: button ? ("mobileForm.copy" as const) : undefined,
+      copyText: JSON.stringify(button ? button.form : { name, config }, null, 2),
     };
   }
   const id = "id" in command.payload && typeof command.payload.id === "string" ? command.payload.id : undefined;

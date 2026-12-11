@@ -1,3 +1,5 @@
+import { propertyCommandSql } from "../schema/definition";
+import { capturePropertyRevisions, retainedPropertyRevisions, type OpenPropertyRevisionReader, type PropertyRevisions } from "../schema/projection";
 import { MOBILE_COMMAND_RETENTION_MS } from "../../reuse/contracts";
 import { viewCommandSql, viewScopeSql, type ViewRevisions } from "../view-config/command";
 import { canConfigureViews, capturedViewRevisions, storedViews } from "../view-config/projection";
@@ -30,6 +32,7 @@ export const layoutSelectionKey = (key: string) => JSON.stringify(["layout", key
 
 type Environment = Pick<MobileDatabasePage, "watermark" | "evaluatorRevision" | "locale" | "timeZone" | "evaluatedAt" | "staleDependencies"> & {
   viewRevisions?: ViewRevisions;
+  propertyRevisions?: PropertyRevisions;
 };
 type StateRow = {
   key: string;
@@ -48,6 +51,8 @@ type Batch = { environment: Environment; cursor: MobileDatabaseCursor; replace: 
 const encoder = new TextEncoder();
 const lostSession = (error: ConnectionError) => isTerminal(error) || error.details.status === 401;
 const commands = "json_extract(command, '$.type') IN ('row.create', 'row.setCells')";
+// Property definitions belong to the unscoped source database and carry no view owner.
+const definitionCommandSql = `(${viewCommandSql} OR ${propertyCommandSql})`;
 const DB = "json_extract(sync_outbox.command, '$.payload.databaseId')";
 const ROW = "json_extract(sync_outbox.command, '$.payload.id')";
 
@@ -139,7 +144,7 @@ type SettledReceipt = { id: string; view: number };
 function* settledReceipts(tx: ReadTransaction, selection: DatabaseSelection, state: ProjectionState, session: string): Task<SettledReceipt[]> {
   return yield* tx.all<SettledReceipt>(
     `SELECT id, ${viewCommandSql} AS view FROM sync_outbox
-      WHERE ((${commands} AND ${DB} = ? AND (? IS NULL OR ${ROW} = ?)) OR (${viewCommandSql} AND ${viewScopeSql} = ?))
+      WHERE ((${commands} AND ${DB} = ? AND (? IS NULL OR ${ROW} = ?)) OR (${definitionCommandSql} AND ${viewScopeSql} = ?))
       AND (state = 'applied' OR receipt_visible = 1)
       AND (? IS NULL OR generation = ?) AND session = ?
       AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?)`,
@@ -147,9 +152,9 @@ function* settledReceipts(tx: ReadTransaction, selection: DatabaseSelection, sta
   );
 }
 
-function* hasUncoveredAppliedView(tx: ReadTransaction, key: string, generation: string, session: string): Task<boolean> {
+function* hasUncoveredAppliedDefinition(tx: ReadTransaction, key: string, generation: string, session: string): Task<boolean> {
   const [uncovered] = yield* tx.all(
-    `SELECT 1 FROM sync_outbox WHERE ${viewCommandSql} AND ${viewScopeSql} = ? AND generation = ? AND session = ?
+    `SELECT 1 FROM sync_outbox WHERE ${definitionCommandSql} AND ${viewScopeSql} = ? AND generation = ? AND session = ?
      AND state = 'applied' AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?) LIMIT 1`,
     [key, generation, session, key],
   );
@@ -158,31 +163,31 @@ function* hasUncoveredAppliedView(tx: ReadTransaction, key: string, generation: 
 
 const uncoveredReceipt = `EXISTS (
   SELECT 1 FROM database_selections AS s WHERE
-  ((${commands} AND s.database_id = ${DB} AND (s.row_scope IS NULL OR s.row_scope = ${ROW})) OR (${viewCommandSql} AND s.key = ${viewScopeSql}))
+  ((${commands} AND s.database_id = ${DB} AND (s.row_scope IS NULL OR s.row_scope = ${ROW})) OR (${definitionCommandSql} AND s.key = ${viewScopeSql}))
   AND s.state IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM database_receipt_coverage WHERE selection = s.key AND receipt = sync_outbox.id
   )
 )`;
 
 function* discardUnusedApplied(tx: WriteTransaction, selection: DatabaseSelection): Task<void> {
-  const match = `((${commands} AND ${DB} = ? AND (? IS NULL OR ${ROW} = ?)) OR (${viewCommandSql} AND ${viewScopeSql} = ?)) AND NOT ${uncoveredReceipt}`;
+  const match = `((${commands} AND ${DB} = ? AND (? IS NULL OR ${ROW} = ?)) OR (${definitionCommandSql} AND ${viewScopeSql} = ?)) AND NOT ${uncoveredReceipt}`;
   const args = [selection.databaseId, selection.rowId ?? null, selection.rowId ?? null, selectionKey(selection)];
   yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE state = 'applied' AND ${match}`, args);
   yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND state = 'not_sent' AND ${match}`, args);
 }
 
-type PendingViewReceipt = { id: string; wire: string; target: string };
+type PendingDefinitionReceipt = { id: string; wire: string; target: string };
 
-function* pendingViewReceipts(tx: ReadTransaction, state: ProjectionState, session: string): Task<PendingViewReceipt[]> {
-  return yield* tx.all<PendingViewReceipt>(
+function* pendingDefinitionReceipts(tx: ReadTransaction, state: ProjectionState, session: string): Task<PendingDefinitionReceipt[]> {
+  return yield* tx.all<PendingDefinitionReceipt>(
     `SELECT id, wire_command->>'id' AS wire, ${ROW} AS target FROM sync_outbox
-     WHERE ${viewCommandSql} AND ${viewScopeSql} = ? AND generation = ? AND session = ?
+     WHERE ${definitionCommandSql} AND ${viewScopeSql} = ? AND generation = ? AND session = ?
        AND state = 'sent' AND receipt IS NULL AND wire_command IS NOT NULL ORDER BY sequence LIMIT 16`,
     [state.key, state.generation, session],
   );
 }
 
-function* recoverViewReceipts(tx: WriteTransaction, state: ProjectionState, pending: PendingViewReceipt[], settled: readonly string[]): Task<void> {
+function* recoverDefinitionReceipts(tx: WriteTransaction, state: ProjectionState, pending: PendingDefinitionReceipt[], settled: readonly string[]): Task<void> {
   const found = new Set(settled);
   const scope = selectionFromKey(state.key);
   for (const { id, wire, target } of pending) {
@@ -506,7 +511,7 @@ function* trimViewingSelections(tx: WriteTransaction, active: readonly string[])
   const removed = yield* tx.all<{ key: string }>(
     `SELECT s.key FROM database_selections s
        WHERE s.state IS NOT NULL AND s.key NOT IN (SELECT value FROM json_each(?))
-         AND NOT EXISTS (SELECT 1 FROM sync_outbox WHERE ((${commands} AND ${DB} = s.database_id) OR (${viewCommandSql} AND ${viewScopeSql} = s.key)) AND state IN ('queued', 'sent', 'not_sent', 'applied'))
+         AND NOT EXISTS (SELECT 1 FROM sync_outbox WHERE ((${commands} AND ${DB} = s.database_id) OR (${definitionCommandSql} AND ${viewScopeSql} = s.key)) AND state IN ('queued', 'sent', 'not_sent', 'applied'))
          AND NOT EXISTS (SELECT 1 FROM download_pins p WHERE p.dormant_at IS NULL AND (
            (p.kind = 'page' AND p.id IN (s.database_id, s.owner_page, s.row_scope)) OR
            (p.kind = 'space' AND EXISTS (SELECT 1 FROM sync_frames f
@@ -523,6 +528,7 @@ export class DatabaseReplica {
   constructor(
     readonly replica: Replica,
     private readonly transport: DatabaseTransport,
+    private readonly openPropertyRevisionReader?: () => OpenPropertyRevisionReader | undefined,
   ) {}
 
   async follow(selection: DatabaseSelection): Promise<void> {
@@ -593,7 +599,8 @@ export class DatabaseReplica {
       if (error instanceof ConnectionError && lostSession(error)) await replica.write(clearDatabaseProjections);
       throw error;
     }
-    let recheckedViews = false;
+    const openPropertyRevisions = this.openPropertyRevisionReader?.();
+    let recheckedDefinitions = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       const request = await replica.write(function* (tx) {
         if (signal.aborted || replica.restoredFromBackup || (yield* recoveryLocked(tx))) return;
@@ -604,10 +611,12 @@ export class DatabaseReplica {
           old = (yield* projectionState(tx, key))!;
         }
         const receipts = yield* settledReceipts(tx, selection, old, session);
-        const supported = transport.supportsViews?.() && !selection.rowId;
-        const pending = supported ? yield* pendingViewReceipts(tx, old, session) : [];
+        const viewSupport = transport.supportsViews?.() && !selection.rowId;
+        const propertySupport = !!openPropertyRevisions && !selection.rowId && !selection.owner;
+        const supported = viewSupport || propertySupport;
+        const pending = supported ? yield* pendingDefinitionReceipts(tx, old, session) : [];
         const [schema] = supported ? yield* frameBodies(tx, key, ["schema"]) : [];
-        const views = supported ? yield* storedViews(tx, key) : [];
+        const views = viewSupport ? yield* storedViews(tx, key) : [];
         return { old, receipts, pending, previous: { schema: schema?.type === "schema" ? schema : undefined, views, revisions: old.environment?.viewRevisions } };
       });
       if (!request) return "superseded";
@@ -616,8 +625,14 @@ export class DatabaseReplica {
       // edit overwrote the command. An old paged delta cannot prove that ordering.
       let batch: Batch;
       try {
-        batch = await pullPages(this.transport, selection, session, signal,
-          receipts.length || renewViewRevisions || attempt ? undefined : old.cursor, pending.map(({ wire }) => wire));
+        batch = await pullPages(
+          this.transport,
+          selection,
+          session,
+          signal,
+          receipts.length || renewViewRevisions || attempt ? undefined : old.cursor,
+          pending.map(({ wire }) => wire),
+        );
         await captureRevisions(this.transport, selection, session, signal, batch, previous, renewViewRevisions);
       } catch (error) {
         if (signal.aborted) return "superseded";
@@ -647,6 +662,22 @@ export class DatabaseReplica {
         if (attempt === 0 && status === 400 && old.cursor) continue;
         throw error;
       }
+      const schemaChange = batch.changes.get("schema");
+      const nextSchema = schemaChange
+        ? schemaChange.op === "upsert" && schemaChange.frame.type === "schema"
+          ? schemaChange.frame
+          : undefined
+        : batch.replace
+          ? undefined
+          : previous.schema;
+      const propertyContext = { session, generation: batch.environment.watermark.incarnation };
+      const previousProperties =
+        !renewViewRevisions && old.session && old.generation
+          ? { session: old.session, generation: old.generation, schema: previous.schema, revisions: old.environment?.propertyRevisions }
+          : undefined;
+      if (openPropertyRevisions && nextSchema) {
+        batch.environment.propertyRevisions = retainedPropertyRevisions(nextSchema, propertyContext, previousProperties);
+      }
       try {
         const result = await replica.write(function* (tx) {
           if (signal.aborted || replica.restoredFromBackup || (yield* recoveryLocked(tx)) || !sameReadBase(yield* projectionState(tx, key), old))
@@ -674,16 +705,41 @@ export class DatabaseReplica {
             [session, watermark.incarnation, batch.cursor.position, state, key, state, batch.cursor.position, session],
           );
           yield* coverReceipts(tx, key, receipts);
-          yield* recoverViewReceipts(tx, old, pending, batch.settled);
+          yield* recoverDefinitionReceipts(tx, old, pending, batch.settled);
           if (signal.aborted) throw new ConnectionError("cancelled");
-          if (!selection.rowId && !recheckedViews && (yield* hasUncoveredAppliedView(tx, key, watermark.incarnation, session))) {
-            return "recheck-views";
+          if (!selection.rowId && !recheckedDefinitions && (yield* hasUncoveredAppliedDefinition(tx, key, watermark.incarnation, session))) {
+            return "recheck-definitions";
+          }
+          return { published: (yield* projectionState(tx, key))! };
+        });
+        if (typeof result === "object") {
+          // Publish the data before making per-property requests. Keep proofs
+          // only while this projection and its account lineage are current.
+          let revisions: PropertyRevisions | undefined;
+          try {
+            revisions = await capturePropertyRevisions(openPropertyRevisions, selection, propertyContext, signal, nextSchema, previousProperties);
+          } catch (error) {
+            if (!signal.aborted && error instanceof ConnectionError && lostSession(error)) {
+              await replica.write(function* (tx) {
+                if (sameReadBase(yield* readableProjection(tx, key), result.published)) yield* clearDatabaseProjections(tx);
+              });
+            }
+            throw error;
+          }
+          if (revisions && Object.keys(revisions).length !== Object.keys(batch.environment.propertyRevisions ?? {}).length) {
+            await replica.write(function* (tx) {
+              if (signal.aborted || replica.restoredFromBackup || !sameReadBase(yield* readableProjection(tx, key), result.published)) return;
+              yield* tx.run({ ...selectTable, key }, "UPDATE database_selections SET state = ? WHERE key = ?", [
+                JSON.stringify({ ...batch.environment, propertyRevisions: revisions }),
+                key,
+              ]);
+            });
           }
           return "current";
-        });
-        if (result !== "recheck-views") return result;
+        }
+        if (result !== "recheck-definitions") return result;
         // The first pull cannot cover a receipt that arrived after it started.
-        recheckedViews = true;
+        recheckedDefinitions = true;
         attempt = -1;
       } catch (error) {
         if (signal.aborted) return "superseded";

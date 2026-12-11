@@ -2,11 +2,15 @@ import type { ReadTransaction, Task } from "../../storage";
 import type { PageFrame } from "../../sync/types";
 import { frameBodies, frameKey, readableProjection, type ProjectionState } from "../model/replica";
 import { selectionKey } from "../model/selection";
-import type { DatabaseSchema } from "../model/types";
+import type { DatabaseSchema, DatabaseSelection } from "../model/types";
 import type { SchemaChoices } from "./definition";
 
 export function canWriteProperties(frame: Pick<PageFrame, "kind" | "role" | "locked"> | undefined) {
   return frame?.kind === "database" && !frame.locked && (frame.role === "full" || frame.role === "editor");
+}
+
+export function canConfigureProperties(selection: DatabaseSelection, schema: DatabaseSchema) {
+  return !selection.rowId && !selection.owner && !schema.database?.locked && (schema.role === "editor" || schema.role === "full");
 }
 
 export function* readPropertyChoices(tx: ReadTransaction, state: ProjectionState, schema: DatabaseSchema): Task<SchemaChoices> {

@@ -1,3 +1,5 @@
+import { FormControls } from "../forms/admin/FormControls";
+import { canConfigureForms } from "../forms/admin/projection";
 import { ViewControls } from "./view-config/ViewControls";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
@@ -201,6 +203,9 @@ function DatabaseView({
               send();
             }}
           />
+        )}
+        {model?.supportsPropertyCommands() && canConfigureForms(selection, info.schema) && (
+          <FormControls model={model} selection={selection} newId={nativePageId} send={send} />
         )}
         <Pressable
           accessibilityRole="button"

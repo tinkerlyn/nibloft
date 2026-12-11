@@ -1,21 +1,38 @@
-import { calcFunctionsFor, createPropertyInput, type DatabaseProperty } from "../../reuse/database";
+import { calcFunctionsFor, createPropertyInput, preservingButtonUpdateInput, type DatabaseProperty, type PropertyConfig } from "../../reuse/database";
 
 export const schemaTypes = ["formula", "relation", "rollup"] as const;
 export type SchemaType = (typeof schemaTypes)[number];
+export type EditablePropertyType = SchemaType | "button";
+export const maxProperties = 128;
+export const propertyCommandSql = "json_extract(command, '$.type') IN ('property.create', 'property.update')";
+export class PropertyEditError extends Error {
+  constructor(
+    readonly reason: "unavailable" | "changed" | "base" | "limit",
+    message: string,
+  ) {
+    super(message);
+  }
+}
 export type PropertyInput = ReturnType<typeof createPropertyInput.parse>;
 export type SchemaChoices = {
   databases: { id: string; title: string; twoWay: boolean }[];
   relations: { property: DatabaseProperty; targets: DatabaseProperty[] }[];
 };
 
-export function propertyDefinition(property: DatabaseProperty) {
+export function propertyDefinition(property: Pick<DatabaseProperty, "id" | "name" | "type" | "config">) {
   const { id, name, type, config } = property;
   return { id, name, type, config };
 }
 
-export function parsePropertyInput(value: unknown, type: SchemaType, existing?: DatabaseProperty): PropertyInput | undefined {
+export function parsePropertyInput(value: unknown, type: EditablePropertyType, existing?: DatabaseProperty): PropertyInput | undefined {
+  if (type === "button" && existing) {
+    const parsed = preservingButtonUpdateInput.safeParse(value);
+    if (!parsed.success || !parsed.data.config.button) return;
+    return { type, name: existing.name, config: (value as { config: PropertyConfig }).config };
+  }
   const parsed = createPropertyInput.safeParse(value);
   if (!parsed.success || parsed.data.type !== type) return;
+  if (type === "button" && !parsed.data.config.button) return;
   const { config, twoWay } = parsed.data;
   if (type === "relation") {
     if (!config.databaseId) return;
@@ -41,5 +58,5 @@ export function propertyChoicesPermit(input: PropertyInput, choices: SchemaChoic
     const target = relation?.targets.find((property) => property.id === config.targetPropertyId);
     return !!target && rollupFunctions(target).some((fn) => fn === config.rollupFunction);
   }
-  return input.type === "formula";
+  return input.type === "formula" || input.type === "button";
 }
