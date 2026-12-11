@@ -137,11 +137,12 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           },
         },
       },
+      operatorAdmission,
       pageTypes: { supported: ["document", "file", "notebook", "whiteboard"], creatable: ["document"] },
     });
     const old = { ...descriptor, operations: { ...descriptor.operations, commands: { pages: true, rows: true, sidebar: true } } };
     expect(mobileDiscoverySchema.parse(old).operations.commands?.inboxCapture).toBeUndefined();
-    expect(legacyDescriptor).toEqual(descriptor);
+    expect({ ...legacyDescriptor, operatorAdmission }).toEqual(descriptor);
     expect(operatorAdmission).toMatchObject({ requestStepUp: 1, families: { backupDownload: true, backupRestore: false } });
     expect((await app.inject("/api/capabilities")).statusCode).toBe(401);
     const admin = await setupAdmin(app);
