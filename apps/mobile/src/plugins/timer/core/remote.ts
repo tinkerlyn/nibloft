@@ -5,14 +5,40 @@ import type { TimerController } from "./controller";
 import { readTimerState } from "./wire";
 
 export function hasTimer(profile: ServerProfile | undefined) {
-  return profile?.descriptor.operations.personal?.timer === true;
+  return profile?.descriptor.operations.personal?.timer === true || hasTimerSync(profile);
 }
 
-export async function refreshAccountTimer(controller: TimerController, connection: ConnectionClient, identity: AccountIdentity, signal?: AbortSignal) {
+export function hasTimerSync(profile: ServerProfile | undefined) {
+  return profile?.descriptor.operations.personal?.timerSync === true;
+}
+
+export function observeTimerCapability(controller: TimerController, connection: ConnectionClient, identity: AccountIdentity, check: () => void) {
+  return connection.subscribe(() => {
+    if (!controller.isActive()) return;
+    const profile = connection.getSnapshot().profiles.find(({ profile }) => profile.issuer === identity.issuer && profile.instanceId === identity.instanceId);
+    const { enabled, synced } = controller.getSnapshot();
+    if (profile?.state !== "online" || (hasTimer(profile.profile) === enabled && hasTimerSync(profile.profile) === Boolean(synced))) return;
+    if (hasTimer(profile.profile)) check();
+    else void controller.setEnabled(false).catch(() => undefined);
+  });
+}
+
+export async function refreshAccountTimer(
+  controller: TimerController,
+  connection: ConnectionClient,
+  identity: AccountIdentity,
+  signal?: AbortSignal,
+  pull?: () => Promise<unknown>,
+) {
   const profile = await connection.checkServerProfile(identity);
   if (signal?.aborted) return;
   const enabled = hasTimer(profile);
-  await controller.setEnabled(enabled);
+  const synced = hasTimerSync(profile);
+  await controller.setEnabled(enabled, synced);
+  if (synced) {
+    if (!signal?.aborted) await pull?.();
+    return;
+  }
   if (!enabled) return;
   const observed = controller.getSnapshot().server;
   try {

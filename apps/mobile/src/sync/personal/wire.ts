@@ -8,17 +8,21 @@ import {
   type MobilePersonalPage,
 } from "../../reuse/personal";
 import type { RequestOptions } from "../../connection/client";
+import { timerObservation, type TimerObservation } from "../../plugins/timer/core/clock";
 
 type Cursor = MobilePersonalPage["cursor"];
+type StreamRequest = { cursor?: Cursor; includeTimer?: true };
+export type PersonalStreamPage = MobilePersonalPage & { timerClock?: TimerObservation };
 type HeadRequest = { incarnation: string; pages: { id: string; sequence?: string }[] };
 type PageRequest = { incarnation: string; id: string; cursor?: string };
 
 export type PersonalThread = ReturnType<typeof mobilePersonalCommentPageResult.parse>["threads"][number];
 
 export interface PersonalTransport {
-  support(): { stream: boolean; pages: boolean; comments: boolean; commentWrites?: boolean; reminders?: boolean; notifications?: boolean };
-  snapshot(input: { cursor?: Cursor }, session: string): Promise<MobilePersonalPage>;
-  changes(input: { cursor: Cursor; baseline?: string }, session: string): Promise<MobilePersonalPage>;
+  support(): { stream: boolean; pages: boolean; comments: boolean; commentWrites?: boolean; reminders?: boolean; notifications?: boolean; timer?: boolean; timerSync?: boolean };
+  revalidateTimer?(): Promise<unknown>;
+  snapshot(input: StreamRequest, session: string): Promise<PersonalStreamPage>;
+  changes(input: StreamRequest & { cursor: Cursor; baseline?: string }, session: string): Promise<PersonalStreamPage>;
   heads(input: HeadRequest, session: string): Promise<ReturnType<typeof mobilePersonalCommentHeadsResult.parse>>;
   page(input: PageRequest, session: string): Promise<ReturnType<typeof mobilePersonalCommentPageResult.parse>>;
   commands(input: { incarnation: string; commands: MobilePersonalCommand[] }, session: string): Promise<ReturnType<typeof mobileCommandResultsSchema.parse>>;
@@ -27,16 +31,28 @@ export interface PersonalTransport {
 export function personalTransport(
   request: (session: string, route: string, options?: RequestOptions) => Promise<unknown>,
   support: PersonalTransport["support"],
+  revalidateTimer?: PersonalTransport["revalidateTimer"],
 ): PersonalTransport {
   const post = (session: string, route: string, body: unknown) => request(session, "/personal" + route, { method: "POST", body });
+  async function stream(route: string, body: StreamRequest, session: string): Promise<PersonalStreamPage> {
+    let timerClock: TimerObservation | undefined;
+    const response = await request(session, "/personal" + route, {
+      method: "POST",
+      body,
+      ...(support().timerSync && {
+        observeServerClock: (date, reading) => {
+          timerClock = timerObservation(date, reading);
+        },
+      }),
+    });
+    const page = mobilePersonalPageSchema.parse(response);
+    return timerClock ? { ...page, timerClock } : page;
+  }
   return {
     support,
-    async snapshot(input, session) {
-      return mobilePersonalPageSchema.parse(await post(session, "/snapshot", input));
-    },
-    async changes(input, session) {
-      return mobilePersonalPageSchema.parse(await post(session, "/changes", input));
-    },
+    revalidateTimer,
+    snapshot: (input, session) => stream("/snapshot", input, session),
+    changes: (input, session) => stream("/changes", input, session),
     async heads(input, session) {
       return mobilePersonalCommentHeadsResult.parse(await post(session, "/comments/pages", input));
     },

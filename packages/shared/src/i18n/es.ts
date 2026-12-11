@@ -3139,6 +3139,7 @@ export const es: Catalogue = {
   "mobileTimer.openTimer": "Abrir temporizador",
   "mobileTimer.phaseEnded": "Fin de fase: {phase}",
   "mobileTimer.resume": "Reanudar",
+  "mobileTimer.reviewChange": "Actualiza el temporizador antes de volver a intentar este cambio.",
   "mobileTimer.saveError": "No se pudo guardar. Inténtalo de nuevo.",
   "mobileTimer.stop": "Detener",
   "mobileTimer.stopwatch": "Cronómetro",

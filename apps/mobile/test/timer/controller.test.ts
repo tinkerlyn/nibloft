@@ -289,3 +289,17 @@ it("uses different platform alert IDs for the same phase clock in different acco
   expect(f.alerts.cancelTimerAlert).toHaveBeenCalledWith(`partitionA:${phase.id}`);
   expect(f.alerts.completeTimerAlert).toHaveBeenCalledWith({ ...phase, id: `partitionB:${phase.id}` });
 });
+
+it("keeps a synced refusal if the capability changes before its receipt is routed", async () => {
+  const f = await fixture();
+  const id = "refused";
+  await f.replica.write(function* (tx) {
+    yield* tx.run(
+      { table: "sync_outbox" },
+      "INSERT INTO sync_outbox (id, command, effect, generation, session, state) VALUES (?, '{}', '{}', 'generation', 'session', 'not_sent')",
+      [id],
+    );
+    yield* receiveTimerOutcome(tx, id, now, undefined, true);
+  });
+  expect(await f.replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
+});

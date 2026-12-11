@@ -1,14 +1,32 @@
 import { mobilePersonalCommandSchema, type MobilePersonalCommand } from "../../../reuse/contracts";
 import { durationLimits, modes, type TimerState } from "./clock";
+import type { TimerPreferences } from "./clock";
 
-export type TimerCommand = Extract<MobilePersonalCommand, { type: "timer.start" | "timer.stop" }>;
+export const timerRoutes = {
+  "timer.start": "start",
+  "timer.stop": "stop",
+  "timer.pause": "pause",
+  "timer.resume": "resume",
+  "timer.prefs.set": "prefs",
+} as const;
+
+export type TimerCommand = Extract<MobilePersonalCommand, { type: keyof typeof timerRoutes }>;
+export type TimerDraft = TimerCommand extends infer C ? (C extends TimerCommand ? Omit<C, "id"> : never) : never;
+export type TimerPreferencesPatch = Extract<TimerCommand, { type: "timer.prefs.set" }>["payload"]["input"];
+export type TimerIntent = Pick<TimerState, "sessionStart" | "phase" | "round">;
+export type TimerEffect = { prefsBase?: TimerPreferences; intent?: TimerIntent };
+export type PlannedTimerDraft = TimerDraft & { local?: TimerEffect };
 
 export function isTimerCommand(command: { type: string }): command is TimerCommand {
-  return command.type === "timer.start" || command.type === "timer.stop";
+  return Object.hasOwn(timerRoutes, command.type);
+}
+
+export function usesTimerSync(command: TimerCommand) {
+  return command.type !== "timer.start" && command.type !== "timer.stop";
 }
 
 export function parseTimerCommand(value: TimerCommand): TimerCommand {
-  const command = mobilePersonalCommandSchema.parse({ ...value, payload: { ...value.payload, id: value.id } });
+  const command = mobilePersonalCommandSchema.parse(value.type === "timer.prefs.set" ? value : { ...value, payload: { ...value.payload, id: value.id } });
   if (!isTimerCommand(command)) throw new Error("Invalid Timer command.");
   return command;
 }

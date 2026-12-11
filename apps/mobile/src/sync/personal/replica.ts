@@ -1,5 +1,6 @@
 import { ConnectionError } from "../../connection/errors";
-import { MOBILE_PERSONAL_FRAME_MAX, type MobilePersonalFrame, type MobilePersonalPage } from "../../reuse/personal";
+import { applyTimerFrame, changeTimerCapability, readTimer } from "../../plugins/timer/core/store";
+import { MOBILE_PERSONAL_FRAME_MAX, type MobilePersonalFrame } from "../../reuse/personal";
 import type { Replica } from "../../storage";
 import { base64url, decodeBase64url, removedPositions } from "../catalog";
 import { recoveryLocked } from "../outbox";
@@ -27,7 +28,7 @@ const BACKFILL_READS = 20;
 const BACKFILL_INTERVAL = 15 * 60_000;
 type PageRead = AsyncGenerator<void, { sequence: string; threads: PersonalThread[] }>;
 
-const frameKey = (frame: MobilePersonalFrame) => JSON.stringify([frame.kind, frame.id]);
+const frameKey = (frame: Pick<MobilePersonalFrame, "kind" | "id">) => JSON.stringify([frame.kind, frame.id]);
 const gone = (error: unknown) => error instanceof ConnectionError && (error.details.status === 404 || error.details.serverCode === "not_a_page");
 const changedHead = (error: unknown) => error instanceof ConnectionError && error.details.serverCode === "personal_comments_changed";
 const refreshGeneration = () => new ConnectionError("api_error", { serverCode: "personal_reset", reason: "generation_changed" });
@@ -158,9 +159,12 @@ export class PersonalReplica {
 
   private async applyBatch(context: CommandContext, previous: MobilePersonalFrame[], state?: PersonalState) {
     const { session, generation } = context;
-    let page: MobilePersonalPage = state
-      ? await this.transport.changes({ cursor: state.cursor, baseline: baseline(previous) }, session)
-      : await this.transport.snapshot({}, session);
+    const timer = this.transport.support().timerSync;
+    const flags = timer ? { includeTimer: true as const } : {};
+    let page = state
+      ? await this.transport.changes({ cursor: state.cursor, baseline: baseline(previous), ...flags }, session)
+      : await this.transport.snapshot(flags, session);
+    let timerClock = page.timerClock;
     const removed: MobilePersonalFrame[] = [];
     const upserts = new Map<string, MobilePersonalFrame>();
     const seen = new Set<string>();
@@ -179,6 +183,7 @@ export class PersonalReplica {
           if (upserts.has(key)) throw new ConnectionError("malformed");
           decodeBase64url(change.frame.fingerprint, 32);
           upserts.set(key, change.frame);
+          if (change.frame.kind === "timer") timerClock = page.timerClock;
         }
       }
       if (previous.length - removed.length + upserts.size > MOBILE_PERSONAL_FRAME_MAX) throw new ConnectionError("malformed");
@@ -194,10 +199,20 @@ export class PersonalReplica {
       kept.add(key);
     }
     const active = this.active;
+    const timerKey = frameKey({ kind: "timer", id: "timer" });
+    const previousTimer = previous.find((frame) => frame.kind === "timer");
+    const timerFrame = upserts.get(timerKey) ?? (kept.has(timerKey) ? previousTimer : undefined);
+    if (timerFrame && !timerClock) throw new ConnectionError("malformed");
     await this.replica.write(function* (tx) {
       yield* assertPersonalContext(tx, context, active);
       yield* writePersonalBatch(tx, { session, cursor: page.cursor, limited }, state, removed, [...upserts.values()]);
+      if (timerFrame?.kind === "timer" && timerClock) yield* applyTimerFrame(tx, timerFrame, context, timerClock);
+      else if (timer || previousTimer || !state) {
+        const current = yield* readTimer(tx);
+        if (current.synced) yield* changeTimerCapability(tx, current, false, Boolean(timer));
+      }
     });
+    if ((timer || previousTimer) && !timerFrame) await this.transport.revalidateTimer?.();
   }
 
   async currentTarget(id: string, pageId: string, context: CommandContext) {
@@ -207,6 +222,17 @@ export class PersonalReplica {
       const comment = thread.comments.find((item) => item.id === id);
       if (comment) return comment.target ?? undefined;
     }
+  }
+
+  async currentTimerTarget(context: CommandContext) {
+    if (!this.transport.support().timerSync) return;
+    await this.pullStream(context);
+    return this.replica.readSnapshot(function* (tx) {
+      const state = yield* readPersonalState(tx);
+      if (state?.session !== context.session || state.cursor.generation !== context.generation) return;
+      const [frame] = yield* readPersonalFrames(tx, "timer");
+      return frame?.kind === "timer" ? frame.target : undefined;
+    });
   }
 
   async currentPage(pageId: string, context: CommandContext) {

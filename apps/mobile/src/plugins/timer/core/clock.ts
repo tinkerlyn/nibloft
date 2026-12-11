@@ -1,5 +1,7 @@
 // Ported from apps/server/plugins/timer/assets/engine.js (Nibloft, AGPL-3.0-only).
 // The workspace notices cover this first-party code. Keep the clock and transition rules in sync.
+import type { ClockReading } from "../../../connection/credentials";
+
 export const MINUTE = 60_000;
 export const SECOND = 1_000;
 export const modes = ["pomodoro", "countdown", "stopwatch"] as const;
@@ -13,9 +15,36 @@ export const defaults = {
   notify: true,
   autoStartBreaks: true,
   autoStartFocus: false,
+  askBeforeSaving: false,
+  idleMinutes: 0,
   durations: { focus: 25, short: 5, long: 15, rounds: 4, countdown: 10 },
 };
 export type TimerPreferences = typeof defaults;
+export type TimerObservation = ClockReading & { serverMs: number };
+
+export function timerObservation(date: number, reading: ClockReading): TimerObservation {
+  return { ...reading, serverMs: Number.isFinite(date) ? date : reading.wallMs };
+}
+
+export function timerNow(observation: TimerObservation, reading: ClockReading) {
+  const continuous = reading.bootId === observation.bootId && reading.elapsedMs >= observation.elapsedMs;
+  const elapsed = continuous ? reading.elapsedMs - observation.elapsedMs : Math.max(0, reading.wallMs - observation.wallMs);
+  return Math.min(8_640_000_000_000_000, Math.max(0, Math.floor(observation.serverMs + elapsed)));
+}
+
+export function timerAnchor(state: TimerState) {
+  return state.runningSince ?? Math.max(state.sessionStart ?? 0, state.pausedAt ?? state.updatedAt);
+}
+
+export function transitionTime(state: TimerState, now: number) {
+  const anchor = timerAnchor(state);
+  return { at: Math.max(anchor, now), interval: Math.max(0, now - anchor) };
+}
+
+export function followsUpdatedDurations(state: TimerState, previous: Durations, next: Durations) {
+  const keys = Object.keys(durationLimits) as (keyof Durations)[];
+  return state.status === "idle" && keys.every((key) => state.durations[key] === previous[key]) && keys.some((key) => state.durations[key] !== next[key]);
+}
 export type TimerState = {
   rev: number;
   status: "idle" | "running" | "paused";

@@ -3143,6 +3143,7 @@ export const fr: Messages = {
   "mobileTimer.openTimer": "Ouvrir le minuteur",
   "mobileTimer.phaseEnded": "Phase terminée : {phase}",
   "mobileTimer.resume": "Reprendre",
+  "mobileTimer.reviewChange": "Actualisez le minuteur avant de réessayer cette modification.",
   "mobileTimer.saveError": "Enregistrement impossible. Réessayez.",
   "mobileTimer.stop": "Arrêter",
   "mobileTimer.stopwatch": "Chronomètre",

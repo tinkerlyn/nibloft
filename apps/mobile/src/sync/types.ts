@@ -1,6 +1,6 @@
 import type { RequestOptions } from "../connection/client";
 import type { PersonalTransport } from "./personal/wire";
-import type { TimerCommand } from "../plugins/timer/core/wire";
+import type { TimerCommand, TimerEffect } from "../plugins/timer/core/wire";
 import type { MobilePersonalCommand } from "../reuse/personal";
 import type { EditComparison } from "./editValues";
 import type {
@@ -30,6 +30,7 @@ export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCo
 export type CommandContext = { session: string; generation: string };
 export type RevisionObservation = CommandContext & { target: MobileCommandTarget };
 export type LocalEffect = {
+  timer?: TimerEffect;
   /** Database projection values to check before obtaining signed row revisions. */
   rowBase?: { createdAt: number; updatedAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
   /** JSON field values owned by this command, using the server's target and field names. */

@@ -3110,6 +3110,7 @@ export const en = {
   "mobileTimer.openTimer": "Open timer",
   "mobileTimer.phaseEnded": "{phase} finished",
   "mobileTimer.resume": "Resume",
+  "mobileTimer.reviewChange": "Refresh the Timer before trying this change again.",
   "mobileTimer.saveError": "Couldn’t save. Try again.",
   "mobileTimer.stop": "Stop",
   "mobileTimer.stopwatch": "Stopwatch",

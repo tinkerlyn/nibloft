@@ -3137,6 +3137,7 @@ export const it: Catalogue = {
   "mobileTimer.openTimer": "Apri timer",
   "mobileTimer.phaseEnded": "Fase conclusa: {phase}",
   "mobileTimer.resume": "Riprendi",
+  "mobileTimer.reviewChange": "Aggiorna il timer prima di riprovare questa modifica.",
   "mobileTimer.saveError": "Impossibile salvare. Riprova.",
   "mobileTimer.stop": "Ferma",
   "mobileTimer.stopwatch": "Cronometro",

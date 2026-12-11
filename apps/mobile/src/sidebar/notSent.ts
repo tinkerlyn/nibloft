@@ -1,6 +1,7 @@
 import type { NotSent } from "../sync";
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
+import { isTimerCommand } from "../plugins/timer/core/wire";
 import { breadcrumb, pageTitle, type Translate, type indexCatalog } from "./model";
 
 type Catalog = ReturnType<typeof indexCatalog>;
@@ -27,6 +28,24 @@ export function describeNotSent({ command, values, reason, personal }: NotSent, 
       current: undefined,
       message: t(reason === "conflicted" ? "mobileSidebar.syncConflicted" : "mobileReminders.updateFailed"),
       canRetry: !!page && (reason === "clock_skew" || reason === "conflicted" || reason === "inbox_unavailable"),
+      copyText: undefined,
+    };
+  }
+  if (isTimerCommand(command)) {
+    const labels = {
+      "timer.start": "mobileTimer.start",
+      "timer.stop": "mobileTimer.stop",
+      "timer.pause": "mobileTimer.pause",
+      "timer.resume": "mobileTimer.resume",
+      "timer.prefs.set": "plugins.saveSettings",
+    } as const;
+    return {
+      title: t("mobileTimer.timer"),
+      label: t(labels[command.type]),
+      message: t(timerRefusal(reason)),
+      canRetry: false,
+      intent: undefined,
+      current: undefined,
       copyText: undefined,
     };
   }
@@ -70,6 +89,24 @@ export function describeNotSent({ command, values, reason, personal }: NotSent, 
           ? t("mobileSidebar.moveFailed")
           : t("mobileSidebar.editFailed");
   return { title, label, intent, current, message, canRetry: true, copyText: undefined };
+}
+
+function timerRefusal(reason: string): Parameters<Translate>[0] {
+  switch (reason) {
+    case "conflicted":
+      return "mobileTimer.conflict";
+    case "dependency_failed":
+    case "edit_base_requires_review":
+      return "mobileTimer.reviewChange";
+    case "validation":
+    case "invalid_input":
+      return "error.invalidInput";
+    case "no_permission":
+    case "timer_unavailable":
+      return "mobileTimer.unavailable";
+    default:
+      return "mobileTimer.saveError";
+  }
 }
 
 export function commentLabel(command: DiscussionCommand): Parameters<Translate>[0] {

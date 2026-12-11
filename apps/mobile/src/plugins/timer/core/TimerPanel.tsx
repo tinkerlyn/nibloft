@@ -6,7 +6,7 @@ import { EmptyState, Skeleton, StatusPill, Toast } from "../../../design/feedbac
 import { breakpoints, colors, hitTarget, radius, space, typeScale, typography } from "../../../design/tokens";
 import { badgeCount } from "./alerts";
 import { durationLimits, modes, type Durations, type TimerState } from "./clock";
-import { trackedTimer, type TimerController } from "./controller";
+import { canToggleTimer, trackedTimer, type TimerController } from "./controller";
 import { durationKey, modeKey, phaseKey, timerCaption } from "./labels";
 import { TimerControls, TimerSheetBar, TimerSymbol } from "./native";
 import { useTimer, useTimerClock } from "./TimerProvider";
@@ -103,6 +103,7 @@ export function TimerWidget({ onOpen }: { onOpen: () => void }) {
   const { state } = snapshot;
   const idle = state.status === "idle";
   const tracked = trackedTimer(snapshot);
+  const canToggle = canToggleTimer(snapshot);
   const toggle = t(toggleKey[state.status]);
   const stop = t("mobileTimer.stop");
   const caption = t(timerCaption(state));
@@ -117,17 +118,12 @@ export function TimerWidget({ onOpen }: { onOpen: () => void }) {
           accessibilityLabel={idle ? t("mobileTimer.openTimer") : caption}
           accessibilityHint={tracked ? t("mobileTimer.tracked") : undefined}
           accessibilityActions={
-            idle || tracked
-              ? undefined
-              : [
-                  { name: "toggleTimer", label: toggle },
-                  { name: "stopTimer", label: stop },
-                ]
+            idle ? undefined : [...(canToggle ? [{ name: "toggleTimer", label: toggle }] : []), ...(!tracked ? [{ name: "stopTimer", label: stop }] : [])]
           }
           onAccessibilityAction={({ nativeEvent }) => {
-            if (tracked || idle) return;
-            if (nativeEvent.actionName === "toggleTimer") run(controller, "toggle");
-            if (nativeEvent.actionName === "stopTimer") run(controller, "stop");
+            if (idle) return;
+            if (canToggle && nativeEvent.actionName === "toggleTimer") run(controller, "toggle");
+            if (!tracked && nativeEvent.actionName === "stopTimer") run(controller, "stop");
           }}
           style={({ pressed }) => [
             styles.widgetMain,
@@ -144,12 +140,10 @@ export function TimerWidget({ onOpen }: { onOpen: () => void }) {
             </View>
           )}
         </Pressable>
-        {!idle && !tracked && (
-          <>
-            <TimerButton title={toggle} symbol={state.status === "running" ? "pause.fill" : "play.fill"} onPress={() => run(controller, "toggle")} />
-            <TimerButton title={stop} symbol="stop.fill" onPress={() => run(controller, "stop")} />
-          </>
+        {!idle && canToggle && (
+          <TimerButton title={toggle} symbol={state.status === "running" ? "pause.fill" : "play.fill"} onPress={() => run(controller, "toggle")} />
         )}
+        {!idle && !tracked && <TimerButton title={stop} symbol="stop.fill" onPress={() => run(controller, "stop")} />}
       </View>
       {tracked && <Text style={[styles.widgetExplanation, { color: colors.labelSecondary[scheme] }]}>{t("mobileTimer.tracked")}</Text>}
     </View>
@@ -263,12 +257,12 @@ export function TimerPanel() {
               ))}
             </View>
           ))}
-        {state.status === "running" && snapshot.pending.length > 0 && account?.state === "offline" && (
+        {(state.status === "running" || snapshot.synced) && snapshot.pending.length > 0 && account?.state === "offline" && (
           <StatusPill scheme={scheme}>{t("mobileTimer.waiting")}</StatusPill>
         )}
       </View>
       <View style={styles.actions}>
-        <TimerButton title={t(toggleKey[state.status])} primary disabled={tracked} onPress={() => run(controller, "toggle")} />
+        <TimerButton title={t(toggleKey[state.status])} primary disabled={!canToggleTimer(snapshot)} onPress={() => run(controller, "toggle")} />
         {!idle && <TimerButton title={t("mobileTimer.stop")} disabled={tracked} onPress={() => run(controller, "stop")} />}
         {!idle && state.mode === "pomodoro" && (
           <TimerButton title={t("mobileTimer.skip")} symbol="forward.end.fill" disabled={tracked} onPress={() => run(controller, "skip")} />
@@ -278,7 +272,12 @@ export function TimerPanel() {
       {idle && state.mode !== "stopwatch" && (
         <View style={[styles.settings, { backgroundColor: colors.fillSecondary[scheme] }, width < breakpoints.narrowest && styles.tightSettings]}>
           {(state.mode === "countdown" ? (["countdown"] as const) : (["focus", "short", "long", "rounds"] as const)).map((field) => (
-            <DurationInput key={field} field={field} amount={state.durations[field]} onCommit={(minutes) => run(controller, { duration: field, minutes })} />
+            <DurationInput
+              key={field}
+              field={field}
+              amount={(snapshot.synced ? prefs.durations : state.durations)[field]}
+              onCommit={(minutes) => run(controller, { duration: field, minutes })}
+            />
           ))}
           {state.mode === "pomodoro" &&
             (["autoStartBreaks", "autoStartFocus"] as const).map((field) => (

@@ -1,4 +1,5 @@
 import { ConnectionError } from "../../connection/errors";
+import { fenceTimer } from "../../plugins/timer/core/store";
 import type { MobilePersonalFrame, MobilePersonalLimit, MobilePersonalPage } from "../../reuse/personal";
 import type { ReadTransaction, Task, WriteTransaction } from "../../storage";
 import { readCatalogState } from "../catalog";
@@ -42,7 +43,8 @@ export function* writePersonalBatch(
   if (!previous) yield* tx.run(frames, "DELETE FROM personal_frames");
   for (const { kind, id } of removed) yield* tx.run(frames, "DELETE FROM personal_frames WHERE kind = ? AND id = ?", [kind, id]);
   for (const frame of upserts) {
-    yield* tx.run(frames, "INSERT OR REPLACE INTO personal_frames VALUES (?, ?, ?, ?)", [frame.kind, frame.id, frame.pageId, JSON.stringify(frame)]);
+    // The page index uses an empty key for account-wide frames. The frame keeps its wire value.
+    yield* tx.run(frames, "INSERT OR REPLACE INTO personal_frames VALUES (?, ?, ?, ?)", [frame.kind, frame.id, frame.pageId ?? "", JSON.stringify(frame)]);
   }
   if (!previous || state.cursor.position !== previous.cursor.position || JSON.stringify(state.limited) !== JSON.stringify(previous.limited)) {
     yield* tx.run(sync, "INSERT OR REPLACE INTO personal_sync VALUES (1, ?, ?, ?)", [
@@ -145,6 +147,7 @@ export function* replaceCommentPage(tx: WriteTransaction, id: string, sequence: 
 }
 
 export function* fencePersonal(tx: WriteTransaction): Task<void> {
+  yield* fenceTimer(tx);
   yield* tx.run(sync, "DELETE FROM personal_sync");
   yield* tx.run(frames, "DELETE FROM personal_frames");
   yield* tx.run(threads, "DELETE FROM personal_comment_threads");
@@ -153,6 +156,7 @@ export function* fencePersonal(tx: WriteTransaction): Task<void> {
 }
 
 export function* scrubPersonal(tx: WriteTransaction): Task<void> {
+  yield* tx.run({ table: "timer_snapshot" }, "DELETE FROM timer_snapshot");
   yield* tx.run(sync, "DELETE FROM personal_sync");
   yield* tx.run(frames, "DELETE FROM personal_frames");
   // The page foreign key cascades the delete to personal_comment_threads.

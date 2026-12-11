@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useEffectEvent, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AccessibilityInfo, AppState } from "react-native";
+import { connectionKeychain } from "../../../../modules/connection-keychain";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { connection, onConnectionPathChanged, partitionId } from "../../../connection/runtime";
 import { motion } from "../../../design/tokens";
@@ -11,7 +12,7 @@ import type { TimerAlert } from "./clock";
 import { TimerController } from "./controller";
 import { phaseKey, timerFeedbackKey } from "./labels";
 import { timerNative } from "./native";
-import { hasTimer, refreshAccountTimer } from "./remote";
+import { observeTimerCapability, refreshAccountTimer } from "./remote";
 import { emptyTimer, type TimerNotice } from "./store";
 
 type Feedback = { id: string; message: string; expiresAt: number };
@@ -30,7 +31,10 @@ export function TimerProvider({ children }: { children: ReactNode }) {
     setToast({ key: account, feedback: { id, message, expiresAt: Date.now() + motion.toast } });
     AccessibilityInfo.announceForAccessibilityWithOptions(message, { queue: true });
   });
-  const identity = account && !account.recoveryPending && account.state !== "upgrade_required" ? account.identity : undefined;
+  const identity =
+    account && !account.recoveryPending && !["upgrade_required", "signed_out", "needs_sign_in", "server_identity_changed"].includes(account.state)
+      ? account.identity
+      : undefined;
   const key = identity && accountKey(identity);
   const { issuer, instanceId, userId } = identity ?? {};
   const [runtime, setRuntime] = useState<{ key: string; controller: TimerController }>();
@@ -48,6 +52,8 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       if (life.signal.aborted) return;
       const timer = new TimerController(replica, engine, {
         alerts: scopeTimerAlerts(partition, foregroundTimerAlerts()),
+        readClock: () => connectionKeychain.clock(),
+        checkBeforeCompletion: () => engine.sync(),
         wakeSync: () => {
           if (AppState.currentState === "active") void engine.sync();
         },
@@ -61,7 +67,7 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       let checking: Promise<void> | undefined;
       const check = () => {
         if (!active || checking) return;
-        checking = refreshAccountTimer(timer, connection, account, life.signal)
+        checking = refreshAccountTimer(timer, connection, account, life.signal, () => engine.sync())
           .catch(() => undefined)
           .finally(() => {
             checking = undefined;
@@ -89,12 +95,7 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       });
       // R02 checks discovery during its periodic account requests. Respect a live capability change
       // even while the trial screen is closed.
-      const unsubscribe = connection.subscribe(() => {
-        const profile = connection.getSnapshot().profiles.find(({ profile }) => profile.issuer === account.issuer && profile.instanceId === account.instanceId);
-        if (profile?.state !== "online" || hasTimer(profile.profile) === timer.getSnapshot().enabled) return;
-        if (hasTimer(profile.profile)) check();
-        else void timer.setEnabled(false).catch(() => undefined);
-      });
+      const unsubscribe = observeTimerCapability(timer, connection, account, check);
       let retrying = false;
       const syncStatus = engine.subscribe(() => {
         const { phase } = engine.getSnapshot();

@@ -73,6 +73,7 @@ export type RequestOptions = {
   timeoutMs?: number;
   maxResponseBytes?: number;
   beforeSend?: () => void | Promise<void>;
+  observeServerClock?: (date: number, reading: ClockReading) => void;
 };
 
 type InternalRequestOptions = RequestOptions & { pushWire?: { body?: string; signature?: string } };
@@ -653,6 +654,7 @@ export class ConnectionClient {
     if (response.status === 304) return { status: 304, etag, notModified: true };
     const data =
       asset?.kind === "binary" ? (response.asset as T) : method === "HEAD" || response.status === 204 || !response.body ? undefined : (json(response) as T);
+    if (options.observeServerClock) options.observeServerClock(Date.parse(response.headers.date ?? ""), this.deps.clock());
     return { status: response.status, etag, data, notModified: false };
   }
 

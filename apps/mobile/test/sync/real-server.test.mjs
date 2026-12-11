@@ -32,7 +32,7 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
 });
 
-async function fixture() {
+async function fixture({ legacyTimer = false } = {}) {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const instance = local.instances[0];
@@ -72,6 +72,11 @@ async function fixture() {
       const timerCommand = /\/personal\/timer\/(start|stop)$/.test(request.url);
       const response =
         timerCommand && rejectTimerBody ? await local.transport({ ...request, body: JSON.stringify({ invalid: true }) }) : await local.transport(request);
+      if (legacyTimer && response.status === 200 && request.url.endsWith("/api/mobile/discovery")) {
+        const descriptor = JSON.parse(response.body);
+        delete descriptor.operations.personal.timerSync;
+        return { ...response, body: JSON.stringify(descriptor) };
+      }
       if (timerCommand || request.url.endsWith(mobileApiPrefix + "/commands")) {
         const observed = { request: request.body, response: response.body };
         (timerCommand ? timerCalls : calls).push(observed);
@@ -863,7 +868,7 @@ async function openTimer(f, identity, services = {}, existing) {
 }
 
 it("shares an iPad start and a browser stop across an offline reconnect", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const { engine, controller, refresh } = await openTimer(f, identity);
   expect((await engine.sync()).phase).toBe("idle");
@@ -888,7 +893,7 @@ it("shares an iPad start and a browser stop across an offline reconnect", async 
 });
 
 it("recovers a locally applied start after termination and sends byte-for-byte retries for start and stop", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   let device = await openTimer(f, identity);
   await device.engine.sync();
@@ -927,7 +932,7 @@ it("recovers a locally applied start after termination and sends byte-for-byte r
 }, 25_000);
 
 it("adopts a conflict, drops the stale dependent write and preserves a completed focus phase", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   let now = Date.now();
   const delivered = [];
@@ -957,7 +962,7 @@ it("adopts a conflict, drops the stale dependent write and preserves a completed
 }, 20_000);
 
 it("stops a running Timer when discovery withdraws it and keeps the entry disabled until it returns", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const alerts = { scheduleTimerAlert: vi.fn(async () => {}), cancelTimerAlert: vi.fn(async () => {}), completeTimerAlert: vi.fn(async () => true) };
   const { engine, controller, refresh } = await openTimer(f, identity, { alerts });
@@ -986,7 +991,7 @@ it("stops a running Timer when discovery withdraws it and keeps the entry disabl
 });
 
 it("deduplicates completion through rescheduling, suspend, relaunch and adoption of the same running phase", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   let now = Date.now();
   const phaseEnded = vi.fn();
@@ -1033,7 +1038,7 @@ it("deduplicates completion through rescheduling, suspend, relaunch and adoption
 });
 
 it("P1 settles a disabled Timer refusal and still sends a later page rename", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const page = await f.browser.createPage(await f.browser.personalWorkspace(), "Before");
   const { engine, controller, refresh, replica } = await openTimer(f, identity);
@@ -1054,7 +1059,7 @@ it("P1 settles a disabled Timer refusal and still sends a later page rename", as
 }, 25_000);
 
 it("P2 advances a web break locally without writing a phase change", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const now = Date.now();
   const phaseEnded = vi.fn();
@@ -1075,7 +1080,7 @@ it("P2 advances a web break locally without writing a phase change", async () =>
 }, 25_000);
 
 it("P3 guards tracked sessions through stop, skip and the toggle used by keyboard and VoiceOver", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const { engine, controller, refresh } = await openTimer(f, identity);
   await engine.sync();
@@ -1094,7 +1099,7 @@ it("P3 guards tracked sessions through stop, skip and the toggle used by keyboar
 }, 25_000);
 
 it("P4 adopts a simultaneous manual phase change, clears review and sends the later page rename", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const page = await f.browser.createPage(await f.browser.personalWorkspace(), "Before");
   const now = Date.now();
@@ -1114,7 +1119,7 @@ it("P4 adopts a simultaneous manual phase change, clears review and sends the la
 }, 25_000);
 
 it("P5 skips past alert scheduling even when a server read completes in the background", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const now = Date.now();
   const alerts = { scheduleTimerAlert: vi.fn(async () => {}), cancelTimerAlert: vi.fn(async () => {}), completeTimerAlert: vi.fn(async () => true) };
@@ -1135,7 +1140,7 @@ it("P5 skips past alert scheduling even when a server read completes in the back
 }, 25_000);
 
 it("isolates a Timer start between two page renames and acknowledges all three", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const space = await f.browser.personalWorkspace();
   const before = await f.browser.createPage(space, "First original");
@@ -1167,7 +1172,7 @@ it("isolates a Timer start between two page renames and acknowledges all three",
 }, 20_000);
 
 it("Drops a Timer selected for dispatch if the replica removes it before marking it sent", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const { engine, controller, refresh, replica } = await openTimer(f, identity);
   await engine.sync();
@@ -1199,7 +1204,7 @@ it("Drops a Timer selected for dispatch if the replica removes it before marking
 it.each(["content", "lineage"])(
   "settles a Timer %s failure atomically without held work",
   async (failure) => {
-    const f = await fixture();
+    const f = await fixture({ legacyTimer: true });
     const identity = await f.signIn(f.instance.cookie);
     const { engine, controller, refresh, replica } = await openTimer(f, identity);
     await engine.sync();
@@ -1217,7 +1222,7 @@ it.each(["content", "lineage"])(
 );
 
 it("refuses generic resubmit of a legacy held Timer command", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const { engine, controller, refresh, replica } = await openTimer(f, identity);
   await engine.sync();
@@ -1232,7 +1237,7 @@ it("refuses generic resubmit of a legacy held Timer command", async () => {
 }, 25_000);
 
 it("scrubs the Timer projection and completions while recovery holds unrelated unsent work", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   const page = await f.browser.createPage(await f.browser.personalWorkspace(), "Before");
   const now = Date.now();
@@ -1251,7 +1256,7 @@ it("scrubs the Timer projection and completions while recovery holds unrelated u
 }, 20_000);
 
 it("sends pause as a server-accepted idle state and resumes the retained clock", async () => {
-  const f = await fixture();
+  const f = await fixture({ legacyTimer: true });
   const identity = await f.signIn(f.instance.cookie);
   let now = Date.now();
   const { engine, controller, refresh } = await openTimer(f, identity, { now: () => now });

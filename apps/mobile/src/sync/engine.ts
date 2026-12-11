@@ -7,7 +7,7 @@ import { queueInboxAction, readDownloadedReminders, readReminderInbox } from "..
 import { isCommentWrite, isPersonalCommand } from "./personal/commands";
 import { queueDiscussionIn, type DiscussionAction, type DiscussionAuthor } from "./personal/journal";
 import { PersonalReplica } from "./personal/replica";
-import { isTimerCommand } from "../plugins/timer/core/wire";
+import { isTimerCommand, type PlannedTimerDraft } from "../plugins/timer/core/wire";
 import { SharingCache } from "../sharing/cache";
 import { MOBILE_COMMAND_BATCH_MAX, type MobileCatalogEntry, type MobileCatalogWatermark } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
@@ -18,6 +18,8 @@ import {
   acknowledge,
   discardNotSent,
   enqueue,
+  enqueueIn,
+  newCommandId,
   notSent,
   notSentFilter,
   recoveryLocked,
@@ -103,6 +105,7 @@ export class SyncEngine {
   readonly sharing: SharingCache;
 
   getSnapshot = () => this.state;
+  personalDataAvailable = () => !this.frozen && !this.replica.restoredFromBackup;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     const detach = this.replica.subscribe(listener);
@@ -428,6 +431,26 @@ export class SyncEngine {
     return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
   }
 
+  enqueueTimer(
+    drafts: PlannedTimerDraft[],
+    context: CommandContext,
+    project: (tx: WriteTransaction, ids: string[]) => Task<void>,
+    guard: (tx: WriteTransaction) => Task<void>,
+  ) {
+    if (!this.personalDataAvailable()) return Promise.reject(new Error("Refresh the account before editing."));
+    const { replica, services } = this;
+    return replica.write(function* (tx) {
+      yield* guard(tx);
+      const ids: string[] = [];
+      for (const { local, ...draft } of drafts) {
+        const previous = ids.at(-1);
+        const command = previous ? { ...draft, dependsOn: [previous, ...draft.dependsOn] } : draft;
+        ids.push(yield* enqueueIn(tx, services, command, local ? { timer: local } : {}, context));
+      }
+      yield* project(tx, ids);
+    });
+  }
+
   async revisions(id: string) {
     if (this.frozen) throw new Error("Finish account recovery before loading revisions.");
     const session = await this.services.transport.session();
@@ -743,6 +766,7 @@ export class SyncEngine {
         }
         const observeTarget = async (entry: Entry) => {
           const id = targetId(entry.command);
+          if (entry.command.type === "timer.prefs.set") return this.personal?.currentTimerTarget(context);
           if (isPersonalCommand(entry.command)) {
             const pageId = entry.effect.personal?.pageId;
             return pageId ? this.personal?.currentTarget(id, pageId, context) : undefined;
@@ -775,7 +799,7 @@ export class SyncEngine {
                   session,
                 );
           if (!response) throw new ConnectionError("malformed");
-          await acknowledge(this.replica, batch, context, response, deferred, this.now());
+          await acknowledge(this.replica, batch, context, response, deferred, this.now(), () => newCommandId(this.services));
           pulledAfterSend = false;
         } catch (error) {
           if (!(error instanceof ConnectionError)) throw error;

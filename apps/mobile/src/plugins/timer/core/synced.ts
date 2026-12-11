@@ -1,0 +1,158 @@
+import {
+  advance,
+  durationLimits,
+  followsUpdatedDurations,
+  pause,
+  resume,
+  skip,
+  start,
+  stop,
+  transitionTime,
+  type Durations,
+  type TimerMode,
+  type TimerState,
+} from "./clock";
+import { collectCompletions, type TimerSnapshot } from "./store";
+import { mergeLegacyPatch, mergeTimerPrefs } from "./preferences";
+import type { PlannedTimerDraft, TimerPreferencesPatch } from "./wire";
+
+export type TimerAction =
+  | "toggle"
+  | "stop"
+  | "skip"
+  | { mode: TimerMode }
+  | { duration: keyof Durations; minutes: number }
+  | { autoStart: "autoStartBreaks" | "autoStartFocus"; enabled: boolean };
+
+export function planSyncedTimer(current: TimerSnapshot, now: number, action?: TimerAction) {
+  const { state: before, server, sync } = current;
+  if (!server || !sync) return;
+  const moved = advance(before, now, current.prefs);
+  const drafts: PlannedTimerDraft[] = [];
+  const manual = typeof action === "string";
+  let state = manual && current.phaseBase ? current.phaseBase : before;
+  let prefs = current.prefs;
+
+  function write(next: TimerState) {
+    const baseRev = state.rev;
+    drafts.push({
+      type: next.status === "running" ? "timer.start" : "timer.stop",
+      base: {},
+      dependsOn: [],
+      payload: { id: "", input: { baseRev, state: next } },
+    });
+    state = { ...next, rev: baseRev + 1 };
+  }
+  function transition(at: number) {
+    const baseRev = state.rev;
+    const { at: instant, interval } = transitionTime(state, at);
+    if (state.status === "running") {
+      drafts.push({
+        type: "timer.pause",
+        base: {},
+        dependsOn: [],
+        payload: { id: "", input: { baseRev, runningMs: interval } },
+        local: { intent: { sessionStart: state.sessionStart, phase: state.phase, round: state.round } },
+      });
+      state = { ...pause(state, instant), rev: baseRev + 1 };
+    } else {
+      drafts.push({
+        type: "timer.resume",
+        base: {},
+        dependsOn: [],
+        payload: { id: "", input: { baseRev, pausedMs: interval } },
+        local: { intent: { sessionStart: state.sessionStart, phase: state.phase, round: state.round } },
+      });
+      state = { ...resume(state, instant), rev: baseRev + 1 };
+    }
+  }
+  function moveTo(next: TimerState) {
+    if (next === state) return;
+    if (next.status === "paused") {
+      // The state route accepts a running phase. At a waiting boundary its pause starts at zero.
+      const at = next.pausedAt!;
+      write({ ...next, status: "running", runningSince: at, phaseStartedAt: at, pausedAt: null });
+      transition(at);
+    } else write(next);
+  }
+
+  const tracked = Boolean(server.trackerId && (server.status !== "idle" || before.status !== "idle"));
+  if (tracked || !manual) state = moved.state;
+  else moveTo(moved.state);
+
+  if (action === "toggle") {
+    if (!tracked && before.status === "idle") write(start(state, now));
+    else if (
+      state.status !== "idle" &&
+      (before.status === "paused" || state.status === "running") &&
+      (!tracked || (state === before && state.phase === server.phase && state.round === server.round && state.sessionStart === server.sessionStart))
+    ) {
+      if (current.legacyPaused && current.server?.status === "idle" && before.status === "paused") write(resume(state, now));
+      else transition(now);
+    }
+  } else if (action === "stop" && !tracked) {
+    moveTo(stop(state, now));
+  } else if (action === "skip" && !tracked && moved.state === before) {
+    moveTo(skip(state, now, prefs));
+  }
+
+  const upgrade = current.upgradePatch && !current.pending.length ? mergeLegacyPatch(current.upgradePatch, sync.prefs) : undefined;
+  let patch: TimerPreferencesPatch | undefined;
+  if (action && typeof action === "object") {
+    if ("autoStart" in action && prefs[action.autoStart] !== action.enabled) patch = { [action.autoStart]: action.enabled };
+    if (state.status === "idle" && "mode" in action && state.mode !== action.mode) state = { ...state, mode: action.mode };
+    if (
+      state.status === "idle" &&
+      "duration" in action &&
+      Number.isInteger(action.minutes) &&
+      action.minutes >= 1 &&
+      action.minutes <= durationLimits[action.duration] &&
+      prefs.durations[action.duration] !== action.minutes
+    ) {
+      patch = { durations: { [action.duration]: action.minutes } };
+    }
+  }
+
+  if (upgrade?.patch)
+    patch = {
+      ...upgrade.patch,
+      ...patch,
+      ...((upgrade.patch.durations || patch?.durations) && { durations: { ...upgrade.patch.durations, ...patch?.durations } }),
+    };
+  if (patch) {
+    const nextPrefs = mergeTimerPrefs(prefs, patch);
+    if (followsUpdatedDurations(state, prefs.durations, nextPrefs.durations)) {
+      // Revision zero is the default projection. The server has no saved idle row to rewrite.
+      state = { ...state, durations: nextPrefs.durations, rev: state.rev ? state.rev + 1 : 0 };
+    } else if (current.legacyPaused && !drafts.length && followsUpdatedDurations(server, prefs.durations, nextPrefs.durations)) {
+      state = { ...state, rev: state.rev + 1 };
+    }
+    drafts.push({
+      type: "timer.prefs.set",
+      base: { prefs: current.pendingPrefs ? { commandId: current.pendingPrefs } : sync.prefsRevision },
+      dependsOn: current.pendingPrefs ? [current.pendingPrefs] : [],
+      payload: { id: "timer", input: patch },
+      local: { prefsBase: prefs },
+    });
+    prefs = nextPrefs;
+  }
+
+  if (state === before && !patch && !drafts.length && !upgrade) return;
+  const first = drafts[0];
+  const previous = current.pending.at(-1);
+  if (first && previous && !first.dependsOn.includes(previous)) first.dependsOn.push(previous);
+  const completed = collectCompletions(current, moved.events);
+  const phaseBase = !tracked && !manual && moved.state !== before ? (current.phaseBase ?? before) : manual && !tracked ? undefined : current.phaseBase;
+  return {
+    drafts,
+    next: {
+      ...completed,
+      state,
+      prefs,
+      phaseBase,
+      upgradePatch: upgrade ? undefined : current.upgradePatch,
+      legacyPaused: manual && drafts.length ? undefined : current.legacyPaused,
+      notice: upgrade?.overlap ? "conflict" : action ? undefined : current.notice,
+    },
+  };
+}

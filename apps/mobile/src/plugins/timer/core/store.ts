@@ -1,7 +1,22 @@
 import type { MobileCommandOutcome } from "../../../reuse/contracts";
+import { mobileTimerPreferences, type MobilePersonalFrame } from "../../../reuse/personal";
 import type { ReadTransaction, Task, WriteTransaction } from "../../../storage";
-import { advance, defaults, initialState, reset, type Durations, type TimerAlert, type TimerPreferences, type TimerState } from "./clock";
-import { readTimerState } from "./wire";
+import type { CommandContext } from "../../../sync/types";
+import {
+  advance,
+  defaults,
+  followsUpdatedDurations,
+  initialState,
+  reset,
+  timerAnchor,
+  type Durations,
+  type TimerAlert,
+  type TimerObservation,
+  type TimerPreferences,
+  type TimerState,
+} from "./clock";
+import { legacyTimerPatch, patchesUnchanged } from "./preferences";
+import { readTimerState, type TimerCommand, type TimerEffect, type TimerPreferencesPatch } from "./wire";
 
 export type TimerNotice = "disabled" | "conflict" | "updated" | "saveError" | "permissionRefused";
 export type TimerSnapshot = {
@@ -11,6 +26,13 @@ export type TimerSnapshot = {
   prefs: TimerPreferences;
   pending: string[];
   durations: Partial<Durations>;
+  synced?: boolean;
+  sync?: { context: CommandContext; clock: TimerObservation; prefs: TimerPreferences; prefsRevision: string };
+  pendingPrefs?: string;
+  awaitingFrame?: boolean;
+  phaseBase?: TimerState;
+  legacyPaused?: boolean;
+  upgradePatch?: TimerPreferencesPatch;
   disabledSession?: number;
   notice?: TimerNotice;
   completions: TimerAlert[];
@@ -60,11 +82,208 @@ export function* discardTimerTail(tx: WriteTransaction, ids: string[]): Task<voi
   ]);
 }
 
-export function* receiveTimerOutcome(tx: WriteTransaction, id: string, now: number, outcome?: MobileCommandOutcome): Task<void> {
+function* holdTimerTail(tx: WriteTransaction, ids: string[], reason: string): Task<void> {
+  if (!ids.length) return;
+  yield* tx.run(
+    { table: "sync_outbox" },
+    "UPDATE sync_outbox SET state = 'not_sent', reason = ?, receipt_visible = 0 WHERE id IN (SELECT value FROM json_each(?)) AND state IN ('queued', 'sent')",
+    [reason, JSON.stringify(ids)],
+  );
+}
+
+export function* changeTimerCapability(tx: WriteTransaction, current: TimerSnapshot, enabled: boolean, synced: boolean, source?: "controller"): Task<void> {
+  if (current.enabled === enabled && Boolean(current.synced) === synced) return;
+  if (enabled && synced && current.enabled && !current.synced) {
+    yield* saveTimer(tx, { ...current, synced: true, upgradePatch: legacyTimerPatch(current.prefs, current.durations) }, source);
+    return;
+  }
+  if (current.synced || synced) yield* holdTimerTail(tx, current.pending, "timer_unavailable");
+  else if (!enabled) yield* discardTimerTail(tx, current.pending);
+  yield* saveTimer(
+    tx,
+    {
+      ...current,
+      enabled,
+      synced,
+      sync: undefined,
+      pending: [],
+      pendingPrefs: undefined,
+      awaitingFrame: undefined,
+      phaseBase: undefined,
+      legacyPaused: undefined,
+      upgradePatch: undefined,
+      state: synced || current.synced ? initialState() : reset(current.state, 0),
+      prefs: synced || current.synced ? defaults : current.prefs,
+      durations: synced || current.synced ? {} : current.durations,
+      server: null,
+      disabledSession:
+        synced || current.synced
+          ? undefined
+          : enabled
+            ? current.disabledSession
+            : (current.state.sessionStart ?? current.server?.sessionStart ?? current.disabledSession),
+      signal: null,
+      notice: !enabled && (current.state.status !== "idle" || current.notice === "permissionRefused") ? "disabled" : current.notice,
+    },
+    source,
+  );
+}
+
+export function* fenceTimer(tx: WriteTransaction): Task<void> {
+  const current = yield* readTimer(tx);
+  if (!current.synced) return;
+  yield* saveTimer(tx, { ...emptyTimer, enabled: current.enabled, synced: true, scheduled: current.scheduled, completions: current.completions });
+}
+
+type TimerFrame = Extract<MobilePersonalFrame, { kind: "timer" }>;
+
+export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, context: CommandContext, clock: TimerObservation): Task<void> {
+  let current = yield* readTimer(tx);
+  if (!current.synced) {
+    yield* changeTimerCapability(tx, current, true, true);
+    current = yield* readTimer(tx);
+  }
+  const server = readTimerState(frame.value.state);
+  const { prefs } = frame.value;
+  const prefsRevision = frame.target.fields.prefs?.revision;
+  if (!prefsRevision) throw new Error("Missing Timer preference revision.");
+  const previous = current.sync;
+  const sameState =
+    current.server?.rev === server.rev &&
+    current.server.writeId === server.writeId &&
+    (server.rev !== 0 || !followsUpdatedDurations(server, server.durations, current.server.durations));
+  const sameClock = previous && previous.clock.bootId === clock.bootId && previous.clock.elapsedMs <= clock.elapsedMs;
+  if (sameState && sameClock && previous.prefsRevision === prefsRevision && !current.awaitingFrame) return;
+  const observedClock = server.status === "idle" ? clock : { ...clock, serverMs: Math.max(clock.serverMs, timerAnchor(server)) };
+  const sync = { context, prefs, prefsRevision, clock: sameState && sameClock ? previous.clock : observedClock };
+  if (current.pending.length) {
+    yield* saveTimer(tx, { ...current, server, sync });
+    return;
+  }
+  // A browser may publish the next phase before our own deadline callback.
+  const moved = advance(current.state, server.updatedAt, current.prefs);
+  const reached =
+    moved.state !== current.state &&
+    moved.state.sessionStart === server.sessionStart &&
+    moved.state.phase === server.phase &&
+    moved.state.round === server.round &&
+    (server.status === "idle" ? moved.state.updatedAt === server.updatedAt : moved.state.status !== "idle");
+  const completed = reached ? collectCompletions(current, moved.events) : current;
+  const mode =
+    current.server?.status === "idle" && current.state.status === "idle" && current.state.mode !== current.server.mode ? current.state.mode : server.mode;
+  const keepClock = sameState && (!current.awaitingFrame || !!current.phaseBase || current.legacyPaused);
+  const legacyPaused =
+    server.status === "idle" &&
+    current.state.status === "paused" &&
+    ((sameState && (current.upgradePatch !== undefined || current.legacyPaused)) ||
+      (current.legacyPaused && current.awaitingFrame && server.rev === current.state.rev && server.mode === current.server?.mode));
+  const state = legacyPaused
+    ? { ...current.state, rev: server.rev, writeId: server.writeId }
+    : keepClock
+      ? current.state
+      : server.status === "idle"
+        ? { ...server, mode }
+        : server;
+  yield* saveTimer(tx, {
+    ...completed,
+    enabled: true,
+    synced: true,
+    state,
+    server,
+    prefs,
+    sync,
+    phaseBase: keepClock ? current.phaseBase : undefined,
+    legacyPaused,
+    awaitingFrame: undefined,
+    notice: current.notice === "permissionRefused" ? "saveError" : current.notice,
+  });
+}
+
+export function* reviewTimerConflict(
+  tx: WriteTransaction,
+  id: string,
+  command: TimerCommand,
+  effect: TimerEffect | undefined,
+  outcome: Extract<MobileCommandOutcome, { outcome: "conflicted" }>,
+): Task<{ prefs: TimerPreferences; revision: string } | "satisfied" | undefined> {
+  const current = yield* readTimer(tx);
+  if (command.type === "timer.prefs.set") {
+    const observed = outcome.current.fields.prefs;
+    const base = effect?.prefsBase ?? current.sync?.prefs;
+    if (!observed || !base) return;
+    const prefs = mobileTimerPreferences.parse(observed.value);
+    if (patchesUnchanged(command.payload.input, base, prefs)) return { prefs, revision: observed.revision };
+  }
+  if (command.type === "timer.pause" || command.type === "timer.resume") {
+    const field = outcome.current.fields.state;
+    const intent = effect?.intent ?? (current.pending.length === 1 && current.pending[0] === id ? current.state : undefined);
+    if (!intent || !field) return;
+    const state = readTimerState(field.value);
+    if (
+      state.status !== (command.type === "timer.pause" ? "paused" : "running") ||
+      state.sessionStart !== intent.sessionStart ||
+      state.phase !== intent.phase ||
+      state.round !== intent.round
+    )
+      return;
+    if (current.pending.includes(id)) yield* receiveSyncedOutcome(tx, current, id, outcome, true);
+    return "satisfied";
+  }
+}
+
+function* receiveSyncedOutcome(tx: WriteTransaction, current: TimerSnapshot, id: string, outcome?: MobileCommandOutcome, satisfied = false): Task<void> {
+  const applied = outcome?.outcome === "applied";
+  const fields = applied ? outcome.target.fields : outcome?.outcome === "conflicted" ? outcome.current.fields : undefined;
+  const state = fields?.state ? readTimerState(fields.state.value) : undefined;
+  const server = state && state.rev >= (current.server?.rev ?? 0) ? state : current.server;
+  let sync = current.sync;
+  if (sync && fields?.prefs) sync = { ...sync, prefs: mobileTimerPreferences.parse(fields.prefs.value), prefsRevision: fields.prefs.revision };
+  const pending = current.pending.filter((candidate) => candidate !== id);
+  if (applied) {
+    if (!fields?.state && !fields?.prefs) throw new Error("Missing Timer command target.");
+    yield* saveTimer(tx, {
+      ...current,
+      server,
+      sync,
+      pending,
+      pendingPrefs: current.pendingPrefs === id ? undefined : current.pendingPrefs,
+      awaitingFrame: true,
+      state: pending.length || !state || current.phaseBase ? current.state : server!,
+      phaseBase: !pending.length && state && current.phaseBase ? state : current.phaseBase,
+      prefs: pending.length ? current.prefs : (sync?.prefs ?? current.prefs),
+    });
+    return;
+  }
+  yield* holdTimerTail(tx, pending, "dependency_failed");
+  yield* saveTimer(tx, {
+    ...current,
+    server,
+    sync,
+    pending: [],
+    pendingPrefs: undefined,
+    phaseBase: undefined,
+    legacyPaused: undefined,
+    state: server ?? initialState(),
+    prefs: sync?.prefs ?? defaults,
+    notice: satisfied
+      ? undefined
+      : outcome?.outcome === "conflicted"
+        ? "conflict"
+        : outcome?.outcome === "refused" && outcome.reason === "no_permission"
+          ? "permissionRefused"
+          : "saveError",
+  });
+}
+
+export function* receiveTimerOutcome(tx: WriteTransaction, id: string, now: number, outcome?: MobileCommandOutcome, syncedCommand = false): Task<void> {
+  const current = yield* readTimer(tx);
+  if ((current.synced && current.upgradePatch === undefined) || syncedCommand) {
+    if (current.enabled && current.pending.includes(id)) yield* receiveSyncedOutcome(tx, current, id, outcome);
+    return;
+  }
   if (outcome?.outcome !== "applied") {
     yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE id = ?", [id]);
   }
-  const current = yield* readTimer(tx);
   if (!current.enabled || !current.pending.includes(id)) return;
   const field = outcome?.outcome === "applied" ? outcome.target.fields.state : outcome?.outcome === "conflicted" ? outcome.current.fields.state : undefined;
   const server = field ? readTimerState(field.value) : current.server;

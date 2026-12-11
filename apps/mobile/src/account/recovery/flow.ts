@@ -108,7 +108,6 @@ export class AccountRecovery {
       await this.begin(intent.reason, replica);
       await replica.write(function* (tx) {
         yield* purgeReplicaDerivedData(tx);
-        yield* tx.run({ table: "timer_snapshot" }, "DELETE FROM timer_snapshot");
         yield* tx.run({ table: "sync_catalog" }, "DELETE FROM sync_catalog");
         yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
         yield* scrubPersonal(tx);

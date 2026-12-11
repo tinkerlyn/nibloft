@@ -3,6 +3,7 @@ import type { ConnectionClient, RequestOptions } from "../connection/client";
 import { mobileApiPrefix } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
 import type { AccountIdentity } from "../connection/types";
+import { timerRoutes } from "../plugins/timer/core/wire";
 import { personalTransport } from "./personal/wire";
 import type { SyncTransport } from "./types";
 import type { MobileDeviceCommand } from "../reuse/contracts";
@@ -38,14 +39,17 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           .profiles.find(({ profile }) => profile.issuer === identity.issuer && profile.instanceId === identity.instanceId)?.profile.descriptor
           .operations.personal;
         return {
-          stream: !!(operations?.comments || operations?.tasks || operations?.reminders || operations?.notifications),
+          stream: !!(operations?.comments || operations?.tasks || operations?.reminders || operations?.notifications || operations?.timerSync),
           pages: !!operations?.commentPages,
           comments: !!operations?.comments,
           commentWrites: operations?.commentWrites === true && operations.comments === true && operations.commentPages === true,
           reminders: operations?.reminders,
           notifications: operations?.notifications,
+          timer: operations && (operations.timer === true || operations.timerSync === true),
+          timerSync: operations && operations.timerSync === true,
         };
       },
+      () => connection.checkServerProfile(identity),
     ),
     async session() {
       const account = await connection.pinAccount(identity);
@@ -64,7 +68,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     commands,
     sidebarCommands: commands,
     async timerCommand(input, session) {
-      const operation = input.command.type === "timer.start" ? "start" : "stop";
+      const operation = timerRoutes[input.command.type];
       return mobileCommandResultsSchema.parse(await request(pinned(session), "/personal/timer/" + operation, { method: "POST", body: input }));
     },
     async revisions(id, session) {

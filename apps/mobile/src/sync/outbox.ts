@@ -1,6 +1,7 @@
-import { receiveTimerOutcome } from "../plugins/timer/core/store";
-import { isTimerCommand, parseTimerCommand } from "../plugins/timer/core/wire";
-import { mobilePersonalCommandSchema } from "../reuse/personal";
+import { receiveTimerOutcome, reviewTimerConflict } from "../plugins/timer/core/store";
+import { patchesUnchanged } from "../plugins/timer/core/preferences";
+import { isTimerCommand, parseTimerCommand, usesTimerSync } from "../plugins/timer/core/wire";
+import { mobilePersonalCommandSchema, mobileTimerPreferences } from "../reuse/personal";
 import { isCommentWrite, isDiscussionCommand, isPersonalCommand } from "./personal/commands";
 import { hasCommentHead, readCommentHead } from "./personal/store";
 import { isInboxCommand } from "../reminders/model";
@@ -301,6 +302,9 @@ async function canReplay(
     }
     case "timer.start":
     case "timer.stop":
+    case "timer.pause":
+    case "timer.resume":
+    case "timer.prefs.set":
     case "preferences.set":
       return true;
     case "history.restore":
@@ -374,6 +378,7 @@ export function rowAccessProbe(transport: SyncTransport, context: CommandContext
 }
 
 const commandTime = (id: string) => Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+const revisionBody = (token: string) => token.slice(0, token.lastIndexOf("."));
 
 function sameContext(proof: CommandContext, context: CommandContext) {
   return proof.session === context.session && proof.generation === context.generation;
@@ -444,20 +449,20 @@ export async function planBatch(
   replans = 0,
 ): Promise<Dispatch[]> {
   const now = (services.now ?? Date.now)();
-  const { entries, frames, proofs } = await replica.readSnapshot(function* (tx) {
+  const { entries, frames, generationProofs } = await replica.readSnapshot(function* (tx) {
     yield* assertEditable(tx);
     return {
       entries: yield* readOutbox(tx),
       frames: new Map((yield* readFrames(tx)).map((frame) => [frameKey(frame), frame])),
-      proofs: new Map(
-        (yield* tx.all<CommandProof>("SELECT * FROM sync_command_proofs WHERE generation = ? AND session = ? AND expires_at > ?", [
+      generationProofs: new Map(
+        (yield* tx.all<CommandProof>("SELECT * FROM sync_command_proofs WHERE generation = ? AND expires_at > ?", [
           context.generation,
-          context.session,
           now,
         ])).map((proof) => [proof.id, proof]),
       ),
     };
   });
+  const proofs = new Map([...generationProofs].filter(([, proof]) => proof.session === context.session));
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const batch: Dispatch[] = [];
   const selected = new Map<string, Dispatch>();
@@ -505,7 +510,14 @@ export async function planBatch(
     // Timer routes take single commands. Settle an earlier refusal before sending its dependent edit.
     const timer = isTimerCommand(command);
     if (timer && batch.length) break;
-    const dependencies = command.dependsOn;
+    const knownUnapplied =
+      entry.state === "queued" || entry.receipt?.outcome === "blocked" || (entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew");
+    const timerCanRebind = timer && knownUnapplied && entry.generation === context.generation;
+    // Earlier accepted Timer actions already affected the state's base revision. Their
+    // session-local proof IDs are unnecessary on the new wire and would be blocked there.
+    const dependencies = lineageChanged && timerCanRebind
+      ? command.dependsOn.filter((id) => generationProofs.get(id)?.session !== entry.session)
+      : command.dependsOn;
     if (
       dependencies.some(
         (dependency) => !proofs.has(dependency) && (!byId.has(dependency) || byId.get(dependency)?.state === "not_sent" || rejected.has(dependency)),
@@ -520,12 +532,15 @@ export async function planBatch(
       rejected.set(id, inbox ? "inbox_unavailable" : entry.state === "sent" && !entry.receipt ? "comment_delivery_unconfirmed" : "comments_unavailable");
       continue;
     }
+    if (timer && (personalSupport?.timer === false || (personalSupport?.timerSync === false && usesTimerSync(command)))) {
+      rejected.set(id, "timer_unavailable");
+      continue;
+    }
 
-    const knownUnapplied =
-      entry.state === "queued" || entry.receipt?.outcome === "blocked" || (entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew");
     const safeToRebind =
       !Object.values(command.base).some((base) => typeof base === "string") &&
       (rebindComment ||
+        timerCanRebind ||
         creation(command) ||
         (command.type === "comment.reply" && entry.generation === context.generation) ||
         (knownUnapplied && dependencies.length > 0 && (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells")));
@@ -551,7 +566,21 @@ export async function planBatch(
     // A server command batch is scoped to one route.
     if (batch.length && isPersonalCommand(batch[0]!.command) !== isPersonalCommand(command)) break;
 
-    let rebased = entry;
+    // S14 keeps account-scoped receipts for these writes. A root command with a
+    // lost reply can recover it under a new session using the original bytes.
+    const recoverTimer =
+      entry.generation === context.generation &&
+      entry.session !== context.session &&
+      entry.state === "sent" &&
+      !entry.receipt &&
+      dependencies.length === 0 &&
+      timer &&
+      usesTimerSync(command)
+        ? entry.wire_command
+        : null;
+    let rebased = dependencies.length !== command.dependsOn.length
+      ? { ...entry, command: { ...command, dependsOn: dependencies }, wire_command: null }
+      : entry;
     if (entry.effect.personal?.replyId) continue; // The prerequisite receipt replaces the provisional ID in this queued command.
     if (command.type === "comment.edit" && entry.effect.personal?.awaitBody !== undefined) {
       // Creation and reply receipts describe the thread. Their command IDs are
@@ -575,7 +604,17 @@ export async function planBatch(
       }
       rebased = { ...entry, command: { ...command, base: { body: base } } };
     }
-    if (lineageChanged && !safeToRebind) {
+    if (lineageChanged && timerCanRebind && command.type === "timer.prefs.set" &&
+      (typeof command.base.prefs === "string" || (command.base.prefs && !dependencies.includes(command.base.prefs.commandId)))) {
+      const observedPrefs = (await observeTarget(entry))?.fields.prefs;
+      const base = entry.effect.timer?.prefsBase;
+      const signed = typeof command.base.prefs === "string" && observedPrefs && revisionBody(command.base.prefs) === revisionBody(observedPrefs.revision);
+      if (!observedPrefs || (!signed && (!base || !patchesUnchanged(command.payload.input, base, mobileTimerPreferences.parse(observedPrefs.value))))) {
+        rejected.set(id, "edit_base_requires_review");
+        continue;
+      }
+      rebased = { ...entry, command: { ...command, dependsOn: dependencies, base: { prefs: observedPrefs.revision } }, wire_command: null };
+    } else if (lineageChanged && !safeToRebind && !recoverTimer) {
       const comparison = compareEdit(command, entry.base_values, {});
       const fields = Object.keys(comparison);
       const target = fields.length && (!isPersonalCommand(command) || entry.generation === context.generation) ? await observeTarget(entry) : undefined;
@@ -604,9 +643,8 @@ export async function planBatch(
           if (typeof before !== "string" || !live) return false;
           // The signed body includes the field clock, target birth stamp and value hash.
           // Match it exactly when the original delivery was uncertain.
-          const body = (token: string) => token.slice(0, token.lastIndexOf("."));
           return (
-            body(before) === body(live.revision) ||
+            revisionBody(before) === revisionBody(live.revision) ||
             (knownUnapplied &&
               before.split(".")[1] === live.revision.split(".")[1] &&
               Object.hasOwn(entry.base_values, field) &&
@@ -674,8 +712,8 @@ export async function planBatch(
       continue;
     }
 
-    const resolved = resolveCommand(rebased, context, selected, proofs, newId, now);
-    const wire = resolved && lineageChanged && rebased !== entry ? withCommandId(resolved, newId()) : resolved;
+    const resolved = recoverTimer ?? resolveCommand(rebased, context, selected, proofs, newId, now);
+    const wire = resolved && rebased !== entry && lineageChanged ? withCommandId(resolved, newId()) : resolved;
     if (!wire) {
       rejected.set(id, "edit_base_requires_review");
       continue;
@@ -736,13 +774,14 @@ export async function planBatch(
           JSON.stringify({ id, outcome: "conflicted", current: conflict }),
           id,
         ]);
-      if (isTimerCommand(byId.get(id)!.command)) yield* receiveTimerOutcome(tx, id, now);
+      const { command } = byId.get(id)!;
+      if (isTimerCommand(command)) yield* receiveTimerOutcome(tx, id, now, undefined, usesTimerSync(command));
     }
     for (const { entry, command } of batch) {
       const replaced = command.id !== (entry.wire_command?.id ?? entry.id);
       const result = yield* tx.run(
         change,
-        "UPDATE sync_outbox SET state = 'sent', generation = ?, session = ?, wire_command = ?, reason = ?, receipt = ?, base_values = ? WHERE id = ?",
+        "UPDATE sync_outbox SET state = 'sent', generation = ?, session = ?, wire_command = ?, reason = ?, receipt = ?, base_values = ? WHERE id = ? AND state = ?",
         [
           context.generation,
           context.session,
@@ -751,6 +790,7 @@ export async function planBatch(
           replaced || !entry.receipt ? null : JSON.stringify(entry.receipt),
           JSON.stringify(boundBases.get(entry.id) ?? entry.base_values),
           entry.id,
+          entry.state,
         ],
       );
       if (!result.changes) cancelled.add(entry.id);
@@ -780,6 +820,7 @@ export async function acknowledge(
   response: { incarnation: string; outcomes: MobileCommandOutcome[] },
   deferred: Set<string>,
   now: number,
+  newId?: () => string,
 ): Promise<void> {
   if (
     response.incarnation !== context.generation ||
@@ -824,6 +865,22 @@ export async function acknowledge(
         continue;
       }
 
+      if (outcome.outcome === "conflicted" && isTimerCommand(dispatch.command)) {
+        const decision = yield* reviewTimerConflict(tx, id, dispatch.command, dispatch.entry.effect.timer, outcome);
+        if (decision === "satisfied") {
+          yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ?", [id]);
+          continue;
+        }
+        if (decision && newId) {
+          const command = { ...dispatch.entry.command, id: newId(), base: { prefs: decision.revision } };
+          const effect = { ...dispatch.entry.effect, timer: { prefsBase: decision.prefs } };
+          yield* tx.run(change,
+            "UPDATE sync_outbox SET command = ?, effect = ?, state = 'queued', wire_command = NULL, reason = NULL, receipt = NULL, receipt_visible = 0 WHERE id = ? AND state = 'sent'",
+            [JSON.stringify(command), JSON.stringify(effect), id],
+          );
+          continue;
+        }
+      }
       const applied = outcome.outcome === "applied" || Boolean(adopted);
       const reason = applied ? null : outcome.outcome === "conflicted" ? "conflicted" : "reason" in outcome ? outcome.reason : null;
       if (dispatch.command.type === "comment.delete" && (applied || reason === "target_deleted")) {
@@ -841,7 +898,7 @@ export async function acknowledge(
         visible ? 1 : 0,
         id,
       ]);
-      if (isTimerCommand(dispatch.command)) yield* receiveTimerOutcome(tx, id, now, outcome);
+      if (isTimerCommand(dispatch.command)) yield* receiveTimerOutcome(tx, id, now, outcome, usesTimerSync(dispatch.command));
       if (applied) {
         const commentId = dispatch.command.type === "comment.reply" && outcome.outcome === "applied" ? outcome.target.fields.commentId?.value : undefined;
         if (typeof commentId === "string") {
@@ -872,7 +929,7 @@ export async function acknowledge(
 export async function reportContentFailure(replica: Replica, { entry }: Dispatch, reason: string, now: number) {
   await replica.write(function* (tx) {
     yield* report(tx, entry.id, reason, entry.command);
-    if (isTimerCommand(entry.command)) yield* receiveTimerOutcome(tx, entry.id, now);
+    if (isTimerCommand(entry.command)) yield* receiveTimerOutcome(tx, entry.id, now, undefined, usesTimerSync(entry.command));
   });
 }
 
