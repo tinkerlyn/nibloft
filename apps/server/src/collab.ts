@@ -2,7 +2,7 @@ import { assertDocumentBody, isTypedPage } from "./page-types.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
 import type {} from "@fastify/websocket";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import type { WebSocket } from "ws";
 import { atLeast, prosemirrorToText, type ProseMirrorNode } from "@nibloft/shared";
@@ -13,6 +13,7 @@ import { guestsAllowed, isGuest } from "./guests.js";
 import { getPageRole } from "./permissions.js";
 import { recordSnapshot } from "./history.js";
 import { syncReminders } from "./reminders.js";
+import { preserveMentionExcerpts } from "./mentions.js";
 import { isLocked } from "./locks.js";
 import { listDescendants } from "./pages.js";
 import { writeWithButtonVersions } from "./mobile/parity/actions/block-versions.js";
@@ -116,6 +117,7 @@ export function saveDocumentContent(
   stamp: Pick<Partial<typeof pages.$inferInsert>, "updatedAt" | "updatedBy"> = {},
 ) {
   writeWithButtonVersions(db, pageId, json, (tx) => {
+    preserveMentionExcerpts(tx, pageId);
     tx.update(pages).set({ contentState: state, contentJson: json, contentText: text, ...stamp }).where(eq(pages.id, pageId)).run();
   });
 }
@@ -506,4 +508,13 @@ export function readContent(collab: Pick<Collab, "documents"> | null, db: DbLike
   if (live) return yDocToProsemirrorJSON(live);
   const row = db.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
   return (row?.json as ProseMirrorNode | null) ?? { type: "doc", content: [] };
+}
+
+/** Stored bodies for a projection of several pages. */
+export function readStoredContents(db: DbLike, ids: Iterable<string>): Map<string, ProseMirrorNode | null> {
+  const keys = [...new Set(ids)];
+  if (!keys.length) return new Map();
+  return new Map(db.select({ id: pages.id, json: pages.contentJson }).from(pages)
+    .where(sql`${pages.id} IN (SELECT value FROM json_each(${JSON.stringify(keys)}))`)
+    .all().map(({ id, json }) => [id, json as ProseMirrorNode | null]));
 }

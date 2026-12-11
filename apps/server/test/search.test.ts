@@ -57,6 +57,34 @@ describe("search", () => {
     expect((await new Client(app).get("/api/search?q=budget")).statusCode).toBe(401);
   });
 
+  it("search highlights only readable references and filters out matches supplied by private titles", async () => {
+    const ws = await boris.personalWorkspace();
+    const page = await boris.createPage(ws, "Schedule");
+    const privatePage = await boris.createPage(ws, "Solstice Notes");
+    const shared = await boris.createPage(ws, "Agenda", page);
+    const paragraph = {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "Réunion: " },
+        { type: "pageLink", attrs: { pageId: privatePage, title: "Solstice Notes" } },
+        { type: "text", text: " / " },
+        { type: "pageLink", attrs: { pageId: shared, title: "Agenda" } },
+      ],
+    };
+    const written = await boris.put(`/api/pages/${page}/content`, { content: { type: "doc", content: [paragraph] } });
+    expect(written.statusCode, written.body).toBe(200);
+    expect((await boris.put(`/api/pages/${page}/shares`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(200);
+
+    expect(await search(alice, "reunio")).toEqual([expect.objectContaining({ id: page, snippet: "\u0001Réunion\u0002:   / Agenda", match: "content" })]);
+    expect(await search(alice, "réunion solstice")).toEqual([]);
+    const filtered = (await alice.get(`/api/search?kind=page&workspaceId=${ws}`)).json().results;
+    expect(filtered).toContainEqual(expect.objectContaining({ id: page, snippet: "Réunion: / Agenda" }));
+    expect(await search(boris, "réunion solstice")).toEqual([expect.objectContaining({ id: page, snippet: expect.stringContaining("Solstice") })]);
+
+    expect((await boris.put(`/api/pages/${privatePage}/shares`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(200);
+    expect(await search(alice, "réunion solstice")).toEqual([expect.objectContaining({ id: page, snippet: expect.stringContaining("Solstice") })]);
+  });
+
   it("turns the input into a safe query", () => {
     expect(ftsQuery("Café  au lait")).toBe('"Café" "au" "lait"*');
     expect(ftsQuery('a" OR b')).toBe('"a" "OR" "b"*');

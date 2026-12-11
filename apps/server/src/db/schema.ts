@@ -14,6 +14,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
 import type { CoverCredit } from "@nibloft/shared";
+import type { ProseMirrorNode } from "../collab.js";
 
 const createdAt = () =>
   integer("created_at", { mode: "timestamp_ms" })
@@ -887,8 +888,9 @@ export const pageMentions = sqliteTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     actorId: text("actor_id").references(() => users.id, { onDelete: "set null" }),
-    // The line it is on, as it was written.
+    // Older rows kept only the rendered excerpt, without the page ids needed for access checks.
     excerpt: text("excerpt").notNull().default(""),
+    excerptSource: text("excerpt_source", { mode: "json" }).$type<ProseMirrorNode>(),
     readAt: integer("read_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },

@@ -135,13 +135,14 @@ export function projectPersonal(
   const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, secret);
   const frames: MobilePersonalFrame[] = [];
   const limited: MobilePersonalCategory[] = [];
+  const references = new Set<string>();
   let next = 0;
   function transition(at: number) {
     if (at > now && (next === 0 || at < next)) next = at;
   }
 
   function* tasks(): Generator<MobilePersonalItem> {
-    const result = listTasks(db, user.id, {}, new Date(now), TASK_WORK);
+    const result = listTasks(db, user.id, {}, new Date(now), TASK_WORK, references);
     for (const task of [...result.tasks, ...result.done]) {
       if (task.checkedAt) transition(Date.parse(task.checkedAt) + TASKS_DONE_DAYS * 86_400_000 + 1);
       const id = taskTargetId(task.pageId, task.key);
@@ -153,7 +154,7 @@ export function projectPersonal(
   function* reminders(): Generator<MobilePersonalItem> {
     let time: string | undefined;
     let tieOrder = 0;
-    for (const reminder of listReminders(db, user.id, new Date(now), REMINDER_FRAMES)) {
+    for (const reminder of listReminders(db, user.id, new Date(now), REMINDER_FRAMES, references)) {
       if (!reminder.due) transition(Date.parse(reminder.remindAt));
       const target = reminderState(db, revisions, reminderAccess(db, user.id, reminder.id)).snapshot();
       tieOrder = reminder.remindAt === time ? tieOrder + 1 : 0;
@@ -163,7 +164,7 @@ export function projectPersonal(
   }
 
   function* notifications(): Generator<MobilePersonalItem> {
-    for (const notification of listPersonalNotifications(db, user.id, user.locale as Locale)) {
+    for (const notification of listPersonalNotifications(db, user.id, user.locale as Locale, references)) {
       const row = notificationAccess(db, user.id, notification.id);
       const state = notificationState(db, revisions, user.id, notification.id, row);
       if (state.cells.get("dismissed")?.value) continue;
@@ -197,5 +198,5 @@ export function projectPersonal(
     }
   }
   if (timer) frames.push(frame(projectTimer(revisions, timer.handlers, user, timer.prefsRev)).value);
-  return { frames, limited, next };
+  return { frames, limited, next, references };
 }

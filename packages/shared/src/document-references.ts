@@ -13,11 +13,20 @@ const PAGE_HREF = /\/page\/([0-9a-f-]{36})/g;
 
 /** The pages a page's content links to or mentions. */
 export function documentLinkedIds(node: ProseMirrorNode, found = new Set<string>()): Set<string> {
+  return collectLinkedIds(node, found, true);
+}
+
+/** References whose labels are projected from page atoms. Text links keep their authored text. */
+export function documentPageReferenceIds(node: ProseMirrorNode, found = new Set<string>()): Set<string> {
+  return collectLinkedIds(node, found, false);
+}
+
+function collectLinkedIds(node: ProseMirrorNode, found: Set<string>, textLinks: boolean): Set<string> {
   if ((node.type === "pageLink" || node.type === "pageMention") && typeof node.attrs?.pageId === "string") found.add(node.attrs.pageId);
-  for (const m of node.marks ?? []) {
+  for (const m of (textLinks ? node.marks : undefined) ?? []) {
     if (m.type === "link" && typeof m.attrs?.href === "string") for (const [, id] of m.attrs.href.matchAll(PAGE_HREF)) found.add(id!);
   }
-  for (const c of node.content ?? []) documentLinkedIds(c, found);
+  for (const c of node.content ?? []) collectLinkedIds(c, found, textLinks);
   return found;
 }
 
@@ -58,11 +67,16 @@ const BLOCK_TYPES = new Set([
 ]);
 
 /** Plain text of a document, one line per block. Used for search. */
-export function prosemirrorToText(node: ProseMirrorNode, canRead?: (id: string) => boolean): string {
+export function prosemirrorToText(node: ProseMirrorNode, canRead?: (id: string) => boolean, pageTitle?: (id: string) => string | undefined): string {
   if (node.type === "text") return node.text ?? "";
   if (node.type === "pageLink" || node.type === "pageMention") {
     const id = node.attrs?.pageId;
-    return canRead && typeof id === "string" && !canRead(id) ? " " : String(node.attrs?.title ?? "");
+    if (typeof id === "string") {
+      if (canRead && !canRead(id)) return " ";
+      const title = pageTitle?.(id);
+      if (title !== undefined) return title;
+    }
+    return String(node.attrs?.title ?? "");
   }
   if (node.type === "linkChip") return String(node.attrs?.title ?? "");
   if (node.type === "linkCards")
@@ -78,7 +92,7 @@ export function prosemirrorToText(node: ProseMirrorNode, canRead?: (id: string) 
   if (node.type === "buttonBlock") return String((node.attrs?.config as { label?: string } | undefined)?.label ?? "");
   // A tab's title is found too, on its own line before the tab's content.
   const title = node.type === "tabsPanel" && typeof node.attrs?.title === "string" ? node.attrs.title.trim() : "";
-  const lines = (node.content ?? []).map((child) => prosemirrorToText(child, canRead));
+  const lines = (node.content ?? []).map((child) => prosemirrorToText(child, canRead, pageTitle));
   const inner = (title ? [title, ...lines] : lines).join(BLOCK_TYPES.has(node.type) ? "" : "\n");
   return inner.replace(/\n{2,}/g, "\n");
 }

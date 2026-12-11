@@ -9,7 +9,7 @@ import {
 } from "@nibloft/shared";
 import type { Db, DbLike } from "../../db/index.js";
 import { HttpError } from "../../http.js";
-import { getPageRole } from "../../permissions.js";
+import { pageRolesForReaders, readablePageTitles } from "../../permissions.js";
 import type { MobileTimerHandlers } from "../../plugins.js";
 import { refreshPageTasks } from "../../tasks.js";
 import { streamPositions } from "../changes/cursor.js";
@@ -32,14 +32,19 @@ type Batch = {
   checkedThrough: string;
   timerAvailable: boolean | undefined;
   pages: Map<string, PageRole | null>;
+  references: string[];
+  referenceStamp: string;
   final: Cursor;
   changes: MobilePersonalOperation[];
   limited: MobilePersonalPage["limited"];
 };
 const TTL = 5 * 60_000;
 const TASK_REFRESH = 500;
+const REFERENCE_CACHE_BYTES = 4 * 1024 * 1024;
+const REFERENCE_CACHE_CURSORS = 512;
 const pending = /^p\.([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,4})$/;
-const committed = /^c\.(0|[1-9][0-9]{0,4})\.([A-Za-z0-9_-]{22})\.(0|[1-9][0-9]{0,15})\.([0-9]|1[0-5])\.([A-Za-z0-9_-]{22})$/;
+const committed = /^c\.(0|[1-9][0-9]{0,4})\.([A-Za-z0-9_-]{22})\.(0|[1-9][0-9]{0,15})\.([0-9]|[12][0-9]|3[01])\.([A-Za-z0-9_-]{22})$/;
+const HAS_PAGE_REFERENCES = 1 << MOBILE_PERSONAL_CATEGORIES.length;
 
 const invalid = () => new HttpError(400, "invalid_input", t("error.invalidInput"));
 const digest = (fingerprints: string[]) => createHash("sha256").update(fingerprints.sort().join("")).digest("base64url").slice(0, 22);
@@ -67,6 +72,37 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
     )
     .pluck();
 
+  // The signed cursor carries a digest, and the bounded cache remembers which IDs to check.
+  // Eviction or a server restart falls back to projection, including the usual access checks.
+  const cursorReferences = new Map<string, { ids: string[]; bytes: number }>();
+  let referenceBytes = 0;
+  function rememberReferences(cursor: Cursor, ids: string[]) {
+    if (!ids.length || cursorReferences.has(cursor.position)) return;
+    const bytes = ids.reduce((size, id) => size + Buffer.byteLength(id) + 32, Buffer.byteLength(cursor.position) + 64);
+    if (bytes > REFERENCE_CACHE_BYTES) return;
+    while (cursorReferences.size >= REFERENCE_CACHE_CURSORS || referenceBytes + bytes > REFERENCE_CACHE_BYTES) {
+      const oldest = cursorReferences.keys().next().value!;
+      referenceBytes -= cursorReferences.get(oldest)!.bytes;
+      cursorReferences.delete(oldest);
+    }
+    cursorReferences.set(cursor.position, { ids, bytes });
+    referenceBytes += bytes;
+  }
+
+  function referencesFor(cursor: Cursor) {
+    const cached = cursorReferences.get(cursor.position);
+    if (!cached) return undefined;
+    cursorReferences.delete(cursor.position);
+    cursorReferences.set(cursor.position, cached);
+    return cached.ids;
+  }
+
+  function referenceStamp(tx: DbLike, userId: string, ids: string[]) {
+    if (!ids.length) return "";
+    const titles = readablePageTitles(tx, userId, ids);
+    return createHash("sha256").update(JSON.stringify(ids.map((id) => [id, titles.get(id) ?? null]))).digest("base64url");
+  }
+
   function reset(principal: MobilePrincipal, reason: "generation_changed" | "batch_unavailable" | "access_changed"): never {
     batches.delete(principal.sessionId);
     throw new HttpError(409, "personal_reset", t("error.mobilePersonalReset"), { reason });
@@ -83,7 +119,10 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
     }
     const after = start + changes.length;
     const more = after < batch.changes.length;
-    if (!more) batches.delete(principal.sessionId);
+    if (!more) {
+      batches.delete(principal.sessionId);
+      rememberReferences(batch.final, batch.references);
+    }
     return { changes, more, limited: batch.limited, cursor: more ? positions.issue(principal, batch.generation, `p.${batch.id}.${after}`) : batch.final };
   }
 
@@ -113,8 +152,11 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           const batch = batches.get(principal.sessionId);
           if (!batch || batch.id !== page[1] || batch.mode !== mode || batch.expires <= now) reset(principal, "batch_unavailable");
           if (batch.timerAvailable !== undefined && batch.timerAvailable !== !!timerService()) reset(principal, "access_changed");
+          const userId = principal.user.id;
+          if (batch.referenceStamp !== referenceStamp(tx, userId, batch.references)) reset(principal, "access_changed");
           if (batch.checkedThrough !== mark.seq) {
-            if ([...batch.pages].some(([id, role]) => getPageRole(tx, principal.user.id, id) !== role)) reset(principal, "access_changed");
+            const roleOf = pageRolesForReaders(tx, [userId], batch.pages.keys());
+            if ([...batch.pages].some(([id, role]) => roleOf(userId, id) !== role)) reset(principal, "access_changed");
             batch.checkedThrough = mark.seq;
           }
           return { result: slice(principal, batch, Number(page[2]), limit) };
@@ -124,15 +166,17 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
         const handlers = includeTimer && timerService();
         const timer = handlers && { handlers, ...timerClocks(tx, userId) };
         const revision = grants.get(userId, userId, userId, userId);
-        const stamp = () =>
+        const stamp = (referenceState: string) =>
           createHmac("sha256", secret)
             .update(
               JSON.stringify([
                 "comment-edit-targets",
                 "reminder-tie-order",
+                "page-reference-access-v2",
                 replicaClock.get(),
                 revision,
                 locale,
+                referenceState,
                 ...(includeTimer ? [timer ? [timer.prefsRev, timer.stateRev] : null] : []),
               ]),
             )
@@ -148,15 +192,18 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           if (bytes.length !== count * 32 || bytes.toString("base64url") !== baseline) throw invalid();
           for (let offset = 0; offset < bytes.length; offset += 32) previous.push(bytes.subarray(offset, offset + 32).toString("base64url"));
           const next = Number(last[3]);
+          const hasReferences = (Number(last[4]) & HAS_PAGE_REFERENCES) !== 0;
+          const previousReferences = hasReferences ? referencesFor(cursor) : [];
           // Indexed tasks may lag a source write, including a page inserted with content.
           const refreshed = refreshPageTasks(db, TASK_REFRESH);
-          if (refreshed < TASK_REFRESH && stamp() === last[2] && (!next || now < next) && digest([...previous]) === last[5]) {
+          if (refreshed < TASK_REFRESH && previousReferences && (!next || now < next) &&
+              stamp(referenceStamp(tx, userId, previousReferences)) === last[2] && digest([...previous]) === last[5]) {
             batches.delete(principal.sessionId);
             return { result: { changes: [], more: false, limited: limitations(Number(last[4])), cursor } };
           }
         } else if (cursor || baseline !== undefined) throw invalid();
 
-        const { frames, limited, next } = projectPersonal(db, principal, incarnation, secret, now, timer);
+        const { frames, limited, next, references } = projectPersonal(db, principal, incarnation, secret, now, timer);
         const seen = new Set<string>();
         const mask = Buffer.alloc(Math.ceil(previous.length / 8));
         const current = new Set(frames.map(({ fingerprint }) => fingerprint));
@@ -173,7 +220,10 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
         for (const frame of frames) if (!seen.has(frame.fingerprint)) changes.push({ op: "upsert", frame });
         const id = randomBytes(16).toString("base64url");
         const pages = new Map<string, PageRole | null>();
+        const referenceIds = [...references].sort();
+        const referenceState = referenceStamp(tx, userId, referenceIds);
         const limitMask = limited.reduce((maskValue, category) => maskValue | (1 << MOBILE_PERSONAL_CATEGORIES.indexOf(category)), 0);
+        const flags = limitMask | (references.size ? HAS_PAGE_REFERENCES : 0);
         const batch = {
           userId,
           sessionId: principal.sessionId,
@@ -184,15 +234,17 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           checkedThrough: mark.seq,
           timerAvailable: includeTimer && !!timer,
           pages,
+          references: referenceIds,
+          referenceStamp: referenceState,
           changes,
-          final: positions.issue(principal, incarnation, `c.${frames.length}.${stamp()}.${next}.${limitMask}.${digest([...current])}`),
+          final: positions.issue(principal, incarnation, `c.${frames.length}.${stamp(referenceState)}.${next}.${flags}.${digest([...current])}`),
           limited: limitations(limitMask),
         };
         const result = slice(principal, batch, 0, limit);
         if (result.more) {
-          for (const { pageId } of frames) {
-            if (pageId !== null && !pages.has(pageId)) pages.set(pageId, getPageRole(tx, userId, pageId));
-          }
+          const sources = new Set(frames.flatMap(({ pageId }) => pageId === null ? [] : [pageId]));
+          const roleOf = pageRolesForReaders(tx, [userId], sources);
+          for (const pageId of sources) pages.set(pageId, roleOf(userId, pageId));
         }
         return { result, batch, mark, personal: personalSequence(db.$client) };
       },

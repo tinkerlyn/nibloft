@@ -246,6 +246,37 @@ describe("export", () => {
     expect((await alice.get(`/api/workspaces/${ws}/export`)).statusCode).toBe(404);
   });
 
+  it("omits unreadable mentions from Markdown while keeping readable links outside the archive", async () => {
+    const ws = await boris.personalWorkspace();
+    const root = await boris.createPage(ws, "Guide");
+    const visible = await boris.createPage(ws, "Checklist");
+    const hidden = await boris.createPage(ws, "Field notes");
+    const userId = await alice.id();
+    for (const id of [root, visible]) expect((await boris.put(`/api/pages/${id}/shares`, { userId, role: "viewer" })).statusCode).toBe(200);
+    setContent(root, [{
+      type: "paragraph",
+      content: [
+        { type: "text", text: "Read " },
+        { type: "pageLink", attrs: { pageId: visible, title: "Checklist" } },
+        { type: "text", text: " with " },
+        { type: "pageMention", attrs: { pageId: hidden, title: "Field notes" } },
+      ],
+    }]);
+
+    const markdown = (await alice.get(`/api/pages/${root}/content`)).json().markdown;
+    expect(markdown).toContain(`Read [Checklist](http://localhost:3000/page/${visible}) with`);
+    expect(markdown).not.toContain("Field notes");
+    const readArchive = async (client: Client) => {
+      const response = await client.get(`/api/pages/${root}/export`);
+      expect(response.statusCode, response.body).toBe(200);
+      return (await unzip(response.rawPayload))["Guide.md"];
+    };
+    const archive = await readArchive(alice);
+    expect(archive).toContain("Read Checklist with");
+    expect(archive).not.toContain("Field notes");
+    expect(await readArchive(boris)).toContain("Read Checklist with Field notes");
+  });
+
   it("full backup is for the admin only", async () => {
     await invoices(boris);
     expect((await alice.get("/api/admin/backup")).statusCode).toBe(403);

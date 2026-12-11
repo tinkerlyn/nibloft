@@ -43,6 +43,29 @@ const soon = new Date(Date.now() + 3600_000);
 const past = new Date(Date.now() - 60_000);
 
 describe("reminders", () => {
+  it("checks linked page access when listing and sending a reminder", async () => {
+    const page = await boris.createPage(ws, "Shared schedule");
+    const hidden = await boris.createPage(ws, "Field notes");
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    const aliceId = await alice.id();
+    expect((await boris.put(`/api/pages/${page}/shares`, { userId: aliceId, role: "viewer" })).statusCode).toBe(200);
+    expect((await boris.put(`/api/pages/${hidden}/shares`, { userId: aliceId, role: "viewer" })).statusCode).toBe(200);
+    expect((await alice.post("/api/reminders/push-subscriptions", { endpoint: "https://push.example.com/alice", keys: { p256dh: "k", auth: "a" } })).statusCode).toBe(200);
+    await writeContent(app.collab, app.db, page, doc([
+      { type: "text", text: "Read " },
+      { type: "pageLink", attrs: { pageId: hidden, title: "Field notes" } },
+      mention("r", "2026-11-02", past, aliceId),
+    ]));
+
+    const list = async () => (await alice.get("/api/reminders")).json().reminders;
+    expect(await list()).toEqual([expect.objectContaining({ text: "Read Field notes" })]);
+    expect((await boris.delete(`/api/pages/${hidden}/shares/${aliceId}`)).statusCode).toBe(200);
+    expect(await list()).toEqual([expect.objectContaining({ text: "Read" })]);
+    await app.notifier.tick();
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]!.payload)).toMatchObject({ body: "Read" });
+  });
+
   it("follows the dates of a page", async () => {
     const page = await boris.createPage(ws, "Projet");
     await writeContent(

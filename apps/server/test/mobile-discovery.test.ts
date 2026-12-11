@@ -312,7 +312,9 @@ it("upgrades a populated pre-mobile SQLite database and preserves its new ID acr
       const previousMeta = path.join(previousMigrations, "meta");
       fs.mkdirSync(previousMeta, { recursive: true });
       const journal = JSON.parse(fs.readFileSync(path.join(bundledMigrations, "meta/_journal.json"), "utf8"));
-      journal.entries = journal.entries.filter(({ tag }: { tag: string }) => tag !== "0065_browser_session_auth_source");
+      const cutoff = journal.entries.findIndex(({ tag }: { tag: string }) => tag === "0065_browser_session_auth_source");
+      expect(cutoff).toBeGreaterThan(0);
+      journal.entries = journal.entries.slice(0, cutoff);
       fs.writeFileSync(path.join(previousMeta, "_journal.json"), JSON.stringify(journal));
       for (const { tag } of journal.entries) fs.symlinkSync(path.join(bundledMigrations, tag + ".sql"), path.join(previousMigrations, tag + ".sql"));
       migrate(drizzle(old), { migrationsFolder: previousMigrations });

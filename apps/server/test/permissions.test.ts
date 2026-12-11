@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { getPageRole, pageRolesForReaders } from "../src/permissions.js";
+import { withTokenScope, type TokenScope } from "../src/api-tokens.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -14,6 +16,31 @@ beforeEach(async () => {
   alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
   eve = await inviteUser(app, boris, { name: "Eve", email: "eve@example.com", password: "eve-password" });
   anon = new Client(app);
+});
+
+it("batches effective roles with the same grants, trash and token rules as opening a page", async () => {
+  const [ownerId, aliceId, eveId] = await Promise.all([boris.id(), alice.id(), eve.id()]);
+  const ws = await boris.personalWorkspace();
+  const team = (await boris.post("/api/workspaces", { name: "Team" })).json().workspace.id;
+  const group = (await boris.post("/api/admin/groups", { name: "Readers" })).json().group.id;
+  expect((await boris.put(`/api/admin/groups/${group}/members`, { userId: aliceId })).statusCode).toBe(200);
+  expect((await boris.put(`/api/workspaces/${team}/groups`, { groupId: group, role: "commenter" })).statusCode).toBe(200);
+  const parent = await boris.createPage(team, "Shared parent");
+  const child = await boris.createPage(team, "Child", parent);
+  const privatePage = await boris.createPage(ws, "Private");
+  const archive = await boris.createPage(team, "Archive");
+  const hidden = await boris.createPage(team, "Trashed with ancestor", archive);
+  expect((await boris.put(`/api/pages/${parent}/shares`, { userId: eveId, role: "viewer" })).statusCode).toBe(200);
+  expect((await boris.put(`/api/pages/${child}/shares`, { userId: aliceId, role: "editor" })).statusCode).toBe(200);
+  expect((await boris.delete(`/api/pages/${archive}`)).statusCode).toBe(200);
+
+  const users = [ownerId, aliceId, eveId];
+  const ids = [parent, child, privatePage, hidden, "missing"];
+  const scope: TokenScope = { tokenId: "fixture", name: "Read team", workspaceIds: [team], readOnly: true };
+  for (const token of [null, scope]) withTokenScope(token, () => {
+    const role = pageRolesForReaders(app.db, users, ids);
+    for (const user of users) for (const id of ids) expect(role(user, id)).toBe(getPageRole(app.db, user, id));
+  });
 });
 
 /** Every way to read or change a page; all must answer 404 to someone without access. */

@@ -13,7 +13,7 @@ import {
   type MobilePersonalFrame,
   type MobilePersonalPage,
 } from "@nibloft/shared";
-import { CONTENT_FIELD, readContent, writeContent, writeInitialContent } from "../src/collab.js";
+import { CONTENT_FIELD, readContent, writeContent, writeInitialContent, type ProseMirrorNode } from "../src/collab.js";
 import { automationRuns, comments, commentNotifications, pageMentions, pages, reminders, users, workspaceMembers } from "../src/db/schema.js";
 import { advanceCommandRetention } from "../src/mobile/commands/store.js";
 import * as projection from "../src/mobile/personal/projection.js";
@@ -21,6 +21,7 @@ import { applyChanges, changesSince } from "../src/sync.js";
 import { noteTaskChecked } from "../src/tasks.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
 import { syncMentions } from "../src/mentions.js";
+import { canonicalPayloadHash } from "../src/page-creation.js";
 import { personalInventory } from "./mobile-personal-inventory.js";
 import { bearer, PATH, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -183,6 +184,151 @@ it.each([
   const taskResult = await submit(device, generation, [edit("task.check", { id: task.id, ...webTask }, { checked: checkedRevision })]);
   expect(taskResult[0]).toMatchObject(task.value.canEdit ? { outcome: "applied" } : { outcome: "refused", reason: "no_permission" });
   expect((await browser.post("/api/tasks/check", webTask)).statusCode).toBe(task.value.canEdit ? 200 : 404);
+});
+
+it("checks a device task using its visible text when it mentions a private page", async () => {
+  const browser = await account("task-reader");
+  const pageId = await admin.createPage(workspace, "Shared tasks");
+  const privatePage = await admin.createPage(workspace, "Field notes");
+  await share(pageId, browser, "editor");
+  const paragraph = (title: string) => ({
+    type: "paragraph",
+    content: [
+      { type: "text", text: "Review " },
+      { type: "pageLink", attrs: { pageId: privatePage, title } },
+    ],
+  });
+  const writeTask = (title: string) => {
+    const item = { type: "taskItem", attrs: { blockId: "task", checked: false }, content: [paragraph(title)] };
+    return writeContent(app.collab, app.db, pageId, { type: "doc", content: [{ type: "taskList", content: [item] }] });
+  };
+  await writeTask("Field notes");
+  const device = await signIn(browser);
+  const initial = await snapshot(device);
+  const initialRevision = frame(initial.frames, "task").target!.fields.checked!.revision;
+  const hiddenText = createHmac("sha256", app.config.appSecret).update("personal-task-text\0").update("Review Field notes").digest("hex");
+  expect(initialRevision.split(".")[2]).toBe(canonicalPayloadHash([false, ["task", hiddenText, 0, null, null]]));
+  await writeTask("Revised notes");
+  const { frames, generation } = await snapshot(device);
+  const task = frame(frames, "task");
+  expect(task.value.text).toBe("Review");
+  expect(task.target!.fields.checked!.revision).not.toBe(initialRevision);
+  const command = edit("task.check", { id: task.id, pageId, key: task.value.key, text: task.value.text, checked: true }, {
+    checked: task.target!.fields.checked!.revision,
+  });
+  expect((await submit(device, generation, [command]))[0]).toMatchObject({ outcome: "applied" });
+});
+
+it("updates synced task and reminder text when the linked page's ancestor is trashed", async () => {
+  const source = await admin.createPage(workspace, "Shared work");
+  const folder = await admin.createPage(workspace, "Archive");
+  const linked = await admin.createPage(workspace, "Field notes", folder);
+  const body = taskBody(ownerId, "Review ");
+  const line: ProseMirrorNode[] = body.content[0]!.content[0]!.content[0]!.content;
+  line.splice(1, 0, { type: "pageLink", attrs: { pageId: linked, title: "Field notes" } });
+  await writeContent(app.collab, app.db, source, body);
+  const device = await signIn(admin);
+  const initial = await snapshot(device);
+  expect(frame(initial.frames, "task").value.text).toBe("Review Field notes");
+  expect(frame(initial.frames, "reminder").value.text).toBe("Review Field notes");
+  const pending = json(await call(device, "/snapshot", { limit: 1 }));
+  expect(pending.more).toBe(true);
+  json(await admin.delete(`/api/pages/${folder}`));
+  expect(json(await call(device, "/snapshot", { cursor: pending.cursor, limit: 1 }), 409)).toMatchObject({ error: "personal_reset" });
+  const updated = await follow(device, initial);
+  expect(frame(updated.frames, "task").value.text).toBe("Review");
+  expect(frame(updated.frames, "reminder").value.text).toBe("Review");
+});
+
+it("refreshes linked task and reminder text on rename and revocation, including during a batch", async () => {
+  const reader = await account("reader");
+  const userId = await reader.id();
+  const source = await admin.createPage(workspace, "Shared work");
+  const linked = await admin.createPage(workspace, "Field notes");
+  await share(source, reader, "editor");
+  await share(linked, reader, "viewer");
+  const body = taskBody(userId, "Review ");
+  const line: ProseMirrorNode[] = body.content[0]!.content[0]!.content[0]!.content;
+  line.splice(1, 0, { type: "pageLink", attrs: { pageId: linked, title: "Field notes" } });
+  await writeContent(app.collab, app.db, source, body);
+  const device = await signIn(reader);
+  const initial = await snapshot(device);
+  expect(frame(initial.frames, "task").value.text).toBe("Review Field notes");
+  expect(frame(initial.frames, "reminder").value.text).toBe("Review Field notes");
+  const pending = json(await call(device, "/snapshot", { limit: 1 }));
+  expect(pending.more).toBe(true);
+  json(await admin.patch(`/api/pages/${linked}`, { title: "Survey notes" }));
+  expect(json(await call(device, "/snapshot", { cursor: pending.cursor, limit: 1 }), 409)).toMatchObject({ error: "personal_reset" });
+  const renamed = await follow(device, initial);
+  expect(frame(renamed.frames, "task").value.text).toBe("Review Survey notes");
+  expect(frame(renamed.frames, "reminder").value.text).toBe("Review Survey notes");
+  const pendingChanges = json(await call(device, "/changes", { cursor: initial.cursor, baseline: fingerprint(initial.frames), limit: 1 }));
+  expect(pendingChanges.more).toBe(true);
+  json(await admin.delete(`/api/pages/${linked}/shares/${userId}`));
+  expect(json(await call(device, "/changes", { cursor: pendingChanges.cursor, limit: 1 }), 409)).toMatchObject({ error: "personal_reset" });
+  const revoked = await follow(device, renamed);
+  expect(frame(revoked.frames, "task").value.text).toBe("Review");
+  expect(frame(revoked.frames, "reminder").value.text).toBe("Review");
+  await share(linked, reader, "viewer");
+  const restored = await follow(device, revoked);
+  const task = frame(restored.frames, "task");
+  expect(task.value.text).toBe("Review Survey notes");
+  const command = edit("task.check", { id: task.id, pageId: source, key: task.value.key, text: task.value.text, checked: true }, {
+    checked: task.target!.fields.checked!.revision,
+  });
+  expect((await submit(device, restored.generation, [command]))[0]).toMatchObject({ outcome: "applied" });
+});
+
+it("keeps the task fast path after unrelated page insertion, move and trash", async () => {
+  const linked = await admin.createPage(workspace, "Checklist guide");
+  const source = await admin.createPage(workspace, "Checklist");
+  const other = await account("other");
+  const otherSpace = await other.personalWorkspace();
+  const folder = await other.createPage(otherSpace, "Unrelated folder");
+  await writeContent(app.collab, app.db, source, {
+    type: "doc",
+    content: [{
+      type: "taskList",
+      content: Array.from({ length: 1_500 }, (_, i) => ({
+        type: "taskItem",
+        attrs: { blockId: `task-${i}`, checked: false },
+        content: [{
+          type: "paragraph",
+          content: [
+            { type: "text", text: `Task ${i} ` },
+            ...(i % 10 === 0 ? [{ type: "pageLink", attrs: { pageId: linked, title: "Checklist guide" } }] : []),
+          ],
+        }],
+      })),
+    }],
+  });
+  const device = await signIn(admin);
+  const initial = await snapshot(device, 200);
+  expect(initial.frames.filter(({ kind }) => kind === "task")).toHaveLength(1_500);
+  const baseline = fingerprint(initial.frames);
+  const project = vi.spyOn(projection, "projectPersonal");
+  const poll = async () => {
+    const start = performance.now();
+    const result = await call(device, "/changes", { cursor: initial.cursor, baseline, limit: 200 });
+    const elapsed = performance.now() - start;
+    expect(json(result)).toMatchObject({ changes: [], more: false, cursor: initial.cursor });
+    expect(project).not.toHaveBeenCalled();
+    return Math.round(elapsed * 10) / 10;
+  };
+  const measure = async () => [await poll(), await poll(), await poll()];
+  const quiet = [await poll(), await poll()];
+  const secondDevice = await signIn(admin);
+  const pending = json(await call(secondDevice, "/snapshot", { limit: 1 }));
+  expect(pending.more).toBe(true);
+  project.mockClear();
+  const unrelated = await other.createPage(otherSpace, "Unrelated");
+  const insert = await measure();
+  json(await other.post(`/api/pages/${unrelated}/move`, { parentId: folder }));
+  const move = await measure();
+  json(await other.delete(`/api/pages/${unrelated}`));
+  const trash = await measure();
+  expect(json(await call(secondDevice, "/snapshot", { cursor: pending.cursor, limit: 1 })).more).toBe(true);
+  if (process.env.PERSONAL_REFERENCE_COST) console.log({ quiet, insert, move, trash });
 });
 
 it("deduplicates replies across sessions and uses the browser mention rules", async () => {

@@ -3,11 +3,11 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { generateVAPIDKeys, sendNotification } from "web-push";
-import { appName, atLeast, type EmailKind, type Reminder } from "@nibloft/shared";
+import { appName, documentPageReferenceIds, type EmailKind, type Reminder } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pushSubscriptions, reminders } from "./db/schema.js";
-import { prosemirrorToText, type ProseMirrorNode } from "./collab.js";
-import { getPageRole } from "./permissions.js";
+import { prosemirrorToText, readContent, readStoredContents, type ProseMirrorNode } from "./collab.js";
+import { documentPageReader, pageReader, readablePageTitles } from "./permissions.js";
 import type { MobilePush } from "./mobile/push/service.js";
 import { personalEventRecipients } from "./mobile/personal/recipients.js";
 
@@ -16,14 +16,14 @@ interface Found {
   userId: string;
   date: string;
   remindAt: Date;
-  text: string;
+  block: ProseMirrorNode;
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/;
 
 /** The line of text a date is in, without the dates themselves (shown apart). */
-const lineText = (block: ProseMirrorNode) =>
-  prosemirrorToText({ ...block, content: (block.content ?? []).filter((c) => c.type !== "dateMention") })
+const lineText = (block: ProseMirrorNode, canReadPage?: (id: string) => boolean, pageTitle?: (id: string) => string | undefined) =>
+  prosemirrorToText({ ...block, content: (block.content ?? []).filter((c) => c.type !== "dateMention") }, canReadPage, pageTitle)
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 300);
@@ -45,7 +45,7 @@ export function findReminders(content: ProseMirrorNode | null | undefined): Foun
         remindAt &&
         !isNaN(+remindAt)
       )
-        out.push({ mentionId: a.id, userId: a.remindUser, date: a.date, remindAt, text: lineText(block) });
+        out.push({ mentionId: a.id, userId: a.remindUser, date: a.date, remindAt, block });
       return;
     }
     const inline = node.content?.some((c) => c.type === "text" || c.type === "dateMention");
@@ -73,22 +73,23 @@ export function syncReminders(db: DbLike, pageId: string, content: ProseMirrorNo
   if (!found.length && !existing.size) return;
   db.transaction((tx) => {
     const seen = new Set<string>();
-    for (const f of found) {
+    for (const { block, ...f } of found) {
       // A date copied and pasted keeps its id: the first one counts.
       if (seen.has(f.mentionId)) continue;
       seen.add(f.mentionId);
       const old = existing.get(f.mentionId);
+      const text = lineText(block);
       if (!old) {
         tx.insert(reminders)
-          .values({ id: randomUUID(), pageId, ...f })
+          .values({ id: randomUUID(), pageId, ...f, text })
           .run();
       } else if (old.remindAt.getTime() !== f.remindAt.getTime() || old.userId !== f.userId) {
         tx.update(reminders)
-          .set({ ...f, notifiedAt: null, dismissedAt: null })
+          .set({ ...f, text, notifiedAt: null, dismissedAt: null })
           .where(eq(reminders.id, old.id))
           .run();
-      } else if (old.text !== f.text || old.date !== f.date) {
-        tx.update(reminders).set({ text: f.text, date: f.date }).where(eq(reminders.id, old.id)).run();
+      } else if (old.text !== text || old.date !== f.date) {
+        tx.update(reminders).set({ text, date: f.date }).where(eq(reminders.id, old.id)).run();
       }
     }
     const gone = [...existing.values()].filter((r) => !seen.has(r.mentionId)).map((r) => r.id);
@@ -99,7 +100,12 @@ export function syncReminders(db: DbLike, pageId: string, content: ProseMirrorNo
 /** A user's reminders still to deal with, on pages they can still open, soonest first. */
 export class ReminderProjectionLimit extends Error {}
 
-export function listReminders(db: DbLike, userId: string, now = new Date(), budget?: number): Reminder[] {
+function reminderBlock(found: Found[], row: typeof reminders.$inferSelect) {
+  const mention = found.find((item) => item.mentionId === row.mentionId);
+  return mention?.userId === row.userId ? mention.block : undefined;
+}
+
+export function listReminders(db: DbLike, userId: string, now = new Date(), budget?: number, deviceReferences?: Set<string>): Reminder[] {
   const rows = db
     .select({ r: reminders, title: pages.title, icon: pages.icon })
     .from(reminders)
@@ -109,18 +115,33 @@ export function listReminders(db: DbLike, userId: string, now = new Date(), budg
     .limit(budget === undefined ? -1 : budget + 1)
     .all();
   if (budget !== undefined && rows.length > budget) throw new ReminderProjectionLimit();
-  return rows
-    .filter(({ r }) => atLeast(getPageRole(db, userId, r.pageId), "viewer"))
-    .map(({ r, title, icon }) => ({
+  const canReadSource = pageReader(db, userId, rows.map(({ r }) => r.pageId));
+  const readable = rows.filter(({ r }) => canReadSource(r.pageId));
+  const bodies = readStoredContents(db, readable.map(({ r }) => r.pageId));
+  const mentions = new Map([...bodies].map(([id, body]) => [id, findReminders(body)]));
+  const ids = new Set<string>();
+  const blocks = readable.map(({ r }) => {
+    const block = reminderBlock(mentions.get(r.pageId) ?? [], r);
+    if (block) documentPageReferenceIds(block, ids);
+    return block;
+  });
+  if (deviceReferences) for (const id of ids) deviceReferences.add(id);
+  const titles = deviceReferences && readablePageTitles(db, userId, ids);
+  const canReadPage = titles ? (id: string) => titles.has(id) : pageReader(db, userId, ids);
+  const pageTitle = titles ? (id: string) => titles.get(id) : undefined;
+  return readable.map(({ r, title, icon }, index) => {
+    const block = blocks[index];
+    return {
       id: r.id,
       pageId: r.pageId,
       pageTitle: title,
       pageIcon: icon,
       date: r.date,
       remindAt: r.remindAt.toISOString(),
-      text: r.text,
+      text: block ? lineText(block, canReadPage, pageTitle) : "",
       due: r.remindAt <= now,
-    }));
+    };
+  });
 }
 
 export function dismissReminder(db: DbLike, userId: string, id: string, now = new Date()) {
@@ -226,9 +247,11 @@ export function createNotifier(
             })
           : markDue(db);
         if (!eligible) continue;
+        const block = reminderBlock(findReminders(readContent(null, db, r.pageId)), r);
+        const text = block ? lineText(block, documentPageReader(db, r.userId, [block])) : "";
         await push(
           r.userId,
-          { title: `${icon ? `${icon} ` : ""}${title || appName()}`, body: r.text || r.date.replace("T", " "), url: `/page/${r.pageId}`, tag: r.id },
+          { title: `${icon ? `${icon} ` : ""}${title || appName()}`, body: text || r.date.replace("T", " "), url: `/page/${r.pageId}`, tag: r.id },
           "reminders",
         );
       }

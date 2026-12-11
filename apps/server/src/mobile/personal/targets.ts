@@ -26,13 +26,16 @@ export function taskState(
     repeat: string | null;
   },
 ) {
-  const identity = [task.blockId, task.text, Number(task.checked), task.date, task.repeat];
+  const taskFields = [Number(task.checked), task.date, task.repeat];
+  const identity = [task.blockId, task.text, ...taskFields];
   const stored = db.get<{ state: string; clock: number }>(sql`
     SELECT state, clock FROM mobile_personal_task_clocks WHERE page_id = ${page.id} AND position = ${task.position}
   `);
   const clock = stored?.state === JSON.stringify(identity) ? stored.clock : Math.max(Date.now(), (stored?.clock ?? 0) + 1);
+  // The database clock follows the true text. The wire revision binds it without exposing a guessable hash.
+  const wireIdentity = [task.blockId, revisions.privateTaskText(task.text), ...taskFields];
   return personalTarget(db, revisions, "task", taskTargetId(page.id, key), page.createdAt.getTime(), {
-    checked: { value: task.checked, clock, identity },
+    checked: { value: task.checked, clock, identity, wireIdentity },
   });
 }
 

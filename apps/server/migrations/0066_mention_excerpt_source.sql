@@ -1,0 +1,1 @@
+ALTER TABLE `page_mentions` ADD `excerpt_source` text;

@@ -215,11 +215,8 @@ it("matches browser discovery for members and guest backlinks, and purges link r
 
       const browserBacklinks = ok(await browser.get(`/api/pages/${child}/backlinks`)).pages.filter(({ id }) => id !== partial);
       const localBacklinks = (await engine.discovery.backlinks(child, 0)).rows.map(({ page, excerpt }) => ({ id: page.id, excerpt }));
-      // web backlink excerpt redaction: the web currently leaves this now-unreadable mention's title in the source excerpt.
-      expect(browserBacklinks.find(({ id }) => id === source)?.excerpt, label).toBe("Read this and École near Revoked title");
-      expect(orderedBacklinks(localBacklinks), label).toEqual(
-        orderedBacklinks(browserBacklinks.map(({ id, excerpt }) => ({ id, excerpt: id === source ? "Read this and École near" : excerpt }))),
-      );
+      expect(browserBacklinks.find(({ id }) => id === source)?.excerpt, label).toBe("Read this and École near");
+      expect(orderedBacklinks(localBacklinks), label).toEqual(orderedBacklinks(browserBacklinks.map(({ id, excerpt }) => ({ id, excerpt }))));
     }
     const { browser, engine, f, setOffline } = devices[0];
     ok(await owner.put(`/api/pages/${revoked}/shares`, { userId: await browser.id(), role: "viewer" }));
@@ -231,6 +228,10 @@ it("matches browser discovery for members and guest backlinks, and purges link r
       [root, source].sort().map((page_id) => ({ page_id })),
     );
     expect(f.calls.bodies).toHaveLength(bodyFetches);
+    const restored = (await engine.discovery.backlinks(child, 0)).rows.find(({ page }) => page.id === source);
+    const browserBacklinks = ok(await browser.get(`/api/pages/${child}/backlinks`)).pages;
+    expect(restored?.excerpt).toBe("Read this and École near Revoked title");
+    expect(browserBacklinks.find(({ id }) => id === source)?.excerpt).toBe(restored?.excerpt);
   } finally {
     for (const { f } of devices) await f.close();
     await app.close();

@@ -19,6 +19,7 @@ const setContent = (pageId: string, content: unknown[]) =>
     .where(eq(pages.id, pageId))
     .run();
 const text = (t: string) => ({ type: "text", text: t });
+const reference = (type: "pageLink" | "pageMention", pageId: string, title: string) => ({ type, attrs: { pageId, title } });
 const backlinks = async (c: Client, id: string) => (await c.get(`/api/pages/${id}/backlinks`)).json().pages as { id: string; title: string; excerpt: string }[];
 
 describe("backlinks", () => {
@@ -73,6 +74,93 @@ describe("backlinks", () => {
     expect(await backlinks(alice, target)).toEqual([]);
     expect((await backlinks(boris, target)).map((p) => p.title)).toEqual(["Journal"]);
     expect((await alice.get(`/api/pages/${secret}/backlinks`)).statusCode).toBe(404);
+  });
+
+  it.each([
+    { reader: "owner", expected: "Read Project with Field notes" },
+    { reader: "member", expected: "Read Project with" },
+    { reader: "guest", expected: "Read Project with" },
+    { reader: "shared reader", expected: "Read Project with Field notes" },
+  ])("renders the mention for the $reader according to page access", async ({ reader, expected }) => {
+    const privateSpace = await boris.personalWorkspace();
+    const team = (await boris.post("/api/workspaces", { name: "Project team" })).json().workspace.id;
+    const target = await boris.createPage(team, "Project");
+    const source = await boris.createPage(team, "Guide", target);
+    const notes = await boris.createPage(privateSpace, "Field notes");
+    setContent(source, [{
+      type: "paragraph",
+      content: [text("Read "), reference("pageLink", target, "Project"), text(" with "), reference("pageMention", notes, "Field notes")],
+    }]);
+
+    let client = boris;
+    if (reader === "guest") {
+      const invite = await boris.post(`/api/pages/${target}/guests`, { email: "guest@example.com", role: "viewer" });
+      expect(invite.statusCode, invite.body).toBe(200);
+      const token = invite.json().url.split("/invite/")[1];
+      client = new Client(app);
+      const accepted = await client.post(`/api/invitations/${token}/accept`, {
+        name: "Guest", email: "guest@example.com", password: "guest-password",
+      });
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      expect(accepted.json().user.role).toBe("guest");
+    } else if (reader !== "owner") {
+      client = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+      const userId = await client.id();
+      expect((await boris.put(`/api/workspaces/${team}/members`, { userId, role: "viewer" })).statusCode).toBe(200);
+      if (reader === "shared reader") expect((await boris.put(`/api/pages/${notes}/shares`, { userId, role: "viewer" })).statusCode).toBe(200);
+    }
+    expect(await backlinks(client, target)).toEqual([expect.objectContaining({ id: source, excerpt: expected })]);
+  });
+
+  it("omits trashed pages, including mentions of live pages underneath them, even for the owner", async () => {
+    const ws = await boris.personalWorkspace();
+    const target = await boris.createPage(ws, "Project");
+    const source = await boris.createPage(ws, "Guide");
+    const folder = await boris.createPage(ws, "Archive");
+    const child = await boris.createPage(ws, "Old notes", folder);
+    setContent(source, [{
+      type: "paragraph",
+      content: [
+        text("Read "), reference("pageLink", target, "Project"), text(" with "),
+        reference("pageMention", folder, "Archive"), text(" "), reference("pageMention", child, "Old notes"),
+      ],
+    }]);
+
+    expect((await boris.delete(`/api/pages/${folder}`)).statusCode).toBe(200);
+    expect(await backlinks(boris, target)).toEqual([expect.objectContaining({ id: source, excerpt: "Read Project with" })]);
+  });
+
+  it("keeps the readable references in a paragraph with several mentions", async () => {
+    const ws = await boris.personalWorkspace();
+    const target = await boris.createPage(ws, "Project");
+    const source = await boris.createPage(ws, "Guide", target);
+    const visible = await boris.createPage(ws, "Checklist", target);
+    const hidden = await boris.createPage(ws, "Field notes");
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    expect((await boris.put(`/api/pages/${target}/shares`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(200);
+    setContent(source, [{
+      type: "paragraph",
+      content: [
+        text("Open "), reference("pageMention", target, "Project"), text(" and "), reference("pageMention", visible, "Checklist"),
+        text(" before "), reference("pageLink", hidden, "Field notes"), text(" starting."),
+      ],
+    }]);
+    expect(await backlinks(alice, target)).toEqual([expect.objectContaining({ id: source, excerpt: "Open Project and Checklist before starting." })]);
+  });
+
+  it("keeps adjacent words separate and preserves references without a page ID", async () => {
+    const ws = await boris.personalWorkspace();
+    const source = await boris.createPage(ws, "Guide");
+    const target = await boris.createPage(ws, "Project", source);
+    const hidden = await boris.createPage(ws, "Field notes");
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    expect((await boris.put(`/api/pages/${source}/shares`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(200);
+    setContent(source, [{
+      type: "paragraph",
+      content: [text("See"), reference("pageLink", hidden, "Field notes"), text("now "),
+        reference("pageLink", target, "Project"), text(" and "), { type: "pageMention", attrs: { title: "Local label" } }],
+    }]);
+    expect(await backlinks(alice, target)).toEqual([expect.objectContaining({ id: source, excerpt: "See now Project and Local label" })]);
   });
 
   it("links a new subpage from its parent, unless the caller places the link itself", async () => {

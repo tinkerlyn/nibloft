@@ -7,6 +7,7 @@ export interface MarkdownLinks {
   file: (attachmentId: string) => string | null;
   /** Relative path of another exported page (or database), or null when it isn't in the export. */
   page: (pageId: string) => string | null;
+  canReadPage?: (pageId: string) => boolean;
 }
 
 const ATTACHMENT = /^\/api\/attachments\/([0-9a-f-]{36})/;
@@ -31,8 +32,10 @@ function inline(nodes: ProseMirrorNode[] | undefined, links: MarkdownLinks): str
     .map((n) => {
       if (n.type === "hardBreak") return "  \n";
       if (n.type === "pageLink" || n.type === "pageMention") {
+        const id = n.attrs?.pageId;
+        if (links.canReadPage && typeof id === "string" && !links.canReadPage(id)) return " ";
         const title = String(n.attrs?.title || translate("common.untitled"));
-        const target = links.page(String(n.attrs?.pageId ?? ""));
+        const target = typeof id === "string" ? links.page(id) : null;
         return target ? `[${escapeText(title)}](${dest(target)})` : escapeText(title);
       }
       if (n.type === "linkChip") {

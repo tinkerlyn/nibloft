@@ -3,6 +3,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { and, asc, eq, sql } from "drizzle-orm";
 import {
   atLeast,
+  documentPageReferenceIds,
   editedSinceTime,
   hasSearchFilters,
   savedSearchInput,
@@ -16,11 +17,12 @@ import {
   updateSavedSearchInput,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getChain, isTrashed, memberWorkspaceIds, roleFromChain } from "../permissions.js";
+import { getChain, getPageChains, isTrashed, memberWorkspaceIds, pageReader, pageRolesFromChains, roleFromChain } from "../permissions.js";
 import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
 import type { Db } from "../db/index.js";
 import { refreshCellsText } from "../search-index.js";
+import { prosemirrorToText, type ProseMirrorNode } from "../collab.js";
 
 /** FTS5 query from what the user typed: every word must appear, the last one may be unfinished. */
 export function ftsQuery(input: string): string | null {
@@ -276,6 +278,52 @@ function withExtracts(db: Db, query: string, kept: Row[]): Row[] {
   return kept.map((r) => ({ ...r, ...found.get(`${r.fts}:${r.ftsRowid}`) }));
 }
 
+/** Recheck matches and make snippets from the reader's text when a page reference is hidden. */
+function readerExtracts(db: Db, userId: string, query: string | null, candidates: Row[]) {
+  const client = db.$client;
+  const ids = candidates.filter((row) => !row.fileId).map((row) => row.id);
+  const documents = client.prepare<[string], { id: string; title: string; json: string; cells: string | null }>(`
+    SELECT id, title, content_json AS json, cells_text AS cells FROM pages
+    WHERE id IN (SELECT value FROM json_each(?))
+      AND (instr(content_json, '"pageLink"') > 0 OR instr(content_json, '"pageMention"') > 0)
+  `).all(JSON.stringify(ids)).map(({ json, ...r }) => {
+    const body = JSON.parse(json) as ProseMirrorNode;
+    return { ...r, body, references: documentPageReferenceIds(body) };
+  });
+  const canReadPage = pageReader(db, userId, documents.flatMap(({ references }) => [...references]));
+  const redacted = documents
+    .filter(({ references }) => [...references].some((id) => !canReadPage(id)))
+    .map(({ id, title, body, cells }) => ({ id, title, body: prosemirrorToText(body, canReadPage).trim(), cells: cells ?? "" }));
+  const affected = new Map(redacted.map(({ id, body }) => [id, body]));
+  const extracts = new Map<string, Partial<Row>>();
+
+  if (query && redacted.length) {
+    // One scratch index per batch, with the tokenizer and snippet settings of pages_fts.
+    client.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.reader_extract_fts USING fts5(id UNINDEXED, title, body, cells, tokenize = 'unicode61 remove_diacritics 2')");
+    try {
+      const placeholders = redacted.map(() => "(?, ?, ?, ?)").join(", ");
+      client.prepare(`INSERT INTO temp.reader_extract_fts (id, title, body, cells) VALUES ${placeholders}`)
+        .run(...redacted.flatMap(({ id, title, body, cells }) => [id, title, body, cells]));
+      for (const { id, ...extract } of client.prepare<[string], Partial<Row> & { id: string }>(`
+        SELECT id, snippet(reader_extract_fts, 1, char(1), char(2), '…', 14) AS titleSnippet,
+               snippet(reader_extract_fts, 2, char(1), char(2), '…', 14) AS body,
+               snippet(reader_extract_fts, 3, char(1), char(2), '…', 14) AS cells
+        FROM temp.reader_extract_fts WHERE reader_extract_fts MATCH ?
+      `).all(query)) extracts.set(id, extract);
+    } finally {
+      client.exec("DELETE FROM temp.reader_extract_fts");
+    }
+  }
+
+  return (row: Row): Row | null => {
+    const body = !row.fileId ? affected.get(row.id) : undefined;
+    if (body === undefined) return row;
+    if (!query) return { ...row, body: [...body.replace(/\s+/g, " ")].slice(0, 160).join("") };
+    const extract = extracts.get(row.id);
+    return extract ? { ...row, ...extract, fts: undefined } : null;
+  };
+}
+
 /** The extract shown under a result, and where the words were found. */
 function describe(r: Row): Pick<SearchResult, "snippet" | "match"> {
   if (r.fileId) return { snippet: r.snippet ?? "" };
@@ -307,28 +355,38 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
     const kept: Row[] = [];
     const paths: string[][] = [];
     const seen = new Set<string>();
-    for (const found of merged) {
-      // Words found in a synced block lead to the page where it lives.
-      const host =
-        found.kind === "block" && found.parentId
-          ? db
-              .select({ id: pages.id, title: pages.title, icon: pages.icon, kind: pages.kind, pageType: pages.pageType })
-              .from(pages)
-              .where(eq(pages.id, found.parentId))
-              .get()
-          : null;
-      if (found.kind === "block" && (!host || host.kind === "block")) continue;
-      const r: Row = host ? { ...found, id: host.id, title: host.title, icon: host.icon, kind: host.kind, pageType: host.pageType, inBlock: true } : found;
-      const key = r.annotationId ? `a:${r.annotationId}` : (r.fileId ?? r.id);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const chain = getChain(db, r.id);
-      if (isTrashed(chain) || !atLeast(roleFromChain(db, user.id, chain), "viewer")) continue;
-      // Where the page sits, as far as the user can see.
-      const parents = chain.slice(1).filter((c) => atLeast(roleFromChain(db, user.id, chain.slice(chain.indexOf(c))), "viewer"));
-      kept.push(r);
-      paths.push(parents.map((c) => c.title || t("common.untitled")).reverse());
-      if (kept.length >= limit) break;
+    const batchSize = 50;
+    for (let offset = 0; offset < merged.length && kept.length < limit; offset += batchSize) {
+      const batch = merged.slice(offset, offset + batchSize);
+      const chains = getPageChains(db, batch.map(({ id }) => id));
+      const allChains = new Map(chains);
+      for (const chain of chains.values()) {
+        for (const [index, page] of chain.entries()) {
+          if (!allChains.has(page.id)) allChains.set(page.id, chain.slice(index));
+        }
+      }
+      const roleOf = pageRolesFromChains(db, [user.id], allChains);
+      const readable = batch.filter((row) => atLeast(roleOf(user.id, row.id), "viewer"));
+      const readerExtract = readerExtracts(db, user.id, query, readable);
+      for (const found of readable) {
+        const source = chains.get(found.id)!;
+        // Words found in a synced block lead to the page where it lives.
+        const host = found.kind === "block" && found.parentId && roleOf(user.id, found.parentId)
+          ? db.select({ id: pages.id, title: pages.title, icon: pages.icon, kind: pages.kind, pageType: pages.pageType })
+              .from(pages).where(eq(pages.id, found.parentId)).get()
+          : undefined;
+        if (found.kind === "block" && (!host || host.kind === "block")) continue;
+        const id = host?.id ?? found.id;
+        const key = found.annotationId ? `a:${found.annotationId}` : (found.fileId ?? id);
+        if (seen.has(key)) continue;
+        const projected = readerExtract(found);
+        if (!projected) continue;
+        seen.add(key);
+        const parents = source.slice(host ? 2 : 1).filter((page) => atLeast(roleOf(user.id, page.id), "viewer"));
+        kept.push(host ? { ...projected, ...host, inBlock: true } : projected);
+        paths.push(parents.map((page) => page.title || t("common.untitled")).reverse());
+        if (kept.length >= limit) break;
+      }
     }
     const results: SearchResult[] = (query ? withExtracts(db, query, kept) : kept).map((r, i) => ({
       id: r.id,

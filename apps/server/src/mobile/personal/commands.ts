@@ -1,6 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import * as Y from "yjs";
-import { t, type MobilePersonalCommand } from "@nibloft/shared";
+import { documentPageReferenceIds, t, type MobilePersonalCommand } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import { encodeContent, saveDocumentContent } from "../../collab.js";
 import type { DbLike } from "../../db/index.js";
@@ -9,9 +9,10 @@ import { HttpError } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { assertDocumentBody } from "../../page-types.js";
+import { readablePageTitles } from "../../permissions.js";
 import { dismissReminder, syncReminders } from "../../reminders.js";
 import { readNotifications, replyToThread, setThreadResolved } from "../../routes/comments.js";
-import { findTaskByKey, findTasks, noteTaskChecked, rebuildPageTasks, setTaskChecked } from "../../tasks.js";
+import { findTaskByKey, findTasks, noteTaskChecked, rebuildPageTasks, setTaskChecked, taskText } from "../../tasks.js";
 import { enqueueEffect } from "../commands/effects.js";
 import type { CommandContext } from "../commands/handlers.js";
 import { commandTime, createRevisions, invalidCommand, type Actor } from "../commands/revisions.js";
@@ -58,7 +59,8 @@ function applyTask(app: FastifyInstance, ctx: CommandContext, command: TaskComma
     if (stored) Y.applyUpdate(doc, stored);
     const task = findTaskByKey(findTasks(encodeContent(doc).json), key);
     if (!task) throw deletedPersonalTarget();
-    if (task.text !== text) throw new HttpError(409, "task_changed", t("tasks.changed"));
+    const titles = readablePageTitles(tx, actor.userId, task.line ? documentPageReferenceIds(task.line) : []);
+    if (taskText(task.line, (id) => titles.has(id), (id) => titles.get(id)) !== text) throw new HttpError(409, "task_changed", t("tasks.changed"));
     const stamp = comparePersonal(ctx, command, taskState(tx, revisions, page, key, task), "checked");
 
     if (!setTaskChecked(doc, task, checked, today)) throw deletedPersonalTarget();

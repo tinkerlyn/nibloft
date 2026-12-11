@@ -93,6 +93,10 @@ export function createRevisions(actor: Actor, secret: string) {
     return sign(id, "location", `catalog-location:${hash}`);
   }
 
+  function privateTaskText(text: string) {
+    return createHmac("sha256", secret).update("personal-task-text\0").update(text).digest("hex");
+  }
+
   function catalogPage(
     id: string,
     row: {
@@ -401,6 +405,7 @@ export function createRevisions(actor: Actor, secret: string) {
     reissue,
     boundRevision,
     catalogPage,
+    privateTaskText,
   };
 }
 

@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { atLeast, maxRole, WORKSPACE_ROLE_TO_PAGE_ROLE, type PageKind, type PageRole, type WorkspaceRole } from "@nibloft/shared";
+import { atLeast, documentPageReferenceIds, maxRole, WORKSPACE_ROLE_TO_PAGE_ROLE, type PageKind, type PageRole, type ProseMirrorNode, type WorkspaceRole } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { effectivePagePermissions, effectiveWorkspaceMembers, groupMembers } from "./db/schema.js";
 import { notFound } from "./http.js";
@@ -122,6 +122,103 @@ export function getPageRole(db: DbLike, userId: string, pageId: string, opts: { 
   if (chain.length === 0) return null;
   if (!opts.includeTrashed && isTrashed(chain)) return null;
   return roleFromChain(db, userId, chain);
+}
+
+/** The usual page chains, with a single recursive query for the requested pages. */
+export function getPageChains(db: DbLike, pageIds: Iterable<string>): Map<string, ChainEntry[]> {
+  const ids = [...new Set(pageIds)];
+  const chains = new Map<string, ChainEntry[]>();
+  if (!ids.length) return chains;
+  for (const { target, ...row } of db.all<ChainEntry & { target: string }>(sql`
+    WITH RECURSIVE chain(target, id, parent_id, workspace_id, kind, title, icon, deleted_at, template, depth) AS (
+      SELECT id, id, parent_id, workspace_id, kind, title, icon, deleted_at, template, 0 FROM pages
+      WHERE id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))
+      UNION ALL
+      SELECT chain.target, p.id, p.parent_id, p.workspace_id, p.kind, p.title, p.icon, p.deleted_at, p.template, chain.depth + 1
+      FROM chain JOIN pages p ON p.id = chain.parent_id
+      WHERE chain.depth < 1000
+    )
+    SELECT target, id, parent_id AS parentId, workspace_id AS workspaceId, kind, title, icon, deleted_at AS deletedAt, template
+    FROM chain ORDER BY depth
+  `)) {
+    let chain = chains.get(target);
+    if (!chain) chains.set(target, (chain = []));
+    chain.push(row);
+  }
+  return chains;
+}
+
+/** Resolve the same effective workspace and inherited roles as roleFromChain, for several readers. */
+export function pageRolesFromChains(db: DbLike, userIds: Iterable<string>, chains: ReadonlyMap<string, ChainEntry[]>) {
+  const readers = new Set(userIds);
+  const ancestors = new Set<string>();
+  const spaces = new Set<string>();
+  const live = new Map<string, ChainEntry[]>();
+  for (const [id, chain] of chains) {
+    const page = chain[0];
+    if (!page || !scopeAllows(page.workspaceId) || isTrashed(chain)) continue;
+    live.set(id, chain);
+    spaces.add(page.workspaceId);
+    for (const ancestor of chain) ancestors.add(ancestor.id);
+  }
+  if (!readers.size || !live.size) return (_userId: string, _pageId: string): PageRole | null => null;
+
+  const usersJson = JSON.stringify([...readers]);
+  const workspaceRoles = new Map<string, Map<string, WorkspaceRole>>();
+  for (const row of db.all<{ userId: string; id: string; role: WorkspaceRole }>(sql`
+    SELECT user_id AS userId, workspace_id AS id, role FROM effective_workspace_members
+    WHERE user_id IN (SELECT value FROM json_each(${usersJson}))
+      AND workspace_id IN (SELECT value FROM json_each(${JSON.stringify([...spaces])}))
+  `)) {
+    let roles = workspaceRoles.get(row.userId);
+    if (!roles) workspaceRoles.set(row.userId, (roles = new Map()));
+    roles.set(row.id, bestWorkspaceRole(roles.get(row.id) ?? null, row.role)!);
+  }
+  const pageShares = new Map<string, Map<string, PageRole>>();
+  for (const row of db.all<{ userId: string; id: string; role: PageRole }>(sql`
+    SELECT user_id AS userId, page_id AS id, role FROM effective_page_permissions
+    WHERE user_id IN (SELECT value FROM json_each(${usersJson}))
+      AND page_id IN (SELECT value FROM json_each(${JSON.stringify([...ancestors])}))
+  `)) {
+    let shares = pageShares.get(row.userId);
+    if (!shares) pageShares.set(row.userId, (shares = new Map()));
+    shares.set(row.id, maxRole(shares.get(row.id) ?? null, row.role)!);
+  }
+  const readOnly = currentTokenScope()?.readOnly;
+  return (userId: string, id: string): PageRole | null => {
+    const chain = live.get(id);
+    if (!chain) return null;
+    const space = workspaceRoles.get(userId)?.get(chain[0]!.workspaceId);
+    let role = space ? WORKSPACE_ROLE_TO_PAGE_ROLE[space] : null;
+    const shares = pageShares.get(userId);
+    if (shares) for (const ancestor of chain) role = maxRole(role, shares.get(ancestor.id) ?? null);
+    return role && readOnly ? "viewer" : role;
+  };
+}
+
+/** Batch form of getPageRole. Each chain and each set of effective grants is loaded once. */
+export function pageRolesForReaders(db: DbLike, userIds: Iterable<string>, pageIds: Iterable<string>) {
+  return pageRolesFromChains(db, userIds, getPageChains(db, pageIds));
+}
+
+export function pageReader(db: DbLike, userId: string, ids: Iterable<string>): (id: string) => boolean {
+  const role = pageRolesForReaders(db, [userId], ids);
+  return (id) => atLeast(role(userId, id), "viewer");
+}
+
+/** Live titles for a reader, with unreadable and missing targets omitted. */
+export function readablePageTitles(db: DbLike, userId: string, ids: Iterable<string>): Map<string, string> {
+  const chains = getPageChains(db, ids);
+  const role = pageRolesFromChains(db, [userId], chains);
+  const titles = new Map<string, string>();
+  for (const [id, chain] of chains) if (atLeast(role(userId, id), "viewer")) titles.set(id, chain[0]!.title);
+  return titles;
+}
+
+export function documentPageReader(db: DbLike, userId: string, documents: Iterable<ProseMirrorNode | null | undefined>) {
+  const ids = new Set<string>();
+  for (const document of documents) if (document) documentPageReferenceIds(document, ids);
+  return pageReader(db, userId, ids);
 }
 
 /**

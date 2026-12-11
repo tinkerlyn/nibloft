@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { SyncedBlockInfo, SyncedBlockSummary } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
-import { pages } from "../src/db/schema.js";
+import { pagePermissions, pages } from "../src/db/schema.js";
 import { writeContent, type ProseMirrorNode } from "../src/collab.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -118,6 +118,47 @@ describe("synced blocks", () => {
     expect(id).toBeTruthy();
     const backlinks = (await boris.get(`/api/pages/${target}/backlinks`)).json().pages as { id: string }[];
     expect(backlinks.map((p) => p.id)).toEqual([office]);
+  });
+
+  it("checks the host before showing a readable synced block in backlinks or search", async () => {
+    const target = await boris.createPage(ws, "Contacts");
+    const office = await boris.createPage(ws, "Private office");
+    const block = await makeSynced(boris, office, {
+      type: "paragraph",
+      content: [{ type: "text", text: "Planning stationery " }, { type: "pageLink", attrs: { pageId: target, title: "Contacts" } }],
+    });
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    const userId = await alice.id();
+    await boris.put(`/api/pages/${target}/shares`, { userId, role: "viewer" });
+    // The block can have a direct grant even when its host is private.
+    app.db.insert(pagePermissions).values({ pageId: block, userId, role: "viewer" }).run();
+    const backlinks = async () => (await alice.get(`/api/pages/${target}/backlinks`)).json().pages;
+    const search = async () => (await alice.get("/api/search?q=stationery")).json().results;
+    expect(await backlinks()).toEqual([]);
+    expect(await search()).toEqual([]);
+    await boris.put(`/api/pages/${office}/shares`, { userId, role: "viewer" });
+    expect(await backlinks()).toEqual([expect.objectContaining({ id: office, excerpt: "Planning stationery Contacts" })]);
+    expect(await search()).toEqual([expect.objectContaining({ id: office, title: "Private office" })]);
+  });
+
+  it("omits inaccessible page links from the preview and its search", async () => {
+    const office = await boris.createPage(ws, "Bureau");
+    const secret = await boris.createPage(ws, "Field notes");
+    const id = await makeSynced(boris, office, {
+      type: "paragraph",
+      content: [
+        { type: "text", text: "See " },
+        { type: "pageLink", attrs: { pageId: secret, title: "Field notes" } },
+      ],
+    });
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    const userId = await alice.id();
+    expect((await boris.put(`/api/pages/${office}/shares`, { userId, role: "viewer" })).statusCode).toBe(200);
+
+    expect((await alice.get("/api/synced-blocks")).json().blocks).toEqual([expect.objectContaining({ id, preview: "See" })]);
+    expect((await alice.get("/api/synced-blocks?q=field")).json().blocks).toEqual([]);
+    expect((await alice.get("/api/search?q=field")).json().results).toEqual([]);
+    expect((await boris.get("/api/synced-blocks?q=field")).json().blocks).toEqual([expect.objectContaining({ id, preview: "See Field notes" })]);
   });
 
   it("are written out in exports and public pages", async () => {

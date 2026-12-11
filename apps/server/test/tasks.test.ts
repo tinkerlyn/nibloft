@@ -58,7 +58,7 @@ describe("finding to-dos", () => {
         ),
       ),
     );
-    expect(found).toEqual([
+    expect(found).toMatchObject([
       { position: 0, blockId: "b1", text: "Appeler @Alice", checked: false, date: "2026-11-20T09:00", mentions: ["u1"], repeat: "1w" },
       { position: 1, blockId: null, text: "Sous-tâche", checked: true, date: null, mentions: [], repeat: null },
       { position: 2, blockId: null, text: "Écrire le devis", checked: false, date: null, mentions: [], repeat: null },
@@ -75,6 +75,21 @@ describe("finding to-dos", () => {
 });
 
 describe("tasks", () => {
+  it("shows readable task text and accepts it when checking the task", async () => {
+    const page = await boris.createPage(ws, "Shared tasks");
+    const hidden = await boris.createPage(ws, "Field notes");
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    expect((await boris.put(`/api/pages/${page}/shares`, { userId: await alice.id(), role: "editor" })).statusCode).toBe(200);
+    const link = { type: "pageLink", attrs: { pageId: hidden, title: "Field notes" } };
+    await writeContent(app.collab, app.db, page, doc(list(todo(false, [text("Review "), link]))));
+
+    expect((await tasksOf(boris)).tasks).toEqual([expect.objectContaining({ text: "Review Field notes" })]);
+    const [task] = (await tasksOf(alice)).tasks;
+    expect(task).toMatchObject({ text: "Review", canEdit: true });
+    expect((await check(alice, task!)).statusCode).toBe(200);
+    expect((await tasksOf(alice)).done).toEqual([expect.objectContaining({ text: "Review" })]);
+  });
+
   it("lists the open to-dos of every page, and checks one from the list", async () => {
     const a = await boris.createPage(ws, "Maison");
     const b = await boris.createPage(ws, "Travail");

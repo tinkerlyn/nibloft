@@ -154,8 +154,8 @@ export function deleteComment(db: DbLike, comment: typeof comments.$inferSelect)
   return !!left;
 }
 
-export function listPersonalNotifications(db: DbLike, userId: string, locale: Locale) {
-  const all = [...listNotifications(db, userId), ...listPageMentions(db, userId, locale)];
+export function listPersonalNotifications(db: DbLike, userId: string, locale: Locale, references?: Set<string>) {
+  const all = [...listNotifications(db, userId), ...listPageMentions(db, userId, locale, references)];
   return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50);
 }
 

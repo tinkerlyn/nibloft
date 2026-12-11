@@ -6,7 +6,7 @@ import { sql } from "drizzle-orm";
 import type { MobilePersonalCommand } from "@nibloft/shared";
 
 type Revisions = ReturnType<typeof createRevisions>;
-type Field = { value: boolean | string | null; clock: number; identity?: unknown };
+type Field = { value: boolean | string | null; clock: number; identity?: unknown; wireIdentity?: unknown };
 
 export function taskTargetId(pageId: string, key: string) {
   return `task:${canonicalPayloadHash([pageId, key])}`;
@@ -18,9 +18,10 @@ export function personalTarget(db: DbLike, revisions: Revisions, kind: string, i
     SELECT field, state, clock FROM mobile_personal_field_orders WHERE target = ${key}
   `);
   const cells = new Map(
-    Object.entries(fields).map(([field, { value, identity, clock }]) => {
-      const hash = canonicalPayloadHash([value, identity ?? null]);
-      const state = canonicalPayloadHash([hash, clock]);
+    Object.entries(fields).map(([field, { value, identity, wireIdentity, clock }]) => {
+      const internalHash = canonicalPayloadHash([value, identity ?? null]);
+      const hash = wireIdentity === undefined ? internalHash : canonicalPayloadHash([value, wireIdentity]);
+      const state = canonicalPayloadHash([internalHash, clock]);
       const order = orders.find((o) => o.field === field);
       return [field, { value, hash, clock: order?.state === state ? order.clock : clock, state }];
     }),

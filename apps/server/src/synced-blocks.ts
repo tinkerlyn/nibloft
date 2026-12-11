@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { atLeast, t, type SyncedBlockInfo, type SyncedBlockSummary } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
 import { pages } from "./db/schema.js";
-import { getChain, getPageRole, isTrashed, roleFromChain } from "./permissions.js";
+import { documentPageReader, getChain, getPageRole, isTrashed, pageReader, roleFromChain } from "./permissions.js";
 import { assertDocumentBody } from "./page-types.js";
 import { nextPosition } from "./pages.js";
-import { readContent, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
+import { prosemirrorToText, readContent, readStoredContents, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
 
 /**
  * Synced blocks: the same blocks shown in several pages.
@@ -84,27 +85,31 @@ export function syncedBlockInfo(collab: Collab, db: Db, userId: string, id: stri
 /** Synced blocks the user can read, for "/synced": those whose text or host page matches `query`, latest first. */
 export function listSyncedBlocks(db: Db, userId: string, query: string, limit = 30): SyncedBlockSummary[] {
   const q = query.trim().toLowerCase();
+  const host = alias(pages, "host");
   const rows = db
-    .select({ id: pages.id, text: pages.contentText, updatedAt: pages.updatedAt, parentId: pages.parentId })
+    .select({ id: pages.id, text: pages.contentText, updatedAt: pages.updatedAt, host: { id: host.id, title: host.title, icon: host.icon } })
     .from(pages)
+    .innerJoin(host, eq(pages.parentId, host.id))
     .where(and(eq(pages.kind, "block"), isNull(pages.deletedAt)))
     .orderBy(sql`${pages.updatedAt} desc`)
     .limit(2000)
     .all();
   const out: SyncedBlockSummary[] = [];
-  for (const r of rows) {
-    const chain = getChain(db, r.id);
-    const host = chain[1];
-    if (!host || isTrashed(chain) || !atLeast(roleFromChain(db, userId, chain), "viewer")) continue;
-    const text = (r.text ?? "")
-      .trim()
-      .replace(/\s*\n\s*/g, " · ")
-      .replace(/\s+/g, " ");
-    if (q && !text.toLowerCase().includes(q) && !host.title.toLowerCase().includes(q)) continue;
-    // Never used: an empty block nobody wrote in, left by a "/synced" given up at once.
-    if (!text && !syncedBlockPages(db, userId, r.id).length) continue;
-    out.push({ id: r.id, host: { id: host.id, title: host.title, icon: host.icon }, preview: text.slice(0, 160), updatedAt: r.updatedAt.toISOString() });
-    if (out.length >= limit) break;
+  for (let offset = 0; offset < rows.length; offset += 50) {
+    const batch = rows.slice(offset, offset + 50);
+    const canReadSource = pageReader(db, userId, batch.flatMap((r) => [r.id, r.host.id]));
+    const readable = batch.filter((r) => canReadSource(r.id) && canReadSource(r.host.id));
+    const bodies = readStoredContents(db, readable.map((r) => r.id));
+    const canReadPage = documentPageReader(db, userId, bodies.values());
+    for (const r of readable) {
+      const body = bodies.get(r.id);
+      const text = (body ? prosemirrorToText(body, canReadPage) : "").trim()
+        .replace(/\s*\n\s*/g, " · ").replace(/\s+/g, " ");
+      if (q && !text.toLowerCase().includes(q) && !r.host.title.toLowerCase().includes(q)) continue;
+      if (!r.text?.trim() && !syncedBlockPages(db, userId, r.id).length) continue;
+      out.push({ id: r.id, host: r.host, preview: text.slice(0, 160), updatedAt: r.updatedAt.toISOString() });
+      if (out.length >= limit) return out;
+    }
   }
   return out;
 }

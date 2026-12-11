@@ -28,7 +28,7 @@ import { protectionInfo, protectionUpdate } from "../public-access.js";
 import { effectivePagePermissions, groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
 import { findGroup, memberCounts, requireGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getChain, getPageRole, isTrashed, memberWorkspaceIds, requirePageRole } from "../permissions.js";
+import { documentPageReader, getChain, getPageRole, isTrashed, memberWorkspaceIds, requirePageRole } from "../permissions.js";
 import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
 import { t } from "@nibloft/shared";
 import type { DbLike } from "../db/index.js";
@@ -126,9 +126,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const content = readContent(app.collab, db, page.id);
     const base = app.config.appUrl;
     // Synced blocks are written out in the Markdown; the JSON keeps them as they are.
-    const markdown = toMarkdown(inlineSyncedBlocks(db, content, canReadSynced(db, user.id)), {
+    const expanded = inlineSyncedBlocks(db, content, canReadSynced(db, user.id));
+    const markdown = toMarkdown(expanded, {
       file: (id) => `${base}/api/attachments/${id}`,
       page: (id) => `${base}/page/${id}`,
+      canReadPage: documentPageReader(db, user.id, [expanded]),
     });
     return { id: page.id, title: page.title, markdown, content };
   });

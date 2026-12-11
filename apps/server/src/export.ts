@@ -23,7 +23,7 @@ import {
   type FormulaResult,
   type RollupValue,
 } from "@nibloft/shared";
-import { HttpError } from "./http.js";
+import { HttpError, notFound } from "./http.js";
 import { fileStore } from "./files.js";
 import { getOriginalPdf, verifyOriginalPdf } from "./file-page-assets.js";
 import type { ProseMirrorNode } from "./collab.js";
@@ -36,7 +36,7 @@ import { frontMatter, toMarkdown } from "./markdown.js";
 import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
 import { listDescendants, type PageMeta } from "./pages.js";
 import { checkDatabaseExport, type mobileExport } from "./mobile/parity/content-admin/interchange.js";
-import { getPageRole, requirePageRole } from "./permissions.js";
+import { documentPageReader, pageReader, pageRolesForReaders } from "./permissions.js";
 
 // --- Cell values ------------------------------------------------------------------------------
 
@@ -205,10 +205,8 @@ export async function exportPagesZip(
   const referenced = new Set<string>();
   const track = (canRead: (id: string) => boolean) => (id: string) => {
     if (!canRead(id)) return false;
-    if (mobile) {
-      referenced.add(id);
-      if (referenced.size > mobile.pages) mobile.tooLarge();
-    }
+    referenced.add(id);
+    if (mobile && referenced.size > mobile.pages) mobile.tooLarge();
     return true;
   };
   const all = new Map<string, PageMeta>();
@@ -219,7 +217,8 @@ export async function exportPagesZip(
   }
   // A page shared alone can sit under a page the user can't open: its subtree is cut there.
   // The content of synced blocks is written in the pages that show them, not as pages of its own.
-  const readable = new Map([...all].filter(([id, p]) => p.kind !== "block" && getPageRole(db, userId, id)));
+  const role = pageRolesForReaders(db, [userId], all.keys());
+  const readable = new Map([...all].filter(([id, p]) => p.kind !== "block" && role(userId, id)));
   const children = new Map<string | null, PageMeta[]>();
   const rootIds = new Set(roots.map((r) => r.id));
   for (const p of readable.values()) {
@@ -285,6 +284,11 @@ export async function exportPagesZip(
   };
   const canReadDatabase = track(canReadAs(db, userId));
   const canReadBlock = track(canReadSynced(db, userId));
+  const documents = new Map<string, ProseMirrorNode>();
+  for (const [id, row] of content) {
+    if (row.json && !isTypedPage(readable.get(id)!)) documents.set(id, inlineSyncedBlocks(db, row.json as ProseMirrorNode, canReadBlock));
+  }
+  const entries: ((canReadPage: (id: string) => boolean) => void)[] = [];
   const originals: { entry: FileInterchangeEntry; original: ReturnType<typeof getOriginalPdf> }[] = [];
   const fileOf = (p: PageMeta) => `${paths.get(p.id)}.${p.kind === "database" ? "csv" : "md"}`;
   const relative = (from: string, to: string) => path.posix.relative(path.posix.dirname(from), to);
@@ -294,7 +298,7 @@ export async function exportPagesZip(
     if (!data) {
       const page = readable.get(id)!;
       if (mobile) checkDatabaseExport(db, id);
-      databases.set(id, (data = loadDatabase(db, page, getPageRole(db, userId, id)!, canReadDatabase)));
+      databases.set(id, (data = loadDatabase(db, page, role(userId, id)!, canReadDatabase)));
     }
     return data;
   };
@@ -304,8 +308,12 @@ export async function exportPagesZip(
     const file = fileOf(p);
     if (p.kind === "database") {
       const data = databaseOf(p.id);
-      addText(databaseCsv(data), file);
-      addText(JSON.stringify(databaseJson(data), null, 2), `${paths.get(p.id)}.json`);
+      const csv = databaseCsv(data);
+      const json = JSON.stringify(databaseJson(data), null, 2);
+      entries.push(() => {
+        addText(csv, file);
+        addText(json, `${paths.get(p.id)}.json`);
+      });
       continue;
     }
     const links = {
@@ -367,25 +375,26 @@ export async function exportPagesZip(
         },
       });
     }
-    const json = content.get(p.id)?.json as ProseMirrorNode | null;
     if (Object.keys(overlapping).length) meta.rowProperties = overlapping;
-    let body = typed ? t("export.typedPageStub") : toMarkdown(json ? inlineSyncedBlocks(db, json, canReadBlock) : null, links);
-    if (originalPath) {
-      const url = relative(file, originalPath).split("/").map(encodeURIComponent).join("/");
-      body = `[${t("export.fileOriginal")}](<${url}>)`;
-    }
-    addText(`${frontMatter(meta)}\n# ${p.title || t("common.untitled")}\n\n${body}\n`, file);
+    entries.push((canReadPage) => {
+      let body = typed ? t("export.typedPageStub") : toMarkdown(documents.get(p.id), { ...links, canReadPage });
+      if (originalPath) {
+        const url = relative(file, originalPath).split("/").map(encodeURIComponent).join("/");
+        body = `[${t("export.fileOriginal")}](<${url}>)`;
+      }
+      addText(`${frontMatter(meta)}\n# ${p.title || t("common.untitled")}\n\n${body}\n`, file);
+    });
   }
   // Read one after the other while the zip is written, from the data folder or the bucket. A file gone missing is
   // left empty.
   const store = fileStore(dataDir);
   for (const f of files) {
-    zip.addReadStreamLazy(filePaths.get(f.id)!, (cb) => {
+    entries.push(() => zip.addReadStreamLazy(filePaths.get(f.id)!, (cb) => {
       store.open(f.id).then(
         (opened) => cb(null, opened?.stream ?? Readable.from([])),
         (err) => cb(err, Readable.from([])),
       );
-    });
+    }));
   }
   // Snapshot required originals before sending headers. A missing or corrupt object fails the whole request even
   // if it occurs deep in a database. Staging also keeps a concurrent purge from cutting off the response.
@@ -394,12 +403,12 @@ export async function exportPagesZip(
     if (staging) void fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
   };
   const surfaces = ids.filter((id) => isSurface(readable.get(id)!));
-  if (originals.length || surfaces.length) {
-    const manifest = Buffer.from(JSON.stringify({ version: FILE_INTERCHANGE_VERSION, files: originals.map(({ entry }) => entry) }));
-    if (manifest.length > FILE_INTERCHANGE_MAX_MANIFEST_BYTES) {
-      throw new HttpError(413, "file_manifest_too_large", t("fileImport.error.manifestTooLarge"));
-    }
-    try {
+  try {
+    if (originals.length || surfaces.length) {
+      const manifest = Buffer.from(JSON.stringify({ version: FILE_INTERCHANGE_VERSION, files: originals.map(({ entry }) => entry) }));
+      if (manifest.length > FILE_INTERCHANGE_MAX_MANIFEST_BYTES) {
+        throw new HttpError(413, "file_manifest_too_large", t("fileImport.error.manifestTooLarge"));
+      }
       const tmp = path.join(dataDir, "tmp");
       await fs.mkdir(tmp, { recursive: true });
       staging = await fs.mkdtemp(path.join(tmp, "export-"));
@@ -407,21 +416,28 @@ export async function exportPagesZip(
       for (const [index, id] of surfaces.entries()) {
         const staged = path.join(staging, "surface-" + index + ".json");
         stageSurfaceArchive(db, userId, id, staged, mobile?.countBytes);
-        zip.addFile(staged, paths.get(id)! + SURFACE_ARCHIVE_SUFFIX);
+        entries.push(() => zip.addFile(staged, paths.get(id)! + SURFACE_ARCHIVE_SUFFIX));
       }
-      // Permissions are checked again after the asynchronous staging, immediately before sending the archive.
+      // A revoked archive member, synced block or relation invalidates the prepared export.
       mobile?.authorize();
-      for (const id of ids) requirePageRole(db, userId, id, "viewer");
-      for (const id of referenced) requirePageRole(db, userId, id, "viewer");
-      for (const { entry, original } of originals) zip.addFile(path.join(staging, original.id), entry.path, { compress: false });
+      const archiveIds = [...new Set([...ids, ...referenced])];
+      const canStillRead = pageReader(db, userId, archiveIds);
+      if (archiveIds.some((id) => !canStillRead(id))) throw notFound();
+      for (const { entry, original } of originals) {
+        const staged = path.join(staging, original.id);
+        entries.push(() => zip.addFile(staged, entry.path, { compress: false }));
+      }
       if (originals.length) {
         mobile?.countBytes(manifest.length, true);
-        zip.addBuffer(manifest, FILE_INTERCHANGE_MANIFEST);
+        entries.push(() => zip.addBuffer(manifest, FILE_INTERCHANGE_MANIFEST));
       }
-    } catch (error) {
-      cleanup();
-      throw error;
     }
+    // A label is optional. Render it against current grants after staging, without adding it to the archive's page cap.
+    const canReadPage = documentPageReader(db, userId, documents.values());
+    for (const addEntry of entries) addEntry(canReadPage);
+  } catch (error) {
+    cleanup();
+    throw error;
   }
   zip.on("error", (error) => stream.destroy(error));
   stream.once("close", cleanup).once("end", cleanup);

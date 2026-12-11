@@ -1,16 +1,16 @@
 import * as Y from "yjs";
 import { and, eq, gte, inArray, type SQL } from "drizzle-orm";
-import { atLeast, dayString, nextTaskDay, parseTaskRepeat, TASKS_DONE_DAYS, type PageRole, type TaskEntry, type TasksResponse } from "@nibloft/shared";
+import { atLeast, dayString, documentPageReferenceIds, nextTaskDay, parseTaskRepeat, TASKS_DONE_DAYS, type TaskEntry, type TasksResponse } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pageTasks } from "./db/schema.js";
-import { CONTENT_FIELD, prosemirrorToText, type ProseMirrorNode } from "./collab.js";
-import { getChain, groupIdsOf, isTrashed, memberWorkspaceIds, roleFromChain, sharedPageIdsOf } from "./permissions.js";
-import { scopeAllows } from "./api-tokens.js";
+import { CONTENT_FIELD, prosemirrorToText, readStoredContents, type ProseMirrorNode } from "./collab.js";
+import { groupIdsOf, memberWorkspaceIds, pageReader, pageRolesForReaders, readablePageTitles, sharedPageIdsOf } from "./permissions.js";
 
 export interface FoundTask {
   position: number;
   blockId: string | null;
   text: string;
+  line: ProseMirrorNode | undefined;
   checked: boolean;
   date: string | null;
   mentions: string[];
@@ -21,6 +21,14 @@ const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/;
 const TEXT_MAX = 500;
 
 const isChecked = (v: unknown) => v === true || v === "true";
+
+export function taskText(line: ProseMirrorNode | undefined, canReadPage?: (id: string) => boolean, pageTitle?: (id: string) => string | undefined): string {
+  if (!line) return "";
+  return prosemirrorToText({ ...line, content: (line.content ?? []).filter((c) => c.type !== "dateMention") }, canReadPage, pageTitle)
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, TEXT_MAX);
+}
 
 /** The to-dos of a page's content, in their order (a to-do nested in another comes after it). */
 export function findTasks(content: ProseMirrorNode | null | undefined): FoundTask[] {
@@ -40,17 +48,13 @@ export function findTasks(content: ProseMirrorNode | null | undefined): FoundTas
         if (c.type === "userMention" && typeof c.attrs?.groupId === "string" && c.attrs.groupId && !mentions.includes(`group:${c.attrs.groupId}`))
           mentions.push(`group:${c.attrs.groupId}`);
       }
-      const text = line
-        ? prosemirrorToText({ ...line, content: inline.filter((c) => c.type !== "dateMention") })
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, TEXT_MAX)
-        : "";
+      const taskLine = line?.type !== "taskList" ? line : undefined;
       const repeat = parseTaskRepeat(node.attrs?.repeat) ? String(node.attrs!.repeat) : null;
       out.push({
         position: out.length,
         blockId: typeof node.attrs?.blockId === "string" && node.attrs.blockId ? node.attrs.blockId : null,
-        text,
+        text: taskText(taskLine),
+        line: taskLine,
         checked: isChecked(node.attrs?.checked),
         date,
         mentions,
@@ -96,7 +100,7 @@ export function rebuildPageTasks(db: DbLike, pageId: string, content: ProseMirro
     byText.set(r.text, [...(byText.get(r.text) ?? []), r]);
   }
   const used = new Set<TaskRow>();
-  const rows = found.map((f) => {
+  const rows = found.map(({ line: _line, ...f }) => {
     let prev = f.blockId ? byBlock.get(f.blockId) : undefined;
     if (prev && used.has(prev)) prev = undefined;
     if (!prev) prev = byText.get(f.text)?.find((r) => !used.has(r));
@@ -231,6 +235,7 @@ export function listTasks(
   filters: { workspaceId?: string; mine?: boolean; dated?: boolean } = {},
   now = new Date(),
   budget?: number,
+  deviceReferences?: Set<string>,
 ): TasksResponse {
   // Pages changed since the last reading first: the list is always up to date.
   let refreshed = 0;
@@ -276,14 +281,7 @@ export function listTasks(
   const done = read(and(eq(pageTasks.checked, true), gte(pageTasks.checkedAt, since)));
 
   // Who may read and edit each page, worked out once per page.
-  const roles = new Map<string, PageRole | null>();
-  const roleOf = (pageId: string) => {
-    if (!roles.has(pageId)) {
-      const chain = getChain(db, pageId);
-      roles.set(pageId, chain.length && !isTrashed(chain) && scopeAllows(chain[0]!.workspaceId) ? roleFromChain(db, userId, chain) : null);
-    }
-    return roles.get(pageId) ?? null;
-  };
+  const roleOf = pageRolesForReaders(db, [userId], [...open, ...done].map(({ task }) => task.pageId));
 
   const seen = new Set<string>();
   const toEntries = (rows: typeof open) => {
@@ -316,7 +314,7 @@ export function listTasks(
       const mentionsMe = (r.task.mentions ?? []).some((m) => m === userId || (m.startsWith("group:") && myGroups.has(m.slice(6))));
       if (filters.mine && !mentionsMe) continue;
       if (filters.dated && !r.task.date) continue;
-      const role = roleOf(r.task.pageId);
+      const role = roleOf(userId, r.task.pageId);
       if (!atLeast(role, "viewer")) continue;
       out.push({
         pageId: r.task.pageId,
@@ -324,7 +322,7 @@ export function listTasks(
         pageIcon: r.icon,
         workspaceId: r.workspaceId,
         key: keys(r.task.pageId).get(r.task.position) ?? `i:${r.task.position}`,
-        text: r.task.text,
+        text: "",
         checked: r.task.checked,
         date: r.task.date,
         mentionsMe,
@@ -341,8 +339,23 @@ export function listTasks(
 
   const tasks = toEntries(open).sort((a, b) => b.updatedAt - a.updatedAt || a.pageId.localeCompare(b.pageId) || a.position - b.position);
   const recent = toEntries(done).sort((a, b) => (b.checkedAt ?? "").localeCompare(a.checkedAt ?? ""));
-  const strip = ({ updatedAt: _u, position: _p, ...e }: TaskEntry & { updatedAt: number; position: number }): TaskEntry => e;
-  return { tasks: tasks.slice(0, MAX_TASKS).map(strip), done: recent.slice(0, MAX_DONE).map(strip), truncated: tasks.length > MAX_TASKS };
+  const openTasks = tasks.slice(0, MAX_TASKS);
+  const doneTasks = recent.slice(0, MAX_DONE);
+  const selected = [...openTasks, ...doneTasks];
+  const bodies = readStoredContents(db, selected.map(({ pageId }) => pageId));
+  const lines = new Map([...bodies].map(([id, body]) => [id, findTasks(body)]));
+  const ids = new Set<string>();
+  for (const { pageId, position } of selected) {
+    const line = lines.get(pageId)?.[position]?.line;
+    if (line) documentPageReferenceIds(line, ids);
+  }
+  if (deviceReferences) for (const id of ids) deviceReferences.add(id);
+  const titles = deviceReferences && readablePageTitles(db, userId, ids);
+  const canReadPage = titles ? (id: string) => titles.has(id) : pageReader(db, userId, ids);
+  const pageTitle = titles ? (id: string) => titles.get(id) : undefined;
+  const render = ({ updatedAt: _u, position, ...e }: (typeof tasks)[number]): TaskEntry =>
+    ({ ...e, text: taskText(lines.get(e.pageId)?.[position]?.line, canReadPage, pageTitle) });
+  return { tasks: openTasks.map(render), done: doneTasks.map(render), truncated: tasks.length > MAX_TASKS };
 }
 
 /** The to-do elements of a page's Yjs document, in the order findTasks gives them. */

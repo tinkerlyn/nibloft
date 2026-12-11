@@ -219,12 +219,20 @@ async function waitForImport(workspaceId = space, token = auth) {
   return status();
 }
 
-it("rechecks an exported synced block outside the archive after the PDF is staged", async () => {
+it.each(["synced block", "page title"] as const)("rechecks an exported %s outside the archive after the PDF is staged", async (kind) => {
   const { browser, userId, token } = await member();
   const source = await admin.createPage(space, "Source for block");
   const root = await admin.createPage(space, "Exported page");
-  const { id: block } = json(await admin.post(`/api/pages/${source}/synced-blocks`, { content: doc("Referenced text").content }));
-  writeInitialContent(app.db, root, { type: "doc", content: [{ type: "syncedBlock", attrs: { sourceId: block } }] });
+  if (kind === "synced block") {
+    const { id: block } = json(await admin.post(`/api/pages/${source}/synced-blocks`, { content: doc("Referenced text").content }));
+    writeInitialContent(app.db, root, { type: "doc", content: [{ type: "syncedBlock", attrs: { sourceId: block } }] });
+  } else {
+    writeInitialContent(app.db, root, { type: "doc", content: [{ type: "paragraph", content: [
+      { type: "text", text: "Before" },
+      { type: "pageLink", attrs: { pageId: source, title: "Source for block" } },
+      { type: "text", text: "after" },
+    ] }] });
+  }
   await share(root, userId, "viewer");
   await share(source, userId, "viewer");
   const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
@@ -246,15 +254,50 @@ it("rechecks an exported synced block outside the archive after the PDF is stage
     userId: await admin.id(),
     attachment,
   });
-  ok(await browser.get(`/api/synced-blocks/${block}`));
+  ok(await browser.get(`/api/pages/${source}`));
   const verify = fileAssets.verifyOriginalPdf;
   const revoke = vi.spyOn(fileAssets, "verifyOriginalPdf").mockImplementation(async (...args) => {
     await verify(...args);
-    expect((await admin.delete(`/api/pages/${source}/shares/${userId}`)).statusCode).toBe(200);
+    if (kind === "synced block") ok(await admin.delete(`/api/pages/${source}/shares/${userId}`));
+    else ok(await admin.delete(`/api/pages/${source}`));
   });
-  error(await get(`/api/pages/${root}/export`, token), 404, "not_found");
+  const result = await get(`/api/pages/${root}/export`, token);
+  if (kind === "synced block") error(result, 404, "not_found");
+  else {
+    const archive = await yauzl.fromBufferPromise(ok(result).rawPayload, { lazyEntries: true });
+    const markdown: Buffer[] = [];
+    for await (const entry of archive.eachEntry()) {
+      if (entry.fileName === "Exported page.md") {
+        for await (const chunk of await archive.openReadStreamPromise(entry)) markdown.push(chunk);
+      }
+    }
+    expect(Buffer.concat(markdown).toString()).toContain("Before after");
+    expect(Buffer.concat(markdown).toString()).not.toContain("Source for block");
+  }
   expect(revoke).toHaveBeenCalledOnce();
   ok(await browser.get(`/api/pages/${root}`));
+});
+
+it("keeps titles of mention targets outside the iPad export page budget", async () => {
+  const root = await admin.createPage(space, "Exported page");
+  app.db.$client.prepare(`
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5001)
+    INSERT INTO pages (id, workspace_id, title)
+    SELECT 'mention-limit-' || i, ?, 'Linked ' || i FROM n
+  `).run(space);
+  writeInitialContent(app.db, root, { type: "doc", content: [{ type: "paragraph", content:
+    Array.from({ length: 5001 }, (_, index) => ({
+      type: "pageLink", attrs: { pageId: `mention-limit-${index + 1}`, title: `Linked ${index + 1}` },
+    })),
+  }] });
+  const result = ok(await get(`/api/pages/${root}/export`));
+  const archive = await yauzl.fromBufferPromise(result.rawPayload, { lazyEntries: true });
+  const markdown: Buffer[] = [];
+  for await (const entry of archive.eachEntry()) {
+    expect(entry.fileName).toBe("Exported page.md");
+    for await (const chunk of await archive.openReadStreamPromise(entry)) markdown.push(chunk);
+  }
+  expect(Buffer.concat(markdown).toString()).toContain("Linked 5001");
 });
 
 it("rechecks edit access on the imported page immediately before writing its body", async () => {
