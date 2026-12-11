@@ -22,6 +22,7 @@ export interface CopyTarget {
   userId: string;
   /** Whether the copy's root is itself a template (making a template from a page). */
   template?: boolean;
+  rootId?: string;
   title?: string;
   icon?: string | null;
   onFilesCopied?: () => void;
@@ -31,7 +32,7 @@ export interface CopyTarget {
   applyContent?: (tx: DbLike, id: string, content: ProseMirrorNode) => void;
   onCreate?: (tx: DbLike, id: string) => void;
   /** Use the staged copy inside the caller's commit. Return false when the copy was not committed. */
-  commitCopy?: (write: (tx: DbLike) => void) => boolean;
+  commitCopy?: (write: (tx: DbLike) => void, effects: { filesCopied: boolean; hasTypedRows: boolean }) => boolean;
 }
 
 interface CopyBodyContext {
@@ -60,12 +61,8 @@ const bodyCopyHandlers = new Map<string, CopyBodyHandler>([
       return {
         attachments: [original.id],
         async stage(store) {
-          try {
-            if (!(await store.copy(original.id, copy.id))) throw unavailableFileBody();
-            await verifyOriginalPdf(store, copy);
-          } catch {
-            throw unavailableFileBody();
-          }
+          if (!(await store.copy(original.id, copy.id))) throw unavailableFileBody();
+          await verifyOriginalPdf(store, copy);
         },
         commit(tx) {
           if (getOriginalPdf(tx, source.id).id !== original.id) throw unavailableFileBody();
@@ -149,7 +146,7 @@ export async function copyTree(
   assertCopyableBodies(db, typedSources);
   const pageIds = sources.map((p) => p.id);
 
-  const ids = new Map<string, string>(pageIds.map((id) => [id, newUnreservedPageId(db)]));
+  const ids = new Map<string, string>(pageIds.map((id) => [id, id === sourceId && target.rootId ? target.rootId : newUnreservedPageId(db)]));
   if (into) ids.set(sourceId, into.pageId);
   const databases = sources.filter((p) => p.kind === "database").map((p) => p.id);
   const props = databases.length ? db.select().from(databaseProperties).where(inArray(databaseProperties.databaseId, databases)).all() : [];
@@ -304,7 +301,12 @@ export async function copyTree(
       }
       target.onCreate?.(tx, ids.get(sourceId)!);
     };
-    if (target.commitCopy) return target.commitCopy(write);
+    if (target.commitCopy) {
+      return target.commitCopy(write, {
+        filesCopied: owned.size > 0 || copied.size > 0,
+        hasTypedRows: typedSources.some((page) => page.kind === "row"),
+      });
+    }
     db.transaction(write, target.beforeCommit || target.onCreate || typedSources.length ? { behavior: "immediate" } : undefined);
     return true;
   };

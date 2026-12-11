@@ -39,35 +39,31 @@ export function getOriginalPdf(db: DbLike, pageId: string): OriginalPdf {
 
 /** Whether the stored object is there with its recorded size: a cheap check, where reading gigabytes would hold a request. */
 export async function assertOriginalPdfStored(store: FileStore, pdf: OriginalPdf) {
-  const size = await store.size(pdf.id).catch(() => null);
+  const size = await store.size(pdf.id);
   if (size !== pdf.size) throw unavailableFileBody();
 }
 
 /** Read the entire immutable object, optionally retaining a verified snapshot for the ZIP stream. */
 export async function verifyOriginalPdf(store: FileStore, pdf: OriginalPdf, snapshot?: string) {
-  try {
-    const opened = await store.open(pdf.id);
-    if (!opened) throw unavailableFileBody();
-    if (opened.size !== pdf.size) {
-      opened.stream.destroy();
-      throw unavailableFileBody();
-    }
-    const hash = createHash("sha256");
-    let size = 0;
-    await pipeline(
-      opened.stream,
-      async function* (chunks: AsyncIterable<Buffer>) {
-        for await (const chunk of chunks) {
-          size += chunk.length;
-          if (size > pdf.size) throw unavailableFileBody();
-          hash.update(chunk);
-          yield chunk;
-        }
-      },
-      snapshot ? createWriteStream(snapshot) : new Writable({ write: (_chunk, _encoding, done) => done() }),
-    );
-    if (size !== pdf.size || hash.digest("hex") !== pdf.sha256) throw unavailableFileBody();
-  } catch {
+  const opened = await store.open(pdf.id);
+  if (!opened) throw unavailableFileBody();
+  if (opened.size !== pdf.size) {
+    opened.stream.destroy();
     throw unavailableFileBody();
   }
+  const hash = createHash("sha256");
+  let size = 0;
+  await pipeline(
+    opened.stream,
+    async function* (chunks: AsyncIterable<Buffer>) {
+      for await (const chunk of chunks) {
+        size += chunk.length;
+        if (size > pdf.size) throw unavailableFileBody();
+        hash.update(chunk);
+        yield chunk;
+      }
+    },
+    snapshot ? createWriteStream(snapshot) : new Writable({ write: (_chunk, _encoding, done) => done() }),
+  );
+  if (size !== pdf.size || hash.digest("hex") !== pdf.sha256) throw unavailableFileBody();
 }

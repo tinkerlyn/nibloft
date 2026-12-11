@@ -5,6 +5,9 @@ import { pages } from "../../db/schema.js";
 import { captureRowCommand, type RowChange } from "../../automations.js";
 import { hasLinkLine, linkChildPage, unlinkChildPage } from "../../collab.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
+import { listDescendants } from "../../pages.js";
+import { isTypedPage } from "../../page-types.js";
+import { linkDuplicate } from "../../sidebar-actions.js";
 import type { Actor } from "./revisions.js";
 import { deliverPersonalEffect, type PersonalEffect } from "../personal/effects.js";
 import { deliverAction, type ActionEffect } from "../parity/actions/effects.js";
@@ -12,6 +15,8 @@ import { deliverAction, type ActionEffect } from "../parity/actions/effects.js";
 type Effect =
   | ActionEffect
   | PersonalEffect
+  | { type: "sidebar_close_pages"; pageId: string }
+  | { type: "sidebar_duplicate"; pageId: string; parentId: string | null; sourceId: string; filesCopied: boolean; hasTypedRows: boolean }
   | { type: "row_created" | "row_edited"; databaseId: string; rowId: string; subscriptions: ReturnType<typeof captureRowCommand> }
   | { type: "relocate_link"; pageId: string; previousParent: string | null; parentId: string | null; closePages: boolean };
 
@@ -50,6 +55,17 @@ export function commandEffects(app: FastifyInstance) {
   async function deliver(id: string, effect: Effect) {
     if (effect.type === "personal_task" || effect.type === "personal_comment" || effect.type === "personal_timer") return deliverPersonalEffect(app, effect);
     if (effect.type === "action") return deliverAction(app, id, effect);
+    if (effect.type === "sidebar_close_pages") return collab.closePages([effect.pageId]);
+    if (effect.type === "sidebar_duplicate") {
+      if (effect.filesCopied) app.extractor.wake();
+      if (effect.hasTypedRows) {
+        for (const page of listDescendants(db, effect.pageId)) {
+          if (page.kind === "row" && isTypedPage(page)) app.liveEvents.rowCreated(page.id);
+        }
+      }
+      if (effect.parentId) await linkDuplicate(db, collab, effect.parentId, effect.sourceId, effect.pageId);
+      return;
+    }
     if (effect.type !== "relocate_link") {
       if (effect.type === "row_created") app.liveEvents.rowCreated(effect.rowId);
       await automations.runCommandEvent(id, effect.databaseId, effect.rowId, effect.subscriptions);

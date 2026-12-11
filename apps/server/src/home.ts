@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, lt, notInArray } from "drizzle-orm";
 import * as Y from "yjs";
 import { t, type RecentPage } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { pages, pageVisits, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { encodeContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { getPageRole } from "./permissions.js";
@@ -55,7 +55,7 @@ export function ensureHomePage(db: Db, userId: string): string {
   return id;
 }
 
-export function homePageOf(db: Db, userId: string): string | null {
+export function homePageOf(db: DbLike, userId: string): string | null {
   return db.select({ homePageId: users.homePageId }).from(users).where(eq(users.id, userId)).get()?.homePageId ?? null;
 }
 

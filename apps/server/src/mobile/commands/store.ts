@@ -1,5 +1,14 @@
-import { MOBILE_COMMAND_FUTURE_MS, MOBILE_COMMAND_RETENTION_MS, t, type MobileCommand, type MobileCommandOutcome } from "@nibloft/shared";
+import {
+  MOBILE_COMMAND_FUTURE_MS,
+  MOBILE_COMMAND_REORDER_IDS_MAX,
+  MOBILE_COMMAND_RETENTION_MS,
+  t,
+  type MobileCommand,
+  type MobileDeviceCommand,
+  type MobileCommandOutcome,
+} from "@nibloft/shared";
 import { sql } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
 import { withoutTokenScope } from "../../api-tokens.js";
 import type { Db, DbLike } from "../../db/index.js";
 import { HttpError } from "../../http.js";
@@ -7,7 +16,8 @@ import { canonicalPayloadHash } from "../../page-creation.js";
 import { expirePersonalReceipts } from "../personal/retention.js";
 import { assertCommandGeneration } from "./generation.js";
 import { applyCommand, type ActionHandler, type CommandApplication, type CommandContext } from "./handlers.js";
-import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, type Actor } from "./revisions.js";
+import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, invalidCommand, type Actor } from "./revisions.js";
+import { PrepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
 
 type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
 type Receipt = { payloadHash: string; outcome: string };
@@ -17,6 +27,11 @@ type Batch<C extends Command> = { incarnation: string; commands: C[] };
 type Apply<C extends Command> = (context: CommandContext, command: C) => CommandApplication;
 export type CheckedCommandOutcome = Extract<MobileCommandOutcome, { outcome: "applied" | "conflicted" }>;
 type Replay<C extends Command> = (tx: DbLike, actor: Actor, command: C, payloadHash: string, outcome: CheckedCommandOutcome) => MobileCommandOutcome | void;
+type SidebarRequest = {
+  request: FastifyRequest;
+  prepared?: { command: MobileDeviceCommand; value: SidebarPreparation };
+  excessReorders: ReadonlySet<Command>;
+};
 type ReceiptHooks<C extends Command> = {
   replay?: Replay<C>;
   encode?: (command: C, outcome: MobileCommandOutcome) => MobileCommandOutcome;
@@ -91,6 +106,7 @@ function applyBatch<C extends Command>(
   now: number,
   apply: Apply<C>,
   { replay, encode }: ReceiptHooks<C>,
+  sidebar?: SidebarRequest,
 ) {
   const cutoff = advanceCommandRetention(tx, now);
   const revisions = createRevisions(actor, secret);
@@ -101,6 +117,7 @@ function applyBatch<C extends Command>(
   const active = new Set<string>();
   const evaluated = new Map<string, { payloadHash: string; outcome: MobileCommandOutcome }>();
   let applied = false;
+  let committedPreparation = false;
 
   function visit(command: C): MobileCommandOutcome {
     const { id } = command;
@@ -165,11 +182,17 @@ function applyBatch<C extends Command>(
     }
     if (!outcome) {
       try {
+        if (sidebar?.excessReorders.has(command)) throw invalidCommand(`A batch can reorder up to ${MOBILE_COMMAND_REORDER_IDS_MAX} sidebar IDs.`);
         // Expected service errors roll their writes back to this savepoint. Unexpected errors
         // abort the outer transaction, including all effects and receipts.
-        const result = tx.transaction((write) => apply({ tx: write, actor, now, payloadHash, revisions, dependency: (id) => dependencies.get(id) }, command));
+        const prepared = sidebar?.prepared;
+        const preparation = prepared && Object.is(prepared.command, command) ? prepared.value : undefined;
+        const result = tx.transaction((write) =>
+          apply({ tx: write, actor, now, payloadHash, revisions, dependency: (id) => dependencies.get(id), request: sidebar?.request, preparation }, command),
+        );
         outcome = { id, outcome: "applied", ...result };
         applied = true;
+        if (preparation) committedPreparation = true;
       } catch (error) {
         outcome = outcomeForError(id, error);
       }
@@ -178,19 +201,34 @@ function applyBatch<C extends Command>(
     return outcome;
   }
 
-  const outcomes = batch.commands.map(visit);
-  return { result: { incarnation: actor.incarnation, outcomes }, applied };
+  const outcomes: MobileCommandOutcome[] = [];
+  let pending: PrepareSidebarCommand | undefined;
+  try {
+    for (const command of batch.commands) outcomes.push(visit(command));
+  } catch (error) {
+    if (!sidebar || !(error instanceof PrepareSidebarCommand)) throw error;
+    // Commit the prerequisites before starting file I/O. Resuming the batch reads their receipts
+    // and rechecks credentials, generation and resource access before using the staged files.
+    pending = error;
+  }
+  return { result: { incarnation: actor.incarnation, outcomes }, applied, pending, committedPreparation };
 }
 
 export function createScopedCommandStore<C extends Command>(db: Db, secret: string, apply: Apply<C>, receipts: ReceiptHooks<C> = {}) {
-  function execute(batch: Batch<C>, authorize: (tx: DbLike) => Session, now = Date.now(), input: readonly unknown[] = batch.commands) {
+  function execute(
+    batch: Batch<C>,
+    authorize: (tx: DbLike) => Session,
+    now = Date.now(),
+    input: readonly unknown[] = batch.commands,
+    sidebar?: SidebarRequest,
+  ) {
     const hashes = new Map(batch.commands.map((command, index) => [command, canonicalPayloadHash(input[index])]));
     return withoutTokenScope(() =>
       db.transaction(
         (tx) => {
           const actor = { ...authorize(tx), incarnation: batch.incarnation };
           assertCommandGeneration(tx, actor.incarnation);
-          return applyBatch(tx, batch, actor, secret, hashes, now, apply, receipts);
+          return applyBatch(tx, batch, actor, secret, hashes, now, apply, receipts, sidebar);
         },
         { behavior: "immediate" },
       ),
@@ -201,5 +239,5 @@ export function createScopedCommandStore<C extends Command>(db: Db, secret: stri
 }
 
 export function createCommandStore(db: Db, secret: string, action?: ActionHandler) {
-  return createScopedCommandStore<MobileCommand>(db, secret, (ctx, command) => applyCommand(ctx, command, action));
+  return createScopedCommandStore<MobileDeviceCommand>(db, secret, (ctx, command) => applyCommand(ctx, command, action));
 }

@@ -137,8 +137,9 @@ export class FolderStore implements FileStore {
     try {
       const s = await fs.promises.stat(this.path(id));
       return s.isFile() ? s.size : null;
-    } catch {
-      return null;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
     }
   }
   async read(id: string) {
@@ -149,8 +150,8 @@ export class FolderStore implements FileStore {
     }
   }
   async copy(from: string, to: string) {
+    await fs.promises.mkdir(this.dir, { recursive: true });
     try {
-      await fs.promises.mkdir(this.dir, { recursive: true });
       await fs.promises.copyFile(this.path(from), this.path(to));
       return true;
     } catch (err) {

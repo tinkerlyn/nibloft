@@ -1,10 +1,11 @@
 import type { FastifyPluginAsync } from "fastify";
-import { and, asc, eq, max } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { reorderFavoritesInput, type PageSummary } from "@nibloft/shared";
 import { favorites } from "../db/schema.js";
 import { parseBody, requireUser } from "../http.js";
-import { getPageRole, requirePageRole } from "../permissions.js";
+import { getPageRole } from "../permissions.js";
 import { getPageMeta, toSummary } from "../pages.js";
+import { addFavorite, removeFavorite, reorderFavorites } from "../sidebar-actions.js";
 
 /** Each user's starred pages, shown at the top of their sidebar. */
 export const favoriteRoutes: FastifyPluginAsync = async (app) => {
@@ -13,7 +14,12 @@ export const favoriteRoutes: FastifyPluginAsync = async (app) => {
   // Pages in the trash, or no longer readable (unshared), are left out but stay starred: they come back with the page.
   app.get("/", async (req) => {
     const user = requireUser(req);
-    const rows = db.select().from(favorites).where(eq(favorites.userId, user.id)).orderBy(asc(favorites.position), asc(favorites.createdAt)).all();
+    const rows = db
+      .select()
+      .from(favorites)
+      .where(eq(favorites.userId, user.id))
+      .orderBy(asc(favorites.position), asc(favorites.createdAt), asc(favorites.pageId))
+      .all();
     const result: PageSummary[] = [];
     for (const f of rows) {
       if (!getPageRole(db, user.id, f.pageId)) continue;
@@ -25,26 +31,20 @@ export const favoriteRoutes: FastifyPluginAsync = async (app) => {
 
   app.put<{ Params: { pageId: string } }>("/:pageId", async (req) => {
     const user = requireUser(req);
-    requirePageRole(db, user.id, req.params.pageId, "viewer");
-    const last = db.select({ n: max(favorites.position) }).from(favorites).where(eq(favorites.userId, user.id)).get()?.n ?? -1;
-    db.insert(favorites).values({ userId: user.id, pageId: req.params.pageId, position: last + 1 }).onConflictDoNothing().run();
+    db.transaction((tx) => addFavorite(tx, user.id, req.params.pageId), { behavior: "immediate" });
     return { ok: true };
   });
 
   app.delete<{ Params: { pageId: string } }>("/:pageId", async (req) => {
     const user = requireUser(req);
-    db.delete(favorites).where(and(eq(favorites.userId, user.id), eq(favorites.pageId, req.params.pageId))).run();
+    removeFavorite(db, user.id, req.params.pageId);
     return { ok: true };
   });
 
   app.post("/order", async (req) => {
     const user = requireUser(req);
     const { pageIds } = parseBody(reorderFavoritesInput, req.body);
-    db.transaction((tx) => {
-      pageIds.forEach((pageId, position) =>
-        tx.update(favorites).set({ position }).where(and(eq(favorites.userId, user.id), eq(favorites.pageId, pageId))).run(),
-      );
-    });
+    db.transaction((tx) => reorderFavorites(tx, user.id, pageIds));
     return { ok: true };
   });
 };

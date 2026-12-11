@@ -23,6 +23,7 @@ import { t } from "@nibloft/shared";
 import { homePageOf } from "../home.js";
 import { findGroup, memberCounts, requireGroup } from "../groups.js";
 import { audit, personTarget } from "../audit.js";
+import { reorderSpaces } from "../sidebar-actions.js";
 
 const spaceTarget = (w: { id: string; name: string }) => ({ type: "workspace" as const, id: w.id, label: w.name });
 
@@ -77,7 +78,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   app.post("/order", async (req) => {
     const user = requireUser(req);
     const { workspaceIds } = parseBody(reorderWorkspacesInput, req.body);
-    db.update(users).set({ spaceOrder: [...new Set(workspaceIds)] }).where(eq(users.id, user.id)).run();
+    reorderSpaces(db, user.id, workspaceIds);
     return { ok: true };
   });
 

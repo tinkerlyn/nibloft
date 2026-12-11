@@ -1,4 +1,4 @@
-import { mobileCommandBatchSchema, mobileCommandRevisionQuery } from "@nibloft/shared";
+import { mobileDeviceCommandBatchSchema, mobileCommandRevisionQuery, type MobileDeviceCommand } from "@nibloft/shared";
 import { parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
@@ -6,10 +6,11 @@ import { actionHandler } from "../parity/actions/execute.js";
 import { commandEffects } from "./effects.js";
 import { mobileGeneration } from "./generation.js";
 import { createRevisions } from "./revisions.js";
+import { excessSidebarReorders, prepareSidebarCommand, requireLifecyclePage, type SidebarPreparation } from "./sidebar.js";
 import { createCommandStore } from "./store.js";
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { commands: { pages: true, rows: true } } }),
+  describe: () => ({ operations: { commands: { pages: true, rows: true, sidebar: true } } }),
   routes: async (app) => {
     const { db } = app;
     const store = createCommandStore(db, app.config.appSecret, actionHandler(app));
@@ -41,14 +42,16 @@ export const mobileArea: MobileArea = {
         },
       },
       async (req) => {
-        const { id } = parseBody(mobileCommandRevisionQuery, req.query);
+        const { id, field } = parseBody(mobileCommandRevisionQuery, req.query);
         return db.transaction((tx) => {
           recheckMobileAccess(tx, req);
           const { user, sessionId } = req.mobilePrincipal!;
           const incarnation = mobileGeneration(tx);
           const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, app.config.appSecret);
-          revisions.currentPage(tx, id, "editor");
-          return { incarnation, ...revisions.snapshot(tx, id) };
+          if (field === "lifecycle") requireLifecyclePage(tx, user.id, id);
+          else if (field === "location") revisions.currentPage(tx, id, "full");
+          else revisions.currentPage(tx, id, "editor");
+          return { incarnation, ...(field ? revisions.frameSnapshot(tx, id, [field]) : revisions.snapshot(tx, id)) };
         });
       },
     );
@@ -71,22 +74,41 @@ export const mobileArea: MobileArea = {
         },
       },
       async (req) => {
-        const batch = parseBody(mobileCommandBatchSchema, req.body);
+        const batch = parseBody(mobileDeviceCommandBatchSchema, req.body);
         const input = (req.body as { commands: unknown[] }).commands;
-        const { applied, result } = app.liveEvents.routeRowCreationSeparately(() =>
-          store.execute(
-            batch,
-            (tx) => {
-              recheckMobileAccess(tx, req);
-              const { user, sessionId } = req.mobilePrincipal!;
-              return { userId: user.id, sessionId };
-            },
-            Date.now(),
-            input,
-          ),
-        );
-        if (applied) await Promise.race([effects.wake(), new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
-        return result;
+        const excessReorders = excessSidebarReorders(batch.commands);
+        const now = Date.now();
+        let applied = false;
+        function execute(prepared?: { command: MobileDeviceCommand; value: SidebarPreparation }) {
+          const step = app.liveEvents.routeRowCreationSeparately(() =>
+            store.execute(
+              batch,
+              (tx) => {
+                recheckMobileAccess(tx, req);
+                const { user, sessionId } = req.mobilePrincipal!;
+                return { userId: user.id, sessionId };
+              },
+              now,
+              input,
+              { request: req, prepared, excessReorders },
+            ),
+          );
+          applied ||= step.applied;
+          return step;
+        }
+        try {
+          let step = execute();
+          while (step.pending) {
+            const pending = step.pending;
+            await prepareSidebarCommand(req, pending, (value) => {
+              step = execute({ command: pending.command, value });
+              return step.committedPreparation;
+            });
+          }
+          return step.result;
+        } finally {
+          if (applied) await Promise.race([effects.wake(), new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
+        }
       },
     );
   },

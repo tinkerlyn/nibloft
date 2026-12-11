@@ -11,7 +11,7 @@ export const mobileOperationsSchema = z.object({
   access: z.object({ scopedRequests: flag }).optional(),
   catalog: z.object({ snapshot: flag }).optional(),
   changes: z.object({ deltas: flag }).optional(),
-  commands: z.object({ pages: flag, rows: flag }).optional(),
+  commands: z.object({ pages: flag, rows: flag, sidebar: flag }).optional(),
   documents: z
     .object({ snapshot: flag, updates: flag, changes: flag, liveRead: flag, presence: flag, livePath: z.string().startsWith("/").optional() })
     .optional(),

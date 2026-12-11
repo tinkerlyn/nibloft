@@ -45,12 +45,7 @@ export function createRevisions(actor: Actor, secret: string) {
     return timingSafeEqual(Buffer.from(revision.slice(end + 1), "hex"), Buffer.from(sign(id, field, revision.slice(0, end)), "hex"));
   }
 
-  function project(
-    id: string,
-    created: number,
-    clock: number,
-    cells: ReadonlyMap<string, { clock: number; hash: string; value: FieldState["value"] }>,
-  ) {
+  function project(id: string, created: number, clock: number, cells: ReadonlyMap<string, { clock: number; hash: string; value: FieldState["value"] }>) {
     function fieldState(field: string): FieldState {
       const { clock, hash, value } = cells.get(field)!;
       const body = `${clock}.${created}.${hash}`;
@@ -69,7 +64,7 @@ export function createRevisions(actor: Actor, secret: string) {
     return { cells, fieldState, snapshot };
   }
 
-  function target(db: DbLike, id: string) {
+  function target(db: DbLike, id: string, includeRowCells = true) {
     const row = db
       .select({
         parentId: pages.parentId,
@@ -79,6 +74,7 @@ export function createRevisions(actor: Actor, secret: string) {
         icon: pages.icon,
         kind: pages.kind,
         pageType: pages.pageType,
+        deletedAt: pages.deletedAt,
         createdAt: pages.createdAt,
         clocks: pages.fieldClock,
         syncClock: pages.syncClock,
@@ -86,7 +82,7 @@ export function createRevisions(actor: Actor, secret: string) {
       .from(pages)
       .where(eq(pages.id, id))
       .get();
-    if (!row || row.kind === "block") throw notFound();
+    if (!row) throw notFound();
     const created = row.createdAt.getTime();
     const syncClock = row.syncClock;
     const clocks = row.clocks ?? {};
@@ -125,8 +121,9 @@ export function createRevisions(actor: Actor, secret: string) {
     add("icon", "icon", row.icon, "icon");
     add("pageType", "pageType", row.pageType ?? (row.kind === "database" ? null : "document"), "pageType");
     add("location", "location", { parentId: row.parentId, workspaceId: row.workspaceId, position: row.position }, "parentId", "position");
+    add("lifecycle", "lifecycle", row.deletedAt?.getTime() ?? null, "deletedAt");
 
-    if (row.kind === "row" && row.parentId) {
+    if (includeRowCells && row.kind === "row" && row.parentId) {
       const stored = getRowPage(db, row.parentId, id);
       if (stored) {
         const properties = listProperties(db, row.parentId);
@@ -146,13 +143,19 @@ export function createRevisions(actor: Actor, secret: string) {
     return target(db, id).snapshot(fields);
   }
 
-  function currentPage(db: DbLike, id: string, min: PageRole, proof?: Record<string, string>) {
-    if (proof) {
-      const current = db.select({ createdAt: pages.createdAt }).from(pages).where(eq(pages.id, id)).get();
-      if (Object.entries(proof).some(([field, rev]) => verified(id, field, rev) && (!current || Number(rev.split(".")[1]) !== current.createdAt.getTime()))) {
-        throw new HttpError(404, "target_deleted", "The page no longer exists.");
-      }
+  function frameSnapshot(db: DbLike, id: string, fields: ("location" | "lifecycle")[]): MobileCommandTarget {
+    return target(db, id, false).snapshot(fields);
+  }
+
+  function assertIdentity(db: DbLike, id: string, proof: Record<string, string>) {
+    const current = db.select({ createdAt: pages.createdAt }).from(pages).where(eq(pages.id, id)).get();
+    if (Object.entries(proof).some(([field, rev]) => verified(id, field, rev) && (!current || Number(rev.split(".")[1]) !== current.createdAt.getTime()))) {
+      throw new HttpError(404, "target_deleted", "The page no longer exists.");
     }
+  }
+
+  function currentPage(db: DbLike, id: string, min: PageRole, proof?: Record<string, string>) {
+    if (proof) assertIdentity(db, id, proof);
     // A grant is needed even to distinguish a trashed page from an inaccessible one.
     const live = requirePageRole(db, actor.userId, id, min, { includeTrashed: true });
     if (live.page.kind === "block") throw notFound();
@@ -184,13 +187,7 @@ export function createRevisions(actor: Actor, secret: string) {
     };
   }
 
-  function compareFields(
-    state: ReturnType<typeof project>,
-    command: Write,
-    base: Record<string, string>,
-    fields: string[],
-    workspaceMoveClock?: number,
-  ) {
+  function compareFields(state: ReturnType<typeof project>, command: Write, base: Record<string, string>, fields: string[], workspaceMoveClock?: number) {
     if (Object.keys(base).length !== fields.length) throw invalidCommand("Supply a base revision for each field being edited.");
     const id = command.payload.id;
     const changed = new Map<string, number>();
@@ -202,7 +199,8 @@ export function createRevisions(actor: Actor, secret: string) {
       if (!cell || !revision || !verified(id, field, revision)) throw invalidCommand("The base revision is invalid for this field.");
       const fresh = revision === state.fieldState(field).revision;
       // Desktop clocks omit workspaceId. Use the page clock for a workspace-only change.
-      const current = field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, workspaceMoveClock ?? 0) : cell.clock;
+      const current =
+        field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, workspaceMoveClock ?? 0) : cell.clock;
       const incoming = fresh ? Math.max(editedAt, current + 1) : editedAt;
       if (!newerSyncClock(incoming, current)) lost.push(field);
       else changed.set(field, incoming);
@@ -239,5 +237,13 @@ export function createRevisions(actor: Actor, secret: string) {
     };
   }
 
-  return { snapshot, currentPage, bases, compare, project, compareFields, reissue };
+  function compareLifecycle(db: DbLike, id: string, base: Record<string, string>) {
+    const field = "lifecycle";
+    const revision = base[field];
+    if (Object.keys(base).length !== 1 || !revision || !verified(id, field, revision)) throw invalidCommand("Supply a valid Trash revision.");
+    const current = frameSnapshot(db, id, [field]);
+    if (revision !== current.fields[field]!.revision) throw new CommandConflict(current);
+  }
+
+  return { snapshot, frameSnapshot, currentPage, assertIdentity, bases, compare, compareLifecycle, project, compareFields, reissue };
 }

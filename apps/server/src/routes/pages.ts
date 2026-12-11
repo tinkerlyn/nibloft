@@ -28,16 +28,14 @@ import { protectionInfo, protectionUpdate } from "../public-access.js";
 import { attachments, effectivePagePermissions, groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
 import { findGroup, memberCounts, requireGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getChain, CAN_CREATE_ROOT_PAGES, getPageRole, isTrashed, memberWorkspaceIds, requirePageRole, requireWorkspaceRole } from "../permissions.js";
-import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, placeAmongSiblings, sortPages, toSummary } from "../pages.js";
+import { getChain, getPageRole, isTrashed, memberWorkspaceIds, requirePageRole } from "../permissions.js";
+import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
 import { t } from "@nibloft/shared";
 import type { DbLike } from "../db/index.js";
 import { assertDocumentBody, assertPageTypeUnspecified } from "../page-types.js";
-import { assertOriginalPdfStored, getOriginalPdf } from "../file-page-assets.js";
-import { fileStore } from "../files.js";
 import { readablePageDetail } from "../page-detail.js";
 import { readFileBody } from "../file-pages.js";
-import { homePageOf, recordVisit } from "../home.js";
+import { recordVisit } from "../home.js";
 import { copyTree } from "../templates.js";
 import { syncReminders } from "../reminders.js";
 import { listBacklinks } from "../backlinks.js";
@@ -66,6 +64,16 @@ import { surfaceReadLimit } from "../surface-reads.js";
 import { recheckRequest } from "../request-credentials.js";
 import { audit, personTarget } from "../audit.js";
 import { checkPageMove, writePageMove, writePageEdit } from "../page-editing.js";
+import {
+  duplicatePage,
+  linkDuplicate,
+  requireDuplicateSource,
+  requireRestorablePage,
+  requireTrashablePage,
+  restorePage,
+  trashPage,
+  verifyRestoreFiles,
+} from "../sidebar-actions.js";
 import { mobilePageTemplateReceipt, mobileTemplateApplication } from "../mobile/parity/content-admin/templates.js";
 import { guestInvitationLimit, sharingAudit, sharingWrite } from "../mobile/parity/sharing/write.js";
 
@@ -192,37 +200,12 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   // Copies a page with its subpages, right after it.
   app.post<{ Params: { id: string } }>("/:id/duplicate", async (req) => {
     const user = requireUser(req);
-    const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
-    assertPageTypeUnspecified(req.body);
-    if (page.kind === "row" || page.id === homePageOf(db, user.id)) throw new HttpError(400, "not_a_page", t("error.notAPage"));
-    if (page.parentId) requirePageRole(db, user.id, page.parentId, "editor");
-    else requireWorkspaceRole(db, user.id, page.workspaceId, CAN_CREATE_ROOT_PAGES);
-    const id = await copyTree(db, app.collab, app.config.dataDir, page.id, {
-      workspaceId: page.workspaceId,
-      parentId: page.parentId,
-      position: page.position + 1,
-      userId: user.id,
-      template: page.template,
+    const page = requireDuplicateSource(db, user.id, req.params.id, req.body);
+    const id = await duplicatePage(db, app.collab, app.config.dataDir, page, user.id, {
       onFilesCopied: app.extractor.wake,
     });
-    db.transaction((tx) => {
-      tx.update(pages)
-        .set({ title: page.title ? t("page.copyTitle", { title: page.title }) : "" })
-        .where(eq(pages.id, id))
-        .run();
-      const siblings = sortPages(
-        tx
-          .select(pageMeta)
-          .from(pages)
-          .where(
-            and(eq(pages.workspaceId, page.workspaceId), page.parentId ? eq(pages.parentId, page.parentId) : isNull(pages.parentId), isNull(pages.deletedAt)),
-          )
-          .all(),
-      ).filter((p) => p.id !== id);
-      placeAmongSiblings(tx, getPageMeta(tx, id)!, siblings.findIndex((p) => p.id === page.id) + 1);
-    });
     const copy = getPageMeta(db, id)!;
-    if (page.parentId && hasLinkLine(app.collab, db, page.parentId, page.id)) await linkChildPage(app.collab, db, page.parentId, copy);
+    if (page.parentId) await linkDuplicate(db, app.collab, page.parentId, page.id, id);
     return { page: toSummary(copy) };
   });
 
@@ -330,9 +313,14 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   // Moves the page (and its subpages) to the trash.
   app.delete<{ Params: { id: string } }>("/:id", async (req) => {
     const user = requireUser(req);
-    const { page } = requirePageRole(db, user.id, req.params.id, "full");
-    if (homePageOf(db, user.id) === req.params.id) throw new HttpError(400, "home_page", t("error.homePage"));
-    db.update(pages).set({ deletedAt: new Date(), deletedBy: user.id }).where(eq(pages.id, req.params.id)).run();
+    const page = db.transaction(
+      (tx) => {
+        const current = requireTrashablePage(tx, user.id, req.params.id);
+        trashPage(tx, user.id, current.id);
+        return current;
+      },
+      { behavior: "immediate" },
+    );
     // A page in the trash (and its subpages) can't be edited any more: open editors are cut off.
     app.collab.closePages([page.id]);
     audit(db, req, { action: "page.trashed", target: pageTarget(page) });
@@ -341,28 +329,17 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { id: string } }>("/:id/restore", async (req) => {
     const user = requireUser(req);
-    const restorable = () => {
-      const { page, chain } = requirePageRole(db, user.id, req.params.id, "full", { includeTrashed: true });
-      if (!page.deletedAt) throw new HttpError(400, "not_trashed", t("error.notInTrash"));
-      const parentTrashed = isTrashed(chain.slice(1));
-      if (page.kind === "row" && (parentTrashed || chain[1]?.kind !== "database")) {
-        throw new HttpError(409, "row_database_unavailable", t("error.rowDatabaseUnavailable"));
-      }
-      return { page, parentTrashed };
-    };
-    const original = restorable().page;
+    const original = requireRestorablePage(db, user.id, req.params.id).page;
     assertPageTypeUnspecified(req.body);
-    const originals = [original, ...listDescendants(db, original.id)].filter((page) => page.pageType === "file").map((page) => getOriginalPdf(db, page.id));
-    const store = fileStore(app.config.dataDir);
-    for (const pdf of originals) await assertOriginalPdfStored(store, pdf);
-    const { page, parentTrashed } = restorable();
-    db.transaction((tx) => {
-      tx.update(pages)
-        .set({ deletedAt: null, deletedBy: null, ...(parentTrashed ? { parentId: null } : {}) })
-        .where(eq(pages.id, page.id))
-        .run();
-      if (parentTrashed) placeAmongSiblings(tx, getPageMeta(tx, page.id)!, undefined);
-    });
+    await verifyRestoreFiles(db, app.config.dataDir, original);
+    const page = db.transaction(
+      (tx) => {
+        const plan = requireRestorablePage(tx, user.id, req.params.id);
+        restorePage(tx, plan);
+        return plan.page;
+      },
+      { behavior: "immediate" },
+    );
     audit(db, req, { action: "page.restored", target: pageTarget(page) });
     return { ok: true };
   });

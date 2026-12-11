@@ -7,11 +7,13 @@ import { sidebarInput } from "./sidebar.js";
 import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
 import { commentBodyInput, resolveThreadInput } from "./comments.js";
 import { checkTaskInput } from "./tasks.js";
-import { createPageInput, movePageInput, updatePageInput } from "./pages.js";
+import { createPageInput, movePageInput, reorderFavoritesInput, updatePageInput } from "./pages.js";
+import { reorderWorkspacesInput } from "./workspaces.js";
 
 export const MOBILE_COMMAND_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const MOBILE_COMMAND_FUTURE_MS = 5 * 60_000;
 export const MOBILE_COMMAND_BATCH_MAX = 50;
+export const MOBILE_COMMAND_REORDER_IDS_MAX = 1000;
 
 const id = z.string().min(1).max(128);
 const targetId = z.uuid().regex(/^[a-f0-9-]+$/);
@@ -26,6 +28,16 @@ const envelope = {
 };
 
 const command = <T extends string, P extends z.ZodType>(type: T, payload: P) => z.strictObject({ ...envelope, type: z.literal(type), payload });
+
+const sidebarCommands = [
+  command("favorite.add", z.strictObject({ id })),
+  command("favorite.remove", z.strictObject({ id })),
+  command("favorites.reorder", reorderFavoritesInput.strict()),
+  command("spaces.reorder", reorderWorkspacesInput.strict()),
+  command("page.trash", z.strictObject({ id })),
+  command("page.restore", z.strictObject({ id })),
+  command("page.duplicate", z.strictObject({ id, copyId: targetId })),
+] as const;
 
 export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("page.create", createPageInput.omit({ templateId: true }).strict().extend({ id: targetId })),
@@ -79,7 +91,16 @@ export const mobileCommandBatchSchema = z.strictObject({
   commands: z.array(mobileCommandSchema).min(1).max(MOBILE_COMMAND_BATCH_MAX),
 });
 
-export const mobileCommandRevisionQuery = z.strictObject({ id });
+// Current clients use an exhaustive command switch. They opt in to sidebar commands when wired.
+export const mobileSidebarCommandSchema = z.discriminatedUnion("type", sidebarCommands);
+export const mobileDeviceCommandBatchSchema = mobileCommandBatchSchema.extend({
+  commands: z
+    .array(z.discriminatedUnion("type", [...mobileCommandSchema.options, ...sidebarCommands]))
+    .min(1)
+    .max(MOBILE_COMMAND_BATCH_MAX),
+});
+
+export const mobileCommandRevisionQuery = z.strictObject({ id, field: z.enum(["location", "lifecycle"]).optional() });
 const fieldState = z.strictObject({ revision, value: z.json() });
 export const mobileCommandTargetSchema = z.strictObject({
   id,
@@ -133,6 +154,8 @@ export const mobileCommandResetSchema = z.strictObject({
 });
 
 export type MobileCommand = z.infer<typeof mobileCommandSchema>;
+export type MobileSidebarCommand = z.infer<typeof mobileSidebarCommandSchema>;
+export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand;
 export type MobileActionCommand = Extract<MobileCommand, { type: MobileActionType }>;
 export type MobileStructuredCommand = Exclude<MobileCommand, MobileActionCommand>;
 export type MobileCommandBatch = z.infer<typeof mobileCommandBatchSchema>;

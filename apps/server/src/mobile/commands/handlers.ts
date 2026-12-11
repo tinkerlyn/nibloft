@@ -3,11 +3,14 @@ import {
   type MobileActionCommand,
   type MobileActionResult,
   type MobileCommand,
+  type MobileDeviceCommand,
   type MobileCommandOutcome,
   type MobileCommandTarget,
   type MobileStructuredCommand,
+  type MobileSidebarCommand,
 } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
+import type { FastifyRequest } from "fastify";
 import { rowSnapshot } from "../../automations.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
@@ -23,6 +26,7 @@ import { enqueueEffect, enqueueRowEffect } from "./effects.js";
 import { onlineOnly } from "../parity/actions/definitions.js";
 import { preferenceCommands } from "../parity/account-admin/preferences.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, type Actor } from "./revisions.js";
+import { sidebarHandlers, type SidebarPreparation } from "./sidebar.js";
 
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
 export type CommandContext = {
@@ -32,8 +36,10 @@ export type CommandContext = {
   payloadHash: string;
   revisions: ReturnType<typeof createRevisions>;
   dependency: (id: string) => Applied | undefined;
+  request?: FastifyRequest;
+  preparation?: SidebarPreparation;
 };
-type CoreCommand = MobileStructuredCommand;
+type CoreCommand = MobileStructuredCommand | MobileSidebarCommand;
 type Handlers = { [K in CoreCommand["type"]]: (ctx: CommandContext, command: Extract<CoreCommand, { type: K }>) => MobileCommandTarget };
 export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult };
 export type ActionHandler = (ctx: CommandContext, command: MobileActionCommand) => CommandApplication;
@@ -57,6 +63,7 @@ const handlers: Handlers = {
   "content.import": requireOnline,
   "content.export": requireOnline,
   ...preferenceCommands,
+  ...sidebarHandlers,
   "page.create": (ctx, { id, payload, base }) => {
     const { tx, actor, revisions } = ctx;
     assertAvailable(ctx, payload.id, base, "page");
@@ -88,7 +95,6 @@ const handlers: Handlers = {
     const { id, parentId } = command.payload;
     const base = revisions.bases(command, dependency);
     const page = revisions.currentPage(tx, id, "full", base);
-    assertUnlocked(page);
     if (parentId) revisions.currentPage(tx, parentId, "editor");
     const plan = checkPageMove(tx, actor.userId, page, command.payload);
     const stamp = revisions.compare(tx, command, base, ["location"]);
@@ -137,8 +143,8 @@ const handlers: Handlers = {
   },
 };
 
-export function applyCommand(context: CommandContext, command: MobileCommand, action?: ActionHandler): CommandApplication {
-  const handler = handlers[command.type as CoreCommand["type"]] as ((ctx: CommandContext, input: MobileCommand) => MobileCommandTarget) | undefined;
+export function applyCommand(context: CommandContext, command: MobileDeviceCommand, action?: ActionHandler): CommandApplication {
+  const handler = handlers[command.type as CoreCommand["type"]] as ((ctx: CommandContext, input: MobileDeviceCommand) => MobileCommandTarget) | undefined;
   if (handler) return { target: handler(context, command) };
   if (!action) throw new Error("Mobile command actions are not registered.");
   return action(context, command as MobileActionCommand);
