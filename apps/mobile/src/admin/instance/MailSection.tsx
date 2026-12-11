@@ -5,6 +5,8 @@ import { ConnectionError } from "../../connection/errors";
 import { useDestructiveConfirmation } from "../../security/SecurityUI";
 import { instanceAdminApi } from "./api";
 import { useAdminSection } from "./controls";
+import { MailOperator } from "./MailOperator";
+import { supportsOperator } from "./OperatorUI";
 import type { AdminSectionProps } from "../sections";
 import { Actions, BrowserHandoff, Detail, scopedSection, SectionStatus } from "./ui";
 
@@ -116,7 +118,11 @@ function MailContent(props: AdminSectionProps) {
           )}
         </>
       )}
-      <BrowserHandoff props={props} title="mobileInstance.mailRelay" reason="mobileInstance.mailBrowser" path="/admin/mail" />
+      {supportsOperator(props, "mail") && section.snapshot ? (
+        <MailOperator props={props} section={section} saved={section.snapshot.value} />
+      ) : (
+        <BrowserHandoff props={props} title="mobileInstance.mailRelay" reason="mobileInstance.mailBrowser" path="/admin/mail" />
+      )}
     </SettingsGroup>
   );
 }

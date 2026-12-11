@@ -2,6 +2,7 @@ import { useIsFocused } from "@react-navigation/native";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from "react";
 import { AppState, findNodeHandle, View } from "react-native";
 import { browserAuth } from "../../modules/browser-auth";
+import { connectionKeychain } from "../../modules/connection-keychain";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton, SettingsGroup, styles } from "../account/preferences/SettingsUI";
 import { profileApi } from "../account/profile/api";
@@ -18,6 +19,9 @@ import { withStepUp } from "../security/stepUp";
 import { AdminFeedback, Handoff, adminError } from "./AdminUI";
 import { useAdminBusy } from "./resource";
 import { adminSections, type AdminStepUp } from "./sections";
+import { exportOperatorBackup } from "./instance/backup-export";
+import { operatorAccess } from "./instance/operator";
+import { prepareOperatorDispatch } from "./instance/OperatorUI";
 import { AdminMemory, AdminSession, mayOpenAdministration } from "./session";
 
 const roleProbeIntervalMs = 10_000;
@@ -264,6 +268,35 @@ function AdministrationSheet({
   const online = hasNetwork && accountOnline && session.isOnline();
   const redirect = browserRedirect(profile, browserAuth.claimedRedirectUri(), allowsCustomScheme(__DEV__));
 
+  const withBrowser = anchoredBrowser();
+  function anchoredBrowser(): ReturnType<typeof anchoredSecurityBrowser> {
+    return (signal, run) => {
+      const tag = findNodeHandle(anchor.current);
+      if (tag == null) throw new ConnectionError("authorization_failed");
+      return anchoredSecurityBrowser(tag)(signal, run);
+    };
+  }
+
+  const operator = operatorAccess({
+    admission: profile.descriptor.operatorAdmission,
+    issuer: session.identity.issuer,
+    redirect,
+    request: session.request,
+    crypto: nativeConnectionCrypto,
+    elapsed: () => connectionKeychain.clock().elapsedMs,
+    allowLoopbackHttp: __DEV__,
+    withBrowser,
+    online: session.isOnline,
+    prepareDispatch: (signal) =>
+      prepareOperatorDispatch(session, async () => (await connection.checkServerProfile(session.identity)).descriptor.operatorAdmission, signal),
+    currentAdmission: () =>
+      connection.getSnapshot().profiles.find(({ profile }) => profileKey(profile) === profileKey(session.identity))?.profile.descriptor.operatorAdmission,
+    backup: async (signal, beforeSend) => {
+      const download = await connection.pinBackupDownload(session.identity);
+      return exportOperatorBackup(download, nativeConnectionCrypto.randomToken(), signal, beforeSend);
+    },
+  });
+
   const stepUp: AdminStepUp = async (actionClass, action, owner = session.signal) => {
     session.assertOnline();
     assertActive(owner);
@@ -290,11 +323,7 @@ function AdministrationSheet({
           crypto: nativeConnectionCrypto,
           elapsed: () => performance.now(),
           allowLoopbackHttp: __DEV__,
-          withBrowser: (signal, run) => {
-            const tag = findNodeHandle(anchor.current);
-            if (tag == null) throw new ConnectionError("authorization_failed");
-            return anchoredSecurityBrowser(tag)(signal, run);
-          },
+          withBrowser,
         },
         controller.signal,
         (signal) => action(request, signal),
@@ -332,7 +361,13 @@ function AdministrationSheet({
                 }}
               />
             </View>
-            <Section session={session} online={online} stepUp={stepUp} />
+            <Section
+              session={session}
+              online={online}
+              stepUp={stepUp}
+              operator={operator}
+              finishDeviceRevocation={(signal) => connection.endCurrentSession(session.identity, undefined, signal)}
+            />
           </>
         ) : (
           <SettingsGroup title={t("admin.nav.label")}>

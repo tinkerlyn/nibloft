@@ -17,9 +17,15 @@ export type SecurityBrowser = {
 
 export type WithSecurityBrowser = <T>(signal: AbortSignal, run: (browser: SecurityBrowser) => Promise<T>) => Promise<T>;
 
+type OperatorCeremony = {
+  proposalJson: () => string;
+  review: (effect: string, signal: AbortSignal) => Promise<boolean>;
+};
+
 type StepUpOptions = {
   actionClass?: MobileStepUpActionClass;
   force?: boolean;
+  operator?: OperatorCeremony;
   issuer: string;
   redirect: string | undefined;
   request: AccountRequest;
@@ -29,10 +35,16 @@ type StepUpOptions = {
   allowLoopbackHttp?: boolean;
 };
 
-export async function withStepUp<T>(options: StepUpOptions, signal: AbortSignal, action: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function withStepUp<T>(
+  options: StepUpOptions,
+  signal: AbortSignal,
+  action: (signal: AbortSignal, checkDeadline?: () => void) => Promise<T>,
+): Promise<T> {
   assertActive(signal);
-  const { issuer, redirect, request, crypto, withBrowser, elapsed, allowLoopbackHttp, actionClass = "account-security", force } = options;
-  if (!force) {
+  const { issuer, redirect, request, crypto, withBrowser, elapsed, allowLoopbackHttp, actionClass: classGrant = "account-security", force, operator } = options;
+  const actionClass = operator ? "operator-request" : classGrant;
+  let checkDeadline: (() => void) | undefined;
+  if (!force && !operator) {
     try {
       return await action(signal);
     } catch (error) {
@@ -46,24 +58,47 @@ export async function withStepUp<T>(options: StepUpOptions, signal: AbortSignal,
     const verifier = crypto.randomToken();
     const state = crypto.randomToken();
     const started = elapsed();
-    const { authorizationUrl, expiresAt } = await readSecurityJson<{ authorizationUrl: string; expiresAt: string }>(request, path + "/start", {
-      method: "POST",
-      body: { actionClass, redirectUri: redirect, state, codeChallengeMethod: "S256", codeChallenge: await crypto.pkceChallenge(verifier) },
-      signal,
-    });
+    const challenge = { actionClass, redirectUri: redirect, state, codeChallengeMethod: "S256", codeChallenge: await crypto.pkceChallenge(verifier) };
+    const { authorizationUrl, expiresAt, effect } = await readSecurityJson<{ authorizationUrl: string; expiresAt: string; effect?: unknown }>(
+      request,
+      path + "/start",
+      {
+        method: "POST",
+        ...(operator
+          ? { jsonBody: `${JSON.stringify(challenge).slice(0, -1)},"request":${operator.proposalJson()}}`, singleAttempt: true }
+          : { body: challenge }),
+        signal,
+      },
+    );
     if (!Number.isFinite(Date.parse(expiresAt))) throw new ConnectionError("malformed");
-    const page = requestAddress(issuer, "/oauth/mobile-step-up", allowLoopbackHttp ?? false);
+    const page = requestAddress(issuer, operator ? "/api/auth/mobile-step-up/request" : "/oauth/mobile-step-up", allowLoopbackHttp ?? false);
     const authorization = pinnedUrl(issuer, authorizationUrl, allowLoopbackHttp ?? false);
     if (authorization.pathname !== page.pathname) throw new ConnectionError("authorization_failed");
+    if (
+      operator &&
+      (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(oneParam(authorization.searchParams, "flow") ?? "") ||
+        [...authorization.searchParams.keys()].some((key) => key !== "flow"))
+    )
+      throw new ConnectionError("authorization_failed");
 
     const deadline = new AbortController();
     const remaining = () => lifetimeMs - (elapsed() - started);
+    checkDeadline = () => {
+      assertActive(signal);
+      if (remaining() <= 0) throw new ConnectionError("timeout", { delivery: "unsent" });
+    };
     const stop = () => deadline.abort();
     const timer = setTimeout(stop, Math.max(0, remaining()));
     signal.addEventListener("abort", stop, { once: true });
     try {
       assertActive(signal);
-      if (remaining() <= 0) throw new ConnectionError("timeout");
+      checkDeadline();
+      if (operator) {
+        if (typeof effect !== "string" || !effect.trim() || /[\p{Cc}\p{Cf}]/u.test(effect)) throw new ConnectionError("malformed");
+        const approved = await abortable(operator.review(effect, deadline.signal), deadline.signal);
+        checkDeadline();
+        if (!approved) throw new ConnectionError("approval_declined");
+      }
       const callback = await abortable(browser.open(authorization.href, redirect, deadline.signal, state), deadline.signal);
       assertActive(deadline.signal);
       if (!callback) throw new ConnectionError("cancelled");
@@ -71,22 +106,24 @@ export async function withStepUp<T>(options: StepUpOptions, signal: AbortSignal,
       if (!query) throw new ConnectionError("callback_mismatch");
       if (oneParam(query, "state") !== state) throw new ConnectionError("state_mismatch");
       if (oneParam(query, "iss") !== issuer) throw new ConnectionError("issuer_mismatch");
-      if (oneParam(query, "error") === MOBILE_STEP_UP_DECLINED && !query.has("code")) throw new ConnectionError("cancelled");
+      if (oneParam(query, "error") === MOBILE_STEP_UP_DECLINED && !query.has("code")) throw new ConnectionError(operator ? "approval_declined" : "cancelled");
       const code = oneParam(query, "code");
       if (!code || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(code) || query.has("error")) throw new ConnectionError("authorization_failed");
       if (!(await browser.beginExchange())) throw new ConnectionError("cancelled");
       assertActive(deadline.signal);
-      if (remaining() <= 0) throw new ConnectionError("timeout");
+      checkDeadline();
       const grant = await readSecurityJson<{ actionClass: string; expiresAt: string }>(request, path + "/exchange", {
         method: "POST",
         body: { code, codeVerifier: verifier, redirectUri: redirect },
         signal: deadline.signal,
+        ...(operator && { singleAttempt: true }),
       });
       if (grant.actionClass !== actionClass || grant.expiresAt !== expiresAt) throw new ConnectionError("authorization_failed");
-      if (remaining() <= 0) throw new ConnectionError("timeout");
+      checkDeadline();
       assertActive(deadline.signal);
     } catch (error) {
-      if (!signal.aborted && deadline.signal.aborted) throw new ConnectionError("timeout");
+      if (!signal.aborted && deadline.signal.aborted) throw new ConnectionError("timeout", operator ? { delivery: "unsent" } : {});
+      if (operator && error instanceof ConnectionError && error.details.serverCode === "invalid_step_up") throw new ConnectionError("approval_invalid");
       throw error;
     } finally {
       clearTimeout(timer);
@@ -96,5 +133,5 @@ export async function withStepUp<T>(options: StepUpOptions, signal: AbortSignal,
 
   // The server owns the grant. A second challenge or a failed retry needs another user action.
   assertActive(signal);
-  return action(signal);
+  return operator ? action(signal, checkDeadline) : action(signal);
 }

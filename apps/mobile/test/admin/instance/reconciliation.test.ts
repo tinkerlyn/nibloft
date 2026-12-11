@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { useAdminSection } from "../../../src/admin/instance/controls";
 import { AdminMemory, AdminSession } from "../../../src/admin/session";
 import type { AdminSectionProps } from "../../../src/admin/sections";
-import type { Send } from "../../../src/admin/instance/writes";
+import { UncertainWrite, type Send } from "../../../src/admin/instance/writes";
 import { ConnectionError } from "../../../src/connection/errors";
 
 const hooks = vi.hoisted(() => {
@@ -226,4 +226,55 @@ it("keeps admin access when the server requests a different step-up class", asyn
   await vi.waitFor(() => expect(render().notice).toEqual({ error: challenge }));
   expect(revoke).not.toHaveBeenCalled();
   expect(session.signal.aborted).toBe(false);
+});
+
+it("holds the sheet lock throughout operator review and reloads a refused approval", async () => {
+  const { read, render, session } = setup();
+  render();
+  await vi.waitFor(() => expect(render().snapshot?.value).toBe("old"));
+  const approval = Promise.withResolvers<string>();
+  const operate = vi.fn(() => approval.promise);
+  const outdated = new ConnectionError("approval_invalid");
+  render().write({ operate, observe: () => undefined });
+  expect(session.isBusy()).toBe(true);
+  expect(render().disabled).toBe(true);
+  await expect(session.exclusive(async () => {})).rejects.toMatchObject({ code: "locked" });
+  read.mockResolvedValueOnce("fresh");
+  approval.reject(outdated);
+  await vi.waitFor(() => expect(render().notice).toEqual({ error: outdated }));
+  expect(operate).toHaveBeenCalledOnce();
+  expect(render().snapshot?.value).toBe("fresh");
+  expect(session.isBusy()).toBe(false);
+});
+
+it("ends administrator access when a closed browser flow is followed by a demotion refusal", async () => {
+  const { read, render, revoke, session } = setup();
+  render();
+  await vi.waitFor(() => expect(render().snapshot?.value).toBe("old"));
+  read.mockRejectedValueOnce(new ConnectionError("forbidden", { status: 403, serverCode: "forbidden" }));
+  render().write({
+    operate: async () => {
+      throw new ConnectionError("cancelled");
+    },
+    observe: () => undefined,
+  });
+  await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith(true));
+  expect(session.signal.aborted).toBe(true);
+});
+
+it.each([
+  [true, "mobileInstance.observed"],
+  [false, "mobileInstance.notObserved"],
+  [undefined, "mobileInstance.unconfirmed"],
+] as const)("reports the operator readback outcome for observation %s without another approval", async (observed, notice) => {
+  const { render, read } = setup();
+  render();
+  await vi.waitFor(() => expect(render().snapshot?.value).toBe("old"));
+  const operate = vi.fn(async () => {
+    throw new UncertainWrite();
+  });
+  render().write({ operate, observe: () => observed });
+  await vi.waitFor(() => expect(render().notice?.key).toBe(notice));
+  expect(operate).toHaveBeenCalledOnce();
+  expect(read).toHaveBeenCalledTimes(2);
 });

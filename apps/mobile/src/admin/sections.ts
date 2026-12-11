@@ -4,6 +4,7 @@ import type { MobileStepUpActionClass } from "../reuse/security";
 import type { AccountRequest } from "../security/request";
 import { AuditLog } from "./audit/AuditLog";
 import { instanceAdminSections } from "./instance";
+import type { OperatorAccess } from "./instance/operator";
 import { Accounts, Guests } from "./people/People";
 import { Invitations } from "./people/Invitations";
 import type { AdminSession } from "./session";
@@ -24,6 +25,8 @@ export type AdminSectionProps = {
   session: AdminSession;
   online: boolean;
   stepUp: AdminStepUp;
+  operator?: OperatorAccess;
+  finishDeviceRevocation?: (signal: AbortSignal) => Promise<void>;
 };
 
 type AdminSection = {

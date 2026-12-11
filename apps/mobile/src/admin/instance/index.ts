@@ -1,6 +1,8 @@
 import type { ComponentType } from "react";
 import type { MessageKey } from "../../reuse/i18n";
 import { BackupsSection } from "./BackupsSection";
+import { CoverOperator } from "./CoverOperator";
+import { ResetTwoFactor } from "./DeviceOperators";
 import { BrandingSection } from "./BrandingSection";
 import { MailSection } from "./MailSection";
 import { PluginsSection } from "./PluginsSection";
@@ -16,5 +18,7 @@ export const instanceAdminSections = [
   { id: "backups", titleKey: "admin.nav.backups", component: BackupsSection },
   { id: "sso", titleKey: "sso.title", component: SignInSection },
   { id: "plugins", titleKey: "admin.nav.plugins", component: PluginsSection },
+  { id: "covers", titleKey: "admin.nav.covers", component: CoverOperator },
+  { id: "reset-two-factor", titleKey: "mobileOperator.resetTwoFactor", component: ResetTwoFactor },
   { id: "updates", titleKey: "mobileInstance.updates", component: UpdatesSection },
 ] as const satisfies readonly { id: string; titleKey: MessageKey; component: ComponentType<AdminSectionProps> }[];

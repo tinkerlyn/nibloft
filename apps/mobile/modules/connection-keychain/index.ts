@@ -1,6 +1,7 @@
 import { requireNativeModule } from "expo";
 
-type NativeFailure = "invalid_url" | "cancelled" | "timeout" | "tls" | "offline" | "invalid_request" | "response_too_large" | "request_too_large";
+type NativeFailure =
+  "invalid_url" | "cancelled" | "timeout" | "tls" | "offline" | "invalid_request" | "response_too_large" | "request_too_large" | "storage" | "malformed";
 
 type Failure = { error: NativeFailure; delivery?: "unsent" | "unknown" };
 type Response = { status: number; headers: Record<string, string>; body: string };
@@ -28,6 +29,9 @@ export const connectionKeychain = requireNativeModule<{
     timeoutMs: number,
     maxResponseBytes?: number,
   ): Promise<Response | Failure>;
+  requestBackup(id: string, url: string, headers: Record<string, string>, archiveId: string, timeoutMs: number): Promise<Response | Failure>;
+  exportBackup(archiveId: string): Promise<"saved" | "cancelled" | "unavailable">;
+  discardBackup(archiveId: string): Promise<void>;
   requestBinary(id: string, url: string, headers: Record<string, string>, timeoutMs: number): Promise<(Response & { base64?: string }) | Failure>;
   requestMultipart(
     id: string,

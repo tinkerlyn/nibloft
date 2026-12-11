@@ -112,6 +112,9 @@ const assetTransport: AssetTransport = async (request) => {
       if (!started || request.signal?.aborted) await nibloftCore.replicaRemove(path).catch(() => undefined);
     }
   }
+  if (asset.kind === "backup") {
+    return nativeRequest<WireResponse>(request, (id) => connectionKeychain.requestBackup(id, url, headers, asset.archiveId, timeoutMs));
+  }
   if (asset.kind === "multipart") {
     const { file, fields = {} } = asset.upload;
     return nativeRequest<WireResponse>(request, (id) => connectionKeychain.requestMultipart(id, url, headers, file, fields, timeoutMs));

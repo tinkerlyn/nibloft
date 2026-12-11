@@ -11,8 +11,10 @@ import { performInstanceWrite, requireOnline, UncertainWrite, type Send } from "
 export type Notice = { key: MessageKey; values?: Record<string, string | number> } | { error: unknown; key?: never };
 type Observation<D> = (data: D) => boolean | undefined;
 type Pending<D> = { observe: Observation<D>; result?: Notice };
-type Write<D, T> = {
-  run: (request: AccountRequest, signal: AbortSignal, send: Send) => Promise<T>;
+type Write<D, T> = (
+  | { run: (request: AccountRequest, signal: AbortSignal, send: Send) => Promise<T>; operate?: never }
+  | { operate: (signal: AbortSignal) => Promise<T>; run?: never }
+) & {
   observe: Observation<D>;
   done?: (result: T) => Notice;
   accept?: (result: T) => D;
@@ -152,14 +154,25 @@ export function useAdminSection<D>(props: AdminSectionProps, id: string, read: (
           async (signal) => {
             let result: T;
             try {
-              result = await performInstanceWrite(stepUp, available, signal, intent.run, (possible) => {
-                resource.check = possible ? { observe: intent.observe } : undefined;
-              });
+              result = intent.operate
+                ? await intent.operate(signal)
+                : await performInstanceWrite(stepUp, available, signal, intent.run, (possible) => {
+                    resource.check = possible ? { observe: intent.observe } : undefined;
+                  });
             } catch (error) {
+              if (intent.operate && error instanceof ConnectionError && ["approval_invalid", "cancelled"].includes(error.code) && available()) {
+                try {
+                  await load(signal);
+                } catch (readError) {
+                  if (isAdminRefusal(readError) || sessionEnded(readError)) throw readError;
+                }
+              }
               if (!(error instanceof UncertainWrite)) throw error;
               if (signal.aborted) return;
+              if (intent.operate) resource.check = { observe: intent.observe };
               onObserved.current = intent.onObserved;
-              if (available()) await load(signal);
+              if (intent.operate && !session.isOnline()) await session.recheck().catch(() => undefined);
+              if (!signal.aborted && (intent.operate ? session.isOnline() : available())) await load(signal);
               return;
             }
             if (signal.aborted) return;
@@ -201,3 +214,5 @@ function checkNotice(check: { result?: Notice }): Notice {
 export function checkOnline(props: AdminSectionProps, signal: AbortSignal) {
   requireOnline(() => props.online && props.session.isOnline(), signal);
 }
+
+export type InstanceSection<D> = ReturnType<typeof useAdminSection<D>>;

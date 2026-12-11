@@ -90,6 +90,23 @@ export const mobileRedirectUriSchema = z
     );
   });
 
+const operatorAdmissionSchema = z.object({
+  requestStepUp: z.literal(1),
+  families: z.object({
+    mail: flag,
+    sso: flag,
+    scimToken: flag,
+    backupSchedule: flag,
+    backupRun: flag,
+    backupDownload: flag,
+    userTwoFactor: flag,
+    deviceRevocation: flag,
+    pluginSettings: flag,
+    coverSearch: flag,
+    backupRestore: flag,
+  }),
+});
+
 export const mobileDiscoverySchema = mobileContractRangeSchema.safeExtend({
   // Keep the exact configured issuer for OAuth comparisons. It must identify an HTTP(S) origin.
   issuer: mobileIssuerSchema,
@@ -100,6 +117,7 @@ export const mobileDiscoverySchema = mobileContractRangeSchema.safeExtend({
   sourceCodeUrl: httpUrl,
   branding: z.object({ name: z.string().min(1), logoUrl: z.string().nullable() }),
   operations: mobileOperationsSchema,
+  operatorAdmission: operatorAdmissionSchema.optional().catch(undefined),
   pageTypes: z.object({
     supported: z.array(z.string().min(1)),
     creatable: z.array(z.string().min(1)),

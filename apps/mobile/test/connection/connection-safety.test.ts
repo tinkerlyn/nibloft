@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ConnectionClient } from "../../src/connection/client";
 import type { Catalog, Credentials, CredentialVault, OwedRevocation } from "../../src/connection/credentials";
 import { Discovery } from "../../src/connection/discovery";
@@ -782,4 +782,43 @@ it.each([true, false, "true", undefined])("preserves only an explicit space-tour
   const catalog = decodeCatalog(JSON.stringify({ version: 1, profiles: [{ profile, retired: false }], accounts: [] }));
   expect(profile.spaceTour).toBe(tour === true ? true : undefined);
   expect(catalog.profiles[0]?.profile.spaceTour).toBe(tour === true ? true : undefined);
+});
+
+it("does not refresh and resend a one-attempt request after the dispatch returns 401", async () => {
+  const f = setup();
+  const identity = await f.signIn();
+  const pinned = await f.client.pinAccount(identity);
+  f.server.contentStatus = () => reply(401, { error: "bad_token" });
+  const callsBefore = f.calls.length;
+  await expect(pinned.request(current, { method: "POST", jsonBody: "{}", singleAttempt: true })).rejects.toMatchObject({
+    code: "credential_rejected",
+  });
+  const calls = f.calls.slice(callsBefore);
+  expect(calls.filter(({ url }) => url.endsWith(current))).toHaveLength(1);
+  expect(calls.filter(({ body }) => new URLSearchParams(body).get("grant_type") === "refresh_token")).toHaveLength(0);
+});
+
+it.each([
+  { method: "GET", jsonBody: "{}" },
+  { method: "PUT", jsonBody: "{}", body: {} },
+] as const)("refuses pre-encoded JSON with incompatible request options $method", async (options) => {
+  const f = setup();
+  const identity = await f.signIn();
+  const pinned = await f.client.pinAccount(identity);
+  const callsBefore = f.calls.length;
+  await expect(pinned.request(current, options)).rejects.toMatchObject({ code: "invalid_request", details: { delivery: "unsent" } });
+  expect(f.calls.slice(callsBefore).filter(({ url }) => url.endsWith(current))).toHaveLength(0);
+});
+
+it.each(["short", "a".repeat(42) + "/", "a".repeat(44)])("refuses invalid backup archive IDs before any network request", async (id) => {
+  const f = setup();
+  const identity = await f.signIn();
+  const download = await f.client.pinBackupDownload(identity);
+  const callsBefore = f.calls.length;
+  const beforeSend = vi.fn();
+  expect(() => download(id, new AbortController().signal, beforeSend)).toThrow(
+    expect.objectContaining({ code: "invalid_request", details: { delivery: "unsent" } }),
+  );
+  expect(beforeSend).not.toHaveBeenCalled();
+  expect(f.calls).toHaveLength(callsBefore);
 });

@@ -4,6 +4,8 @@ import { SettingsGroup, SettingsInput, SettingsSwitch, SettingsText } from "../.
 import { SecurityRow } from "../../security/SecurityUI";
 import { instanceAdminApi } from "./api";
 import { useAdminSection } from "./controls";
+import { PluginOperator } from "./PluginOperator";
+import { supportsOperator } from "./OperatorUI";
 import type { AdminSectionProps } from "../sections";
 import { BrowserHandoff, Detail, scopedSection, SectionStatus } from "./ui";
 
@@ -70,11 +72,14 @@ function PluginsContent(props: AdminSectionProps) {
                   </Detail>
                 );
               })}
+              {supportsOperator(props, "pluginSettings") && <PluginOperator props={props} section={section} plugin={plugin} />}
             </SecurityRow>
           ))}
         </>
       )}
-      <BrowserHandoff props={props} title="mobileInstance.pluginSettings" reason="mobileInstance.pluginsBrowser" path="/admin/plugins" />
+      {!supportsOperator(props, "pluginSettings") && (
+        <BrowserHandoff props={props} title="mobileInstance.pluginSettings" reason="mobileInstance.pluginsBrowser" path="/admin/plugins" />
+      )}
     </SettingsGroup>
   );
 }

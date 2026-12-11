@@ -1,3 +1,4 @@
+import type { PluginSetting, SsoSettingsInput } from "../../reuse/operator";
 import type { AccountAssetFile } from "../../connection/assets";
 import type { ConnectionClient } from "../../connection/client";
 import { ConnectionError, record } from "../../connection/errors";
@@ -54,14 +55,14 @@ function displayUrl(value: string) {
   }
 }
 
-type MailView = {
+export type MailView = {
   provider: "smtp" | "resend";
   from: string;
   smtp: { host: string; port: number; security: "tls" | "starttls" | "none"; user: string } | null;
   hasSecret: boolean;
 };
 
-type BackupView = {
+export type BackupView = {
   enabled: boolean;
   frequency: "daily" | "weekly";
   weekday: number;
@@ -76,7 +77,7 @@ type BackupView = {
   failed: boolean;
 };
 
-type SsoView = {
+export type SsoView = {
   label: string;
   issuer: string;
   clientId: string;
@@ -93,6 +94,14 @@ type SsoView = {
   scim: { url: string; enabled: boolean };
 };
 
+export function observeSso(expected: Omit<SsoSettingsInput, "clientSecret">, replaces: boolean) {
+  const fields = Object.entries({ ...expected, issuer: displayUrl(expected.issuer.replace(/\/+$/, "")) });
+  return (current: SsoView | null) => {
+    const matches = current && fields.every(([key, value]) => JSON.stringify(current[key as keyof typeof expected]) === JSON.stringify(value));
+    return matches ? (replaces ? undefined : true) : false;
+  };
+}
+
 type PluginsResponse = {
   plugins: {
     id: string;
@@ -102,7 +111,7 @@ type PluginsResponse = {
     enabled: boolean;
     builtin: boolean;
     error: string | null;
-    settings: { key: string; label: string; type: string }[];
+    settings: PluginSetting[];
     values: Record<string, unknown>;
   }[];
   broken: { dir: string }[];
@@ -230,12 +239,19 @@ export function instanceAdminApi(request: AccountRequest) {
           builtin,
           enabled,
           failed: !!error,
-          settings: settings.map(({ key, label, type }) => {
+          settings: settings.map(({ key, label, type, default: fallback, options }) => {
             const value = Object.hasOwn(values, key) ? values[key] : undefined;
             if (type === "password" || typeof record(value).set === "boolean") {
               return { key, label, masked: true, set: record(value).set === true } as const;
             }
-            return { key, label, value: ["string", "number", "boolean"].includes(typeof value) ? (value as string | number | boolean) : undefined } as const;
+            return {
+              key,
+              label,
+              type,
+              fallback,
+              options: options?.map(({ value, label }) => ({ value, label })),
+              value: ["string", "number", "boolean"].includes(typeof value) ? (value as string | number | boolean) : undefined,
+            } as const;
           }),
         })),
         broken: broken.map(({ dir }) => dir),
@@ -250,3 +266,6 @@ export function instanceAdminApi(request: AccountRequest) {
       readSecurityJson<UpdateView>(request, updatePath + "/dismiss", { method: "POST", body: { version }, signal }),
   };
 }
+
+export type PluginList = Awaited<ReturnType<ReturnType<typeof instanceAdminApi>["plugins"]>>;
+export type PluginView = PluginList["plugins"][number];

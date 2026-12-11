@@ -3,6 +3,8 @@ import { useAccountPresentation } from "../../account/preferences/AccountProvide
 import { SettingsGroup, SettingsText } from "../../account/preferences/SettingsUI";
 import { instanceAdminApi } from "./api";
 import { useAdminSection } from "./controls";
+import { ScimOperator, SsoOperator } from "./SsoOperator";
+import { supportsOperator } from "./OperatorUI";
 import type { AdminSectionProps } from "../sections";
 import { BrowserHandoff, Detail, scopedSection, SectionStatus } from "./ui";
 
@@ -39,14 +41,22 @@ function SignInContent(props: AdminSectionProps) {
           <Detail label={t("sso.deviceSessionHours")}>{sso.deviceSessionHours ?? t("mobileInstance.inheritSession")}</Detail>
         </>
       )}
-      <BrowserHandoff props={props} title="mobileInstance.ssoProvider" reason="mobileInstance.ssoBrowser" path="/admin/sso" />
+      {supportsOperator(props, "sso") && section.snapshot ? (
+        <SsoOperator props={props} section={section} saved={section.snapshot.value} />
+      ) : (
+        <BrowserHandoff props={props} title="mobileInstance.ssoProvider" reason="mobileInstance.ssoBrowser" path="/admin/sso" />
+      )}
       {sso && (
         <>
           <Detail label={t("sso.scimTitle")}>{t(sso.scim.enabled ? "sso.scimOn" : "mobileInstance.scimOff")}</Detail>
           <Detail label={t("sso.scimUrl")}>{sso.scim.url}</Detail>
         </>
       )}
-      <BrowserHandoff props={props} title="sso.scimTitle" reason="mobileInstance.scimBrowser" path="/admin/sso" />
+      {supportsOperator(props, "scimToken") && section.snapshot ? (
+        <ScimOperator props={props} section={section} saved={section.snapshot.value} />
+      ) : (
+        <BrowserHandoff props={props} title="sso.scimTitle" reason="mobileInstance.scimBrowser" path="/admin/sso" />
+      )}
     </SettingsGroup>
   );
 }

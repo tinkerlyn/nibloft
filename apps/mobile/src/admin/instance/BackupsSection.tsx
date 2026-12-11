@@ -5,6 +5,8 @@ import { intlLocale } from "../../reuse/i18n";
 import { useDestructiveConfirmation, useSecurityDate } from "../../security/SecurityUI";
 import { instanceAdminApi } from "./api";
 import { useAdminSection } from "./controls";
+import { BackupOperator } from "./BackupOperator";
+import { supportsOperator } from "./OperatorUI";
 import type { AdminSectionProps } from "../sections";
 import { Actions, BrowserHandoff, Detail, scopedSection, SectionStatus } from "./ui";
 
@@ -74,7 +76,15 @@ function BackupsContent(props: AdminSectionProps) {
           )}
         </>
       )}
-      <BrowserHandoff props={props} title="mobileInstance.backupControls" reason="mobileInstance.backupBrowser" path="/admin/backups" />
+      {section.snapshot && (supportsOperator(props, "backupSchedule") || supportsOperator(props, "backupRun") || supportsOperator(props, "backupDownload")) && (
+        <BackupOperator props={props} section={section} saved={schedule ?? null} />
+      )}
+      {(!supportsOperator(props, "backupSchedule") || !supportsOperator(props, "backupRun") || !supportsOperator(props, "backupDownload")) && (
+        <BrowserHandoff props={props} title="mobileInstance.backupControls" reason="mobileInstance.backupBrowser" path="/admin/backups" />
+      )}
+      {supportsOperator(props, "backupSchedule") && supportsOperator(props, "backupRun") && supportsOperator(props, "backupDownload") && (
+        <SettingsText kind="detail">{t("mobileOperator.restoreServer")}</SettingsText>
+      )}
     </SettingsGroup>
   );
 }

@@ -1,5 +1,6 @@
 import {
   accountAssetLimit,
+  backupTotalTimeoutMs,
   exchangeAsset,
   type AccountAsset,
   type AssetChunk,
@@ -66,6 +67,10 @@ export type SmallAssetOptions = Pick<RequestOptions, "signal" | "timeoutMs" | "b
 export type RequestOptions = {
   method?: "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
+  /** Already encoded JSON. A request-bound approval uses the same bytes at start and execution. */
+  jsonBody?: string;
+  /** Do not resend after any response or transport loss, including rejected credentials. */
+  singleAttempt?: boolean;
   ifMatch?: string;
   ifNoneMatch?: string;
   idempotencyKey?: string;
@@ -377,6 +382,22 @@ export class ConnectionClient {
     return this.smallAssets(account, this.revisions.get(accountKey(account)) ?? 0);
   }
 
+  async pinBackupDownload(identity: AccountIdentity) {
+    await this.initialize();
+    const account = { ...identity };
+    const revision = this.revisions.get(accountKey(account)) ?? 0;
+    return (archiveId: string, signal: AbortSignal, beforeSend: () => void) => {
+      if (!/^[a-zA-Z0-9_-]{43}$/.test(archiveId)) throw new ConnectionError("invalid_request", { delivery: "unsent" });
+      return this.request(
+        account,
+        "/api/admin/backup",
+        { signal, beforeSend, singleAttempt: true, timeoutMs: backupTotalTimeoutMs },
+        { kind: "backup", archiveId },
+        revision,
+      );
+    };
+  }
+
   /** Refresh discovery for a registered instance, even when a feature's routes are unavailable. */
   async checkServerProfile(identity: AccountIdentity): Promise<ServerProfile> {
     await this.initialize();
@@ -633,7 +654,13 @@ export class ConnectionClient {
       }
       response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options, asset);
       if (response.status === 401) this.revalidateInBackground(identity, true);
-      if (response.status === 401 && responseError(response).code === "credential_rejected" && !refreshed && !this.recentRotation(credentials)) {
+      if (
+        !options.singleAttempt &&
+        response.status === 401 &&
+        responseError(response).code === "credential_rejected" &&
+        !refreshed &&
+        !this.recentRotation(credentials)
+      ) {
         credentials = await abortable(this.refresh(identity, profile, credentials, revision), options.signal);
         response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options, asset);
       }
@@ -693,7 +720,8 @@ export class ConnectionClient {
         if (!options.pushWire && (response.status === 429 || response.status >= 500)) throw responseError(response);
         return response;
       } catch (error) {
-        if (!(error instanceof ConnectionError) || !canRetry(error) || !["GET", "HEAD", "OPTIONS"].includes(method) || attempt >= 2) throw error;
+        if (options.singleAttempt || !(error instanceof ConnectionError) || !canRetry(error) || !["GET", "HEAD", "OPTIONS"].includes(method) || attempt >= 2)
+          throw error;
         const wait = this.retryDelay(error, attempt);
         if (wait > 5_000) throw error;
         assertActive(options.signal);
@@ -724,13 +752,15 @@ export class ConnectionClient {
       headers["x-nibloft-generation"] = options.contentWrite.generation;
       headers["idempotency-key"] = options.contentWrite.id;
     }
-    if (options.body !== undefined || push?.body !== undefined) headers["content-type"] = "application/json";
+    if (options.jsonBody !== undefined && (options.body !== undefined || push || ["GET", "HEAD", "OPTIONS"].includes(method)))
+      throw new ConnectionError("invalid_request", { delivery: "unsent" });
+    if (options.body !== undefined || options.jsonBody !== undefined || push?.body !== undefined) headers["content-type"] = "application/json";
     if (push?.signature !== undefined) headers["nibloft-push-signature"] = push.signature;
     const request = {
       url: url.href,
       method,
       headers,
-      body: push?.body ?? JSON.stringify(options.body),
+      body: push?.body ?? options.jsonBody ?? JSON.stringify(options.body),
       timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
       maxResponseBytes: options.maxResponseBytes,
       signal: options.signal,
@@ -743,6 +773,7 @@ export class ConnectionClient {
     }
     if (asset) {
       if (!this.deps.assetTransport) throw new ConnectionError("invalid_request");
+      if (asset.kind === "backup") headers.accept = "application/zip";
       if (asset.kind === "binary") {
         headers.accept = "*/*";
         if (asset.range) {

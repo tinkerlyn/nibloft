@@ -6,6 +6,8 @@ import { intlLocale, type MessageKey } from "../../reuse/i18n";
 import { SecurityRow, useDestructiveConfirmation } from "../../security/SecurityUI";
 import { instanceAdminApi, type SettingsPatch } from "./api";
 import { useAdminSection } from "./controls";
+import { DeviceRevocation } from "./DeviceOperators";
+import { supportsOperator } from "./OperatorUI";
 import type { AdminSectionProps } from "../sections";
 import { Actions, BrowserHandoff, scopedSection, SectionStatus } from "./ui";
 import { changedSettings, observesSettings, saveInstanceSettings, SettingsConflict, withoutConflictingSettings, type SettingsField } from "./writes";
@@ -46,7 +48,11 @@ function SettingsContent(props: AdminSectionProps) {
     <SettingsGroup title={t("mobileInstance.settings")}>
       <SectionStatus {...section} online={props.online} at={snapshot?.at} />
       {snapshot && <SettingsEditor current={snapshot.value} section={section} online={props.online} />}
-      <BrowserHandoff props={props} title="admin.revokeDeviceSessions" reason="mobileInstance.sessionsBrowser" path="/admin/security" />
+      {supportsOperator(props, "deviceRevocation") && snapshot ? (
+        <DeviceRevocation props={props} section={section} />
+      ) : (
+        <BrowserHandoff props={props} title="admin.revokeDeviceSessions" reason="mobileInstance.sessionsBrowser" path="/admin/security" />
+      )}
     </SettingsGroup>
   );
 }

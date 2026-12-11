@@ -18,10 +18,12 @@ export type StagedImport = {
 export type AssetOperation =
   | { kind: "binary"; range?: { start: number; end: number; etag: string } }
   | { kind: "multipart"; upload: AccountMultipart }
-  | { kind: "import"; upload: StagedImport };
+  | { kind: "import"; upload: StagedImport }
+  | { kind: "backup"; archiveId: string };
 export type AssetRequest = WireRequest & { asset: AssetOperation };
 export type AssetResponse = WireResponse & { asset?: AssetChunk };
 export type AssetTransport = (request: AssetRequest) => Promise<AssetResponse>;
+export const backupTotalTimeoutMs = 2 * 60 * 60 * 1000;
 
 function decodedSize(base64: string) {
   return (base64.length / 4) * 3 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
@@ -29,7 +31,11 @@ function decodedSize(base64: string) {
 
 export async function exchangeAsset(transport: AssetTransport, request: AssetRequest): Promise<AssetResponse> {
   assertActive(request.signal);
-  if (!Number.isFinite(request.timeoutMs) || request.timeoutMs < 1 || request.timeoutMs > (request.asset.kind === "import" ? 900_000 : 120_000))
+  if (
+    !Number.isFinite(request.timeoutMs) ||
+    request.timeoutMs < 1 ||
+    request.timeoutMs > (request.asset.kind === "backup" ? backupTotalTimeoutMs : request.asset.kind === "import" ? 900_000 : 120_000)
+  )
     throw new ConnectionError("invalid_request");
   if (request.asset.kind === "multipart" && decodedSize(request.asset.upload.file.base64) > accountAssetLimit) {
     throw new ConnectionError("request_too_large", { delivery: "unsent" });

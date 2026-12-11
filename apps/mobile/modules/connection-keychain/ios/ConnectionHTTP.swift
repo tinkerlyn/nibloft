@@ -8,10 +8,13 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     let binary: Bool
     let complete: @Sendable ([String: Any]) -> Void
     var body = Data()
+    var archive: OperatorBackup?
+    var streaming = false
     var sent = false
     var lastPercent = -1
     var progress: (@Sendable (Int) -> Void)?
     var deadline: DispatchWorkItem?
+    var idle: DispatchSourceTimer?
 
     init(id: String, limit: Int, binary: Bool, complete: @escaping @Sendable ([String: Any]) -> Void) {
       self.id = id
@@ -33,7 +36,7 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
     configuration.waitsForConnectivity = false
-    configuration.timeoutIntervalForResource = 900
+    configuration.timeoutIntervalForResource = OperatorBackup.totalTimeout
     let delegateQueue = OperationQueue()
     delegateQueue.maxConcurrentOperationCount = 1
     delegateQueue.underlyingQueue = queue
@@ -41,11 +44,12 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
   }()
 
   func start(id: String, request: URLRequest, limit: Int, binary: Bool = false,
-             upload: URL? = nil, progress: (@Sendable (Int) -> Void)? = nil, complete: @escaping @Sendable ([String: Any]) -> Void) {
+             upload: URL? = nil, archive: OperatorBackup? = nil, progress: (@Sendable (Int) -> Void)? = nil, complete: @escaping @Sendable ([String: Any]) -> Void) {
     queue.async {
       let task = upload.map { self.session.uploadTask(with: request, fromFile: $0) } ?? self.session.dataTask(with: request)
       let transfer = Transfer(id: id, limit: limit, binary: binary, complete: complete)
       transfer.progress = progress
+      transfer.archive = archive
       self.transfers[task.taskIdentifier] = transfer
       self.tasks[id] = task
       let deadline = DispatchWorkItem { [weak self, weak task] in
@@ -55,6 +59,17 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
       }
       transfer.deadline = deadline
       self.queue.asyncAfter(deadline: .now() + request.timeoutInterval, execute: deadline)
+      if archive != nil {
+        let idle = DispatchSource.makeTimerSource(queue: self.queue)
+        idle.setEventHandler { [weak self, weak task] in
+          guard let self, let task else { return }
+          self.finish(task, with: ["error": "timeout", "delivery": "unknown"])
+          task.cancel()
+        }
+        transfer.idle = idle
+        self.noteActivity(transfer)
+        idle.resume()
+      }
       task.resume()
     }
   }
@@ -71,7 +86,14 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     guard let transfer = transfers.removeValue(forKey: task.taskIdentifier) else { return }
     tasks.removeValue(forKey: transfer.id)
     transfer.deadline?.cancel()
+    transfer.idle?.cancel()
+    let exported = (result["status"] as? Int) == 200 && transfer.streaming && result["error"] == nil
+    transfer.archive?.close(keep: exported)
     transfer.complete(result)
+  }
+
+  private func noteActivity(_ transfer: Transfer) {
+    transfer.idle?.schedule(deadline: .now() + OperatorBackup.idleTimeout)
   }
 
   func urlSession(
@@ -81,8 +103,22 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
   ) {
     guard let transfer = transfers[dataTask.taskIdentifier] else { completionHandler(.cancel); return }
+    noteActivity(transfer)
     transfer.sent = true
     let http = response as? HTTPURLResponse
+    if let archive = transfer.archive, http?.statusCode == 200 {
+      let mime = http?.value(forHTTPHeaderField: "Content-Type")?.split(separator: ";").first?.lowercased()
+      let declaredLength = http?.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init) ?? -1
+      let problem = mime == "application/zip" ? archive.open(expectedLength: max(declaredLength, response.expectedContentLength)) : "malformed"
+      if let problem {
+        finish(dataTask, with: ["error": problem, "delivery": "unknown"])
+        completionHandler(.cancel)
+        return
+      }
+      transfer.streaming = true
+      completionHandler(.allow)
+      return
+    }
     let declaredLength = http?.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init) ?? -1
     let allowsBody = dataTask.originalRequest?.httpMethod != "HEAD" && http?.statusCode != 204 && http?.statusCode != 304
     if allowsBody && max(declaredLength, response.expectedContentLength) > Int64(transfer.limit) {
@@ -95,6 +131,14 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
     guard let transfer = transfers[dataTask.taskIdentifier] else { return }
+    noteActivity(transfer)
+    if transfer.streaming, let archive = transfer.archive {
+      if let problem = archive.append(data) {
+        finish(dataTask, with: ["error": problem, "delivery": "unknown"])
+        dataTask.cancel()
+      }
+      return
+    }
     guard data.count <= transfer.limit - transfer.body.count else {
       finish(dataTask, with: ["error": "response_too_large"])
       dataTask.cancel()
@@ -130,6 +174,10 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     }
     guard let response = task.response as? HTTPURLResponse else {
       finish(task, with: ["error": "offline", "delivery": "unknown"])
+      return
+    }
+    if transfer.streaming && transfer.archive?.validZip != true {
+      finish(task, with: ["error": "malformed", "delivery": "unknown"])
       return
     }
     var headers: [String: String] = [:]

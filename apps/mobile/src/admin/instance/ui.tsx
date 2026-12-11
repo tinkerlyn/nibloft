@@ -68,7 +68,8 @@ export function Actions({ children }: { children: ReactNode }) {
   return <View style={styles.actions}>{children}</View>;
 }
 
-export type AdminBrowserPath = "/admin/security" | "/admin/mail" | "/admin/backups" | "/admin/sso" | "/admin/plugins" | "/admin/branding";
+export type AdminBrowserPath =
+  "/admin/security" | "/admin/mail" | "/admin/backups" | "/admin/sso" | "/admin/plugins" | "/admin/branding" | "/admin/covers" | "/admin/users";
 
 export function BrowserHandoff({ props, title, reason, path }: { props: AdminSectionProps; title: MessageKey; reason: MessageKey; path: AdminBrowserPath }) {
   const { t } = useAccountPresentation();

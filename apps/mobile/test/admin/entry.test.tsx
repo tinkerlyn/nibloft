@@ -67,6 +67,7 @@ vi.mock("react-native", () => ({
   findNodeHandle: vi.fn(),
 }));
 vi.mock("../../modules/browser-auth", () => ({ browserAuth: {} }));
+vi.mock("../../modules/connection-keychain", () => ({ connectionKeychain: {} }));
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
   const { tIn } = await import("../../src/reuse/i18n");
   const t = tIn.bind(null, "en");

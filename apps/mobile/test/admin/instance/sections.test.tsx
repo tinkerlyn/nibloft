@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   browser: vi.fn(async (_url: string) => {}),
   confirm: vi.fn(),
+  alert: vi.fn(),
   write: vi.fn(),
   receive: vi.fn(),
   refresh: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock("react", async (original) => ({
   useMemo: (make: () => unknown) => make(),
   useRef: (initial: unknown) => ({ current: initial }),
   useEffect: () => {},
+  useLayoutEffect: () => {},
   useState: (initial: unknown) => [
     initial === undefined ? mocks.draft : typeof initial === "function" ? initial() : initial,
     initial === undefined && mocks.draft ? mocks.setDraft : vi.fn(),
@@ -40,6 +42,8 @@ vi.mock("react-native", () => ({
   View: "View",
   Linking: { openURL: mocks.browser },
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  AppState: { currentState: "active" },
+  Alert: { alert: mocks.alert },
 }));
 vi.mock("../../../src/account/preferences/AccountProvider", () => ({
   useAccountPresentation: () => ({ t: (key: string, values?: object) => (values ? `${key} ${JSON.stringify(values)}` : key), scheme: "light", locale: "en" }),
@@ -60,6 +64,7 @@ vi.mock("../../../src/security/SecurityUI", () => ({
 }));
 vi.mock("../../../src/connection", () => ({ connection: { forAccount: () => ({}) } }));
 vi.mock("../../../modules/connection-keychain", () => ({ connectionKeychain: { pickAccountFile: mocks.pick } }));
+vi.mock("../../../modules/connection-keychain/operator-token-shield", () => ({ OperatorTokenShield: "OperatorTokenShield" }));
 vi.mock("../../../src/admin/instance/controls", async (original) => ({
   ...(await original<typeof import("../../../src/admin/instance/controls")>()),
   useAdminSection: () => ({ ...mocks.state, write: mocks.write, receive: mocks.receive, refresh: mocks.refresh }),
@@ -106,7 +111,7 @@ beforeEach(() => {
   mocks.draft = undefined;
 });
 
-function section(id: (typeof instanceAdminSections)[number]["id"], data: unknown, online = true, state = {}) {
+function section(id: (typeof instanceAdminSections)[number]["id"], data: unknown, online = true, state = {}, extra: Partial<AdminSectionProps> = {}) {
   const session = new AdminSession(
     { issuer: "https://nibloft.example/test", instanceId: "a".repeat(32), userId: "admin" },
     mocks.request,
@@ -117,7 +122,7 @@ function section(id: (typeof instanceAdminSections)[number]["id"], data: unknown
   const entry = instanceAdminSections.find((section) => section.id === id)!;
   mocks.state = { online, disabled: !online, snapshot: { value: data, at: Date.UTC(2026, 6, 5) }, ...state };
   const Panel = entry.component;
-  const props: AdminSectionProps = { session, online, stepUp: vi.fn() };
+  const props: AdminSectionProps = { session, online, stepUp: vi.fn(), ...extra };
   const nodes = elements(<Panel {...props} />);
   const button = (label: string) => nodes.find(({ type, props }) => type === SettingsButton && props.label === label)?.props;
   return { nodes, button, text: renderedText(nodes), props, Panel };
@@ -368,4 +373,50 @@ it("rebases onto the server response while preserving the other edits and naming
   expect(mocks.receive).toHaveBeenCalledWith(fresh);
   expect(mocks.setDraft).toHaveBeenCalledWith({ base: fresh, draft: { weekStart: "sunday", pageTypes: { notebook: true } } });
   expect(notice).toEqual({ key: "mobileInstance.conflict", values: { fields: "branding.name, pageType.file" } });
+});
+
+it("offers the confirmed device revocation message before signing this iPad out", async () => {
+  const signOut = vi.fn(async () => {});
+  const execute = vi.fn(async () => ({ ok: true }));
+  const ui = section(
+    "settings",
+    DEFAULT_INSTANCE_SETTINGS,
+    true,
+    {},
+    {
+      operator: { admission: { requestStepUp: 1, families: { deviceRevocation: true } }, execute },
+      finishDeviceRevocation: signOut,
+    },
+  );
+  press(ui.button("admin.revokeDeviceSessions"));
+  const [intent] = mocks.write.mock.calls[0];
+  expect(intent.keepsSnapshot).toBe(true);
+  await intent.operate(new AbortController().signal);
+  expect(execute).toHaveBeenCalledOnce();
+  expect(mocks.alert).toHaveBeenCalledOnce();
+  const [title, , buttons] = mocks.alert.mock.calls[0];
+  expect(title).toBe("admin.deviceSessionsRevoked");
+  expect(signOut).not.toHaveBeenCalled();
+  buttons[0].onPress();
+  expect(signOut).toHaveBeenCalledOnce();
+});
+
+it("names the affected account in each two-factor reset button", () => {
+  const ui = section(
+    "reset-two-factor",
+    [
+      { id: "a", name: "Ada", email: "ada@example.test" },
+      { id: "b", name: "Bea", email: "bea@example.test" },
+    ],
+    true,
+    {},
+    {
+      operator: { admission: { requestStepUp: 1, families: { userTwoFactor: true } }, execute: vi.fn() },
+    },
+  );
+  expect(
+    ui.nodes
+      .filter(({ type, props }) => type === SettingsButton && props.label === "mobileOperator.resetTwoFactor")
+      .map(({ props }) => props.accessibilityLabel),
+  ).toEqual(["mobileOperator.resetTwoFactor · Ada", "mobileOperator.resetTwoFactor · Bea"]);
 });
