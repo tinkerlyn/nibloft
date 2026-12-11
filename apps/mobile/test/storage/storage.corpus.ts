@@ -222,7 +222,7 @@ export function storageCorpus(createFixture: () => Promise<StorageFixture>) {
           }
           return seq;
         }),
-      Array.from({ length: 14 }, () => [1, 2, 1000, 1001, 100, 101, 102, 200, 300, 301, 1100, 1200, 400, 103]),
+      Array.from({ length: 15 }, () => [1, 2, 1000, 1001, 100, 101, 102, 200, 300, 301, 1100, 1200, 1300, 400, 103]),
     );
 
     test(

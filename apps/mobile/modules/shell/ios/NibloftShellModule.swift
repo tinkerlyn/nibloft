@@ -49,6 +49,22 @@ public final class NibloftShellModule: Module {
         view.sidebar.apply(try JSONDecoder().decode(SidebarUpdate.self, from: Data(value.utf8)))
       }.runOnQueue(.main)
     }
+    View(SharingSheetHost.self) {
+      Events("onClose")
+      Prop("formHeight") { (view: SharingSheetHost, value: Double) in view.formHeight = CGFloat(value) }
+    }
+
+    View(SharingTitleBar.self) {
+      Events("onClose")
+      Prop("title") { (view: SharingTitleBar, value: String) in view.configure(title: value, close: nil) }
+      Prop("closeLabel") { (view: SharingTitleBar, value: String) in view.configure(title: nil, close: value) }
+    }
+
+    View(SharingMenuButton.self) {
+      Events("onPick")
+      Prop("configuration") { (view: SharingMenuButton, value: String) in view.configure(value) }
+      AsyncFunction("focusMenu") { (view: SharingMenuButton) in view.focusMenu() }.runOnQueue(.main)
+    }
 
     View(ReplyKeysView.self) {
       ViewName("ReplyKeys")

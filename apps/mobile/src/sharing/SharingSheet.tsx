@@ -1,0 +1,459 @@
+import { useEffect, useRef, useState, type ComponentRef } from "react";
+import { AccessibilityInfo, Alert, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { nibloftCore } from "../../modules/nibloft-core";
+import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import { SettingsButton, SettingsInput, SettingsText, styles as controlStyles } from "../account/preferences/SettingsUI";
+import { colors, hitTarget, layout, lockBadge, optionChip, radius, space, typography } from "../design/tokens";
+import { dateTimeFormat, intlLocale } from "../reuse/i18n";
+import { inviteGuestInput, type GuestPageRole, type PageRole } from "../reuse/sharing";
+import type { SharingCache } from "./cache";
+import type { SharingClient } from "./client";
+import {
+  changesOwnShare,
+  guestRoleForMenu,
+  guestRoles,
+  needsShareConfirmation,
+  pageRoles,
+  roleLabel,
+  sharingModel,
+  type ShareChange,
+  type SharingPermission,
+} from "./model";
+import { SharingHost, SharingMenu, SharingTitleBar, type SharingMenuHandle } from "./native";
+import type { SharingFailure } from "./operation";
+import { useSharing } from "./useSharing";
+
+type Props = {
+  title: string;
+  pageId: string;
+  accountId: string;
+  client: SharingClient;
+  cache: SharingCache;
+  permission: SharingPermission;
+  sync: () => Promise<unknown>;
+  close: () => void;
+};
+
+type MenuItem = { id: string; label: string; selected?: boolean; destructive?: boolean };
+type Recipient = {
+  key: string;
+  name: string;
+  detail: string;
+  shortDetail?: string;
+  badge?: "group" | "guest";
+  role: PageRole;
+  options?: MenuItem[];
+  select?: (id: string) => void;
+};
+
+function Failure({ failure, online, retry, email }: { failure: SharingFailure; online: boolean; retry: () => void; email?: string }) {
+  const { t } = useAccountPresentation();
+  const [, updateClock] = useState(0);
+  const message = t(failure.message, email === undefined ? undefined : { email });
+  useEffect(() => {
+    AccessibilityInfo.announceForAccessibility(message);
+    const wait = (failure.retryAfter ?? 0) - Date.now();
+    if (wait <= 0) return;
+    const timer = setTimeout(() => updateClock((value) => value + 1), wait);
+    return () => clearTimeout(timer);
+  }, [failure, message]);
+  return (
+    <View style={styles.section}>
+      <SettingsText>{message}</SettingsText>
+      {!!failure.retry && <SettingsButton label={t("mobileAuth.tryAgain")} disabled={!online || (failure.retryAfter ?? 0) > Date.now()} onPress={retry} />}
+    </View>
+  );
+}
+
+function Menu({
+  title,
+  label,
+  options,
+  select,
+  disabled,
+  menuRef,
+}: {
+  title: string;
+  label: string;
+  options: MenuItem[];
+  select: (id: string) => void;
+  disabled: boolean;
+  menuRef?: (value: SharingMenuHandle | null) => void;
+}) {
+  const { fontScale } = useWindowDimensions();
+  // UIKit lays out the button contents. Keep enough room for the label and chevron.
+  const width = Math.min(layout.sheet.formWidth - 2 * space[5], Math.max(hitTarget.min, (title.length * typography.button.size * 0.62 + space[8]) * fontScale));
+  return (
+    <SharingMenu
+      ref={menuRef}
+      style={{ width, maxWidth: "100%", height: Math.max(hitTarget.min, typography.button.lineHeight * fontScale + space[3]) }}
+      configuration={JSON.stringify({ title, label, options, disabled })}
+      onPick={({ nativeEvent }) => select(nativeEvent.id)}
+    />
+  );
+}
+
+function Badge({ type }: { type: "group" | "guest" }) {
+  const { scheme, t } = useAccountPresentation();
+  const palette = type === "group" ? { fill: optionChip.blue.fill, label: optionChip.blue.label } : { fill: lockBadge.background, label: lockBadge.label };
+  return (
+    <View style={[styles.badge, { backgroundColor: palette.fill[scheme] }]}>
+      <Text
+        dynamicTypeRamp={typography.badge.textStyle}
+        maxFontSizeMultiplier={typography.badge.maxScale}
+        style={{ color: palette.label[scheme], fontSize: typography.badge.size, fontWeight: typography.badge.weight }}
+      >
+        {t(type === "group" ? "group.badge" : "guest.badge")}
+      </Text>
+    </View>
+  );
+}
+
+export function SharingSheet({ title, pageId, accountId, client, cache, permission, sync, close }: Props) {
+  const { locale, dateOrder, scheme, t } = useAccountPresentation();
+  const { fontScale } = useWindowDimensions();
+  const stackRole = fontScale > 1.5;
+  const { online } = permission;
+  const sharing = useSharing(client, cache, pageId, permission, sync);
+  const [groupId, setGroupId] = useState<string>();
+  const [groupRole, setGroupRole] = useState<PageRole>("viewer");
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [email, setEmail] = useState("");
+  const [emailTouched, setEmailTouched] = useState(false);
+  const [guestRole, setGuestRole] = useState<GuestPageRole>("viewer");
+  const [copied, setCopied] = useState(false);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const offsets = useRef(new Map<string, number>());
+  const menus = useRef(new Map<string, SharingMenuHandle>());
+  const snapshot = sharing.snapshot;
+  const model =
+    snapshot &&
+    sharingModel(snapshot.list, sharing.groupChoices.groups ?? [], {
+      ...permission,
+      role: sharing.manage ? permission.role : "viewer",
+    });
+  const showActions = !!model?.writable && sharing.live;
+  const disabled = !showActions || sharing.busy;
+  const selectedGroup = model?.candidates.find(({ id }) => id === groupId);
+  const invitation = inviteGuestInput.safeParse({ email, role: guestRole });
+  const invalidEmail = emailTouched && !invitation.success;
+  const result = sharing.write.result;
+  const date = (value: string | number) =>
+    dateTimeFormat({ dateStyle: "medium", timeStyle: typeof value === "number" ? "short" : undefined }, intlLocale(locale, dateOrder)).format(new Date(value));
+
+  useEffect(() => {
+    const person = sharing.write.person;
+    if (!person) return;
+    const id = "person:" + person.userId;
+    scroll.current?.scrollTo({ y: offsets.current.get(id) ?? 0, animated: false });
+    // Let the row settle before moving accessibility and keyboard focus.
+    const timer = requestAnimationFrame(() => {
+      void menus.current
+        .get(id)
+        ?.focusMenu()
+        .catch(() => undefined);
+    });
+    return () => cancelAnimationFrame(timer);
+  }, [sharing.write.person]);
+
+  useEffect(() => {
+    if (!online) AccessibilityInfo.announceForAccessibility(t("mobileSharing.offline"));
+  }, [online, t]);
+
+  function dismiss() {
+    if (!email.trim() || !model?.invite) return close();
+    Alert.alert(t("mobileSharing.discard"), undefined, [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("mobileSharing.discardAction"), style: "destructive", onPress: close },
+    ]);
+  }
+
+  function send(change: ShareChange, name: string) {
+    if (disabled || !snapshot) return;
+    const apply = () => {
+      void sharing.send(change);
+    };
+    const groups = sharing.groupChoices.groups ?? [];
+    if (!needsShareConfirmation(change, accountId, snapshot.list, groups)) return apply();
+    const self = changesOwnShare(change, accountId, snapshot.list, groups);
+    const action =
+      change.kind === "person" || change.kind === "group"
+        ? "mobileSharing.confirmChange"
+        : change.kind === "withdraw"
+          ? "guest.cancelInvitation"
+          : "share.removeAccess";
+    const message = self ? "mobileSharing.confirmSelf" : change.kind === "withdraw" ? "mobileSharing.withdrawNamed" : "mobileSharing.removeNamed";
+    Alert.alert(t(action), t(message, { name }), [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t(action), style: "destructive", onPress: apply },
+    ]);
+  }
+
+  function sendInvitation() {
+    setEmailTouched(true);
+    if (disabled || !invitation.success) return;
+    setCopied(false);
+    void sharing.send({ kind: "invite", ...invitation.data }).then((sent) => {
+      if (sent) {
+        setEmail("");
+        setEmailTouched(false);
+      }
+    });
+  }
+
+  const roleOptions = (roles: readonly PageRole[], selected: PageRole) =>
+    roles.map((role) => ({ id: role, label: t(roleLabel[role]), selected: role === selected }));
+
+  const rows: Recipient[] = [
+    ...(model?.groups ?? []).map(({ grant, editable, roles }): Recipient => ({
+      key: "group:" + grant.groupId,
+      badge: "group",
+      name: grant.name,
+      detail: [
+        t("group.memberCount", { count: grant.memberCount }),
+        grant.inheritedFrom && t("share.inheritedFrom", { title: grant.inheritedFrom.title || t("common.untitled") }),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      role: grant.role,
+      options: editable ? [...roleOptions(roles, grant.role), { id: "remove", label: t("share.removeAccess"), destructive: true }] : undefined,
+      select: (id) => {
+        if (id === "remove") send({ kind: "removeGroup", id: grant.groupId }, grant.name);
+        else if (id !== grant.role && pageRoles.some((role) => role === id)) send({ kind: "group", id: grant.groupId, role: id as PageRole }, grant.name);
+      },
+    })),
+    ...(model?.people ?? []).map(({ grant, editable, roles }): Recipient => ({
+      key: "person:" + grant.userId,
+      badge: grant.guest ? "guest" : undefined,
+      name: grant.name,
+      detail: [grant.email, grant.inheritedFrom && t("share.inheritedFrom", { title: grant.inheritedFrom.title || t("common.untitled") })]
+        .filter(Boolean)
+        .join(" · "),
+      role: grant.role,
+      options: editable ? [...roleOptions(roles, grant.role), { id: "remove", label: t("share.removeAccess"), destructive: true }] : undefined,
+      select: (id) => {
+        if (id === "remove") send({ kind: "removePerson", id: grant.userId }, grant.name);
+        else if (id !== grant.role && roles.some((role) => role === id)) send({ kind: "person", id: grant.userId, role: id as PageRole }, grant.name);
+      },
+    })),
+    ...(model?.pending ?? []).map((grant): Recipient => ({
+      key: "pending:" + grant.id,
+      badge: "guest",
+      name: grant.email,
+      detail: t("guest.pending", { date: date(grant.expiresAt) }),
+      shortDetail: t("mobileSharing.pendingShort", { date: date(grant.expiresAt) }),
+      role: grant.role,
+      options: [{ id: "withdraw", label: t("guest.cancelInvitation"), destructive: true }],
+      select: () => send({ kind: "withdraw", id: grant.id }, grant.email),
+    })),
+  ];
+
+  return (
+    <Modal animationType="slide" presentationStyle="formSheet" allowSwipeDismissal={!email.trim() && !sharing.busy} onRequestClose={dismiss}>
+      <SharingHost formHeight={layout.sheet.formHeight} accessibilityViewIsModal onAccessibilityEscape={dismiss} onClose={dismiss} style={styles.sheet}>
+        <SafeAreaView style={[styles.sheet, { backgroundColor: colors.background[scheme] }]}>
+          <SharingTitleBar title={t("share.title")} closeLabel={t("common.close")} onClose={dismiss} style={styles.titleBar} />
+          <KeyboardAvoidingView behavior="padding" style={styles.sheet}>
+            <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
+              <SettingsText kind="header">{title}</SettingsText>
+              {!online && (
+                <View style={[styles.banner, { backgroundColor: colors.fillSecondary[scheme] }]}>
+                  <SettingsText>{t("mobileSharing.offline")}</SettingsText>
+                  <SettingsText kind="detail">
+                    {snapshot ? t("mobileSharing.asOf", { date: date(snapshot.readAt) }) : t("mobileSharing.noSavedList")}
+                  </SettingsText>
+                </View>
+              )}
+              {online && sharing.readFailure && <Failure failure={sharing.readFailure} online={online} retry={() => sharing.retry(sharing.readFailure!)} />}
+              {sharing.write.failure && (
+                <Failure
+                  failure={sharing.write.failure}
+                  email={sharing.write.person?.email}
+                  online={online && !sharing.busy}
+                  retry={() => sharing.retry(sharing.write.failure!)}
+                />
+              )}
+              {sharing.write.notice && <SettingsText>{t(sharing.write.notice)}</SettingsText>}
+              {online && !model && !sharing.readFailure && !sharing.write.failure && (
+                <View accessible accessibilityLabel={t("common.loading")} style={styles.section}>
+                  {[0, 1, 2].map((row) => (
+                    <View key={row} style={[styles.skeleton, { backgroundColor: colors.skeleton[scheme] }]} />
+                  ))}
+                </View>
+              )}
+              {showActions && model && (
+                <View style={styles.section}>
+                  {model.invite ? (
+                    !inviteOpen ? (
+                      <SettingsButton label={t("guest.invite")} disabled={disabled} onPress={() => setInviteOpen(true)} />
+                    ) : (
+                      <>
+                        <SettingsText kind="header">{t("guest.invite")}</SettingsText>
+                        <SettingsText kind="detail">{t("guest.inviteHelp")}</SettingsText>
+                        <View style={styles.field}>
+                          <SettingsInput
+                            label={t("auth.email")}
+                            value={email}
+                            onChangeText={setEmail}
+                            onBlur={() => setEmailTouched(!!email)}
+                            placeholder={t("guest.emailPlaceholder")}
+                            keyboardType="email-address"
+                            returnKeyType="send"
+                            onSubmitEditing={sendInvitation}
+                            autoCapitalize="none"
+                            autoCorrect={false}
+                            autoComplete="email"
+                            editable={!disabled}
+                            maxLength={254}
+                          />
+                        </View>
+                        {invalidEmail && <SettingsText>{t("mobileSharing.invalidEmail")}</SettingsText>}
+                        <View style={controlStyles.actions}>
+                          <Menu
+                            title={t(roleLabel[guestRole])}
+                            label={t("share.access")}
+                            options={roleOptions(guestRoles, guestRole)}
+                            disabled={disabled}
+                            select={(id) => {
+                              const role = guestRoleForMenu(id);
+                              if (role) setGuestRole(role);
+                            }}
+                          />
+                          <SettingsButton label={t("guest.send")} disabled={disabled} onPress={sendInvitation} />
+                        </View>
+                      </>
+                    )
+                  ) : (
+                    <SettingsText kind="detail">{t("mobileSharing.guestsUnavailable")}</SettingsText>
+                  )}
+                  {result && !result.shared && (
+                    <View style={styles.section}>
+                      <SettingsText>{result.emailed ? t("guest.emailed", { email: result.invitation.email }) : t("guest.linkReady")}</SettingsText>
+                      <Text
+                        selectable
+                        dynamicTypeRamp={typography.propertyValue.textStyle}
+                        style={{ color: colors.labelSecondary[scheme], fontSize: typography.propertyValue.size }}
+                      >
+                        {result.url}
+                      </Text>
+                      <SettingsButton
+                        label={t(copied ? "common.copied" : "common.copy")}
+                        onPress={() => {
+                          void nibloftCore.copyAccountSecret(result.url).then(
+                            () => {
+                              setCopied(true);
+                              AccessibilityInfo.announceForAccessibility(t("common.copied"));
+                            },
+                            () => AccessibilityInfo.announceForAccessibility(t("mobileSecurity.copyFailed")),
+                          );
+                        }}
+                      />
+                    </View>
+                  )}
+                  {sharing.groupChoices.failure ? (
+                    <Failure failure={sharing.groupChoices.failure} online={online} retry={sharing.reloadGroups} />
+                  ) : model.candidates.length > 0 ? (
+                    <View style={controlStyles.actions}>
+                      <Menu
+                        title={selectedGroup?.name ?? t("mobileSharing.addGroup")}
+                        label={t("mobileSharing.addGroup")}
+                        disabled={disabled}
+                        options={model.candidates.map(({ id, name }) => ({ id, label: name, selected: id === groupId }))}
+                        select={setGroupId}
+                      />
+                      {selectedGroup && (
+                        <>
+                          <Menu
+                            title={t(roleLabel[groupRole])}
+                            label={t("share.access")}
+                            disabled={disabled}
+                            options={roleOptions(pageRoles, groupRole)}
+                            select={(id) => {
+                              const role = pageRoles.find((choice) => choice === id);
+                              if (role) setGroupRole(role);
+                            }}
+                          />
+                          <SettingsButton
+                            label={t("common.add")}
+                            disabled={disabled}
+                            onPress={() => {
+                              void sharing.send({ kind: "group", id: selectedGroup.id, role: groupRole }).then((sent) => {
+                                if (sent) {
+                                  setGroupId(undefined);
+                                  setGroupRole("viewer");
+                                }
+                              });
+                            }}
+                          />
+                        </>
+                      )}
+                    </View>
+                  ) : (
+                    sharing.groupChoices.groups && <SettingsText kind="detail">{t("mobileSharing.noGroups")}</SettingsText>
+                  )}
+                </View>
+              )}
+              {rows.map((row) => {
+                const role = t(roleLabel[row.role]);
+                const badge = row.badge && t(row.badge === "group" ? "group.badge" : "guest.badge");
+                const options = showActions && row.options;
+                const pending = row.key.startsWith("pending:");
+                return (
+                  <View
+                    key={row.key}
+                    onLayout={({ nativeEvent }) => offsets.current.set(row.key, nativeEvent.layout.y)}
+                    style={[styles.row, stackRole && styles.stackedRow, { borderColor: colors.separator[scheme] }]}
+                  >
+                    <View accessible accessibilityLabel={[row.name, badge, row.detail, role].filter(Boolean).join(", ")} style={styles.recipient}>
+                      <View style={[styles.name, pending && styles.pending]}>
+                        <SettingsText>{row.name}</SettingsText>
+                        {row.badge && <Badge type={row.badge} />}
+                        {pending && <SettingsText kind="detail">{row.shortDetail}</SettingsText>}
+                      </View>
+                      {!pending && <SettingsText kind="detail">{row.detail}</SettingsText>}
+                    </View>
+                    {options && row.select ? (
+                      <Menu
+                        title={role}
+                        label={t(row.badge === "group" ? "share.groupAccessOf" : "share.accessOf", { name: row.name })}
+                        options={options}
+                        disabled={disabled}
+                        select={row.select}
+                        menuRef={(ref) => {
+                          if (ref) menus.current.set(row.key, ref);
+                          else menus.current.delete(row.key);
+                        }}
+                      />
+                    ) : (
+                      <View accessibilityElementsHidden>
+                        <SettingsText kind="detail">{role}</SettingsText>
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+              {model && !rows.length && <SettingsText kind="detail">{t("share.nobody")}</SettingsText>}
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </SharingHost>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  sheet: { flex: 1 },
+  titleBar: { height: layout.toolbar.groupHeight },
+  body: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[3], padding: space[5] },
+  banner: { gap: space[1], padding: space[3] },
+  section: { gap: space[2], alignItems: "flex-start", maxWidth: "100%" },
+  field: { width: "100%" },
+  row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[3], paddingVertical: space[2], borderTopWidth: StyleSheet.hairlineWidth },
+  stackedRow: { flexDirection: "column", flexWrap: "nowrap", alignItems: "flex-start" },
+  recipient: { flexGrow: 1, flexShrink: 1, gap: space[1], maxWidth: "100%" },
+  name: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space[1.5] },
+  pending: { gap: space[1.5] },
+  badge: { borderRadius: radius.capsule, paddingVertical: space[1], paddingHorizontal: space[2] },
+  skeleton: { height: hitTarget.min, width: "100%", borderRadius: radius.control },
+});

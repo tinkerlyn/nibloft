@@ -1,7 +1,10 @@
 import { TimerFeedback, TimerSheet, TimerWidget } from "../plugins/timer/core/TimerPanel";
 import { useTimer } from "../plugins/timer/core/TimerProvider";
+import { sharingClient } from "../sharing/client";
+import { canReadShares, pageShareDestination, supportsSharing } from "../sharing/model";
+import { SharingSheet } from "../sharing/SharingSheet";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { Alert, FlatList, Modal, Share, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { NativeShell, copyShellLink, copyShellText, smokeShellWidth, type NativeShellHandle, type ShellEvent } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
@@ -92,6 +95,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [restored, setRestored] = useState(false);
   const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
+  const [sharingId, setSharingId] = useState<string>();
   const [move, setMove] = useState<PageFrame>();
   const [newPageAt, setNewPageAt] = useState<Placement>();
   const [query, setQuery] = useState("");
@@ -127,6 +131,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const tab = activeTab?.id ?? inspectorTabs[inspectorType];
   const InspectorContent = activeTab?.Content;
   const commands = server?.descriptor.operations.commands?.pages === true;
+  const sharing = supportsSharing(server?.descriptor.operations);
+  const sharingPage = sharing && sharingId ? catalog.pages.get(sharingId) : undefined;
+  const shareClient = useMemo(() => sharingClient(connection.forAccount(account.identity).request), [account.identity]);
+  const syncSharing = useCallback(async () => {
+    await replica.engine?.sync();
+  }, [replica.engine]);
   const types = useMemo(
     () => (server?.descriptor.pageTypes.creatable ?? []).filter((id) => id === "document" || id === "notebook" || id === "whiteboard" || id === "file"),
     [server],
@@ -134,6 +144,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const guest = replica.profile
     ? replica.profile.role === "guest"
     : Boolean(replica.tree.sidebar && !replica.tree.spaces.some(({ space }) => space.kind === "personal"));
+  function openSharing(frame: PageFrame) {
+    const destination = pageShareDestination(frame.role, guest, sharing);
+    if (destination === "private") setSharingId(frame.id);
+    if (destination === "link") void Share.share({ url: account.identity.issuer + "/page/" + encodeURIComponent(frame.id) }).catch(() => undefined);
+  }
+
   const count = replica.pending.length;
   const statusStyle = replica.held.length ? syncStatus.failed : replica.offline ? syncStatus.offline : syncStatus.syncing;
   const status = replica.held.length
@@ -512,6 +528,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           .catch(editError);
       } else if (action === "side" && row.target) {
         shell.panes.openBeside(row.target);
+      } else if (action === "share" && canReadShares(source.role)) {
+        openSharing(source);
       } else if (action === "copy") {
         void copyShellLink(account.identity.issuer + "/page/" + encodeURIComponent(source.id));
       } else if (action === "new") {
@@ -873,6 +891,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               ))}
             </View>
           )}
+          {page && canReadShares(page.role) && button(t("share.button"), () => openSharing(page))}
           {InspectorContent ? (
             <InspectorContent target={selected} />
           ) : (
@@ -892,6 +911,19 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       </NativeShell>
       <TimerSheet open={timerOpen} onClose={() => setTimerOpen(false)} />
       {!timerOpen && <TimerFeedback />}
+      {sharingPage && canReadShares(sharingPage.role) && replica.engine && (
+        <SharingSheet
+          key={sharingPage.id}
+          pageId={sharingPage.id}
+          accountId={account.identity.userId}
+          title={pageTitle(sharingPage, t)}
+          permission={{ role: sharingPage.role, guest, online: replica.canPrefetch }}
+          client={shareClient}
+          cache={replica.engine.sharing}
+          sync={syncSharing}
+          close={() => setSharingId(undefined)}
+        />
+      )}
       <Modal visible={!!move} onRequestClose={() => setMove(undefined)} presentationStyle="formSheet" animationType="none">
         <SafeAreaView style={[styles.dialog, { backgroundColor: colors.background[scheme] }]}>
           <Text accessibilityRole="header" style={[styles.title, foreground]}>

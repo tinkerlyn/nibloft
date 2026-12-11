@@ -1107,7 +1107,7 @@ it.each([8, 11])("migrates a version %s replica with queued commands intact", as
   await old.close();
   const current = await new ReplicaManager(nodeSql, files).open(testIdentity);
   cleanup.push(() => current.close());
-  expect(await current.read("SELECT max(version) AS version FROM replica_migrations")).toEqual([{ version: 12 }]);
+  expect(await current.read("SELECT max(version) AS version FROM replica_migrations")).toEqual([{ version: replicaMigrations.length }]);
   expect(await current.read("SELECT id, state, command FROM sync_outbox")).toEqual([
     { id: "rename", state: "queued", command: JSON.stringify({ ...renameDraft, id: "rename" }) },
   ]);

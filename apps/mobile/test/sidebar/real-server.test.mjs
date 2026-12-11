@@ -247,7 +247,7 @@ function references(model) {
 
 function webRows({ spaces, shared, favorites, hidden, expanded, collapsed }) {
   // AppShell and PageTree use buildTree and the workspace's access role. SharedSection passes editable=false.
-  // Action names mirror the PageTree buttons, PageMenu and FavoritesSection.
+  // Share is the native addition for readable pages. Other action names mirror the web menus.
   const result = [];
   if (!hidden.has("favorites") && !collapsed.has("favorites")) {
     for (const page of favorites)
@@ -259,6 +259,7 @@ function webRows({ spaces, shared, favorites, hidden, expanded, collapsed }) {
           ["open", 0],
           ["side", 0],
           ["copy", 1],
+          ["share", 1],
         ],
       });
   }
@@ -269,6 +270,7 @@ function webRows({ spaces, shared, favorites, hidden, expanded, collapsed }) {
         ["open", 0],
         ["side", 0],
         ["copy", 1],
+        ["share", 1],
       ];
       if (editable) {
         actions.push(["rename", 1], ["move", 1]);
@@ -285,7 +287,7 @@ function webRows({ spaces, shared, favorites, hidden, expanded, collapsed }) {
   return result;
 }
 
-it("matches the browser's visible row order and offered commands for member, editor, viewer, group member and guest", async () => {
+it("matches the browser's visible row order and offers native sharing to each reader", async () => {
   const { app, owner, open } = await fixture();
   const data = await catalogFixture(app, owner);
   const member = await catalogMember(app, owner, "Member");
@@ -387,7 +389,7 @@ it("hides commands unavailable on iPad and refuses unsupported mutation drafts b
   const { engine } = await open(owner);
   const model = buildSidebar(options(await engine.readPageTree(), { role: "admin", name: "Owner" }));
   const row = model.rows.find((row) => row.id === "page:" + id);
-  expect(row.actions.map(({ id }) => id)).toEqual(["open", "side", "copy", "rename", "move", "new"]);
+  expect(row.actions.map(({ id }) => id)).toEqual(["open", "side", "copy", "share", "rename", "move", "new"]);
   for (const type of ["page.favorite", "page.trash", "page.restore"]) {
     const draft = { type, payload: { id }, base: {}, dependsOn: [] };
     expect(mobileCommandSchema.safeParse({ ...draft, id: "01956d2c-6ba0-7bc6-8abd-0d48dc0b44fb" }).success).toBe(false);

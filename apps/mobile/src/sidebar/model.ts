@@ -1,3 +1,4 @@
+import { canReadShares } from "../sharing/model";
 import type { MessageKey } from "../reuse/i18n";
 import { SIDEBAR_ITEMS, canOrganise, hasDocumentBody, resolvePageType, type SidebarItem } from "../reuse/sidebar";
 import type { PageNode, PageTree } from "../sync";
@@ -69,6 +70,7 @@ export function pageActions(options: {
     { id: "side", title: t("split.openToSide") },
     { id: "copy", title: t("page.copyLink"), group: 1 },
   ];
+  if (canReadShares(page.role)) actions.push({ id: "share", title: t("share.button"), group: 1 });
   if (variant !== "space" || !editable) return actions;
   actions.push(
     { id: "rename", title: t("common.rename"), reason: noCommands, group: 1 },

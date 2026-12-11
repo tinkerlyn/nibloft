@@ -2,11 +2,11 @@ import { readDiscussion } from "./personal/discussion";
 import { isPersonalCommand } from "./personal/commands";
 import { PersonalReplica } from "./personal/replica";
 import { isTimerCommand } from "../plugins/timer/core/wire";
-import type { Task, WriteTransaction } from "../storage";
+import { SharingCache } from "../sharing/cache";
 import { MOBILE_COMMAND_BATCH_MAX, type MobileCatalogEntry, type MobileCatalogWatermark } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import { compareEdit, equalValue, fieldValues, matchesIntent } from "./editValues";
-import type { Replica } from "../storage";
+import type { Replica, Task, WriteTransaction } from "../storage";
 import { applyChanges, fingerprintVersion, fingerprints, finishFilePurges, markReset, readCatalogState, readFrames, replaceCatalog } from "./catalog";
 import {
   acknowledge,
@@ -83,9 +83,12 @@ export class SyncEngine {
   ) {
     this.now = services.now ?? Date.now;
     this.jitter = services.jitter ?? Math.random;
+    this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
     if (services.transport.personal)
       this.personal = new PersonalReplica(replica, services.transport.personal, () => !this.frozen && !replica.restoredFromBackup, this.now);
   }
+
+  readonly sharing: SharingCache;
 
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => {

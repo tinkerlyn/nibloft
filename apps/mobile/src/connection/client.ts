@@ -54,6 +54,8 @@ export type RequestOptions = {
   body?: unknown;
   ifMatch?: string;
   ifNoneMatch?: string;
+  idempotencyKey?: string;
+  generation?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
   maxResponseBytes?: number;
@@ -641,6 +643,8 @@ export class ConnectionClient {
     const headers: Record<string, string> = { accept: "application/json", authorization: `Bearer ${accessToken}` };
     if (options.ifMatch !== undefined) headers["if-match"] = options.ifMatch;
     if (options.ifNoneMatch !== undefined) headers["if-none-match"] = options.ifNoneMatch;
+    if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
+    if (options.generation !== undefined) headers["x-nibloft-generation"] = options.generation;
     if (options.body !== undefined) headers["content-type"] = "application/json";
     const request = {
       url: url.href,
