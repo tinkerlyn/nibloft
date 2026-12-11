@@ -11,7 +11,6 @@ import {
   updateViewInput,
   createViewInput,
   atLeast,
-  type CellValue,
   type DatabaseSummary,
   applyView,
   PAGE_TYPE_FILTER_ID,
@@ -28,7 +27,7 @@ import { nextPosition } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified } from "../page-types.js";
 import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../surface-creation.js";
 import { recheckRequest } from "../request-credentials.js";
-import { copyTree } from "../templates.js";
+import { duplicateRow } from "../row-duplication.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { recordAgentVersion } from "../history.js";
 import { parseMarkdown } from "../markdown-in.js";
@@ -58,7 +57,6 @@ import { dispatchStandardRowCreation, standardRowTemplate, withStandardRowCreati
 import {
   canWriteRelation,
   findProperty,
-  inaccessibleRelations,
   placeRow,
   requireDatabase,
   requireRow,
@@ -324,41 +322,14 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   // Copies a row (cells, content, subpages, files) right after the original.
   app.post<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId/duplicate", async (req) => {
     const user = requireUser(req);
-    const { page: database } = requireDatabase(db, user.id, req.params.id, "editor");
-    requireRow(db, user.id, database.id, req.params.rowId, "viewer");
-    const source = db.select({ template: pages.template }).from(pages).where(eq(pages.id, req.params.rowId)).get();
-    if (!source || source.template) throw notFound();
-    const id = await copyTree(db, app.collab, app.config.dataDir, req.params.rowId, {
-      workspaceId: database.workspaceId,
-      parentId: database.id,
-      position: nextPosition(db, database.workspaceId, database.id),
-      userId: user.id,
+    const id = await duplicateRow(db, app.collab, app.config.dataDir, user.id, req.params.id, req.params.rowId, {
       onFilesCopied: app.extractor.wake,
     });
-    db.transaction((tx) => {
-      const properties = listProperties(tx, database.id);
-      const props = (tx.select({ props: pages.props }).from(pages).where(eq(pages.id, id)).get()?.props ?? {}) as Record<string, CellValue>;
-      // The copy gets a number of its own.
-      // Sub-items stay with their parent: the copy has none.
-      const omitted = properties.filter((p) => (p.type === "unique_id" || p.config.role === "children") && p.id in props);
-      omitted.push(...inaccessibleRelations(db, user.id, properties, props));
-      if (omitted.length) {
-        for (const p of omitted) delete props[p.id];
-        tx.update(pages).set({ props }).where(eq(pages.id, id)).run();
-      }
-      // Two-way relations: the linked rows point to the copy too.
-      for (const p of properties) {
-        const targets = props[p.id];
-        if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, id, [], targets as string[]);
-      }
-      placeRow(tx, database.id, id, req.params.rowId);
-    });
-    assignUniqueIds(db, database.id);
     if (!fromAutomation(req)) {
-      const after = rowSnapshot(db, database.id, id);
-      if (after) await app.automations.rowChanged({ databaseId: database.id, rowId: id, before: null, after });
+      const after = rowSnapshot(db, req.params.id, id);
+      if (after) await app.automations.rowChanged({ databaseId: req.params.id, rowId: id, before: null, after });
     }
-    return rowResponse(db, user.id, database.id, id);
+    return rowResponse(db, user.id, req.params.id, id);
   });
 
   // Changes the manual order of the rows (used by views without a sort).

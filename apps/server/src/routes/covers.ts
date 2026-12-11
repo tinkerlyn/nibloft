@@ -3,11 +3,8 @@ import { coverImportInput, coverPickInput, coverSearchQuery, coverSearchSettings
 import { parseBody, requireAdmin, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
 import { assertUnlocked } from "../locks.js";
-import { attachImage, downloadImage, pickPhoto } from "../covers.js";
+import { attachImage, coverMaxBytes, downloadImage, pickPhoto } from "../covers.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
-
-/** Largest cover copied from a library or a link, in bytes. */
-const coverMaxBytes = (maxUploadMb: number) => Math.min(maxUploadMb, 25) * 1024 * 1024;
 
 /** Page covers found in photo libraries: settings (administrators), search, and choosing a photo. */
 export const coverRoutes: FastifyPluginAsync = async (app) => {

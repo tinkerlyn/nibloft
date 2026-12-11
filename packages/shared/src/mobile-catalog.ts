@@ -124,12 +124,18 @@ export const mobileCatalogSnapshotSchema = z.strictObject({
   nextCursor: cursor.nullable(),
 });
 
-export const mobileCatalogRevisionsInput = z.strictObject({ ids: z.array(id).min(1).max(MOBILE_CATALOG_MAX_LIMIT) });
+export const mobileCatalogRevisionsInput = z.strictObject({ ids: z.array(id).min(1).max(MOBILE_CATALOG_MAX_LIMIT), extendedRevisions: z.literal(true).optional() });
 export const mobileCommandFieldRevisionSchema = z.string().regex(/^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.[a-f0-9]{64}\.[a-f0-9]{64}$/);
+export const mobileCoverValueSchema = z.strictObject({
+  cover: z.string().nullable(),
+  coverPosition: z.number(),
+  coverCredit: z.json(),
+});
 export const mobileCatalogPageRevisionsSchema = z.strictObject({
+  title: z.strictObject({ value: z.string(), revision: mobileCommandFieldRevisionSchema }).optional(),
+  icon: z.strictObject({ value: z.string().nullable(), revision: mobileCommandFieldRevisionSchema }).optional(),
   lifecycle: z.strictObject({ value: z.int().nonnegative().nullable(), revision: mobileCommandFieldRevisionSchema }).optional(),
-  title: z.strictObject({ value: z.string(), revision: mobileCommandFieldRevisionSchema }),
-  icon: z.strictObject({ value: z.string().nullable(), revision: mobileCommandFieldRevisionSchema }),
+  cover: z.strictObject({ value: mobileCoverValueSchema, revision: mobileCommandFieldRevisionSchema }).optional(),
   location: z
     .strictObject({
       value: z.strictObject({ workspaceId: id, parentId: id.nullable(), position: z.int() }),

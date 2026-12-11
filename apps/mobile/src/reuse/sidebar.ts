@@ -3,6 +3,7 @@ export {
   SIDEBAR_ITEMS,
   canDuplicateTypes,
   canEditPageTitle,
+  canMovePage,
   sidebarPageMenuActions,
   canOrganise,
   compareMobileCatalogSiblings,

@@ -2,12 +2,14 @@ import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import type { Db, DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
+import { cleanOrphanFiles } from "../../attachments.js";
 import { captureRowCommand, type RowChange } from "../../automations.js";
 import { hasLinkLine, linkChildPage, unlinkChildPage, type ProseMirrorNode } from "../../collab.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { listDescendants } from "../../pages.js";
 import { isTypedPage } from "../../page-types.js";
 import { linkDuplicate } from "../../sidebar-actions.js";
+import { releaseCoverFile } from "../../covers.js";
 import type { Actor } from "./revisions.js";
 import { deliverPersonalEffect, type PersonalEffect } from "../personal/effects.js";
 import { deliverAction, type ActionEffect } from "../parity/actions/effects.js";
@@ -16,6 +18,9 @@ type Effect =
   | ActionEffect
   | PersonalEffect
   | { type: "sidebar_close_pages"; pageId: string }
+  | { type: "page_deleted"; pageIds: string[] }
+  | { type: "cover_replaced"; pageId: string; previous: string }
+  | { type: "row_copy_files" }
   | { type: "sidebar_duplicate"; pageId: string; parentId: string | null; sourceId: string; filesCopied: boolean; hasTypedRows: boolean }
   | { type: "capture_content"; pageId: string }
   | { type: "row_created" | "row_edited"; databaseId: string; rowId: string; subscriptions: ReturnType<typeof captureRowCommand>; templateCopy?: true }
@@ -58,6 +63,13 @@ export function commandEffects(app: FastifyInstance) {
     if (effect.type === "personal_task" || effect.type === "personal_comment" || effect.type === "personal_timer") return deliverPersonalEffect(app, effect);
     if (effect.type === "action") return deliverAction(app, id, effect);
     if (effect.type === "sidebar_close_pages") return collab.closePages([effect.pageId]);
+    if (effect.type === "page_deleted") {
+      collab.closePages(effect.pageIds);
+      await cleanOrphanFiles(db, app.config.dataDir);
+      return;
+    }
+    if (effect.type === "cover_replaced") return releaseCoverFile(db, app.config.dataDir, effect.pageId, effect.previous, null);
+    if (effect.type === "row_copy_files") return app.extractor.wake();
     if (effect.type === "capture_content") {
       const body = db.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, effect.pageId)).get()?.json;
       if (body) collab.storeHooks.onStored?.(effect.pageId, body as ProseMirrorNode);

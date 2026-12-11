@@ -65,6 +65,12 @@ An opted-in page upsert can include `revisions` beside the `entry`. It contains 
 
 The server checks journal relevance for each client's chosen projection. A lock or field-clock change alone leaves a version 0 poll unchanged. Trash metadata and sidebar extras enter the relevance check at version 2. Each projection has its own saved journal probe position.
 
+### Extended revisions
+
+Discovery advertises `operations.catalog.lifecycleRevisions` and `operations.catalog.coverRevisions`. When available, send `extendedRevisions: true` in the bulk revision request. Keep the 500-ID limit. Every readable live page has a `lifecycle` observation with value `null` and a `cover` observation with the image, position and credit. A directly trashed page with full access has only the `lifecycle` observation, with its Trash timestamp in milliseconds. Locked pages keep their lifecycle and cover observations and may have a location proof. Unavailable, implicitly trashed and internal pages are omitted. A readable page may have a proof even if the caller lacks permission to submit a write.
+
+On catalog changes, send `extendedRevisions: true` with sidebar version 1 or 2, using the same flag on every continuation. Page upserts add `lifecycle` and `cover` revision strings. Cover changes advance the page edit version. Refresh the value in bulk when its proof changes. Version 2 sidebar upserts with Trash include an adjacent `trashRevisions` object keyed by the IDs in that upsert's Trash list. Use bulk reads for older Trash entries when paging. When applying the sidebar upsert, replace the saved proofs for that list and drop entries removed from Trash. The first snapshot and clients that omit the new flag keep their existing response shapes.
+
 ## Trash
 
 Discovery advertises `operations.catalog.trash` and `operations.catalog.sidebarExtras`. With `sidebarExtras` available, opt in with `sidebarVersion=2` on snapshots and changes. Start with a fresh snapshot when switching from version 1. Without the opt-in, both earlier projections still accept their own completed cursors.

@@ -6,7 +6,7 @@ import { useTabs } from "../lib/tabs";
 import { openInTab } from "./TabBar";
 import { hasSplitRoom, openInSidePane } from "../lib/panes";
 import { FileImportDialog } from "./FileImport";
-import { hasDocumentBody, sidebarPageMenuActions, t, type PageSummary } from "@nibloft/shared";
+import { canMovePage, hasDocumentBody, sidebarPageMenuActions, t, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { usePageActions } from "../lib/pageActions";
 import { useRefreshPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
@@ -72,6 +72,7 @@ export function PageMenu({
   const typed = hasTypedBody(page);
   const capabilities = useCapabilities(typed && editable);
   const canDuplicate = !typed || capabilities.creatable.includes(page.pageType ?? "");
+  const movable = editable && canMovePage(page.kind, "full");
 
   const run = (action: () => Promise<unknown> | void) => () => {
     onClose();
@@ -91,7 +92,7 @@ export function PageMenu({
   return (
     <Popover anchor={element} onClose={onClose} width={260}>
       <div role="menu" aria-label={t("page.options")} data-page-menu>
-        {sidebarPageMenuActions({ editable, duplicate: canDuplicate, imports: page.kind === "page" && hasDocumentBody(page) }).map((action) => {
+        {sidebarPageMenuActions({ editable, move: movable, duplicate: canDuplicate, imports: page.kind === "page" && hasDocumentBody(page) }).map((action) => {
           switch (action) {
             case "favorite":
               return (
@@ -189,10 +190,16 @@ export function MoveDialog({ page, all, onClose }: { page: PageSummary; all: Pag
     const pagesThere = crossing ? (otherPages.data ?? []) : all;
     return pagesThere
       .filter(
-        (p) => !below.has(p.id) && p.id !== page.parentId && p.kind === "page" && hasDocumentBody(p) && pageTitle(p.title).toLocaleLowerCase().includes(q),
+        (p) =>
+          p.workspaceId === space &&
+          !below.has(p.id) &&
+          p.id !== page.parentId &&
+          p.kind === "page" &&
+          hasDocumentBody(p) &&
+          pageTitle(p.title).toLocaleLowerCase().includes(q),
       )
       .slice(0, 50);
-  }, [all, crossing, otherPages.data, page, query]);
+  }, [all, crossing, otherPages.data, page, query, space]);
 
   async function move(parentId: string | null) {
     if (crossing) return setConfirming({ parentId });
@@ -245,7 +252,7 @@ export function MoveDialog({ page, all, onClose }: { page: PageSummary; all: Pag
         className="mb-2 w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900"
       />
       <div className="max-h-72 overflow-y-auto" data-move-choices>
-        {(page.parentId || crossing) && !query && (
+        {canOrganise(target) && (page.parentId || crossing) && !query && (
           <button type="button" className={row} onClick={() => void move(null)}>
             <CornerUpRight size={14} className="shrink-0 text-neutral-400" /> {t("page.moveRoot")}
           </button>

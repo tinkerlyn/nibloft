@@ -10,6 +10,8 @@ Page fields include `title`, `icon`, `pageType` and `location`. The latter conta
 
 The `lifecycle` field has a value of `null` on a live page and its deletion timestamp in milliseconds on a directly trashed page. Request `GET /api/mobile/v1/commands/revisions?id=<page-or-row-id>&field=lifecycle` with full access to obtain this field alone, including in Trash. A full-access user can also request `field=location` for a move.
 
+Readable live pages support single-field reads with `field=icon` and `field=cover`. A cover observation is `{ cover, coverPosition, coverCredit }`, covering the choice, crop position and attribution together. Collect the same proofs for multiple pages through [bulk catalog revisions](../catalog/README.md#extended-revisions).
+
 ## Submit edits
 
 Send `POST /api/mobile/v1/commands` with `{ incarnation, commands }`. Use the catalog watermark's `incarnation`. Here a rename refers to the title revision returned by an earlier queued creation.
@@ -52,13 +54,31 @@ A field in `base` takes the revision string from the last observed value or `{ c
 | `page.restore` | `id` | `lifecycle` | `POST /api/pages/:id/restore` |
 | `page.duplicate` | Source `id`, new UUID `copyId` | `{}` | `POST /api/pages/:id/duplicate` |
 
+| Command | Payload | Base | Discovery flag under `operations.commands` |
+| --- | --- | --- | --- |
+| `page.deletePermanently` | `id` | `lifecycle` | `deletePermanently` |
+| `page.setIcon` | `id`, `icon` (including `null`) | `icon` | `setIcon` |
+| `page.setCover` | `id`, at least one of `cover` and `coverPosition`, optional `coverCredit` with `cover` | `cover` | `setCover` |
+| `row.duplicate` | Source `id`, `databaseId`, new UUID `copyId` | `{}` | `duplicateRow` |
+
 Buttons, signed-in forms and automation controls use the same batch endpoint. See the [actions contract](../parity/actions/README.md) for definitions, payloads and queueing.
 
 `page.create` and `row.create` start with a blank body. A database's default template applies to quick captures and browser row creation. Templates, document body edits and File uploads also have separate contracts. A database's lock protects its structure and leaves its rows fillable. A row's own lock protects its cells. Move follows the browser. The source requires full page access, which space owners and editors both have. Moving between spaces also requires owner or editor membership of both spaces. Moving under a parent requires editor access there, and moving to a space root requires the right to create pages there. Locked pages can move. Destination type, row, cycle and desktop-sync restrictions follow the browser.
 
+The browser sidebar shows Move for pages and databases in trees the user can organise. The iPad uses the full source page role, including direct or inherited full shares. The dialog offers a space root only to a workspace owner or editor.
+
 Adding a favourite requires read access to a live page. Removing one only changes the caller's own list, including a retained favourite the caller can no longer read. Reordering favourites only touches the caller's existing favourites. Space reorder keeps only IDs in the caller's visible spaces. Device sidebar commands and their revision reads reject hidden synced-block pages.
 
 Trash and restore require full page access. Trash refuses the caller's Home. Restore requires a directly trashed page. A regular page whose parent is in Trash returns to the space root. A row needs its live database. Shares, descendants and favourites follow the browser's visibility rules. Duplicate requires a readable source and editor access to its parent, or the right to create a root in its space. It refuses standalone row duplication and the caller's Home. It copies nested pages, database rows, files and supported typed bodies using the browser's copy rules. These sidebar actions can run on locked pages.
+
+## Permanent delete, page appearance and row copies
+
+- Permanent delete requires full access and a directly trashed page. A live page or a descendant that only entered Trash through an ancestor receives `validation` with a current base. A stale base receives `conflicted` with the current lifecycle only. An applied receipt contains the target ID and an empty `fields` object. The subtree, audit entry, catalog journal and cleanup intent commit together. The catalog removes visible entries through its existing removal mask and Trash update. Retrying the identical request returns the acknowledgment without dispatching cleanup a second time. The ordinary orphan sweep also reclaims files if storage was unavailable during cleanup. The deleted page's grants and attachment records are removed with it. Orphaned bytes are reclaimed even if content still contains an old URL.
+- Icon and cover edits require an unlocked page and editor access. Use the same values as the browser's page PATCH. An icon is nullable and at most 64 characters. To use a gradient, submit `cover: "gradient:<name>"`. To set a prepared image, pass its returned `cover` and any `credit` as `coverCredit`. The usual picker sets `coverPosition: 50`. Reposition with a position from 0 to 100 and omit the cover to preserve the image and credit. Send `cover: null` to remove it. Attached covers must belong to the edited page. A stale signed proof conflicts even when a queued command's timestamp is newer. A proof for another field, device or target receives `validation`. The applied or conflict receipt carries only the edited field.
+- Prepare an image through [device covers](../assets/README.md#cover-images), then submit the cover command. Cover uploads and library choices can run while the device is online. Download the attached image through the asset route before it is needed offline.
+- Row duplication requires editor access on the live database and read access to the source row. It works in a locked database and can copy a locked row. The same browser copy service handles Document, File, Notebook and Whiteboard bodies, nested pages and file contents. The copy gets a new unique number and keeps its sub-item parent, while its source keeps its own sub-items. Relations and backlinks follow the browser's grant checks. The command carries no field base and copies the current saved source. It uses `copyId` as the final row ID and returns that ID with empty `fields`. Use the database projection or delta for the authorized cells. It acknowledges the sender's pending UUID through `settledCommands` on the final page. A fresh command with an occupied copy ID receives `validation`.
+
+All four commands use the ordinary device-lineage receipt window and reject changed input for an existing UUID with `id_reused`. A metadata edit or row copy replay returns its original receipt while that result is still readable. If access was lost or the target removed, handle the refusal and reconcile against the current catalog or database. A replay of an applied permanent delete returns the same content-free acknowledgment.
 
 ## Quick capture
 
@@ -119,7 +139,7 @@ An immediate SQLite write transaction checks device credentials, generation, gra
 
 After a transport failure or HTTP 503, retry the same commands unchanged. Stored terminal outcomes are returned with their original values, even if the resource has since changed. A command that has not applied yet checks the caller's current access. A blocked receipt binds the payload and is reevaluated on retry. A successful dependency receipt must belong to the same lineage and generation, or the same account and generation for quick capture.
 
-Duplicate, restore and capture into a default row template prepare file I/O outside SQLite. If a batch reaches one of those commands, it commits any work already applied in that batch, prepares the files, then resumes from the committed receipts. The staged command still commits its writes, effects and receipt together after checking credentials, generation and grants again. A copy whose transaction fails discards its staged files. A missing original or an integrity mismatch is a validation refusal. A storage outage returns a server error before the command gets a receipt. Retry the original batch to apply the remaining work.
+Page and row duplication, restore and capture into a default row template prepare file I/O outside SQLite. If a batch reaches one of those commands, it commits any work already applied in that batch, prepares the files, then resumes from the committed receipts. The staged command still commits its writes, effects and receipt together after checking credentials, generation and grants again. A copy whose transaction fails discards its staged files. A missing original or an integrity mismatch is a validation refusal. A storage outage returns a server error before the command gets a receipt. Retry the original batch to apply the remaining work.
 
 Receipts are retained for 30 days from the UUID's timestamp, with up to five minutes of tolerated future skew. The server compares the UUID timestamp with the later of the saved cutoff and server time minus 30 days. It only advances the saved cutoff to the newest timestamp it actually pruned. A clock correction therefore allows fresh IDs above that timestamp again, and pruned IDs remain expired. Ending the device lineage removes its session-scoped receipts. Re-signing starts a different lineage and requires reconciling queued intent. A prerequisite outside the replay window can no longer satisfy a dependency.
 

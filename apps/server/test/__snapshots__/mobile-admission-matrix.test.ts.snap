@@ -42,6 +42,8 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/content/history/version",
     "GET /api/mobile/v1/content/templates",
     "GET /api/mobile/v1/content/templates/rows",
+    "GET /api/mobile/v1/covers/search",
+    "GET /api/mobile/v1/covers/sources",
     "GET /api/mobile/v1/database/changes",
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
@@ -68,6 +70,8 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/content/templates/apply",
     "POST /api/mobile/v1/content/templates/pages",
     "POST /api/mobile/v1/content/templates/rows",
+    "POST /api/mobile/v1/covers/photo",
+    "POST /api/mobile/v1/covers/upload",
     "POST /api/mobile/v1/documents/changes",
     "POST /api/mobile/v1/documents/updates",
     "POST /api/mobile/v1/personal/changes",
@@ -1600,6 +1604,32 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "viewer",
     "target": "self",
   },
+  "GET /api/mobile/v1/covers/search": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/covers/search",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/covers/sources": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/covers/sources",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
   "GET /api/mobile/v1/database/changes": {
     "credentials": "device",
     "guests": {
@@ -2739,6 +2769,32 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "POST /api/mobile/v1/covers/photo": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages/:id/cover/photo",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
+  "POST /api/mobile/v1/covers/upload": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/pages/:id/attachments",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
   "POST /api/mobile/v1/documents/changes": {
     "credentials": "device",
     "guests": {
@@ -3812,6 +3868,8 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/content/history/version",
     "GET /api/mobile/v1/content/templates",
     "GET /api/mobile/v1/content/templates/rows",
+    "GET /api/mobile/v1/covers/search",
+    "GET /api/mobile/v1/covers/sources",
     "GET /api/mobile/v1/database/changes",
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
@@ -3857,6 +3915,8 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/content/templates/apply",
     "POST /api/mobile/v1/content/templates/pages",
     "POST /api/mobile/v1/content/templates/rows",
+    "POST /api/mobile/v1/covers/photo",
+    "POST /api/mobile/v1/covers/upload",
     "POST /api/mobile/v1/documents/changes",
     "POST /api/mobile/v1/documents/updates",
     "POST /api/mobile/v1/personal/changes",

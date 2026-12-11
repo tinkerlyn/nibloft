@@ -19,8 +19,10 @@ export const catalogSidebarSecrets = (secret: string) => [
 ];
 
 type VersionRow = Parameters<ReturnType<typeof createRevisions>["catalogPage"]>[1];
+type RevisionAccess = Parameters<ReturnType<typeof createRevisions>["catalogPage"]>[4];
 const fields = `p.created_at AS createdAt, p.title, p.icon, p.parent_id AS parentId, p.workspace_id AS workspaceId, p.position,
-  p.field_clock AS fieldClock`;
+  p.field_clock AS fieldClock, p.deleted_at AS deletedAt, p.cover, p.cover_position AS coverPosition,
+  p.cover_credit AS coverCredit, p.mobile_cover_version AS coverVersion`;
 const pageRank = `CASE role ${PAGE_ROLES.map((role) => `WHEN '${role}' THEN ${roleRank(role)}`).join(" ")} END`;
 const workspaceRank = `CASE role ${WORKSPACE_ROLES.map((role) => `WHEN '${role}' THEN ${roleRank(WORKSPACE_ROLE_TO_PAGE_ROLE[role])}`).join(" ")} END`;
 const editorRank = roleRank("editor");
@@ -35,14 +37,14 @@ export const catalogRevisionQuery = `
       UNION
       SELECT p.parent_id FROM requested r CROSS JOIN pages p ON p.id = r.id WHERE p.parent_id IS NOT NULL
     ),
+    spaces(id) AS MATERIALIZED (
+      SELECT DISTINCT p.workspace_id FROM targets t CROSS JOIN pages p ON p.id = t.id
+    ),
     workspace_roles(id, rank) AS MATERIALIZED (
       SELECT workspace_id, max(${workspaceRank}) FROM effective_workspace_members
-      WHERE user_id = @userId AND NOT @guest GROUP BY workspace_id
+      WHERE user_id = @userId AND NOT @guest AND workspace_id IN (SELECT id FROM spaces) GROUP BY workspace_id
     ),
-    grants(id, rank) AS MATERIALIZED (
-      SELECT page_id, max(${pageRank}) FROM effective_page_permissions WHERE user_id = @userId GROUP BY page_id
-    ),
-    lineage(root, id, parent_id, deleted_at, workspace_rank, depth) AS (
+    lineage(root, id, parent_id, deleted_at, workspace_rank, depth) AS MATERIALIZED (
       SELECT p.id, p.id, p.parent_id, p.deleted_at, coalesce(m.rank, 0), 0
       FROM targets t CROSS JOIN pages p ON p.id = t.id
       LEFT JOIN workspace_roles m ON m.id = p.workspace_id WHERE p.kind <> 'block'
@@ -50,16 +52,25 @@ export const catalogRevisionQuery = `
       SELECT l.root, p.id, p.parent_id, p.deleted_at, l.workspace_rank, l.depth + 1
       FROM lineage l CROSS JOIN pages p ON p.id = l.parent_id WHERE l.depth < 1000
     ),
+    grants(id, rank) AS MATERIALIZED (
+      SELECT page_id, max(${pageRank}) FROM effective_page_permissions
+      WHERE user_id = @userId AND page_id IN (SELECT DISTINCT id FROM lineage) GROUP BY page_id
+    ),
     authorized AS MATERIALIZED (
-      SELECT l.root AS id, max(max(l.workspace_rank), coalesce(max(g.rank), 0)) AS effective_rank
+      SELECT l.root AS id, max(max(l.workspace_rank), coalesce(max(g.rank), 0)) AS effective_rank,
+        max(l.deleted_at IS NOT NULL) AS trashed
       FROM lineage l LEFT JOIN grants g ON g.id = l.id
-      GROUP BY l.root HAVING NOT max(l.deleted_at IS NOT NULL) AND effective_rank > 0
+      GROUP BY l.root HAVING effective_rank > 0
     )
-    SELECT p.id, ${fields}, allowed_parent.id AS visibleParent, a.effective_rank = ${fullRank} AND p.kind <> 'row' AS canMove FROM requested r
+    SELECT p.id, ${fields}, allowed_parent.id AS visibleParent, a.trashed,
+      (NOT a.trashed AND NOT p.locked AND a.effective_rank >= ${editorRank}) AS canEdit,
+      (NOT a.trashed AND a.effective_rank = ${fullRank} AND p.kind <> 'row') AS canMove
+    FROM requested r
     CROSS JOIN pages p ON p.id = r.id
     JOIN authorized a ON a.id = r.id
-    LEFT JOIN authorized allowed_parent ON allowed_parent.id = p.parent_id
-    WHERE a.effective_rank >= ${editorRank} AND NOT p.locked
+    LEFT JOIN authorized allowed_parent ON allowed_parent.id = p.parent_id AND NOT allowed_parent.trashed
+    WHERE (NOT a.trashed AND (@extended OR (a.effective_rank >= ${editorRank} AND NOT p.locked)))
+      OR (@extended AND p.deleted_at IS NOT NULL AND a.effective_rank = ${fullRank})
     ORDER BY r.ordinal
 `;
 
@@ -76,33 +87,44 @@ export function catalogRevisionReader(db: Db, secret: string) {
     FROM pages p WHERE p.id = ?
   `);
   const readable = db.$client.prepare<
-    { ids: string; userId: string; guest: number },
-    VersionRow & { id: string; visibleParent: string | null; canMove: number }
+    { ids: string; userId: string; guest: number; extended: number },
+    VersionRow & { id: string; visibleParent: string | null; canEdit: number; canMove: number; trashed: number }
   >(catalogRevisionQuery);
   const order = db.$client.prepare<[string], { field: string; state: string; clock: number }>(`
-    SELECT field, state, clock FROM mobile_command_field_order WHERE page_id = ? AND field IN ('title', 'icon', 'location')
+    SELECT field, state, clock FROM mobile_command_field_order WHERE page_id = ? AND field IN ('title', 'icon', 'location', 'cover', 'lifecycle')
   `);
   const sign = (actor: Actor) => {
     const revisions = createRevisions(actor, secret);
-    return (id: string, row: VersionRow, parent: string | null, canMove: boolean) =>
-      revisions.catalogPage(id, row, Object.fromEntries(order.all(id).map((cell) => [cell.field, cell])), parent, canMove);
+    return (id: string, row: VersionRow, parent: string | null, access: RevisionAccess) =>
+      revisions.catalogPage(id, row, Object.fromEntries(order.all(id).map((cell) => [cell.field, cell])), parent, access);
   };
   return {
-    forDelta(actor: Actor) {
+    forDelta(actor: Actor, extended: boolean) {
       const read = sign(actor);
       // Reconciliation has already authorized the frame. Use its visible parent.
-      return (entry: Extract<MobileCatalogEntry, { type: "page" }>) => {
-        const { canEdit, canMove } = pageRevisionAccess(entry);
-        if (!canEdit) return;
-        const fields = read(entry.id, page.get(entry.id)!, entry.parentId, canMove);
-        return { title: fields.title.revision, icon: fields.icon.revision, ...(fields.location && { location: fields.location.revision }) };
+      return {
+        page(entry: Extract<MobileCatalogEntry, { type: "page" }>) {
+          const { canEdit, canMove } = pageRevisionAccess(entry);
+          if (!canEdit && !extended) return;
+          const fields = read(entry.id, page.get(entry.id)!, entry.parentId, { canEdit, canMove, canReadCover: extended, lifecycle: extended });
+          return Object.fromEntries(Object.entries(fields).map(([field, state]) => [field, state.revision]));
+        },
+        trash(ids: string[]) {
+          return Object.fromEntries(ids.map((id) => {
+            const fields = read(id, page.get(id)!, null, { canEdit: false, canMove: false, canReadCover: false, lifecycle: true });
+            return [id, fields.lifecycle!.revision];
+          }));
+        },
       };
     },
-    bulk({ user, sessionId }: MobilePrincipal, incarnation: string, ids: string[]) {
+    bulk({ user, sessionId }: MobilePrincipal, incarnation: string, ids: string[], extended: boolean) {
       const read = sign({ userId: user.id, sessionId, incarnation });
       return readable
-        .all({ ids: JSON.stringify([...new Set(ids)]), userId: user.id, guest: Number(user.role === "guest") })
-        .map((row): { id: string; fields: MobileCatalogPageRevisions } => ({ id: row.id, fields: read(row.id, row, row.visibleParent, !!row.canMove) }));
+        .all({ ids: JSON.stringify([...new Set(ids)]), userId: user.id, guest: Number(user.role === "guest"), extended: Number(extended) })
+        .map((row): { id: string; fields: MobileCatalogPageRevisions } => ({
+          id: row.id,
+          fields: read(row.id, row, row.visibleParent, { canEdit: !!row.canEdit, canMove: !!row.canMove, canReadCover: extended && !row.trashed, lifecycle: extended }),
+        }));
     },
   };
 }

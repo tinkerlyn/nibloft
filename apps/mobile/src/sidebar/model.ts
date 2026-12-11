@@ -196,7 +196,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
       if (siblings.earlier) actions.push({ id: "favoriteEarlier", title: t("mobileSidebar.moveEarlier"), group: 2 });
       if (siblings.later) actions.push({ id: "favoriteLater", title: t("mobileSidebar.moveLater"), group: 2 });
     }
-    const drag = actions.some(({ id, reason }) => id === "move" && !reason);
+    const drag = editable && actions.some(({ id, reason }) => id === "move" && !reason);
     append({
       id,
       kind,
@@ -376,15 +376,18 @@ export function insertAtEnd(catalog: CatalogIndex, source: PageFrame, placement:
 
 export function moveDestinations(catalog: CatalogIndex, source: PageFrame, query: string, t: Translate) {
   const match = (str: string) => str.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
-  return [...catalog.spaces.values()].filter(canOrganize).flatMap((space) => {
+  const canLeave = canOrganize(catalog.spaces.get(source.workspaceId));
+  const spaceIds = canLeave ? [...catalog.spaces.values()].filter(canOrganize).map(({ id }) => id) : [source.workspaceId];
+  return spaceIds.flatMap((id) => {
+    const space = catalog.spaces.get(id);
     const root =
-      match(space.name) && (space.id !== source.workspaceId || source.parentId !== null)
-        ? [{ id: "root:" + space.id, title: space.name + " · " + t("page.moveRoot"), placement: { workspaceId: space.id, parentId: null } }]
+      space && canOrganize(space) && match(space.name) && (id !== source.workspaceId || source.parentId !== null)
+        ? [{ id: "root:" + id, title: space.name + " · " + t("page.moveRoot"), placement: { workspaceId: id, parentId: null } }]
         : [];
     const parents = [...catalog.pages.values()].filter(
       (page) =>
-        page.workspaceId === space.id &&
-        page.tree?.section === "space" &&
+        page.workspaceId === id &&
+        (page.role === "editor" || page.role === "full") &&
         page.kind === "page" &&
         hasDocumentBody(page) &&
         page.id !== source.parentId &&
@@ -395,8 +398,8 @@ export function moveDestinations(catalog: CatalogIndex, source: PageFrame, query
       ...root,
       ...parents.map((page) => ({
         id: page.id,
-        title: space.name + " › " + pageTitle(page, t),
-        placement: { workspaceId: space.id, parentId: page.id },
+        title: (space ? space.name + " › " : "") + pageTitle(page, t),
+        placement: { workspaceId: id, parentId: page.id },
       })),
     ];
   });

@@ -25,6 +25,7 @@ import { PrepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { applyCommand, type ActionHandler, type CommandApplication, type CommandContext } from "./handlers.js";
 import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { PrepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
+import { replayPageCommand } from "./page-commands.js";
 
 type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
 type Receipt = { payloadHash: string; outcome: string };
@@ -335,5 +336,6 @@ export function createCommandStore(db: Db, secret: string, action?: ActionHandle
     accountCaptures: true,
     recoverCreate: recoverDatabaseCreate,
     recoverDependency: recoverDatabaseDependency,
+    replay: (tx, actor, command, _hash, outcome) => replayPageCommand(tx, actor, command, outcome, secret),
   });
 }

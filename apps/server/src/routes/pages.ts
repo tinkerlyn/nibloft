@@ -25,7 +25,7 @@ import { hashToken, newToken } from "../auth/tokens.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
 import { INVITATION_TTL_MS } from "./admin.js";
 import { protectionInfo, protectionUpdate } from "../public-access.js";
-import { attachments, effectivePagePermissions, groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
+import { effectivePagePermissions, groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
 import { findGroup, memberCounts, requireGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getChain, getPageRole, isTrashed, memberWorkspaceIds, requirePageRole } from "../permissions.js";
@@ -63,9 +63,10 @@ import { surfaceDescriptor } from "../surface-store.js";
 import { surfaceReadLimit } from "../surface-reads.js";
 import { recheckRequest } from "../request-credentials.js";
 import { audit, personTarget } from "../audit.js";
-import { checkPageMove, writePageMove, writePageEdit } from "../page-editing.js";
+import { assertPageCover, checkPageMove, writePageMove, writePageEdit } from "../page-editing.js";
 import {
   duplicatePage,
+  deleteTrashedPage,
   linkDuplicate,
   requireDuplicateSource,
   requireRestorablePage,
@@ -274,10 +275,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       input.coverPosition !== undefined;
     if (current.locked && input.locked !== false && touchesContent) throw lockedError(current.kind);
     // An uploaded cover must be a file of this page: its access follows the page's.
-    const coverFile = input.cover?.match(/^\/api\/attachments\/(.+)$/)?.[1];
-    if (coverFile && db.select({ pageId: attachments.pageId }).from(attachments).where(eq(attachments.id, coverFile)).get()?.pageId !== req.params.id) {
-      throw new HttpError(400, "bad_cover", t("error.badCover"));
-    }
+    assertPageCover(db, req.params.id, input.cover);
     // A row's title is one of its database's columns: automations may watch it.
     const rowBefore = current.kind === "row" && current.parentId && input.title !== undefined ? rowSnapshot(db, current.parentId, current.id) : null;
     // A credit goes with its cover: a cover changed without one has none.
@@ -355,9 +353,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "full", { includeTrashed: true });
     assertPageTypeUnspecified(req.body);
-    if (!page.deletedAt) throw new HttpError(400, "not_trashed", t("error.trashFirst"));
-    const ids = [page.id, ...listDescendants(db, page.id, { includeTrashed: true }).map((p) => p.id)];
-    db.delete(pages).where(inArray(pages.id, ids)).run();
+    const ids = deleteTrashedPage(db, page);
     for (const id of ids) if (app.collab.documents.has(id)) app.collab.closeConnections(id);
     audit(db, req, { action: "page.deleted", target: { type: "page", id: page.id, label: page.title }, details: { pages: ids.length } });
     return { ok: true };

@@ -133,6 +133,20 @@ describe("sidebar model", () => {
     expect(insertAtEnd(catalog, source.page, { workspaceId: "s", parentId: "parent", index: 0 }).index).toBe(0);
   });
 
+  it("offers a full-access share only writable destinations in its own space", () => {
+    const shared = (id: string, role: PageNode["page"]["role"]): PageNode => ({
+      ...node(id, null),
+      page: { ...node(id, null).page, workspaceId: "unlisted", role },
+    });
+    const source = shared("source", "full");
+    const parent = shared("parent", "editor");
+    const viewer = shared("viewer", "viewer");
+    const catalog = indexCatalog({ ...tree([node("other-space-page", null)]), shared: [source, parent, viewer] });
+    expect(moveDestinations(catalog, source.page, "", t).map(({ id, placement }) => ({ id, placement }))).toEqual([
+      { id: "parent", placement: { workspaceId: "unlisted", parentId: "parent" } },
+    ]);
+  });
+
   it("keeps both roots when an out-of-order cross-space projection would create a cycle", () => {
     const a = node("a", "b");
     const b = node("b", "a");

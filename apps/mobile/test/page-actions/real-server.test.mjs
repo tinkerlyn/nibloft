@@ -193,6 +193,7 @@ it("offers the web sidebar's lifecycle actions in order for member, editor, view
   const member = await catalogMember(app, owner, "Member");
   const editor = await catalogMember(app, owner, "Editor");
   const viewer = await catalogMember(app, owner, "Viewer");
+  const directFull = await catalogMember(app, owner, "DirectFull");
   const groupMember = await catalogMember(app, owner, "GroupMember");
   const guest = await catalogGuest(app, owner, id);
   const { group } = ok(await owner.post("/api/admin/groups", { name: "Editors" }));
@@ -201,7 +202,8 @@ it("offers the web sidebar's lifecycle actions in order for member, editor, view
   ok(await owner.put("/api/workspaces/" + space + "/members", { userId: await editor.id(), role: "editor" }));
   ok(await owner.put("/api/workspaces/" + space + "/members", { userId: await viewer.id(), role: "viewer" }));
   ok(await owner.put(api(id) + "/shares", { userId: await member.id(), role: "viewer" }));
-  for (const browser of [member, editor, viewer, groupMember, guest]) {
+  ok(await owner.put(api(id) + "/shares", { userId: await directFull.id(), role: "full" }));
+  for (const browser of [member, editor, viewer, groupMember, guest, directFull]) {
     const client = await open(browser);
     const tree = await client.engine.readPageTree();
     const catalog = indexCatalog(tree);
@@ -209,7 +211,9 @@ it("offers the web sidebar's lifecycle actions in order for member, editor, view
     expect(page).toBeDefined();
     const browserSpaces = ok(await browser.get("/api/workspaces")).workspaces;
     const editable = canOrganise(browserSpaces.find((workspace) => workspace.id === space));
-    const expected = sidebarPageMenuActions({ editable, duplicate: true, imports: false }).map(
+    const move = page.role === "full";
+    if (browser === directFull) expect({ editable, move }).toEqual({ editable: false, move: true });
+    const expected = sidebarPageMenuActions({ editable, duplicate: true, move, imports: false }).map(
       (action) => ({ favorite: "favorite.add", duplicate: "page.duplicate", trash: "page.trash" })[action] ?? action,
     );
     expect(ids(lifecycleMenu({ ...menuOptions, page, editable }))).toEqual(expected);

@@ -44,14 +44,15 @@ export function* saveDeltaRevisions(tx: WriteTransaction, batch: CompleteChanges
       : savedLocation && equalValue(savedLocation.value, location(entry))
         ? savedLocation
         : undefined;
+    if (!revisions.title && !revisions.icon && !locationField) continue;
     yield* saveRevision(tx, entry.id, {
       ...context,
       editVersion: entry.editVersion,
       target: {
         id: entry.id,
         fields: {
-          title: { value: entry.title, revision: revisions.title },
-          icon: { value: entry.icon, revision: revisions.icon },
+          ...(revisions.title && { title: { value: entry.title, revision: revisions.title } }),
+          ...(revisions.icon && { icon: { value: entry.icon, revision: revisions.icon } }),
           ...(locationField && { location: locationField }),
         },
       },
@@ -138,7 +139,7 @@ export async function primePageActionRevisions(
           yield* saveRevision(tx, lifecycleKey(id), observation);
           saved.set(lifecycleKey(id), observation);
         }
-        if (fields.title.value !== page.title || fields.icon.value !== page.icon || (fields.location && !equalValue(fields.location.value, location(page))))
+        if (fields.title?.value !== page.title || fields.icon?.value !== page.icon || (fields.location && !equalValue(fields.location.value, location(page))))
           continue;
         yield* saveRevision(tx, id, { ...context, editVersion: page.editVersion, target: { id, fields } });
       }

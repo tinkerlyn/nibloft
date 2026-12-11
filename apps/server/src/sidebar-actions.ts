@@ -1,5 +1,5 @@
 import { t } from "@nibloft/shared";
-import { and, eq, isNull, max, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, max, sql } from "drizzle-orm";
 import { hasLinkLine, linkChildPage, type Collab } from "./collab.js";
 import type { Db, DbLike } from "./db/index.js";
 import { favorites, pages, users } from "./db/schema.js";
@@ -61,6 +61,13 @@ export function assertTrashablePage(db: DbLike, userId: string, id: string) {
 
 export function trashPage(db: DbLike, userId: string, id: string) {
   writeLifecycle(db, id, { deletedAt: new Date(), deletedBy: userId });
+}
+
+export function deleteTrashedPage(db: DbLike, page: PageMeta) {
+  if (!page.deletedAt) throw new HttpError(400, "not_trashed", t("error.trashFirst"));
+  const ids = [page.id, ...listDescendants(db, page.id, { includeTrashed: true }).map((p) => p.id)];
+  db.delete(pages).where(inArray(pages.id, ids)).run();
+  return ids;
 }
 
 export function requireRestorablePage(db: DbLike, userId: string, id: string) {

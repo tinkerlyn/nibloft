@@ -149,18 +149,26 @@ export const mobileCommandBatchSchema = z.strictObject({
 
 // Current clients use an exhaustive command switch. They opt in to sidebar commands when wired.
 export const mobileSidebarCommandSchema = z.discriminatedUnion("type", sidebarCommands);
+const pageCommands = [
+  command("page.deletePermanently", z.strictObject({ id })),
+  command("page.setIcon", z.strictObject({ id, icon: updatePageInput.shape.icon.unwrap() })),
+  command("page.setCover", updatePageInput.pick({ cover: true, coverPosition: true, coverCredit: true }).strict().extend({ id })
+    .refine(({ cover, coverPosition, coverCredit }) => (cover !== undefined || coverPosition !== undefined) && (cover !== undefined || coverCredit === undefined))),
+  command("row.duplicate", z.strictObject({ id, databaseId: id, copyId: targetId })),
+] as const;
+export const mobilePageCommandSchema = z.discriminatedUnion("type", pageCommands);
 export const mobileCaptureCommandSchema = command("inbox.capture", captureInput.strict().safeExtend({ id: targetId }));
 export const mobileDeviceCommandBatchSchema = mobileCommandBatchSchema.extend({
   commands: z
     .array(
-      z.discriminatedUnion("type", [...mobileCommandSchema.options, ...sidebarCommands, ...mobileDatabaseCommandSchema.options, mobileCaptureCommandSchema]),
+      z.discriminatedUnion("type", [...mobileCommandSchema.options, ...sidebarCommands, ...mobileDatabaseCommandSchema.options, ...pageCommands, mobileCaptureCommandSchema]),
     )
     .min(1)
     .max(MOBILE_COMMAND_BATCH_MAX),
 });
 
 export const mobileCommandRevisionQuery = z.union([
-  z.strictObject({ id, field: z.enum(["location", "lifecycle"]).optional() }),
+  z.strictObject({ id, field: z.enum(["location", "lifecycle", "icon", "cover"]).optional() }),
   z.strictObject({ id, kind: z.literal("view"), databaseId: id, ...viewOwnerSchema.partial().shape }).refine(({ pageId, blockId }) => !!pageId === !!blockId),
   z.strictObject({ ...propertyTarget, kind: z.enum(["property", "rowPosition"]) }),
   z.strictObject({ id, kind: z.literal("propertyOrder") }),
@@ -236,7 +244,8 @@ export type MobileCommand = z.infer<typeof mobileCommandSchema>;
 export type MobileSidebarCommand = z.infer<typeof mobileSidebarCommandSchema>;
 export type MobileCaptureCommand = z.infer<typeof mobileCaptureCommandSchema>;
 export type MobileCaptureResult = z.infer<typeof mobileCaptureResultSchema>;
-export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand | MobileDatabaseCommand | MobileCaptureCommand;
+export type MobilePageCommand = z.infer<typeof mobilePageCommandSchema>;
+export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand | MobileCaptureCommand;
 export type MobileActionCommand = Extract<MobileCommand, { type: MobileActionType }>;
 export type MobileStructuredCommand = Exclude<MobileCommand, MobileActionCommand>;
 export type MobileCommandBatch = z.infer<typeof mobileCommandBatchSchema>;

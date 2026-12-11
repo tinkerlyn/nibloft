@@ -72,11 +72,11 @@ it("uses bulk bases to rename and move a never-opened page and binds each proof 
   expect(pages.map((page) => page.id)).toEqual(allIds);
   const { fields } = pages.find((page) => page.id === id)!;
   expect(fields).toMatchObject({ title: { value: "Never opened" }, icon: { value: null }, location: { value: { parentId: null, workspaceId: workspace } } });
-  const rename = command("page.rename", { id, title: "Offline rename" }, { title: fields.title.revision });
+  const rename = command("page.rename", { id, title: "Offline rename" }, { title: fields.title!.revision });
   for (const unauthorized of [second, otherAccount]) {
     expect(await submit(unauthorized, incarnation, rename)).toMatchObject([{ outcome: "refused", reason: "validation" }]);
   }
-  expect(await submit(first, incarnation, command("page.rename", { id, title: "Wrong field" }, { title: fields.icon.revision }))).toMatchObject([
+  expect(await submit(first, incarnation, command("page.rename", { id, title: "Wrong field" }, { title: fields.icon!.revision }))).toMatchObject([
     { outcome: "refused", reason: "validation" },
   ]);
   expect(await submit(first, incarnation, rename, command("page.move", { id, parentId: destination }, { location: fields.location!.revision }))).toMatchObject([
@@ -94,7 +94,7 @@ it("sends a new base after a browser rename and conflicts an older queued rename
     incarnation,
     pages: [{ fields }],
   } = await revisions(headers, [id]);
-  const stale = command("page.rename", { id, title: "Offered offline" }, { title: fields.title.revision });
+  const stale = command("page.rename", { id, title: "Offered offline" }, { title: fields.title!.revision });
   await delay(8);
   ok(await admin.patch(`/api/pages/${id}`, { title: "Browser wins" }));
   expect(await submit(headers, incarnation, stale)).toMatchObject([{ outcome: "conflicted", current: { fields: { title: { value: "Browser wins" } } } }]);
@@ -103,10 +103,10 @@ it("sends a new base after a browser rename and conflicts an older queued rename
   expect(edit).toMatchObject({
     type: "upsert",
     entry: { title: "Browser wins" },
-    revisions: { icon: fields.icon.revision, location: fields.location!.revision },
+    revisions: { icon: fields.icon!.revision, location: fields.location!.revision },
   });
   if (edit?.type !== "upsert" || !edit.revisions) throw new Error("Missing rename proof");
-  expect(edit.revisions.title).not.toBe(fields.title.revision);
+  expect(edit.revisions.title).not.toBe(fields.title!.revision);
   expect(await submit(headers, incarnation, command("page.rename", { id, title: "Reconciled" }, { title: edit.revisions.title }))).toMatchObject([
     { outcome: "applied" },
   ]);
@@ -116,7 +116,7 @@ it("refreshes a base after a clock-only change and rolls back lock events with t
   const headers = await device();
   const id = await admin.createPage(workspace, "Unchanged value");
   const initial = await snapshot(headers);
-  const before = (await revisions(headers, [id])).pages[0]!.fields.title.revision;
+  const before = (await revisions(headers, [id])).pages[0]!.fields.title!.revision;
   const sqlite = app.db.$client;
   expect(() =>
     sqlite.transaction(() => {
@@ -212,7 +212,7 @@ it("rejects catalog bases from an older generation in the current generation", a
   const generation = randomBytes(16).toString("hex");
   app.db.$client.prepare("UPDATE sync_instance SET incarnation = ? WHERE id = 1").run(generation);
   expect(
-    await submit(headers, generation, command("page.rename", { id, title: "Wrong generation" }, { title: old.pages[0]!.fields.title.revision })),
+    await submit(headers, generation, command("page.rename", { id, title: "Wrong generation" }, { title: old.pages[0]!.fields.title!.revision })),
   ).toMatchObject([{ outcome: "refused", reason: "validation" }]);
 });
 
@@ -272,6 +272,7 @@ it("looks up requested ids and masks unauthorized fields on the bulk route and i
   const plan = app.db.$client.prepare(`EXPLAIN QUERY PLAN ${catalogRevisionQuery}`).all({
     userId: guestId,
     guest: 1,
+    extended: 1,
     ids: JSON.stringify([id, privatePage]),
   }) as { detail: string }[];
   expect(plan.some(({ detail }) => /SEARCH p USING INDEX sqlite_autoindex_pages/.test(detail))).toBe(true);
@@ -292,7 +293,7 @@ it("looks up requested ids and masks unauthorized fields on the bulk route and i
       expect(update).not.toHaveProperty("revisions");
     } else {
       expect(Object.keys(bases[0]!.fields).sort()).toEqual(["icon", "title"]);
-      expect(update).toMatchObject({ revisions: { title: bases[0]!.fields.title.revision, icon: bases[0]!.fields.icon.revision } });
+      expect(update).toMatchObject({ revisions: { title: bases[0]!.fields.title!.revision, icon: bases[0]!.fields.icon!.revision } });
       expect(update).not.toHaveProperty("revisions.location");
     }
   }

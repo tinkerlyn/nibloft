@@ -5,6 +5,7 @@ import {
   type MobileActionResult,
   type MobileCommand,
   type MobileDeviceCommand,
+  type MobilePageCommand,
   type MobileDatabaseCommand,
   type MobileCommandOutcome,
   type MobileCommandTarget,
@@ -32,6 +33,7 @@ import { preferenceCommands } from "../parity/account-admin/preferences.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { sidebarHandlers, type SidebarPreparation } from "./sidebar.js";
 import { applyCapture, type CapturePreparation } from "./capture.js";
+import { pageHandlers } from "./page-commands.js";
 
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
 export type CommandContext = {
@@ -45,7 +47,7 @@ export type CommandContext = {
   preparation?: SidebarPreparation;
   capturePreparation?: CapturePreparation;
 };
-type CoreCommand = MobileStructuredCommand | MobileSidebarCommand | MobileDatabaseCommand;
+type CoreCommand = MobileStructuredCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand;
 type Handlers = { [K in CoreCommand["type"]]: (ctx: CommandContext, command: Extract<CoreCommand, { type: K }>) => MobileCommandTarget };
 export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult; capture?: MobileCaptureResult };
 export type ActionHandler = (ctx: CommandContext, command: MobileActionCommand) => CommandApplication;
@@ -71,6 +73,7 @@ const handlers: Handlers = {
   ...preferenceCommands,
   ...sidebarHandlers,
   ...databaseHandlers,
+  ...pageHandlers,
   "page.create": (ctx, { id, payload, base }) => {
     const { tx, actor, revisions } = ctx;
     assertAvailable(ctx, payload.id, base, "page");

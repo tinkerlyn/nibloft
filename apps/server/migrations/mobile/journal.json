@@ -27,5 +27,6 @@
   "0027_s06b_capture_receipts",
   "0028_s09b_database_commands",
   "0029_s16_space_admin",
-  "0030_s17_operator_admission"
+  "0030_s17_operator_admission",
+  "0032_s19_page_commands"
 ]

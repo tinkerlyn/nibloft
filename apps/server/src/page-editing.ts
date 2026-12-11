@@ -2,7 +2,7 @@ import { t, type movePageInput } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import type { z } from "zod";
 import type { DbLike } from "./db/index.js";
-import { pages } from "./db/schema.js";
+import { attachments, pages } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { assertMayHaveChildren } from "./page-types.js";
 import { getPageMeta, pageMeta, placeAmongSiblings, type PageMeta } from "./pages.js";
@@ -18,6 +18,13 @@ export function writePageEdit(db: DbLike, id: string, userId: string, changes: P
     .where(eq(pages.id, id))
     .returning(pageMeta)
     .get();
+}
+
+export function assertPageCover(db: DbLike, pageId: string, cover: string | null | undefined) {
+  const file = cover?.match(/^\/api\/attachments\/(.+)$/)?.[1];
+  if (file && db.select({ pageId: attachments.pageId }).from(attachments).where(eq(attachments.id, file)).get()?.pageId !== pageId) {
+    throw new HttpError(400, "bad_cover", t("error.badCover"));
+  }
 }
 
 export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input: Move) {

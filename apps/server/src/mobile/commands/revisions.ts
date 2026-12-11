@@ -95,21 +95,30 @@ export function createRevisions(actor: Actor, secret: string) {
 
   function catalogPage(
     id: string,
-    row: { createdAt: number; title: string; icon: string | null; parentId: string | null; workspaceId: string; position: number; fieldClock: string | null },
+    row: {
+      createdAt: number; title: string; icon: string | null; parentId: string | null; workspaceId: string; position: number;
+      fieldClock: string | null; deletedAt: number | null; cover: string | null; coverPosition: number;
+      coverCredit: string | null; coverVersion: number;
+    },
     orders: Record<string, { state: string; clock: number }>,
     visibleParent: string | null,
-    canMove: boolean,
+    access: { canEdit: boolean; canMove: boolean; canReadCover: boolean; lifecycle: boolean },
   ): MobileCatalogPageRevisions {
     const clocks: Record<string, number> = JSON.parse(row.fieldClock ?? "{}");
     const location = { parentId: row.parentId, workspaceId: row.workspaceId, position: row.position };
-    const encode = (field: string, value: unknown, ...keys: string[]) => {
-      const { clock, hash } = fieldVersion(clocks, value, orders[field], keys);
+    const encode = (field: string, value: unknown, keys: string[], basis = value) => {
+      const { clock, hash } = fieldVersion(clocks, basis, orders[field], keys);
       return revisionFor(id, field, row.createdAt, clock, field === "location" ? catalogLocationHash(id, hash) : hash);
     };
+    const cover = access.canReadCover ? { cover: row.cover, coverPosition: row.coverPosition, coverCredit: JSON.parse(row.coverCredit ?? "null") } : null;
     return {
-      title: { value: row.title, revision: encode("title", row.title, "title") },
-      icon: { value: row.icon, revision: encode("icon", row.icon, "icon") },
-      ...(canMove && { location: { value: { ...location, parentId: visibleParent }, revision: encode("location", location, "parentId", "position") } }),
+      ...(access.canEdit && {
+        title: { value: row.title, revision: encode("title", row.title, ["title"]) },
+        icon: { value: row.icon, revision: encode("icon", row.icon, ["icon"]) },
+      }),
+      ...(access.canMove && { location: { value: { ...location, parentId: visibleParent }, revision: encode("location", location, ["parentId", "position"]) } }),
+      ...(access.lifecycle && { lifecycle: { value: row.deletedAt, revision: encode("lifecycle", row.deletedAt, ["deletedAt"]) } }),
+      ...(cover && { cover: { value: cover, revision: encode("cover", cover, ["cover", "coverPosition"], [cover, row.coverVersion]) } }),
     };
   }
 
@@ -137,7 +146,7 @@ export function createRevisions(actor: Actor, secret: string) {
     return { cells, created, fieldState, snapshot };
   }
 
-  function target(db: DbLike, id: string, includeRowCells = true) {
+  function target(db: DbLike, id: string, includeRowCells = true, includeCover = false) {
     const row = db
       .select({
         parentId: pages.parentId,
@@ -145,6 +154,10 @@ export function createRevisions(actor: Actor, secret: string) {
         position: pages.position,
         title: pages.title,
         icon: pages.icon,
+        cover: pages.cover,
+        coverPosition: pages.coverPosition,
+        coverCredit: pages.coverCredit,
+        coverVersion: sql<number>`mobile_cover_version`,
         kind: pages.kind,
         pageType: pages.pageType,
         deletedAt: pages.deletedAt,
@@ -180,13 +193,17 @@ export function createRevisions(actor: Actor, secret: string) {
       }
     >();
 
-    function add(field: string, orderKey: string, value: FieldState["value"] | CellValue, clockKeys: string[], epoch?: string) {
-      const { hash, state, clock } = fieldVersion(clocks, value, orders.get(orderKey), clockKeys, epoch);
+    function add(field: string, orderKey: string, value: FieldState["value"] | CellValue, clockKeys: string[], epoch?: string, basis: unknown = value) {
+      const { hash, state, clock } = fieldVersion(clocks, basis, orders.get(orderKey), clockKeys, epoch);
       cells.set(field, { value: value as FieldState["value"], hash, orderKey, clockKeys, state, clock });
     }
 
     add("title", "title", row.title, ["title"]);
     add("icon", "icon", row.icon, ["icon"]);
+    if (includeCover) {
+      const cover = { cover: row.cover, coverPosition: row.coverPosition, coverCredit: row.coverCredit };
+      add("cover", "cover", cover, ["cover", "coverPosition"], undefined, [cover, row.coverVersion]);
+    }
     add("pageType", "pageType", row.pageType ?? (row.kind === "database" ? null : "document"), ["pageType"]);
     add("location", "location", { parentId: row.parentId, workspaceId: row.workspaceId, position: row.position }, ["parentId", "position"]);
     add("lifecycle", "lifecycle", row.deletedAt?.getTime() ?? null, ["deletedAt"]);
@@ -212,13 +229,20 @@ export function createRevisions(actor: Actor, secret: string) {
     return target(db, id).snapshot(fields);
   }
 
-  function frameSnapshot(db: DbLike, id: string, fields: ("location" | "lifecycle")[]): MobileCommandTarget {
-    return target(db, id, false).snapshot(fields);
+  function frameSnapshot(db: DbLike, id: string, fields: ("location" | "lifecycle" | "icon" | "cover")[]): MobileCommandTarget {
+    return target(db, id, false, fields.includes("cover")).snapshot(fields);
   }
 
   function assertIdentity(db: DbLike, id: string, proof: Record<string, string>) {
     const current = db.select({ createdAt: pages.createdAt }).from(pages).where(eq(pages.id, id)).get();
     if (Object.entries(proof).some(([field, rev]) => verified(id, field, rev) && (!current || Number(rev.split(".")[1]) !== current.createdAt.getTime()))) {
+      throw new HttpError(404, "target_deleted", "The page no longer exists.");
+    }
+  }
+
+  function assertTargetIdentity(db: DbLike, target: MobileCommandTarget) {
+    const current = db.select({ createdAt: pages.createdAt }).from(pages).where(eq(pages.id, target.id)).get();
+    if (!current || Number(target.revision.split(".")[1]) !== current.createdAt.getTime()) {
       throw new HttpError(404, "target_deleted", "The page no longer exists.");
     }
   }
@@ -348,9 +372,14 @@ export function createRevisions(actor: Actor, secret: string) {
   }
 
   function compareLifecycle(db: DbLike, id: string, base: Record<string, string>) {
-    const field = "lifecycle";
+    comparePageField(db, id, base, "lifecycle");
+  }
+
+  function comparePageField(db: DbLike, id: string, base: Record<string, string>, field: "lifecycle" | "icon" | "cover") {
     const revision = base[field];
-    if (Object.keys(base).length !== 1 || !revision || !verified(id, field, revision)) throw invalidCommand("Supply a valid Trash revision.");
+    if (Object.keys(base).length !== 1 || !revision || !verified(id, field, revision)) {
+      throw invalidCommand(field === "lifecycle" ? "Supply a valid Trash revision." : `Supply a valid ${field} revision.`);
+    }
     const current = frameSnapshot(db, id, [field]);
     if (revision !== current.fields[field]!.revision) throw new CommandConflict(current);
   }
@@ -360,9 +389,11 @@ export function createRevisions(actor: Actor, secret: string) {
     frameSnapshot,
     currentPage,
     assertIdentity,
+    assertTargetIdentity,
     bases,
     compare,
     compareLifecycle,
+    comparePageField,
     project,
     compareFields,
     compareCellTypes,

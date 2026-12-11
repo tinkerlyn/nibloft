@@ -1,6 +1,6 @@
 import { isFilePageAttachment } from "./page-types.js";
 import { randomUUID } from "node:crypto";
-import { and, eq, like, ne, or, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   COPIED_COVER_SOURCES,
   COVER_SOURCES,
@@ -14,13 +14,17 @@ import {
   type CoverSearchSettingsInput,
   type CoverSource,
 } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
-import { attachments, coverSearchSettings, pageSnapshots, pages } from "./db/schema.js";
+import type { Db, DbLike } from "./db/index.js";
+import { attachments, coverSearchSettings } from "./db/schema.js";
+import { attachmentStillReferenced, cleanOrphanFiles } from "./attachments.js";
 import { fileStore } from "./files.js";
 import { HttpError } from "./http.js";
 import { IMAGE_MIME, imageExtension } from "./images.js";
 import { outboundRequest, PrivateAddressError } from "./net.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
+
+/** Largest cover copied from a library or a link, in bytes. */
+export const coverMaxBytes = (maxUploadMb: number) => Math.min(maxUploadMb, 25) * 1024 * 1024;
 
 /**
  * Page covers found in photo libraries (Openverse, Unsplash, Pexels). The browser only talks to Nibloft: searches go
@@ -350,13 +354,14 @@ export async function pickPhoto(
   dataDir: string,
   maxBytes: number,
   input: { pageId: string; userId: string; source: CoverSource; id: string },
+  save = (image: Parameters<typeof attachImage>[2]) => attachImage(db, dataDir, image),
 ): Promise<CoverPick> {
   const p = await search.photo(input.source, input.id);
   let cover = p.full;
   const copied = COPIED_COVER_SOURCES.includes(p.source);
   if (copied) {
     const image = await downloadImage(p.full, maxBytes, search.allowPrivate);
-    cover = await attachImage(db, dataDir, {
+    cover = await save({
       pageId: input.pageId,
       userId: input.userId,
       filename: `${p.source}-${p.id}${image.ext}`,
@@ -374,23 +379,14 @@ export async function pickPhoto(
  */
 export async function releaseCoverFile(db: Db, dataDir: string, pageId: string, oldCover: string | null, newCover: string | null) {
   const id = oldCover?.match(/^\/api\/attachments\/([0-9a-f-]{36})$/)?.[1];
-  if (!id || oldCover === newCover || isFilePageAttachment(db, id)) return;
+  if (!id || oldCover === newCover) return;
+  if (discardCoverAttachment(db, pageId, id)) await cleanOrphanFiles(db, dataDir);
+}
+
+export function discardCoverAttachment(db: DbLike, pageId: string, id: string, referenced?: boolean) {
+  if (isFilePageAttachment(db, id)) return false;
   const file = db.select({ pageId: attachments.pageId }).from(attachments).where(eq(attachments.id, id)).get();
-  if (!file || file.pageId !== pageId) return;
-  const pattern = `%${id}%`;
-  const inPages = db
-    .select({ id: pages.id })
-    .from(pages)
-    .where(or(like(sql`coalesce(${pages.contentJson}, '')`, pattern), and(ne(pages.id, pageId), eq(pages.cover, oldCover!))))
-    .limit(1)
-    .get();
-  const inHistory = db
-    .select({ id: pageSnapshots.id })
-    .from(pageSnapshots)
-    .where(like(sql`${pageSnapshots.content}`, pattern))
-    .limit(1)
-    .get();
-  if (inPages || inHistory) return;
+  if (!file || file.pageId !== pageId || (referenced ?? attachmentStillReferenced(db, id))) return false;
   db.delete(attachments).where(eq(attachments.id, id)).run();
-  await fileStore(dataDir).remove(id);
+  return true;
 }

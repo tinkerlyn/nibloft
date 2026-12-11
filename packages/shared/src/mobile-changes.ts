@@ -32,9 +32,10 @@ const baseline = z.string().max(maxBaselineLength).optional();
 const fingerprintVersion = z.int().positive();
 const limit = z.int().positive().max(MOBILE_CATALOG_MAX_LIMIT).default(MOBILE_CATALOG_DEFAULT_LIMIT);
 const sidebarVersion = z.union([z.literal(1), z.literal(2)]).optional();
+const extendedRevisions = z.literal(true).optional();
 export const mobileCatalogChangesInput = z.union([
-  z.strictObject({ watermark: mobileCatalogWatermarkSchema, baseline, limit, fingerprintVersion, sidebarVersion }),
-  z.strictObject({ cursor: mobileChangeCursorSchema.extend({ stream: z.literal("catalog") }), baseline, limit, fingerprintVersion, sidebarVersion }),
+  z.strictObject({ watermark: mobileCatalogWatermarkSchema, baseline, limit, fingerprintVersion, sidebarVersion, extendedRevisions }),
+  z.strictObject({ cursor: mobileChangeCursorSchema.extend({ stream: z.literal("catalog") }), baseline, limit, fingerprintVersion, sidebarVersion, extendedRevisions }),
 ]);
 
 export const mobileCatalogChangeSchema = z.discriminatedUnion("type", [
@@ -44,11 +45,14 @@ export const mobileCatalogChangeSchema = z.discriminatedUnion("type", [
     entry: mobileCatalogEntrySchema,
     revisions: z
       .strictObject({
-        title: mobileCommandFieldRevisionSchema,
-        icon: mobileCommandFieldRevisionSchema,
+        title: mobileCommandFieldRevisionSchema.optional(),
+        icon: mobileCommandFieldRevisionSchema.optional(),
         location: mobileCommandFieldRevisionSchema.optional(),
+        lifecycle: mobileCommandFieldRevisionSchema.optional(),
+        cover: mobileCommandFieldRevisionSchema.optional(),
       })
       .optional(),
+    trashRevisions: z.record(z.string(), mobileCommandFieldRevisionSchema).optional(),
   }),
 ]);
 

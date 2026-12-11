@@ -27,6 +27,7 @@ import {
 } from "./manifest.js";
 import { assetActor } from "./receipts.js";
 import { CHUNK_BYTES, createAssetStages } from "./stages.js";
+import { registerDeviceCovers } from "./covers.js";
 
 const PATH = "/v1/assets";
 const manifestRead = mobileAssetManifestQuery.extend({ pageId: z.string().min(1).max(128) });
@@ -50,9 +51,10 @@ function manifestRefusal(pageId: string, error: unknown) {
 }
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { assets: { manifest: true, resumableUpload: true } } }),
+  describe: () => ({ operations: { assets: { manifest: true, resumableUpload: true, coverUpload: true, coverGallery: true } } }),
   routes: async (app) => {
     const { db, config } = app;
+    registerDeviceCovers(app);
     const stages = createAssetStages(app);
     const effects = commandEffects(app);
     const rateLimit = (max: number) => ({

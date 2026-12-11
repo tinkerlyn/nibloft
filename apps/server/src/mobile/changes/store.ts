@@ -36,6 +36,7 @@ interface Batch {
   target: MobileCatalogWatermark;
   expiresAt: number;
   operations: string[];
+  extended: boolean;
 }
 
 type Result =
@@ -97,16 +98,20 @@ export function createCatalogChangesStore(db: Db, secret: string) {
   function page(principal: MobilePrincipal, batch: Batch, after: number, limit: number, sidebar: MobileCatalogSidebarVersion): MobileCatalogChanges {
     const changes: MobileCatalogChange[] = [];
     const readRevisions = sidebar
-      ? revisions.forDelta({ userId: principal.user.id, sessionId: principal.sessionId, incarnation: batch.target.incarnation })
+      ? revisions.forDelta({ userId: principal.user.id, sessionId: principal.sessionId, incarnation: batch.target.incarnation }, batch.extended)
       : null;
     let bytes = 0;
     for (let i = after; i < Math.min(after + limit, batch.operations.length); i++) {
       const operation = batch.operations[i]!;
       const change = JSON.parse(operation) as MobileCatalogChange;
       if (readRevisions && change.type === "upsert" && change.entry.type === "page") {
-        change.revisions = readRevisions(change.entry);
+        change.revisions = readRevisions.page(change.entry);
       }
-      bytes += Buffer.byteLength(change.type === "upsert" && change.revisions ? JSON.stringify(change) : operation) + 1;
+      if (readRevisions && batch.extended && change.type === "upsert" && change.entry.type === "sidebar" && change.entry.trash) {
+        change.trashRevisions = readRevisions.trash(change.entry.trash.pages.map(({ id }) => id));
+      }
+      const withProofs = change.type === "upsert" && (change.revisions || change.trashRevisions);
+      bytes += Buffer.byteLength(withProofs ? JSON.stringify(change) : operation) + 1;
       if (bytes > catalogChangesPageBytes) break;
       changes.push(change);
     }
@@ -144,6 +149,8 @@ export function createCatalogChangesStore(db: Db, secret: string) {
       const current = { incarnation, seq };
       const now = Date.now();
       const sidebar = input.sidebarVersion ?? 0;
+      const extended = !!input.extendedRevisions;
+      if (extended && !sidebar) return { invalid: true };
       const positions = cursors[sidebar]!;
       const marks = watermarks[sidebar]!;
       let base: MobileCatalogWatermark;
@@ -165,6 +172,7 @@ export function createCatalogChangesStore(db: Db, secret: string) {
             batches.delete(batch.id);
             return { retry: "batch_changed" };
           }
+          if (batch.extended !== extended) return { invalid: true };
           return page(principal, batch, position.after, input.limit, sidebar);
         }
         base = marks.issue(principal.user.id, { incarnation: input.cursor.generation, seq: position.seq }, position.frameCount);
@@ -188,7 +196,7 @@ export function createCatalogChangesStore(db: Db, secret: string) {
       if (!baseline) return { invalid: true };
       const budgetDelay = takeComparison(principal.user.id, now);
       if (budgetDelay !== undefined) return { retryAfter: budgetDelay };
-      const compared = reconcile(principal.user, baseline, sidebar, sidebar === 2 ? JSON.stringify(extras(principal)) : undefined);
+      const compared = reconcile(principal.user, baseline, sidebar, sidebar === 2 ? JSON.stringify(extras(principal)) : undefined, extended);
       if (compared === "change_too_large") return { reset: compared, generation: incarnation };
       if (typeof compared === "string") return { snapshotOnly: compared, generation: incarnation };
       const batch: Batch = {
@@ -199,6 +207,7 @@ export function createCatalogChangesStore(db: Db, secret: string) {
         target: marks.issue(principal.user.id, current, compared.count),
         expiresAt: now + batchTtl,
         operations: compared.operations,
+        extended,
       };
       return { batch, first: page(principal, batch, 0, input.limit, sidebar) };
     });

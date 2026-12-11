@@ -4,6 +4,7 @@ import {
   type MobileCommand,
   type MobileCommandTarget,
   type MobileDeviceCommand,
+  type MobilePageCommand,
   type MobileSidebarCommand,
 } from "@nibloft/shared";
 import { and, eq, inArray, ne } from "drizzle-orm";
@@ -14,6 +15,7 @@ import { effectiveWorkspaceMembers, pages, users } from "../../db/schema.js";
 import { HttpError, notFound } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { isTrashed, requirePageRole } from "../../permissions.js";
+import { duplicateRow } from "../../row-duplication.js";
 import {
   addFavorite,
   assertTrashablePage,
@@ -32,9 +34,10 @@ import { enqueueEffect } from "./effects.js";
 import type { CommandContext } from "./handlers.js";
 import { invalidCommand, type Actor } from "./revisions.js";
 
-type AsyncSidebarCommand = Extract<MobileSidebarCommand, { type: "page.duplicate" | "page.restore" }>;
+type AsyncSidebarCommand = Extract<MobileSidebarCommand | MobilePageCommand, { type: "page.duplicate" | "page.restore" | "row.duplicate" }>;
 export type SidebarPreparation =
   | { type: "page.duplicate"; write: (tx: DbLike) => void; parentId: string | null; filesCopied: boolean; hasTypedRows: boolean }
+  | { type: "row.duplicate"; write: (tx: DbLike) => void; filesCopied: boolean; hasTypedRows: boolean }
   | { type: "page.restore" }
   | { type: "failed"; error: unknown };
 
@@ -47,7 +50,7 @@ export class PrepareSidebarCommand extends Error {
   }
 }
 
-function assertCopyId(tx: DbLike, copyId: string) {
+export function assertCopyId(tx: DbLike, copyId: string) {
   if (tx.select({ id: pages.id }).from(pages).where(eq(pages.id, copyId)).get() || reservedPageId(tx, copyId)) {
     throw invalidCommand(t("error.surfacePageIdUnavailable"));
   }
@@ -99,6 +102,11 @@ export async function prepareSidebarCommand(
       const { page } = restorablePage(requireLifecyclePage(db, actor.userId, id));
       await verifyRestoreFiles(db, config.dataDir, page);
       finish({ type: "page.restore" });
+    } else if (command.type === "row.duplicate") {
+      await duplicateRow(db, collab, config.dataDir, actor.userId, command.payload.databaseId, id, {
+        rootId: command.payload.copyId,
+        commitCopy: (write, effects) => finish({ type: "row.duplicate", write, ...effects }),
+      });
     } else {
       const page = requireDuplicateSource(db, actor.userId, id);
       if (page.kind === "block") throw notFound();
@@ -115,11 +123,11 @@ export async function prepareSidebarCommand(
   }
 }
 
-function requireEmptyBase(base: MobileCommand["base"]) {
+export function requireEmptyBase(base: MobileCommand["base"]) {
   if (Object.keys(base).length) throw invalidCommand("This command has no base fields.");
 }
 
-function sidebarTarget({ now, revisions }: CommandContext, id: string, favorite?: boolean) {
+export function sidebarTarget({ now, revisions }: CommandContext, id: string, favorite?: boolean) {
   const cells = new Map<string, { clock: number; hash: string; value: boolean }>();
   if (favorite !== undefined) cells.set("favorite", { clock: now, hash: canonicalPayloadHash(favorite), value: favorite });
   return revisions.project(id, 0, now, cells).snapshot();

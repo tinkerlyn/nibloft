@@ -1,0 +1,6 @@
+{
+  "sha256": "1c1fde07302a89306b22f9daf76049b25bd1c5d1b7a418e7046b14ea5df38773",
+  "dependsOn": [
+    "0023_s05a_sidebar"
+  ]
+}

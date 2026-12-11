@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, filePageBodies } from "./db/schema.js";
@@ -14,6 +14,17 @@ export function insertAttachment(db: DbLike, input: typeof attachments.$inferIns
 }
 
 export { uploadsDir } from "./files.js";
+
+/** Keeps a cover attachment record when another use still needs to serve the file. */
+export function attachmentStillReferenced(db: DbLike, id: string): boolean {
+  const url = `/api/attachments/${id}`;
+  return !!db.get(sql`
+    SELECT 1 FROM pages
+    WHERE cover = ${url} OR instr(content_json, ${id}) OR instr(props, ${id})
+    UNION ALL SELECT 1 FROM page_snapshots WHERE instr(content, ${id})
+    LIMIT 1
+  `);
+}
 
 // Types the browser may display inline. Anything else (HTML, SVG, scripts…) is always downloaded,
 // so an uploaded file can never run code in the app's origin.

@@ -1,0 +1,54 @@
+import type { CellValue } from "@nibloft/shared";
+import { eq } from "drizzle-orm";
+import type { Collab } from "./collab.js";
+import { assignUniqueIds, listProperties, syncTwin } from "./databases.js";
+import type { Db, DbLike } from "./db/index.js";
+import { pages } from "./db/schema.js";
+import { notFound } from "./http.js";
+import { nextPosition } from "./pages.js";
+import { inaccessibleRelations, placeRow, requireDatabase, requireRow } from "./row-creation.js";
+import { copyTree, type CopyTarget } from "./templates.js";
+
+export function requireRowDuplicate(db: DbLike, userId: string, databaseId: string, rowId: string) {
+  const { page: database } = requireDatabase(db, userId, databaseId, "editor");
+  const { page: source } = requireRow(db, userId, database.id, rowId, "viewer");
+  if (source.template) throw notFound();
+  return database;
+}
+
+export function duplicateRow(
+  db: Db,
+  collab: Collab,
+  dataDir: string,
+  userId: string,
+  databaseId: string,
+  rowId: string,
+  options: Pick<CopyTarget, "rootId" | "commitCopy" | "onFilesCopied"> = {},
+) {
+  const database = requireRowDuplicate(db, userId, databaseId, rowId);
+  return copyTree(db, collab, dataDir, rowId, {
+    ...options,
+    workspaceId: database.workspaceId,
+    parentId: databaseId,
+    position: nextPosition(db, database.workspaceId, databaseId),
+    userId,
+    beforeCommit: (tx) => requireRowDuplicate(tx, userId, databaseId, rowId),
+    onCreate(tx, id) {
+      const properties = listProperties(tx, databaseId);
+      const props = (tx.select({ props: pages.props }).from(pages).where(eq(pages.id, id)).get()?.props ?? {}) as Record<string, CellValue>;
+      // The copy gets its own number. Sub-items stay with the original parent.
+      const omitted = properties.filter((p) => (p.type === "unique_id" || p.config.role === "children") && p.id in props);
+      omitted.push(...inaccessibleRelations(tx, userId, properties, props));
+      if (omitted.length) {
+        for (const p of omitted) delete props[p.id];
+        tx.update(pages).set({ props }).where(eq(pages.id, id)).run();
+      }
+      for (const p of properties) {
+        const targets = props[p.id];
+        if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, id, [], targets as string[]);
+      }
+      placeRow(tx, databaseId, id, rowId);
+      assignUniqueIds(tx, databaseId);
+    },
+  });
+}

@@ -10,13 +10,16 @@ export const mobileIssuerSchema = httpUrl.refine((value) => value === value.trim
 export const mobileOperationsSchema = z.object({
   sessions: z.object({ signIn: flag, refresh: flag, revoke: flag }).optional(),
   access: z.object({ scopedRequests: flag }).optional(),
-  catalog: z.object({ snapshot: flag, sidebarVersion: z.literal(1).optional(), sidebarExtras: flag, trash: flag }).optional(),
+  catalog: z.object({ snapshot: flag, sidebarVersion: z.literal(1).optional(), sidebarExtras: flag, trash: flag, lifecycleRevisions: flag, coverRevisions: flag }).optional(),
   changes: z.object({ deltas: flag }).optional(),
-  commands: z.object({ pages: flag, rows: flag, sidebar: flag, inboxCapture: flag, views: flag, properties: flag, rowOrder: flag }).optional(),
+  commands: z.object({
+    pages: flag, rows: flag, sidebar: flag, inboxCapture: flag, views: flag, properties: flag, rowOrder: flag,
+    deletePermanently: flag, setIcon: flag, setCover: flag, duplicateRow: flag,
+  }).optional(),
   documents: z
     .object({ snapshot: flag, updates: flag, changes: flag, liveRead: flag, presence: flag, livePath: z.string().startsWith("/").optional() })
     .optional(),
-  assets: z.object({ manifest: flag, resumableUpload: flag }).optional(),
+  assets: z.object({ manifest: flag, resumableUpload: flag, coverUpload: flag, coverGallery: flag }).optional(),
   annotations: z.object({ reconcile: flag }).optional(),
   database: z.object({ projection: flag, deltas: flag }).optional(),
   surfaces: z.object({ read: flag, commands: flag }).optional(),

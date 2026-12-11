@@ -17,8 +17,8 @@ const maxAncestorVisits = 1_000_000;
 export const catalogChangesPageBytes = 512 * 1024;
 const maxUpserts = 10_000;
 const maxUpsertBytes = 4 * 1024 * 1024;
-// Three field tokens of at most 163 bytes each, with their JSON keys.
-const sidebarProofBytes = 640;
+// At most five field tokens of 163 bytes each, with their JSON keys.
+const sidebarProofBytes = 920;
 
 export function decodeBaseline(baseline: string) {
   const packed = Buffer.from(baseline, "base64url");
@@ -61,6 +61,7 @@ export function createCatalogReconciler(sqlite: Db["$client"]) {
     baseline: Map<string, number>,
     sidebar: MobileCatalogSidebarVersion,
     sidebarExtras?: string,
+    extended = false,
   ): { operations: string[]; count: number } | "catalog_too_large" | "projection_budget" | "change_too_large" => {
     const bindings = catalogBindings(user);
     const { stage, read } = projectors[sidebar]!;
@@ -86,7 +87,10 @@ export function createCatalogReconciler(sqlite: Db["$client"]) {
           continue;
         }
         const operation = `{"type":"upsert","entry":${payload}}`;
-        const bytes = Buffer.byteLength(operation) + 1 + (sidebar && entry.type === "page" && pageRevisionAccess(entry).canEdit ? sidebarProofBytes : 0);
+        const proofBytes = sidebar && entry.type === "page" && (extended || pageRevisionAccess(entry).canEdit)
+          ? (extended ? sidebarProofBytes : 640)
+          : extended && entry.type === "sidebar" ? (entry.trash?.pages.length ?? 0) * 312 + 32 : 0;
+        const bytes = Buffer.byteLength(operation) + 1 + proofBytes;
         upsertBytes += bytes;
 
         // Finish counting even after a delta overflow, so a permanently oversized

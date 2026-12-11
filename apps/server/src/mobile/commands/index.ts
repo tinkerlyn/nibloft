@@ -19,7 +19,10 @@ import { excessSidebarReorders, prepareSidebarCommand, requireLifecyclePage, typ
 import { createCommandStore } from "./store.js";
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { commands: { pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true } } }),
+  describe: () => ({ operations: { commands: {
+    pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
+    deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true,
+  } } }),
   routes: async (app) => {
     const { db } = app;
     const store = createCommandStore(db, app.config.appSecret, actionHandler(app));
@@ -77,6 +80,7 @@ export const mobileArea: MobileArea = {
           const { id, field } = query;
           if (field === "lifecycle") requireLifecyclePage(tx, user.id, id);
           else if (field === "location") revisions.currentPage(tx, id, "full");
+          else if (field === "cover" || field === "icon") revisions.currentPage(tx, id, "viewer");
           else revisions.currentPage(tx, id, "editor");
           return { incarnation, ...(field ? revisions.frameSnapshot(tx, id, [field]) : revisions.snapshot(tx, id)) };
         });

@@ -1,7 +1,7 @@
 import type { LifecycleResult } from "./edits";
 import { MOBILE_COMMAND_REORDER_IDS_MAX } from "../reuse/contracts";
 import { atLeast } from "../reuse/sharing";
-import { canEditPageTitle, hasDocumentBody, resolvePageType, sidebarPageMenuActions } from "../reuse/sidebar";
+import { canEditPageTitle, canMovePage, hasDocumentBody, resolvePageType, sidebarPageMenuActions } from "../reuse/sidebar";
 import type { RowAction, Translate } from "../sidebar/model";
 import type { PageFrame } from "../sync/types";
 
@@ -39,7 +39,8 @@ export function lifecycleMenu({
 }): RowAction[] {
   const pageType = resolvePageType(page.kind, page.pageType);
   const duplicate = !home && page.kind !== "row" && (hasDocumentBody(page) || page.kind === "database" || (pageType !== null && creatable.includes(pageType)));
-  const actions = sidebarPageMenuActions({ editable, duplicate, imports: imports.length > 0 });
+  const move = pageCommands && !home && canMovePage(page.kind, page.role);
+  const actions = sidebarPageMenuActions({ editable, duplicate, move, imports: imports.length > 0 });
   return actions.flatMap<RowAction>((action) => {
     switch (action) {
       case "favorite": {
@@ -53,7 +54,7 @@ export function lifecycleMenu({
       case "rename":
         return pageCommands && canEditPageTitle(page) ? [{ id: "rename", title: t("common.rename"), group: 1 }] : [];
       case "move":
-        return pageCommands && !home && page.role === "full" && page.kind !== "row" ? [{ id: "move", title: t("page.moveTo"), group: 1 }] : [];
+        return [{ id: "move", title: t("page.moveTo"), group: 1 }];
       case "import":
         return imports.map((item) => ({ ...item, group: 1 }));
       case "trash":

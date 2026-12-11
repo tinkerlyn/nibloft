@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { atLeast, type PageRole } from "./pages.js";
+import { atLeast, type PageKind, type PageRole } from "./pages.js";
 import type { WorkspaceSummary } from "./workspaces.js";
 
 /** Items of the sidebar a person may hide (My account › Appearance). The account and administration links always stay. */
@@ -18,12 +18,17 @@ export type SidebarInput = z.infer<typeof sidebarInput>;
 export const canOrganise = (ws: WorkspaceSummary | undefined) => ws?.role === "owner" || ws?.role === "editor";
 
 /** The lifecycle entries of the web sidebar's page menu, in display order. */
-export function sidebarPageMenuActions({ editable, duplicate, imports }: { editable: boolean; duplicate: boolean; imports: boolean }) {
+export function sidebarPageMenuActions({ editable, duplicate, move, imports }: { editable: boolean; duplicate: boolean; move: boolean; imports: boolean }) {
   return [
     "favorite",
     "copy",
-    ...(editable ? ([...(duplicate ? ["duplicate" as const] : []), "rename", "move", ...(imports ? ["import" as const] : []), "trash"] as const) : []),
+    ...(editable && duplicate ? (["duplicate"] as const) : []),
+    ...(editable ? (["rename"] as const) : []),
+    ...(move ? (["move"] as const) : []),
+    ...(editable && imports ? (["import"] as const) : []),
+    ...(editable ? (["trash"] as const) : []),
   ] as const;
 }
 
+export const canMovePage = (kind: PageKind, role: PageRole | null | undefined) => role === "full" && (kind === "page" || kind === "database");
 export const canEditPageTitle = (page: { role: PageRole; locked?: boolean }) => !page.locked && atLeast(page.role, "editor");

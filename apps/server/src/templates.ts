@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq, inArray, or } from "drizzle-orm";
+import { eq, inArray, or, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
@@ -161,7 +161,30 @@ export async function copyTree(
       ),
     )
     .all();
-  const files = db.select().from(attachments).where(inArray(attachments.pageId, pageIds)).all();
+  const unusedDrafts = new Set(
+    db
+      .all<{ id: string }>(
+        sql`
+      SELECT a.id FROM attachments a JOIN mobile_cover_drafts d ON d.attachment_id = a.id
+      WHERE ${inArray(sql`a.page_id`, pageIds)}
+    `,
+      )
+      .map(({ id }) => id),
+  );
+  // Pending uploads only belong in the copy if a copied page already uses them.
+  if (unusedDrafts.size) {
+    for (const { cover, contentJson, props } of sources) {
+      for (const [id] of JSON.stringify([cover, contentJson, props]).matchAll(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g)) {
+        unusedDrafts.delete(id);
+      }
+    }
+  }
+  const files = db
+    .select()
+    .from(attachments)
+    .where(inArray(attachments.pageId, pageIds))
+    .all()
+    .filter((file) => !unusedDrafts.has(file.id));
   for (const x of [...props, ...views, ...files]) ids.set(x.id, randomUUID());
   const bodies = typedSources.map((source) =>
     bodyCopyHandlers.get(source.pageType!)!(db, { source, destinationId: ids.get(source.id)!, ids, userId: target.userId }),

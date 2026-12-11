@@ -9,7 +9,7 @@ import { catalogRevisionReader } from "./revisions.js";
 import { catalogTrash } from "./trash.js";
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true } } }),
+  describe: () => ({ operations: { catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true, lifecycleRevisions: true, coverRevisions: true } } }),
   routes: async (app) => {
     const store = createCatalogStore(app.db, app.config.appSecret);
     const revisions = catalogRevisionReader(app.db, app.config.appSecret);
@@ -129,12 +129,12 @@ export const mobileArea: MobileArea = {
       },
       async (req, reply) => {
         reply.header("cache-control", "no-store");
-        const { ids } = parseBody(mobileCatalogRevisionsInput, req.body);
+        const { ids, extendedRevisions } = parseBody(mobileCatalogRevisionsInput, req.body);
         await revisionLimit.call(app, req, reply);
         return app.db.transaction((tx) => {
           recheckMobileAccess(tx, req);
           const { incarnation } = clock.get()!;
-          return { incarnation, pages: revisions.bulk(req.mobilePrincipal!, incarnation, ids) };
+          return { incarnation, pages: revisions.bulk(req.mobilePrincipal!, incarnation, ids, !!extendedRevisions) };
         });
       },
     );
