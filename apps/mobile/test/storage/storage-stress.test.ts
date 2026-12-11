@@ -310,27 +310,27 @@ describe("migrations", () => {
   });
 
   test("released migrations match the committed checksums exactly", () => {
-    const signatures = replicaMigrations.map(({ id, owner, statements }, index) => ({
-      version: index + 1,
+    const signatures = replicaMigrations.map(({ id, owner, statements }) => ({
       id,
       owner,
       checksum: createHash("sha256").update(JSON.stringify(statements)).digest("hex"),
     }));
     expect(signatures, "Keep released statement text unchanged. Add a new migration with the next owner ID and append its signature.").toEqual([
-      { version: 1, id: 1, owner: "R01", checksum: "44c0598f0b055c6e70d48e9e317af065de0a38ac566838cbef0aaa698eccf697" },
-      { version: 2, id: 2, owner: "R01", checksum: "05d77033acf7335f2b050e16cc206ecf9f9d0bc9f620c42f2b7cc6792269c210" },
-      { version: 3, id: 1000, owner: "A03", checksum: "acb24b785a2431e2294d20b75008d8a99fb9ca29ec19761e0b348aceee9bf7af" },
-      { version: 4, id: 1001, owner: "A03", checksum: "65924ad95b7022e093e196a25fe49b9d1ef6bda9237206cca1c932267f1b022a" },
-      { version: 5, id: 100, owner: "R02", checksum: "4c699e74f993fcd984d8f98e922b95030aa389c954a5c12d3ed8f6293b7801eb" },
-      { version: 6, id: 101, owner: "R02", checksum: "e384f0cbce5c563c6fe5bc7f0075199da9f6289e1b7a1c2f2b3f270f97c7d3de" },
-      { version: 7, id: 102, owner: "R02", checksum: "8f7342303602afd9b6d9dcea4df1a43f710a81864013cf7cb622e3403be187ac" },
-      { version: 8, id: 200, owner: "R03", checksum: "7f055ec44587e40327e1f4d2025d28ab6dc1e052fed1eb746051d66e6ba64d61" },
-      { version: 9, id: 300, owner: "R04", checksum: "12ae367a86feaf04fae302a67083592adb1c03c636f8d274b4be6b6411afb104" },
-      { version: 10, id: 301, owner: "R04", checksum: "dd6a1720a283d19e65ba6bead6ccfef5274de325c9337ae3006d8939c284e667" },
-      { version: 11, id: 1100, owner: "A02", checksum: "01ae84131920e5d2da8cc94e9ff544579cd2a7576e9a4476411c596ac197cc14" },
-      { version: 12, id: 1200, owner: "Personal", checksum: "e13e2e63bacb8cd19977f323184ef08c5e8e980998bcfb680278152a46337791" },
-      { version: 13, id: 1300, owner: "Sharing", checksum: "247f0a0d955e4b6c137ba5b1c3d272f80d9b93880beafe8e0aadd865013836da" },
-      { version: 14, id: 900, owner: "Push", checksum: "e039acd91ee7fc5b747a64781cd8ca00152fcd2ca75e541337607f82b640d333" },
+      { id: 1, owner: "R01", checksum: "44c0598f0b055c6e70d48e9e317af065de0a38ac566838cbef0aaa698eccf697" },
+      { id: 2, owner: "R01", checksum: "05d77033acf7335f2b050e16cc206ecf9f9d0bc9f620c42f2b7cc6792269c210" },
+      { id: 1000, owner: "A03", checksum: "acb24b785a2431e2294d20b75008d8a99fb9ca29ec19761e0b348aceee9bf7af" },
+      { id: 1001, owner: "A03", checksum: "65924ad95b7022e093e196a25fe49b9d1ef6bda9237206cca1c932267f1b022a" },
+      { id: 100, owner: "R02", checksum: "4c699e74f993fcd984d8f98e922b95030aa389c954a5c12d3ed8f6293b7801eb" },
+      { id: 101, owner: "R02", checksum: "e384f0cbce5c563c6fe5bc7f0075199da9f6289e1b7a1c2f2b3f270f97c7d3de" },
+      { id: 102, owner: "R02", checksum: "8f7342303602afd9b6d9dcea4df1a43f710a81864013cf7cb622e3403be187ac" },
+      { id: 200, owner: "R03", checksum: "7f055ec44587e40327e1f4d2025d28ab6dc1e052fed1eb746051d66e6ba64d61" },
+      { id: 300, owner: "R04", checksum: "12ae367a86feaf04fae302a67083592adb1c03c636f8d274b4be6b6411afb104" },
+      { id: 301, owner: "R04", checksum: "dd6a1720a283d19e65ba6bead6ccfef5274de325c9337ae3006d8939c284e667" },
+      { id: 1100, owner: "A02", checksum: "01ae84131920e5d2da8cc94e9ff544579cd2a7576e9a4476411c596ac197cc14" },
+      { id: 1200, owner: "Personal", checksum: "e13e2e63bacb8cd19977f323184ef08c5e8e980998bcfb680278152a46337791" },
+      { id: 1300, owner: "Sharing", checksum: "247f0a0d955e4b6c137ba5b1c3d272f80d9b93880beafe8e0aadd865013836da" },
+      { id: 900, owner: "Push", checksum: "e039acd91ee7fc5b747a64781cd8ca00152fcd2ca75e541337607f82b640d333" },
+      { id: 500, owner: "D02", checksum: "d640b52f234b31d1f4299db22e5c80567c3d74fed8291da9a57e52abcebcd9b3" },
     ]);
   });
 

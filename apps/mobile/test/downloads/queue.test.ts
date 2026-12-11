@@ -296,11 +296,15 @@ it("lock and sign-out fence downloads, and recovery purges them while preserving
 it("R04 migration upgrades a live replica and its reverse leaves the pre-R04 catalog intact", async () => {
   const path = await root();
   const files = nodeFiles(path);
-  const preceding = replicaMigrations.slice(0, -2);
+  const first = replicaMigrations.findIndex((migration) => migration.id === 300);
+  const last = replicaMigrations.findIndex((migration) => migration.id === 301);
+  expect(first).toBeGreaterThan(0);
+  expect(last).toBeGreaterThan(first);
+  const preceding = replicaMigrations.slice(0, first);
   const old = await new ReplicaManager(nodeSql, files, preceding).open(identity);
   await catalog(old, [space(), page("existing")]);
   await old.close();
-  const upgraded = await new ReplicaManager(nodeSql, files).open(identity);
+  const upgraded = await new ReplicaManager(nodeSql, files, replicaMigrations.slice(0, last + 1)).open(identity);
   expect(await upgraded.read("SELECT automatic, wifi, budget FROM download_settings")).toEqual([{ automatic: 1, wifi: 1, budget: null }]);
   const accounts = join(path, "accounts");
   const [partition] = await readdir(accounts);

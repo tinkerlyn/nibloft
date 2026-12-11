@@ -1,3 +1,4 @@
+import { clearDatabaseProjections, purgeDatabasePage, revokeDatabaseGrants } from "../database/model/purge";
 import { fencePersonal, removePersonalPage } from "./personal/store";
 import {
   MOBILE_CATALOG_FINGERPRINT_VERSION,
@@ -34,6 +35,8 @@ export function* readFrames(tx: ReadTransaction): Task<MobileCatalogEntry[]> {
 }
 
 export function* markReset(tx: WriteTransaction, reason: string): Task<void> {
+  if (reason === "grants_changed") yield* revokeDatabaseGrants(tx);
+  else if (reason === "generation_changed") yield* clearDatabaseProjections(tx);
   yield* tx.run({ table: "sync_catalog" }, "UPDATE sync_catalog SET reset = ?", [reason]);
   if (reason === "generation_changed") yield* fencePersonal(tx);
 }
@@ -70,6 +73,7 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
       [pageId],
     );
   if (removed) {
+    yield* purgeDatabasePage(tx, pageId);
     yield* tx.run({ table: "sidebar_revisions", key: pageId }, "DELETE FROM sidebar_revisions WHERE page_id = ?", [pageId]);
     yield* removePersonalPage(tx, pageId);
     yield* tx.run(
@@ -120,7 +124,18 @@ export async function replaceCatalog(
   await replica.write(function* (tx) {
     const previous = yield* readCatalogState(tx);
     const changedGeneration = previous && previous.watermark.incarnation !== watermark.incarnation;
-    if (changedGeneration || (previous && previous.session !== session) || replica.restoredFromBackup) yield* fencePersonal(tx);
+    if (changedGeneration || (previous && previous.session !== session) || replica.restoredFromBackup) {
+      yield* clearDatabaseProjections(tx);
+      yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state = 'applied' AND (session <> ? OR generation <> ?)", [
+        session,
+        watermark.incarnation,
+      ]);
+      yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND (session <> ? OR generation <> ?)", [
+        session,
+        watermark.incarnation,
+      ]);
+      yield* fencePersonal(tx);
+    }
     for (const frame of yield* readFrames(tx)) {
       if (frame.type !== "page") continue;
       const removed = !kept.has(frameKey(frame));
@@ -137,8 +152,10 @@ export async function replaceCatalog(
 }
 
 function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
-  yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') IS NULL");
-  yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND json_extract(effect, '$.personal.pageId') IS NULL");
+  // Row commands do not update this stream. Their receipt belongs to the database projection, and a personal command's to its own stream.
+  const other = "(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR json_extract(effect, '$.personal.pageId') IS NOT NULL)";
+  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE state = 'applied' AND NOT ${other}`);
+  yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND NOT ${other}`);
 }
 
 /** Associate staging with the authorization boundary before adding bytes to it. */

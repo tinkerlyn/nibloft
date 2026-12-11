@@ -28,6 +28,8 @@ export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCo
 export type CommandContext = { session: string; generation: string };
 export type RevisionObservation = CommandContext & { target: MobileCommandTarget };
 export type LocalEffect = {
+  /** Database projection values to check before obtaining signed row revisions. */
+  rowBase?: { createdAt: number; updatedAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
   /** JSON field values owned by this command, using the server's target and field names. */
   fields?: Readonly<Record<string, MobileCommandTarget["fields"][string]["value"]>>;
   /** The temporary frame for a new page or row. Its ID must match the command. */

@@ -1,3 +1,4 @@
+import { databaseMigration } from "../database/model/migration";
 import { personalMigration } from "../sync/personal/migration";
 import { downloadRecheckMigration } from "../downloads/recheck-migration";
 import { downloadsMigration } from "../downloads/migration";
@@ -50,6 +51,7 @@ export const replicaMigrations: readonly Migration[] = [
   personalMigration,
   sharingMigration,
   pushMigration,
+  databaseMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

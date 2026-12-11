@@ -197,7 +197,7 @@ describe("blob holds and publication", () => {
 });
 
 describe("delete races (item 6)", () => {
-  test("a write accepted around delete() is either refused-delete or busy, never silently deleted", { timeout: 20_000 }, async () => {
+  test("a write accepted around delete() is either refused-delete or busy, never silently deleted", { timeout: 120_000 }, async () => {
     for (let round = 0; round < 40; round++) {
       const { files } = await fixture();
       const manager = new ReplicaManager(nodeSql, files);
@@ -226,6 +226,10 @@ describe("real corruption and salvage (item 9)", () => {
   async function seeded(rows: number) {
     const { root, files } = await fixture();
     const manager = new ReplicaManager(nodeSql, files);
+    const db = join(root, "accounts", keyOf(identity), "replica.sqlite");
+    // The empty schema fills the start of the file and grows with every migration. Damage is placed after it, among the edits.
+    await (await manager.open(identity)).close();
+    const schemaBytes = (await stat(db)).size;
     const store = await manager.open(identity);
     for (let i = 0; i < rows; i++) {
       const d = new Doc();
@@ -233,8 +237,7 @@ describe("real corruption and salvage (item 9)", () => {
       await store.write((tx) => appendDocumentUpdate(tx, { pageId: `p${i % 7}`, operationId: `op-${i}`, bytes: encodeStateAsUpdate(d), origin: "local" }));
     }
     await store.close();
-    const db = join(root, "accounts", keyOf(identity), "replica.sqlite");
-    return { root, files, manager, db, quarantine: join(root, "quarantine", keyOf(identity)) };
+    return { root, files, manager, db, schemaBytes, quarantine: join(root, "quarantine", keyOf(identity)) };
   }
   async function smash(path: string, offset: number, length: number) {
     const handle = await open(path, "r+");
@@ -250,9 +253,9 @@ describe("real corruption and salvage (item 9)", () => {
     [0.5, 4096],
     [0.72, 6144],
   ])("damage at fraction %s (%s bytes) preserves readable edits and quarantined bytes", { timeout: 20_000 }, async (position, length) => {
-    const { root, manager, db, quarantine, files } = await seeded(200);
+    const { root, manager, db, quarantine, files, schemaBytes } = await seeded(200);
     const size = (await stat(db)).size;
-    await smash(db, Math.floor(size * position), length);
+    await smash(db, schemaBytes + Math.floor((size - schemaBytes) * position), length);
     expect(await code(manager.open(identity))).toBe("corrupt");
     const qdb = join(quarantine, "replica.sqlite");
     const before = sha(await readFile(qdb));

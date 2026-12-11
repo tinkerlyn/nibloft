@@ -23,6 +23,8 @@ const base = replicaMigrations[0]!;
 const feature: Migration = { owner: "R05", id: 400, statements: ["CREATE TABLE search_feature(id TEXT PRIMARY KEY)"] };
 const other: Migration = { owner: "R02", id: 103, statements: ["CREATE TABLE journal_feature(id TEXT PRIMARY KEY)"] };
 
+const expectedMigrationOrder = [1, 2, 1000, 1001, 100, 101, 102, 200, 300, 301, 1100, 1200, 1300, 900, 500, feature.id, other.id];
+
 export interface StorageFixture {
   files: ReplicaFiles;
   sql: SqlDriver;
@@ -222,7 +224,7 @@ export function storageCorpus(createFixture: () => Promise<StorageFixture>) {
           }
           return seq;
         }),
-      Array.from({ length: 16 }, () => [1, 2, 1000, 1001, 100, 101, 102, 200, 300, 301, 1100, 1200, 1300, 900, 400, 103]),
+      Array.from({ length: expectedMigrationOrder.length }, () => expectedMigrationOrder),
     );
 
     test(

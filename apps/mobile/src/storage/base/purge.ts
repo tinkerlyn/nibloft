@@ -30,6 +30,7 @@ export function* purgePageData(tx: WriteTransaction, pageId: string, keepLocal: 
 export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
   yield* purgeReplicaDownloads(tx);
   const writer = storageTransaction(tx);
+  yield* tx.run({ table: "database_selections" }, "DELETE FROM database_selections");
   yield* writer.runInternal({ table: "document_snapshots" }, "DELETE FROM document_snapshots");
   yield* writer.runInternal({ table: "document_updates" }, "DELETE FROM document_updates WHERE acknowledged = 1");
   yield* writer.runInternal({ table: "replica_cursors" }, "DELETE FROM replica_cursors");

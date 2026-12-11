@@ -13,9 +13,10 @@ const identity = { canonicalOrigin: "https://nibloft.example.test", instanceId: 
 it("upgrades a main-built replica with data, then refuses a different migration at its position", { timeout: 60_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "push-migration-"));
   try {
-    const mainList = replicaMigrations.filter((m) => m.id !== 900);
-    const old = await new ReplicaManager(nodeSql, nodeFiles(root), mainList).open(identity);
-    expect(replicaMigrations.at(-1)?.id).toBe(900);
+    const position = replicaMigrations.findIndex((migration) => migration.id === 900);
+    expect(position).toBeGreaterThan(0);
+    const released = replicaMigrations.slice(0, position);
+    const old = await new ReplicaManager(nodeSql, nodeFiles(root), released).open(identity);
     await old.write(function* (tx) {
       yield* tx.run({ table: "timer_snapshot" }, "INSERT INTO timer_snapshot(singleton, value) VALUES (1, ?)", ['{"probe":true}']);
     });
@@ -31,8 +32,8 @@ it("upgrades a main-built replica with data, then refuses a different migration 
     const used = new Set<string>(replicaMigrations.map((m) => m.owner));
     const [owner, id] = (Object.entries(migrationRanges) as [Migration["owner"], number][]).find(([name]) => !used.has(name))!;
     const other: Migration = { owner, id, statements: ["CREATE TABLE other_probe (x INTEGER) STRICT"] };
-    expect(() => validateMigrations([...mainList, other])).not.toThrow();
-    const swapped = [...mainList, other, replicaMigrations.find((m) => m.id === 900)!];
+    const swapped = [...released, other, ...replicaMigrations.slice(position)];
+    expect(() => validateMigrations(swapped)).not.toThrow();
     await expect(new ReplicaManager(nodeSql, nodeFiles(root), swapped).open(identity)).rejects.toMatchObject({ code: "migration" });
   } finally {
     await rm(root, { recursive: true, force: true });

@@ -15,7 +15,7 @@ import {
 import { ConnectionError } from "../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { frameKey, readCatalogState, readFrames } from "./catalog";
-import { compareEdit, equalValue, fieldValues, matchesIntent, projectedFields, type FieldValues } from "./editValues";
+import { compareEdit, editedValues, equalValue, fieldValues, matchesIntent, projectedFields, type FieldValues } from "./editValues";
 import type { CommandContext, CommandDraft, JournalCommand, LocalEffect, NotSent, PageFrame, SyncServices, SyncTransport } from "./types";
 
 export type Entry = {
@@ -54,10 +54,22 @@ export type Dispatch = { entry: Entry; command: JournalCommand };
 const pending = (entry: Entry) => entry.state === "queued" || entry.state === "sent";
 const change = { table: "sync_outbox" };
 
+function outboxChange(command: JournalCommand) {
+  if (command.type === "row.create" || command.type === "row.setCells") {
+    const { databaseId, id, values } = command.payload;
+    return { ...change, key: JSON.stringify(["database-row", databaseId, id, command.type === "row.create" ? null : Object.keys(values)]) };
+  }
+  return change;
+}
+
 export function* readOutbox(tx: ReadTransaction, recovery = false, pageId?: string): Task<Entry[]> {
   const conditions = [...(recovery ? ["state <> 'applied'"] : []), ...(pageId === undefined ? [] : ["json_extract(effect, '$.personal.pageId') = ?"])];
   const filter = conditions.length ? " WHERE " + conditions.join(" AND ") : "";
-  return (yield* tx.all<EntryRow>("SELECT * FROM sync_outbox" + filter + " ORDER BY sequence", pageId === undefined ? [] : [pageId])).map((row) => ({
+  return decodeOutbox(yield* tx.all<EntryRow>("SELECT * FROM sync_outbox" + filter + " ORDER BY sequence", pageId === undefined ? [] : [pageId]));
+}
+
+export function decodeOutbox(rows: EntryRow[]): Entry[] {
+  return rows.map((row) => ({
     ...row,
     command: JSON.parse(row.command),
     effect: JSON.parse(row.effect),
@@ -154,6 +166,7 @@ export async function enqueue(
   context?: CommandContext,
   supersedes?: string,
   project?: (tx: WriteTransaction, id: string) => Task<void>,
+  guard?: (tx: WriteTransaction) => Task<void>,
 ): Promise<string> {
   const candidate = { ...draft, id: uuid7(services.randomBytes(16), (services.now ?? Date.now)()) };
   const command = isTimerCommand(candidate)
@@ -164,7 +177,10 @@ export async function enqueue(
   if (isPersonalCommand(command) && (!isDiscussionCommand(command) || !effect.personal?.pageId)) {
     throw new Error("The personal command needs a supported local scope.");
   }
-  const serializedEffect = JSON.stringify(effect);
+  const serializedEffect = JSON.stringify({
+    ...effect,
+    rowBase: effect.rowBase && { createdAt: effect.rowBase.createdAt, updatedAt: effect.rowBase.updatedAt },
+  });
   if (effect.create && (!creation(command) || effect.create.id !== targetId(command))) throw new Error("The new frame must match its command.");
   const bases = Object.values(command.base);
   const dependencyIds = [...new Set(command.dependsOn)];
@@ -175,6 +191,7 @@ export async function enqueue(
 
   await replica.write(function* (tx) {
     yield* assertEditable(tx);
+    if (guard) yield* guard(tx);
     const catalog = yield* readCatalogState(tx);
     if (!catalog || replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
     const {
@@ -195,14 +212,14 @@ export async function enqueue(
     }
     if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
     const observation = context && "target" in context ? (context.target as MobileCommandTarget) : undefined;
-    const base: FieldValues = {};
+    const base: FieldValues = { ...effect.rowBase?.values };
     for (const [field, reference] of Object.entries(command.base)) {
       if (typeof reference !== "string") continue;
       const observed = observation?.id === targetId(command) ? observation.fields[field] : undefined;
       if (observed?.revision === reference) base[field] = observed.value;
     }
     yield* tx.run(
-      change,
+      outboxChange(command),
       "INSERT INTO sync_outbox(sequence, id, command, effect, generation, session, state, base_values) VALUES (NULL, ?, ?, ?, ?, ?, 'queued', ?)",
       [command.id, JSON.stringify(command), serializedEffect, incarnation, session, JSON.stringify(base)],
     );
@@ -212,12 +229,14 @@ export async function enqueue(
 }
 
 export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean> {
-  const result = yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
+  const [entry] = yield* tx.all<{ command: string }>("SELECT command FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
+  if (!entry) return false;
+  const result = yield* tx.run(outboxChange(JSON.parse(entry.command) as JournalCommand), "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
   return result.changes > 0;
 }
 
-function* report(tx: WriteTransaction, id: string, reason: string): Task<void> {
-  yield* tx.run(change, "UPDATE sync_outbox SET state = 'not_sent', reason = ?, receipt_visible = 0 WHERE id = ?", [reason, id]);
+function* report(tx: WriteTransaction, id: string, reason: string, command: JournalCommand): Task<void> {
+  yield* tx.run(outboxChange(command), "UPDATE sync_outbox SET state = 'not_sent', reason = ?, receipt_visible = 0 WHERE id = ?", [reason, id]);
 }
 
 const pageWritable = (page?: PageFrame) => page?.role === "full" || page?.role === "editor";
@@ -279,7 +298,7 @@ async function canReplay(
     case "row.create":
       return editor(command.payload.databaseId);
     case "row.setCells":
-      return editor(command.payload.databaseId) && (await row(command.payload.id));
+      return row(command.payload.id);
     case "button.press":
     case "form.submit": {
       const { source } = command.payload;
@@ -388,7 +407,7 @@ export async function planBatch(
   context: CommandContext,
   probeRow: (id: string) => Promise<boolean>,
   deferred: Set<string>,
-  services: SyncServices,
+  services: Pick<SyncServices, "now" | "randomBytes">,
   observeTarget: (entry: Entry) => Promise<MobileCommandTarget | undefined>,
   limit = MOBILE_COMMAND_BATCH_MAX,
   commentsSupported = false,
@@ -418,6 +437,7 @@ export async function planBatch(
   );
   const rejected = new Map<string, string>();
   const observed = new Map<string, FieldValues>();
+  const rowConflicts = new Map<string, MobileCommandTarget>();
   const delivered = new Set<string>();
   const newId = () => uuid7(services.randomBytes(16), now);
 
@@ -514,6 +534,45 @@ export async function planBatch(
         wire_command: null,
       };
     }
+    if (!lineageChanged && command.type === "row.setCells" && entry.effect.rowBase) {
+      const rowBase = entry.effect.rowBase;
+      const fields = Object.keys(editedValues(command, entry.base_values)).filter((field) => !Object.hasOwn(command.base, field));
+      if (entry.wire_command) {
+        rebased = {
+          ...entry,
+          command: { ...command, base: { ...command.base, ...Object.fromEntries(fields.map((field) => [field, entry.wire_command!.base[field]!])) } },
+        };
+      } else {
+        const target = await observeTarget(entry);
+        if (!target) {
+          rejected.set(id, "access_changed");
+          continue;
+        }
+        const unchanged = fields.every((field) => {
+          const value = target.fields[field];
+          if (!value) return false;
+          const [clock, birth] = value.revision.split(".").map(Number);
+          return (
+            birth === rowBase.createdAt &&
+            clock! <= rowBase.updatedAt &&
+            Object.hasOwn(entry.base_values, field) &&
+            equalValue(entry.base_values[field], value.value)
+          );
+        });
+        if (!unchanged) {
+          rowConflicts.set(id, {
+            ...target,
+            fields: Object.fromEntries(fields.flatMap((field) => (target.fields[field] ? [[field, target.fields[field]]] : []))),
+          });
+          rejected.set(id, "conflicted");
+          continue;
+        }
+        rebased = {
+          ...entry,
+          command: { ...command, base: { ...command.base, ...Object.fromEntries(fields.map((field) => [field, target.fields[field]!.revision])) } },
+        };
+      }
+    }
     const timestamp = commandTime(entry.wire_command?.id ?? id);
     if (timestamp <= now - MOBILE_COMMAND_RETENTION_MS) {
       rejected.set(id, entry.state === "sent" ? "delivery_unconfirmed_after_expiry" : "expired");
@@ -521,7 +580,7 @@ export async function planBatch(
     }
 
     const resolved = resolveCommand(rebased, context, selected, proofs, newId, now);
-    const wire = resolved && rebased !== entry ? withCommandId(resolved, newId()) : resolved;
+    const wire = resolved && rebased !== entry && lineageChanged ? withCommandId(resolved, newId()) : resolved;
     if (!wire) {
       rejected.set(id, "edit_base_requires_review");
       continue;
@@ -555,13 +614,19 @@ export async function planBatch(
         proof.adopted_bases,
         now + MOBILE_COMMAND_RETENTION_MS,
       ]);
-      yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ? AND state IN ('queued', 'sent')", [id]);
+      yield* tx.run(outboxChange(command), "DELETE FROM sync_outbox WHERE id = ? AND state IN ('queued', 'sent')", [id]);
     }
     for (const [id, reason] of rejected) {
       if (reason === "access_changed")
         yield* tx.run(change, "UPDATE sync_outbox SET receipt = NULL, base_values = '{}', review_values = '{}' WHERE id = ?", [id]);
       if (observed.has(id)) yield* tx.run(change, "UPDATE sync_outbox SET review_values = ? WHERE id = ?", [JSON.stringify(observed.get(id)), id]);
-      yield* report(tx, id, reason);
+      yield* report(tx, id, reason, byId.get(id)!.command);
+      const conflict = rowConflicts.get(id);
+      if (conflict)
+        yield* tx.run(outboxChange(byId.get(id)!.command), "UPDATE sync_outbox SET receipt = ?, receipt_visible = 1 WHERE id = ?", [
+          JSON.stringify({ id, outcome: "conflicted", current: conflict }),
+          id,
+        ]);
       if (isTimerCommand(byId.get(id)!.command)) yield* receiveTimerOutcome(tx, id, now);
     }
     for (const { entry, command } of batch) {
@@ -647,7 +712,7 @@ export async function acknowledge(
       const applied = outcome.outcome === "applied" || Boolean(adopted);
       const reason = applied ? null : outcome.outcome === "conflicted" ? "conflicted" : "reason" in outcome ? outcome.reason : null;
       const visible = applied || outcome.outcome === "conflicted";
-      yield* tx.run(change, "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = ? WHERE id = ?", [
+      yield* tx.run(outboxChange(dispatch.command), "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = ? WHERE id = ?", [
         applied ? "applied" : "not_sent",
         reason,
         JSON.stringify(outcome),
@@ -675,7 +740,7 @@ export async function acknowledge(
 
 export async function reportContentFailure(replica: Replica, { entry }: Dispatch, reason: string, now: number) {
   await replica.write(function* (tx) {
-    yield* report(tx, entry.id, reason);
+    yield* report(tx, entry.id, reason, entry.command);
     if (isTimerCommand(entry.command)) yield* receiveTimerOutcome(tx, entry.id, now);
   });
 }

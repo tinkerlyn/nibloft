@@ -1,17 +1,8 @@
+import { dayIn } from "./recurrence.js";
 import { z } from "zod";
-import type {
-  CellValue,
-  DatabaseProperty,
-  DatabaseRow,
-  DateValue,
-  FileValue,
-  PropertyType,
-  RelatedRow,
-  RollupValue,
-  SelectOption,
-} from "./databases.js";
+import type { CellValue, DatabaseProperty, DatabaseRow, DateValue, FileValue, PropertyType, RelatedRow, RollupValue, SelectOption } from "./databases.js";
 import type { FormulaResult } from "./formula.js";
-import { dateTimeFormat, intlLocale, t } from "./i18n/index.js";
+import { dateTimeFormat, intlLocale, t, tIn, type Locale } from "./i18n/index.js";
 import { daysIntoWeek } from "./dates.js";
 
 // Kept here, not imported from databases.ts, which imports this module.
@@ -154,6 +145,10 @@ export interface ViewContext {
   people: Record<string, string>;
   related: Record<string, RelatedRow>;
   rollupTargets: Record<string, DatabaseProperty | null>;
+  /** Explicit account context for clients with multiple open accounts. */
+  locale?: Locale;
+  timeZone?: string;
+  weekStartsOn?: 0 | 1;
   /** The reader, for "me" in person filters. */
   me?: string | null;
 }
@@ -192,10 +187,11 @@ const pad = (n: number) => String(n).padStart(2, "0");
 const localDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 /** Day (YYYY-MM-DD, local time) of a stored date or timestamp. */
-function dayOf(iso: string): string {
+function dayOf(iso: string, timeZone?: string): string {
   if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso.slice(0, 10) : localDay(d);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return timeZone ? dayIn(d, timeZone) : localDay(d);
 }
 
 function shiftDay(days: number, months = 0, years = 0, now = new Date()): string {
@@ -203,7 +199,7 @@ function shiftDay(days: number, months = 0, years = 0, now = new Date()): string
   return localDay(d);
 }
 
-function resolveDate(value: string, now: Date): string {
+function resolveDate(value: string, now: Date, timeZone?: string): string {
   switch (value) {
     case "today":
       return shiftDay(0, 0, 0, now);
@@ -220,12 +216,12 @@ function resolveDate(value: string, now: Date): string {
     case "one_month_from_now":
       return shiftDay(0, 1, 0, now);
     default:
-      return dayOf(value);
+      return dayOf(value, timeZone);
   }
 }
 
 /** First and last day (YYYY-MM-DD) of a relative period. Weeks start on Monday. */
-export function relativePeriodBounds(value: unknown, now = new Date()): [string, string] | null {
+export function relativePeriodBounds(value: unknown, now = new Date(), weekStartsOn?: 0 | 1): [string, string] | null {
   const p = parseRelativePeriod(value);
   if (!p) return null;
   const today = shiftDay(0, 0, 0, now);
@@ -237,7 +233,7 @@ export function relativePeriodBounds(value: unknown, now = new Date()): [string,
       case "day":
         return [today, today];
       case "week": {
-        const into = daysIntoWeek(now);
+        const into = weekStartsOn === undefined ? daysIntoWeek(now) : (now.getDay() + 7 - weekStartsOn) % 7;
         return [localDay(new Date(y, m, d - into)), localDay(new Date(y, m, d - into + 6))];
       }
       case "month":
@@ -328,9 +324,9 @@ function comparable(prop: DatabaseProperty, kind: FilterKind, row: DatabaseRow, 
       if (computed) return computed.kind !== "list" && computed.kind !== "error" && typeof computed.value === "number" ? computed.value : null;
       return typeof v === "number" ? v : null;
     case "date": {
-      if (computed) return computed.kind === "date" ? dayOf(computed.value) : null;
-      if (typeof v === "string") return dayOf(v);
-      return dayOf((v as DateValue).start);
+      if (computed) return computed.kind === "date" ? dayOf(computed.value, ctx.timeZone) : null;
+      if (typeof v === "string") return dayOf(v, ctx.timeZone);
+      return dayOf((v as DateValue).start, ctx.timeZone);
     }
     case "checkbox":
       if (computed) return computed.kind === "boolean" ? computed.value : false;
@@ -352,24 +348,24 @@ function comparable(prop: DatabaseProperty, kind: FilterKind, row: DatabaseRow, 
 }
 
 /** Whether a filter can be applied (the column exists, the operator fits it, a value is set when needed). */
-export function isActiveFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties" | "rows">): boolean {
+export function isActiveFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties" | "rows">, kind?: FilterKind): boolean {
   if (f.propertyId === PAGE_TYPE_FILTER_ID) {
     return FILTER_OPERATORS_BY_KIND.page_type.includes(f.operator) && typeof f.value === "string" && f.value.length > 0;
   }
   const prop = ctx.properties.find((p) => p.id === f.propertyId);
-  if (!prop || !FILTER_OPERATORS_BY_KIND[filterKind(prop, ctx)].includes(f.operator)) return false;
+  if (!prop || !FILTER_OPERATORS_BY_KIND[kind ?? filterKind(prop, ctx)].includes(f.operator)) return false;
   if (f.operator === "between") return !!parseDateRange(f.value);
   if (f.operator === "within") return !!parseRelativePeriod(f.value);
   return VALUELESS_OPERATORS.includes(f.operator) || (f.value !== null && f.value !== undefined && f.value !== "");
 }
 
-export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext, now = new Date()): boolean {
+export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext, now = new Date(), preparedKind?: FilterKind): boolean {
   if (f.propertyId === PAGE_TYPE_FILTER_ID) {
     const matches = (row.pageType ?? "document") === f.value;
     return f.operator === "is_not" ? !matches : matches;
   }
   const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
-  const kind = filterKind(prop, ctx);
+  const kind = preparedKind ?? filterKind(prop, ctx);
   const v = comparable(prop, kind, row, ctx);
   const empty = v === null || v === false;
   if (f.operator === "is_empty") return kind === "checkbox" ? v === false : empty;
@@ -420,16 +416,16 @@ export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext,
     case "date": {
       if (typeof v !== "string") return false;
       if (f.operator === "within") {
-        const b = relativePeriodBounds(target, now);
+        const b = relativePeriodBounds(target, now, ctx.weekStartsOn);
         return !!b && v >= b[0] && v <= b[1];
       }
       if (f.operator === "between") {
         const range = parseDateRange(target);
         if (!range) return true;
-        const [a, b] = range.map((d) => resolveDate(d, now)).sort() as [string, string];
+        const [a, b] = range.map((d) => resolveDate(d, now, ctx.timeZone)).sort() as [string, string];
         return v >= a && v <= b;
       }
-      const day = resolveDate(String(target), now);
+      const day = resolveDate(String(target), now, ctx.timeZone);
       switch (f.operator) {
         case "is":
           return v === day;
@@ -496,38 +492,70 @@ function sortKey(prop: DatabaseProperty, kind: FilterKind, row: DatabaseRow, ctx
   }
 }
 
-/** Rows of a view: filtered (simple filters, all of them, then the advanced filter), then sorted (empty values last). */
-export function applyView(
-  ctx: ViewContext,
-  config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[]; sorts?: ViewSort[] },
-  now = new Date(),
-): DatabaseRow[] {
-  const simple = (config.simpleFilters ?? []).filter((f) => isActiveFilter(f, ctx));
-  const filters = (config.filters ?? []).filter((f) => isActiveFilter(f, ctx));
-  let rows = ctx.rows;
-  if (simple.length) rows = rows.filter((r) => simple.every((f) => matchesFilter(r, f, ctx, now)));
-  if (filters.length) {
-    const any = config.filterMode === "or";
-    rows = rows.filter((r) => (any ? filters.some((f) => matchesFilter(r, f, ctx, now)) : filters.every((f) => matchesFilter(r, f, ctx, now))));
-  }
-  const sorts = (config.sorts ?? [])
-    .map((s) => ({ s, prop: ctx.properties.find((p) => p.id === s.propertyId) }))
-    .filter((x): x is { s: ViewSort; prop: DatabaseProperty } => !!x.prop);
-  if (!sorts.length) return rows;
-  const keyed = rows.map((row) => ({ row, keys: sorts.map(({ prop }) => sortKey(prop, filterKind(prop, ctx), row, ctx)) }));
-  keyed.sort((a, b) => {
-    for (let i = 0; i < sorts.length; i++) {
-      const x = a.keys[i]!;
-      const y = b.keys[i]!;
-      if (x === y) continue;
-      if (x === null) return 1;
-      if (y === null) return -1;
-      const c = typeof x === "number" && typeof y === "number" ? x - y : collator.compare(String(x), String(y));
-      if (c) return sorts[i]!.s.direction === "desc" ? -c : c;
-    }
-    return 0;
+type ViewOrderConfig = { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[]; sorts?: ViewSort[] };
+
+function compareText(a: string, b: string, locale: string) {
+  let comparator = collators.get(locale);
+  if (!comparator) collators.set(locale, (comparator = new Intl.Collator(locale, { numeric: true, sensitivity: "base" })));
+  return comparator.compare(a, b);
+}
+
+/** Prepare the same filter and sort predicates for a whole view or individual rows. */
+export function prepareView(ctx: ViewContext, config: ViewOrderConfig, now = new Date()) {
+  const properties = new Map(ctx.properties.map((p) => [p.id, p]));
+  const kinds = new Map<string, FilterKind>();
+  const kindOf = (id: string) => {
+    const property = properties.get(id);
+    if (!property) return;
+    if (!kinds.has(id)) kinds.set(id, filterKind(property, ctx));
+    return kinds.get(id);
+  };
+  const makeFilter = (f: ViewFilter) => {
+    const kind = kindOf(f.propertyId);
+    return isActiveFilter(f, ctx, kind) ? (r: DatabaseRow) => matchesFilter(r, f, ctx, now, kind) : undefined;
+  };
+  const simple = (config.simpleFilters ?? []).flatMap((f) => makeFilter(f) ?? []);
+  const filters = (config.filters ?? []).flatMap((f) => makeFilter(f) ?? []);
+  const sorts = (config.sorts ?? []).flatMap((s) => {
+    const prop = properties.get(s.propertyId);
+    return prop ? [{ prop, kind: kindOf(prop.id)!, direction: s.direction }] : [];
   });
-  return keyed.map((k) => k.row);
+  const locale = ctx.locale ? intlLocale(ctx.locale, null) : intlLocale();
+  if (ctx.timeZone) {
+    const [year, month, day] = dayIn(now, ctx.timeZone).split("-").map(Number) as [number, number, number];
+    now = new Date(year, month - 1, day);
+  }
+  return {
+    kinds,
+    hasFilters: simple.length > 0 || filters.length > 0,
+    hasSorts: sorts.length > 0,
+    includes: (r: DatabaseRow) =>
+      simple.every((f) => f(r)) && (!filters.length || (config.filterMode === "or" ? filters.some((f) => f(r)) : filters.every((f) => f(r)))),
+    keys: (row: DatabaseRow) => sorts.map(({ prop, kind }) => sortKey(prop, kind, row, ctx)),
+    compare(a: readonly (string | number | null)[], b: readonly (string | number | null)[]): number {
+      for (let i = 0; i < sorts.length; i++) {
+        const x = a[i]!;
+        const y = b[i]!;
+        if (x === y) continue;
+        if (x === null) return 1;
+        if (y === null) return -1;
+        const c = typeof x === "number" && typeof y === "number" ? x - y : compareText(String(x), String(y), locale);
+        if (c) return sorts[i]!.direction === "desc" ? -c : c;
+      }
+      return 0;
+    },
+  };
+}
+
+/** Rows of a view: filtered (simple filters, all of them, then the advanced filter), then sorted (empty values last). */
+export function applyView(ctx: ViewContext, config: ViewOrderConfig, now = new Date()): DatabaseRow[] {
+  const pipeline = prepareView(ctx, config, now);
+  const rows = pipeline.hasFilters ? ctx.rows.filter(pipeline.includes) : ctx.rows;
+  if (!pipeline.hasSorts) return rows;
+  return rows
+    .map((row) => ({ row, keys: pipeline.keys(row) }))
+    .sort((a, b) => pipeline.compare(a.keys, b.keys))
+    .map(({ row }) => row);
 }
 
 /** Types a view can be grouped by. */
@@ -548,16 +576,18 @@ export interface RowGroup {
   rows: DatabaseRow[];
 }
 
+const viewText = (ctx: ViewContext, key: Parameters<typeof t>[0], args?: Record<string, string>) => (ctx.locale ? tIn(ctx.locale, key, args) : t(key, args));
+
 const monthLabel = (d: Date) => dateTimeFormat({ month: "long", year: "numeric" }).format(d);
 
 /** Keys (and labels) of the groups a row belongs to; a row can be in several groups (multi-select, people). */
 function groupKeysOf(prop: DatabaseProperty, row: DatabaseRow, ctx: ViewContext): { key: string; label: string }[] {
   const v = rawValue(prop, row);
   if (v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length))
-    return prop.type === "checkbox" ? [{ key: "false", label: t("group.unchecked") }] : [];
+    return prop.type === "checkbox" ? [{ key: "false", label: viewText(ctx, "group.unchecked") }] : [];
   switch (prop.type) {
     case "checkbox":
-      return [{ key: String(v === true), label: v === true ? t("group.checked") : t("group.unchecked") }];
+      return [{ key: String(v === true), label: v === true ? viewText(ctx, "group.checked") : viewText(ctx, "group.unchecked") }];
     case "select":
     case "status":
     case "multi_select":
@@ -569,13 +599,20 @@ function groupKeysOf(prop: DatabaseProperty, row: DatabaseRow, ctx: ViewContext)
     case "last_edited_by":
       return (v as string[]).map((id) => ({ key: id, label: ctx.people[id] ?? "?" }));
     case "relation":
-      return (v as string[]).map((id) => ({ key: id, label: ctx.related[id]?.title || t("common.untitled") }));
+      return (v as string[]).map((id) => ({ key: id, label: ctx.related[id]?.title || viewText(ctx, "common.untitled") }));
     case "date":
     case "created_time":
     case "last_edited_time": {
-      const day = dayOf(typeof v === "string" ? v : (v as DateValue).start);
+      const day = dayOf(typeof v === "string" ? v : (v as DateValue).start, ctx.timeZone);
       const month = day.slice(0, 7);
-      return [{ key: month, label: monthLabel(new Date(`${month}-01T00:00:00`)) }];
+      return [
+        {
+          key: month,
+          label: ctx.locale
+            ? dateTimeFormat({ month: "long", year: "numeric" }, intlLocale(ctx.locale, null)).format(new Date(`${month}-01T00:00:00`))
+            : monthLabel(new Date(`${month}-01T00:00:00`)),
+        },
+      ];
     }
     case "number":
     case "currency":
@@ -595,13 +632,13 @@ function groupKeysOf(prop: DatabaseProperty, row: DatabaseRow, ctx: ViewContext)
  */
 export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: ViewContext, order?: string[] | null): RowGroup[] {
   const groups = new Map<string, RowGroup>();
-  const empty: RowGroup = { key: "", label: t("group.none", { name: prop.name.toLowerCase() }), rows: [] };
+  const empty: RowGroup = { key: "", label: viewText(ctx, "group.none", { name: prop.name.toLowerCase() }), rows: [] };
   if (hasOptions(prop.type)) {
     for (const o of orderedOptions(prop)) groups.set(o.id, { key: o.id, label: o.name, option: o, rows: [] });
   }
   if (prop.type === "checkbox") {
-    groups.set("true", { key: "true", label: t("group.checked"), rows: [] });
-    groups.set("false", { key: "false", label: t("group.unchecked"), rows: [] });
+    groups.set("true", { key: "true", label: viewText(ctx, "group.checked"), rows: [] });
+    groups.set("false", { key: "false", label: viewText(ctx, "group.unchecked"), rows: [] });
   }
   for (const row of rows) {
     const keys = groupKeysOf(prop, row, ctx);
@@ -616,7 +653,7 @@ export function groupRows(prop: DatabaseProperty, rows: DatabaseRow[], ctx: View
   if (DATE_TYPES.includes(prop.type)) list.sort((a, b) => (a.key < b.key ? -1 : 1));
   else if (NUMBER_TYPES.includes(prop.type)) list.sort((a, b) => Number(a.key) - Number(b.key));
   else if (!hasOptions(prop.type) && prop.type !== "checkbox")
-    list.sort((a, b) => collator.compare(a.label, b.label));
+    list.sort((a, b) => (ctx.locale ? compareText(a.label, b.label, intlLocale(ctx.locale, null)) : collator.compare(a.label, b.label)));
   if (prop.type !== "checkbox") list = [...list, empty];
   return orderGroups(list, order);
 }
@@ -689,7 +726,6 @@ function requiredFilters(ctx: Pick<ViewContext, "properties" | "rows">, config: 
   return config.filterMode !== "or" || advanced.length === 1 ? [...simple, ...advanced] : simple;
 }
 
-
 export function newRowValues(
   ctx: Pick<ViewContext, "properties" | "rows" | "me">,
   config: { filters?: ViewFilter[]; filterMode?: "and" | "or"; simpleFilters?: ViewFilter[] },
@@ -720,7 +756,10 @@ export function newRowValues(
       // A day the filter keeps: the one it names, or the first of its range.
       let day: string | null = null;
       if (op === "is" || op === "on_or_before" || op === "on_or_after") day = resolveDate(String(f.value), now);
-      else if (op === "between") day = parseDateRange(f.value)!.map((d) => resolveDate(d, now)).sort()[0]!;
+      else if (op === "between")
+        day = parseDateRange(f.value)!
+          .map((d) => resolveDate(d, now))
+          .sort()[0]!;
       else if (op === "within") day = relativePeriodBounds(f.value, now)![0];
       if (day) values[prop.id] = { start: day, end: null };
     }
@@ -787,7 +826,9 @@ export function shiftDate(value: string, days: number): string {
 
 /** Number of days from one YYYY-MM-DD day to another. */
 export function daysBetween(from: string, to: string): number {
-  return Math.round((Date.UTC(+to.slice(0, 4), +to.slice(5, 7) - 1, +to.slice(8, 10)) - Date.UTC(+from.slice(0, 4), +from.slice(5, 7) - 1, +from.slice(8, 10))) / 86400000);
+  return Math.round(
+    (Date.UTC(+to.slice(0, 4), +to.slice(5, 7) - 1, +to.slice(8, 10)) - Date.UTC(+from.slice(0, 4), +from.slice(5, 7) - 1, +from.slice(8, 10))) / 86400000,
+  );
 }
 
 export { localDay };

@@ -16,7 +16,7 @@ export type PageTree = {
 type FieldValue = MobileCommandTarget["fields"][string]["value"];
 type Fields = Record<string, FieldValue>;
 
-function receiptFields(entry: Entry): Fields | undefined {
+export function receiptFields(entry: Entry): Fields | undefined {
   const receipt = entry.receipt;
   if (!receipt || !entry.receipt_visible) return;
   const target = receipt.outcome === "applied" ? receipt.target : "current" in receipt ? receipt.current : undefined;
@@ -24,7 +24,7 @@ function receiptFields(entry: Entry): Fields | undefined {
   return Object.fromEntries(Object.entries(target.fields).map(([field, state]) => [field, state.value]));
 }
 
-function pendingFields(entry: Entry): Fields | undefined {
+export function pendingFields(entry: Entry): Fields | undefined {
   if (entry.state !== "queued" && entry.state !== "sent") return;
   const { command, effect } = entry;
   switch (command.type) {
@@ -192,6 +192,11 @@ export async function readLocalFields(replica: Replica, target: string): Promise
     const fields: Fields = {};
     for (const entry of entries) {
       if (targetId(entry.command) !== target) continue;
+      if (
+        (entry.command.type === "row.create" || entry.command.type === "row.setCells") &&
+        (entry.generation !== catalog.watermark.incarnation || entry.session !== catalog.session || catalog.reset)
+      )
+        continue;
       Object.assign(fields, receiptFields(entry), pendingFields(entry));
     }
     return fields;

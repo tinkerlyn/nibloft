@@ -1,0 +1,76 @@
+import type {
+  CalcResult,
+  CellValue,
+  DatabaseRow,
+  DatabaseViewInfo,
+  MobileDatabaseCursor,
+  MobileDatabaseFrame,
+  MobileDatabasePage,
+  RelatedRow,
+} from "../../reuse/database";
+
+export type DatabaseSelection = Readonly<
+  { databaseId: string } & ({ owner?: never; rowId?: never } | { owner: { pageId: string; blockId: string }; rowId?: never } | { owner?: never; rowId: string })
+>;
+
+export type DatabaseTransport = {
+  session(signal?: AbortSignal): Promise<string>;
+  page(
+    selection: DatabaseSelection,
+    mode: "projection" | "changes",
+    session: string,
+    cursor?: MobileDatabaseCursor,
+    signal?: AbortSignal,
+  ): Promise<MobileDatabasePage>;
+};
+
+export type DatabaseSchema = Extract<MobileDatabaseFrame, { type: "schema" }>;
+export type RowFrame = Extract<MobileDatabaseFrame, { type: "row" }>;
+export type CellMark = {
+  source: "server" | "missing";
+  partial: "unavailable" | "plugin-function" | "different-result" | "revision";
+  stale: boolean;
+};
+
+export type ViewRow = {
+  row: DatabaseRow;
+  marks: Record<string, CellMark>;
+  depth: number;
+  childCount: number;
+  context: boolean;
+};
+
+export type ViewGroup = { key: string; label: string; count: number };
+export type ViewSummary = { value: CalcResult | null; partial: boolean };
+export type ViewInfo = {
+  schema: DatabaseSchema;
+  view: DatabaseViewInfo | null;
+  views: readonly DatabaseViewInfo[];
+  ordering: "local" | "disabled";
+  evaluatedAt: number;
+  serverEvaluatedAt: number;
+  canCreate: boolean;
+  canEditCells: boolean;
+  canReorder: false;
+  count: number;
+  groups: ViewGroup[];
+  subGroups: ViewGroup[];
+  summaries: Record<string, ViewSummary>;
+  partial: boolean;
+};
+
+export type ViewWindow = {
+  info: ViewInfo;
+  rows: ViewRow[];
+  people: Record<string, string>;
+  related: Record<string, RelatedRow>;
+};
+
+export type ViewChange = {
+  /** null: reload the window. An array identifies rows with changed data or membership. */
+  rows: string[] | null;
+  layout: boolean;
+};
+
+export type CellEdits = { [propertyId: string]: CellValue };
+export type RowCreate = { id: string; title?: string; values?: CellEdits; after?: string | null; pageType?: "document" | "notebook" | "whiteboard" };

@@ -1,0 +1,475 @@
+import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, RelatedRow, ViewContext } from "../../reuse/database";
+import type { Commit, ReadTransaction, Replica, Task } from "../../storage";
+import { Queue } from "../../storage/transaction";
+import { targetId } from "../../sync/outbox";
+import { evaluateRows, readEvaluationContext, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
+import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type Fact } from "./layout";
+import { overlayRow, rowCommands, rowCreates, sameCell, type RowOverlay } from "./overlay";
+import { frameBodies, frameKey, layoutSelectionKey, manualRowIds, pageSize, readableProjection, rowLinks, type ProjectionState } from "./replica";
+import { reciprocalEdits, type Reciprocal } from "./reciprocal";
+import { framesTable } from "./purge";
+import { selectionKey } from "./selection";
+import type { CellMark, DatabaseSelection, ViewChange, ViewRow, ViewWindow } from "./types";
+
+type Notice = { rows: Set<string>; related: Set<string>; reset: boolean; overlays: boolean };
+const notice = (): Notice => ({ rows: new Set(), related: new Set(), reset: false, overlays: false });
+type RowFact = Fact & { derived: Record<string, CellValue>; marks: Record<string, CellMark>; references: string[]; clock: boolean };
+export type ViewWork = { evaluatedRows: number; filterRows: number; windowRows: number };
+export type ViewOptions = { viewId?: string; folded?: ReadonlySet<string>; weekStartsOn?: 0 | 1 };
+
+const MAX_WINDOW = 250;
+
+function spliceCreates(manual: string[], overlays: ReadonlyMap<string, RowOverlay>): string[] {
+  const ids = new Set(manual);
+  for (const { command } of rowCreates([...overlays.values()])) {
+    if (command.type !== "row.create" || ids.has(command.payload.id)) continue;
+    const { id, after } = command.payload;
+    const index = typeof after === "string" ? manual.indexOf(after) : -1;
+    manual.splice(after === null ? 0 : index < 0 ? manual.length : index + 1, 0, id);
+    ids.add(id);
+  }
+  return manual;
+}
+
+type ViewState = {
+  context: EvaluationContext;
+  view: DatabaseViewInfo | null;
+  layout: ViewLayout;
+  facts: Map<string, RowFact>;
+  references: Map<string, Set<string>>;
+  clockRows: Set<string>;
+  partialRows: Set<string>;
+  manual: string[];
+  position: Map<string, number>;
+  compactRows: DatabaseRow[];
+  links: Map<string, string | null>;
+  columns: Set<string>;
+  layoutInputs: ReadonlySet<string>;
+  overlay: Map<string, RowOverlay>;
+  reciprocal: Reciprocal;
+  rollupTargets: Record<string, DatabaseProperty | null>;
+  environment: ProjectionState["environment"];
+  at: number;
+};
+
+export class DatabaseView {
+  private readonly key: string;
+  private readonly queue = new Queue();
+  private readonly listeners = new Set<(notice: ViewChange) => void>();
+  private readonly unsubscribe: () => void;
+  private readonly folded: ReadonlySet<string>;
+  private readonly options: ViewOptions;
+  private pending = notice();
+  private state?: ViewState;
+  private closed = false;
+  private work: ViewWork = { evaluatedRows: 0, filterRows: 0, windowRows: 0 };
+
+  constructor(
+    private readonly replica: Replica,
+    readonly selection: DatabaseSelection,
+    options: ViewOptions,
+    private readonly clock: () => number,
+    private readonly account: string,
+    private readonly canRead: () => boolean,
+  ) {
+    this.key = selectionKey(selection);
+    this.folded = new Set(options.folded);
+    this.options = { ...options };
+    this.unsubscribe = replica.subscribe((commit) => this.committed(commit));
+  }
+
+  subscribe(listener: (notice: ViewChange) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  close(): void {
+    this.closed = true;
+    this.unsubscribe();
+    this.listeners.clear();
+    this.state = undefined;
+  }
+
+  /** Clock changes are explicit so a view and all its windows share one instant. */
+  clockChanged(): void {
+    const state = this.state;
+    if (!state) return;
+    if (hasDateFilter(state.view)) this.publish(null, true);
+    else if (state.clockRows.size) this.publish([...state.clockRows], this.layoutUsesComputed(state));
+  }
+
+  /** The most recent read's work counts, for diagnostics and regression tests. */
+  get lastWork(): ViewWork {
+    return { ...this.work };
+  }
+
+  private publish(rows: string[] | null, layout: boolean) {
+    for (const listener of this.listeners) listener({ rows, layout });
+  }
+
+  private layoutUsesComputed(state: ViewState): boolean {
+    return state.context.schema.properties.some(
+      (prop) => state.columns.has(prop.id) && ["formula", "rollup", "unique_id", "last_edited_time", "last_edited_by"].includes(prop.type),
+    );
+  }
+
+  private fieldsAffectLayout(state: ViewState, fields: string[]) {
+    return fields.some(
+      (field) =>
+        state.layoutInputs.has(field) ||
+        (field === "$title" && state.context.schema.properties.some((prop) => prop.type === "title" && state.layoutInputs.has(prop.id))),
+    );
+  }
+
+  private committed({ changes }: Commit): void {
+    let touched = false;
+    let layout = false;
+    let unknownRows = false;
+    const eventRows = new Set<string>();
+    const pending = this.pending;
+    const state = this.state;
+    for (const { table, key } of changes) {
+      if (table === "sync_recovery") {
+        pending.reset = touched = true;
+      } else if (table === "database_selections" && key === layoutSelectionKey(this.key)) {
+        pending.reset = touched = true;
+      } else if (table === "database_selections" && (!key || key === this.key)) {
+        touched = true;
+      } else if (table === framesTable) {
+        if (!key) {
+          pending.reset = touched = true;
+          continue;
+        }
+        const [scope, keys, structural, fields] = JSON.parse(key) as [string, string[], boolean?, Record<string, string[]>?];
+        if (scope === this.key) {
+          touched = true;
+          layout ||= !!structural;
+          if (!keys.length) pending.reset = true;
+        }
+        const [source, rowScope, ownerPage] = JSON.parse(scope) as [string, string | null, string | null];
+        for (const item of keys) {
+          const [kind, id, target] = item === "schema" ? ["schema"] : (JSON.parse(item) as [string, string, string?]);
+          if (scope === this.key && kind !== "row" && kind !== "relatedRow") pending.reset = true;
+          if (kind === "row" && id) {
+            if (scope === this.key) {
+              pending.rows.add(id);
+              eventRows.add(id);
+              layout ||= Boolean(state && (!fields?.[id] || this.fieldsAffectLayout(state, fields[id])));
+            }
+            if (!rowScope && !ownerPage) {
+              for (const reader of state?.references.get(relationRef(source, id)) ?? []) {
+                touched = true;
+                pending.rows.add(reader);
+                eventRows.add(reader);
+                layout ||= Boolean(state?.columns.size);
+              }
+            }
+          }
+          if (scope === this.key && kind === "relatedRow" && id && target) {
+            pending.related.add(item);
+            for (const reader of state?.references.get(relationRef(id, target)) ?? []) {
+              pending.rows.add(reader);
+              eventRows.add(reader);
+              layout ||= Boolean(state?.columns.size);
+            }
+          }
+        }
+      } else if (table === "sync_outbox" && key?.startsWith('["database-row",')) {
+        const [, database, row, fields] = JSON.parse(key) as [string, string, string, string[] | null];
+        if (database === this.selection.databaseId && (!this.selection.rowId || row === this.selection.rowId)) {
+          pending.overlays = touched = true;
+          eventRows.add(row);
+          layout ||=
+            !fields ||
+            Boolean(
+              state &&
+              (this.fieldsAffectLayout(state, fields) ||
+                state.context.schema.properties.some(
+                  (prop) => state.layoutInputs.has(prop.id) && (prop.type === "last_edited_time" || prop.type === "last_edited_by"),
+                )),
+            );
+        }
+        for (const id of state?.references.get(relationRef(database, row)) ?? []) {
+          touched = true;
+          pending.rows.add(id);
+          eventRows.add(id);
+          layout ||= Boolean(state?.columns.size);
+        }
+        if (
+          state?.context.schema.properties.some(
+            (prop) =>
+              prop.type === "relation" &&
+              prop.config.databaseId === database &&
+              prop.config.twinPropertyId &&
+              (!fields || fields.includes(prop.config.twinPropertyId)),
+          )
+        ) {
+          pending.overlays = touched = unknownRows = true;
+          layout ||= Boolean(state.columns.size);
+        }
+      }
+    }
+    if (touched) this.publish(pending.reset || unknownRows ? null : [...eventRows], pending.reset || layout);
+  }
+
+  read(offset = 0, limit = 100, group?: string): Promise<ViewWindow | undefined> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 0 || limit > MAX_WINDOW) {
+      return Promise.reject(new RangeError("Invalid database window."));
+    }
+    return this.readResult(offset, limit, group, undefined, (window) => window);
+  }
+
+  readRow(id: string): Promise<ViewRow | undefined> {
+    return this.readResult(0, 1, undefined, id, (window) => window?.rows[0]);
+  }
+
+  async indexOf(id: string, group?: string): Promise<number> {
+    return (await this.readResult(0, 0, group, undefined, (window) => (window ? this.state?.layout.indexOf(id, group) : undefined))) ?? -1;
+  }
+
+  private readResult<T>(offset: number, limit: number, group: string | undefined, rowId: string | undefined, result: (window?: ViewWindow) => T): Promise<T> {
+    return this.queue.add(async () => {
+      if (this.closed || !this.canRead() || this.replica.restoredFromBackup) return result();
+      const pending = this.pending;
+      this.pending = notice();
+      this.work = { evaluatedRows: 0, filterRows: 0, windowRows: 0 };
+      try {
+        return await this.replica.readSnapshot(
+          function* (this: DatabaseView, tx: ReadTransaction) {
+            return result(yield* this.readWindow(tx, pending, offset, limit, group, rowId));
+          }.bind(this),
+        );
+      } catch (error) {
+        this.state = undefined;
+        throw error;
+      }
+    });
+  }
+
+  private *readWindow(tx: ReadTransaction, changes: Notice, offset: number, limit: number, group?: string, rowId?: string): Task<ViewWindow | undefined> {
+    const projection = yield* readableProjection(tx, this.key);
+    if (!projection || this.closed || !this.canRead()) {
+      this.state = undefined;
+      return;
+    }
+    const environment = projection.environment!;
+    const at = this.clock();
+    if (!Number.isFinite(at)) throw new RangeError("Invalid database clock.");
+    let state = this.state;
+    const contextChanged =
+      state &&
+      (state.environment?.locale !== environment.locale ||
+        state.environment?.timeZone !== environment.timeZone ||
+        state.environment?.evaluatorRevision !== environment.evaluatorRevision ||
+        !sameCell(state.environment?.staleDependencies, environment.staleDependencies));
+    const reset = !state || changes.reset || contextChanged || state.environment?.watermark.incarnation !== environment.watermark.incarnation;
+    if (reset) {
+      const context = yield* readEvaluationContext(tx, this.key);
+      if (!context) return;
+      const view = this.options.viewId ? context.views.find((item) => item.id === this.options.viewId) : (context.views[0] ?? null);
+      if (view === undefined) {
+        this.state = undefined;
+        return;
+      }
+      const links = new Map((yield* rowLinks(tx, this.key)).map(({ id, after }) => [id, after]));
+      const columns = viewColumns(view, context.schema.properties);
+      state = {
+        context,
+        view,
+        layout: new ViewLayout(view),
+        facts: new Map(),
+        references: new Map(),
+        clockRows: new Set(),
+        partialRows: new Set(),
+        manual: [],
+        position: new Map(),
+        compactRows: [],
+        links,
+        columns,
+        layoutInputs: layoutInputs(columns, context.schema.properties),
+        overlay: new Map(),
+        reciprocal: new Map(),
+        rollupTargets: {},
+        environment,
+        at,
+      };
+      this.state = state;
+    }
+    const active = state!;
+    const { context } = active;
+    let rebuild = Boolean(reset);
+    if (reset || changes.overlays) {
+      const current = new Map(
+        (yield* rowCommands(tx, this.selection.databaseId, projection, this.selection.rowId ? [this.selection.rowId] : undefined)).map((overlay) => [
+          overlay.target,
+          overlay,
+        ]),
+      );
+      for (const id of new Set([...current.keys(), ...active.overlay.keys()])) {
+        if (!sameCell(current.get(id), active.overlay.get(id))) changes.rows.add(id);
+      }
+      rebuild ||= !sameCell(
+        rowCreates([...current.values()]).map((entry) => targetId(entry.command)),
+        rowCreates([...active.overlay.values()]).map((entry) => targetId(entry.command)),
+      );
+      active.overlay = current;
+    }
+    if (reset || changes.overlays || changes.rows.size) {
+      const twins = yield* reciprocalEdits(tx, projection, context.schema.properties, this.account);
+      for (const id of new Set([...twins.keys(), ...active.reciprocal.keys()])) {
+        if (!sameCell(twins.get(id), active.reciprocal.get(id))) changes.rows.add(id);
+      }
+      active.reciprocal = twins;
+    }
+    if (changes.related.size && !reset) {
+      const relatedFrames = yield* frameBodies(tx, this.key, [...changes.related]);
+      for (const item of changes.related) {
+        const [, , id] = JSON.parse(item) as [string, string, string];
+        delete context.related[id];
+      }
+      for (const frame of relatedFrames) if (frame.type === "relatedRow") context.related[frame.raw.id] = frame.label;
+      rebuild = true;
+    }
+    if (!reset && changes.rows.size) {
+      const ids = [...changes.rows].map((id) => frameKey("row", id));
+      const links = yield* tx.all<{ id: string; after: string | null }>(
+        "SELECT subject AS id, predecessor AS after FROM database_frames WHERE selection = ? AND key IN (SELECT value FROM json_each(?))",
+        [this.key, JSON.stringify(ids)],
+      );
+      const next = new Map(links.map(({ id, after }) => [id, after]));
+      for (const id of changes.rows) {
+        if (active.links.get(id) === next.get(id)) continue;
+        if (next.has(id)) active.links.set(id, next.get(id)!);
+        else active.links.delete(id);
+        rebuild = true;
+      }
+    }
+    if (rebuild) {
+      active.manual = spliceCreates(manualRowIds([...active.links].map(([id, after]) => ({ id, after }))), active.overlay);
+      active.position = new Map(active.manual.map((id, i) => [id, i]));
+      active.compactRows = active.manual.map((id) => active.facts.get(id)?.row) as DatabaseRow[];
+    }
+    if (active.at !== at) {
+      for (const id of active.clockRows) changes.rows.add(id);
+      rebuild ||= hasDateFilter(active.view);
+    }
+    const affected = reset ? active.manual : [...changes.rows];
+    const dirty = new Set<string>();
+    for (let i = 0; i < affected.length; i += pageSize) {
+      const ids = affected.slice(i, i + pageSize);
+      const result = yield* evaluateRows(tx, projection, this.selection, context, ids, active.overlay, active.reciprocal, at, this.account);
+      this.work.evaluatedRows += ids.length;
+      Object.assign(context.related, result.labels);
+      Object.assign(active.rollupTargets, result.rollupTargets);
+      const next = new Map(result.rows.map((row) => [row.frame.row.id, row]));
+      for (const id of ids) {
+        const previous = active.facts.get(id);
+        for (const ref of previous?.references ?? []) {
+          const readers = active.references.get(ref)!;
+          readers.delete(id);
+          if (!readers.size) active.references.delete(ref);
+        }
+        const evaluated = next.get(id);
+        const fact = evaluated && factOf(evaluated, active.columns, context.schema.properties);
+        if (changedFact(previous, fact) || evaluated?.labelsChanged) dirty.add(id);
+        if (!fact) {
+          active.facts.delete(id);
+          active.clockRows.delete(id);
+          active.partialRows.delete(id);
+          continue;
+        }
+        active.facts.set(id, fact);
+        const index = active.position.get(id);
+        if (index !== undefined) active.compactRows[index] = fact.row;
+        if (fact.clock) active.clockRows.add(id);
+        else active.clockRows.delete(id);
+        if (fact.partial.size) active.partialRows.add(id);
+        else active.partialRows.delete(id);
+        for (const ref of fact.references) {
+          let readers = active.references.get(ref);
+          if (!readers) active.references.set(ref, (readers = new Set()));
+          readers.add(id);
+        }
+      }
+    }
+    active.environment = environment;
+    active.at = at;
+    const ctx: ViewContext = {
+      properties: context.schema.properties,
+      rows: active.compactRows,
+      people: context.people,
+      related: context.related,
+      rollupTargets: active.rollupTargets,
+      me: this.account,
+      locale: environment.locale,
+      timeZone: environment.timeZone,
+      weekStartsOn: this.options.weekStartsOn,
+    };
+    this.work.filterRows = active.layout.update(ctx, active.manual, active.facts, dirty, at, rebuild);
+    const layout = active.layout.materialize(ctx, active.facts, this.folded);
+    const slots = rowId === undefined ? active.layout.window(layout, offset, limit, group) : active.facts.has(rowId) ? [active.layout.slotFor(rowId)] : [];
+    const raw = new Map(
+      (yield* frameBodies(
+        tx,
+        this.key,
+        slots.map(({ id }) => frameKey("row", id)),
+      )).flatMap((f) => (f.type === "row" ? [[f.row.id, f] as const] : [])),
+    );
+    this.work.windowRows = slots.length;
+    const rows = slots.map(({ id, depth, childCount, context: ancestor }) => {
+      const frame = overlayRow(ctx.properties, raw.get(id), active.overlay.get(id)?.entries ?? [], this.account)!;
+      const current = active.facts.get(id)!;
+      return { row: { ...frame.row, values: { ...frame.row.values, ...current.derived } }, marks: current.marks, depth, childCount, context: ancestor };
+    });
+    const editable = (context.schema.role === "full" || context.schema.role === "editor") && !context.schema.database?.locked;
+    const related: Record<string, RelatedRow> = Object.create(null);
+    const people: Record<string, string> = Object.create(null);
+    const windowRefs = new Set(rows.flatMap(({ row }) => active.facts.get(row.id)!.references));
+    for (const ref of windowRefs) {
+      const [, id] = JSON.parse(ref) as [string, string];
+      if (context.related[id]) related[id] = context.related[id];
+    }
+    for (const { row } of rows) {
+      for (const prop of ctx.properties) {
+        const values = row.values[prop.id];
+        if ((prop.type === "person" || prop.type === "created_by" || prop.type === "last_edited_by") && Array.isArray(values)) {
+          for (const id of values) if (typeof id === "string" && context.people[id]) people[id] = context.people[id];
+        }
+      }
+    }
+    return {
+      info: {
+        schema: context.schema,
+        view: active.view,
+        views: context.views,
+        ordering: active.layout.disabled ? "disabled" : "local",
+        evaluatedAt: active.at,
+        serverEvaluatedAt: environment.evaluatedAt,
+        canCreate: editable && !this.selection.rowId,
+        canEditCells: editable,
+        canReorder: false,
+        count: layout.count,
+        groups: layout.groups,
+        subGroups: layout.subGroups,
+        summaries: layout.summaries,
+        partial: Boolean(active.partialRows.size || environment.staleDependencies.length),
+      },
+      rows,
+      people,
+      related,
+    };
+  }
+}
+
+function factOf({ frame, marks, references, clock }: Evaluated, columns: ReadonlySet<string>, properties: DatabaseProperty[]): RowFact {
+  const values: DatabaseRow["values"] = {};
+  const derived: DatabaseRow["values"] = {};
+  for (const prop of properties) {
+    const value = frame.row.values[prop.id] ?? null;
+    if (columns.has(prop.id)) values[prop.id] = value;
+    if (prop.type === "formula" || prop.type === "rollup" || prop.type === "relation" || marks[prop.id]) derived[prop.id] = value;
+  }
+  return { row: { ...frame.row, values }, derived, marks, partial: new Set(Object.keys(marks)), references, clock };
+}

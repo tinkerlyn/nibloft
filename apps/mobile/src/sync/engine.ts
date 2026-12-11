@@ -268,9 +268,15 @@ export class SyncEngine {
     return enqueue(this.replica, this.services, { ...draft, base, dependsOn: [] }, entry.effect, observation, id);
   }
 
-  enqueue(command: CommandDraft, effect: LocalEffect = {}, context?: CommandContext, project?: (tx: WriteTransaction, id: string) => Task<void>) {
+  enqueue(
+    command: CommandDraft,
+    effect: LocalEffect = {},
+    context?: CommandContext,
+    project?: (tx: WriteTransaction, id: string) => Task<void>,
+    guard?: (tx: WriteTransaction) => Task<void>,
+  ) {
     if (this.frozen) return Promise.reject(new Error("Finish account recovery before editing."));
-    return enqueue(this.replica, this.services, command, effect, context, undefined, project);
+    return enqueue(this.replica, this.services, command, effect, context, undefined, project, guard);
   }
 
   async revisions(id: string) {

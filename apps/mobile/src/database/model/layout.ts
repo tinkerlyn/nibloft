@@ -1,0 +1,234 @@
+import {
+  calcFunctionsFor,
+  computeCalc,
+  filterKind,
+  formulaCalcInput,
+  formulaReferences,
+  parseFormula,
+  groupRows,
+  nestRows,
+  prepareView,
+  rollupCalcInput,
+  subItemProps,
+  type CellValue,
+  type DatabaseProperty,
+  type DatabaseRow,
+  type DatabaseViewInfo,
+  type FilterKind,
+  type ViewContext,
+} from "../../reuse/database";
+import { sameCell } from "./overlay";
+import type { ViewGroup, ViewSummary } from "./types";
+
+export type Fact = { row: DatabaseRow; partial: Set<string> };
+type Slot = { id: string; depth: number; context: boolean; childCount: number };
+type Keys = ReturnType<ReturnType<typeof prepareView>["keys"]>;
+export type Layout = {
+  entries: Slot[] | null;
+  count: number;
+  groups: ViewGroup[];
+  subGroups: ViewGroup[];
+  groupRows: Map<string, Slot[]>;
+  summaries: Record<string, ViewSummary>;
+};
+
+export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseProperty[]): Set<string> {
+  const config = view?.config ?? {};
+  const sub = subItemProps(properties);
+  return new Set([
+    ...(config.simpleFilters ?? []).map((f) => f.propertyId),
+    ...(config.filters ?? []).map((f) => f.propertyId),
+    ...(config.sorts ?? []).map((s) => s.propertyId),
+    ...Object.keys(config.calculations ?? {}),
+    ...[config.groupBy, config.subGroupBy, sub?.parent.id].flatMap((key) => (key ? [key] : [])),
+  ]);
+}
+
+export function layoutInputs(columns: ReadonlySet<string>, properties: DatabaseProperty[]): ReadonlySet<string> {
+  const inputs = new Set(columns);
+  const byId = new Map(properties.map((property) => [property.id, property]));
+  const byName = new Map(properties.map((property) => [property.name, property.id]));
+  for (const id of inputs) {
+    const property = byId.get(id);
+    if (property?.type === "rollup" && property.config.relationPropertyId) inputs.add(property.config.relationPropertyId);
+    if (property?.type === "formula" && property.config.expression) {
+      // The evaluator handles expression errors and opaque server functions.
+      try {
+        for (const name of formulaReferences(parseFormula(property.config.expression))) {
+          const dependency = byName.get(name);
+          if (dependency) inputs.add(dependency);
+        }
+      } catch {
+        // An opaque sort is disabled until the evaluator has its inputs.
+      }
+    }
+  }
+  return inputs;
+}
+
+export function changedFact(previous: Fact | undefined, current: Fact | undefined): boolean {
+  if (!previous || !current) return previous !== current;
+  const a = previous.row;
+  const b = current.row;
+  return a.title !== b.title || a.pageType !== b.pageType || !sameCell(a.values, b.values) || !sameCell([...previous.partial], [...current.partial]);
+}
+
+const flat = (row: DatabaseRow): Slot => ({ id: row.id, depth: 0, context: false, childCount: 0 });
+
+export class ViewLayout {
+  private order: string[] = [];
+  private readonly keys = new Map<string, Keys>();
+  private positions = new Map<string, number>();
+  private pipeline?: ReturnType<typeof prepareView>;
+  private current?: Layout;
+  private blocked = new Set<string>();
+
+  constructor(private readonly view: DatabaseViewInfo | null) {}
+
+  get disabled() {
+    return this.blocked.size > 0;
+  }
+
+  update(ctx: ViewContext, manual: readonly string[], facts: ReadonlyMap<string, Fact>, dirty: ReadonlySet<string>, at: number, invalidate: boolean): number {
+    const config = this.view?.config ?? {};
+    const ordering = new Set([
+      ...(config.simpleFilters ?? []).map((f) => f.propertyId),
+      ...(config.filters ?? []).map((f) => f.propertyId),
+      ...(config.sorts ?? []).map((s) => s.propertyId),
+      ...[config.groupBy, config.subGroupBy].flatMap((p) => (p ? [p] : [])),
+    ]);
+    const wasDisabled = this.disabled;
+    if (invalidate) this.blocked.clear();
+    for (const id of invalidate ? manual : dirty) {
+      const row = facts.get(id);
+      if (row && [...row.partial].some((id) => ordering.has(id))) this.blocked.add(id);
+      else this.blocked.delete(id);
+    }
+    const kindChanged =
+      this.pipeline &&
+      [...this.pipeline.kinds].some(
+        ([id, kind]) =>
+          filterKind(
+            ctx.properties.find((p) => p.id === id)!,
+            ctx,
+          ) !== kind,
+      );
+    const rebuild = invalidate || !this.pipeline || wasDisabled !== this.disabled || kindChanged;
+    if (!rebuild && !dirty.size) return 0;
+    this.current = undefined;
+    if (rebuild) {
+      this.positions = new Map(manual.map((id, i) => [id, i]));
+      this.pipeline = prepareView(ctx, this.disabled ? {} : config, new Date(at));
+      this.order = [];
+      this.keys.clear();
+      for (const id of manual) {
+        const row = facts.get(id)!.row;
+        if (!this.pipeline.includes(row)) continue;
+        this.keys.set(id, this.pipeline.keys(row));
+        this.order.push(id);
+      }
+      this.order.sort((a, b) => this.compare(a, b));
+      return manual.length;
+    }
+    for (const id of dirty) {
+      const previous = this.keys.get(id);
+      if (previous) {
+        const index = this.insertionPoint(id);
+        if (this.order[index] === id) this.order.splice(index, 1);
+        this.keys.delete(id);
+      }
+      const row = facts.get(id)?.row;
+      if (!row || !this.pipeline!.includes(row)) continue;
+      this.keys.set(id, this.pipeline!.keys(row));
+      this.order.splice(this.insertionPoint(id), 0, id);
+    }
+    return dirty.size;
+  }
+
+  indexOf(id: string, group?: string): number {
+    if (group !== undefined) return this.current?.groupRows.get(group)?.findIndex((slot) => slot.id === id) ?? -1;
+    return this.current?.entries?.findIndex((slot) => slot.id === id) ?? this.order.indexOf(id);
+  }
+
+  slotFor(id: string): Slot {
+    return this.current?.entries?.find((slot) => slot.id === id) ?? { id, depth: 0, context: false, childCount: 0 };
+  }
+
+  window(layout: Layout, offset: number, limit: number, group?: string): Slot[] {
+    if (group !== undefined) return (layout.groupRows.get(group) ?? []).slice(offset, offset + limit);
+    return (
+      layout.entries?.slice(offset, offset + limit) ?? this.order.slice(offset, offset + limit).map((id) => ({ id, depth: 0, context: false, childCount: 0 }))
+    );
+  }
+
+  private compare(a: string, b: string): number {
+    return this.pipeline!.compare(this.keys.get(a)!, this.keys.get(b)!) || this.positions.get(a)! - this.positions.get(b)!;
+  }
+
+  private insertionPoint(id: string): number {
+    let low = 0;
+    let high = this.order.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (this.compare(this.order[mid]!, id) < 0) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
+  materialize(ctx: ViewContext, facts: ReadonlyMap<string, Fact>, folded: ReadonlySet<string>): Layout {
+    if (this.current) return this.current;
+    const config = this.view?.config ?? {};
+    const group = !this.disabled && ctx.properties.find((p) => p.id === config.groupBy);
+    const subGroup = !this.disabled && this.view?.type === "board" && ctx.properties.find((p) => p.id === config.subGroupBy);
+    const parent = subItemProps(ctx.properties)?.parent;
+    const nest = !group && parent && (!this.view || this.view.type === "table" || this.view.type === "list" || this.view.type === "timeline");
+    if (!group && !subGroup && !nest && !Object.keys(config.calculations ?? {}).length) {
+      this.current = { entries: null, count: this.order.length, groups: [], subGroups: [], groupRows: new Map(), summaries: {} };
+      return this.current;
+    }
+    const ordered = this.order.map((id) => facts.get(id)!.row);
+    const groups = group ? groupRows(group, ordered, ctx, config.groupOrder) : [];
+    const presentedGroups = this.view?.type === "board" ? groups : groups.filter(({ rows }) => rows.length > 0);
+    const subGroups = subGroup ? groupRows(subGroup, ordered, ctx, config.subGroupOrder) : [];
+    const nested = nest
+      ? nestRows(ordered, ctx.rows, parent.id, folded).map(({ row, depth, context, childCount }) => ({ id: row.id, depth, context, childCount }))
+      : undefined;
+    const summaries: Record<string, ViewSummary> = {};
+    for (const [id, fn] of Object.entries(config.calculations ?? {})) {
+      const prop = ctx.properties.find((p) => p.id === id);
+      if (!prop) continue;
+      const values = ordered.map((r): CellValue => (prop.type === "title" ? r.title : (r.values[id] ?? null)));
+      const arg = calculationInput(prop, values, ctx.rollupTargets[id]);
+      summaries[id] = {
+        value: calcFunctionsFor(arg.type).includes(fn) ? computeCalc(fn, arg.values, arg.type) : null,
+        partial: this.disabled || ordered.some((row) => facts.get(row.id)!.partial.has(id)),
+      };
+    }
+    const describe = ({ key, label, rows }: { key: string; label: string; rows: DatabaseRow[] }): ViewGroup => ({ key, label, count: rows.length });
+    this.current = {
+      entries: nested ?? null,
+      count: nested?.length ?? ordered.length,
+      groups: presentedGroups.map(describe),
+      subGroups: subGroups.map(describe),
+      groupRows: new Map(presentedGroups.map(({ key, rows }) => [key, rows.map(flat)])),
+      summaries,
+    };
+    return this.current;
+  }
+}
+
+function calculationInput(property: DatabaseProperty, values: CellValue[], target: DatabaseProperty | null | undefined) {
+  if (property.type === "rollup") return rollupCalcInput(values, target ?? null);
+  if (property.type === "formula") return formulaCalcInput(values);
+  return { values, type: property.type };
+}
+
+export const hasDateFilter = (view: DatabaseViewInfo | null, kinds?: ReadonlyMap<string, FilterKind>) =>
+  [...(view?.config.simpleFilters ?? []), ...(view?.config.filters ?? [])].some(
+    (f) =>
+      (f.operator === "within" ||
+        f.operator === "between" ||
+        (typeof f.value === "string" && /^(today|tomorrow|yesterday|one_(week|month)_(ago|from_now))$/.test(f.value))) &&
+      (!kinds || kinds.get(f.propertyId) === "date"),
+  );

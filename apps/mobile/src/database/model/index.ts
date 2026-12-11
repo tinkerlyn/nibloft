@@ -1,0 +1,254 @@
+import { COMPUTED_TYPES, valueSchema, type DatabaseProperty } from "../../reuse/database";
+import type { Replica, Task, WriteTransaction } from "../../storage";
+import type { SyncEngine } from "../../sync/engine";
+import type { CommandDraft, LocalEffect } from "../../sync/types";
+import { pending, rowCommands, sameCell } from "./overlay";
+import { DatabaseReplica, frameBodies, frameKey, readableProjection, type ProjectionState } from "./replica";
+import { selectionKey } from "./selection";
+import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RowCreate, RowFrame } from "./types";
+import { DatabaseView, type ViewOptions } from "./view";
+
+export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RowCreate, CellEdits } from "./types";
+export type { ViewOptions, ViewWork } from "./view";
+
+type Dependencies = {
+  accountId: string;
+  sync: Pick<SyncEngine, "enqueue" | "readNotSent">;
+  transport: DatabaseTransport;
+  now?: () => number;
+  canRead?: () => boolean;
+};
+
+function writable(schema: DatabaseSchema) {
+  return (schema.role === "full" || schema.role === "editor") && !schema.database?.locked;
+}
+
+function cleanValues(properties: DatabaseProperty[], input: CellEdits): CellEdits {
+  const values: CellEdits = {};
+  for (const [id, value] of Object.entries(input)) {
+    const prop = properties.find((p) => p.id === id);
+    if (!prop || COMPUTED_TYPES.includes(prop.type)) throw new Error("This property cannot be edited.");
+    const parsed = valueSchema(prop.type).parse(value);
+    if ((prop.type === "select" || prop.type === "status") && parsed !== null && !prop.config.options?.some((option) => option.id === parsed)) {
+      throw new Error("This option is no longer available.");
+    }
+    if (prop.type === "multi_select" && Array.isArray(parsed) && parsed.some((value) => !prop.config.options?.some((option) => option.id === value))) {
+      throw new Error("This option is no longer available.");
+    }
+    values[id] =
+      (parsed === "" && prop.type !== "title") || (Array.isArray(parsed) && !parsed.length)
+        ? null
+        : Array.isArray(parsed) && prop.type !== "file"
+          ? [...new Set(parsed as string[])]
+          : parsed;
+  }
+  return values;
+}
+
+/** One model per signed-in account. Consumers close the view handles they open. */
+export class DatabaseModel {
+  private readonly replica: Replica;
+  private readonly dependencies: Dependencies;
+  private readonly data: DatabaseReplica;
+  private readonly canRead: () => boolean;
+  private readonly views = new Set<DatabaseView>();
+  private readonly running = new Map<string, { controller: AbortController; result: ReturnType<DatabaseReplica["refresh"]> }>();
+  private instant: number | undefined;
+
+  constructor(replica: Replica, dependencies: Dependencies) {
+    this.replica = replica;
+    this.dependencies = dependencies;
+    this.data = new DatabaseReplica(replica, dependencies.transport);
+    this.canRead = () => dependencies.canRead?.() ?? true;
+  }
+
+  follow(selection: DatabaseSelection) {
+    return this.data.follow(selection);
+  }
+  unfollow(selection: DatabaseSelection) {
+    this.cancelRefresh(selection);
+    return this.data.unfollow(selection);
+  }
+
+  refresh(selection: DatabaseSelection) {
+    if (!this.canRead()) return Promise.resolve("superseded" as const);
+    const key = selectionKey(selection);
+    const running = this.running.get(key);
+    if (running) return running.result;
+    const controller = new AbortController();
+    const result = this.data.refresh(selection, controller.signal).finally(() => {
+      if (this.running.get(key)?.controller === controller) this.running.delete(key);
+    });
+    this.running.set(key, { controller, result });
+    return result;
+  }
+
+  cancelRefresh(selection: DatabaseSelection): void {
+    const key = selectionKey(selection);
+    this.running.get(key)?.controller.abort();
+    this.running.delete(key);
+  }
+
+  async refreshFollowed(): Promise<void> {
+    if (!this.canRead()) return;
+    const registrations = await this.replica.read<{ key: string }>("SELECT key FROM database_selections ORDER BY registration");
+    for (const { key } of registrations) {
+      const [databaseId, rowId, pageId, blockId] = JSON.parse(key) as [string, string | null, string | null, string | null];
+      try {
+        await this.refresh(rowId ? { databaseId, rowId } : pageId && blockId ? { databaseId, owner: { pageId, blockId } } : { databaseId });
+      } catch {
+        // This selection can retry on the next pass. It must not starve other followed pages.
+      }
+    }
+  }
+
+  openView(selection: DatabaseSelection, options: ViewOptions = {}) {
+    const view = new DatabaseView(
+      this.replica,
+      selection,
+      options,
+      () => (this.instant ??= (this.dependencies.now ?? Date.now)()),
+      this.dependencies.accountId,
+      this.canRead,
+    );
+    this.views.add(view);
+    return {
+      read: view.read.bind(view),
+      readRow: view.readRow.bind(view),
+      indexOf: view.indexOf.bind(view),
+      subscribe: view.subscribe.bind(view),
+      get lastWork() {
+        return view.lastWork;
+      },
+      close: () => {
+        view.close();
+        this.views.delete(view);
+      },
+    };
+  }
+
+  setClock(at = (this.dependencies.now ?? Date.now)()): void {
+    if (!Number.isFinite(at)) throw new RangeError("Invalid database clock.");
+    if (at === this.instant) return;
+    this.instant = at;
+    for (const view of this.views) view.clockChanged();
+  }
+
+  async readWriteFailures(selection: DatabaseSelection) {
+    if (!this.canRead()) return [];
+    const key = selectionKey(selection);
+    const items = (await this.dependencies.sync.readNotSent()).filter(
+      ({ command }) =>
+        (command.type === "row.create" || command.type === "row.setCells") &&
+        command.payload.databaseId === selection.databaseId &&
+        (!selection.rowId || command.payload.id === selection.rowId),
+    );
+    if (!items.length || !this.canRead() || this.replica.restoredFromBackup) return [];
+    const names = await this.replica.readSnapshot(function* (tx) {
+      if (!(yield* readableProjection(tx, key))) return new Map<string, string>();
+      const [schema] = yield* frameBodies(tx, key, ["schema"]);
+      return new Map(schema?.type === "schema" ? schema.properties.map(({ id, name }) => [id, name]) : []);
+    });
+    if (!this.canRead()) return [];
+    return items.map((item) => ({
+      ...item,
+      propertyNames: Object.fromEntries(
+        Object.keys(item.values).flatMap((field) => {
+          const name = field.startsWith("p:") && names.get(field.slice(2));
+          return name ? [[field, name]] : [];
+        }),
+      ),
+    }));
+  }
+
+  async createRow(selection: DatabaseSelection, input: RowCreate): Promise<string> {
+    if (selection.rowId) throw new Error("Open the database to create a row.");
+    const { state, schema } = await this.writeInputs(selection, input.id);
+    const { id, title, pageType, after } = input;
+    const draft: CommandDraft = {
+      type: "row.create",
+      payload: { id, databaseId: selection.databaseId, title, pageType, after, values: cleanValues(schema.properties, input.values ?? {}) },
+      base: {},
+      dependsOn: [],
+    };
+    return this.submit(state, schema, draft);
+  }
+
+  async setCells(selection: DatabaseSelection, rowId: string, input: CellEdits): Promise<string> {
+    if (selection.rowId && selection.rowId !== rowId) throw new Error("This row is outside the database selection.");
+    const { state, schema, frame, entries } = await this.writeInputs(selection, rowId);
+    if (!frame && !entries.some(({ command }) => command.type === "row.create")) throw new Error("The row is unavailable offline.");
+    const values = cleanValues(schema.properties, input);
+    if (!Object.keys(values).length) throw new Error("Supply at least one cell to edit.");
+    const base: CommandDraft["base"] = {};
+    const dependsOn = new Set<string>();
+    const originals: NonNullable<LocalEffect["rowBase"]>["values"] = {};
+    const title = schema.properties.find((p) => p.type === "title");
+    for (const id of Object.keys(values)) {
+      const previous = entries.findLast(
+        ({ command, state }) =>
+          (state === "applied" || state === "queued" || state === "sent") &&
+          (command.type === "row.create" || (command.type === "row.setCells" && Object.hasOwn(command.payload.values, id))),
+      );
+      const field = "p:" + id;
+      if (previous) {
+        base[field] = { commandId: previous.id };
+        dependsOn.add(previous.id);
+      } else {
+        originals[field] = id === title?.id ? frame!.row.title : ((frame!.row.values[id] ?? null) as NonNullable<typeof originals>[string]);
+      }
+    }
+    const effect: LocalEffect =
+      frame && Object.keys(originals).length
+        ? {
+            rowBase: { createdAt: Date.parse(frame.row.createdAt), updatedAt: Date.parse(frame.row.updatedAt), values: originals },
+          }
+        : {};
+    const draft: CommandDraft = { type: "row.setCells", payload: { id: rowId, databaseId: selection.databaseId, values }, base, dependsOn: [...dependsOn] };
+    return this.submit(state, schema, draft, effect);
+  }
+
+  private writeInputs(selection: DatabaseSelection, id: string) {
+    const key = selectionKey(selection);
+    const { replica } = this;
+    if (!this.canRead() || replica.restoredFromBackup) throw new Error("The database is unavailable offline.");
+    return replica.readSnapshot(function* (tx) {
+      const state = yield* readableProjection(tx, key);
+      if (!state) throw new Error("The database is unavailable offline.");
+      const bodies = yield* frameBodies(tx, key, ["schema", frameKey("row", id)]);
+      const schema = bodies.find((frame): frame is DatabaseSchema => frame.type === "schema");
+      if (!schema || !writable(schema)) throw new Error("This database does not permit edits.");
+      const frame = bodies.find((frame): frame is RowFrame => frame.type === "row");
+      const [overlay] = yield* rowCommands(tx, selection.databaseId, state, [id]);
+      return { state, schema, frame, entries: overlay?.entries ?? [] };
+    });
+  }
+
+  private submit(state: ProjectionState, schema: DatabaseSchema, draft: CommandDraft, effect: LocalEffect = {}) {
+    const { canRead } = this;
+    const guard = function* (tx: WriteTransaction): Task<void> {
+      const current = yield* readableProjection(tx, state.key);
+      if (
+        !canRead() ||
+        !current ||
+        current.registration !== state.registration ||
+        current.fence !== state.fence ||
+        current.session !== state.session ||
+        current.generation !== state.generation
+      )
+        throw new Error("The database access changed.");
+      if (current.position !== state.position) {
+        const [live] = yield* frameBodies(tx, state.key, ["schema"]);
+        if (live?.type !== "schema" || !writable(live) || !sameCell(live.properties, schema.properties)) throw new Error("The database properties changed.");
+        if (draft.type === "row.setCells") {
+          const [frame] = yield* frameBodies(tx, state.key, [frameKey("row", draft.payload.id)]);
+          const [overlay] = yield* rowCommands(tx, draft.payload.databaseId, current, [draft.payload.id]);
+          if (frame?.type !== "row" && !overlay?.entries.some((entry) => entry.command.type === "row.create" && pending(entry))) {
+            throw new Error("The row is unavailable offline.");
+          }
+        }
+      }
+    };
+    return this.dependencies.sync.enqueue(draft, effect, { session: state.session!, generation: state.generation! }, undefined, guard);
+  }
+}

@@ -68,20 +68,26 @@ export interface MobileDatabasePage {
 }
 
 export function mobileDatabaseRows(frames: Iterable<MobileDatabaseFrame>): Extract<MobileDatabaseFrame, { type: "row" }>[] {
-  type RowFrame = Extract<MobileDatabaseFrame, { type: "row" }>;
-  const next = new Map<string | null, RowFrame>();
-  for (const frame of frames) {
-    if (frame.type !== "row") continue;
-    if (next.has(frame.after)) throw new Error("Invalid database row order.");
-    next.set(frame.after, frame);
+  return mobileDatabaseRowOrder(
+    Array.from(frames).filter((frame): frame is Extract<MobileDatabaseFrame, { type: "row" }> => frame.type === "row"),
+    ({ row }) => row.id,
+  );
+}
+
+/** Walk the same chain using only IDs and predecessors when full rows are on disk. */
+export function mobileDatabaseRowOrder<Row extends { after: string | null }>(rows: Iterable<Row>, idOf: (row: Row) => string): Row[] {
+  const next = new Map<string | null, Row>();
+  for (const row of rows) {
+    if (next.has(row.after)) throw new Error("Invalid database row order.");
+    next.set(row.after, row);
   }
-  const ordered: RowFrame[] = [];
+  const ordered: Row[] = [];
   let predecessor: string | null = null;
   while (next.has(predecessor)) {
-    const row: RowFrame = next.get(predecessor)!;
+    const row: Row = next.get(predecessor)!;
     ordered.push(row);
     next.delete(predecessor);
-    predecessor = row.row.id;
+    predecessor = idOf(row);
   }
   if (next.size) throw new Error("Invalid database row order.");
   return ordered;

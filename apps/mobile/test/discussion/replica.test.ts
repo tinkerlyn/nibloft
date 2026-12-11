@@ -1091,10 +1091,12 @@ it("updates a limited report at the same cursor", async () => {
   expect(await engine.personal!.readLimits()).toEqual(limited);
 });
 
-it.each([8, 11])("migrates a version %s replica with queued commands intact", async (version) => {
+it.each([200, 1100])("migrates a replica through migration %s with queued commands intact", async (migrationId) => {
   const root = await mkdtemp(join(tmpdir(), "nibloft-personal-upgrade-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const files = nodeFiles(root);
+  const version = replicaMigrations.findIndex((migration) => migration.id === migrationId) + 1;
+  expect(version).toBeGreaterThan(0);
   const old = await new ReplicaManager(nodeSql, files, replicaMigrations.slice(0, version)).open(testIdentity);
   expect(await old.read("SELECT max(version) AS version FROM replica_migrations")).toEqual([{ version }]);
   await old.write(function* (tx) {

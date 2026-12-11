@@ -2,6 +2,8 @@ import { CryptoDigestAlgorithm, digest, getRandomValues, randomUUID } from "expo
 import { AppState } from "react-native";
 import { AccountRecovery, type RecoveryIntent } from "../account/recovery/flow";
 import { fileJournal } from "../account/recovery/native";
+import { DatabaseModel } from "../database/model";
+import { databaseTransport } from "../database/model/wire";
 import { type AccountRecoveryReason } from "../connection/client";
 import { connection, onConnectionPathChanged, partitionId } from "../connection/runtime";
 import { accountKey, isReauthentication, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
@@ -19,6 +21,7 @@ replicaStorage.registerUnsentWork(pendingSyncWork);
 type Slot = {
   state?: ConnectionState;
   engine?: SyncEngine;
+  database?: DatabaseModel;
   recovery: Promise<AccountRecovery>;
   queue: Queue;
   timer?: ReturnType<typeof setTimeout>;
@@ -93,8 +96,20 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       digest: async (value) => new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new TextEncoder().encode(value))),
       randomBytes: (length) => getRandomValues(new Uint8Array(length)),
     });
+    const engine = slot.engine;
+    slot.database = new DatabaseModel(replica, {
+      accountId: identity.userId,
+      sync: engine,
+      transport: databaseTransport(connection, identity),
+      canRead: () => !slot.ending && slot.engine === engine,
+    });
   }
   return slot.engine;
+}
+
+export async function openAccountDatabaseModel(identity: AccountIdentity): Promise<DatabaseModel> {
+  await openAccountSync(identity);
+  return slotFor(identity).database!;
 }
 
 async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryReason) {
@@ -122,6 +137,7 @@ export async function recoveryAction(identity: AccountIdentity, action: (recover
     const intent = await recovery.getIntent();
     if (!intent) {
       slot.engine = undefined;
+      slot.database = undefined;
       slot.ending = false;
     }
     notice(identity, intent);
@@ -211,6 +227,7 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
           }
           if (await recovery.finish()) {
             slot.engine = undefined;
+            slot.database = undefined;
             slot.ending = false;
           }
         }
@@ -221,6 +238,10 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
       const engine = await openAccountSync(identity);
       const result = await (justSignedIn ? engine.signedIn() : engine.sync());
       if (slot.ending || !foreground) return;
+      if (result.phase === "idle") {
+        slot.database?.setClock();
+        void slot.database?.refreshFollowed().catch(() => undefined);
+      }
       if (result.phase === "retry") {
         const wait = Math.max(100, Math.min(2_147_483_647, result.retryAt - Date.now()));
         slot.timer = setTimeout(() => updateAccount(identity, slot.state ?? state), wait);

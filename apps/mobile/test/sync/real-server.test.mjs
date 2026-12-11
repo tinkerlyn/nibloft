@@ -9,6 +9,8 @@ import { AccountRecovery } from "../../src/account/recovery/flow";
 import { recoveryMessages } from "../../src/account/recovery/messages";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError, apiError } from "../../src/connection/errors";
+import { DatabaseModel } from "../../src/database/model";
+import { databaseTransport } from "../../src/database/model/wire";
 import { accountKey } from "../../src/connection/types";
 import { foregroundTimerAlerts } from "../../src/plugins/timer/core/alerts";
 import { defaults, initialState, MINUTE, skip, start, stop } from "../../src/plugins/timer/core/clock";
@@ -99,17 +101,17 @@ async function fixture() {
   function turn(ms = 60_000) {
     time += ms;
   }
-  async function signIn(cookie, server = instance) {
-    const pinned = server === instance ? profile : await client.connectServer(server.issuer);
-    const { handle, authorizeUrl } = await client.beginAuthorization(pinned, { redirectUri: "https://nibloft.com/ipad/callback" });
-    return client.completeAuthorization(handle, await server.approve(authorizeUrl, cookie));
+  async function signIn(cookie, server = instance, connection = client) {
+    const pinned = server === instance && connection === client ? profile : await connection.connectServer(server.issuer);
+    const { handle, authorizeUrl } = await connection.beginAuthorization(pinned, { redirectUri: "https://nibloft.com/ipad/callback" });
+    return connection.completeAuthorization(handle, await server.approve(authorizeUrl, cookie));
   }
-  async function open(identity, existing) {
-    const manager = existing ?? new ReplicaManager(nodeSql, nodeFiles(root));
+  async function open(identity, existing, connection = client, directory = root) {
+    const manager = existing ?? new ReplicaManager(nodeSql, nodeFiles(directory));
     if (!existing) manager.registerUnsentWork(pendingSyncWork);
     const replica = await manager.open(replicaIdentity(identity));
     cleanup.push(() => replica.close());
-    const transport = connectionTransport(client, identity);
+    const transport = connectionTransport(connection, identity);
     const engine = SyncEngine.open(replica, {
       transport: { ...transport, changes: (input, session) => transport.changes({ ...input, limit: 1 }, session) },
       digest: async (value) => createHash("sha256").update(value).digest(),
@@ -119,8 +121,33 @@ async function fixture() {
     });
     return { replica, engine, transport, manager };
   }
+  async function secondDevice() {
+    let secondCatalog = { profiles: [], accounts: [] };
+    const credentials = new Map();
+    const connection = new ConnectionClient({
+      ...deps,
+      vault: {
+        loadCatalog: async () => structuredClone(secondCatalog),
+        saveCatalog: async (value) => {
+          secondCatalog = structuredClone(value);
+        },
+        loadRevocations: async () => [],
+        saveRevocations: async () => {},
+        read: async (key) => structuredClone(credentials.get(key) ?? null),
+        write: async (key, value) => {
+          credentials.set(key, structuredClone(value));
+        },
+        remove: async (key) => {
+          credentials.delete(key);
+        },
+      },
+    });
+    const identity = await signIn(instance.cookie, instance, connection);
+    return { ...(await open(identity, undefined, connection, join(root, "second-device"))), connection, identity };
+  }
   return {
     browser,
+    secondDevice,
     client,
     setCatalogUnavailable: (value) => {
       catalogUnavailable = value;
@@ -735,6 +762,91 @@ it("accepts only known reset reasons and keeps five matching recovery catalogues
   }
 });
 
+it("keeps the database edit through a lost reply and catalog pull, then shows concurrent browser values", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const workspaceId = await f.browser.personalWorkspace();
+  const { database } = ok(await f.browser.post("/api/databases", { workspaceId, parentId: null, title: "Offline numbers" }));
+  const db = "/api/databases/" + database.id;
+  const { property: amount } = ok(await f.browser.post(db + "/properties", { name: "Amount", type: "number" }));
+  const { property: double } = ok(
+    await f.browser.post(db + "/properties", {
+      name: "Double",
+      type: "formula",
+      config: { expression: 'prop("Amount") * 2' },
+    }),
+  );
+  const { row } = ok(await f.browser.post(db + "/rows", { title: "Original", values: { [amount.id]: 2 } }));
+  const { engine, replica } = await f.open(identity);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+
+  const model = new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
+  const selected = { databaseId: database.id };
+  await model.follow(selected);
+  expect(await model.refresh(selected)).toBe("current");
+  const view = model.openView(selected);
+  cleanup.push(async () => view.close());
+  const read = async () => (await view.read(0, 10)).rows[0].row.values;
+  expect((await read())[amount.id]).toBe(2);
+
+  const first = await model.setCells(selected, row.id, { [amount.id]: 8 });
+  expect((await read())[double.id]).toEqual({ kind: "number", value: 16 });
+  f.dropReply();
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  f.turn(1_000);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.calls).toHaveLength(2);
+  expect(f.calls[1]).toEqual(f.calls[0]);
+  expect(JSON.parse(f.calls[0].request).commands[0].id).toBe(first);
+  expect(await engine.readLocalFields(row.id)).toEqual({ ["p:" + amount.id]: 8 });
+  expect((await read())[amount.id]).toBe(8);
+  expect(ok(await f.browser.get(db)).database.rows[0].values[amount.id]).toBe(8);
+  await model.refresh(selected);
+  expect(await engine.readLocalFields(row.id)).toEqual({});
+  expect(await read()).toEqual(ok(await f.browser.get(db)).database.rows[0].values);
+
+  const second = await f.secondDevice();
+  expect(await second.engine.sync()).toEqual({ phase: "idle" });
+  const otherModel = new DatabaseModel(second.replica, {
+    accountId: second.identity.userId,
+    sync: second.engine,
+    transport: databaseTransport(second.connection, second.identity),
+  });
+  await otherModel.follow(selected);
+  await otherModel.refresh(selected);
+  const title = database.properties.find((p) => p.type === "title");
+  await model.setCells(selected, row.id, { [amount.id]: 11 });
+  await otherModel.setCells(selected, row.id, { [title.id]: "Edited on the second iPad" });
+  expect((await read())[amount.id]).toBe(11);
+  ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [amount.id]: 14 } }));
+  expect(await second.engine.sync()).toEqual({ phase: "idle" });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await model.readWriteFailures(selected)).toMatchObject([{ reason: "conflicted", propertyNames: { ["p:" + amount.id]: "Amount" } }]);
+  expect((await read())[amount.id]).toBe(14);
+  await model.refresh(selected);
+  expect(await read()).toEqual(ok(await f.browser.get(db)).database.rows[0].values);
+  expect((await read())[title.id]).toBe("Edited on the second iPad");
+  await otherModel.refresh(selected);
+  const otherView = otherModel.openView(selected);
+  expect((await otherView.read()).rows[0].row.values).toEqual(await read());
+  otherView.close();
+
+  await model.setCells(selected, row.id, { [amount.id]: 22 });
+  ok(await f.browser.patch("/api/pages/" + row.id, { locked: true }));
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await model.readWriteFailures(selected)).toMatchObject([{ reason: "conflicted" }, { reason: "locked" }]);
+  expect((await read())[amount.id]).toBe(14);
+
+  const created = randomUUID();
+  await model.createRow(selected, { id: created, title: "Offline row", after: null, values: { [amount.id]: 5 } });
+  expect((await view.read(0, 1)).rows[0].row).toMatchObject({ id: created, values: { [double.id]: { kind: "number", value: 10 } } });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  await model.refresh(selected);
+  const browserRows = ok(await f.browser.get(db)).database.rows;
+  expect(browserRows[0].id).toBe(created);
+  expect((await view.read(0, 2)).rows.map(({ row }) => row.values)).toEqual(browserRows.map(({ values }) => values));
+}, 20_000);
+
 const timerRoute = "/api/plugins/timer/state";
 
 async function openTimer(f, identity, services = {}, existing) {
@@ -1158,3 +1270,97 @@ it("sends pause as a server-accepted idle state and resumes the retained clock",
   expect(ok(await f.browser.get(timerRoute)).state).toMatchObject({ status: "running", phaseElapsed: 5421, runningSince: now, rev: 3 });
   expect(f.timerCalls.map(({ response }) => JSON.parse(response).outcomes[0].outcome)).toEqual(["applied", "applied", "applied"]);
 }, 25_000);
+
+it.each(["pull-first", "send-first"])(
+  "keeps a queued database edit through an unrelated grant change (%s)",
+  async (order) => {
+    const f = await fixture();
+    const { browser } = f;
+    const editor = await inviteUser(f.instance.app, browser, { name: "Editor", email: "editor@example.test", password: "editor-password" });
+    const userId = ok(await editor.get("/api/auth/me")).user.id;
+    const workspaceId = ok(await browser.post("/api/workspaces", { name: "Source" })).workspace.id;
+    const other = ok(await browser.post("/api/workspaces", { name: "Related" })).workspace.id;
+    ok(await browser.put("/api/workspaces/" + workspaceId + "/members", { userId, role: "editor" }));
+    const db = ok(await browser.post("/api/databases", { workspaceId, parentId: null, title: "Work" })).database;
+    const related = ok(await browser.post("/api/databases", { workspaceId: other, parentId: null, title: "Other" })).database;
+    const route = "/api/databases/" + db.id;
+    const amount = ok(await browser.post(route + "/properties", { name: "Amount", type: "number" })).property;
+    ok(await browser.post(route + "/properties", { name: "Related", type: "relation", config: { databaseId: related.id } }));
+    const row = ok(await browser.post(route + "/rows", { values: { [amount.id]: 1 } })).row;
+    const identity = await f.signIn(editor.cookie);
+    const { engine, replica } = await f.open(identity);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    const model = new DatabaseModel(replica, { accountId: userId, sync: engine, transport: databaseTransport(f.client, identity) });
+    const selected = { databaseId: db.id };
+    await model.follow(selected);
+    expect(await model.refresh(selected)).toBe("current");
+    await model.setCells(selected, row.id, { [amount.id]: 7 });
+    const base = [{ base_values: JSON.stringify({ ["p:" + amount.id]: 1 }) }];
+    expect(await replica.read("SELECT base_values FROM sync_outbox")).toEqual(base);
+
+    ok(await browser.put("/api/workspaces/" + other + "/members", { userId, role: "viewer" }));
+    if (order === "pull-first") {
+      expect(await model.refresh(selected)).toBe("current");
+      expect(await replica.read("SELECT base_values FROM sync_outbox")).toEqual(base);
+    }
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(await model.refresh(selected)).toBe("current");
+    expect(await model.readWriteFailures(selected)).toEqual([]);
+    expect(ok(await browser.get(route)).database.rows[0].values[amount.id]).toBe(7);
+  },
+  30_000,
+);
+
+it.each(["guest editor", "guest viewer", "member"])(
+  "keeps write permissions consistent for a %s",
+  async (role) => {
+    const f = await fixture();
+    const { browser } = f;
+    const workspaceId = ok(await browser.post("/api/workspaces", { name: "Team" })).workspace.id;
+    const { database } = ok(await browser.post("/api/databases", { workspaceId, parentId: null, title: "Shared rows" }));
+    const route = "/api/databases/" + database.id;
+    const amount = ok(await browser.post(route + "/properties", { name: "Amount", type: "number" })).property;
+    const row = ok(await browser.post(route + "/rows", { values: { [amount.id]: 1 } })).row;
+    ok(await browser.post(route + "/rows", { title: "Not shared" }));
+    let reader;
+    if (role === "member") {
+      reader = await inviteUser(f.instance.app, browser, { name: "Member", email: "member@example.test", password: "member-password" });
+      const userId = ok(await reader.get("/api/auth/me")).user.id;
+      ok(await browser.put("/api/workspaces/" + workspaceId + "/members", { userId, role: "editor" }));
+    } else {
+      const roleName = role.split(" ")[1];
+      const email = roleName + "@guest.test";
+      const grant = ok(await browser.post("/api/pages/" + row.id + "/guests", { email, role: roleName }));
+      reader = new Client(f.instance.app);
+      ok(await reader.post("/api/invitations/" + grant.url.split("/invite/")[1] + "/accept", { name: "Guest", email, password: "guest-password" }));
+    }
+    const identity = await f.signIn(reader.cookie);
+    const { engine, replica } = await f.open(identity);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    const model = new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
+    const databaseSelection = { databaseId: database.id };
+    const selected = role === "member" ? databaseSelection : { ...databaseSelection, rowId: row.id };
+    await model.follow(selected);
+    expect(await model.refresh(selected)).toBe("current");
+    const view = model.openView(selected);
+    cleanup.push(async () => view.close());
+    expect((await view.read()).info.canEditCells).toBe(role !== "guest viewer");
+    if (role === "guest viewer") {
+      await expect(model.setCells(selected, row.id, { [amount.id]: 5 })).rejects.toThrow("does not permit edits");
+      expect((await reader.patch(route + "/rows/" + row.id, { values: { [amount.id]: 6 } })).statusCode).toBe(404);
+    } else {
+      await model.setCells(selected, row.id, { [amount.id]: 5 });
+      if (role === "guest editor") {
+        const expected = await replica.read("SELECT base_values FROM sync_outbox");
+        await model.follow(databaseSelection);
+        expect(await model.refresh(databaseSelection)).toBe("unavailable");
+        expect(await replica.read("SELECT base_values FROM sync_outbox")).toEqual(expected);
+        expect((await view.readRow(row.id)).row.values[amount.id]).toBe(5);
+      }
+      expect(await engine.sync()).toEqual({ phase: "idle" });
+      expect(await model.readWriteFailures(selected)).toEqual([]);
+      expect(ok(await browser.get(route + "/rows/" + row.id)).row.values[amount.id]).toBe(5);
+    }
+  },
+  30_000,
+);

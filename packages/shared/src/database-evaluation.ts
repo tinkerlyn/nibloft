@@ -53,6 +53,8 @@ export interface DatabaseEvaluationInput<Row extends EvaluationRow = EvaluationR
   properties: readonly DatabaseProperty[];
   rows: readonly Row[];
   relatedDatabase: (id: string) => EvaluationInput<EvaluationRelatedDatabase>;
+  /** A windowed adapter can supply labels visible elsewhere in the same projection. */
+  visibleRelationLabel?: (id: string) => EvaluationInput<string>;
 }
 
 /** Keep this revision stable for the listed row edits. Bump it to invalidate related schema, access or
@@ -433,6 +435,23 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
   let unavailableLabels: Set<string> | undefined;
   let incompleteMembership = false;
   function labelOf(id: string, read?: ReadCell): string {
+    if (read) {
+      read(input.databaseId);
+      for (const relation of relations) {
+        read(input.databaseId, undefined, relation.id);
+        const databaseId = relation.config.databaseId;
+        if (!databaseId) continue;
+        read(databaseId, id);
+        const target = related(relation);
+        const title = target.kind === "available" && target.value.properties.find((p) => p.type === "title");
+        if (title) read(databaseId, id, title.id);
+      }
+    }
+    if (input.visibleRelationLabel) {
+      const label = input.visibleRelationLabel(id);
+      if (label.kind === "unavailable") throw new UnavailableCell();
+      return label.kind === "available" ? label.value : "";
+    }
     if (!visibleLabels) {
       visibleLabels = new Map();
       for (const relation of relations) {
@@ -448,18 +467,6 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
             if (entry.kind === "unavailable") (unavailableLabels ??= new Set()).add(id);
           }
         }
-      }
-    }
-    if (read) {
-      read(input.databaseId);
-      for (const relation of relations) {
-        read(input.databaseId, undefined, relation.id);
-        const databaseId = relation.config.databaseId;
-        if (!databaseId) continue;
-        read(databaseId, id);
-        const target = related(relation);
-        const title = target.kind === "available" && target.value.properties.find((p) => p.type === "title");
-        if (title) read(databaseId, id, title.id);
       }
     }
     const title = visibleLabels.get(id);
@@ -643,7 +650,8 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
       result.values[prop.id] = value;
       if (!server) setIncomplete(result, prop.id, issue);
     }
-    if (formulas.ordered.length) fillFormulas(input.databaseId, row, formulas, ctx, result, relationPages, server?.columns ?? (cached ? affected : undefined), record, !!server);
+    if (formulas.ordered.length)
+      fillFormulas(input.databaseId, row, formulas, ctx, result, relationPages, server?.columns ?? (cached ? affected : undefined), record, !!server);
     if (result.incomplete && !Object.keys(result.incomplete).length) delete result.incomplete;
     if (!server) rows.set(row.id, result);
   }

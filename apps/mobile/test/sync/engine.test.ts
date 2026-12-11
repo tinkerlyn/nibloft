@@ -407,6 +407,15 @@ describe("sync journal", () => {
       probes++;
       return revisions(...args);
     };
+    f.outcomes((command) =>
+      command.type === "row.setCells"
+        ? {
+            id: command.id,
+            outcome: "applied",
+            target: { id: command.payload.id, revision, fields: { "p:x": { revision, value: Number(command.payload.values.x) } } },
+          }
+        : undefined,
+    );
     const id = randomUUID();
     for (let i = 0; i < 53; i++)
       await engine.enqueue({
@@ -418,10 +427,10 @@ describe("sync journal", () => {
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect(probes).toBe(1);
     expect(f.submissions.map((body) => JSON.parse(body).length)).toEqual([50, 3]);
-    expect(await engine.readLocalFields(id)).toEqual({});
+    expect(await engine.readLocalFields(id)).toEqual({ "p:x": 52 });
   });
 
-  it("ends a conflicted row's receipt overlay at the next pull while preserving its review record", async () => {
+  it("keeps a conflicted row's server value through a catalog pull", async () => {
     const f = await fixture();
     const { engine } = await f.open();
     await engine.sync();
@@ -446,7 +455,7 @@ describe("sync journal", () => {
     f.changes();
     f.advance(1000);
     expect(await engine.sync()).toEqual({ phase: "idle" });
-    expect(await engine.readLocalFields(row)).toEqual({});
+    expect(await engine.readLocalFields(row)).toEqual({ "p:status": "Server value" });
     expect(await engine.readNotSent()).toMatchObject([{ reason: "conflicted" }]);
   });
 

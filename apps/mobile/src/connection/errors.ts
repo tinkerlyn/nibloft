@@ -54,6 +54,7 @@ const catalogReasons = {
   catalog_snapshot_only: ["catalog_too_large", "projection_budget"],
   personal_reset: ["generation_changed", "batch_unavailable", "access_changed"],
   commands_reset: ["incarnation_changed"],
+  database_projection_reset: ["generation_changed", "projection_unavailable", "grants_changed", "cursor_ahead"],
 } as const;
 
 type CatalogReason = (typeof catalogReasons)[keyof typeof catalogReasons][number];
