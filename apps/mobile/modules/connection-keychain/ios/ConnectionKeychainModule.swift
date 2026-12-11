@@ -10,6 +10,7 @@ public final class ConnectionKeychainModule: Module {
   private let http = ConnectionHTTP()
   private let owner = UUID()
   private var picker: AccountFilePicker?
+  private var importPicker: ImportFilePicker?
   private var monitor: NWPathMonitor?
 
   private static func downloadPath(_ path: NWPath?) -> [String: Bool] {
@@ -21,7 +22,15 @@ public final class ConnectionKeychainModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("ConnectionKeychain")
-    Events("connectionPathChanged")
+    Events("connectionPathChanged", "importUploadProgress")
+    View(ImportSheetBar.self) {
+      Events("onClose", "onPrimary")
+      Prop("title") { (view: ImportSheetBar, value: String) in view.setTitle(value) }
+      Prop("closeLabel") { (view: ImportSheetBar, value: String) in view.setClose(value) }
+      Prop("primaryLabel") { (view: ImportSheetBar, value: String) in view.setPrimary(value) }
+      Prop("primaryEnabled") { (view: ImportSheetBar, value: Bool) in view.setPrimaryEnabled(value) }
+    }
+
     OnStartObserving("connectionPathChanged") {
       Self.queue.async {
         guard self.monitor == nil else { return }
@@ -111,7 +120,7 @@ public final class ConnectionKeychainModule: Module {
 
     AsyncFunction("pickAccountFile") { (mimeTypes: [String], promise: Promise) in
       let types = mimeTypes.compactMap { UTType(mimeType: $0) }
-      guard !types.isEmpty, self.picker == nil, let presenter = self.appContext?.utilities?.currentViewController() else {
+      guard !types.isEmpty, self.picker == nil, self.importPicker == nil, let presenter = self.appContext?.utilities?.currentViewController() else {
         promise.resolve(["error": "invalid_request"])
         return
       }
@@ -124,6 +133,61 @@ public final class ConnectionKeychainModule: Module {
       controller.delegate = picker
       presenter.present(controller, animated: true)
     }.runOnQueue(.main)
+
+    AsyncFunction("pickImportFiles") { (directory: String, extensions: [String], maxFiles: Int, limit: Int, promise: Promise) in
+      var types = extensions.compactMap { UTType(filenameExtension: $0) }
+      if maxFiles > 1 { types.append(.image) }
+      else { types.append(.plainText) }
+      guard !types.isEmpty, self.importPicker == nil, self.picker == nil,
+        let presenter = self.appContext?.utilities?.currentViewController() else {
+        promise.resolve(["error": "pickFailed"])
+        return
+      }
+      let picker = ImportFilePicker(directory: directory, limit: limit, maxFiles: maxFiles, extensions: extensions) { [weak self] result in
+        self?.importPicker = nil
+        promise.resolve(result)
+      }
+      self.importPicker = picker
+      let controller = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
+      controller.allowsMultipleSelection = maxFiles > 1
+      controller.delegate = picker
+      presenter.present(controller, animated: true)
+    }.runOnQueue(.main)
+
+    AsyncFunction("readImportCsv") { (directory: String, limit: Int, size: Int, hash: String) -> [String: String] in
+      do { return ["csv": try ImportMultipart.readCsv(directory: directory, limit: limit, size: size, hash: hash)] }
+      catch { return ["error": "import_copy_changed"] }
+    }
+
+    AsyncFunction("prepareImport") { (directory: String, workspace: String, parent: String?, files: [[String: String]], limit: Int) -> [String: String] in
+      do {
+        let (upload, contentType) = try ImportMultipart.build(directory: directory, workspace: workspace, parent: parent, files: files, limit: limit)
+        return ["path": upload.path, "contentType": contentType]
+      } catch ImportMultipart.Failure.changedCopy {
+        return ["error": "import_copy_changed"]
+      } catch ImportMultipart.Failure.diskFull {
+        return ["error": "import_disk_full"]
+      } catch {
+        return ["error": "import_stage_failed"]
+      }
+    }
+
+    AsyncFunction("requestImport") { (id: String, url: String, headers: [String: String], path: String, contentType: String,
+                                      timeoutMs: Double, promise: Promise) in
+      guard (1 ... 900_000).contains(timeoutMs),
+        var request = ConnectionHTTP.request(url, method: "POST", headers: headers, body: nil, timeoutMs: timeoutMs) else {
+        promise.resolve(["error": "invalid_request", "delivery": "unsent"])
+        return
+      }
+      request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+      let upload = URL(fileURLWithPath: path)
+      self.http.start(id: id, request: request, limit: 8 * 1024 * 1024, upload: upload, progress: { [weak self] percent in
+        self?.sendEvent("importUploadProgress", ["id": id, "percent": percent])
+      }) { result in
+        try? FileManager.default.removeItem(at: upload)
+        promise.resolve(result)
+      }
+    }
 
     AsyncFunction("cancelRequest") { (id: String) in self.http.cancel(id) }
   }

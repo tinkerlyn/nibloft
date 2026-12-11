@@ -1,11 +1,11 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Button, Modal, Text, View, useColorScheme } from "react-native";
+import { Alert, Button, Modal, Text, View, useColorScheme } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, space, typography } from "../../design/tokens";
 import { ExpiredAccountSignIn } from "../../auth/mobileAuth";
 import { connection } from "../../connection/runtime";
 import { accountKey } from "../../connection/types";
-import { currentLocale } from "../../reuse/i18n";
+import { currentLocale, t } from "../../reuse/i18n";
 import { getRecoverySnapshot, recoveryAction, startAccountSync, subscribeRecovery } from "../../sync/native";
 import { isDeletionSheetPresented, presentRecoveredDeletion, startDeletionRecovery, subscribeDeletionSheet } from "../deletion/native";
 import type { AccountRecovery } from "./flow";
@@ -51,12 +51,18 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
             identity={notice.identity}
             signOutTitle={copy.signOut}
             signOutDisabled={busy}
-            onSignOut={() =>
-              run(async (flow) => {
-                await connection.signOut(notice.identity);
-                await flow.finish();
-              })
-            }
+            onSignOut={() => {
+              const end = () =>
+                run(async (flow) => {
+                  await connection.signOut(notice.identity);
+                  await flow.finish();
+                });
+              if (!notice.unfinishedImports) return end();
+              Alert.alert(copy.signOut, t("mobileImport.discardOnAccountEnd", { count: notice.unfinishedImports }), [
+                { text: copy.cancel, style: "cancel" },
+                { text: copy.signOut, style: "destructive", onPress: end },
+              ]);
+            }}
           />
         </Modal>
       ) : (
@@ -83,6 +89,9 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
               <Text style={{ color: colors.labelSecondary[scheme] }}>
                 {notice.identity.issuer} · {notice.identity.userId}
               </Text>
+              {!!notice.unfinishedImports && (
+                <Text style={{ color: colors.labelSecondary[scheme] }}>{t("mobileImport.discardOnAccountEnd", { count: notice.unfinishedImports })}</Text>
+              )}
               {failed && (
                 <Text accessibilityRole="alert" style={{ color: colors.labelPrimary[scheme] }}>
                   {copy.failed}
@@ -98,7 +107,19 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
                   <Button
                     title={copy.export}
                     disabled={busy}
-                    onPress={() => run((flow) => flow.export(shareWork, (count) => copy.summary + " (" + count + ")"))}
+                    onPress={() =>
+                      run((flow) =>
+                        flow.export(
+                          shareWork,
+                          (count) =>
+                            copy.summary +
+                            " (" +
+                            count +
+                            ")" +
+                            (notice.unfinishedImports ? "\n" + t("mobileImport.discardOnAccountEnd", { count: notice.unfinishedImports }) : ""),
+                        ),
+                      )
+                    }
                   />
                   <Button title={copy.discard} color="#b42318" disabled={busy} onPress={() => run((flow) => flow.confirmation(true))} />
                   <Button title={copy.later} disabled={busy} onPress={() => run((flow) => flow.decideLater())} />

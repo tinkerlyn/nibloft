@@ -11,6 +11,7 @@ import { record } from "../../connection/errors";
 import { NotificationSettings } from "../../notifications/NotificationSettings";
 import { OfflineSettings } from "../../downloads/OfflineSettings";
 import { colors, layout, space } from "../../design/tokens";
+import { AccountImport } from "../../import/AccountImport";
 import { AccountSecurity } from "../../security/AccountSecurity";
 import { supportsSecurity } from "../../security/api";
 import { AccountDeletionRow } from "../deletion/AccountDeletionRow";
@@ -262,6 +263,7 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
           </View>
         ))}
       </SettingsGroup>
+      <AccountImport />
       {discovered && supportsSecurity(discovered.profile.descriptor.operations) ? (
         <AccountSecurity
           identity={identity}

@@ -69,6 +69,7 @@ export class ConnectionError extends Error {
     readonly code: ConnectionErrorCode,
     readonly details: {
       status?: number;
+      importLimitMessage?: string;
       target?: string;
       instanceId?: string;
       retryAfterMs?: number;
@@ -128,6 +129,7 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
   const knownForStatus = status === 429 || status >= 500 ? undefined : known;
   return new ConnectionError(knownForStatus ?? fallback, {
     status,
+    ...(status === 413 && (error === "too_large" || error === "file_too_large") && { importLimitMessage: displayText(message, 512) }),
     ...(actionClass && { actionClass }),
     ...(wireCode === "session_revoked" &&
       resetReason === "account_deleted" &&

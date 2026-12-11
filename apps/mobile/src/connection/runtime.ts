@@ -1,5 +1,6 @@
 import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync, getRandomValues } from "expo-crypto";
 import { connectionKeychain } from "../../modules/connection-keychain";
+import { nibloftCore } from "../../modules/nibloft-core";
 import type { AssetTransport } from "./assets";
 import { decodeCatalog } from "./catalog";
 import { ConnectionClient } from "./client";
@@ -82,6 +83,35 @@ export const nativeWireTransport: WireTransport = (request) => {
 
 const assetTransport: AssetTransport = async (request) => {
   const { url, headers, timeoutMs, asset } = request;
+  if (asset.kind === "import") {
+    const { directory, workspaceId, parentId, files, limit, dispatch } = asset.upload;
+    const nativeFiles = files.map(({ name, size, hash }) => ({ name, size: String(size), hash: hash ?? "" }));
+    const prepared = await connectionKeychain.prepareImport(directory, workspaceId, parentId, nativeFiles, limit).catch(() => {
+      throw new ConnectionError("storage", { delivery: "unsent" });
+    });
+    if ("error" in prepared) throw new ConnectionError("storage", { delivery: "unsent", serverCode: prepared.error });
+    const { path, contentType } = prepared;
+    let listener: { remove(): void } | undefined;
+    let started = false;
+    try {
+      await dispatch();
+      assertActive(request.signal);
+      return await nativeRequest<WireResponse>(request, (id) => {
+        if (asset.upload.progress) {
+          listener = connectionKeychain.addListener("importUploadProgress", (event) => {
+            if (event.id === id) asset.upload.progress?.(event.percent);
+          });
+        }
+        started = true;
+        return connectionKeychain.requestImport(id, url, headers, path, contentType, timeoutMs);
+      });
+    } finally {
+      listener?.remove();
+      // The upload task removes its body on completion, including cancellation.
+      // Also remove it if the signal was already aborted before the native call.
+      if (!started || request.signal?.aborted) await nibloftCore.replicaRemove(path).catch(() => undefined);
+    }
+  }
   if (asset.kind === "multipart") {
     const { file, fields = {} } = asset.upload;
     return nativeRequest<WireResponse>(request, (id) => connectionKeychain.requestMultipart(id, url, headers, file, fields, timeoutMs));

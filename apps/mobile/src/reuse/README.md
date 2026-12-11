@@ -11,6 +11,7 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | `personal` | `@nibloft/shared` personal replica and command schemas, comment types and mention text | Personal replica and page discussion |
 | `sharing` | `@nibloft/shared` page roles, page and group grant contracts, guest invitation validation | Private page sharing (A05a) |
 | `sidebar` | `@nibloft/shared` sidebar keys, space permissions and page-type rules shared with the web | Sidebar layout and row menus (R03) |
+| `fileImport` | `@nibloft/shared` supported document extensions and file-job types | File import (A06a) |
 | `surface` | `@nibloft/surface` portable codec, geometry, base64, order and request/response contracts | Notebook and Whiteboard sync, storage and PencilKit conversion (C05, R01) |
 | `document` | Reserved for `@nibloft/document-model` | Native Document binding (C04) |
 
@@ -24,3 +25,5 @@ The ESLint config checks direct imports, re-exports, literal dynamic imports, `r
 - `isomorphic-webcrypto` would bring in lib0's legacy React Native entry. Use the existing Expo Crypto shim.
 
 The graph also checks for one React, React Native and Yjs package root, one Yjs runtime entry and the native lib0 shim. The production entry excludes the portable runtime test graph. [Runtime compatibility and corpus registration](../../docs/runtime-compatibility.md)
+
+The import CSV preview adapts the parser, column matching and type inference from `apps/server/src/import.ts` and `apps/server/src/databases.ts`. The real-server fixtures compare that preview with the browser importer.

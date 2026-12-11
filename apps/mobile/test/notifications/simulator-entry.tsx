@@ -138,6 +138,7 @@ async function prepareFixture() {
       return { status: 200, notModified: false, data: { session: { id: sessionId }, user: { id: identity.userId } } as T };
     },
     readAssetChunk: offline,
+    postStagedImport: offline,
     requestPush: async (_method, path, body) => {
       const expected = body && (JSON.parse(body) as { installationId?: string; eventHandle?: string });
       const related = expected && expected.installationId === installationId;

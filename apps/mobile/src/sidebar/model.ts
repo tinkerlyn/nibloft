@@ -59,6 +59,7 @@ export function pageActions(options: {
   t: Translate;
   commands: boolean;
   creatable: readonly string[];
+  imports?: readonly RowAction[];
 }): RowAction[] {
   const { page, variant, editable, t } = options;
   const unavailable = t("mobileSidebar.commandUnavailable");
@@ -69,6 +70,7 @@ export function pageActions(options: {
     { id: "open", title: t("mobileSidebar.open") },
     { id: "side", title: t("split.openToSide") },
     { id: "copy", title: t("page.copyLink"), group: 1 },
+    ...(options.imports ?? []),
   ];
   if (canReadShares(page.role)) actions.push({ id: "share", title: t("share.button"), group: 1 });
   if (variant !== "space" || !editable) return actions;
@@ -98,6 +100,7 @@ export type SidebarOptions = {
   commands: boolean;
   creatable: readonly string[];
   hidden?: readonly string[];
+  importActions?: { spaces: ReadonlyMap<string, RowAction[]>; pages: ReadonlyMap<string, RowAction[]> };
 };
 
 export function buildSidebar(options: SidebarOptions): SidebarModel {
@@ -135,10 +138,20 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
   ) {
     const kind = variant === "favorite" ? "favorite" : "page";
     const id = variant === "favorite" ? "favorite:" + page.id : "page:" + page.id;
-    const menuKey = `${variant}:${editable}:${page.role}:${hasDocumentBody(page)}`;
+    const imports = options.importActions?.pages.get(page.id);
+    const importKey = imports?.map(({ id }) => id).join(",") ?? "";
+    const menuKey = `${variant}:${editable}:${page.role}:${hasDocumentBody(page)}:${importKey}`;
     let actions = menus.get(menuKey);
     if (!actions) {
-      actions = pageActions({ page, variant, editable, t, commands: options.commands, creatable: options.creatable });
+      actions = pageActions({
+        imports,
+        page,
+        variant,
+        editable,
+        t,
+        commands: options.commands,
+        creatable: options.creatable,
+      });
       menus.set(menuKey, actions);
     }
     const drag = actions.some(({ id, reason }) => id === "move" && !reason);
@@ -223,6 +236,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     if (space.kind === "shared") actions.unshift({ id: "spaceSettings", title: t("workspace.settings") });
     if (editable && options.creatable.length)
       actions.push({ id: "spaceNew", title: t("page.new"), reason: options.commands ? undefined : t("mobileSidebar.commandUnavailable") });
+    actions.push(...(options.importActions?.spaces.get(space.id) ?? []));
     if (!section(id, space.name, space.kind === "personal" ? "person" : "person.2", { icon: space.icon, actions, workspaceId: space.id, drop: editable }))
       continue;
     if (roots.length) forest(roots, "space", id, editable);

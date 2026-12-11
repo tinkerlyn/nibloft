@@ -29,6 +29,10 @@ import {
   typography,
 } from "../design/tokens";
 import { useDiscussionInspector } from "../discussion/DiscussionInspector";
+import { ImportSheet, type ImportEntry } from "../import/ImportSheet";
+import { countUnfinishedImports } from "../import/native";
+import { importActions } from "../import/entries";
+import { useImports } from "../import/useImports";
 import { hasDocumentBody } from "../reuse/sidebar";
 import type { PageFrame } from "../sync/types";
 import { nativePageId } from "../sync/native";
@@ -69,6 +73,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const { scheme, t } = useAccountPresentation();
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
+  const imports = useImports(account, server, replica);
+  const [importEntry, setImportEntry] = useState<ImportEntry>();
+  const importMenus = useMemo(() => importActions(imports.files, imports.csv, !imports.online, t), [imports.files, imports.csv, imports.online, t]);
   const { snapshot: timer, controller: timerController } = useTimer();
   const [timerOpen, setTimerOpen] = useState(false);
   const [timerHeight, setTimerHeight] = useState(0);
@@ -175,6 +182,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     () =>
       buildSidebar({
         tree: replica.tree,
+        importActions: importMenus,
         t,
         open: opened,
         closed,
@@ -193,7 +201,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         creatable: types,
         hidden,
       }),
-    [replica.tree, t, opened, closed, guest, replica.profile, account.displayName, replica.avatar, server, status, timer.enabled, commands, types, hidden],
+    [replica.tree, t, opened, closed, guest, replica.profile, account.displayName, replica.avatar, server, status, timer.enabled, commands, types, hidden, importMenus],
   );
   const rows = useMemo(() => new Map(model.rows.map((row) => [row.id, row])), [model]);
   useEffect(() => {
@@ -232,16 +240,24 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       if (target.id === "account") return openAccount();
       if (target.id === "offline") return openOffline();
       if (target.id === "logout") {
-        Alert.alert(t("auth.logout"), t("offline.confirmSignOut"), [
-          { text: t("common.cancel"), style: "cancel" },
-          {
-            text: t("auth.logout"),
-            style: "destructive",
-            onPress: () => {
-              void connection.signOut(account.identity).catch(editError);
-            },
-          },
-        ]);
+        void countUnfinishedImports(account.identity)
+          .then((count) =>
+            Alert.alert(
+              t("auth.logout"),
+              [t("offline.confirmSignOut"), count ? t("mobileImport.discardOnAccountEnd", { count }) : undefined].filter(Boolean).join("\n\n"),
+              [
+                { text: t("common.cancel"), style: "cancel" },
+                {
+                  text: t("auth.logout"),
+                  style: "destructive",
+                  onPress: () => {
+                    void connection.signOut(account.identity).catch(editError);
+                  },
+                },
+              ],
+            ),
+          )
+          .catch(editError);
         return;
       }
     }
@@ -476,6 +492,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
   }
 
+  function openImport(action: string, workspaceId?: string, parentId?: string) {
+    if (!imports.online) return;
+    const available = parentId ? importMenus.pages.get(parentId) : workspaceId && importMenus.spaces.get(workspaceId);
+    if (!available || !available.some(({ id }) => id === action)) return;
+    setImportEntry({ mode: action === "importCsv" ? "csv" : "files", workspaceId, parentId });
+  }
+
   function navigateEvent(event: ShellEvent) {
     const { action } = event;
     if (action === "renameCancel") return setRenameId(undefined);
@@ -527,6 +550,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (action.startsWith("breadcrumb:")) return go({ type: "page", id: action.slice(11) });
     if (action.startsWith("title:")) {
       if (!page) return;
+      if (action === "title:importFiles" || action === "title:importCsv") return openImport(action.slice(6), page.workspaceId, page.id);
       const row = rows.get("page:" + page.id);
       if (row && action === "title:rename" && !sidebarVisible) setSidebar(true);
       if (row) navigateEvent({ action: action.slice(6), row: row.id });
@@ -545,6 +569,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (row) {
       if (action === "toggle") return toggle(row);
       if (action === "open" && row.target) return go(row.target, event.keepFocus);
+      if (action === "importFiles" || action === "importCsv") {
+        const parent = row.target?.type === "page" ? catalog.pages.get(row.target.id) : undefined;
+        return openImport(action, parent?.workspaceId ?? row.workspaceId, parent?.id);
+      }
       if (action === "spaceSettings") return go({ type: "destination", id: row.id });
       if (action === "spaceNew" && row.workspaceId) return beginCreate({ workspaceId: row.workspaceId, parentId: null });
       const source = row.target?.type === "page" ? catalog.pages.get(row.target.id) : undefined;
@@ -685,6 +713,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     focus,
     scheme,
     titleActions: [
+      ...((page && importMenus.pages.get(page.id)) ?? []).map((item) => ({ ...item, id: "title:" + item.id })),
       ...(crumbs?.ancestors.map(({ id, title }) => ({ id: "breadcrumb:" + id, title })) ?? []),
       ...(pageRow?.actions.filter(({ id }) => ["rename", "copy", "move"].includes(id)).map((item) => ({ ...item, id: "title:" + item.id })) ?? []),
     ],
@@ -944,6 +973,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           <TimerWidget onOpen={() => setTimerOpen(true)} />
         </View>
       </NativeShell>
+      {importEntry && imports.files.length > 0 && (
+        <ImportSheet entry={importEntry} identity={account.identity} imports={imports} close={() => setImportEntry(undefined)} />
+      )}
       <TimerSheet open={timerOpen} onClose={() => setTimerOpen(false)} />
       {!timerOpen && <TimerFeedback />}
       {sharingPage && canReadShares(sharingPage.role) && replica.engine && (

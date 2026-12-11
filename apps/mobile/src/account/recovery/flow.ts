@@ -14,6 +14,7 @@ export type RecoveryIntent = {
   personalScrubbed?: true;
   deferred?: true;
   expiredSession?: string | null;
+  unfinishedImports?: number;
 };
 
 export interface RecoveryJournal {
@@ -33,7 +34,7 @@ export class AccountRecovery {
     return this.journal.load();
   }
 
-  async begin(reason: AccountRecoveryReason, replica?: Replica): Promise<void> {
+  async begin(reason: AccountRecoveryReason, replica?: Replica, unfinishedImports = 0): Promise<void> {
     const existing = await this.journal.load();
     const routine = isReauthentication(reason);
     let intent = existing;
@@ -42,6 +43,9 @@ export class AccountRecovery {
     } else if (!existing || (existing.phase === "reauth" && !routine) || (reason === "account_deleted_recovered" && existing.reason === "account_deleted")) {
       const session = routine && replica ? (await replica.readSnapshot(readCatalogState))?.session : undefined;
       intent = routine ? { reason, phase: "reauth", expiredSession: session ?? null } : { reason, phase: "purge" };
+    }
+    if (unfinishedImports || existing?.unfinishedImports) {
+      intent = { ...intent!, unfinishedImports: Math.max(unfinishedImports, existing?.unfinishedImports ?? 0) };
     }
     await this.journal.save(intent!);
     if (replica) {

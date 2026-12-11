@@ -1,0 +1,116 @@
+import { randomUUID } from "expo-crypto";
+import { connectionKeychain } from "../../modules/connection-keychain";
+import { ConnectionError } from "../connection/errors";
+import { connection, partitionId } from "../connection/runtime";
+import { accountKey, type AccountIdentity } from "../connection/types";
+import { FILE_IMPORT_PAGE_EXTENSIONS } from "../reuse/fileImport";
+import { expoReplicaFiles } from "../storage/expo";
+import { child } from "../storage/layout";
+import type { SyncEngine } from "../sync";
+import { importApi } from "./api";
+import { maxCsvBytes, readCsv } from "./csv";
+import { ImportJournal } from "./journal";
+import { ImportJobs, maxUploadBytes, maxUploadFiles, uuid7, type Source } from "./jobs";
+
+export type PickError = "emptyCsv" | "csvTooLarge" | "tooManyRows" | "tooManyFiles" | "uploadTooLarge" | "unsupportedFile" | "pickFailed";
+export type Picked = { id: string; files: Source[]; rows?: string[][] };
+const fileExtensions = [...FILE_IMPORT_PAGE_EXTENSIONS.map((extension) => extension.slice(1)), "csv", "zip", "pdf"];
+const csvExtensions = ["csv", "txt"];
+
+async function directory(identity: AccountIdentity) {
+  const [partition, root] = await Promise.all([partitionId(identity), expoReplicaFiles.root()]);
+  return child(child(child(root, "accounts"), partition), "imports");
+}
+
+const active = new Map<string, Promise<ImportRuntime>>();
+type ImportRuntime = {
+  jobs: ImportJobs;
+  pick(csv: boolean): Promise<Picked | { error: PickError; name?: string } | null>;
+  discard(id: string): Promise<void>;
+  countUnfinished(): Promise<number>;
+};
+
+async function open(identity: AccountIdentity, engine: SyncEngine): Promise<ImportRuntime> {
+  const journal = new ImportJournal(expoReplicaFiles, await directory(identity), accountKey(identity));
+  const read = async (id: string, file: Source) => {
+    const result = await connectionKeychain.readImportCsv(journal.directory(id), maxCsvBytes, file.size, file.hash ?? "");
+    if ("error" in result) throw new ConnectionError("storage", { delivery: "unsent", serverCode: result.error });
+    return result.csv;
+  };
+  const api = importApi(connection, identity, { directory: (id) => journal.directory(id), readCsv: read });
+  const jobs = new ImportJobs(accountKey(identity), journal, {
+    ...api,
+    context: engine.onlineWriteContext,
+    refresh: () => engine.sync(),
+    now: Date.now,
+    key: (time) => uuid7(randomUUID(), time),
+    id: randomUUID,
+  });
+  return {
+    jobs,
+    async pick(csv) {
+      await jobs.load();
+      const id = randomUUID();
+      const target = await journal.prepare(id);
+      let keep = false;
+      try {
+        const picked = await connectionKeychain.pickImportFiles(
+          target,
+          csv ? csvExtensions : fileExtensions,
+          csv ? 1 : maxUploadFiles,
+          csv ? maxCsvBytes : maxUploadBytes,
+        );
+        if (!picked) return null;
+        if ("error" in picked) return { ...picked, error: csv && picked.error === "uploadTooLarge" ? "csvTooLarge" : picked.error };
+        const { files } = picked;
+        let rows: string[][] | undefined;
+        if (csv) {
+          const result = readCsv(await read(id, files[0]!));
+          if ("error" in result) return result;
+          rows = result.rows;
+        }
+        // iOS providers write into the protected stage while their security scope is open.
+        // Persist its directory entries before this selection can become a job.
+        await expoReplicaFiles.sync(target);
+        keep = true;
+        return { id, files, rows };
+      } finally {
+        if (!keep) await journal.removeFiles(id);
+      }
+    },
+    discard: (id) => journal.removeFiles(id),
+    countUnfinished: () => journal.countUnfinished(),
+  };
+}
+
+export function openImports(identity: AccountIdentity, engine: SyncEngine) {
+  const key = accountKey(identity);
+  const state = engine.getSnapshot();
+  if (state.phase === "paused" && state.reason === "account_recovery") return Promise.reject(new Error("The import account has ended."));
+  let runtime = active.get(key);
+  if (!runtime) {
+    runtime = open(identity, engine).catch((error: unknown) => {
+      active.delete(key);
+      throw error;
+    });
+    active.set(key, runtime);
+  }
+  return runtime;
+}
+
+export async function countUnfinishedImports(identity: AccountIdentity) {
+  const account = accountKey(identity);
+  const runtime = await active.get(account);
+  return runtime ? runtime.countUnfinished() : new ImportJournal(expoReplicaFiles, await directory(identity), account).countUnfinished();
+}
+
+export async function endImports(identity: AccountIdentity, preserve = false) {
+  const key = accountKey(identity);
+  const runtime = await active.get(key);
+  if (runtime) {
+    await runtime.jobs.end(preserve);
+    active.delete(key);
+  } else if (!preserve) {
+    await expoReplicaFiles.remove(await directory(identity));
+  }
+}

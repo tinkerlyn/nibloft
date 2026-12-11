@@ -19,8 +19,8 @@ type Review = Awaited<ReturnType<AccountDeletion["open"]>>;
 type Counts = Awaited<ReturnType<typeof deletionWorkCounts>>;
 
 function unexportedKey(counts: Counts) {
-  return counts.pendingUploads || counts.stagedFiles || counts.otherWork
-    ? JSON.stringify([counts.pendingUploads, counts.stagedFiles, counts.otherWork])
+  return counts.pendingUploads || counts.stagedFiles || counts.otherWork || counts.unfinishedImports
+    ? JSON.stringify([counts.pendingUploads, counts.stagedFiles, counts.otherWork, counts.unfinishedImports])
     : undefined;
 }
 
@@ -288,6 +288,7 @@ function DeletionSheet({
                       <SettingsText>{t("mobileDeletion.nonExportable")}</SettingsText>
                       <SettingsText>{t("mobileDeletion.pendingUploads", { count: counts.pendingUploads })}</SettingsText>
                       <SettingsText>{t("mobileDeletion.stagedFiles", { count: counts.stagedFiles })}</SettingsText>
+                      {!!counts.unfinishedImports && <SettingsText>{t("mobileImport.discardOnAccountEnd", { count: counts.unfinishedImports })}</SettingsText>}
                       {counts.otherWork && <SettingsText>{t("mobileDeletion.otherWork")}</SettingsText>}
                       {!pending && (
                         <SettingsSwitch
@@ -308,7 +309,15 @@ function DeletionSheet({
                   onPress={() => {
                     setExported(false);
                     run(async () => {
-                      setExported(await exportDeletionWork(identity, shareWork, (count) => t("mobileDeletion.exportSummary", { count })));
+                      setExported(
+                        await exportDeletionWork(
+                          identity,
+                          shareWork,
+                          (count) =>
+                            t("mobileDeletion.exportSummary", { count }) +
+                            (counts?.unfinishedImports ? "\n" + t("mobileImport.discardOnAccountEnd", { count: counts.unfinishedImports }) : ""),
+                        ),
+                      );
                     });
                   }}
                 />

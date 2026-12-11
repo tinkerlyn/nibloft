@@ -7,6 +7,7 @@ import {
   type AssetOperation,
   type AssetResponse,
   type AssetTransport,
+  type StagedImport,
 } from "./assets";
 import { Authorization, boundedText, type ConnectionCrypto } from "./authorization";
 import {
@@ -67,6 +68,7 @@ export type RequestOptions = {
   ifNoneMatch?: string;
   idempotencyKey?: string;
   generation?: string;
+  contentWrite?: { generation: string; id: string };
   signal?: AbortSignal;
   timeoutMs?: number;
   maxResponseBytes?: number;
@@ -372,6 +374,24 @@ export class ConnectionClient {
     const revision = this.revisions.get(accountKey(account)) ?? 0;
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
+      postStagedImport: <T>(upload: StagedImport, options: Pick<RequestOptions, "signal" | "contentWrite" | "timeoutMs">) =>
+        this.request<T>(
+          account,
+          "/api/import/files",
+          { ...options, method: "POST" },
+          {
+            kind: "import",
+            upload: {
+              ...upload,
+              dispatch: async () => {
+                this.assertRevision(accountKey(account), revision);
+                await upload.dispatch();
+                this.assertRevision(accountKey(account), revision);
+              },
+            },
+          },
+          revision,
+        ),
       requestPush: async (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: string, signature?: string) => {
         if (
           !/^\/(?:registration(?:\/(?:prepare|commit))?|pending|resolve)$/.test(path) ||
@@ -681,6 +701,10 @@ export class ConnectionClient {
     const push = path.startsWith(mobileApiPrefix + "/push/") ? options.pushWire : undefined;
     if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
     if (options.generation !== undefined) headers["x-nibloft-generation"] = options.generation;
+    if (options.contentWrite) {
+      headers["x-nibloft-generation"] = options.contentWrite.generation;
+      headers["idempotency-key"] = options.contentWrite.id;
+    }
     if (options.body !== undefined || push?.body !== undefined) headers["content-type"] = "application/json";
     if (push?.signature !== undefined) headers["nibloft-push-signature"] = push.signature;
     const request = {

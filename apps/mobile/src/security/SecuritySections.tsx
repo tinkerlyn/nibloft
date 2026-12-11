@@ -13,6 +13,7 @@ export type SecurityActions = {
   online: boolean;
   canUseBrowser: boolean;
   perform: <T>(action: (request: AccountRequest, signal: AbortSignal) => Promise<T>, owner: AbortSignal) => Promise<T>;
+  countImports: () => Promise<number>;
   endCurrent: (id: string | undefined, owner: AbortSignal) => Promise<void>;
   browser: (path: "/account/security", owner: AbortSignal) => Promise<void>;
 };
@@ -25,12 +26,22 @@ export function SessionsSection({ api, access }: { api: SecurityApi; access: Sec
   const task = useSecurityAction();
   const signOutLabel = t("mobileSecurity.signOutHere");
   const signOut = (id?: string) =>
-    confirm(
-      t("mobileSecurity.signOutQuestion"),
-      t("mobileSecurity.confirmCurrent"),
-      () => void task.run((owner) => access.endCurrent(id, owner)),
-      signOutLabel,
-    );
+    void access
+      .countImports()
+      .then((count) =>
+        confirm(
+          t("mobileSecurity.signOutQuestion"),
+          [t("mobileSecurity.confirmCurrent"), count ? t("mobileImport.discardOnAccountEnd", { count }) : undefined].filter(Boolean).join("\n\n"),
+          () => void task.run((owner) => access.endCurrent(id, owner)),
+          signOutLabel,
+        ),
+      )
+      .catch(
+        (error: unknown) =>
+          void task.run(async () => {
+            throw error;
+          }),
+      );
   return (
     <SettingsGroup title={t("account.sessions.title")}>
       <SectionStatus online={access.online} {...sections} />

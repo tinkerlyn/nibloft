@@ -15,6 +15,7 @@ import { space } from "../design/tokens";
 import { securityApi } from "./api";
 import { anchoredSecurityBrowser } from "./browser";
 import { OnlineMutations, securityConnection, securityNotice } from "./online";
+import { countUnfinishedImports } from "../import/native";
 import { CodesSection, PasskeysSection, SessionsSection, type SecurityActions } from "./SecuritySections";
 import { withStepUp } from "./stepUp";
 
@@ -154,6 +155,7 @@ function SecurityPanel({
           (signal) => action(request, signal),
         );
       }, owner),
+    countImports: () => countUnfinishedImports(account),
     endCurrent: (id, owner) =>
       scope.run(
         async (signal) => {

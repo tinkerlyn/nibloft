@@ -5,6 +5,7 @@ import { fileJournal } from "../account/recovery/native";
 import { type AccountRecoveryReason } from "../connection/client";
 import { connection, onConnectionPathChanged, partitionId } from "../connection/runtime";
 import { accountKey, isReauthentication, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
+import { countUnfinishedImports, endImports } from "../import/native";
 import { expoReplicaFiles, replicaStorage } from "../storage/expo";
 import { child } from "../storage/layout";
 import { retireAccountNotifications } from "../notifications/cleanup";
@@ -24,7 +25,7 @@ type Slot = {
   ending: boolean;
 };
 
-type RecoveryNotice = { identity: AccountIdentity; phase: "choice" | "confirm" | "reauth" | "deferred" };
+type RecoveryNotice = { identity: AccountIdentity; unfinishedImports?: number; phase: "choice" | "confirm" | "reauth" | "deferred" };
 const slots = new Map<string, Slot>();
 const recoveryNotices = new Map<string, RecoveryNotice>();
 const listeners = new Set<() => void>();
@@ -53,7 +54,8 @@ function replicaIdentity(identity: AccountIdentity) {
 function notice(identity: AccountIdentity, intent?: RecoveryIntent | null) {
   const key = accountKey(identity);
   const phase = intent?.deferred ? "deferred" : intent?.phase;
-  if (phase === "choice" || phase === "confirm" || phase === "reauth" || phase === "deferred") recoveryNotices.set(key, { identity, phase });
+  if (phase === "choice" || phase === "confirm" || phase === "reauth" || phase === "deferred")
+    recoveryNotices.set(key, { identity, phase, unfinishedImports: intent?.unfinishedImports });
   else if (!recoveryNotices.delete(key)) return;
 
   notices = [...recoveryNotices.values()];
@@ -104,7 +106,8 @@ async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryR
   // have invoked this hook, so wait for that request only after the hook returns.
   const recovery = await slot.recovery;
   const replica = slot.engine || isReauthentication(reason) ? await replicaStorage.open(replicaIdentity(identity)) : undefined;
-  await recovery.begin(reason, replica);
+  await recovery.begin(reason, replica, await countUnfinishedImports(identity));
+  await endImports(identity, isReauthentication(reason));
   await retireAccountNotifications(identity);
 }
 
@@ -131,7 +134,9 @@ export async function recoveryAction(identity: AccountIdentity, action: (recover
 }
 
 export async function deletionWorkCounts(identity: AccountIdentity) {
-  return (await slotFor(identity).recovery).deletionCounts();
+  const recovery = await slotFor(identity).recovery;
+  const [counts, unfinishedImports] = await Promise.all([recovery.deletionCounts(), countUnfinishedImports(identity)]);
+  return { ...counts, unfinishedImports };
 }
 
 export async function subscribeDeletionWork(identity: AccountIdentity, listener: () => void) {
@@ -146,11 +151,15 @@ export function exportDeletionWork(identity: AccountIdentity, ...args: Parameter
 
 export function finishDeletedAccount(identity: AccountIdentity, reason: DeletedAccountRecoveryReason) {
   const slot = slotFor(identity);
+  slot.ending = true;
+  slot.engine?.freeze();
+  clearTimeout(slot.timer);
   return slot.queue.add(async () => {
     const recovery = await slot.recovery;
+    const unfinishedImports = await countUnfinishedImports(identity);
+    await recovery.begin(reason, undefined, unfinishedImports);
+    await endImports(identity);
     await slot.engine?.drain();
-    // Recover a failed or interrupted write of the first recovery marker.
-    await recovery.begin(reason);
     const finished = await recovery.finish();
     if (finished) {
       slot.engine = undefined;

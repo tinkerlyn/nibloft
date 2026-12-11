@@ -38,6 +38,26 @@ export const connectionKeychain = requireNativeModule<{
     timeoutMs: number,
   ): Promise<Response | Failure>;
   pickAccountFile(mimeTypes: readonly string[]): Promise<FilePart | Failure | null>;
+  pickImportFiles(
+    directory: string,
+    extensions: string[],
+    maxFiles: number,
+    limit: number,
+  ): Promise<
+    | { files: { name: string; size: number; hash: string }[] }
+    | { error: "tooManyFiles" | "unsupportedFile" | "uploadTooLarge" | "pickFailed"; name?: string }
+    | null
+  >;
+  readImportCsv(directory: string, limit: number, size: number, hash: string): Promise<{ csv: string } | { error: "import_copy_changed" }>;
+  prepareImport(
+    directory: string,
+    workspace: string,
+    parent: string | null,
+    files: { name: string; size: string; hash: string }[],
+    limit: number,
+  ): Promise<{ path: string; contentType: string } | { error: "import_copy_changed" | "import_disk_full" | "import_stage_failed" }>;
+  requestImport(id: string, url: string, headers: Record<string, string>, path: string, contentType: string, timeoutMs: number): Promise<Response | Failure>;
+  addListener(event: "importUploadProgress", listener: (event: { id: string; percent: number }) => void): { remove(): void };
   cancelRequest(id: string): Promise<void>;
   addListener(event: "connectionPathChanged", listener: (event: { available: boolean; wifi: boolean }) => void): { remove(): void };
   acquireLock(key: string): Promise<string>;

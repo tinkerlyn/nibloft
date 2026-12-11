@@ -106,6 +106,15 @@ export class SyncEngine {
     for (const listener of this.listeners) listener();
   }
 
+  onlineWriteContext = () =>
+    this.frozen || this.replica.restoredFromBackup
+      ? Promise.resolve(undefined)
+      : this.replica.readSnapshot(function* (tx) {
+          if (yield* recoveryLocked(tx)) return;
+          const state = yield* readCatalogState(tx);
+          if (state && !state.reset) return { generation: state.watermark.incarnation, session: state.session };
+        });
+
   readPageTree = () => readPageTree(this.replica, this.frozen);
   /** Read the page and its scoped journal from the same SQLite snapshot. */
   readDiscussion = (id: string) => readDiscussion(this.replica, id, () => !this.frozen);

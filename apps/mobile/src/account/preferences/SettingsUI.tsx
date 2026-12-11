@@ -39,6 +39,7 @@ export function SettingsButton({
   checked,
   destructive,
   fullWidth,
+  textScale,
 }: {
   label: string;
   accessibilityLabel?: string;
@@ -48,6 +49,7 @@ export function SettingsButton({
   checked?: boolean;
   destructive?: boolean;
   fullWidth?: boolean;
+  textScale?: number;
 }) {
   const { scheme } = useAccountPresentation();
   const [hovered, setHovered] = useState(false);
@@ -74,9 +76,10 @@ export function SettingsButton({
       ]}
     >
       <Text
+        allowFontScaling={textScale === undefined}
         dynamicTypeRamp={typography.button.textStyle}
         style={{
-          fontSize: typography.button.size,
+          fontSize: typography.button.size * (textScale ?? 1),
           fontWeight: checked ? typography.button.weight : typography.sidebarRow.weight,
           color: disabled ? colors.labelSecondary[scheme] : destructive ? PlatformColor("systemRed") : colors.tint[scheme],
         }}

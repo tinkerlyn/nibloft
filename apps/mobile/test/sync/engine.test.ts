@@ -520,6 +520,7 @@ describe("sync journal", () => {
     cleanups.push(() => replica.close());
     expect(replica.restoredFromBackup).toBe(true);
     engine = SyncEngine.open(replica, { transport: f.transport, digest: async (value) => createHash("sha256").update(value).digest(), randomBytes });
+    expect(await engine.onlineWriteContext()).toBeUndefined();
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect(f.calls.filter((call) => call === "snapshot")).toHaveLength(2);
     expect(replica.restoredFromBackup).toBe(false);
@@ -535,12 +536,22 @@ describe("sync journal", () => {
     await expect(engine.enqueue(draft("Stale"), {}, wrong)).rejects.toThrow("different sync session");
   });
 
+  it("withholds the online write context while the catalog is being reset", async () => {
+    const f = await fixture();
+    const { replica, engine } = await f.open();
+    await engine.sync();
+    expect(await engine.onlineWriteContext()).toEqual({ generation, session: "session-a" });
+    await replica.write((tx) => tx.run({ table: "sync_catalog" }, "UPDATE sync_catalog SET reset = 'catalog snapshot required'"));
+    expect(await engine.onlineWriteContext()).toBeUndefined();
+  });
+
   it("does not start any transport operation while the recovery row is present", async () => {
     const f = await fixture();
     const { replica, engine } = await f.open();
     await engine.sync();
     const id = await engine.enqueue(draft("Unsent"), {}, context);
     await replica.write((tx) => tx.run({ table: "sync_recovery" }, "INSERT INTO sync_recovery VALUES (1, 'sign_out', 'choice')"));
+    expect(await engine.onlineWriteContext()).toBeUndefined();
     f.calls.length = 0;
     expect(await engine.sync()).toEqual({ phase: "paused", reason: "account_recovery" });
     expect(f.calls).toEqual([]);

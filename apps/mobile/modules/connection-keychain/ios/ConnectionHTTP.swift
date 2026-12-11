@@ -9,6 +9,8 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     let complete: @Sendable ([String: Any]) -> Void
     var body = Data()
     var sent = false
+    var lastPercent = -1
+    var progress: (@Sendable (Int) -> Void)?
     var deadline: DispatchWorkItem?
 
     init(id: String, limit: Int, binary: Bool, complete: @escaping @Sendable ([String: Any]) -> Void) {
@@ -31,17 +33,19 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
     configuration.waitsForConnectivity = false
-    configuration.timeoutIntervalForResource = 120
+    configuration.timeoutIntervalForResource = 900
     let delegateQueue = OperationQueue()
     delegateQueue.maxConcurrentOperationCount = 1
     delegateQueue.underlyingQueue = queue
     return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
   }()
 
-  func start(id: String, request: URLRequest, limit: Int, binary: Bool = false, complete: @escaping @Sendable ([String: Any]) -> Void) {
+  func start(id: String, request: URLRequest, limit: Int, binary: Bool = false,
+             upload: URL? = nil, progress: (@Sendable (Int) -> Void)? = nil, complete: @escaping @Sendable ([String: Any]) -> Void) {
     queue.async {
-      let task = self.session.dataTask(with: request)
+      let task = upload.map { self.session.uploadTask(with: request, fromFile: $0) } ?? self.session.dataTask(with: request)
       let transfer = Transfer(id: id, limit: limit, binary: binary, complete: complete)
+      transfer.progress = progress
       self.transfers[task.taskIdentifier] = transfer
       self.tasks[id] = task
       let deadline = DispatchWorkItem { [weak self, weak task] in
@@ -100,7 +104,14 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-    if totalBytesSent > 0 { transfers[task.taskIdentifier]?.sent = true }
+    guard let transfer = transfers[task.taskIdentifier], totalBytesSent > 0 else { return }
+    transfer.sent = true
+    guard let progress = transfer.progress, totalBytesExpectedToSend > 0 else { return }
+    let percent = Int(min(100, totalBytesSent * 100 / totalBytesExpectedToSend))
+    if percent != transfer.lastPercent {
+      transfer.lastPercent = percent
+      progress(percent)
+    }
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
