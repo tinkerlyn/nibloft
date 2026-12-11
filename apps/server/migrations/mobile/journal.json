@@ -21,6 +21,7 @@
   "0020_s02d_revocation_lookup",
   "0021_s11a_comment_commands",
   "0023_s05a_sidebar",
+  "0024_s09a_database_deltas",
   "0025_s14_timer_personal",
   "0026_s15_sharing_receipts",
   "0027_s06b_capture_receipts",

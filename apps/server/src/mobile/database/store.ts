@@ -16,11 +16,12 @@ import { catalogCursors } from "../changes/cursor.js";
 import { observeMobileWatermark } from "../changes/generation.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { databaseCheckpoints } from "./checkpoints.js";
+import { canSlice, databaseDeltaProjection, eventFrameKeys, frameDelta } from "./delta.js";
 import { settledDatabaseCommands } from "../commands/database-receipts.js";
-import { databaseFrameIndex, type IndexedFrame } from "./frame-index.js";
+import { databaseFrameIndex, type DeltaHead, type FrameDelta, type IndexedFrame } from "./frame-index.js";
 import { MAX_BYTES, MAX_DATABASES, PAGE_BYTES, tooLarge } from "./limits.js";
 import { projectDatabase, selectionAccess, type DatabaseSelection } from "./projection.js";
-import { databaseRevisions } from "./revisions.js";
+import { databaseDeltaJournal, databaseRevisions } from "./revisions.js";
 
 const ACTIVE_TTL = 60_000;
 const ACTIVE_MAX_AGE = 10 * 60_000;
@@ -52,6 +53,7 @@ interface Checkpoint extends Environment {
   frameCount: number;
   permissions: [string, boolean][];
   revisions: Revisions;
+  journal?: string;
 }
 
 interface Batch {
@@ -66,7 +68,16 @@ interface Batch {
   bytes: number;
   visibleDependencies: string[];
   replace?: true;
-  pending?: { operations: PageOperation[]; rowParents: string; changed: IndexedFrame[]; removed: string[]; expectedHead?: string; full: boolean };
+  pending?: {
+    operations: PageOperation[];
+    rowParents: string;
+    sparse?: true;
+    changed: IndexedFrame[];
+    removed: string[];
+    expectedHead?: string;
+    full: boolean;
+    delta?: DeltaHead;
+  };
   last?: { offset: number; changes: MobileDatabaseChange[] };
 }
 
@@ -92,10 +103,17 @@ function replyPage(checkpoint: Checkpoint, cursor: MobileDatabaseCursor, changes
   };
 }
 
-export function createDatabaseStore(db: Db, secret: string) {
+interface StoreOptions {
+  fullProjection?: boolean;
+  batchId?: () => string;
+}
+
+export function createDatabaseStore(db: Db, secret: string, options: StoreOptions = {}) {
   const versions = databaseRevisions(db.$client);
   const checkpoints = databaseCheckpoints(db.$client);
   const index = databaseFrameIndex(db.$client);
+  const journal = databaseDeltaJournal(db.$client);
+  const projectDelta = databaseDeltaProjection(db.$client, journal, index);
   const movedRows = db.$client.prepare<[string], { parentId: string | null }>(`
     SELECT DISTINCT p.parent_id AS parentId
     FROM json_each(?) j JOIN pages p ON p.id = j.value ->> 0
@@ -146,7 +164,7 @@ export function createDatabaseStore(db: Db, secret: string) {
     fit((other) => other.account === batch.account, ACCOUNT_STATES, ACCOUNT_BYTES);
     if (batches.size >= PROCESS_STATES || bytes + batch.bytes > PROCESS_BYTES) fit(() => true, PROCESS_STATES, PROCESS_BYTES);
     for (const id of evictions) drop(id);
-    const id = randomBytes(16).toString("base64url");
+    const id = options.batchId?.() ?? randomBytes(16).toString("base64url");
     batches.set(id, batch);
     bytes += batch.bytes;
     return id;
@@ -159,6 +177,23 @@ export function createDatabaseStore(db: Db, secret: string) {
       people: position.people,
       plugins: position.plugins,
     };
+  }
+
+  // Normally the applied index covers the unchanged rows in a sparse batch.
+  // Preserve those parents if a competing read supersedes that index, so the
+  // old pending cursor still checks access before returning its reset.
+  function preservePendingParents(key: [string, string], selected: Batch, applied?: string) {
+    for (const batch of batches.values()) {
+      const pending = batch.pending;
+      if (batch === selected || !pending?.sparse || pending.expectedHead !== applied || batch.session !== key[0] || batch.selection !== key[1]) continue;
+      const removed = new Set(pending.removed);
+      const parents = new Set((JSON.parse(pending.rowParents) as [string, string][]).map((pair) => JSON.stringify(pair)));
+      for (const { key: frameKey, rowId, parentId } of index.parents(key)) {
+        if (!removed.has(frameKey)) parents.add(JSON.stringify([rowId, parentId]));
+      }
+      pending.rowParents = `[${[...parents].join(",")}]`;
+      pending.sparse = undefined;
+    }
   }
 
   function build(
@@ -174,53 +209,132 @@ export function createDatabaseStore(db: Db, secret: string) {
     previous?: { id: string; checkpoint: Checkpoint },
   ): Batch {
     chargeBuild(principal.sessionId, now);
-    const expectedHead = index.head(key);
-    const savedFrames =
-      previous && expectedHead === previous.id && previous.checkpoint.evaluatorRevision === DATABASE_EVALUATOR_REVISION ? index.frames(key) : undefined;
-    const baseline = previous && savedFrames?.length === previous.checkpoint.frameCount ? previous.checkpoint : undefined;
-    const full = !baseline;
-    const digestAt = baseline?.digestAt ?? now;
-    const { frames: projected, digestValues, permissions, ...environment } = projectDatabase(tx, principal.user.id, selection, scope, now, digestAt);
-    const before = new Map(full ? [] : savedFrames!.map((entry) => [entry.key, entry.digest]));
-    const rowParents: [string, string][] = [];
-    const upserts: PageOperation[] = [];
-    const changed: IndexedFrame[] = [];
-    let snapshotBytes = 0;
-    let indexBytes = 0;
-    for (const frame of projected) {
-      const rowId = frame.type === "row" ? frame.row.id : frame.type === "relatedRow" ? frame.raw.id : null;
-      const parentId = frame.type === "row" ? selection.databaseId : frame.type === "relatedRow" ? frame.databaseId : null;
-      if (rowId && parentId) rowParents.push([rowId, parentId]);
-      const frameKey = mobileDatabaseFrameKey(frame);
-      const change = { op: "upsert", key: frameKey, frame } as const;
-      const json = JSON.stringify(change);
-      const size = Buffer.byteLength(json) + 1;
-      snapshotBytes += size;
-      if (size >= PAGE_BYTES || snapshotBytes > MAX_BYTES) tooLarge();
-      const anchored = rowId && frame.type === "row" ? digestValues.get(rowId) : undefined;
-      const digest = createHash("sha256")
-        .update(anchored && frame.type === "row" ? JSON.stringify({ ...change, frame: { ...frame, computed: anchored } }) : json)
-        .digest()
-        .subarray(0, 16);
-      if (!before.get(frameKey)?.equals(digest)) {
-        upserts.push({ change, size });
-        changed.push({ key: frameKey, digest, rowId, parentId });
-        indexBytes += Buffer.byteLength(frameKey) + digest.length + Buffer.byteLength(rowId ?? "") + Buffer.byteLength(parentId ?? "");
+    const head = index.details(key);
+    const expectedHead = head?.cursor;
+    const candidate =
+      previous &&
+      expectedHead === previous.id &&
+      previous.checkpoint.evaluatorRevision === DATABASE_EVALUATOR_REVISION &&
+      head?.frames === previous.checkpoint.frameCount
+        ? previous.checkpoint
+        : undefined;
+    const journalAt = journal.high();
+
+    function compare(projection: Projection, before: Map<string, IndexedFrame>, full: boolean, baseline?: ReturnType<typeof projectDelta>) {
+      const rowParents: [string, string][] = [];
+      const upserts: PageOperation[] = [];
+      const changed: IndexedFrame[] = [];
+      const removed = baseline ? baseline.removed : [];
+      let snapshotBytes = baseline?.delta.wireBytes ?? 0;
+      let parentBytes = baseline?.delta.parentBytes ?? 0;
+      let indexBytes = 0;
+      let added = 0;
+      for (const id of removed) {
+        const old = before.get(id)!;
+        snapshotBytes -= frameDelta(old)!.bytes;
+        parentBytes -= byteLength([old.rowId, old.parentId]) + 1;
       }
-      before.delete(frameKey);
+      for (const frame of projection.frames) {
+        const rowId = frame.type === "row" ? frame.row.id : frame.type === "relatedRow" ? frame.raw.id : null;
+        const parentId = frame.type === "row" ? selection.databaseId : frame.type === "relatedRow" ? frame.databaseId : null;
+        if (rowId && parentId) rowParents.push([rowId, parentId]);
+        const frameKey = mobileDatabaseFrameKey(frame);
+        const change = { op: "upsert", key: frameKey, frame } as const;
+        const json = JSON.stringify(change);
+        const size = Buffer.byteLength(json) + 1;
+        const old = before.get(frameKey);
+        snapshotBytes += size - (baseline && old ? frameDelta(old)!.bytes : 0);
+        if (size >= PAGE_BYTES || (!baseline && snapshotBytes > MAX_BYTES)) tooLarge();
+        const anchored = rowId && frame.type === "row" ? projection.digestValues.get(rowId) : undefined;
+        const digest = createHash("sha256")
+          .update(anchored && frame.type === "row" ? JSON.stringify({ ...change, frame: { ...frame, computed: anchored } }) : json)
+          .digest()
+          .subarray(0, 16);
+        const differs = !old?.digest.equals(digest);
+        if (differs) upserts.push({ change, size });
+        if (!old) added++;
+        if (rowId && parentId && (!baseline || !old)) parentBytes += byteLength([rowId, parentId]) + 1;
+        const details =
+          frame.type === "row"
+            ? projection.sourceDetails.get(frame.row.id)
+            : frame.type === "relatedRow"
+              ? projection.relatedDetails.get(frame.raw.id)
+              : undefined;
+        const { after = null, ...deltaDetails } = details ?? {};
+        const delta = JSON.stringify({ bytes: size, ...deltaDetails } satisfies FrameDelta);
+        if (differs || old?.delta !== delta || old.after !== after) {
+          changed.push({ key: frameKey, digest, rowId, parentId, delta, after });
+          indexBytes += Buffer.byteLength(frameKey) + digest.length + Buffer.byteLength(rowId ?? "") + Buffer.byteLength(parentId ?? "");
+        }
+        before.delete(frameKey);
+      }
+      if (!baseline) removed.push(...before.keys());
+      const operations = [
+        ...removed.map((key) => {
+          const change = { op: "remove", key } as const;
+          return { change, size: byteLength(change) + 1 };
+        }),
+        ...upserts,
+      ];
+      const operationBytes = operations.reduce((sum, { size }) => sum + size, 0);
+      if (operationBytes > MAX_BYTES) tooLarge();
+      const visibleDependencies = baseline?.delta.visibleDependencies ?? [
+        ...new Set(projection.frames.flatMap((f) => (f.type === "relatedRow" || f.type === "relatedSchema" ? [f.databaseId] : []))),
+      ];
+      const delta = baseline
+        ? { ...baseline.delta, journal: journalAt, wireBytes: snapshotBytes, parentBytes }
+        : canSlice(selection, projection) && projection.bounded && !projection.tiedOrder
+          ? {
+              journal: journalAt,
+              inputBytes: projection.inputBytes,
+              relationValues: projection.relationValues,
+              wireBytes: snapshotBytes,
+              sourceCount: projection.sourceDetails.size,
+              parentBytes,
+              relatedSchemas: projection.relatedSchemas,
+              visibleDependencies,
+            }
+          : undefined;
+      const frameCount = baseline ? candidate!.frameCount + added - removed.length : projection.frames.length;
+      return { changed, operations, removed, operationBytes, indexBytes, rowParents, visibleDependencies, frameCount, delta, snapshotBytes, full, parentBytes };
     }
-    const removed = [...before.keys()];
-    const removals = removed.map((key) => {
-      const change = { op: "remove", key } as const;
-      return { change, size: byteLength(change) + 1 };
-    });
-    const operations = [...removals, ...upserts];
-    const operationBytes = operations.reduce((sum, { size }) => sum + size, 0);
-    if (operationBytes > MAX_BYTES) tooLarge();
+
+    const details = head?.delta && (JSON.parse(head.delta) as DeltaHead);
+    const slice =
+      !options.fullProjection &&
+      details &&
+      candidate?.journal === details.journal &&
+      canSlice(selection, candidate) &&
+      candidate.revisions.people === position.people &&
+      candidate.revisions.plugins === position.plugins
+        ? projectDelta(tx, principal.user.id, selection, scope, key, details, Object.keys(candidate.revisions.dependencies), now, candidate.digestAt)
+        : undefined;
+    let projection: Projection | undefined = slice?.projection;
+    let compared: ReturnType<typeof compare> | undefined;
+    if (slice) {
+      try {
+        compared = compare(slice.projection, slice.before, false, slice);
+        if (compared.snapshotBytes > MAX_BYTES) compared = undefined;
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.statusCode !== 413) throw error;
+      }
+    }
+    const sparse = !!compared;
+    const savedFrames = !compared && candidate ? index.frames(key) : undefined;
+    const baseline = candidate && (compared || savedFrames?.length === candidate.frameCount) ? candidate : undefined;
+    if (!compared) {
+      projection = projectDatabase(tx, principal.user.id, selection, scope, now, baseline?.digestAt ?? now);
+      compared = compare(projection, new Map(baseline ? savedFrames!.map((entry) => [entry.key, entry]) : []), !baseline);
+    }
+    const { permissions, locale, timeZone, evaluatedAt } = projection!;
+    const { changed, operations, removed, operationBytes, indexBytes, rowParents, visibleDependencies, frameCount, delta, full, parentBytes } = compared;
+    const digestAt = baseline?.digestAt ?? now;
     const recorded = [...permissions];
     const revisions = revisionStamp(selection, recorded, position);
     const checkpoint: Checkpoint = {
-      ...environment,
+      locale,
+      timeZone,
+      evaluatedAt,
       format: 3,
       evaluatorRevision: DATABASE_EVALUATOR_REVISION,
       digestAt,
@@ -228,14 +342,14 @@ export function createDatabaseStore(db: Db, secret: string) {
       scope: { role: scope.role, canEditViews: scope.canEditViews },
       watermark,
       count: operations.length,
-      frameCount: projected.length,
+      frameCount,
       permissions: recorded,
       revisions,
+      journal: journalAt,
     };
     const checkpointBytes = byteLength(checkpoint);
     if (checkpointBytes > CHECKPOINT_BYTES) tooLarge();
     const parents = JSON.stringify(rowParents);
-    const visibleDependencies = [...new Set(projected.flatMap((f) => (f.type === "relatedRow" || f.type === "relatedSchema" ? [f.databaseId] : [])))];
     return {
       checkpoint,
       originalRevisions: revisions,
@@ -245,9 +359,9 @@ export function createDatabaseStore(db: Db, secret: string) {
       from: previous?.id,
       startedAt: now,
       expires: now + ACTIVE_TTL,
-      bytes: operationBytes + indexBytes + Buffer.byteLength(parents) + checkpointBytes + byteLength(visibleDependencies),
+      bytes: operationBytes + indexBytes + Math.max(2, parentBytes + 1) + checkpointBytes + byteLength(visibleDependencies) + (delta ? byteLength(delta) : 0),
       visibleDependencies,
-      pending: { operations, rowParents: parents, changed, removed, expectedHead, full },
+      pending: { operations, rowParents: parents, changed, removed, expectedHead, full, delta, ...(sparse ? { sparse: true } : {}) },
       replace: previous && full ? true : undefined,
     };
   }
@@ -317,10 +431,21 @@ export function createDatabaseStore(db: Db, secret: string) {
         if (scope.role !== saved.scope.role || scope.canEditViews !== saved.scope.canEditViews) throw reset("grants_changed", generation);
         for (const [id, allowed] of saved.permissions) if (canRead(id) !== allowed) throw reset("grants_changed", generation);
         const live = revisionStamp(selection, saved.permissions, position);
-        const old = cached?.originalRevisions ?? saved.revisions;
+        const old = cached?.pending ? cached.originalRevisions : saved.revisions;
         if (live.source !== old.source || JSON.stringify(live.dependencies) !== JSON.stringify(old.dependencies)) {
           if (cached?.pending) checkMoves(movedRows.all(cached.pending.rowParents));
-          if (applied && index.head(key) === applied) checkMoves(index.moved(key));
+          if (applied && index.head(key) === applied) {
+            const events =
+              !options.fullProjection &&
+              !cached?.pending &&
+              journal.since(saved.journal, [...new Set([selection.databaseId, ...Object.keys(old.dependencies)])]);
+            checkMoves(
+              index.moved(
+                key,
+                events && events.length && events.every((event) => event.rowId !== null) ? eventFrameKeys(selection.databaseId, events) : undefined,
+              ),
+            );
+          }
         }
         if (cached) cached.expires = cached.pending ? Math.min(now + ACTIVE_TTL, cached.startedAt + ACTIVE_MAX_AGE) : now + RETRY_TTL;
         return live;
@@ -351,6 +476,7 @@ export function createDatabaseStore(db: Db, secret: string) {
             if (
               indexed &&
               checkpoint.evaluatorRevision === DATABASE_EVALUATOR_REVISION &&
+              checkpoint.journal !== undefined &&
               JSON.stringify(live) === JSON.stringify(checkpoint.revisions) &&
               checkpoint.locale === currentLocale() &&
               checkpoint.timeZone === new Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -359,9 +485,11 @@ export function createDatabaseStore(db: Db, secret: string) {
             const built = build(tx, principal, selection, scope, watermark, position, now, mode, key, { checkpoint, id: applied });
             observeMobileWatermark(db, catalog);
             if (!built.checkpoint.count) {
-              // No indexed frames changed. Keep the applied cursor and advance its inputs.
-              const { locale, timeZone, revisions } = built.checkpoint;
-              const advanced = { ...checkpoint, locale, timeZone, revisions };
+              // Wire frames stayed equal. Advance the head, including any metadata-only changes, without publishing a new cursor.
+              const { locale, timeZone, revisions, journal } = built.checkpoint;
+              const pending = built.pending!;
+              index.advance(key, applied, pending.delta, pending.changed);
+              const advanced = { ...checkpoint, locale, timeZone, revisions, journal };
               checkpoints.update(applied, principal.sessionId, JSON.stringify(advanced));
               if (batch) batch.checkpoint = advanced;
               return withReceipts(replyPage(advanced, cursor!), position.seq);
@@ -395,7 +523,19 @@ export function createDatabaseStore(db: Db, secret: string) {
         if (after === selected.checkpoint.count) {
           const payload = JSON.stringify(selected.checkpoint);
           checkpoints.save(id!, principal.sessionId, now, payload);
-          index.commit(key, id!, principal.user.id, selection.databaseId, now, selected.checkpoint.frameCount, pending.full, pending.removed, pending.changed);
+          preservePendingParents(key, selected, pending.expectedHead);
+          index.commit(
+            key,
+            id!,
+            principal.user.id,
+            selection.databaseId,
+            now,
+            selected.checkpoint.frameCount,
+            pending.full,
+            pending.removed,
+            pending.changed,
+            pending.delta,
+          );
           checkpoints.trim(principal.sessionId);
           selected.pending = undefined;
           selected.last = { offset, changes };

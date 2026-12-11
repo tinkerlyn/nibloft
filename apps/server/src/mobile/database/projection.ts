@@ -15,7 +15,18 @@ import {
   type ViewOwner,
 } from "@nibloft/shared";
 import { and, inArray, sql } from "drizzle-orm";
-import { canReadAs, collectPeople, enrichRows, listProperties, listRowPages, listViews, liveRowOf, toRow, type RecomputeDatabaseClock } from "../../databases.js";
+import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
+import {
+  canReadAs,
+  collectPeople,
+  enrichRows,
+  listProperties,
+  listRowPages,
+  listViews,
+  liveRowOf,
+  toRow,
+  type RecomputeDatabaseClock,
+} from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
@@ -75,7 +86,7 @@ function relatedInputs(target: Target, visible: (id: string, databaseId: string 
     return dependencies;
   }
 
-  return (row: DatabaseRow, needed: Set<string>): EvaluationRow => {
+  return (row: DatabaseRow, needed: Set<string>): { raw: EvaluationRow; visited: Set<string> } => {
     const values: Record<string, CellValue> = {};
     const cellAccess: Record<string, "unavailable"> = {};
     const visited = new Set<string>();
@@ -94,8 +105,39 @@ function relatedInputs(target: Target, visible: (id: string, databaseId: string 
       else values[id] = value;
     }
     for (const id of needed) visit(id);
-    return { id: row.id, title: row.title, values, cellAccess };
+    return { raw: { id: row.id, title: row.title, values, cellAccess }, visited };
   };
+}
+
+interface ProjectionSlice {
+  after: ReadonlyMap<string, string | null>;
+  relatedSchemas: Record<string, string[]>;
+}
+
+function usesPlugin(properties: DatabaseProperty[]) {
+  return properties.some(({ type, config }) => {
+    if (type !== "formula" || !config.expression?.trim()) return false;
+    let plugin = false;
+    try {
+      parseFormula(config.expression, (name) => {
+        // The parser also consults the registry before handling prop() syntax.
+        if (name.toLowerCase() !== "prop") plugin = true;
+        return undefined;
+      });
+    } catch (error) {
+      if (!(error instanceof FormulaError)) throw error;
+    }
+    return plugin;
+  });
+}
+
+export interface FrameDetails {
+  // For a related row, the full set of fields the source requested.
+  shape?: string;
+  // Only links already authorized and published by this selection.
+  links?: string[];
+  references?: number;
+  after?: string | null;
 }
 
 export function projectDatabase(
@@ -105,12 +147,17 @@ export function projectDatabase(
   access: ReturnType<typeof selectionAccess>,
   evaluatedAt: number,
   digestAt = evaluatedAt,
+  slice?: ProjectionSlice,
 ) {
   const { databaseId, rowId, owner } = selection;
   const locale = currentLocale();
   const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   let inputBytes = 0;
   function readRows(id: string, limit: number, ids?: string[], includeTemplates = false) {
+    // IN can make SQLite scan an entire parent even for just a few IDs.
+    // Drive the sparse read from the IDs so both queries seek by page ID.
+    const seek = slice && ids && sql`(SELECT value AS chosen_id FROM json_each(${JSON.stringify(ids)})) CROSS JOIN ${pages}`;
+    const where = and(liveRowOf(id, includeTemplates), seek ? sql`${pages.id} = chosen_id` : ids && inArray(pages.id, ids));
     const sampled = db
       .select({
         bytes:
@@ -118,8 +165,8 @@ export function projectDatabase(
             "bytes",
           ),
       })
-      .from(pages)
-      .where(and(liveRowOf(id, includeTemplates), ids && inArray(pages.id, ids)))
+      .from(seek || pages)
+      .where(where)
       .limit(limit)
       .as("sampled");
     const { count, bytes } = db
@@ -128,7 +175,28 @@ export function projectDatabase(
       .get()!;
     inputBytes += bytes;
     if (count === limit || inputBytes > MAX_BYTES) tooLarge();
-    return listRowPages(db, id, { limit, ids, includeTemplates });
+    if (!seek) return listRowPages(db, id, { limit, ids, includeTemplates });
+    const field = <Column extends AnySQLiteColumn>(column: Column) => sql`${column}`.mapWith(column);
+    return db
+      .select({
+        id: field(pages.id),
+        pageType: field(pages.pageType),
+        title: field(pages.title),
+        icon: field(pages.icon),
+        props: field(pages.props),
+        cover: field(pages.cover),
+        coverPosition: field(pages.coverPosition),
+        createdAt: field(pages.createdAt),
+        updatedAt: field(pages.updatedAt),
+        createdBy: field(pages.createdBy),
+        updatedBy: field(pages.updatedBy),
+        position: field(pages.position),
+      })
+      .from(seek)
+      .where(where)
+      .limit(limit)
+      .all()
+      .sort((a, b) => a.position - b.position || +a.createdAt - +b.createdAt);
   }
   const properties = listProperties(db, databaseId, MAX_PROPERTIES + 1);
   if (properties.length > MAX_PROPERTIES) tooLarge();
@@ -136,7 +204,9 @@ export function projectDatabase(
   const dependencies = [...new Set(relations.map((p) => p.config.databaseId!))];
   if (dependencies.length > MAX_DATABASES) tooLarge();
 
-  const records = readRows(databaseId, rowId ? 2 : MAX_ROWS + 1, rowId ? [rowId] : undefined, !!rowId);
+  const ids = slice && [...slice.after.keys()];
+  const records = ids?.length === 0 ? [] : readRows(databaseId, rowId ? 2 : MAX_ROWS + 1, rowId ? [rowId] : ids, !!rowId);
+  const tiedOrder = records.some((row, i) => i > 0 && row.position === records[i - 1]!.position && +row.createdAt === +records[i - 1]!.createdAt);
   if (rowId && !records.length) throw notFound();
   const rows = records.map((r) => toRow(r, properties));
   let relationValues = 0;
@@ -149,9 +219,12 @@ export function projectDatabase(
     }
     return collectPeople(db, properties, rows);
   }
+  const sourceDetails = new Map<string, FrameDetails>();
   for (const row of rows) {
-    for (const p of relations) relationValues += (row.values[p.id] as string[] | null)?.length ?? 0;
+    const references = relations.reduce((count, p) => count + ((row.values[p.id] as string[] | null)?.length ?? 0), 0);
+    relationValues += references;
     if (relationValues > MAX_RELATION_VALUES) tooLarge();
+    sourceDetails.set(row.id, references ? { references } : {});
   }
 
   const canRead = canReadAs(db, userId);
@@ -160,6 +233,12 @@ export function projectDatabase(
   const targets = new Map<string, Target>();
   let recomputeClock: RecomputeDatabaseClock | undefined;
   let relatedCount = 0;
+  let relatedOrderTied = false;
+  let nestedRelation = false;
+  let peopleProperties = properties.some((p) => PEOPLE_TYPES.includes(p.type));
+  let plugin = usesPlugin(properties);
+  const relatedDetails = new Map<string, FrameDetails>();
+  const relatedSchemas: Record<string, string[]> = Object.create(null);
   const result = enrichRows(
     db,
     properties,
@@ -173,6 +252,9 @@ export function projectDatabase(
         if (properties.length > MAX_PROPERTIES) tooLarge();
         const records = ids.length ? readRows(id, MAX_ROWS - relatedCount + 1, ids) : [];
         relatedCount += records.length;
+        relatedOrderTied ||= records.some((row, i) => i > 0 && row.position === records[i - 1]!.position && +row.createdAt === +records[i - 1]!.createdAt);
+        peopleProperties ||= properties.some((p) => PEOPLE_TYPES.includes(p.type));
+        plugin ||= usesPlugin(properties);
         const rows = records.map((record) => toRow(record, properties));
         for (const [id, name] of Object.entries(peopleFor(properties, rows))) names.set(id, name);
         targets.set(id, { properties, rows: new Map(rows.map((row) => [row.id, row])), required: new Map(), schema: new Set() });
@@ -180,7 +262,13 @@ export function projectDatabase(
       },
       personName: (id) => names.get(id) ?? "",
       readProperty: (id, rowId, p) => requireField(targets.get(id)!, rowId, p.id),
-      ...(digestAt !== evaluatedAt ? { captureClock: (run: RecomputeDatabaseClock) => { recomputeClock = run; } } : {}),
+      ...(digestAt !== evaluatedAt
+        ? {
+            captureClock: (run: RecomputeDatabaseClock) => {
+              recomputeClock = run;
+            },
+          }
+        : {}),
     },
   );
   const relatedClocks = new Map([...targets].map(([id, target]) => [id, clockProperties(target.properties)]));
@@ -222,12 +310,21 @@ export function projectDatabase(
     for (const [rowId, row] of target.rows) {
       const label = result.related[rowId];
       if (!label || label.databaseId !== id) continue;
-      const raw = disposable(row, target.required.get(rowId) ?? new Set());
+      const { raw, visited } = disposable(row, target.required.get(rowId) ?? new Set());
+      relatedDetails.set(rowId, { shape: JSON.stringify([...visited].sort()) });
       collected.push({ type: "relatedRow", databaseId: id, label, raw });
       rawRows.push({ ...row, values: { ...raw.values } });
     }
     const selected = target.properties.filter((p) => target.schema.has(p.id)).map((p) => (p.type === "relation" ? { ...p, config: {} } : p));
-    if (rawRows.length || selected.length) collected.push({ type: "relatedSchema", databaseId: id, properties: selected });
+    nestedRelation ||= selected.some((p) => p.type === "relation");
+    if (rawRows.length || selected.length) relatedSchemas[id] = selected.map((p) => p.id);
+    // Keep the entire previously published schema in the local evaluator. A
+    // slice's readers can use only a subset of its columns.
+    const fields = slice && Object.hasOwn(slice.relatedSchemas, id) ? new Set(slice.relatedSchemas[id]) : undefined;
+    if (fields || rawRows.length || selected.length) {
+      const schema = fields ? target.properties.filter((p) => fields.has(p.id)) : selected;
+      collected.push({ type: "relatedSchema", databaseId: id, properties: schema });
+    }
     for (const [id, name] of Object.entries(collectPeople(db, selected, rawRows))) publishedPeople.set(id, name);
   }
   for (const [id, name] of publishedPeople) collected.push({ type: "person", id, name });
@@ -275,7 +372,28 @@ export function projectDatabase(
       for (const id of clock) values[id] = { ...computed[id]!, value: normalized[id] ?? null };
       digestValues.set(row.id, values);
     }
-    collected.push({ type: "row", after: rawRows[order - 1]?.id ?? null, row, computed });
+    const after = slice ? slice.after.get(row.id)! : (rawRows[order - 1]?.id ?? null);
+    const details = sourceDetails.get(row.id)!;
+    details.after = after;
+    const links = new Set(
+      relations.flatMap((p) => ((cached[p.id] as string[] | null) ?? []).map((id) => JSON.stringify(["relatedRow", p.config.databaseId, id]))),
+    );
+    if (links.size) details.links = [...links].sort();
+    collected.push({ type: "row", after, row, computed });
   }
-  return { frames: collected, permissions, locale, timeZone, evaluatedAt, digestValues };
+  return {
+    frames: collected,
+    permissions,
+    locale,
+    timeZone,
+    evaluatedAt,
+    digestValues,
+    inputBytes,
+    relationValues,
+    relatedSchemas,
+    sourceDetails,
+    relatedDetails,
+    tiedOrder,
+    bounded: !peopleProperties && !nestedRelation && !plugin && !clock.size && !relatedOrderTied,
+  };
 }
