@@ -14,6 +14,7 @@ const mock = vi.hoisted(() => ({
 }));
 
 vi.mock("expo-crypto", () => ({ randomUUID: () => "unused" }));
+vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: {} }));
 vi.mock("react-native", () => ({ AppState: { currentState: "active" } }));
 vi.mock("../../src/account/recovery/flow", () => ({
   AccountRecovery: class {
