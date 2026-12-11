@@ -1,0 +1,37 @@
+import type { DeviceRouteScope, RegisteredMobileScope } from "../../access/registry.js";
+
+type Method = DeviceRouteScope["methods"][number];
+const routes = [
+  ["POST", "/api/workspaces"],
+  ["PATCH", "/api/workspaces/:id"],
+  ["DELETE", "/api/workspaces/:id"],
+  ["GET", "/api/workspaces/:id/members"],
+  ["GET", "/api/workspaces/:id/member-lookup"],
+  ["PUT", "/api/workspaces/:id/members"],
+  ["DELETE", "/api/workspaces/:id/members/:userId"],
+  ["PUT", "/api/workspaces/:id/groups"],
+  ["DELETE", "/api/workspaces/:id/groups/:groupId"],
+  ["GET", "/api/onboarding"],
+  ["POST", "/api/onboarding/tour/done"],
+  ["GET", "/api/admin/setup"],
+  ["POST", "/api/admin/setup/done"],
+] as const satisfies readonly (readonly [Method, string])[];
+
+// The shared handlers own resource permission checks and their 404 semantics. Account admission
+// lets a live device replay its own stored acknowledgement after the resource grant is gone.
+export const spaceAdminCompatibility = new Map<string, RegisteredMobileScope>(
+  routes.map(([method, route]) => [
+    `${method} ${route}`,
+    {
+      credentials: "legacy",
+      device: {
+        credentials: "device",
+        kind: "account",
+        target: "self",
+        methods: [method],
+        minimum: method === "GET" ? "viewer" : "full",
+        guests: { method, route },
+      },
+    },
+  ]),
+);

@@ -22,6 +22,10 @@ After negotiating, enable each known feature only when its required operation fl
 a server without resumable uploads can still offer the rest of the app. If a required connection operation is
 missing, show that mobile sign-in is unavailable and ask the administrator to update or enable it. A server with S02 and without S03 advertises sign-in and refresh while scoped application requests remain unavailable.
 
+Offer native first-admin setup only when discovery has `operations.spaceAdmin.bootstrap: true` and
+the browser's `GET /api/setup` returns `needsSetup: true`. Discovery disables this flag once the
+instance has been initialized. The browser continues to offer setup if the last account is deleted.
+
 Document live reads use the relative WebSocket URL in `operations.documents.livePath` when `liveRead` is
 enabled. The existing `/collab` route uses the decoded `device=1` query selector and keeps credentials in the
 Hocuspocus authentication frame. An authentication refusal closes the socket. Clients without live reads can
@@ -88,6 +92,7 @@ sequence for each item. An item without a schema change leaves its slots unused.
 | S11a | `personal` · comment command receipts | `0021_s11a_comment_commands` |
 | [S14](../../apps/server/src/mobile/personal/README.md#timer) | `personal` · `timerSync` | `0025_s14_timer_personal` |
 | [S06b](../../apps/server/src/mobile/commands/README.md#quick-capture) | `commands` · `inboxCapture` | `0027_s06b_capture_receipts` |
+| [S16](../../apps/server/src/mobile/parity/space-admin/README.md) | `spaceAdmin` · `spaces`, `membership`, `memberLookup`, `tour`, `setupAssistant`, `bootstrap`, `writeReceipts`, `expectedRoles` | `0029_s16_space_admin` |
 
 Slots 0022 and 0024 have no entries in the current journal.
 

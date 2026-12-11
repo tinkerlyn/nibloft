@@ -5,12 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { catalogGuest, catalogMember, catalogSpace, ok } from "../../../server/test/fixtures/mobile-catalog.ts";
-import { Client } from "../../../server/test/helpers.ts";
+import { ADMIN, Client } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
+import { readPendingTour } from "../../src/setup/browser";
 import { createSpaceOrder, prepareSpaceMove } from "../../src/spaces/order";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
+import { uuid7 } from "../../src/sync/outbox";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
@@ -97,7 +99,7 @@ beforeAll(async () => {
     });
     const plan = (catalog, space = team, offset = -1) => prepareSpaceMove(context, catalog, space, offset);
     const request = client.forAccount(identity).request;
-    return { engine, replica, operation, identity, plan, request, wire, operations: context.operations };
+    return { engine, replica, operation, identity, plan, request, wire, profile: server };
   }
 
   const db = instance.app.db.$client;
@@ -164,34 +166,117 @@ it("fences an open sheet when the browser changes the account’s space role", a
 }, 120_000);
 
 it.each(roles)(
-  "keeps browser space administration, directory and onboarding closed to a %s device",
+  "applies the S16 role contract to a %s device with browser parity",
   async (role) => {
-    const { device, team, groupId, targetId, browsers } = fixture;
+    const { device, db, groupId, targetId, browsers } = fixture;
     const ipad = await device(role, role + "-admission");
-    const path = `/api/workspaces/${team}`;
-    for (const [method, route, body] of [
-      ["POST", "/api/workspaces", { name: "Unavailable" }],
-      ["PATCH", path, { name: "Unavailable" }],
-      ["PATCH", path, { icon: "🌊" }],
-      ["GET", path + "/members"],
-      ["PUT", path + "/members", { userId: targetId, role: "editor" }],
-      ["DELETE", path + "/members/" + targetId],
-      ["DELETE", path + "/members/" + ipad.identity.userId],
-      ["PUT", path + "/groups", { groupId, role: "viewer" }],
-      ["DELETE", path + "/groups/" + groupId],
-      ["DELETE", path],
-      ["GET", "/api/users"],
-      ["GET", "/api/onboarding"],
-      ["POST", "/api/onboarding/tour/done"],
-      ["GET", "/api/setup"],
-      ["POST", "/api/setup"],
-      ["GET", "/api/admin/setup"],
-      ["POST", "/api/admin/setup/done"],
-    ]) {
-      await expect(ipad.request(route, { method, body })).rejects.toMatchObject({ details: { serverCode: "mobile_route_not_allowed" } });
+    const browser = browsers[role];
+    const owner = browsers.owner;
+    const userId = ipad.identity.userId;
+    const isOwner = role === "owner";
+    const isGuest = role === "guest";
+    const generation = (await ipad.engine.refreshSpaceCatalog()).generation;
+    // Keep the browser and device mutations on separate spaces with equivalent grants.
+    const browserSpace = await catalogSpace(owner, "Admission team");
+    const deviceSpace = await catalogSpace(owner, "Admission team");
+    if (!isOwner && !isGuest) {
+      for (const id of [browserSpace, deviceSpace]) {
+        ok(await owner.put(`/api/workspaces/${id}/members`, { userId, role: role === "admin" ? "viewer" : role }));
+      }
     }
-    expect(ok(await browsers.owner.get(path + "/members")).members.map(({ userId }) => userId)).not.toContain(targetId);
-    expect(ok(await browsers.owner.get("/api/workspaces")).workspaces.find(({ id }) => id === team)).toMatchObject({ name: "Team", icon: null });
+
+    async function compare(method, route, { body, error } = {}) {
+      const expected = await browser.request(method, route.replace(":space", browserSpace), body);
+      const request = ipad.request(route.replace(":space", deviceSpace), {
+        method,
+        body,
+        ...(method !== "GET" && { generation, idempotencyKey: uuid7(randomBytes(16), Date.now()) }),
+      });
+      const label = `${role} ${method} ${route}`;
+      if (error) {
+        expect(expected.json().error, label).toBe(error);
+        await expect(request, label).rejects.toMatchObject({ details: { status: expected.statusCode, serverCode: error } });
+        return;
+      }
+      const baseline = ok(expected);
+      const actual = await request;
+      expect(actual.status, label).toBe(expected.statusCode);
+      if (method === "POST" && route === "/api/workspaces") {
+        expect(actual.data, label).toEqual({ workspace: { ...baseline.workspace, id: expect.any(String) } });
+        expect(actual.data.workspace.id, label).not.toBe(baseline.workspace.id);
+      } else {
+        expect(actual.data, label).toEqual(baseline);
+      }
+      return actual.data;
+    }
+
+    const workspace = "/api/workspaces/:space";
+    const members = workspace + "/members";
+    const ownerOnly = isOwner ? undefined : "not_found";
+    const guestForbidden = isGuest ? "guest_forbidden" : undefined;
+    const identity = { name: "Renamed team", icon: "🌊" };
+    await compare("POST", "/api/workspaces", { body: { name: "New space" }, error: guestForbidden });
+    await compare("PATCH", workspace, { body: { name: identity.name }, error: ownerOnly });
+    await compare("PATCH", workspace, { body: { icon: identity.icon }, error: ownerOnly });
+    await compare("GET", members, { error: isGuest ? "not_found" : undefined });
+    await compare("PUT", members, { body: { userId: targetId, role: "editor" }, error: ownerOnly });
+    await compare("GET", workspace + "/member-lookup?email=target@example.com", { error: guestForbidden ?? ownerOnly });
+    await compare("GET", "/api/groups", { error: guestForbidden });
+    await compare("PUT", workspace + "/groups", { body: { groupId, role: "viewer" }, error: ownerOnly });
+    if (isOwner) {
+      expect(await compare("GET", members)).toMatchObject({
+        members: expect.arrayContaining([expect.objectContaining({ userId: targetId, role: "editor" })]),
+        groups: expect.arrayContaining([expect.objectContaining({ groupId, role: "viewer" })]),
+      });
+    }
+    await compare("DELETE", members + "/" + targetId, { error: ownerOnly });
+    await compare("DELETE", workspace + "/groups/" + groupId, { error: ownerOnly });
+    await compare("DELETE", members + "/" + userId, { error: isOwner ? "last_owner" : isGuest ? "not_found" : undefined });
+
+    const list = async () => ok(await owner.get("/api/workspaces")).workspaces;
+    if (isOwner) {
+      for (const id of [browserSpace, deviceSpace]) expect((await list()).find((space) => space.id === id)).toMatchObject(identity);
+    }
+    await compare("DELETE", workspace, { error: ownerOnly });
+    for (const id of [browserSpace, deviceSpace]) {
+      const space = (await list()).find((space) => space.id === id);
+      if (isOwner) {
+        expect(space).toBeUndefined();
+      } else {
+        expect(ok(await owner.get(`/api/workspaces/${id}/members`)).members.map((member) => member.userId)).not.toContain(targetId);
+        expect(space).toMatchObject({ name: "Admission team", icon: null });
+      }
+    }
+
+    // Only the tour flag is consumed by the iPad's first-sign-in flow.
+    expect(ipad.profile.descriptor.operations.spaceAdmin).toMatchObject({ spaces: true, membership: true, setupAssistant: true, bootstrap: false });
+    expect(ipad.profile.spaceTour).toBe(true);
+    const pending = await compare("GET", "/api/onboarding");
+    const readOnboarding = async () => (await ipad.request("/api/onboarding")).data;
+    expect(await readPendingTour(ipad.profile.spaceTour, async () => (await ipad.request("/api/auth/me")).data.user.role, readOnboarding)).toBe(!isGuest);
+    try {
+      await compare("POST", "/api/onboarding/tour/done");
+      expect(await readOnboarding()).toMatchObject({ tour: false });
+    } finally {
+      if (!isGuest) db.prepare("UPDATE users SET tour_pending = ? WHERE id = ?").run(Number(pending.tour), userId);
+    }
+    const adminOnly = role === "admin" ? undefined : "forbidden";
+    await compare("GET", "/api/admin/setup", { error: adminOnly });
+    await compare("POST", "/api/admin/setup/done", { error: adminOnly });
+
+    // The full directory stays browser-only, and bootstrap is a separate unauthenticated flow.
+    expect(ok(await browser.get("/api/users")).users).toBeInstanceOf(Array);
+    expect(ok(await browser.get("/api/setup"))).toMatchObject({ needsSetup: false });
+    expect((await browser.post("/api/setup", ADMIN)).json().error).toBe("already_setup");
+    for (const [method, route, body] of [
+      ["GET", "/api/users"],
+      ["GET", "/api/setup"],
+      ["POST", "/api/setup", ADMIN],
+    ]) {
+      await expect(ipad.request(route, { method, body }), `${role} ${method} ${route}`).rejects.toMatchObject({
+        details: { status: 403, serverCode: "mobile_route_not_allowed" },
+      });
+    }
   },
   120_000,
 );

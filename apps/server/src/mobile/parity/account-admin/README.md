@@ -1,5 +1,7 @@
 # iPad account and administration
 
+[Space administration and first run](../space-admin/README.md) covers onboarding, bootstrap and the setup assistant.
+
 The HTTP methods below are explicit. The [server-wide route inventory](routes.md) covers the other API methods, including browser HEAD responses and aliases. Account routes act on the signed-in account. Instance administrators have the same role as on the web. Space owners gain no instance permissions. The step-up column describes the iPad contract. A dash means the route is outside that contract.
 
 Exact email lookup is documented in the [sharing contract](../sharing/README.md).
@@ -59,10 +61,6 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `POST /api/mobile/v1/account/step-up/start` | Yes | Device | No | Yes | Starts the browser ceremony. |
 | `POST /api/mobile/v1/account/step-up/exchange` | Yes | Device | No | Yes | Exchanges the bound code. |
 | `POST /api/mobile/v1/account/step-up/browser` | No | Browser flow and fresh cookie for approval | — | — | Browser ceremony only. |
-| `GET /api/setup` | No | Public | — | — | Instance bootstrap. |
-| `POST /api/setup` | No | Uninitialized instance | — | — | Instance bootstrap. |
-| `GET /api/onboarding` | No | Account | — | — | Web onboarding. |
-| `POST /api/onboarding/tour/done` | No | Account | — | — | Web onboarding. |
 | `GET /api/invitations/:token` | No | Invitation link | — | — | Browser enrollment. |
 | `POST /api/invitations/:token/accept` | No | Invitation link | — | — | Browser enrollment. |
 | `GET /api/users` | No | Account | — | — | Directory. |
@@ -131,8 +129,6 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `GET /api/admin/update` | Yes | Administrator | No | Yes | |
 | `POST /api/admin/update/check` | Yes | Administrator | `administration-settings` | Yes | |
 | `POST /api/admin/update/dismiss` | Yes | Administrator | `administration-settings` | Yes | |
-| `GET /api/admin/setup` | No | Administrator | — | — | Web setup assistant. |
-| `POST /api/admin/setup/done` | No | Administrator | — | — | Web setup assistant. |
 | `GET /api/admin/groups` | No | Administrator | — | — | Group grants belong to sharing. |
 | `POST /api/admin/groups` | No | Administrator | — | — | Group grants belong to sharing. |
 | `PATCH /api/admin/groups/:id` | No | Administrator | — | — | Group grants belong to sharing. |

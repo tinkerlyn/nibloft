@@ -30,6 +30,7 @@ import type { UserRow } from "./users.js";
 import { setupRoutes } from "./routes/setup.js";
 import { desktopRoutes } from "./routes/desktop.js";
 import { mobileRoutes } from "./mobile/index.js";
+import { sharingLookupAndInviteLimit } from "./mobile/parity/sharing/write.js";
 import { createMobilePush, type MobilePush } from "./mobile/push/service.js";
 import type { RelayTransport } from "./mobile/push/relay.js";
 import { syncRoutes } from "./routes/sync.js";
@@ -101,6 +102,7 @@ import { filePageRoutes } from "./routes/file-pages.js";
 
 declare module "fastify" {
   interface FastifyInstance {
+    personLookupLimit: ReturnType<FastifyInstance["rateLimit"]>;
     db: Db;
     config: Config;
     collab: Collab;
@@ -122,6 +124,7 @@ declare module "fastify" {
     tokenScope: TokenScope | null;
     mobilePrincipal: MobilePrincipal | null;
     creationReplay: boolean;
+    spaceAdminReplay: boolean;
     surfaceCommitted: boolean;
   }
 }
@@ -266,6 +269,7 @@ export async function buildApp(opts: {
   app.decorateRequest("mobileGrant", null);
   registerMobileScopeRegistry(app);
   app.decorateRequest("creationReplay", false);
+  app.decorateRequest("spaceAdminReplay", false);
   app.decorateRequest("surfaceCommitted", false);
   const tokenLimiter = rateLimiter(TOKEN_REQUESTS_PER_MINUTE);
   // Reads the text of attached files in the background, for search.
@@ -339,6 +343,8 @@ export async function buildApp(opts: {
 
   await app.register(cookie, { secret: opts.config.appSecret });
   await app.register(rateLimit, { global: false });
+  // Reuse the handler so both exact-email routes use the same local rate-limit store.
+  app.decorate("personLookupLimit", app.rateLimit(sharingLookupAndInviteLimit));
   await app.register(multipart, { limits: { fileSize: opts.config.maxUploadMb * 1024 * 1024, files: 1 } });
   await app.register(websocket, { options: { maxPayload: 10 * 1024 * 1024 } });
 
@@ -505,7 +511,7 @@ export async function buildApp(opts: {
 
   // When access may have been taken away, drop live editing sessions (see ACCESS_CHANGES); when sessions ended, theirs.
   app.addHook("onResponse", async (req, reply) => {
-    if (reply.statusCode >= 400) return;
+    if (reply.statusCode >= 400 || req.spaceAdminReplay) return;
     const route = matchedRoute(req);
     if (isOneOf(ACCESS_CHANGES, req.method, route)) collab.revalidateAll();
     else if (isOneOf(SESSION_ENDS, req.method, route)) collab.closeEndedSessions(req.user?.id);
@@ -513,7 +519,7 @@ export async function buildApp(opts: {
   // Deletions take the files of what they deleted: from the data folder before answering (quick), from a bucket in
   // the background (it has to be listed).
   app.addHook("onSend", async (req, reply, payload) => {
-    if (reply.statusCode >= 400 || !isOneOf(FILE_DELETIONS, req.method, matchedRoute(req))) return payload;
+    if (reply.statusCode >= 400 || req.spaceAdminReplay || !isOneOf(FILE_DELETIONS, req.method, matchedRoute(req))) return payload;
     const cleaning = cleanOrphanFiles(opts.db, opts.config.dataDir).catch((err) => req.log.warn({ err }, "Couldn't remove the files of deleted pages"));
     if (fileStore(opts.config.dataDir).kind === "folder") await cleaning;
     return payload;

@@ -6,7 +6,9 @@ import { z } from "zod";
 import { audit } from "../../audit.js";
 import { browserSessionCredential, SESSION_COOKIE } from "../../auth/sessions.js";
 import { hashToken, newToken } from "../../auth/tokens.js";
+import type { DbLike } from "../../db/index.js";
 import { users } from "../../db/schema.js";
+import type { UserRow } from "../../users.js";
 import { HttpError, notFound, parseBody } from "../../http.js";
 import type { DeviceNotice } from "../../mail.js";
 import { OauthError, s256 } from "../../oauth.js";
@@ -51,10 +53,14 @@ export class DeviceGrantError extends OauthError {
   }
 }
 
+export function localDeviceApproval(now: number) {
+  return { ssoIssuer: null, ssoAuthenticatedAt: null, absoluteExpiresAt: now + ABSOLUTE_MS };
+}
+
 function deviceApproval(req: FastifyRequest, browser: NonNullable<ReturnType<typeof browserSessionCredential>>, now: number) {
   const { authSource, user, authenticatedAt } = browser;
   if (authSource === null && user.ssoSubject) return null;
-  if (!authSource || authSource === "local") return { ssoIssuer: null, ssoAuthenticatedAt: null, absoluteExpiresAt: now + ABSOLUTE_MS };
+  if (!authSource || authSource === "local") return localDeviceApproval(now);
   const sso = req.server.sso.config();
   if (sso?.issuer !== authSource) return null;
   const ssoAuthenticatedAt = authenticatedAt.getTime();
@@ -182,42 +188,56 @@ function exchangeDeviceCode(req: FastifyRequest, input: { code: string; redirect
       const { user } = browser;
       const policy = deviceApproval(req, browser, now);
       if (!policy) return "session_expired";
-      const expiresAt = Math.min(now + IDLE_MS, policy.absoluteExpiresAt);
-
-      const id = randomUUID();
-      const access = MOBILE_ACCESS_PREFIX + newToken();
-      const refresh = MOBILE_REFRESH_PREFIX + newToken();
-      const accessExpiresAt = Math.min(now + ACCESS_SECONDS * 1000, expiresAt);
-      const requestDetails = deviceRequestDetails(req);
-      tx.insert(deviceSessions)
-        .values({
-          id,
-          userId: user.id,
-          clientId: MOBILE_CLIENT_ID,
-          ...policy,
-          deviceName: row.deviceName,
-          platform: row.platform,
-          appVersion: row.appVersion,
-          createdAt: now,
-          lastUsedAt: now,
-          ...requestDetails,
-          expiresAt,
-          accessHash: hashToken(access),
-          accessExpiresAt,
-        })
-        .run();
-      tx.insert(deviceRefreshTokens)
-        .values({ tokenHash: hashToken(refresh), sessionId: id, generation: 0 })
-        .run();
+      const { id, response, notice } = issueDeviceSession(tx, req, user, row, policy, now);
       tx.update(deviceAuthorizationCodes).set({ sessionId: id }).where(eq(deviceAuthorizationCodes.codeHash, codeHash)).run();
-      const auditId = audit(tx, req, { action: "account.device_session_created", actor: user, target: { type: "session", id } }, { atomic: true });
-      return {
-        response: tokenResponse(access, refresh, accessExpiresAt, now),
-        notice: { kind: "signed_in", auditId, userId: user.id, deviceName: row.deviceName, at: now, ip: requestDetails.lastIp },
-      };
+      return { response, notice };
     },
     { behavior: "immediate" },
   );
+}
+
+/** Mint the same device credentials for OAuth approval and the first administrator. */
+export function issueDeviceSession(
+  tx: DbLike,
+  req: FastifyRequest,
+  user: UserRow,
+  device: { deviceName: string; platform?: string | null; appVersion?: string | null },
+  policy: NonNullable<ReturnType<typeof deviceApproval>>,
+  now: number,
+): { id: string; response: TokenResponse; notice: DeviceNotice } {
+  const expiresAt = Math.min(now + IDLE_MS, policy.absoluteExpiresAt);
+
+  const id = randomUUID();
+  const access = MOBILE_ACCESS_PREFIX + newToken();
+  const refresh = MOBILE_REFRESH_PREFIX + newToken();
+  const accessExpiresAt = Math.min(now + ACCESS_SECONDS * 1000, expiresAt);
+  const requestDetails = deviceRequestDetails(req);
+  tx.insert(deviceSessions)
+    .values({
+      id,
+      userId: user.id,
+      clientId: MOBILE_CLIENT_ID,
+      ...policy,
+      deviceName: device.deviceName,
+      platform: device.platform,
+      appVersion: device.appVersion,
+      createdAt: now,
+      lastUsedAt: now,
+      ...requestDetails,
+      expiresAt,
+      accessHash: hashToken(access),
+      accessExpiresAt,
+    })
+    .run();
+  tx.insert(deviceRefreshTokens)
+    .values({ tokenHash: hashToken(refresh), sessionId: id, generation: 0 })
+    .run();
+  const auditId = audit(tx, req, { action: "account.device_session_created", actor: user, target: { type: "session", id } }, { atomic: true });
+  return {
+    id,
+    response: tokenResponse(access, refresh, accessExpiresAt, now),
+    notice: { kind: "signed_in", auditId, userId: user.id, deviceName: device.deviceName, at: now, ip: requestDetails.lastIp },
+  };
 }
 
 function rotateDeviceToken(req: FastifyRequest, input: { refresh_token: string; refresh_request_id: string }) {

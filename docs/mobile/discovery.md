@@ -49,6 +49,10 @@ original Timer state, start, stop, and log routes.
 Quick capture uses `operations.commands.inboxCapture`. Show the offline capture queue only when this flag
 is true. The flag is optional within contract 2.
 
+Native first-admin setup requires both `operations.spaceAdmin.bootstrap: true` and `needsSetup: true`
+from `GET /api/setup`. The discovery flag becomes false after the initial setup, even if the last
+account is later deleted. Clients use the browser setup flow for that empty instance.
+
 Behind an HTTPS reverse proxy, set `APP_URL` to the canonical public HTTPS address clients use. Discovery
 takes its issuer from that setting, just as OAuth does. It never uses `Host`, `Forwarded` or
 `X-Forwarded-*` to select an issuer, so an alias or a spoofed header cannot change the credential target.

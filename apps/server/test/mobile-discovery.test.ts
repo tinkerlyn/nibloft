@@ -98,6 +98,16 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
       operations: {
         access: { scopedRequests: true },
         accountAdmin: { preferences: true, deletion: true, security: true, administration: true },
+        spaceAdmin: {
+          spaces: true,
+          membership: true,
+          memberLookup: true,
+          tour: true,
+          setupAssistant: true,
+          bootstrap: true,
+          writeReceipts: true,
+          expectedRoles: true,
+        },
         sharing: { grants: true, publicLinks: true, forms: true, writeReceipts: true, expectedRoles: true, emailLookup: true },
         sessions: { signIn: true, refresh: true, revoke: true },
         catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true },
@@ -135,19 +145,26 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     const admin = await setupAdmin(app);
     expect((await admin.get("/api/capabilities")).json().pageTypes).toEqual(descriptor.pageTypes);
 
+    const initialized = await app.inject({ url: discovery, headers: { "if-none-match": publicResponse.headers.etag! } });
+    expect(initialized.statusCode).toBe(200);
+    expect(initialized.json()).toEqual({
+      ...descriptor,
+      operations: { ...descriptor.operations, spaceAdmin: { ...descriptor.operations.spaceAdmin, bootstrap: false } },
+    });
+
     // Neither stale cookies nor accidental bearer headers change this public response.
     const credentials = await admin.request("GET", discovery, undefined, { authorization: "Bearer invalid", cookie: "nibloft_signed_in=1" });
     expect(credentials.statusCode).toBe(200);
     expect(credentials.headers["set-cookie"]).toBeUndefined();
-    expect(credentials.body).toBe(publicResponse.body);
-    expect(credentials.headers.etag).toBe(publicResponse.headers.etag);
-    const condition = { "if-none-match": `"old", ${publicResponse.headers.etag!.replace(/^W\//, "")}` };
+    expect(credentials.body).toBe(initialized.body);
+    expect(credentials.headers.etag).toBe(initialized.headers.etag);
+    const condition = { "if-none-match": `"old", ${initialized.headers.etag!.replace(/^W\//, "")}` };
     const fresh = await app.inject({ url: discovery, headers: condition });
     expect(fresh.statusCode).toBe(304);
     expect(fresh.body).toBe("");
     const head = await app.inject({ method: "HEAD", url: discovery });
     expect(head.statusCode).toBe(200);
-    expect(head.headers.etag).toBe(publicResponse.headers.etag);
+    expect(head.headers.etag).toBe(initialized.headers.etag);
     expect(head.body).toBe("");
 
     expect((await admin.put("/api/admin/settings", { appName: "Example Notes", pageTypes: { file: true, notebook: true, whiteboard: true } })).statusCode).toBe(

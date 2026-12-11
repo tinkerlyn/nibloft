@@ -398,9 +398,10 @@ it("keeps credentials private through operator controls and shows new account se
   expect((await device(owner, "GET", "/api/admin/audit?action=account.two_factor_enabled")).json().events).toEqual([]);
   expect((await device(owner, "GET", "/api/admin/audit/export?action=account.token_created")).body).not.toContain("Private token");
 
-  const credentialViews = await Promise.all(
-    admittedAccountAdmin.filter(({ key, method }) => adminRoute.test(key) && method === "GET").map(({ url }) => device(owner, "GET", url)),
-  );
+  const credentialViews = await Promise.all([
+    ...admittedAccountAdmin.filter(({ key, method }) => adminRoute.test(key) && method === "GET").map(({ url }) => device(owner, "GET", url)),
+    device(owner, "GET", "/api/admin/setup"),
+  ]);
   const tokenList = expectStatus(await device(owner, "GET", "/api/tokens"), 200);
   const twoFactor = expectStatus(await device(owner, "GET", "/api/auth/2fa"), 200);
   const serialized = [

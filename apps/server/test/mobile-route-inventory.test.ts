@@ -10,6 +10,7 @@ import { admittedContent, contentInventory } from "./content-admin-inventory.js"
 import { pushInventory } from "./mobile-push-inventory.js";
 import { personalInventory } from "./mobile-personal-inventory.js";
 import { makeApp } from "./helpers.js";
+import { spaceAdminInventory } from "./mobile-space-admin-inventory.js";
 import { sharingInventory } from "./mobile-sharing-inventory.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 
@@ -51,8 +52,6 @@ const browserRoles = new Map([
   ["DELETE /mcp", "None"],
   ["POST /api/mobile/v1/sessions/authorize", "Browser cookie"],
   ["POST /api/mobile/v1/account/step-up/browser", "Browser flow and fresh cookie for approval"],
-  ["GET /api/setup", "Public"],
-  ["POST /api/setup", "Uninitialized instance"],
   ["GET /api/inbox/target", "Member or administrator"],
   ["PUT /api/inbox/target", "Member or administrator"],
   ["GET /api/plugins", "Public"],
@@ -116,6 +115,8 @@ it("accounts for every registered route with a device owner or a legacy reason",
     for (const key of ["GET /api/desktop/ready", "POST /api/desktop/ticket", "GET /api/desktop/session"]) expect(routes.has(key), key).toBe(true);
     const supplemental = new Map([...supplementalInventory, ...personalInventory, ...pushInventory].map((row) => [row.key, row]));
     const surfaces = new Set(newSurfaceRoutes.map(({ key }) => key));
+    const spaceAdmin = new Map(spaceAdminInventory.map((row) => [row.key, row]));
+    for (const key of spaceAdmin.keys()) expect(routes.has(key), key).toBe(true);
     const sharing = new Map(sharingInventory.map((row) => [row.key, row]));
     const exact = new Map(inventory.filter((row) => row.method !== "ALL").map((row) => [row.key, row]));
     const anyMethod = new Map(inventory.filter((row) => row.method === "ALL").map((row) => [row.url, row]));
@@ -137,6 +138,10 @@ it("accounts for every registered route with a device owner or a legacy reason",
       if (admittedContent.has(key)) {
         expect(account, key).toBeUndefined();
         expect(devicePolicy(entry), key).toBeDefined();
+      } else if (spaceAdmin.has(key)) {
+        const mode = spaceAdmin.get(key)!.mode;
+        expect(!!devicePolicy(entry), key).toBe(mode === "Device");
+        if (mode === "Device") expect(entry?.credentials, key).toBe("legacy");
       } else if (account) {
         expect(other, key).toBeUndefined();
         assertAccountRow(account, entry);

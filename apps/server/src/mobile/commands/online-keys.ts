@@ -6,8 +6,10 @@ import { HttpError, parseBody } from "../../http.js";
 import { commandTime } from "./revisions.js";
 import { advanceCommandRetention } from "./store.js";
 
+export const onlineIdempotencyKey = z.uuidv7().regex(/^[a-f0-9-]+$/);
+
 const headers = z.object({
-  "idempotency-key": z.uuidv7().regex(/^[a-f0-9-]+$/),
+  "idempotency-key": onlineIdempotencyKey,
   "x-nibloft-generation": mobileCatalogWatermarkSchema.shape.incarnation,
 });
 

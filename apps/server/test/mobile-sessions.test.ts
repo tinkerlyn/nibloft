@@ -18,6 +18,7 @@ import { pushInventory } from "./mobile-push-inventory.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 import { approval, approveDevice, bearer, exchangeDevice, ORIGIN, PATH, REDIRECT, signInDevice, VERIFIER, type TokenPair } from "./mobile-session-helpers.js";
 import { startFakeOidc } from "./oidc-fake.js";
+import { spaceAdminInventory } from "./mobile-space-admin-inventory.js";
 import { admittedSharing } from "./mobile-sharing-inventory.js";
 
 const registeredRoutes = vi.hoisted(() => [] as { method: string; url: string }[]);
@@ -648,7 +649,12 @@ describe("device principal and session revocation", () => {
     ]);
     for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? 404 : 400);
     for (const { key, method } of pushInventory) allowed.set(key, method === "GET" ? 200 : 400);
-    const admitted = new Set([...admittedAccountAdmin.map(({ key }) => key), ...admittedSharing.map(({ key }) => key), ...admittedContent]);
+    const admitted = new Set([
+      ...admittedAccountAdmin.map(({ key }) => key),
+      ...admittedSharing.map(({ key }) => key),
+      ...admittedContent,
+      ...spaceAdminInventory.filter(({ mode }) => mode === "Device").map(({ key }) => key),
+    ]);
     const routes = new Map(registeredRoutes.map((entry) => [`${entry.method} ${entry.url}`, entry]));
     expect(routes.size).toBeGreaterThan(200);
     expect([...app.mobileScopes].flatMap(([route, definition]) => (definition.credentials !== "legacy" || definition.device ? [route] : [])).sort()).toEqual(

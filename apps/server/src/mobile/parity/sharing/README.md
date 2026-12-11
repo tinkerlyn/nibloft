@@ -43,11 +43,6 @@ The registry admits the exact method and checks the signed-in account and guest 
 | PATCH, DELETE | `/api/admin/groups/:id` | No | Administrator | — | Instance group administration is outside page sharing. |
 | PUT | `/api/admin/groups/:id/members` | No | Administrator | — | Group membership is managed on the web. |
 | DELETE | `/api/admin/groups/:id/members/:userId` | No | Administrator | — | Group membership is managed on the web. |
-| GET, HEAD | `/api/workspaces/:id/members` | No | Space member | — | Workspace membership is separate from page sharing. |
-| PUT | `/api/workspaces/:id/members` | No | Space owner | — | Workspace membership is separate from page sharing. |
-| DELETE | `/api/workspaces/:id/members/:userId` | No | Space owner | — | Workspace membership is separate from page sharing. |
-| PUT | `/api/workspaces/:id/groups` | No | Space owner | — | Workspace group grants are separate from page sharing. |
-| DELETE | `/api/workspaces/:id/groups/:groupId` | No | Space owner | — | Workspace group grants are separate from page sharing. |
 | GET, HEAD | `/api/public/:token` | No | Public link | — | Public page entry. |
 | POST | `/api/public/:token/unlock` | No | Public link and password | — | Public page unlock. |
 | GET, HEAD | `/api/public/:token/pages/:pageId` | No | Public link | — | Public page projection. |

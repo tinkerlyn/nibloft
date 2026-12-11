@@ -13,6 +13,7 @@ import type { FastifyRequest } from "fastify";
 import { withoutTokenScope } from "../../api-tokens.js";
 import type { Db, DbLike } from "../../db/index.js";
 import { users } from "../../db/schema.js";
+import { expireBootstrapReply } from "../../first-run.js";
 import { guestForbidden, isGuest } from "../../guests.js";
 import { HttpError } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
@@ -78,19 +79,28 @@ export function commandRetention(tx: DbLike, now: number) {
 
 export function advanceCommandRetention(tx: DbLike, now: number) {
   const { saved, cutoff } = commandRetention(tx, now);
-  const { commands, annotations, captures } = tx.get<{ commands: number | null; annotations: number | null; captures: number | null }>(sql`
+  expireBootstrapReply(tx, now);
+  const { commands, annotations, captures, spaceAdmin } = tx.get<{
+    commands: number | null;
+    annotations: number | null;
+    captures: number | null;
+    spaceAdmin: number | null;
+  }>(sql`
     SELECT
       (SELECT max(issued_at) FROM mobile_command_receipts WHERE issued_at <= ${cutoff}) AS commands,
       (SELECT max(issued_at) FROM mobile_annotation_receipts WHERE issued_at <= ${cutoff}) AS annotations,
-      (SELECT max(issued_at) FROM mobile_capture_receipts WHERE issued_at <= ${cutoff}) AS captures
+      (SELECT max(issued_at) FROM mobile_capture_receipts WHERE issued_at <= ${cutoff}) AS captures,
+      (SELECT max(issued_at) FROM mobile_space_admin_receipts WHERE issued_at <= ${cutoff}) AS spaceAdmin
   `)!;
   if (commands !== null) tx.run(sql`DELETE FROM mobile_command_receipts WHERE issued_at <= ${cutoff}`);
   if (annotations !== null) tx.run(sql`DELETE FROM mobile_annotation_receipts WHERE issued_at <= ${cutoff}`);
   if (captures !== null) tx.run(sql`DELETE FROM mobile_capture_receipts WHERE issued_at <= ${cutoff}`);
+  if (spaceAdmin !== null) tx.run(sql`DELETE FROM mobile_space_admin_receipts WHERE issued_at <= ${cutoff}`);
   const expired = Math.max(
     commands ?? saved,
     annotations ?? saved,
     captures ?? saved,
+    spaceAdmin ?? saved,
     expirePersonalReceipts(tx, cutoff) ?? saved,
     expireDatabaseCreates(tx, cutoff) ?? saved,
   );

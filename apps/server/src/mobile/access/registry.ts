@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { accountAdminCompatibility, type AccountAdminPolicy } from "../parity/account-admin/inventory.js";
 import { contentAdminCompatibility } from "../parity/content-admin/inventory.js";
+import { spaceAdminCompatibility } from "../parity/space-admin/inventory.js";
 import { sharingCompatibility } from "../parity/sharing/inventory.js";
 import { mobileActionBrowserRoutes, mobileOperationHandler, mobileOperations, type MobileOperation } from "./operations.js";
 
@@ -71,6 +72,7 @@ const self = {
 // S02 browser handlers keep their original authentication and ownership checks. Only these exact routes can share admission.
 const compatibility = new Map<string, RegisteredMobileScope>([
   ...sharingCompatibility,
+  ...spaceAdminCompatibility,
   ...contentAdminCompatibility,
   ...accountAdminCompatibility,
   ["POST /api/mobile/v1/account/step-up/browser", { credentials: "legacy" }],
@@ -269,6 +271,9 @@ export function registerMobileScopeRegistry(app: FastifyInstance) {
     }
     for (const key of sharingCompatibility.keys()) {
       if (!scopes.has(key)) throw new Error(`Sharing policy names an unknown route: ${key}`);
+    }
+    for (const key of spaceAdminCompatibility.keys()) {
+      if (!scopes.has(key)) throw new Error(`Space administration policy names an unknown route: ${key}`);
     }
     for (const [key, entry] of scopes) {
       const scope = devicePolicy(entry);

@@ -328,6 +328,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/users/lookup",
     "GET /api/whats-new",
     "GET /api/workspaces/:id/export",
+    "GET /api/workspaces/:id/member-lookup",
     "GET /api/workspaces/:id/members",
     "GET /api/workspaces/:id/trash",
     "OPTIONS /api/oauth/*",
@@ -864,6 +865,54 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "DELETE /api/workspaces/:id": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/workspaces/:id",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "DELETE /api/workspaces/:id/groups/:groupId": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/workspaces/:id/groups/:groupId",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "DELETE /api/workspaces/:id/members/:userId": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "DELETE",
+        "route": "/api/workspaces/:id/members/:userId",
+      },
+      "kind": "account",
+      "methods": [
+        "DELETE",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "GET /api/account/email": {
     "accountAdmin": {},
     "credentials": "legacy",
@@ -1041,6 +1090,22 @@ exports[`snapshots device admission and every registered declaration > declared 
         "GET",
       ],
       "minimum": "viewer",
+    },
+  },
+  "GET /api/admin/setup": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/admin/setup",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
     },
   },
   "GET /api/admin/sso": {
@@ -1589,6 +1654,22 @@ exports[`snapshots device admission and every registered declaration > declared 
     "param": "id",
     "scopeParam": "scopeId",
   },
+  "GET /api/onboarding": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/onboarding",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/pages/:id/export": {
     "credentials": "legacy",
     "device": {
@@ -1783,6 +1864,38 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "GET /api/workspaces/:id/member-lookup": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/workspaces/:id/member-lookup",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
+  "GET /api/workspaces/:id/members": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/workspaces/:id/members",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "HEAD /api/forms/:token": {
     "credentials": "legacy",
     "ignoreDeviceBearer": true,
@@ -1941,6 +2054,22 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "PATCH /api/workspaces/:id": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PATCH",
+        "route": "/api/workspaces/:id",
+      },
+      "kind": "account",
+      "methods": [
+        "PATCH",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "POST /api/admin/branding/logo": {
     "accountAdmin": {
       "administrator": true,
@@ -1996,6 +2125,22 @@ exports[`snapshots device admission and every registered declaration > declared 
         "POST",
       ],
       "minimum": "viewer",
+    },
+  },
+  "POST /api/admin/setup/done": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/admin/setup/done",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
     },
   },
   "POST /api/admin/update/check": {
@@ -2712,6 +2857,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/onboarding/tour/done": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/onboarding/tour/done",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "POST /api/pages/:id/guests": {
     "credentials": "legacy",
     "device": {
@@ -2742,6 +2903,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "POST",
         "route": "/api/tokens",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "POST /api/workspaces": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/workspaces",
       },
       "kind": "account",
       "methods": [
@@ -2891,6 +3068,38 @@ exports[`snapshots device admission and every registered declaration > declared 
       "guests": {
         "method": "PUT",
         "route": "/api/pages/:id/shares",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "PUT /api/workspaces/:id/groups": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/workspaces/:id/groups",
+      },
+      "kind": "account",
+      "methods": [
+        "PUT",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
+  "PUT /api/workspaces/:id/members": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "PUT",
+        "route": "/api/workspaces/:id/members",
       },
       "kind": "account",
       "methods": [
@@ -3073,10 +3282,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "DELETE /api/scim/v2/Groups/:id",
     "DELETE /api/scim/v2/Users/:id",
     "DELETE /api/search/saved/:id",
-    "DELETE /api/workspaces/:id",
     "DELETE /api/workspaces/:id/content",
-    "DELETE /api/workspaces/:id/groups/:groupId",
-    "DELETE /api/workspaces/:id/members/:userId",
     "DELETE /mcp",
     "GET /.well-known/oauth-authorization-server",
     "GET /.well-known/oauth-authorization-server/mcp",
@@ -3086,7 +3292,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/admin/backup",
     "GET /api/admin/cover-search",
     "GET /api/admin/groups",
-    "GET /api/admin/setup",
     "GET /api/attachments/:id",
     "GET /api/attachments/:id/annotations",
     "GET /api/attachments/:id/annotations/:annotationId",
@@ -3125,7 +3330,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/link-preview",
     "GET /api/me/reader-settings",
     "GET /api/oauth/clients/:id",
-    "GET /api/onboarding",
     "GET /api/pages/:id",
     "GET /api/pages/:id/backlinks",
     "GET /api/pages/:id/body",
@@ -3162,7 +3366,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/users",
     "GET /api/whats-new",
     "GET /api/workspaces",
-    "GET /api/workspaces/:id/members",
     "GET /api/workspaces/:id/pages",
     "GET /api/workspaces/:id/trash",
     "GET /collab",
@@ -3182,11 +3385,9 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PATCH /api/scim/v2/Groups/:id",
     "PATCH /api/scim/v2/Users/:id",
     "PATCH /api/search/saved/:id",
-    "PATCH /api/workspaces/:id",
     "POST /api/admin/backups/run",
     "POST /api/admin/groups",
     "POST /api/admin/settings/revoke-device-sessions",
-    "POST /api/admin/setup/done",
     "POST /api/admin/sso/scim-token",
     "POST /api/attachments/:id/annotations/batch",
     "POST /api/auth/confirm-email",
@@ -3230,7 +3431,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/oauth/register",
     "POST /api/oauth/revoke",
     "POST /api/oauth/token",
-    "POST /api/onboarding/tour/done",
     "POST /api/pages",
     "POST /api/pages/:id/apply-template",
     "POST /api/pages/:id/attachments",
@@ -3254,7 +3454,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/sync/:workspaceId/push",
     "POST /api/tasks/check",
     "POST /api/whats-new/seen",
-    "POST /api/workspaces",
     "POST /api/workspaces/order",
     "POST /mcp",
     "PUT /api/admin/backups/schedule",
@@ -3274,8 +3473,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/scim/v2/Groups/:id",
     "PUT /api/scim/v2/Users/:id",
     "PUT /api/sync/:workspaceId/attachments/:id",
-    "PUT /api/workspaces/:id/groups",
-    "PUT /api/workspaces/:id/members",
     "QUERY /api/plugins/:id/*",
     "TRACE /api/plugins/:id/*",
   ],
@@ -3347,6 +3544,9 @@ exports[`snapshots device admission and every registered declaration > device ad
     "DELETE /api/pages/:id/public-link",
     "DELETE /api/pages/:id/recurrence",
     "DELETE /api/pages/:id/shares/:userId",
+    "DELETE /api/workspaces/:id",
+    "DELETE /api/workspaces/:id/groups/:groupId",
+    "DELETE /api/workspaces/:id/members/:userId",
     "GET /api/account/email",
     "GET /api/admin/audit",
     "GET /api/admin/audit/actors",
@@ -3357,6 +3557,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/admin/mail",
     "GET /api/admin/plugins",
     "GET /api/admin/settings",
+    "GET /api/admin/setup",
     "GET /api/admin/sso",
     "GET /api/admin/update",
     "GET /api/admin/users",
@@ -3391,6 +3592,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/push/registration",
     "GET /api/mobile/v1/sessions",
     "GET /api/mobile/v1/sessions/current",
+    "GET /api/onboarding",
     "GET /api/pages/:id/export",
     "GET /api/pages/:id/public-link",
     "GET /api/pages/:id/recurrence",
@@ -3400,10 +3602,14 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/tokens/activity",
     "GET /api/users/lookup",
     "GET /api/workspaces/:id/export",
+    "GET /api/workspaces/:id/member-lookup",
+    "GET /api/workspaces/:id/members",
     "HEAD /api/mobile/v1/assets/download",
     "PATCH /api/auth/me",
     "PATCH /api/mobile/v1/assets/uploads",
     "PATCH /api/mobile/v1/push/registration",
+    "PATCH /api/workspaces/:id",
+    "POST /api/admin/setup/done",
     "POST /api/auth/me/avatar",
     "POST /api/databases/:id/import",
     "POST /api/databases/:id/templates",
@@ -3441,7 +3647,9 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/push/resolve",
     "POST /api/mobile/v1/surfaces/pages",
     "POST /api/mobile/v1/surfaces/rows",
+    "POST /api/onboarding/tour/done",
     "POST /api/pages/:id/guests",
+    "POST /api/workspaces",
     "PUT /api/account/email",
     "PUT /api/auth/me/sidebar",
     "PUT /api/buttons/public-link",
@@ -3450,6 +3658,8 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/pages/:id/public-link",
     "PUT /api/pages/:id/recurrence",
     "PUT /api/pages/:id/shares",
+    "PUT /api/workspaces/:id/groups",
+    "PUT /api/workspaces/:id/members",
   ],
 }
 `;

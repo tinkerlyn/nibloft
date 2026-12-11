@@ -20,6 +20,7 @@ const deletionReasonSlot = "0019_a03a_tombstone_reason";
 const revocationLookupSlot = "0020_s02d_revocation_lookup";
 const timerSlot = "0025_s14_timer_personal";
 const sharingReceiptsSlot = "0026_s15_sharing_receipts";
+const spaceAdminSlot = "0029_s16_space_admin";
 let dir: string;
 let sqlite: Database.Database;
 
@@ -107,8 +108,11 @@ it("upgrades the main database with existing Timer data and clocks browser and d
 
 it("adds the sharing quota index to a main database while preserving the original command receipts", () => {
   migrate(drizzle(sqlite), { migrationsFolder: migrations });
-  fs.cpSync(mobileDir, dir, { recursive: true, filter: (source) => !path.basename(source).startsWith(sharingReceiptsSlot) });
-  writeJournal(...readMobileMigrationJournal(dir).filter((tag) => tag !== sharingReceiptsSlot));
+  fs.cpSync(mobileDir, dir, {
+    recursive: true,
+    filter: (source) => ![sharingReceiptsSlot, spaceAdminSlot].some((slot) => path.basename(source).startsWith(slot)),
+  });
+  writeJournal(...readMobileMigrationJournal(dir).filter((tag) => tag !== sharingReceiptsSlot && tag !== spaceAdminSlot));
   migrateMobile(sqlite, dir, { strict: true });
 
   sqlite.exec(`
@@ -125,13 +129,40 @@ it("adds the sharing quota index to a main database while preserving the origina
   expect(oldTags).not.toContain(sharingReceiptsSlot);
   migrateMobile(sqlite, mobileDir, { strict: true });
   migrateMobile(sqlite, mobileDir, { strict: true });
-  expect(applied()).toEqual([...oldTags, sharingReceiptsSlot].sort());
+  expect(applied()).toEqual([...oldTags, sharingReceiptsSlot, spaceAdminSlot].sort());
   expect(saved()).toEqual(before);
   expect(
     sqlite
       .prepare("EXPLAIN QUERY PLAN SELECT count(*), min(issued_at) FROM mobile_command_receipts WHERE user_id = 'owner' AND command_id GLOB 'sharing:*'")
       .all(),
   ).toEqual([expect.objectContaining({ detail: expect.stringContaining("mobile_command_receipts_sharing_quota") })]);
+});
+
+it("keeps an existing instance closed after the last restored account is removed", () => {
+  const db = drizzle(sqlite, { schema });
+  migrate(db, { migrationsFolder: migrations });
+  fs.cpSync(mobileDir, dir, { recursive: true, filter: (source) => !path.basename(source).startsWith(spaceAdminSlot) });
+  writeJournal(...readMobileMigrationJournal(dir).filter((tag) => tag !== spaceAdminSlot));
+  migrateMobile(sqlite, dir, { strict: true });
+  sqlite.exec("INSERT INTO users (id, name, email, password_hash) VALUES ('owner', 'Owner', 'owner@example.test', 'fixture')");
+  const schemaBefore = sqlite.prepare("SELECT sql FROM sqlite_schema WHERE name IN ('users', 'workspaces', 'workspace_members') ORDER BY name").all();
+
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  sqlite.exec("DELETE FROM users");
+  expect(sqlite.prepare("SELECT receipt_id FROM mobile_first_run WHERE id = 1").get()).toEqual({ receipt_id: null });
+  expect(sqlite.prepare("SELECT sql FROM sqlite_schema WHERE name IN ('users', 'workspaces', 'workspace_members') ORDER BY name").all()).toEqual(schemaBefore);
+});
+
+it("backfills the device setup latch from a legacy setup audit on an empty instance", () => {
+  migrate(drizzle(sqlite), { migrationsFolder: migrations });
+  fs.cpSync(mobileDir, dir, { recursive: true, filter: (source) => !path.basename(source).startsWith(spaceAdminSlot) });
+  writeJournal(...readMobileMigrationJournal(dir).filter((tag) => tag !== spaceAdminSlot));
+  migrateMobile(sqlite, dir, { strict: true });
+  sqlite.prepare("INSERT INTO audit_events (id, action, details) VALUES (?, ?, ?)")
+    .run("legacy-first-admin", "account.created", JSON.stringify({ via: "setup", role: "admin" }));
+  expect(sqlite.prepare("SELECT count(*) FROM users").pluck().get()).toBe(0);
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  expect(sqlite.prepare("SELECT id, outcome FROM mobile_first_run").get()).toEqual({ id: 1, outcome: null });
 });
 
 it("keeps other plugins' preference and state inserts and updates out of the Timer clocks", () => {

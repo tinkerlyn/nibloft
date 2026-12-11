@@ -24,7 +24,6 @@ export function isSharingRoute(url: string) {
     /^\/api\/buttons\/(?:public|run)/.test(url) ||
     /^\/api\/admin\/(?:groups|guests|invitations)(?:\/|$)/.test(url) ||
     /^\/api\/pages\/(?:shared$|:id\/(?:[^/]*(?:share|guest|public|invit)))/.test(url) ||
-    /^\/api\/workspaces\/:id\/(?:groups|members)(?:\/|$)/.test(url) ||
     /^\/api\/users(?:\/(?:lookup)?)?$/.test(url)
   );
 }

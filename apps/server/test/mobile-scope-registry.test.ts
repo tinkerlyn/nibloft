@@ -209,6 +209,15 @@ const legacyAccountParams = new Set([
   "DELETE /api/pages/:id/public-link",
   "GET /api/pages/:id/public-link",
   "PUT /api/pages/:id/public-link",
+  // The workspace handlers bind resource parameters after checking for an account receipt.
+  "PATCH /api/workspaces/:id",
+  "DELETE /api/workspaces/:id",
+  "GET /api/workspaces/:id/member-lookup",
+  "GET /api/workspaces/:id/members",
+  "PUT /api/workspaces/:id/members",
+  "DELETE /api/workspaces/:id/members/:userId",
+  "PUT /api/workspaces/:id/groups",
+  "DELETE /api/workspaces/:id/groups/:groupId",
 ]);
 
 it("validates all registered declarations and rejects an unknown guest parity route at startup", async () => {

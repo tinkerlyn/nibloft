@@ -5,7 +5,9 @@ import { users } from "../db/schema.js";
 import { HttpError, requireUser } from "../http.js";
 import { requireDesktopToken } from "../auth/desktop-token.js";
 import { requestLocale } from "../i18n.js";
-import { createUser } from "../users.js";
+import { insertUser } from "../users.js";
+import { hashPassword } from "../auth/password.js";
+import type { DbLike } from "../db/index.js";
 import { startSession } from "./session-cookie.js";
 import { createDesktopSync, SyncError } from "../desktop-sync.js";
 import { requireWorkspaceRole } from "../permissions.js";
@@ -55,15 +57,22 @@ export const desktopRoutes: FastifyPluginAsync = async (app) => {
     if (!exp || exp < Date.now()) throw new HttpError(404, "not_found", "Not found");
 
     // The person using this computer: the first administrator, or a new account on the first launch.
-    let user = app.db.select().from(users).where(eq(users.role, "admin")).orderBy(asc(users.createdAt)).limit(1).get();
+    const findAdmin = (db: DbLike) => db.select().from(users).where(eq(users.role, "admin")).orderBy(asc(users.createdAt)).limit(1).get();
+    let user = findAdmin(app.db);
     if (!user) {
-      user = await createUser(app.db, {
-        name: desktop.userName,
-        email: "me@nibloft.local",
-        password: randomBytes(32).toString("base64url"),
-        role: "admin",
-        locale: requestLocale(req),
-      });
+      const passwordHash = await hashPassword(randomBytes(32).toString("base64url"));
+      user = app.db.transaction(
+        (tx) =>
+          findAdmin(tx) ??
+          insertUser(tx, {
+            name: desktop.userName,
+            email: "me@nibloft.local",
+            passwordHash,
+            role: "admin",
+            locale: requestLocale(req),
+          }),
+        { behavior: "immediate" },
+      );
     }
     startSession(app, reply, user.id);
     return reply.redirect("/");

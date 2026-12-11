@@ -276,7 +276,6 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/search/saved` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/search/saved` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `DELETE`, `PATCH` | `/api/search/saved/:id` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
-| `HEAD` | `/api/setup` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `PUT` | `/api/sync/:workspaceId/attachments/:id` | Outside device scope | Legacy route policy | — | Desktop replication protocol. |
 | `GET` | `/api/sync/:workspaceId/changes` | Outside device scope | Legacy route policy | — | Desktop replication protocol. |
 | `HEAD` | `/api/sync/:workspaceId/changes` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

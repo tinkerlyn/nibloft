@@ -23,6 +23,9 @@ export const mobileOperationsSchema = z.object({
   personal: z
     .object({ tasks: flag, reminders: flag, comments: flag, commentPages: flag, commentWrites: flag, notifications: flag, timer: flag, timerSync: flag, reminderBadge: flag })
     .optional(),
+  spaceAdmin: z
+    .object({ spaces: flag, membership: flag, memberLookup: flag, tour: flag, setupAssistant: flag, bootstrap: flag, writeReceipts: flag, expectedRoles: flag })
+    .optional(),
   sharing: z.object({ grants: flag, publicLinks: flag, forms: flag, writeReceipts: flag, expectedRoles: flag, emailLookup: flag }).optional(),
   contentAdmin: z.object({ history: flag, templates: flag, import: flag, export: flag }).optional(),
   actions: z
@@ -168,6 +171,12 @@ export function negotiateMobileContract(payload: unknown, app: MobileContractRan
 
 export const MOBILE_CLIENT_ID = "nibloft-ipad";
 
+export const mobileDeviceDetailsInput = z.object({
+  deviceName: mobileDeviceText(80),
+  platform: mobileDeviceText(32).optional(),
+  appVersion: mobileDeviceText(40).optional(),
+});
+
 export const mobileAuthorizationInput = z.object({
   clientId: z.literal(MOBILE_CLIENT_ID),
   redirectUri: z.string().min(1).max(2000),
@@ -179,9 +188,7 @@ export const mobileAuthorizationInput = z.object({
     .min(1)
     .max(512)
     .regex(/^[!-~]+$/),
-  deviceName: mobileDeviceText(80),
-  platform: mobileDeviceText(32).optional(),
-  appVersion: mobileDeviceText(40).optional(),
+  ...mobileDeviceDetailsInput.shape,
 });
 
 function mobileDeviceText(max: number) {

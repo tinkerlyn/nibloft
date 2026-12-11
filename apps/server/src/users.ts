@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isLocale, isSidebarItem, t, type Locale, type PublicUser, type UserRole } from "@nibloft/shared";
 import { and, eq, ne, sql } from "drizzle-orm";
+import { z } from "zod";
 import type { Db, DbLike } from "./db/index.js";
 import { emailChanges, passwordResets, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { hashPassword } from "./auth/password.js";
@@ -43,11 +44,33 @@ export async function createUser(db: Db, input: NewUser & { password: string }):
 export function insertUser(db: DbLike, input: NewUser & { passwordHash: string }): UserRow {
   const { name, email, emailVerified, passwordHash, role, locale, ssoSubject } = input;
   const user = db.insert(users).values({ id: randomUUID(), name, email, emailVerified, passwordHash, role, locale, ssoSubject }).returning().get();
+  // Keep the first-run latch even if a future users migration rebuilds the table and drops its trigger.
+  db.run(sql`INSERT OR IGNORE INTO mobile_first_run (id) VALUES (1)`);
   if (role === "guest") return user;
   const workspaceId = randomUUID();
   db.insert(workspaces).values({ id: workspaceId, name: t("workspace.personal"), kind: "personal", createdBy: user.id }).run();
   db.insert(workspaceMembers).values({ workspaceId, userId: user.id, role: "owner" }).run();
   return user;
+}
+
+export const userLookupInput = z.object({ email: z.string().trim().toLowerCase().max(254).default("") });
+
+/** Exact matches for the browser person chooser and its space-scoped device equivalent. */
+export function findUserByEmail(db: DbLike, email: string, { includeUnverified = false } = {}) {
+  if (!email) return undefined;
+  return db
+    .select({
+      id: users.id,
+      name: users.name,
+      email: users.email,
+      avatar: users.avatar,
+      disabled: users.disabled,
+      role: users.role,
+      emailVerified: users.emailVerified,
+    })
+    .from(users)
+    .where(and(sql`lower(${users.email}) = ${email}`, includeUnverified ? undefined : eq(users.emailVerified, true)))
+    .get();
 }
 
 /** An address or password change supersedes links issued for the old account details. */

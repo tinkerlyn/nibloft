@@ -3,14 +3,16 @@ import { setupInput, t, type OnboardingState, type SetupStatus } from "@nibloft/
 import { and, count, eq, gt, inArray, isNull, ne } from "drizzle-orm";
 import { invitations, pages, users } from "../db/schema.js";
 import { HttpError, parseBody, requireAdmin, requireUser } from "../http.js";
-import { requestLocale } from "../i18n.js";
-import { createUser, toPublicUser } from "../users.js";
+import { toPublicUser } from "../users.js";
 import { startSession } from "./session-cookie.js";
 import { requireDesktopToken } from "../auth/desktop-token.js";
 import { passkeySite } from "./passkeys.js";
-import { audit } from "../audit.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
 import { fileStore } from "../files.js";
+import { hashPassword } from "../auth/password.js";
+import { alreadySetup, browserNeedsSetup, createFirstAdministrator } from "../first-run.js";
+import { bootstrapDevice } from "../mobile/parity/space-admin/bootstrap.js";
+import { spaceAdminWrite } from "../mobile/parity/space-admin/write.js";
 import type { Db } from "../db/index.js";
 
 /** Titles of the "Discover" page that demo.ts makes, in the languages it writes. */
@@ -37,25 +39,30 @@ function demoPageOf(db: Db, userId: string): string | null {
 
 export const setupRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
-  const hasUsers = () => (db.select({ n: count() }).from(users).get()?.n ?? 0) > 0;
 
   // Also tells the sign-in page whether "Forgot password" can send its e-mail, about SSO, and where passkeys work.
   app.get("/setup", async () => {
     const { available, origin } = passkeySite(app.config.appUrl);
-    return { needsSetup: !hasUsers(), mail: app.mailer.enabled(), sso: app.sso.info(), passkeys: available ? origin : null };
+    return { needsSetup: browserNeedsSetup(db), mail: app.mailer.enabled(), sso: app.sso.info(), passkeys: available ? origin : null };
   });
 
-  // Creates the first administrator. Closed for good once any account exists.
+  // Creates the administrator while the account table is empty. The browser also serves an emptied instance.
   app.post("/setup", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     // The local app signs in as the first administrator, so only it can authorize creating that account.
     if (app.config.desktop) requireDesktopToken(req.headers["x-nibloft-desktop-token"], app.config.desktop.token);
+    const isDevice = req.headers["x-nibloft-setup"] === "device";
+    if (isDevice) {
+      reply.header("cache-control", "no-store");
+      if (req.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
+        throw new HttpError(415, "invalid_input", t("error.invalidInput"));
+      }
+    }
     const input = parseBody(setupInput, req.body);
-    if (hasUsers()) throw new HttpError(409, "already_setup", t("error.alreadySetup"));
-    const user = await createUser(db, { ...input, role: "admin", emailVerified: true, locale: input.locale ?? requestLocale(req) });
-    // The setup assistant comes next; Administration offers to resume it until it is finished or skipped.
-    saveInstanceSettings(db, { ...getInstanceSettings(db), setupPending: true });
+    if (isDevice) return bootstrapDevice(req, input);
+    if (!browserNeedsSetup(db)) throw alreadySetup();
+    const passwordHash = await hashPassword(input.password);
+    const user = db.transaction((tx) => createFirstAdministrator(tx, req, input, passwordHash, false), { behavior: "immediate" });
     startSession(app, reply, user.id);
-    audit(db, req, { action: "account.created", actor: user, details: { via: "setup", role: "admin" } });
     return { user: toPublicUser(user) };
   });
 
@@ -71,11 +78,13 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // The tour was finished or skipped: not shown by itself again (it can still be started from My account or the palette).
-  app.post("/onboarding/tour/done", async (req) => {
-    const user = requireUser(req);
-    db.update(users).set({ tourPending: false }).where(eq(users.id, user.id)).run();
-    return { ok: true };
-  });
+  app.post("/onboarding/tour/done", async (req, reply) =>
+    spaceAdminWrite(req, reply, (db) => {
+      const user = requireUser(req);
+      db.update(users).set({ tourPending: false }).where(eq(users.id, user.id)).run();
+      return { ok: true };
+    }),
+  );
 
   // The setup assistant: where each step stands.
   app.get("/admin/setup", async (req): Promise<SetupStatus> => {
@@ -94,7 +103,12 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
       backups: !!app.backups.get(),
       plugins: { enabled: plugins.filter((p) => p.enabled).length, total: plugins.length },
       assistant: { installed: !!assistant, enabled: !!assistant?.enabled },
-      members: db.select({ n: count() }).from(users).where(and(ne(users.role, "guest"), eq(users.disabled, false))).get()?.n ?? 0,
+      members:
+        db
+          .select({ n: count() })
+          .from(users)
+          .where(and(ne(users.role, "guest"), eq(users.disabled, false)))
+          .get()?.n ?? 0,
       invitations:
         db
           .select({ n: count() })
@@ -106,10 +120,12 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Finished or skipped: Administration stops offering to resume it (it can still be opened from there).
-  app.post("/admin/setup/done", async (req) => {
-    requireAdmin(req);
-    const settings = getInstanceSettings(db);
-    if (settings.setupPending) saveInstanceSettings(db, { ...settings, setupPending: false });
-    return { ok: true };
-  });
+  app.post("/admin/setup/done", async (req, reply) =>
+    spaceAdminWrite(req, reply, (db) => {
+      requireAdmin(req);
+      const settings = getInstanceSettings(db);
+      if (settings.setupPending) saveInstanceSettings(db, { ...settings, setupPending: false });
+      return { ok: true };
+    }),
+  );
 };
