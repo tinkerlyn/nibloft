@@ -41,3 +41,39 @@ A separate page-create check alternated 400 requests per mode in one process wit
 Compacting a reorder uses one event per parent. Non-row imports, subtree moves and deletions still scale with affected pages. An import or a sequence of imports that exceeds the retained 200,000-event window can force a fresh snapshot. The prune probe retained 200,000 events after deleting a 1,000-event batch.
 
 On a populated pre-S04 database with 150,000 pages, 60,000 direct shares and 100,000 visits, opening with the migration took 27.5 ms. Opening it again took 3.8 ms. Existing table digests and schema objects matched, the catalog journal started empty, and SQLite integrity and foreign-key checks passed.
+
+## S05a sidebar data
+
+Run `bench/mobile-catalog-sidebar.ts 3` on the baseline and `bench/mobile-catalog-sidebar.ts 3 sidebar` with the sidebar projection. Both use the existing catalog fixture, an on-disk database and Fastify injection with one warmup. The first-page time includes the synchronous snapshot build. CPU time is user plus system time in the benchmark process from the first request through the completed response. All response sizes are uncompressed. The rename figures are for one existing page, including its removal bit and replacement entry.
+
+Node 22.23.5 on an Apple M3 Pro with 12 logical CPUs. The shared machine's one-minute load was 363.29 at the baseline start and 374.09 at the enhanced run's start. Wall times reflect contention.
+
+| Pages | Snapshot bytes before → after | First page CPU ms before → after | First page wall ms before → after | Rename delta bytes before → after | Rename delta wall ms before → after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 5,000 | 1,987,912 → 2,142,912 | 68.67 → 68.85 | 453.66 → 222.50 | 1,537 → 2,088 | 897.32 → 268.00 |
+| 50,000 | 19,973,418 → 21,523,418 | 634.34 → 614.14 | 2,666.04 → 2,130.05 | 9,041 → 9,592 | 5,684.60 → 2,565.38 |
+
+An in-transaction pass that signed three revisions for each authorized page took 369.97 ms and 1,900.21 ms wall time, respectively. Putting only those three proof strings and their keys inline would add 2,600,000 and 26,000,000 bytes. The bulk route takes up to 500 IDs per request. Median bulk wall times were 62.13 and 168.69 ms. The full bulk responses used 3,798,020 and 38,034,419 bytes, including values repeated so the device can pair each base with its observation. Bulk delivery spreads signing across requests. The synchronous build still has the existing single-connection cost. [Issue #146](https://github.com/tinkerlyn/nibloft/issues/146)
+
+`bench/mobile-catalog-trash.ts` adds a separate accessible workspace with as many deleted pages as the fixture has visible pages. The one-minute load at start was 222.65. The snapshot keeps the 50 newest authorized rows in the sidebar. Older items come from the online endpoint.
+
+| Trashed pages | Snapshot bytes added | Online first page bytes | All Trash metadata bytes |
+| ---: | ---: | ---: | ---: |
+| 5,000 | 9,439 | 9,665 | 953,914 |
+| 50,000 | 9,439 | 9,666 | 9,588,914 |
+
+### Review follow-up
+
+The follow-up alternated the old and new implementations against the same seeded databases. One-minute load was 51–61. CPU measures user and system time in the process. Wall time includes contention. The bulk benchmark signs all eligible fields for 500 pages. The badge benchmark includes page access and the count. The Trash benchmark reads the first 50 entries.
+
+| Fixture | Median CPU ms before → after | Median wall ms before → after |
+| --- | ---: | ---: |
+| Bulk, 5,000 pages | 22.76 → 20.35 | 60.61 → 74.98 |
+| Bulk, 50,000 pages | 50.61 → 20.47 | 270.92 → 64.26 |
+| Badge, 200 due | 62.94 → 1.28 | 101.24 → 1.72 |
+| Badge, 2,000 due | 427.43 → 12.56 | 984.55 → 31.20 |
+| Trash, owner with 10,000 deleted pages | 0.12 → 0.09 | 0.12 → 0.09 |
+| Trash, viewer with a full share outside those pages | 16.94 → 0.23 | 28.62 → 0.23 |
+| Trash, viewer with a full share matching Trash entries | 8.17 → 0.92 | 11.67 → 1.00 |
+
+The bulk query plan uses primary-key page lookups from the requested IDs and their ancestors. Bulk signing costs about 20 ms of CPU for 500 eligible pages at both database sizes. An unchanged personal poll makes zero badge queries. Version 0 catalog polls run zero comparisons for lock, unlock and field-clock-only edits.

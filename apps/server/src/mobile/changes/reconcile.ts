@@ -1,7 +1,14 @@
 import { hash } from "node:crypto";
-import { MOBILE_CATALOG_FINGERPRINT_BYTES, MOBILE_CATALOG_MAX_BASELINE_FRAMES, mobileCatalogFingerprintInput, type MobileCatalogEntry } from "@nibloft/shared";
+import {
+  MOBILE_CATALOG_FINGERPRINT_BYTES,
+  MOBILE_CATALOG_MAX_BASELINE_FRAMES,
+  mobileCatalogFingerprintInput,
+  type MobileCatalogEntry,
+  type MobileCatalogSidebarVersion,
+} from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
-import { catalogBindings, catalogEntries, stageCatalogPages } from "../catalog/projection.js";
+import { catalogBindings, catalogEntriesFor, stageCatalogPages } from "../catalog/projection.js";
+import { pageRevisionAccess } from "../catalog/revisions.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
 // The existing SQLite projection serializes catalog frames. Only a bounded delta survives this transaction.
@@ -10,6 +17,8 @@ const maxAncestorVisits = 1_000_000;
 export const catalogChangesPageBytes = 512 * 1024;
 const maxUpserts = 10_000;
 const maxUpsertBytes = 4 * 1024 * 1024;
+// Three field tokens of at most 163 bytes each, with their JSON keys.
+const sidebarProofBytes = 640;
 
 export function decodeBaseline(baseline: string) {
   const packed = Buffer.from(baseline, "base64url");
@@ -35,21 +44,26 @@ export function createCatalogReconciler(sqlite: Db["$client"]) {
     if (++candidateVisits > maxCandidateVisits) throw budgetExceeded;
     return 1;
   });
-  const stage = sqlite.prepare(stageCatalogPages("mobile_changes_ancestor_step", "mobile_changes_candidate_step"));
+  const projectors = ([0, 1, 2] as const).map((sidebar) => ({
+    stage: sqlite.prepare(stageCatalogPages("mobile_changes_ancestor_step", "mobile_changes_candidate_step", sidebar > 0)),
+    read: sqlite
+      .prepare<ReturnType<typeof catalogBindings> & { sidebarExtras?: string }, string>(
+        `
+      ${catalogEntriesFor(sidebar)} SELECT payload FROM entries LIMIT ${MOBILE_CATALOG_MAX_BASELINE_FRAMES + 1}
+    `,
+      )
+      .pluck(),
+  }));
   const clear = sqlite.prepare("DELETE FROM mobile_catalog_projection");
-  const read = sqlite
-    .prepare<ReturnType<typeof catalogBindings>, string>(
-      `${catalogEntries}
-    SELECT payload FROM entries LIMIT ${MOBILE_CATALOG_MAX_BASELINE_FRAMES + 1}
-  `,
-    )
-    .pluck();
 
   return (
     user: MobilePrincipal["user"],
     baseline: Map<string, number>,
+    sidebar: MobileCatalogSidebarVersion,
+    sidebarExtras?: string,
   ): { operations: string[]; count: number } | "catalog_too_large" | "projection_budget" | "change_too_large" => {
     const bindings = catalogBindings(user);
+    const { stage, read } = projectors[sidebar]!;
     // All real snapshot IDs are non-empty. A changes read has no pinned row dependencies.
     ancestorVisits = 0;
     candidateVisits = 0;
@@ -61,9 +75,10 @@ export function createCatalogReconciler(sqlite: Db["$client"]) {
       let count = 0;
       let upsertBytes = 0;
       const upserts: string[] = [];
-      for (const payload of read.iterate(bindings)) {
+      for (const payload of read.iterate({ ...bindings, sidebarExtras })) {
         if (++count > MOBILE_CATALOG_MAX_BASELINE_FRAMES) return "catalog_too_large";
-        const fingerprint = hash("sha256", mobileCatalogFingerprintInput(JSON.parse(payload) as MobileCatalogEntry));
+        const entry = JSON.parse(payload) as MobileCatalogEntry;
+        const fingerprint = hash("sha256", mobileCatalogFingerprintInput(entry));
         const retained = baseline.get(fingerprint);
         if (retained !== undefined) {
           mask[retained >> 3]! &= ~(1 << (retained & 7));
@@ -71,7 +86,7 @@ export function createCatalogReconciler(sqlite: Db["$client"]) {
           continue;
         }
         const operation = `{"type":"upsert","entry":${payload}}`;
-        const bytes = Buffer.byteLength(operation) + 1;
+        const bytes = Buffer.byteLength(operation) + 1 + (sidebar && entry.type === "page" && pageRevisionAccess(entry).canEdit ? sidebarProofBytes : 0);
         upsertBytes += bytes;
 
         // Finish counting even after a delta overflow, so a permanently oversized

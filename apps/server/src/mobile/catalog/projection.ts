@@ -1,4 +1,4 @@
-import { isSidebarItem, PAGE_ROLES, WORKSPACE_ROLES, WORKSPACE_ROLE_TO_PAGE_ROLE, roleRank } from "@nibloft/shared";
+import { isSidebarItem, PAGE_ROLES, WORKSPACE_ROLES, WORKSPACE_ROLE_TO_PAGE_ROLE, roleRank, type MobileCatalogSidebarVersion } from "@nibloft/shared";
 import type { MobilePrincipal } from "../sessions/store.js";
 
 export function catalogBindings(user: MobilePrincipal["user"]) {
@@ -154,10 +154,10 @@ WHERE frozen.snapshot_id = @snapshotId AND coalesce(live.role_rank, 0) < frozen.
 LIMIT 1`;
 
 // Stage the readable frames once. The second statement joins them to personal references and computes order.
-export const stageCatalogPages = (ancestorBudget?: string, candidateBudget?: string) => `${visibility(ancestorBudget, candidateBudget)}
+export const stageCatalogPages = (ancestorBudget?: string, candidateBudget?: string, sidebar = false) => `${visibility(ancestorBudget, candidateBudget)}
 INSERT INTO mobile_catalog_projection (
   id, source_order, workspace_id, parent_id, kind, title, icon, position, created_at, page_type,
-  role_rank, grant_order, shared_depth, section, directly_shared
+  role_rank, grant_order, shared_depth, section, directly_shared${sidebar ? ", locked, edit_version" : ""}
 )
 SELECT p.id, p.rowid, p.workspace_id, p.parent_id, p.kind, p.title, p.icon, p.position, p.created_at,
   CASE WHEN p.kind IN ('page', 'row') THEN coalesce(p.page_type, 'document') END,
@@ -166,13 +166,11 @@ SELECT p.id, p.rowid, p.workspace_id, p.parent_id, p.kind, p.title, p.icon, p.po
     WHEN v.in_space AND v.workspace_tree AND p.id IS NOT @home THEN 'space'
     WHEN NOT v.in_space AND v.shared_tree AND v.shared_depth <= ${ancestorLimit} THEN 'shared'
   END,
-  p.id IN (SELECT page_id FROM grants)
+  p.id IN (SELECT page_id FROM grants)${sidebar ? ", p.locked, p.mobile_catalog_edit_version" : ""}
 FROM visibility v JOIN pages p ON p.id = v.id
 WHERE v.role_rank > 0 AND NOT v.trashed AND p.kind <> 'block'`;
 
-export const stagePages = stageCatalogPages();
-
-export const catalogEntries = `
+export const catalogEntriesFor = (sidebar: MobileCatalogSidebarVersion = 0) => `
 WITH ${members}, ${personal},
   recent AS MATERIALIZED (
     SELECT visit.page_id, visit.visited_at, visit.visit_order
@@ -181,7 +179,7 @@ WITH ${members}, ${personal},
     WHERE visit.page_id IS NOT @home ORDER BY visit.visit_order LIMIT 12
   ),
   visible_pages AS MATERIALIZED (
-    SELECT * FROM mobile_catalog_projection
+    SELECT id, role_rank, page_type FROM mobile_catalog_projection
     WHERE kind <> 'row'
       OR directly_shared
       OR id IN (SELECT page_id FROM favorite_candidates)
@@ -194,7 +192,9 @@ WITH ${members}, ${personal},
       CASE WHEN parent.section = p.section AND
         ((p.section = 'space' AND parent.workspace_id = p.workspace_id) OR (p.section = 'shared' AND p.shared_depth > 0))
         THEN parent.id END AS tree_parent
-    FROM visible_pages p LEFT JOIN visible_pages parent ON parent.id = p.parent_id
+    FROM visible_pages visible JOIN mobile_catalog_projection p ON p.id = visible.id
+    LEFT JOIN mobile_catalog_projection parent ON parent.id = p.parent_id
+      AND parent.id IN (SELECT id FROM visible_pages)
   ),
   browser_spaces AS (
     SELECT *, row_number() OVER () AS source_order
@@ -209,13 +209,13 @@ WITH ${members}, ${personal},
     SELECT value AS id, max(CAST(key AS INTEGER)) AS position FROM json_each(@spaceOrder) GROUP BY value
   ),
   entries AS (
-    SELECT NULL AS page_id, NULL AS role_rank, json_object(
+    SELECT NULL AS page_id, NULL AS role_rank, ${sidebar === 2 ? "json_patch(" : ""}json_object(
       'type', 'sidebar', 'hidden', json(@hidden),
       'homePageId', (SELECT id FROM visible_pages WHERE NOT @guest AND id = @home),
       'inboxPageId', (SELECT id FROM visible_pages WHERE NOT @guest AND id = @inbox),
       'captureTargetPageId', (SELECT id FROM visible_pages WHERE NOT @guest AND id = @capture
         AND ${captureDestination})
-    ) AS payload
+    )${sidebar === 2 ? ", @sidebarExtras)" : ""} AS payload
     UNION ALL
     SELECT NULL, NULL, json_object(
       'type', 'space', 'id', w.id, 'name', w.name, 'kind', w.kind, 'icon', w.icon,
@@ -233,7 +233,7 @@ WITH ${members}, ${personal},
         'section', section, 'parentId', tree_parent, 'createdAt', created_at,
         'spaceRow', CASE WHEN section = 'space' THEN source_order END,
         'sharedGrant', CASE WHEN section = 'shared' AND tree_parent IS NULL THEN grant_order END
-      ) END)
+      ) END)${sidebar ? ", 'locked', json(CASE WHEN locked THEN 'true' ELSE 'false' END), 'editVersion', coalesce(edit_version, 0)" : ""}
     )
     FROM ordered_pages
     UNION ALL
@@ -249,6 +249,7 @@ WITH ${members}, ${personal},
     FROM recent
   )`;
 
-export const materialize = `${catalogEntries}
+export const catalogEntries = catalogEntriesFor();
+export const materializeCatalog = (sidebar: MobileCatalogSidebarVersion = 0) => `${catalogEntriesFor(sidebar)}
 INSERT INTO mobile_catalog_entries (snapshot_id, ordinal, page_id, role_rank, payload)
 SELECT @snapshotId, row_number() OVER (), page_id, role_rank, payload FROM entries`;

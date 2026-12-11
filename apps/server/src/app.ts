@@ -82,6 +82,7 @@ import { reminderRoutes } from "./routes/reminders.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
 import { auditRoutes } from "./routes/audit.js";
 import { admitMobileRequest, recheckMobileAccess, registerMobileScopeRegistry } from "./mobile/access.js";
+import { sidebarStatusStore } from "./mobile/catalog/extras.js";
 import { stepUpRequestHasFlow } from "./mobile/parity/account-admin/step-up.js";
 import { recheckActiveMobileOperation } from "./mobile/access/operations.js";
 import type { MobilePrincipal } from "./mobile/sessions/store.js";
@@ -291,7 +292,17 @@ export async function buildApp(opts: {
     createSso({ db: opts.db, appSecret: opts.config.appSecret, appUrl: opts.config.appUrl, deviceSessionsChanged: collab.mobileAccess.deviceSessionsChanged }),
   );
   // Tells administrators when a newer Nibloft is out.
-  const updates = createUpdates({ enabled: opts.config.updateCheck ?? false, url: opts.config.updateCheckUrl ?? "", log: app.log });
+  const sidebarStatus = sidebarStatusStore(opts.db);
+  const updateEnabled = opts.config.updateCheck ?? false;
+  sidebarStatus.saveVersion(currentVersion());
+  // The browser starts without a warning until this process checks for updates.
+  sidebarStatus.saveRelease(null);
+  const updates = createUpdates({
+    enabled: updateEnabled,
+    url: opts.config.updateCheckUrl ?? "",
+    log: app.log,
+    publishRelease: sidebarStatus.saveRelease,
+  });
   app.decorate("updates", updates);
   app.addHook("onReady", async () => updates.start());
   app.addHook("onClose", async () => updates.stop());
@@ -585,6 +596,7 @@ export async function buildApp(opts: {
     appUrl: opts.config.appUrl,
     sendEvent: liveEvents.send,
     onAttachment: () => extractor.wake(),
+    onSidebarChanged: sidebarStatus.savePlugins,
     inject: async (userId, method, apiPath, body) => {
       const res = await app.inject({
         method,

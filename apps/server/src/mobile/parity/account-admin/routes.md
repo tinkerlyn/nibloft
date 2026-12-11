@@ -168,7 +168,9 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET`, `HEAD` | `/api/mobile/discovery` | Discovery | Public | Yes | Discovery scope registration. |
 | `GET` | `/api/mobile/v1/actions/revisions` | Actions | Device | Yes | [Actions scope registration](../actions/README.md). |
 | `GET` | `/api/mobile/v1/catalog/snapshot` | Catalog | Device | Yes | Catalog scope registration. |
+| `GET` | `/api/mobile/v1/catalog/trash` | Catalog | Device | Yes | [Trash paging](../../catalog/README.md#trash). |
 | `POST` | `/api/mobile/v1/catalog/changes` | Catalog | Device | Yes | [Catalog delta contract](../../changes/README.md). |
+| `POST` | `/api/mobile/v1/catalog/revisions` | Catalog | Device | Yes | [Bulk edit revisions](../../catalog/README.md). |
 | `POST` | `/api/mobile/v1/commands` | Commands | Device | No | Commands scope registration. |
 | `GET` | `/api/mobile/v1/commands/revisions` | Commands | Device | Yes | Commands scope registration. |
 | `GET` | `/api/mobile/v1/annotations` | Annotations | Device | Yes | [File annotation pages and deltas](../../annotations/README.md). |

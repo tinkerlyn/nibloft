@@ -12,6 +12,7 @@ const id = z.string().min(1);
 
 export const mobileCatalogSnapshotQuery = z.strictObject({
   cursor: cursor.optional(),
+  sidebarVersion: z.enum(["1", "2"]).optional(),
   limit: z
     .string()
     .regex(/^[1-9]\d{0,2}$/)
@@ -29,6 +30,45 @@ export const mobileCatalogWatermarkSchema = mobileCatalogClockSchema.extend({
   frameCount: z.int().positive(),
   proof: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
+
+export type MobileCatalogSidebarVersion = 0 | 1 | 2;
+const trashedPage = z.strictObject({
+  id,
+  workspaceId: id,
+  pageType: z.string().nullable(),
+  title: z.string(),
+  icon: z.string().nullable(),
+  deletedAt: z.iso.datetime(),
+});
+const trashCursor = z.strictObject({
+  stream: z.literal("trash"),
+  generation: mobileCatalogClockSchema.shape.incarnation,
+  position: z.string().min(1).max(2048),
+});
+export const mobileCatalogTrashQuery = z.strictObject({
+  cursor: z
+    .string()
+    .max(4096)
+    .transform((value) => {
+      try {
+        return JSON.parse(value) as unknown;
+      } catch {
+        return null;
+      }
+    })
+    .pipe(trashCursor)
+    .optional(),
+  limit: z
+    .string()
+    .regex(/^[1-9]\d?$/)
+    .transform(Number)
+    .pipe(z.int().max(50))
+    .default(50),
+});
+export const mobileCatalogTrashPage = z.strictObject({ pages: z.array(trashedPage).max(50), cursor: trashCursor.nullable() });
+export type MobileCatalogTrashQuery = z.infer<typeof mobileCatalogTrashQuery>;
+export type MobileCatalogTrashPage = z.infer<typeof mobileCatalogTrashPage>;
+export type MobileCatalogTrashedPage = z.infer<typeof trashedPage>;
 
 export const mobileCatalogEntrySchema = z.discriminatedUnion("type", [
   z.strictObject({
@@ -51,6 +91,9 @@ export const mobileCatalogEntrySchema = z.discriminatedUnion("type", [
     icon: z.string().nullable(),
     position: z.int(),
     role: z.enum(PAGE_ROLES),
+    locked: z.boolean().optional(),
+    // This advances when one of the offline command bases changes.
+    editVersion: z.int().nonnegative().optional(),
     tree: z
       .strictObject({
         section: z.enum(["space", "shared"]),
@@ -69,6 +112,9 @@ export const mobileCatalogEntrySchema = z.discriminatedUnion("type", [
     homePageId: id.nullable(),
     inboxPageId: id.nullable(),
     captureTargetPageId: id.nullable(),
+    trash: z.strictObject({ pages: z.array(trashedPage).max(50), more: z.boolean() }).optional(),
+    plugins: z.array(z.strictObject({ id, title: z.string(), icon: z.string().nullable(), enabled: z.boolean() })).optional(),
+    updateWarning: z.string().optional(),
   }),
 ]);
 
@@ -77,6 +123,24 @@ export const mobileCatalogSnapshotSchema = z.strictObject({
   entries: z.array(mobileCatalogEntrySchema).max(MOBILE_CATALOG_MAX_LIMIT),
   nextCursor: cursor.nullable(),
 });
+
+export const mobileCatalogRevisionsInput = z.strictObject({ ids: z.array(id).min(1).max(MOBILE_CATALOG_MAX_LIMIT) });
+export const mobileCommandFieldRevisionSchema = z.string().regex(/^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.[a-f0-9]{64}\.[a-f0-9]{64}$/);
+export const mobileCatalogPageRevisionsSchema = z.strictObject({
+  title: z.strictObject({ value: z.string(), revision: mobileCommandFieldRevisionSchema }),
+  icon: z.strictObject({ value: z.string().nullable(), revision: mobileCommandFieldRevisionSchema }),
+  location: z
+    .strictObject({
+      value: z.strictObject({ workspaceId: id, parentId: id.nullable(), position: z.int() }),
+      revision: mobileCommandFieldRevisionSchema,
+    })
+    .optional(),
+});
+export const mobileCatalogRevisionsSchema = z.strictObject({
+  incarnation: mobileCatalogClockSchema.shape.incarnation,
+  pages: z.array(z.strictObject({ id, fields: mobileCatalogPageRevisionsSchema })).max(MOBILE_CATALOG_MAX_LIMIT),
+});
+export type MobileCatalogPageRevisions = z.infer<typeof mobileCatalogPageRevisionsSchema>;
 
 export const mobileCatalogResetSchema = z.strictObject({
   error: z.literal("catalog_reset"),

@@ -229,6 +229,7 @@ interface Installed {
 
 export class PluginManager {
   private installed = new Map<string, Installed>();
+  private sidebarReady = false;
   /** Plugin folders that couldn't be read, with why. */
   readonly broken: { dir: string; error: string }[] = [];
   private key: Buffer;
@@ -248,6 +249,7 @@ export class PluginManager {
       sendEvent: LiveEvents["send"];
       /** Called after a plugin attached a file (to read its text for search). */
       onAttachment?: () => void;
+      onSidebarChanged?: (items: import("./mobile/catalog/extras.js").SidebarPlugin[]) => void;
     },
   ) {
     this.key = secretKey(opts.appSecret, "nibloft-plugin-settings");
@@ -276,9 +278,12 @@ export class PluginManager {
       }
     }
     for (const p of this.installed.values()) if (this.isEnabled(p)) await this.activate(p);
+    this.sidebarReady = true;
+    this.publishSidebarItems();
   }
 
   async stop() {
+    this.sidebarReady = false;
     for (const p of this.installed.values()) await this.deactivate(p);
   }
 
@@ -343,7 +348,7 @@ export class PluginManager {
 
   private async activate(p: Installed) {
     const runtime: Runtime = { routes: [], timers: [], formulas: [] };
-    p.runtime = runtime;
+    this.setRuntime(p, runtime);
     p.error = null;
     const id = p.manifest.id;
     if (!p.manifest.server) return;
@@ -439,7 +444,7 @@ export class PluginManager {
   private async deactivate(p: Installed) {
     const r = p.runtime;
     if (!r) return;
-    p.runtime = null;
+    this.setRuntime(p, null);
     for (const t of r.timers) clearInterval(t);
     for (const f of r.formulas) f.remove();
     try {
@@ -629,6 +634,24 @@ export class PluginManager {
   }
 
   // --- Browser side -----------------------------------------------------------------------------
+
+  private setRuntime(plugin: Installed, runtime: Runtime | null) {
+    const previous = plugin.runtime;
+    plugin.runtime = runtime;
+    try {
+      if (this.sidebarReady) this.publishSidebarItems();
+    } catch (error) {
+      plugin.runtime = previous;
+      throw error;
+    }
+  }
+
+  private publishSidebarItems() {
+    const items = [...this.installed.values()].flatMap(({ manifest, runtime }) =>
+      manifest.sidebarItem ? [{ id: manifest.id, ...manifest.sidebarItem, enabled: !!runtime }] : [],
+    );
+    this.opts.onSidebarChanged?.(items);
+  }
 
   /** Connections declared by plugins whose browser code is currently served. */
   clientConnectOrigins(): string[] {

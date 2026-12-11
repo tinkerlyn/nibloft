@@ -54,6 +54,7 @@ export function createUpdates(opts: {
   enabled: boolean;
   url: string;
   log: { warn: (o: unknown, msg: string) => void };
+  publishRelease?: (release: LatestRelease) => void;
 }) {
   let latest: LatestRelease | null = null;
   let checkedAt: Date | null = null;
@@ -85,11 +86,13 @@ export function createUpdates(opts: {
           !body.draft &&
           !body.prerelease
         ) {
-          latest = {
+          const release = {
             version: body.tag_name.replace(/^v/, ""),
             url: body.html_url ?? "",
             publishedAt: body.published_at ?? null,
           };
+          opts.publishRelease?.(release);
+          latest = release;
         }
         checkedAt = new Date();
       } catch (err) {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createRowInput, rowInput } from "./databases.js";
-import { mobileCatalogWatermarkSchema } from "./mobile-catalog.js";
+import { mobileCatalogWatermarkSchema, mobileCommandFieldRevisionSchema as revision } from "./mobile-catalog.js";
 import { updateMeInput } from "./auth.js";
 import { emailPrefsInput } from "./mail.js";
 import { sidebarInput } from "./sidebar.js";
@@ -23,7 +23,6 @@ const id = z.string().min(1).max(128);
 const targetId = z.uuid().regex(/^[a-f0-9-]+$/);
 const commandId = z.uuidv7().regex(/^[a-f0-9-]+$/);
 const field = z.string().min(1).max(132);
-const revision = z.string().regex(/^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.[a-f0-9]{64}\.[a-f0-9]{64}$/);
 const base = z.union([revision, z.strictObject({ commandId })]);
 const envelope = {
   id: commandId,

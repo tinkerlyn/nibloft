@@ -16,6 +16,7 @@ import { catalogClockQuery, observeMobileWatermark, type CatalogClock } from "..
 import type { MobilePrincipal } from "../sessions/store.js";
 import { personalSequence } from "./generation.js";
 import { PERSONAL_PAGE_BYTES, projectPersonal } from "./projection.js";
+import { personalReminderBadge } from "./sidebar.js";
 
 type Cursor = MobilePersonalPage["cursor"];
 type Mode = "snapshot" | "changes";
@@ -43,6 +44,7 @@ const limitations = (mask: number): MobilePersonalPage["limited"] =>
   MOBILE_PERSONAL_CATEGORIES.flatMap((category, i) => (mask & (1 << i) ? [{ category, reason: "projection_limit" }] : []));
 
 export function createPersonalStream(db: Db, secret: string) {
+  const reminderBadge = personalReminderBadge(db);
   const positions = streamPositions("personal", secret);
   const batches = new Map<string, Batch>();
   const clock = db.$client.prepare<[], CatalogClock>(catalogClockQuery);
@@ -82,7 +84,14 @@ export function createPersonalStream(db: Db, secret: string) {
     return { changes, more, limited: batch.limited, cursor: more ? positions.issue(principal, batch.generation, `p.${batch.id}.${after}`) : batch.final };
   }
 
-  return function read(mode: Mode, authorize: (tx: DbLike) => MobilePrincipal, limit: number, cursor?: Cursor, baseline?: string): MobilePersonalPage {
+  return function read(
+    mode: Mode,
+    authorize: (tx: DbLike) => MobilePrincipal,
+    limit: number,
+    cursor?: Cursor,
+    baseline?: string,
+    includeBadge = false,
+  ): MobilePersonalPage {
     const { result, batch, mark, personal } = db.transaction(
       (tx) => {
         const principal = authorize(tx);
@@ -181,6 +190,15 @@ export function createPersonalStream(db: Db, secret: string) {
       }
       batches.set(batch.sessionId, batch);
     }
-    return result;
+    if (!includeBadge || result.more) return result;
+    // The badge read and its cache check run after the immediate transaction.
+    // Reauthorize and read the invalidation inputs in the same deferred view.
+    return db.transaction((tx) => {
+      const principal = authorize(tx);
+      const { id } = principal.user;
+      const { incarnation, floor } = clock.get()!;
+      const stamp = JSON.stringify([incarnation, floor, replicaClock.get(), grants.get(id, id, id, id)]);
+      return { ...result, reminderBadge: reminderBadge(principal, Date.now(), stamp) };
+    });
   };
 }

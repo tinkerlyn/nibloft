@@ -8,6 +8,7 @@
     "es": "Pomodoro, cuenta atrás y cronómetro, con registro de tiempo opcional en una base de datos.",
     "it": "Pomodoro, conto alla rovescia e cronometro, con registrazione facoltativa in un database."
   },
+  "sidebarItem": {"title": {"en": "Timer", "fr": "Minuteur", "de": "Timer", "es": "Temporizador", "it": "Timer"}, "icon": "⏱️"},
   "version": "1.0.0",
   "enabledByDefault": true,
   "client": "client.js",

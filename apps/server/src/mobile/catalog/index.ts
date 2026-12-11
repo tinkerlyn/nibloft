@@ -1,14 +1,20 @@
-import { mobileCatalogSnapshotQuery, t, type MobileCatalogReset } from "@nibloft/shared";
+import { mobileCatalogRevisionsInput, mobileCatalogSnapshotQuery, mobileCatalogTrashQuery, t, type MobileCatalogReset } from "@nibloft/shared";
 import { HttpError, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
 import { createCatalogStore } from "./store.js";
 import { catalogPublicationError } from "../changes/publication.js";
+import { catalogClockQuery, type CatalogClock } from "../changes/generation.js";
+import { catalogRevisionReader } from "./revisions.js";
+import { catalogTrash } from "./trash.js";
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { catalog: { snapshot: true } } }),
+  describe: () => ({ operations: { catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true } } }),
   routes: async (app) => {
     const store = createCatalogStore(app.db, app.config.appSecret);
+    const revisions = catalogRevisionReader(app.db, app.config.appSecret);
+    const trash = catalogTrash(app.db, app.config.appSecret);
+    const clock = app.db.$client.prepare<[], CatalogClock>(catalogClockQuery);
     const cleanup = setInterval(() => {
       try {
         store.expire();
@@ -20,6 +26,12 @@ export const mobileArea: MobileArea = {
 
     const startLimit = app.rateLimit({
       max: 10,
+      timeWindow: "1 minute",
+      keyGenerator: (req) => req.mobilePrincipal!.user.id,
+      errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
+    });
+    const revisionLimit = app.rateLimit({
+      max: 120,
       timeWindow: "1 minute",
       keyGenerator: (req) => req.mobilePrincipal!.user.id,
       errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
@@ -42,7 +54,7 @@ export const mobileArea: MobileArea = {
         },
       },
       async (req, reply) => {
-        const { cursor, limit } = parseBody(mobileCatalogSnapshotQuery, req.query);
+        const { cursor, limit, sidebarVersion } = parseBody(mobileCatalogSnapshotQuery, req.query);
         if (!cursor) await startLimit.call(app, req, reply);
         let result;
         try {
@@ -54,6 +66,7 @@ export const mobileArea: MobileArea = {
             limit,
             cursor,
             true,
+            sidebarVersion === "2" ? 2 : sidebarVersion === "1" ? 1 : 0,
           );
         } catch (error) {
           return catalogPublicationError(reply, error);
@@ -68,6 +81,61 @@ export const mobileArea: MobileArea = {
           return reply.code(409).send(error);
         }
         return result;
+      },
+    );
+    app.get(
+      "/v1/catalog/trash",
+      {
+        exposeHeadRoute: false,
+        config: {
+          mobileScopes: [
+            {
+              credentials: "device",
+              methods: ["GET"],
+              kind: "account",
+              target: "self",
+              minimum: "viewer",
+              guests: { method: "GET", route: "/api/workspaces/:id/trash" },
+            },
+          ],
+        },
+      },
+      async (req, reply) => {
+        reply.header("cache-control", "no-store");
+        const query = parseBody(mobileCatalogTrashQuery, req.query);
+        return app.db.transaction((tx) => {
+          recheckMobileAccess(tx, req);
+          return trash.page(req.mobilePrincipal!, clock.get()!, query);
+        });
+      },
+    );
+    app.post(
+      "/v1/catalog/revisions",
+      {
+        bodyLimit: 256 * 1024,
+        config: {
+          mobileScopes: [
+            {
+              credentials: "device",
+              methods: ["POST"],
+              kind: "account",
+              target: "self",
+              minimum: "full",
+              // The browser's read-only database query also uses POST.
+              guests: { method: "POST", route: "/api/databases/:id/query" },
+            },
+          ],
+        },
+      },
+      async (req, reply) => {
+        reply.header("cache-control", "no-store");
+        const { ids } = parseBody(mobileCatalogRevisionsInput, req.body);
+        await revisionLimit.call(app, req, reply);
+        return app.db.transaction((tx) => {
+          recheckMobileAccess(tx, req);
+          const { incarnation } = clock.get()!;
+          return { incarnation, pages: revisions.bulk(req.mobilePrincipal!, incarnation, ids) };
+        });
       },
     );
   },

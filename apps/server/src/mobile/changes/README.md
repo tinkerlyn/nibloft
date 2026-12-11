@@ -71,3 +71,7 @@ For database-file rollbacks, the server records the startup journal clock and th
 S07 publishes the independent Document clock as `documentSeq` in the same sidecar. Startup checks both clocks. S08 files must add their own published high-water mark. The catalog sequence detects rollback only for work covered by its own journal.
 
 Server writers, including S06 commands, should import `assertMobileGeneration(db, presented)` from `src/mobile/changes/index.ts`. Present the generation from the device's applied catalog. Call the assertion in the same SQLite transaction as the write, ahead of any receipt handling or mutation. A mismatch raises `409 mobile_generation_changed` and the transaction must leave the write unapplied.
+
+## Sidebar opt-in
+
+With `sidebarVersion: 1`, fingerprint the entire extended page frame as usual. Boolean values encode as the ASCII byte `t` or `f`. The `revisions` object is on the upsert operation, outside its entry. It does not enter the fingerprint. The legacy projection ignores sidebar-only events. Scan checkpoints are kept separately for each projection. See [offline sidebar edits](../catalog/README.md#offline-sidebar-edits) for bulk initialization and checkpoint behavior.

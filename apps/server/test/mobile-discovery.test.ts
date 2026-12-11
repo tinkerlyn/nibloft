@@ -99,7 +99,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         accountAdmin: { preferences: true, deletion: true, security: true, administration: true },
         sharing: { grants: true, publicLinks: true, forms: true, writeReceipts: true, expectedRoles: true, emailLookup: true },
         sessions: { signIn: true, refresh: true, revoke: true },
-        catalog: { snapshot: true },
+        catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true },
         changes: { deltas: true },
         commands: { pages: true, rows: true, sidebar: true, inboxCapture: true },
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
@@ -107,7 +107,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         annotations: { reconcile: true },
         database: { projection: true, deltas: true },
         surfaces: { read: true, commands: true },
-        personal: { tasks: true, reminders: true, comments: true, commentPages: true, notifications: true, timer: true },
+        personal: { tasks: true, reminders: true, comments: true, commentPages: true, notifications: true, timer: true, reminderBadge: true },
         contentAdmin: { history: true, templates: true, import: true, export: true },
         actions: {
           buttons: true,

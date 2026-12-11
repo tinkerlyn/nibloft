@@ -3,6 +3,7 @@ import {
   MOBILE_CATALOG_DEFAULT_LIMIT,
   MOBILE_CATALOG_MAX_LIMIT,
   mobileCatalogEntrySchema,
+  mobileCommandFieldRevisionSchema,
   mobileCatalogWatermarkSchema,
   type MobileCatalogEntry,
 } from "./mobile-catalog.js";
@@ -30,14 +31,25 @@ export const mobileChangeEnvelopeSchema = z.strictObject({
 const baseline = z.string().max(maxBaselineLength).optional();
 const fingerprintVersion = z.int().positive();
 const limit = z.int().positive().max(MOBILE_CATALOG_MAX_LIMIT).default(MOBILE_CATALOG_DEFAULT_LIMIT);
+const sidebarVersion = z.union([z.literal(1), z.literal(2)]).optional();
 export const mobileCatalogChangesInput = z.union([
-  z.strictObject({ watermark: mobileCatalogWatermarkSchema, baseline, limit, fingerprintVersion }),
-  z.strictObject({ cursor: mobileChangeCursorSchema.extend({ stream: z.literal("catalog") }), baseline, limit, fingerprintVersion }),
+  z.strictObject({ watermark: mobileCatalogWatermarkSchema, baseline, limit, fingerprintVersion, sidebarVersion }),
+  z.strictObject({ cursor: mobileChangeCursorSchema.extend({ stream: z.literal("catalog") }), baseline, limit, fingerprintVersion, sidebarVersion }),
 ]);
 
 export const mobileCatalogChangeSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("remove"), mask: z.string().min(1).max(maxMaskLength).regex(base64url) }),
-  z.strictObject({ type: z.literal("upsert"), entry: mobileCatalogEntrySchema }),
+  z.strictObject({
+    type: z.literal("upsert"),
+    entry: mobileCatalogEntrySchema,
+    revisions: z
+      .strictObject({
+        title: mobileCommandFieldRevisionSchema,
+        icon: mobileCommandFieldRevisionSchema,
+        location: mobileCommandFieldRevisionSchema.optional(),
+      })
+      .optional(),
+  }),
 ]);
 
 export const mobileCatalogChangesSchema = mobileChangeEnvelopeSchema.extend({
@@ -89,6 +101,7 @@ export const mobileCatalogFingerprintErrorSchema = z.strictObject({
 /** Encode the fields without relying on the transport JSON library's escaping or Unicode normalization. */
 function encodeFingerprint(value: unknown): string {
   if (value === null) return "n";
+  if (typeof value === "boolean") return value ? "t" : "f";
   if (typeof value === "number") return `i${value};`;
   if (typeof value === "string") {
     let bytes = 0;

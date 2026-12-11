@@ -50,6 +50,9 @@ it("checks allocations, dependencies and release checksums for all shipped mobil
   migrateMobile(sqlite, mobileDir, { strict: true });
   expect(applied()).toContain("0001_s01_instance_id");
   expect(applied()).toContain(revocationLookupSlot);
+  expect(applied()).toContain("0023_s05a_sidebar");
+  expect(applied()).toContain("0023.01_s05a_trash_extras");
+  expect(applied()).toContain("0023.02_s05a_projection_probes");
   expect(applied()).toContain(deletionReasonSlot);
 });
 

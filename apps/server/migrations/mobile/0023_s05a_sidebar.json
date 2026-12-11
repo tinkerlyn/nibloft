@@ -1,0 +1,7 @@
+{
+  "sha256": "6071f2b4a0de3a6bbc8bef232c0e03bcdcdd58b438f7fc7e7a813b99e19da808",
+  "dependsOn": [
+    "0005.02_s05_probe_checkpoints",
+    "0006_s06_commands"
+  ]
+}

@@ -1185,11 +1185,11 @@ describe("database durability", () => {
         INSERT INTO attachments(id, page_id, filename, mime_type, size) VALUES ('pdf', 'file', 'old.pdf', 'application/pdf', 30);
         INSERT INTO file_page_bodies(page_id, attachment_id) VALUES ('file', 'pdf');
       `);
-      const snapshot = old.prepare("SELECT rowid, * FROM pages WHERE id = 'file'").get();
+      const snapshot = old.prepare<[], Record<string, unknown>>("SELECT rowid, * FROM pages WHERE id = 'file'").get()!;
       old.close();
       const upgraded = openDb(file);
       try {
-        expect(upgraded.$client.prepare("SELECT rowid, * FROM pages WHERE id = 'file'").get()).toEqual(snapshot);
+        expect(upgraded.$client.prepare("SELECT rowid, * FROM pages WHERE id = 'file'").get()).toEqual({ ...snapshot, mobile_catalog_edit_version: null });
         expect(upgraded.$client.prepare("SELECT * FROM file_page_bodies").get()).toEqual({ page_id: "file", attachment_id: "pdf" });
         expect(upgraded.$client.prepare("SELECT incarnation FROM sync_instance").pluck().get()).toMatch(/^[a-f0-9]{32}$/);
         expect(upgraded.$client.pragma("foreign_key_check")).toEqual([]);

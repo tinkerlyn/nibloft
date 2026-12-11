@@ -10,8 +10,10 @@ export function catalogRelevance(sqlite: Db["$client"]) {
     .prepare<
       {
         since: string;
+        sidebarVersion: number;
         userId: string;
         guest: number;
+        administrator: number;
         home: string | null;
         inbox: string | null;
         capture: string | null;
@@ -56,10 +58,23 @@ export function catalogRelevance(sqlite: Db["$client"]) {
     ),
     metadata(id) AS MATERIALIZED (
       SELECT DISTINCT entity_id FROM mobile_catalog_changes
-      WHERE seq > @since AND (entity = 'shared_order' OR (entity = 'page' AND NOT structural))
+      WHERE seq > @since AND (entity = 'shared_order' OR (@sidebarVersion >= 1 AND entity = 'page_sidebar') OR (entity = 'page' AND NOT structural))
     ),
     ranks(parent_id, space_id) AS MATERIALIZED (
       SELECT DISTINCT parent_id, scope_id FROM mobile_catalog_changes WHERE seq > @since AND entity = 'children_order'
+    ),
+    trash_events(seq, page_id, parent_id, previous_parent_id) AS MATERIALIZED (
+      SELECT c.seq, c.entity_id, c.parent_id, c.previous_parent_id FROM mobile_catalog_changes c
+      WHERE @sidebarVersion >= 2 AND c.seq > @since AND c.entity = 'trash'
+        AND (c.scope_id IN (SELECT id FROM members) OR c.previous_scope_id IN (SELECT id FROM members))
+    ),
+    trash_ancestors(id, depth) AS (
+      SELECT page_id, 0 FROM trash_events
+      UNION SELECT parent_id, 1 FROM trash_events WHERE parent_id IS NOT NULL
+      UNION SELECT previous_parent_id, 1 FROM trash_events WHERE previous_parent_id IS NOT NULL
+      UNION
+      SELECT p.parent_id, a.depth + 1 FROM trash_ancestors a JOIN pages p ON p.id = a.id
+      WHERE p.parent_id IS NOT NULL AND a.depth < 1000
     ),
     visit_candidates AS MATERIALIZED (
       SELECT page_id, visited_at FROM page_visits WHERE user_id = @userId ORDER BY visited_at DESC LIMIT 100
@@ -107,8 +122,17 @@ export function catalogRelevance(sqlite: Db["$client"]) {
           -- The rank walk below also checks workspace membership for root lists.
           WHEN 'children_order' THEN c.parent_id IS NULL AND c.scope_id IN (SELECT id FROM members)
           WHEN 'shared_order' THEN 0
+          WHEN 'page_sidebar' THEN 0
+          WHEN 'trash' THEN @sidebarVersion >= 2 AND (c.scope_id IN (SELECT id FROM members WHERE rank = ${roleRank("full")})
+            OR c.previous_scope_id IN (SELECT id FROM members WHERE rank = ${roleRank("full")}))
+          WHEN 'sidebar_plugins' THEN @sidebarVersion >= 2
+          WHEN 'sidebar_release' THEN @sidebarVersion >= 2 AND @administrator
+          WHEN 'sidebar_account' THEN @sidebarVersion >= 2 AND c.entity_id = @userId
           ELSE 1
         END
+      ) THEN 1
+      WHEN @sidebarVersion >= 2 AND EXISTS (SELECT 1 FROM grants WHERE rank = ${roleRank("full")}) AND EXISTS (
+        SELECT 1 FROM trash_ancestors a JOIN grants g ON g.id = a.id WHERE g.rank = ${roleRank("full")}
       ) THEN 1
       WHEN EXISTS (
         SELECT 1 FROM ancestors a WHERE a.id IN (SELECT id FROM grants)
@@ -133,12 +157,14 @@ export function catalogRelevance(sqlite: Db["$client"]) {
   `,
     )
     .pluck();
-  return ({ user }: MobilePrincipal, since: string, seq: string) =>
+  return ({ user }: MobilePrincipal, since: string, seq: string, sidebarVersion: number) =>
     since !== seq &&
     relevant.get({
       since,
+      sidebarVersion,
       userId: user.id,
       guest: Number(user.role === "guest"),
+      administrator: Number(user.role === "admin"),
       home: user.homePageId,
       inbox: user.inboxPageId,
       capture: user.captureTarget?.pageId ?? null,

@@ -82,6 +82,8 @@ export const pluginManifestSchema = z.object({
   server: z.string().optional(),
   /** Browser code (ES module), relative to the plugin folder. */
   client: z.string().optional(),
+  /** Declarative sidebar label and icon for clients that cannot run browser plugins. */
+  sidebarItem: z.object({ title: localizedText(100), icon: z.string().max(64).nullable().default(null) }).optional(),
   /** External origins the browser code connects to. */
   connectOrigins: z.array(connectOrigin).default([]),
   blocks: z.array(pluginBlockSchema).max(50).default([]),

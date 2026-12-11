@@ -36,6 +36,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/assets/manifest",
     "GET /api/mobile/v1/assets/uploads",
     "GET /api/mobile/v1/catalog/snapshot",
+    "GET /api/mobile/v1/catalog/trash",
     "GET /api/mobile/v1/commands/revisions",
     "GET /api/mobile/v1/content/history",
     "GET /api/mobile/v1/content/history/version",
@@ -60,6 +61,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/assets/uploads",
     "POST /api/mobile/v1/assets/uploads/finalize",
     "POST /api/mobile/v1/catalog/changes",
+    "POST /api/mobile/v1/catalog/revisions",
     "POST /api/mobile/v1/commands",
     "POST /api/mobile/v1/content/history/restore",
     "POST /api/mobile/v1/content/templates/apply",
@@ -1356,6 +1358,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "viewer",
     "target": "self",
   },
+  "GET /api/mobile/v1/catalog/trash": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/workspaces/:id/trash",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
   "GET /api/mobile/v1/commands/revisions": {
     "credentials": "device",
     "guests": {
@@ -2347,6 +2362,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "POST /api/mobile/v1/catalog/revisions": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/databases/:id/query",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
   "POST /api/mobile/v1/commands": {
     "credentials": "device",
     "guests": {
@@ -3307,6 +3335,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/assets/manifest",
     "GET /api/mobile/v1/assets/uploads",
     "GET /api/mobile/v1/catalog/snapshot",
+    "GET /api/mobile/v1/catalog/trash",
     "GET /api/mobile/v1/commands/revisions",
     "GET /api/mobile/v1/content/history",
     "GET /api/mobile/v1/content/history/version",
@@ -3346,6 +3375,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/assets/uploads",
     "POST /api/mobile/v1/assets/uploads/finalize",
     "POST /api/mobile/v1/catalog/changes",
+    "POST /api/mobile/v1/catalog/revisions",
     "POST /api/mobile/v1/commands",
     "POST /api/mobile/v1/content/history/restore",
     "POST /api/mobile/v1/content/templates/apply",

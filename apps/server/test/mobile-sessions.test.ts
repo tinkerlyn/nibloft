@@ -614,6 +614,7 @@ describe("device principal and session revocation", () => {
       ["GET /api/mobile/v1/assets/manifest", 400],
       ["GET /api/mobile/v1/assets/uploads", 400],
       ["GET /api/mobile/v1/catalog/snapshot", 200],
+      ["GET /api/mobile/v1/catalog/trash", 200],
       ["GET /api/mobile/v1/commands/revisions", 400],
       ["GET /api/mobile/v1/database/changes", 400],
       ["GET /api/mobile/v1/database/projection", 400],
@@ -640,6 +641,7 @@ describe("device principal and session revocation", () => {
       ["POST /api/mobile/v1/assets/uploads", 400],
       ["POST /api/mobile/v1/assets/uploads/finalize", 400],
       ["POST /api/mobile/v1/catalog/changes", 400],
+      ["POST /api/mobile/v1/catalog/revisions", 400],
     ]);
     for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? 404 : 400);
     for (const { key, method } of pushInventory) allowed.set(key, method === "GET" ? 200 : 400);

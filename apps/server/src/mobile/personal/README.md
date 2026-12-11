@@ -139,3 +139,9 @@ Comment activity checks live page access before applying the 2,400-thread projec
 ## Recipient seam
 
 Import `personalEventRecipients(db, event)` from this area. For reminders, pass `{ kind: "reminder", pageId, userId }`. For comments, pass `{ kind: "comment", pageId, threadId, authorId, body, reply, skip }`. It returns an account-to-reason map using live page access. Mentions take precedence over thread participation, and the author is excluded. The browser's notification writer and reminder sender already use this function. Thread resolution updates the replica and has no notification fanout. Delivery and client registration stay with the push area.
+
+## Sidebar reminder badge
+
+Discovery advertises `operations.personal.reminderBadge`. Set `reminderBadge: true` on snapshot and changes requests for a `reminderBadge` count on the final response of the batch. It counts due reminders and unread mentions or replies exactly as the browser sidebar does, at the time of the read. The count includes only notifications and reminders that account can see now. It also works when some reminder frames exceed the projection limit. Keep the final count alongside the applied batch. It is not part of the baseline fingerprints. Existing personal cursors continue to work.
+
+The badge uses a separate read after the replica transaction, with current session and page access. The server reuses the per-account count until the personal sequence or relevant grants change, the journal floor moves, the next reminder becomes due, or the sync generation changes.

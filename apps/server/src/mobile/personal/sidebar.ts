@@ -1,0 +1,66 @@
+import { PAGE_ROLES, WORKSPACE_ROLES } from "@nibloft/shared";
+import type { Db } from "../../db/index.js";
+import type { MobilePrincipal } from "../sessions/store.js";
+
+// The browser takes 50 rows per notification source before checking access,
+// then merges the readable rows by time and takes the newest 50 overall.
+const badgeQuery = `
+  WITH RECURSIVE
+  due AS MATERIALIZED (
+    SELECT page_id, count(*) AS reminders FROM reminders
+    WHERE user_id = @userId AND remind_at <= @now AND dismissed_at IS NULL GROUP BY page_id
+  ),
+  replies AS MATERIALIZED (
+    SELECT t.page_id, n.created_at, n.read_at FROM comment_notifications n
+    JOIN comments c ON c.id = n.comment_id JOIN comment_threads t ON t.id = c.thread_id
+    JOIN pages p ON p.id = t.page_id WHERE n.user_id = @userId ORDER BY n.created_at DESC LIMIT 50
+  ),
+  mentions AS MATERIALIZED (
+    SELECT m.page_id, m.created_at, m.read_at FROM page_mentions m JOIN pages p ON p.id = m.page_id
+    WHERE m.user_id = @userId AND p.deleted_at IS NULL ORDER BY m.created_at DESC LIMIT 50
+  ),
+  candidates(id) AS (
+    SELECT page_id FROM due UNION SELECT page_id FROM replies UNION SELECT page_id FROM mentions
+  ),
+  spaces(id) AS MATERIALIZED (
+    SELECT DISTINCT workspace_id FROM effective_workspace_members WHERE user_id = @userId AND role IN (${WORKSPACE_ROLES.map((role) => `'${role}'`).join(", ")})
+  ),
+  grants(id) AS MATERIALIZED (
+    SELECT DISTINCT page_id FROM effective_page_permissions WHERE user_id = @userId AND role IN (${PAGE_ROLES.map((role) => `'${role}'`).join(", ")})
+  ),
+  chain(root, id, parent_id, deleted_at, in_space, depth) AS (
+    SELECT p.id, p.id, p.parent_id, p.deleted_at, w.id IS NOT NULL, 0
+    FROM candidates c CROSS JOIN pages p ON p.id = c.id LEFT JOIN spaces w ON w.id = p.workspace_id
+    UNION ALL SELECT c.root, p.id, p.parent_id, p.deleted_at, c.in_space, c.depth + 1
+    FROM chain c CROSS JOIN pages p ON p.id = c.parent_id WHERE c.depth < 1000
+  ),
+  readable AS MATERIALIZED (
+    SELECT c.root AS id FROM chain c LEFT JOIN grants g ON g.id = c.id
+    GROUP BY c.root HAVING NOT max(c.deleted_at IS NOT NULL) AND (max(c.in_space) OR max(g.id IS NOT NULL))
+  ),
+  notifications AS (
+    SELECT * FROM (
+      SELECT *, 0 AS source, row_number() OVER () AS ordinal FROM replies
+      UNION ALL SELECT *, 1 AS source, row_number() OVER () AS ordinal FROM mentions
+    ) n JOIN readable r ON r.id = n.page_id
+    ORDER BY n.created_at DESC, n.source, n.ordinal LIMIT 50
+  )
+  SELECT coalesce((SELECT sum(d.reminders) FROM due d JOIN readable r ON r.id = d.page_id), 0)
+    + (SELECT count(*) FROM notifications WHERE read_at IS NULL) AS count,
+    (SELECT remind_at FROM reminders WHERE user_id = @userId AND remind_at > @now AND dismissed_at IS NULL
+      ORDER BY remind_at LIMIT 1) AS nextDue
+`;
+
+export function personalReminderBadge(db: Db) {
+  const count = db.$client.prepare<{ userId: string; now: number }, { count: number; nextDue: number | null }>(badgeQuery);
+  const cache = new Map<string, { stamp: string; count: number; checkedAt: number; nextDue: number | null }>();
+  return ({ user }: MobilePrincipal, now: number, stamp: string) => {
+    const existing = cache.get(user.id);
+    if (existing?.stamp === stamp && now >= existing.checkedAt && (existing.nextDue === null || now < existing.nextDue)) return existing.count;
+    const updated = count.get({ userId: user.id, now })!;
+    cache.delete(user.id);
+    if (cache.size >= 4096) cache.delete(cache.keys().next().value!);
+    cache.set(user.id, { ...updated, stamp, checkedAt: now });
+    return updated.count;
+  };
+}

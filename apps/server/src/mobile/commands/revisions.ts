@@ -1,5 +1,13 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { t, type CellValue, type MobileStructuredCommand, type MobileCommandOutcome, type MobileCommandTarget, type PageRole } from "@nibloft/shared";
+import {
+  t,
+  type CellValue,
+  type MobileCatalogPageRevisions,
+  type MobileStructuredCommand,
+  type MobileCommandOutcome,
+  type MobileCommandTarget,
+  type PageRole,
+} from "@nibloft/shared";
 import { eq, sql } from "drizzle-orm";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
@@ -45,11 +53,50 @@ export function createRevisions(actor: Actor, secret: string) {
     return timingSafeEqual(Buffer.from(revision.slice(end + 1), "hex"), Buffer.from(sign(id, field, revision.slice(0, end)), "hex"));
   }
 
+  function revisionFor(id: string, field: string, created: number, clock: number, hash: string) {
+    const body = `${clock}.${created}.${hash}`;
+    return `${body}.${sign(id, field, body)}`;
+  }
+
+  function fieldVersion(clocks: Record<string, number>, value: unknown, order: { state: string; clock: number } | undefined, clockKeys: string[]) {
+    const desktopClock = Math.max(0, ...clockKeys.map((key) => clocks[key] ?? 0));
+    const hash = canonicalPayloadHash(value);
+    const state = canonicalPayloadHash([desktopClock, hash]);
+    // A newer browser or desktop write changes the observed field's value or clock.
+    const clock = order?.state === state ? Math.max(order.clock, desktopClock) : desktopClock;
+    return { hash, state, clock };
+  }
+
+  // The catalog can mask the real parent. Blind the location hash so a device
+  // cannot test guesses about the hidden parent against the signed token.
+  function catalogLocationHash(id: string, hash: string) {
+    return sign(id, "location", `catalog-location:${hash}`);
+  }
+
+  function catalogPage(
+    id: string,
+    row: { createdAt: number; title: string; icon: string | null; parentId: string | null; workspaceId: string; position: number; fieldClock: string | null },
+    orders: Record<string, { state: string; clock: number }>,
+    visibleParent: string | null,
+    canMove: boolean,
+  ): MobileCatalogPageRevisions {
+    const clocks: Record<string, number> = JSON.parse(row.fieldClock ?? "{}");
+    const location = { parentId: row.parentId, workspaceId: row.workspaceId, position: row.position };
+    const encode = (field: string, value: unknown, ...keys: string[]) => {
+      const { clock, hash } = fieldVersion(clocks, value, orders[field], keys);
+      return revisionFor(id, field, row.createdAt, clock, field === "location" ? catalogLocationHash(id, hash) : hash);
+    };
+    return {
+      title: { value: row.title, revision: encode("title", row.title, "title") },
+      icon: { value: row.icon, revision: encode("icon", row.icon, "icon") },
+      ...(canMove && { location: { value: { ...location, parentId: visibleParent }, revision: encode("location", location, "parentId", "position") } }),
+    };
+  }
+
   function project(id: string, created: number, clock: number, cells: ReadonlyMap<string, { clock: number; hash: string; value: FieldState["value"] }>) {
     function fieldState(field: string): FieldState {
       const { clock, hash, value } = cells.get(field)!;
-      const body = `${clock}.${created}.${hash}`;
-      return { revision: `${body}.${sign(id, field, body)}`, value };
+      return { revision: revisionFor(id, field, created, clock, hash), value };
     }
 
     function snapshot(fields?: Iterable<string>): MobileCommandTarget {
@@ -61,7 +108,7 @@ export function createRevisions(actor: Actor, secret: string) {
         fields: Object.fromEntries([...(fields ?? cells.keys())].map((field) => [field, fieldState(field)])),
       };
     }
-    return { cells, fieldState, snapshot };
+    return { cells, created, fieldState, snapshot };
   }
 
   function target(db: DbLike, id: string, includeRowCells = true) {
@@ -108,12 +155,7 @@ export function createRevisions(actor: Actor, secret: string) {
     >();
 
     function add(field: string, orderKey: string, value: FieldState["value"] | CellValue, ...clockKeys: string[]) {
-      const desktopClock = Math.max(0, ...clockKeys.map((key) => clocks[key] ?? 0));
-      const hash = canonicalPayloadHash(value);
-      const state = canonicalPayloadHash([desktopClock, hash]);
-      const order = orders.get(orderKey);
-      // A newer browser or desktop write changes the observed field's value or clock.
-      const clock = order?.state === state ? Math.max(order.clock, desktopClock) : desktopClock;
+      const { hash, state, clock } = fieldVersion(clocks, value, orders.get(orderKey), clockKeys);
       cells.set(field, { value: value as FieldState["value"], hash, orderKey, clockKeys, state, clock });
     }
 
@@ -197,7 +239,9 @@ export function createRevisions(actor: Actor, secret: string) {
       const cell = state.cells.get(field);
       const revision = base[field];
       if (!cell || !revision || !verified(id, field, revision)) throw invalidCommand("The base revision is invalid for this field.");
-      const fresh = revision === state.fieldState(field).revision;
+      const fresh =
+        revision === state.fieldState(field).revision ||
+        (field === "location" && revision === revisionFor(id, field, state.created, cell.clock, catalogLocationHash(id, cell.hash)));
       // Desktop clocks omit workspaceId. Use the page clock for a workspace-only change.
       const current =
         field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, workspaceMoveClock ?? 0) : cell.clock;
@@ -245,5 +289,5 @@ export function createRevisions(actor: Actor, secret: string) {
     if (revision !== current.fields[field]!.revision) throw new CommandConflict(current);
   }
 
-  return { snapshot, frameSnapshot, currentPage, assertIdentity, bases, compare, compareLifecycle, project, compareFields, reissue };
+  return { snapshot, frameSnapshot, currentPage, assertIdentity, bases, compare, compareLifecycle, project, compareFields, reissue, catalogPage };
 }

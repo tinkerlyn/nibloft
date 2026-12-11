@@ -10,17 +10,20 @@ interface ProbePosition extends MobileCatalogClock {
 }
 
 /** The client-visible watermark stays fixed while this session scans unrelated events. */
-export function catalogProbeCheckpoints(sqlite: Db["$client"]) {
+export function catalogProbeCheckpoints(sqlite: Db["$client"], projection = 0) {
   const cache = new Map<string, ProbePosition>();
-  const load = sqlite.prepare<[string], ProbePosition>(`
+  // Keep the original table for legacy checkpoints. A legacy scan can skip
+  // events an opted-in replica still needs at the same sequence.
+  const table = projection ? "mobile_catalog_projection_checkpoints" : "mobile_catalog_probe_checkpoints";
+  const load = sqlite.prepare<{ sessionId: string; projection: number }, ProbePosition>(`
     SELECT incarnation, CAST(base_seq AS TEXT) AS seq, CAST(scanned_seq AS TEXT) AS through,
       CAST(scanned_seq AS TEXT) AS persistedThrough
-    FROM mobile_catalog_probe_checkpoints WHERE session_id = ?
+    FROM ${table} WHERE session_id = @sessionId ${projection ? "AND projection = @projection" : ""}
   `);
   const save = sqlite.prepare(`
-    INSERT INTO mobile_catalog_probe_checkpoints(session_id, incarnation, base_seq, scanned_seq)
-    VALUES (@sessionId, @incarnation, @seq, @through)
-    ON CONFLICT(session_id) DO UPDATE SET incarnation = excluded.incarnation,
+    INSERT INTO ${table}(session_id, incarnation, base_seq, scanned_seq${projection ? ", projection" : ""})
+    VALUES (@sessionId, @incarnation, @seq, @through${projection ? ", @projection" : ""})
+    ON CONFLICT(session_id${projection ? ", projection" : ""}) DO UPDATE SET incarnation = excluded.incarnation,
       base_seq = excluded.base_seq, scanned_seq = excluded.scanned_seq
     WHERE incarnation <> excluded.incarnation OR base_seq < excluded.base_seq
       OR (base_seq = excluded.base_seq AND excluded.scanned_seq - scanned_seq >= 256)
@@ -50,7 +53,7 @@ export function catalogProbeCheckpoints(sqlite: Db["$client"]) {
       const cached = cache.get(sessionId);
       let row = matches(cached) ? cached : undefined;
       if (!row || BigInt(row.through) < BigInt(floor)) {
-        const saved = load.get(sessionId);
+        const saved = load.get({ sessionId, projection });
         if (matches(saved) && (!row || BigInt(saved.through) > BigInt(row.through))) row = saved;
       }
       if (!row) return base.seq;
@@ -65,8 +68,8 @@ export function catalogProbeCheckpoints(sqlite: Db["$client"]) {
       const previous = cached?.incarnation === base.incarnation && cached.seq === base.seq ? cached.persistedThrough : base.seq;
       const next = { incarnation: base.incarnation, seq: base.seq, through, persistedThrough: previous };
       if (BigInt(through) - BigInt(previous) >= writeInterval) {
-        const updated = save.run({ ...next, sessionId });
-        const persisted = updated.changes ? next : load.get(sessionId);
+        const updated = save.run({ ...next, sessionId, projection });
+        const persisted = updated.changes ? next : load.get({ sessionId, projection });
         if (persisted?.incarnation === base.incarnation && persisted.seq === base.seq) next.persistedThrough = persisted.through;
       }
       remember(sessionId, next);

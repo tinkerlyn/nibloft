@@ -15,10 +15,11 @@ export const mobilePersonalCursor = z.strictObject({
 });
 
 const limit = z.int().min(1).max(MOBILE_PERSONAL_PAGE_MAX).default(100);
-export const mobilePersonalSnapshot = z.strictObject({ cursor: mobilePersonalCursor.optional(), limit });
+export const mobilePersonalSnapshot = z.strictObject({ cursor: mobilePersonalCursor.optional(), limit, reminderBadge: z.literal(true).optional() });
 export const mobilePersonalChanges = z.strictObject({
   cursor: mobilePersonalCursor,
   limit,
+  reminderBadge: z.literal(true).optional(),
   baseline: z
     .string()
     .max(MOBILE_PERSONAL_BASELINE_MAX)
@@ -74,6 +75,7 @@ export type MobilePersonalPage = {
   more: boolean;
   changes: MobilePersonalOperation[];
   limited: MobilePersonalLimit[];
+  reminderBadge?: number;
 };
 
 const comment = z.object({

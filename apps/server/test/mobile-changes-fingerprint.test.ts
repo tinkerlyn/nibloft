@@ -24,14 +24,16 @@ it("matches the language-neutral fingerprint vectors regardless of JSON key orde
 it("includes every frame field and nested tree field in the fingerprint", () => {
   function change(value: unknown): unknown {
     if (value === null) return "";
+    if (typeof value === "boolean") return !value;
     if (typeof value === "number") return value + 1;
     if (typeof value === "string") return value + "_";
     if (Array.isArray(value)) return [...value, "tasks"];
     return null;
   }
 
+  const latest = new Map(vectors.map(({ entry }) => [entry.type, entry]));
   for (const variant of mobileCatalogEntrySchema.options) {
-    const entry = vectors.find(({ entry }) => entry.type === variant.shape.type.value)!.entry;
+    const entry = latest.get(variant.shape.type.value)!;
     expect(Object.keys(entry).sort()).toEqual(Object.keys(variant.shape).sort());
     const initial = mobileCatalogFingerprintInput(entry);
     for (const [key, value] of Object.entries(entry)) {

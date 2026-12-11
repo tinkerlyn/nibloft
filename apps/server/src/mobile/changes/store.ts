@@ -5,6 +5,7 @@ import {
   MOBILE_CATALOG_MAX_BASELINE_FRAMES,
   type MobileCatalogClock,
   type MobileCatalogChange,
+  type MobileCatalogSidebarVersion,
   type MobileCatalogChanges,
   type MobileCatalogChangesInput,
   type MobileCatalogChangesReset,
@@ -19,6 +20,9 @@ import { catalogProbeCheckpoints } from "./probes.js";
 import { catalogRelevance } from "./relevance.js";
 import { catalogWatermarks } from "./watermark.js";
 import { catalogChangesPageBytes, createCatalogReconciler, decodeBaseline } from "./reconcile.js";
+import { catalogRevisionReader, catalogSidebarSecrets } from "../catalog/revisions.js";
+import { catalogSidebarExtras } from "../catalog/extras.js";
+import { catalogTrash } from "../catalog/trash.js";
 
 const batchTtl = 5 * 60_000;
 const maxBatches = 16;
@@ -54,12 +58,15 @@ function resetCheck(base: MobileCatalogClock, current: CatalogClock, through = b
 export function createCatalogChangesStore(db: Db, secret: string) {
   const sqlite = db.$client;
   const clock = sqlite.prepare<[], CatalogClock>(catalogClockQuery);
-  const cursors = catalogCursors(secret);
+  const secrets = catalogSidebarSecrets(secret);
+  const cursors = secrets.map(catalogCursors);
+  const extras = catalogSidebarExtras(db, catalogTrash(db, secret));
   const reconcile = createCatalogReconciler(sqlite);
   const batches = new Map<string, Batch>();
-  const watermarks = catalogWatermarks(secret);
+  const watermarks = secrets.map(catalogWatermarks);
+  const revisions = catalogRevisionReader(db, secret);
   const changed = catalogRelevance(sqlite);
-  const probes = catalogProbeCheckpoints(sqlite);
+  const checkpoints = [0, 1, 2].map((projection) => catalogProbeCheckpoints(sqlite, projection));
   const comparisons = new Map<string, { until: number; count: number }>();
 
   function takeComparison(userId: string, now: number) {
@@ -72,9 +79,14 @@ export function createCatalogChangesStore(db: Db, secret: string) {
     budget.count++;
   }
 
-  function result(principal: MobilePrincipal, target: MobileCatalogWatermark, changes: MobileCatalogChange[]): MobileCatalogChanges {
+  function result(
+    principal: MobilePrincipal,
+    target: MobileCatalogWatermark,
+    changes: MobileCatalogChange[],
+    sidebar: MobileCatalogSidebarVersion,
+  ): MobileCatalogChanges {
     return {
-      cursor: cursors.issue(principal, target.incarnation, target),
+      cursor: cursors[sidebar]!.issue(principal, target.incarnation, target),
       more: false,
       watermark: target,
       fingerprintVersion: MOBILE_CATALOG_FINGERPRINT_VERSION,
@@ -82,20 +94,27 @@ export function createCatalogChangesStore(db: Db, secret: string) {
     };
   }
 
-  function page(principal: MobilePrincipal, batch: Batch, after: number, limit: number): MobileCatalogChanges {
+  function page(principal: MobilePrincipal, batch: Batch, after: number, limit: number, sidebar: MobileCatalogSidebarVersion): MobileCatalogChanges {
     const changes: MobileCatalogChange[] = [];
+    const readRevisions = sidebar
+      ? revisions.forDelta({ userId: principal.user.id, sessionId: principal.sessionId, incarnation: batch.target.incarnation })
+      : null;
     let bytes = 0;
     for (let i = after; i < Math.min(after + limit, batch.operations.length); i++) {
       const operation = batch.operations[i]!;
-      bytes += Buffer.byteLength(operation) + 1;
+      const change = JSON.parse(operation) as MobileCatalogChange;
+      if (readRevisions && change.type === "upsert" && change.entry.type === "page") {
+        change.revisions = readRevisions(change.entry);
+      }
+      bytes += Buffer.byteLength(change.type === "upsert" && change.revisions ? JSON.stringify(change) : operation) + 1;
       if (bytes > catalogChangesPageBytes) break;
-      changes.push(JSON.parse(operation) as MobileCatalogChange);
+      changes.push(change);
     }
     const next = after + changes.length;
     return next === batch.operations.length
-      ? result(principal, batch.target, changes)
+      ? result(principal, batch.target, changes, sidebar)
       : {
-          cursor: cursors.issue(principal, batch.target.incarnation, { batchId: batch.id, after: next }),
+          cursor: cursors[sidebar]!.issue(principal, batch.target.incarnation, { batchId: batch.id, after: next }),
           more: true,
           watermark: null,
           fingerprintVersion: MOBILE_CATALOG_FINGERPRINT_VERSION,
@@ -124,9 +143,12 @@ export function createCatalogChangesStore(db: Db, secret: string) {
       const { incarnation, seq, floor } = clock.get()!;
       const current = { incarnation, seq };
       const now = Date.now();
+      const sidebar = input.sidebarVersion ?? 0;
+      const positions = cursors[sidebar]!;
+      const marks = watermarks[sidebar]!;
       let base: MobileCatalogWatermark;
       if ("cursor" in input) {
-        const position = cursors.read(principal, input.cursor);
+        const position = positions.read(principal, input.cursor);
         if (!position) return { invalid: true };
         if (incarnation !== input.cursor.generation) return { reset: "generation_changed", generation: incarnation };
         if ("batchId" in position) {
@@ -139,24 +161,25 @@ export function createCatalogChangesStore(db: Db, secret: string) {
           const reset = resetCheck(batch.base, { ...current, floor }, batch.target.seq);
           if (reset) return { reset, generation: incarnation };
           // Never send another frozen frame once a relevant event could have changed its authorization.
-          if (seq !== batch.target.seq && (BigInt(seq) < BigInt(batch.target.seq) || changed(principal, batch.target.seq, seq))) {
+          if (seq !== batch.target.seq && (BigInt(seq) < BigInt(batch.target.seq) || changed(principal, batch.target.seq, seq, sidebar))) {
             batches.delete(batch.id);
             return { retry: "batch_changed" };
           }
-          return page(principal, batch, position.after, input.limit);
+          return page(principal, batch, position.after, input.limit, sidebar);
         }
-        base = watermarks.issue(principal.user.id, { incarnation: input.cursor.generation, seq: position.seq }, position.frameCount);
+        base = marks.issue(principal.user.id, { incarnation: input.cursor.generation, seq: position.seq }, position.frameCount);
       } else {
-        if (!watermarks.valid(principal.user.id, input.watermark)) return { invalid: true };
+        if (!marks.valid(principal.user.id, input.watermark)) return { invalid: true };
         base = input.watermark;
       }
 
+      const probes = checkpoints[sidebar]!;
       const through = probes.through(principal.sessionId, principal.user.id, base, seq, floor);
       const reset = resetCheck(base, { ...current, floor }, through);
       if (reset) return { reset, generation: incarnation };
-      if (!changed(principal, through, seq)) {
+      if (!changed(principal, through, seq, sidebar)) {
         probes.advance(principal.sessionId, base, through, seq);
-        return result(principal, base, []);
+        return result(principal, base, [], sidebar);
       }
       if (base.frameCount > MOBILE_CATALOG_MAX_BASELINE_FRAMES) return { snapshotOnly: "catalog_too_large", generation: incarnation };
       if (input.baseline === undefined) return { retry: "baseline_required" };
@@ -165,7 +188,7 @@ export function createCatalogChangesStore(db: Db, secret: string) {
       if (!baseline) return { invalid: true };
       const budgetDelay = takeComparison(principal.user.id, now);
       if (budgetDelay !== undefined) return { retryAfter: budgetDelay };
-      const compared = reconcile(principal.user, baseline);
+      const compared = reconcile(principal.user, baseline, sidebar, sidebar === 2 ? JSON.stringify(extras(principal)) : undefined);
       if (compared === "change_too_large") return { reset: compared, generation: incarnation };
       if (typeof compared === "string") return { snapshotOnly: compared, generation: incarnation };
       const batch: Batch = {
@@ -173,11 +196,11 @@ export function createCatalogChangesStore(db: Db, secret: string) {
         sessionId: principal.sessionId,
         userId: principal.user.id,
         base,
-        target: watermarks.issue(principal.user.id, current, compared.count),
+        target: marks.issue(principal.user.id, current, compared.count),
         expiresAt: now + batchTtl,
         operations: compared.operations,
       };
-      return { batch, first: page(principal, batch, 0, input.limit) };
+      return { batch, first: page(principal, batch, 0, input.limit, sidebar) };
     });
   }
 
