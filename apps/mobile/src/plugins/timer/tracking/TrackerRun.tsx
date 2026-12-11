@@ -1,4 +1,4 @@
-import { trackerFieldsReady, type DatabaseProperty, type TimerTracker, type TrackerFields } from "../../../reuse/timer";
+import { TIMER_COMMENT_LIMIT, trackerFieldsReady, type DatabaseProperty, type TimerTracker, type TrackerFields } from "../../../reuse/timer";
 import { useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
 import { useAccountPresentation } from "../../../account/preferences/AccountProvider";
@@ -17,6 +17,7 @@ function Options({
   fields,
   change,
   preset,
+  online,
 }: {
   remote: TrackingRemote;
   tracker: TimerTracker;
@@ -25,6 +26,7 @@ function Options({
   fields: TrackerFields;
   change: (patch: TrackerFields) => void;
   preset?: string;
+  online: boolean;
 }) {
   const { t } = useAccountPresentation();
   const [open, setOpen] = useState(false);
@@ -32,8 +34,8 @@ function Options({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<MessageKey>();
   const load = useMemo(
-    () => (open ? async () => remote.options(tracker.id, column.id, query, fields) : undefined),
-    [open, remote, tracker.id, column.id, query, fields],
+    () => (open && online ? async () => remote.options(tracker.id, column.id, query, fields) : undefined),
+    [open, online, remote, tracker.id, column.id, query, fields],
   );
   const options = useTrackerResource(load);
   const current = selection(fields[column.id]);
@@ -43,7 +45,11 @@ function Options({
       change({ [column.id]: selection(fields[column.id]).filter((id) => !invalid.includes(id)) });
     }
   }, [invalid, column.id, change, fields]);
-  const selectedTitles = options?.data?.options.filter(({ id }) => current.includes(id)).map(({ title }) => title);
+  const localOptions = column.config.options?.map(({ id, name }) => ({ id, title: name }));
+  const shown =
+    options?.data?.options ?? (!online ? localOptions?.filter(({ title }) => title.toLocaleLowerCase().includes(query.toLocaleLowerCase())) : undefined);
+  const known = options?.data?.options ?? localOptions;
+  const selectedTitles = current.map((id) => known?.find((option) => option.id === id)?.title ?? id);
   const multi = ["multi_select", "person", "relation"].includes(column.type);
   function choose({ id, fills }: { id: string; fills?: Record<string, string[]> }) {
     const checked = current.includes(id);
@@ -64,10 +70,10 @@ function Options({
       {open && (
         <>
           <TrackerInput label={t("mobileTracker.search")} value={query} onChangeText={setQuery} maxLength={160} />
-          {options?.data?.options.map((option) => (
+          {shown?.map((option) => (
             <TrackerButton key={option.id} title={option.title} selected={current.includes(option.id)} onPress={() => choose(option)} />
           ))}
-          {options?.data?.options.length === 0 && <TrackerText>{t("mobileTracker.noOptions")}</TrackerText>}
+          {shown?.length === 0 && <TrackerText>{t("mobileTracker.noOptions")}</TrackerText>}
           {options?.data?.canCreate && !!query.trim() && (
             <TrackerButton
               title={t("mobileTracker.create", { title: query.trim() })}
@@ -87,6 +93,14 @@ function Options({
                   .finally(() => setCreating(false));
               }}
             />
+          )}
+          {!online && !localOptions && (
+            <>
+              <TrackerText status>{t("mobileTracker.pickerNeedsConnection")}</TrackerText>
+              {current.map((id, index) => (
+                <TrackerButton key={id} title={t("mobileDatabase.removeItem", { name: selectedTitles[index] })} onPress={() => choose({ id })} />
+              ))}
+            </>
           )}
           {(error || options?.error) && <TrackerText status>{t(error ?? options!.error!)}</TrackerText>}
         </>
@@ -114,17 +128,70 @@ export function TrackerRun({
   const [comment, setComment] = useState("");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<MessageKey>();
-  const load = useMemo(
-    () => (online && tracker.pickers.length ? () => remote.columns(tracker.databaseId) : undefined),
-    [online, remote, tracker.databaseId, tracker.pickers.length],
-  );
-  const columns = useTrackerResource(load);
   const ready = trackerFieldsReady(tracker, fields) && !invalidNumbers.length;
   const change = (patch: TrackerFields) => setFields((old) => ({ ...old, ...patch }));
   return (
     <View style={controlStyles.section}>
       <TrackerText heading>{tracker.name}</TrackerText>
-      {tracker.commentProperty && <TrackerInput label={t("mobileTracker.comment")} value={comment} onChangeText={setComment} maxLength={2000} />}
+      {tracker.commentProperty && <TrackerInput label={t("mobileTracker.comment")} value={comment} onChangeText={setComment} maxLength={TIMER_COMMENT_LIMIT} />}
+      <TrackerPickers
+        tracker={tracker}
+        online={online}
+        remote={remote}
+        fields={fields}
+        change={change}
+        setNumberValid={(propertyId, valid) => setInvalidNumbers((old) => [...old.filter((id) => id !== propertyId), ...(!valid ? [propertyId] : [])])}
+      />
+      {error && <TrackerText status>{t(error)}</TrackerText>}
+      {!ready && <TrackerText status>{t("mobileTracker.fillRequiredStart")}</TrackerText>}
+      <View style={controlStyles.row}>
+        <TrackerButton title={t("common.cancel")} onPress={close} disabled={starting} />
+        <TrackerButton
+          title={t("mobileTimer.start")}
+          disabled={!ready || starting}
+          onPress={() => {
+            setStarting(true);
+            setError(undefined);
+            void start({ id: tracker.id, fields, comment })
+              .then(close, (error: unknown) => setError(trackingError(error)))
+              .finally(() => setStarting(false));
+          }}
+        />
+      </View>
+    </View>
+  );
+}
+
+export function TrackerPickers({
+  tracker,
+  online,
+  remote,
+  fields,
+  change,
+  setNumberValid,
+  setRequiredOffline,
+}: {
+  tracker: TimerTracker;
+  online: boolean;
+  remote: TrackingRemote;
+  fields: TrackerFields;
+  change: (patch: TrackerFields) => void;
+  setNumberValid: (propertyId: string, valid: boolean) => void;
+  setRequiredOffline?: (required: boolean) => void;
+}) {
+  const { t } = useAccountPresentation();
+  const load = useMemo(
+    () => (tracker.pickers.length ? () => remote.pickerColumns(tracker.id, online) : undefined),
+    [remote, tracker.id, tracker.pickers.length, online],
+  );
+  const columns = useTrackerResource(load);
+  const requiredOffline = !online && tracker.pickers.some((picker) => {
+    const column = columns?.data?.properties.find(({ id }) => id === picker.propertyId);
+    return (!column || column.type === "relation" || column.type === "person") && !trackerFieldsReady({ ...tracker, pickers: [picker] }, fields);
+  });
+  useEffect(() => setRequiredOffline?.(requiredOffline), [setRequiredOffline, requiredOffline]);
+  return (
+    <>
       {tracker.pickers.map(({ propertyId, required }) => {
         const column = columns?.data?.properties.find(({ id }) => id === propertyId);
         if (!column) return null;
@@ -156,6 +223,7 @@ export function TrackerRun({
               maxLength={2000}
               placeholder={preset ? t("mobileTracker.presetDefault", { value: preset }) : undefined}
               keyboardType={column.type === "number" ? "decimal-pad" : "default"}
+              defaultValue={value == null ? "" : String(value)}
               onChangeText={(text) => {
                 if (column.type === "text") {
                   change({ [propertyId]: text });
@@ -163,30 +231,14 @@ export function TrackerRun({
                 }
                 const amount = text.trim() ? Number(text.replace(",", ".")) : null;
                 const valid = amount === null || Number.isFinite(amount);
-                setInvalidNumbers((old) => [...old.filter((id) => id !== propertyId), ...(!valid ? [propertyId] : [])]);
+                setNumberValid(propertyId, valid);
                 if (valid) change({ [propertyId]: amount });
               }}
             />
           );
-        return <Options key={propertyId} {...{ remote, tracker, column, label, fields, change, preset }} />;
+        return <Options key={propertyId} {...{ remote, tracker, column, label, fields, change, preset, online }} />;
       })}
       {columns?.error && <TrackerText status>{t(columns.error)}</TrackerText>}
-      {error && <TrackerText status>{t(error)}</TrackerText>}
-      {!ready && <TrackerText status>{t("mobileTracker.fillRequiredStart")}</TrackerText>}
-      <View style={controlStyles.row}>
-        <TrackerButton title={t("common.cancel")} onPress={close} disabled={starting} />
-        <TrackerButton
-          title={t("mobileTimer.start")}
-          disabled={!ready || starting}
-          onPress={() => {
-            setStarting(true);
-            setError(undefined);
-            void start({ id: tracker.id, fields, comment })
-              .then(close, (error: unknown) => setError(trackingError(error)))
-              .finally(() => setStarting(false));
-          }}
-        />
-      </View>
-    </View>
+    </>
   );
 }

@@ -1,11 +1,15 @@
 import { createContext, useContext, useEffect, useEffectEvent, useState, useSyncExternalStore, type ReactNode } from "react";
-import { AccessibilityInfo, AppState } from "react-native";
+import { AccessibilityInfo, AppState, View } from "react-native";
 import { connectionKeychain } from "../../../../modules/connection-keychain";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { connection, onConnectionPathChanged, partitionId } from "../../../connection/runtime";
 import { motion } from "../../../design/tokens";
 import { accountKey } from "../../../connection/types";
 import { replicaStorage } from "../../../storage/expo";
+import type { SyncEngine } from "../../../sync";
+import type { TimerLogReview } from "../tracking/model";
+import type { HeldTimerLog } from "../tracking/TimerReview";
+import { canRetryTimerLog, savedTimerEntry } from "../tracking/journal";
 import { openAccountSync } from "../../../sync/native";
 import { foregroundTimerAlerts, scopeTimerAlerts } from "./alerts";
 import type { TimerAlert } from "./clock";
@@ -17,7 +21,18 @@ import { TrackingRemote } from "../tracking/remote";
 import { emptyTimer, type TimerNotice } from "./store";
 
 type Feedback = { id: string; message: string; expiresAt: number };
-const TimerContext = createContext<{ controller?: TimerController; tracking?: TrackingRemote; feedback?: Feedback }>({});
+const TimerContext = createContext<{
+  controller?: TimerController;
+  tracking?: TrackingRemote;
+  feedback?: Feedback;
+  reviews?: HeldTimerLog[];
+  selectedReview?: string;
+  selectReview?: (id?: string) => void;
+  saveReview?: (id: string, review: TimerLogReview) => Promise<void>;
+  discardReview?: (id: string) => Promise<void>;
+  markUnsupportedReviewShown?: (id: string) => void;
+  foreground?: boolean;
+}>({});
 const noSubscribe = () => () => undefined;
 const noSnapshot = () => emptyTimer;
 const noClock = () => "";
@@ -38,7 +53,10 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       : undefined;
   const key = identity && accountKey(identity);
   const { issuer, instanceId, userId } = identity ?? {};
-  const [runtime, setRuntime] = useState<{ key: string; controller: TimerController; tracking: TrackingRemote }>();
+  const [runtime, setRuntime] = useState<{ key: string; controller: TimerController; tracking: TrackingRemote; engine: SyncEngine }>();
+  const [reviews, setReviews] = useState<{ key: string; records: HeldTimerLog[] }>();
+  const [selection, setSelection] = useState<{ key: string; id: string }>();
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [toast, setToast] = useState<{ key: string; feedback: Feedback }>();
   useEffect(() => {
     if (!key || !issuer || !instanceId || !userId) return;
@@ -67,8 +85,26 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       });
       const tracking = new TrackingRemote(replica, connection, account, engine);
       const stopTrackerRefresh = tracking.watchPendingLogs();
-      setRuntime({ key, controller: timer, tracking });
+      setRuntime({ key, controller: timer, tracking, engine });
+      let reviewVersion = 0;
+      const readReviews = () => {
+        const version = ++reviewVersion;
+        void engine
+          .readNotSent()
+          .then((items) => {
+            if (life.signal.aborted || version !== reviewVersion) return;
+            const records = items.filter(
+              (item): item is HeldTimerLog => item.command.type === "timer.log" && ((canRetryTimerLog(item.reason) && !item.timerLog?.candidate) || !!savedTimerEntry(item)),
+            );
+            setReviews({ key, records });
+          })
+          .catch(() => undefined);
+      };
+      const stopReviewUpdates = engine.subscribeNotSent(readReviews);
+      const stopReviewCapability = connection.subscribe(readReviews);
+      readReviews();
       let active = AppState.currentState === "active";
+      setForeground(active);
       let checking: Promise<void> | undefined;
       const check = () => {
         if (!active || checking) return;
@@ -104,8 +140,10 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       const time = timerNative.addListener("timerClockChanged", () => {
         void timer.refresh().catch(() => undefined);
       });
+      const keyboard = timerNative.addListener("timerActivity", timer.noteActivity);
       const app = AppState.addEventListener("change", (status) => {
         active = status === "active";
+        setForeground(active);
         void timer.setForeground(active).catch(() => undefined);
         if (active) check();
       });
@@ -127,8 +165,11 @@ export function TimerProvider({ children }: { children: ReactNode }) {
         timerStatus();
         path.remove();
         time.remove();
+        keyboard.remove();
         app.remove();
         stopTrackerRefresh();
+        stopReviewUpdates();
+        stopReviewCapability();
         tracking.dispose();
         timer.dispose();
       };
@@ -142,15 +183,36 @@ export function TimerProvider({ children }: { children: ReactNode }) {
     };
   }, [key, issuer, instanceId, userId]);
 
+  const current = runtime?.key === key ? runtime : undefined;
   return (
     <TimerContext.Provider
       value={{
-        controller: runtime?.key === key ? runtime?.controller : undefined,
-        tracking: runtime?.key === key ? runtime?.tracking : undefined,
+        controller: current?.controller,
+        tracking: current?.tracking,
         feedback: toast?.key === key ? toast?.feedback : undefined,
+        reviews: reviews?.key === key ? reviews?.records : undefined,
+        selectedReview: selection?.key === key ? selection?.id : undefined,
+        selectReview: (id) => setSelection(key && id ? { key, id } : undefined),
+        saveReview:
+          current &&
+          (async (id, review) => {
+            await current.engine.reviewTimerLog(id, review);
+            setSelection(undefined);
+            void current.engine.sync();
+          }),
+        discardReview:
+          current &&
+          (async (id) => {
+            await current.engine.discardNotSent(id);
+            setSelection(undefined);
+          }),
+        markUnsupportedReviewShown: current && ((id) => void current.engine.markUnsupportedTimerReviewShown(id).catch(() => undefined)),
+        foreground,
       }}
     >
-      {children}
+      <View style={{ flex: 1 }} onTouchStart={current?.controller.noteActivity} onTouchMove={current?.controller.noteActivity}>
+        {children}
+      </View>
     </TimerContext.Provider>
   );
 }

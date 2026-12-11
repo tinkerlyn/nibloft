@@ -1,10 +1,11 @@
+import { reviewLimit, timerPromptSchedule, type TimerSessionPrompt } from "../../../reuse/timer";
 import type { ClockReading } from "../../../connection/credentials";
 import type { Replica } from "../../../storage";
 import { Queue } from "../../../storage/transaction";
 import type { SyncEngine } from "../../../sync";
 import { readCatalogState } from "../../../sync/catalog";
 import { recoveryLocked } from "../../../sync/outbox";
-import { readTrackerAccess, type ClaimTimerLog } from "../tracking/journal";
+import { readTrackerAccess, resolveTimerPromptLogs, type ClaimTimerLog } from "../tracking/journal";
 import type { TimerAlerts } from "./alerts";
 import {
   advance,
@@ -15,6 +16,7 @@ import {
   phaseAlert,
   reset,
   SECOND,
+  MINUTE,
   resume,
   skip,
   start,
@@ -24,7 +26,7 @@ import {
   type TimerState,
 } from "./clock";
 import { changeTimerCapability, collectCompletions, emptyTimer, expectTimer, readTimer, saveTimer, TimerChanged, type TimerSnapshot } from "./store";
-import { planSyncedTimer, type TimerAction } from "./synced";
+import { planSyncedTimer, type PromptChoice, type TimerAction } from "./synced";
 
 export function trackedTimer(snapshot: TimerSnapshot) {
   const { state, server } = snapshot;
@@ -58,6 +60,10 @@ export class TimerController {
   private disposed = false;
   private armedAlert: TimerAlert | null = null;
   private timeout?: ReturnType<typeof setTimeout>;
+  private promptAt?: number;
+  private activityWrite = 0;
+  private activityWritePending = false;
+  private latestActivity?: { session: number; generation: string; at: number };
   private readonly queue = new Queue();
   private readonly listeners = new Set<() => void>();
   private readonly clockListeners = new Set<() => void>();
@@ -70,7 +76,12 @@ export class TimerController {
     private readonly services: TimerServices,
   ) {
     const detachReplica = replica.subscribe(({ changes }) => {
-      if (changes.some(({ table, key }) => (table === "timer_snapshot" && key !== "controller") || table === "sync_recovery" || table === "sync_catalog"))
+      if (
+        changes.some(
+          ({ table, key }) =>
+            (table === "timer_snapshot" && key !== "controller") || table === "sync_recovery" || table === "sync_catalog" || table === "timer_tracking_cache",
+        )
+      )
         void this.refresh().catch(() => undefined);
     });
     let active = this.active();
@@ -141,7 +152,8 @@ export class TimerController {
     this.foreground = foreground;
     if (!foreground) {
       clearTimeout(this.timeout);
-      return Promise.resolve();
+      const activity = this.latestActivity;
+      return activity ? this.queue.add(() => this.persistActivity(activity)) : Promise.resolve();
     }
     return this.refresh();
   }
@@ -219,6 +231,54 @@ export class TimerController {
         throw error;
       }
     });
+  };
+
+  resolvePrompt = (prompt: TimerSessionPrompt, choice: PromptChoice) => this.command({ prompt, choice });
+
+  private activityAt({ state, activity, sync }: TimerSnapshot) {
+    const latest = this.latestActivity;
+    const saved = activity?.session === state.sessionStart ? activity.at : 0;
+    return latest && latest.session === state.sessionStart && latest.generation === sync?.context.generation ? Math.max(saved, latest.at) : saved;
+  }
+
+  private async persistActivity({ session, generation, at }: NonNullable<TimerController["latestActivity"]>) {
+    if (!this.active()) return;
+    const stored = await this.replica.write(function* (tx) {
+      const current = yield* readTimer(tx);
+      if (current.state.sessionStart !== session || current.sync?.context.generation !== generation ||
+          current.state.status !== "running" || (current.activity?.session === session && current.activity.at >= at) ||
+          (yield* recoveryLocked(tx))) return false;
+      yield* saveTimer(tx, { ...current, activity: { session, at } }, "controller");
+      return true;
+    });
+    if (stored) this.activityWrite = at;
+  }
+
+  noteActivity = () => {
+    const snapshot = this.snapshot;
+    const { state, prefs, sync } = snapshot;
+    const session = state.sessionStart;
+    const generation = sync?.context.generation;
+    if (!this.foreground || !state.trackerId || state.status !== "running" || state.mode !== "stopwatch" || !prefs.idleMinutes ||
+        session === null || state.runningSince === null || !generation) return;
+    const at = this.now(snapshot);
+    const idleDue = at - Math.max(state.runningSince, this.activityAt(snapshot)) >= prefs.idleMinutes * MINUTE;
+    // Keep every interaction in memory. Give an already due prompt the previous activity time.
+    if (!idleDue) this.latestActivity = { session, generation, at };
+    if (this.activityWritePending || (!idleDue && at >= this.activityWrite && at - this.activityWrite < 15 * SECOND)) return;
+    this.activityWritePending = true;
+    void this.queue
+      .add(async () => {
+        if (!this.active() || !this.foreground) return;
+        if (idleDue) {
+          await this.apply();
+          this.latestActivity = { session, generation, at };
+        }
+        if (this.latestActivity) await this.persistActivity(this.latestActivity);
+        await this.reload();
+      })
+      .catch(() => undefined)
+      .finally(() => { this.activityWritePending = false; });
   };
 
   private async apply(action?: TimerAction, reading?: ClockReading) {
@@ -321,13 +381,29 @@ export class TimerController {
     const trackerId = start?.id ?? current.state.trackerId;
     const tracking = this.trackingAvailable();
     if (start && !tracking) throw new Error("Tracker operations are unavailable.");
+    if (!tracking && current.prompt) {
+      const session = current.prompt.session;
+      await this.replica.write(function* (tx) {
+        yield* expectTimer(tx, current);
+        if (yield* recoveryLocked(tx)) return;
+        yield* resolveTimerPromptLogs(tx, context.generation, session, "review");
+        yield* saveTimer(tx, { ...current, prompt: undefined }, "controller");
+      });
+      return;
+    }
     const access = tracking && trackerId ? await this.replica.readSnapshot((tx) => readTrackerAccess(tx, context, trackerId)) : undefined;
-    const plan = planSyncedTimer(current, now, action, tracking ? { tracker: access?.tracker, editable: !!access && !access.reason } : undefined);
+    const { state } = current;
+    const activity = this.activityAt(current);
+    const deadline = state.mode === "countdown" ? phaseAlert(state)?.fireAt : undefined;
+    const prompt =
+      current.prompt ?? reviewLimit(state, Math.min(now, deadline ?? now), access?.tracker, current.prefs, activity, current.checkedPromptSession) ?? undefined;
+    const plan = planSyncedTimer(current, now, action, tracking ? { tracker: access?.tracker, editable: !!access && !access.reason } : undefined, prompt);
     if (!plan) return;
     const { drafts, next, logs, boundaryDraft, manualLog } = plan;
     const active = () => this.active();
     const trackingAvailable = this.trackingAvailable;
-    if (!drafts.length && !logs.length && !manualLog) {
+    const resolved = action && typeof action === "object" && "prompt" in action ? action : undefined;
+    if (!drafts.length && !logs.length && !manualLog && !resolved) {
       await this.replica.write(function* (tx) {
         yield* expectTimer(tx, current);
         if (active() && !(yield* recoveryLocked(tx))) yield* saveTimer(tx, next, "controller");
@@ -340,8 +416,15 @@ export class TimerController {
       current.sync!.context,
       function* (tx, ids, claim: ClaimTimerLog) {
         let shortLog = next.shortLog;
-        for (const log of logs) shortLog = (yield* claim(tx, log, context, ids[boundaryDraft])) ?? shortLog;
-        if (manualLog) shortLog = (yield* claim(tx, manualLog, context, ids[drafts.findLastIndex(({ type }) => type !== "timer.prefs.set")])) ?? shortLog;
+        if (resolved) yield* resolveTimerPromptLogs(tx, context.generation, resolved.prompt.session, resolved.choice === "discard" ? "discard" : "keep");
+        const held = next.prompt?.kind === "max" ? next.prompt.session : undefined;
+        for (const log of logs) {
+          shortLog = (yield* claim(tx, { ...log, checkedPromptSession: next.checkedPromptSession }, context, ids[boundaryDraft], held)) ?? shortLog;
+        }
+        if (manualLog) {
+          const prerequisite = ids[drafts.findLastIndex(({ type }) => type !== "timer.prefs.set")];
+          shortLog = (yield* claim(tx, { ...manualLog, checkedPromptSession: next.checkedPromptSession }, context, prerequisite)) ?? shortLog;
+        }
         yield* saveTimer(
           tx,
           {
@@ -373,6 +456,16 @@ export class TimerController {
       this.hide();
       return;
     }
+    const { state, prefs, sync } = current;
+    const trackerId = state.trackerId;
+    const context = sync?.context;
+    this.promptAt = undefined;
+    if (trackerId && context && this.trackingAvailable() && !current.prompt) {
+      const { tracker } = await this.replica.readSnapshot((tx) => readTrackerAccess(tx, context, trackerId));
+      const schedule = timerPromptSchedule(state, tracker, prefs, this.activityAt(current), current.checkedPromptSession);
+      this.promptAt = Math.min(schedule.maxAt ?? Infinity, schedule.idleAt ?? Infinity);
+    }
+    if (this.disposed) return;
     if (JSON.stringify(this.snapshot) !== JSON.stringify(current)) this.publish(current);
     this.updateClock();
     await this.reconcileAlerts(current);
@@ -395,10 +488,12 @@ export class TimerController {
     if (!enabled || !this.foreground || this.disposed || state.status !== "running") return;
     const alarm = phaseAlert(state);
     const untilAlarm = alarm ? Math.max(1, alarm.fireAt - now) : Infinity;
-    const delay = Math.min(untilAlarm, this.clockListeners.size ? nextClockUpdate(state, now) : Infinity);
+    const untilPrompt = this.promptAt === undefined ? Infinity : Math.max(1, this.promptAt - now);
+    const delay = Math.min(untilAlarm, untilPrompt, this.clockListeners.size ? nextClockUpdate(state, now) : Infinity);
     if (Number.isFinite(delay))
       this.timeout = setTimeout(() => {
-        if (alarm && alarm.fireAt <= this.now(this.snapshot)) {
+        const current = this.now(this.snapshot);
+        if ((alarm && alarm.fireAt <= current) || (this.promptAt !== undefined && this.promptAt <= current)) {
           void this.refresh().catch(() => {
             if (this.foreground && !this.disposed) this.timeout = setTimeout(() => this.updateClock(), SECOND);
           });

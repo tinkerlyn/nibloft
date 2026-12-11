@@ -3,7 +3,7 @@ import type { NativeSyntheticEvent, ViewProps } from "react-native";
 
 export const timerNative = requireNativeModule<{
   playTimerChime(): void;
-  addListener(event: "timerClockChanged", listener: () => void): { remove(): void };
+  addListener(event: "timerClockChanged" | "timerActivity", listener: () => void): { remove(): void };
 }>("NibloftCore");
 
 export const TimerControls = requireNativeView<

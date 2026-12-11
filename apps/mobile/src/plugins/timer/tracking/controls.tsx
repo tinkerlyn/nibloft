@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
+import { AccessibilityInfo, Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
 import { useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { ConnectionError } from "../../../connection/errors";
 import { colors, hitTarget, radius, space, typography } from "../../../design/tokens";
@@ -38,6 +38,9 @@ export function useTrackerResource<T>(load: (() => Promise<T>) | undefined) {
 
 export function TrackerText({ children, heading, status }: { children: ReactNode; heading?: boolean; status?: boolean }) {
   const { scheme } = useAccountPresentation();
+  useEffect(() => {
+    if (status && typeof children === "string" && children) AccessibilityInfo.announceForAccessibility(children);
+  }, [children, status]);
   return (
     <Text
       accessibilityRole={heading ? "header" : undefined}
@@ -49,7 +52,21 @@ export function TrackerText({ children, heading, status }: { children: ReactNode
   );
 }
 
-export function TrackerButton({ title, onPress, disabled, selected }: { title: string; onPress: () => void; disabled?: boolean; selected?: boolean }) {
+export function TrackerButton({
+  title,
+  onPress,
+  disabled,
+  selected,
+  accessibilityLabel,
+  accessibilityHint,
+}: {
+  title: string;
+  onPress: () => void;
+  disabled?: boolean;
+  selected?: boolean;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
+}) {
   const { scheme } = useAccountPresentation();
   const [focused, setFocused] = useState(false);
   return (
@@ -59,6 +76,8 @@ export function TrackerButton({ title, onPress, disabled, selected }: { title: s
       onBlur={() => setFocused(false)}
       onHoverIn={() => setFocused(true)}
       onHoverOut={() => setFocused(false)}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={accessibilityHint}
       accessibilityRole={selected === undefined ? "button" : "radio"}
       accessibilityState={{ disabled, checked: selected }}
       disabled={disabled}
@@ -116,11 +135,13 @@ export function TrackerChoice({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const current = choices.find(([id]) => id === value)?.[1];
+  const title = open && !disabled ? t("mobileTimer.done") : current || t("mobileTracker.choose");
   return (
     <View style={controlStyles.stack}>
       <TrackerText>{label}</TrackerText>
       <TrackerButton
-        title={open && !disabled ? t("mobileTimer.done") : current || t("mobileTracker.choose")}
+        title={title}
+        accessibilityLabel={label + ", " + title}
         disabled={disabled || choices.length === 0}
         onPress={() => {
           setOpen(!open);

@@ -90,6 +90,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           timer: personal && (personal.timer === true || personal.timerSync === true),
           timerSync: personal && personal.timerSync === true,
           timerTracking: personal?.timerSync === true && personal.timerTracking === true,
+          timerLogRenewal: personal?.timerLogRenewal === true,
         };
       },
       () => connection.checkServerProfile(identity),

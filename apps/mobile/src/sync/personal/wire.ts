@@ -31,6 +31,7 @@ export interface PersonalTransport {
     timer?: boolean;
     timerSync?: boolean;
     timerTracking?: boolean;
+    timerLogRenewal?: boolean;
     savedSearches?: boolean;
   };
   savedSearchOrder?(session: string): Promise<string>;

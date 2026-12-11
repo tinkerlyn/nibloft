@@ -6,8 +6,9 @@ import type { ConnectionClient } from "../../src/connection/client";
 import { advance, defaults, initialState, MINUTE, pause, resume, start, stop, timerObservation, type TimerState } from "../../src/plugins/timer/core/clock";
 import { canToggleTimer, TimerController } from "../../src/plugins/timer/core/controller";
 import { applyTimerFrame, emptyTimer, readTimer, saveTimer } from "../../src/plugins/timer/core/store";
+import { planSyncedTimer } from "../../src/plugins/timer/core/synced";
 import { historyKey, listKey, readTrackingCache, writeTrackingCache } from "../../src/plugins/timer/tracking/cache";
-import { holdLogsForFailedTimerWrites } from "../../src/plugins/timer/tracking/journal";
+import { holdLogsForFailedTimerWrites, savedTimerEntry } from "../../src/plugins/timer/tracking/journal";
 import { localTimerTime } from "../../src/plugins/timer/tracking/model";
 import { TrackingRemote } from "../../src/plugins/timer/tracking/remote";
 import type { MobileCommandTarget } from "../../src/reuse/contracts";
@@ -57,6 +58,7 @@ async function fixture(
     mode?: TimerState["mode"];
     maxHours?: number;
     elapsed?: number;
+    idleMinutes?: number;
   } = {},
 ) {
   const localTracker = {
@@ -69,6 +71,7 @@ async function fixture(
   const localPrefs = {
     ...prefs,
     askBeforeSaving: options.review ?? prefs.askBeforeSaving,
+    idleMinutes: options.idleMinutes ?? prefs.idleMinutes,
     ...(options.focus && { autoStartFocus: true, durations: { ...prefs.durations, focus: 1, short: 1 } }),
   };
   const state = start({ ...initialState(localPrefs.durations), trackerId: tracker.id, mode: localTracker.defaultMode }, epoch);
@@ -100,11 +103,12 @@ async function fixture(
     yield* writeTrackingCache(tx, context, historyKey(tracker.id), { today: 1, week: 2, entries: [] }, epoch - 1_000);
     yield* saveTimer(tx, initial);
   });
+  const capabilities = { ...support };
   const services = {
     digest: async (value: string) => createHash("sha256").update(value).digest(),
     randomBytes,
     now: () => epoch + clock.elapsed,
-    transport: { personal: { support: () => ({ ...support }) } } as SyncServices["transport"],
+    transport: { personal: { support: () => capabilities } } as SyncServices["transport"],
   };
   const engine = SyncEngine.open(replica, services);
   const controller = new TimerController(replica, engine, {
@@ -189,6 +193,7 @@ async function fixture(
     outbox,
     readClock,
     claims,
+    capabilities,
   };
 }
 
@@ -753,4 +758,226 @@ it("keeps an unresolved Timer observation off the wire even if its journal state
   await f.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'queued', reason = NULL WHERE id = ?", [held!.command.id]));
   expect(await f.plan()).toEqual([]);
   expect((await f.outbox()).find(({ id }) => id === held!.command.id)?.wire_command).toBeNull();
+});
+
+it("requires the draft to still own its run claim before review (E1)", async () => {
+  const f = await fixture("editor", false, { review: true });
+  await f.controller.setForeground(true);
+  await f.ack(await f.plan());
+  const [record] = trackerLogs(await f.engine.readNotSent());
+  expect(record?.reason).toBe("timer_log_review");
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "timer_log_claims" }, "UPDATE timer_log_claims SET command_id = 'another-draft'");
+  });
+  await expect(f.engine.reviewTimerLog(record!.command.id)).rejects.toThrow("no longer available for review");
+  expect(await f.plan()).toEqual([]);
+});
+
+it("refuses a review after an editable tracker is retargeted to a different database (E4)", async () => {
+  const f = await fixture("editor", false, { review: true });
+  await f.controller.setForeground(true);
+  await f.ack(await f.plan());
+  const [record] = trackerLogs(await f.engine.readNotSent());
+  expect(record?.reason).toBe("timer_log_review");
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_frames" }, "INSERT INTO sync_frames VALUES (?, ?)", [
+      "page:other", JSON.stringify({ type: "page", id: "other", kind: "database", role: "editor" }),
+    ]);
+    yield* writeTrackingCache(tx, context, listKey, {
+      trackers: [{ ...f.localTracker, databaseId: "other" }], databases: [{ id: "other", title: "Other" }],
+    }, epoch);
+  });
+  await expect(f.engine.reviewTimerLog(record!.command.id)).rejects.toThrow("definition_edited");
+  expect(await f.plan()).toEqual([]);
+});
+
+it.each([false, true])("retries a known refusal with the right command ID and retry flag (edited: %s, E3/E8)", async (edited) => {
+  const f = await fixture();
+  await f.controller.setForeground(true);
+  await f.ack(await f.plan());
+  const batch = await f.plan();
+  const first = batch[0]!;
+  if (first.command.type !== "timer.log") throw new Error("Expected a Timer log");
+  await acknowledge(f.replica, batch, context, {
+    incarnation: context.generation,
+    outcomes: [{ outcome: "refused", id: first.command.id, reason: "validation", message: "Invalid entry" }],
+  }, new Set(), epoch + MINUTE);
+  const { start, end, focusMs, fields } = first.command.payload.input as { start: string; end: string; focusMs: number; fields: Record<string, string> };
+  await f.engine.reviewTimerLog(first.entry.id, edited ? { start, end, minutes: String(focusMs / MINUTE), fields, comment: "Revised" } : undefined);
+  const [retry] = await f.plan();
+  expect(retry?.command.type).toBe("timer.log");
+  if (edited) {
+    expect(retry?.command.id).not.toBe(first.command.id);
+    expect(retry?.entry.effect.timer?.log?.retry).toBeUndefined();
+  } else {
+    expect(retry?.command).toEqual(first.command);
+    expect(retry?.entry.effect.timer?.log?.retry).toBe(true);
+  }
+  expect(await f.claims()).toEqual([{ run_key: epoch + ":project", command_id: first.entry.id }]);
+});
+
+it("preserves range review after accepting the maximum and requires edited values (J3/E9)", async () => {
+  const f = await fixture("editor", false, { mode: "stopwatch", maxHours: 0.01, elapsed: 10_000 });
+  const state = { ...f.initial.state, phaseElapsed: 2 * MINUTE };
+  // Model a wall-clock range made shorter than the elapsed stopwatch time by a clock change.
+  await f.replica.write((tx) => saveTimer(tx, { ...f.initial, state, server: state }, "controller"));
+  await f.controller.setForeground(true);
+  const { prompt } = f.controller.getSnapshot();
+  expect(prompt?.kind).toBe("max");
+  await f.controller.resolvePrompt(prompt!, "keep");
+  await f.controller.command("stop");
+  await f.ack(await f.plan());
+  const [record] = trackerLogs(await f.engine.readNotSent());
+  expect(record?.reason).toBe("timer_log_range");
+  await expect(f.engine.reviewTimerLog(record!.command.id)).rejects.toThrow("requires review");
+  expect(await f.plan()).toEqual([]);
+});
+
+it("preserves the claim when its missing prerequisite and the log have both expired (O1)", async () => {
+  const f = await fixture();
+  await f.controller.setForeground(true);
+  await f.controller.setForeground(false);
+  const [boundary] = await f.plan();
+  expect(boundary?.command.type).toBe("timer.stop");
+  const before = await f.claims();
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE id = ?", [boundary!.entry.id]);
+  });
+  f.clock.elapsed += 31 * 24 * 60 * MINUTE;
+  expect(await f.plan()).toEqual([]);
+  expect(trackerLogs(await f.engine.readNotSent())).toMatchObject([{ reason: "timer_log_expired" }]);
+  expect(await f.claims()).toEqual(before);
+});
+
+it("keeps a sent, expired Timer log unconfirmed across a server restore (O6)", async () => {
+  const f = await fixture();
+  await f.controller.setForeground(true);
+  await f.ack(await f.plan());
+  const batch = await f.plan();
+  const [sent] = batch;
+  expect(sent?.command.type).toBe("timer.log");
+  await acknowledge(f.replica, batch, context, {
+    incarnation: context.generation,
+    outcomes: [{ outcome: "refused", id: sent!.command.id, reason: "expired", message: "Expired command" }],
+  }, new Set(), epoch + MINUTE);
+  expect(trackerLogs(await f.engine.readNotSent())).toMatchObject([{ reason: "timer_log_expired" }]);
+  await f.replica.write(changeGeneration);
+  expect(await f.plan(restoredContext)).toEqual([]);
+  expect(trackerLogs(await f.engine.readNotSent())).toMatchObject([{ reason: "delivery_unconfirmed_after_reset" }]);
+  await expect(f.engine.reviewTimerLog(sent!.entry.id)).rejects.toThrow("original delivery could not be confirmed");
+});
+
+it("keeps an expired observation expired after the tracker cache comes back (J4)", async () => {
+  const f = await fixture("editor", false, { cached: false });
+  await f.controller.setForeground(true);
+  await f.controller.setForeground(false);
+  const batch = await f.plan();
+  expect(batch[0]?.command.type).toBe("timer.stop");
+  await acknowledge(f.replica, batch, context, {
+    incarnation: context.generation,
+    outcomes: [{ outcome: "refused", id: batch[0]!.command.id, reason: "expired", message: "Expired command" }],
+  }, new Set(), epoch + MINUTE);
+  expect(trackerLogs(await f.engine.readNotSent())).toMatchObject([{ reason: "timer_log_expired", timerLog: { candidate: expect.anything() } }]);
+  await f.refresh();
+  const [record] = trackerLogs(await f.engine.readNotSent());
+  expect(record?.reason).toBe("timer_log_expired");
+  expect(record?.timerLog?.candidate).toBeUndefined();
+  expect(await f.plan()).toEqual([]);
+});
+
+it.each(["tracking unavailable", "capability withdrawn", "refused boundary"])(
+  "releases an independent prompt-held log for explicit review after %s (J2/P6/P9/P10)",
+  async (change) => {
+    const f = await fixture("editor", false, { maxHours: 0.01 });
+    await f.controller.setForeground(true);
+    await f.controller.setForeground(false);
+    const [log] = (await f.outbox()).filter(({ command }) => command.type === "timer.log");
+    const prompt = f.controller.getSnapshot().prompt;
+    expect(log?.effect.timer?.log?.promptSession).toBe(prompt?.session);
+    expect(prompt?.kind).toBe("max");
+    expect(trackerLogs(await f.engine.readNotSent())).toEqual([]);
+    const batch = await f.plan();
+    if (change === "refused boundary") {
+      // This held observation already has an independent, confirmed boundary.
+      await f.replica.write(function* (tx) {
+        yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET effect = json_remove(effect, '$.timer.log.prerequisite') WHERE id = ?", [log!.id]);
+      });
+      await f.ack(batch, { ...initialState(f.initial.prefs.durations), rev: 1, updatedAt: epoch + 10_000 });
+    } else {
+      await f.ack(batch);
+      if (change === "capability withdrawn") await f.controller.setEnabled(false);
+      else {
+        f.capabilities.timerTracking = false;
+        await f.controller.setForeground(true);
+      }
+    }
+    await f.controller.refresh();
+    expect(f.controller.getSnapshot().prompt).toBeUndefined();
+    expect(trackerLogs(await f.engine.readNotSent())).toMatchObject([{ reason: "timer_log_review", timerLog: { review: true } }]);
+    expect(await f.plan()).toEqual([]);
+    expect(await f.claims()).toEqual([{ run_key: epoch + ":project", command_id: log!.id }]);
+  },
+);
+
+it("discards at the chosen time without completing a now-due boundary (P4)", () => {
+  const prompt = { kind: "max", session: epoch, at: epoch + 30_000, duration: 30_000 } as const;
+  const now = epoch + 2 * MINUTE;
+  const plan = planSyncedTimer({ ...snapshot, prompt }, now, { prompt, choice: "discard" }, { tracker, editable: true });
+  expect(plan?.logs).toEqual([]);
+  expect(plan?.next.completions).toEqual([]);
+  expect(plan?.next.state).toMatchObject({ status: "idle", updatedAt: now });
+});
+
+it("uses recent in-memory activity within the write interval and evaluates a due idle prompt before recording a touch (P7)", async () => {
+  const f = await fixture("editor", false, { mode: "stopwatch", idleMinutes: 1, elapsed: 0 });
+  await f.controller.setForeground(true);
+  f.clock.elapsed = 45_000;
+  f.controller.noteActivity();
+  await f.controller.refresh();
+  expect((await f.readClock()).activity?.at).toBe(epoch + 45_000);
+  f.clock.elapsed = 55_000;
+  f.controller.noteActivity();
+  await f.controller.refresh();
+  expect((await f.readClock()).activity?.at).toBe(epoch + 45_000);
+  f.clock.elapsed = 107_000;
+  await f.controller.refresh();
+  expect(f.controller.getSnapshot().prompt).toBeUndefined();
+  f.clock.elapsed = 115_000;
+  f.controller.noteActivity();
+  await f.controller.refresh();
+  expect(f.controller.getSnapshot().prompt).toEqual({ kind: "idle", session: epoch, at: epoch + 55_000 });
+});
+
+it("rechecks a saved-entry notice on server restore and keeps the review draft (N7)", async () => {
+  const f = await fixture("editor", false, { review: true });
+  await f.controller.setForeground(true);
+  await f.ack(await f.plan());
+  const [held] = trackerLogs(await f.engine.readNotSent());
+  if (held?.command.type !== "timer.log") throw new Error("Missing Timer review");
+  const { start, end, focusMs, fields } = held.command.payload.input as { start: string; end: string; focusMs: number; fields: Record<string, string> };
+  await f.engine.reviewTimerLog(held.command.id, { start, end, minutes: String(focusMs / MINUTE), fields, comment: "Retain this review" });
+  const batch = await f.plan();
+  const [sent] = batch;
+  expect(sent?.command.type).toBe("timer.log");
+  const revision = "0.0." + "a".repeat(64) + "." + "b".repeat(64);
+  await acknowledge(f.replica, batch, context, {
+    incarnation: context.generation,
+    outcomes: [{
+      outcome: "applied", id: sent!.command.id, target: { id: sent!.command.id, revision, fields: {
+        rowId: { value: "old-row", revision },
+        databaseId: { value: "db", revision },
+        reused: { value: true, revision },
+      } },
+    }],
+  }, new Set(), epoch + MINUTE);
+  const [notice] = trackerLogs(await f.engine.readNotSent());
+  expect(savedTimerEntry(notice!)).toEqual({ databaseId: "db", rowId: "old-row" });
+  await f.replica.write(changeGeneration);
+  expect(await f.plan(restoredContext)).toEqual([]);
+  const [restored] = trackerLogs(await f.engine.readNotSent());
+  expect(restored).toMatchObject({
+    reason: "timer_log_generation_changed",
+    command: { payload: { input: { comment: "Retain this review" } } },
+  });
+  expect(savedTimerEntry(restored!)).toBeUndefined();
 });

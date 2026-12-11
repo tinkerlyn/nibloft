@@ -1,3 +1,5 @@
+export { formatTimerMinutes as formatMinutes, localTimerTime as localTime, localSpan, reviewLimit, timerLogLongEnough as isLongEnough } from "./review-rules.js";
+
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 export const MODES = ["pomodoro", "countdown", "stopwatch"];
@@ -114,10 +116,6 @@ export function entryFor(state, now, { phase = false } = {}) {
   };
 }
 
-export function isLongEnough(entry, tracker) {
-  return entry.focusMs >= tracker.minMinutes * MINUTE;
-}
-
 export function stop(state, now, tracker) {
   if (state.status === "idle") return { state, entry: null };
   return { state: reset(state, now), entry: entryFor(state, now, { phase: state.mode === "pomodoro" && tracker?.pomodoroLog === "focus" }) };
@@ -169,41 +167,10 @@ export function advance(state, now, prefs, tracker) {
   return { state, events, entries };
 }
 
-export function reviewLimit(state, now, tracker, prefs, activity, checkedSession) {
-  if (!tracker || state.status === "idle" || state.sessionStart === null) return null;
-  const duration = state.mode === "stopwatch" ? elapsed(state, now) : stoppedAt(state, now) - state.sessionStart;
-  const max = tracker.maxHours * HOUR;
-  if (max && duration >= max && checkedSession !== state.sessionStart) {
-    return { session: state.sessionStart, at: now, kind: "max", duration };
-  }
-  if (state.mode !== "stopwatch" || state.status !== "running" || !prefs.idleMinutes) return null;
-  const at = Math.max(state.runningSince, activity);
-  return now - at >= prefs.idleMinutes * MINUTE ? { session: state.sessionStart, at, kind: "idle" } : null;
-}
-
-export function localSpan(start, end) {
-  return Date.parse(end + "Z") - Date.parse(start + "Z");
-}
-
 export function clock(state, now) {
   const seconds = state.mode === "stopwatch" ? Math.floor(elapsed(state, now) / 1000) : Math.ceil(remaining(state, now) / 1000);
   const hh = Math.floor(seconds / 3600);
   const mm = String(Math.floor(seconds / 60) % 60).padStart(2, "0");
   const ss = String(seconds % 60).padStart(2, "0");
   return hh ? `${hh}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
-export function formatMinutes(minutes, locale) {
-  const amount = Math.round(minutes);
-  const unit = (value, name) => new Intl.NumberFormat(locale, { style: "unit", unit: name, unitDisplay: "short" }).format(value);
-  const hours = Math.floor(amount / 60);
-  const rest = amount % 60;
-  if (!hours) return unit(rest, "minute");
-  if (!rest) return unit(hours, "hour");
-  return `${unit(hours, "hour")} ${unit(rest, "minute")}`;
-}
-
-export function localTime(at) {
-  const date = new Date(at);
-  return new Date(date.getTime() - date.getTimezoneOffset() * MINUTE).toISOString().slice(0, 16);
 }

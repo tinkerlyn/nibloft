@@ -134,6 +134,8 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           timer: true,
           timerSync: true,
           timerTracking: true,
+          timerLogRenewal: true,
+          timerLogReuseNotice: true,
           reminderBadge: true,
         },
         contentAdmin: { history: true, templates: true, import: true, export: true },

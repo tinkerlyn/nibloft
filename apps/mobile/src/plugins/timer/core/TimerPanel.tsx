@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { AccessibilityInfo, Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { copyShellText } from "../../../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { EmptyState, Skeleton, StatusPill, Toast } from "../../../design/feedback";
 import { breakpoints, colors, hitTarget, radius, space, typeScale, typography } from "../../../design/tokens";
+import { TimerReview } from "../tracking/TimerReview";
+import { controlStyles, TrackerButton, TrackerText } from "../tracking/controls";
+import { formatTimerMinutes, type TimerSessionPrompt } from "../../../reuse/timer";
+import { describeTimerLog } from "../../../sidebar/notSent";
+import type { Translate } from "../../../sidebar/model";
+import { savedTimerEntry, timerLogIsExpired } from "../tracking/journal";
 import { TrackingPanel } from "../tracking/TrackingPanel";
 import { hasTimerTracking } from "../tracking/remote";
 import { badgeCount } from "./alerts";
-import { durationLimits, modes, type Durations, type TimerState } from "./clock";
+import { durationLimits, MINUTE, modes, type Durations, type TimerState } from "./clock";
 import { canToggleTimer, trackedTimer, type TimerController } from "./controller";
 import { durationKey, modeKey, phaseKey, timerCaption } from "./labels";
 import { TimerControls, TimerSheetBar, TimerSymbol } from "./native";
@@ -304,14 +311,132 @@ export function TimerPanel() {
   );
 }
 
-export function TimerSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { scheme, t } = useAccountPresentation();
+function SessionPrompt({ prompt, controller }: { prompt: TimerSessionPrompt; controller?: TimerController }) {
+  const { t, locale } = useAccountPresentation();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const answer = (choice: Parameters<TimerController["resolvePrompt"]>[1]) => {
+    if (!controller || busy) return;
+    setBusy(true);
+    setFailed(false);
+    void controller
+      .resolvePrompt(prompt, choice)
+      .catch(() => setFailed(true))
+      .finally(() => setBusy(false));
+  };
+  const time =
+    prompt.kind === "idle"
+      ? new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit" }).format(prompt.at)
+      : formatTimerMinutes(prompt.duration / MINUTE, locale);
   return (
-    <Modal visible={open} animationType="none" presentationStyle="pageSheet" onRequestClose={onClose}>
-      <SafeAreaView style={{ flex: 1, backgroundColor: colors.background[scheme] }}>
-        <TimerSheetBar title={t("mobileTimer.timer")} done={t("mobileTimer.done")} onDone={onClose} style={styles.sheetBar} />
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.sheet}>
-          <TimerPanel />
+    <View style={controlStyles.section}>
+      <TrackerText heading>{t(prompt.kind === "idle" ? "mobileTracker.idlePrompt" : "mobileTracker.maxPrompt", { time })}</TrackerText>
+      {failed && <TrackerText status>{t("mobileTimer.saveError")}</TrackerText>}
+      <View style={controlStyles.row}>
+        <TrackerButton title={t("mobileTracker.discardSession")} accessibilityHint={t("mobileTracker.discardSessionHint")} disabled={busy} onPress={() => answer("discard")} />
+        {prompt.kind === "idle" && <TrackerButton title={t("mobileTracker.trimIdle")} disabled={busy} onPress={() => answer("trim")} />}
+        <TrackerButton title={t("mobileTracker.keepRunning")} disabled={busy} onPress={() => answer("keep")} />
+      </View>
+    </View>
+  );
+}
+
+export function confirmDismissTimerNotice(t: Translate, dismiss: () => void) {
+  Alert.alert(t("mobileTracker.dismissSavedEntry"), t("mobileTracker.dismissSavedEntryConfirm"), [
+    { text: t("common.cancel"), style: "cancel" },
+    { text: t("mobileTracker.dismissSavedEntry"), style: "destructive", onPress: dismiss },
+  ]);
+}
+
+export function TimerSheet({ open, onClose, openSavedEntry }: {
+  open: boolean; onClose: () => void; openSavedEntry?: (databaseId: string, rowId: string) => void;
+}) {
+  const presentation = useAccountPresentation();
+  const { scheme, t } = presentation;
+  const { snapshot, controller, tracking, reviews, selectedReview, selectReview, saveReview, discardReview, markUnsupportedReviewShown, foreground } = useTimer();
+  const [hiddenPrompt, hidePrompt] = useState<string>();
+  const [hiddenReviews, hideReviews] = useState<ReadonlySet<string>>(() => new Set());
+  const [visibleUnsupportedReview, setVisibleUnsupportedReview] = useState<string>();
+  const [noticeError, setNoticeError] = useState<{ id: string; copy?: true }>();
+  const { prompt } = snapshot;
+  const promptKey = prompt && [prompt.session, prompt.kind, prompt.at].join(":");
+  const renewal = tracking?.canRenew() === true;
+  const autoReviews = reviews?.filter(({ reason, command, timerLog }) =>
+    reason === "timer_log_already_saved" || reason === "timer_log_review" || reason === "timer_log_range" ||
+    (timerLogIsExpired(reason) && (renewal || !timerLog?.unsupportedReviewShown || command.id === visibleUnsupportedReview)));
+  const review = reviews?.find(({ command }) => command.id === selectedReview)
+    ?? autoReviews?.find(({ command }) => !hiddenReviews.has(command.id));
+  const hiddenReview = autoReviews?.find(({ command }) => hiddenReviews.has(command.id));
+  const prompting = !!prompt && promptKey !== hiddenPrompt;
+  const editing = !prompt && review && tracking && saveReview && discardReview;
+  const existing = editing ? savedTimerEntry(review) : undefined;
+  const notice = existing && review ? describeTimerLog(review, t, presentation) : undefined;
+  const automaticallyShown = editing && foreground && !renewal && timerLogIsExpired(review.reason) && !review.timerLog?.unsupportedReviewShown
+    ? review.command.id : undefined;
+  useEffect(() => {
+    if (!automaticallyShown || !markUnsupportedReviewShown) return;
+    setVisibleUnsupportedReview(automaticallyShown);
+    markUnsupportedReviewShown(automaticallyShown);
+  }, [automaticallyShown, markUnsupportedReviewShown]);
+  function closeSheet() {
+    if (prompting) hidePrompt(promptKey);
+    if (editing) {
+      hideReviews((previous) => new Set(previous).add(review.command.id));
+      setVisibleUnsupportedReview(undefined);
+      selectReview?.();
+    }
+    onClose();
+  }
+  function dismissNotice() {
+    if (!review || !discardReview) return;
+    confirmDismissTimerNotice(t, () => {
+      setNoticeError(undefined);
+      void discardReview(review.command.id)
+        .then(closeSheet)
+        .catch(() => setNoticeError({ id: review.command.id }));
+    });
+  }
+  return (
+    <Modal visible={open || (foreground === true && (prompting || !!editing))} animationType="none" presentationStyle="pageSheet" onRequestClose={closeSheet}>
+      <SafeAreaView style={{ flex: 1, backgroundColor: colors.background[scheme] }} accessibilityViewIsModal>
+        <TimerSheetBar title={t("mobileTimer.timer")} done={t("mobileTimer.done")} onDone={closeSheet} style={styles.sheetBar} />
+        <ScrollView
+          key={prompting ? promptKey : editing ? review.command.id : "timer"}
+          automaticallyAdjustKeyboardInsets
+          keyboardShouldPersistTaps="handled"
+          onTouchStart={controller?.noteActivity}
+          onTouchMove={controller?.noteActivity}
+          contentContainerStyle={styles.sheet}
+        >
+          {prompting ? (
+            <SessionPrompt key={promptKey} prompt={prompt} controller={controller} />
+          ) : editing && existing && notice ? (
+            <View style={controlStyles.section}>
+              <TrackerText heading>{t("mobileTracker.savedEntryTitle")}</TrackerText>
+              <TrackerText status>{notice.message}</TrackerText>
+              {!!notice.intent && <TrackerText>{notice.intent}</TrackerText>}
+              {noticeError?.id === review.command.id && <TrackerText status>{t(noticeError.copy ? "mobileSecurity.copyFailed" : "mobileTimer.saveError")}</TrackerText>}
+              <View style={controlStyles.row}>
+                {notice.copyText && <TrackerButton title={t("common.copy")} onPress={() => {
+                  setNoticeError(undefined);
+                  void copyShellText(notice.copyText!).catch(() => setNoticeError({ id: review.command.id, copy: true }));
+                }} />}
+                {openSavedEntry && !existing.trashed && <TrackerButton title={t("mobileTracker.openSavedEntry")} onPress={() => {
+                  closeSheet();
+                  openSavedEntry(existing.databaseId, existing.rowId);
+                }} />}
+                <TrackerButton title={t("mobileTracker.dismissSavedEntry")} onPress={dismissNotice} />
+              </View>
+            </View>
+          ) : editing ? (
+            <TimerReview key={review.command.id} record={review} remote={tracking} save={saveReview} discard={discardReview} />
+          ) : (
+            <>
+              {prompt && <TrackerButton title={t("mobileTracker.reviewSession")} onPress={() => hidePrompt(undefined)} />}
+              {!prompt && hiddenReview && <TrackerButton title={t("mobileTracker.reviewEntry")} onPress={() => selectReview?.(hiddenReview.command.id)} />}
+              <TimerPanel />
+            </>
+          )}
         </ScrollView>
         <TimerFeedback />
       </SafeAreaView>

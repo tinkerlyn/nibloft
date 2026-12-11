@@ -98,7 +98,7 @@ An editable comment has `target.fields.body.revision` on both its replica frame 
 
 ### Commands
 
-Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and `dependsOn`. Commands can read signed base revisions from the snapshot's `target.fields`. The usual field ordering and retention rules apply. Send the exact original envelope after a lost reply. Create, reply, edit and delete apply once per account, including across device sessions. Their account keys and Timer log keys use the S06 retention window. The device that made a write gets its saved outcome on retry. Another device for the same account receives revisions signed for that session.
+Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and `dependsOn`. Commands can read signed base revisions from the snapshot's `target.fields`. The usual field ordering and retention rules apply. Send the exact original envelope after a lost reply. Create, reply, edit and delete apply once per account, including across device sessions. Account command receipts use the S06 retention window. Timer run keys have the longer lifetime described below. The device that made a write gets its saved outcome on retry. Another device for the same account receives revisions signed for that session.
 
 | Type | Payload | Base field | Live right |
 | --- | --- | --- | --- |
@@ -180,6 +180,12 @@ For each state command, take `baseRev` from the saved state. To queue a transiti
 For pause, resume, and preferences, replays in the same session return the saved outcome. The account keeps applied command IDs for the S06 retention window. A matching envelope replayed through another session can recover the applied target with revisions signed for that session, subject to the normal dependency checks. Reusing an applied ID with different input returns `id_reused`. A Timer write produces a single saved state or preference update under retries. Device writes and browser writes use the same storage and send the usual Timer live events to the account's browser tabs. Members, administrators, and admitted guests can change their own Timer.
 
 For logs the command ID becomes the entry ID. One entry ID creates at most one row per account, including across device sessions. The optional input `runKey` identifies the same run across clients as `sessionStart:trackerId` or `sessionStart:trackerId:focus:round`. A browser state-write suffix does not participate in this key. The server commits the run key with the row and uses the same standard row creation, default templates and row-added automations for all clients. With an explicit `retry: true` in the envelope, a client can reevaluate a known access, lock, deletion or validation refusal using the same command ID and payload. The server preserves an applied replay and still verifies its generation and live access. Database structure locks keep columns and views read-only while rows can still be logged. A device can supply the original `databaseId` to fence logs when a tracker is retargeted.
+
+The `operations.personal.timerLogRenewal` capability means the server keeps Timer run keys when it prunes command receipts. A `run:` record takes about 100 bytes per logged run and is retained until the user is deleted. An explicitly reviewed expired log may use a fresh command ID with the same run key. Both browser and device logs resolve that key to the same row, including when a device did not receive the first response. For keys pruned before this upgrade, a device can provide the original command UUID to find the row in the user's last 200 Timer logs. A key and history record that have both been pruned can no longer identify the original row.
+
+If two iPads renew the same old run whose key was pruned before this upgrade, the iPad with the original command ID can recover the old row from history. If the iPad without that ID renews first, it may create a second row before the original history record can be found.
+
+The `operations.personal.timerLogReuseNotice` capability means a device log that reuses a saved row with different stored values returns `reused: true` and the database and row IDs in the signed outcome fields. It also returns `trashed: true` when the saved row is in the Trash. The saved row is kept. The browser response still contains the row ID.
 
 ### Limits and refusals
 

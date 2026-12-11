@@ -2,9 +2,13 @@ import type { SearchFilters } from "../reuse/search";
 import { SavedSearches } from "../library/savedSearches";
 import { LibraryLinkSync } from "../library/links";
 import type { PropertyRevisionReader } from "../database/schema/projection";
+import { TIMER_COMMENT_LIMIT, timerLogLongEnough, trackerFieldsReady, trackerFieldsSchema, validateTimerReview } from "../reuse/timer";
+import type { TimerLogReview } from "../plugins/timer/tracking/model";
 import { DiscoveryReplica } from "../library/replica";
 import {
   canRetryTimerLog,
+  timerLogIsExpired,
+  hasTimerLogRun,
   prepareTimerLog,
   readTrackerAccess,
   reserveTimerRun,
@@ -26,10 +30,10 @@ import { queueInboxAction, readDownloadedReminders, readReminderInbox } from "..
 import { isCommentWrite, isPersonalCommand } from "./personal/commands";
 import { queueDiscussionIn, type DiscussionAction, type DiscussionAuthor } from "./personal/journal";
 import { PersonalReplica } from "./personal/replica";
-import { isTimerCommand, type PlannedTimerDraft } from "../plugins/timer/core/wire";
+import { isTimerCommand, parseTimerCommand, type PlannedTimerDraft } from "../plugins/timer/core/wire";
 import { SharingCache } from "../sharing/cache";
 import { SpaceAdminStore } from "../spaces/store";
-import { MOBILE_COMMAND_BATCH_MAX, type MobileCatalogEntry, type MobileCatalogWatermark } from "../reuse/contracts";
+import { MOBILE_COMMAND_BATCH_MAX, MOBILE_COMMAND_RETENTION_MS, type MobileCatalogEntry, type MobileCatalogWatermark } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import { compareEdit, equalValue, fieldValues, matchesIntent } from "./editValues";
 import type { Replica, Task, WriteTransaction } from "../storage";
@@ -46,6 +50,7 @@ import {
 } from "./catalog";
 import {
   acknowledge,
+  commandTime,
   discardNotSent,
   enqueue,
   enqueueIn,
@@ -418,7 +423,7 @@ export class SyncEngine {
     });
     if (!entry) throw new Error("The edit is no longer available for review.");
     const { command } = entry;
-    if (command.type === "timer.log") return this.retryTimerLog(entry);
+    if (command.type === "timer.log") return this.reviewTimerLog(id);
     if (command.type === "task.check") {
       if (this.running) await this.running;
       const session = await this.services.transport.session();
@@ -574,19 +579,25 @@ export class SyncEngine {
     return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
   }
 
-  private async retryTimerLog(entry: Entry) {
+  markUnsupportedTimerReviewShown(id: string) {
+    return this.replica.write(function* (tx) {
+      if (yield* recoveryLocked(tx)) return;
+      yield* tx.run({ table: "sync_outbox" },
+        "UPDATE sync_outbox SET effect = json_set(effect, '$.timer.log.unsupportedReviewShown', json('true')) WHERE id = ? AND state = 'not_sent' AND json_extract(command, '$.type') = 'timer.log'",
+        [id]);
+    });
+  }
+
+  async reviewTimerLog(id: string, review?: TimerLogReview) {
     if (!this.supportsTimerTracking()) throw new Error("Tracker operations are unavailable.");
     const context = await this.onlineWriteContext();
-    const trackerId = entry.command.type === "timer.log" && entry.command.payload.input.trackerId;
-    if (!context || typeof trackerId !== "string") throw new Error("Refresh the account before retrying this log.");
-    const restored = entry.generation !== context.generation && entry.reason === "timer_log_generation_changed";
-    if ((!restored && entry.generation !== context.generation) || (entry.wire_command && !entry.receipt)) {
-      throw new Error("The original delivery could not be confirmed.");
-    }
-    if (!canRetryTimerLog(entry.reason) || entry.effect.timer?.log?.candidate) throw new Error("This Timer entry cannot be retried.");
-    await this.replica.write(function* (tx) {
+    if (!context) throw new Error("Refresh the account before retrying this log.");
+    const { services, supportsTimerTracking } = this;
+    const available = () => !this.frozen && supportsTimerTracking();
+    return this.replica.write(function* (tx) {
       const catalog = yield* readCatalogState(tx);
       if (
+        !available() ||
         (yield* recoveryLocked(tx)) ||
         !catalog ||
         catalog.reset ||
@@ -594,32 +605,87 @@ export class SyncEngine {
         catalog.watermark.incarnation !== context.generation
       )
         throw new Error("Refresh the account before retrying this log.");
-      const { reason } = yield* readTrackerAccess(tx, context, trackerId);
-      if (reason) throw new Error(reason);
-      const log = { ...entry.effect.timer?.log, retry: true };
-      if (restored) delete log.prerequisite;
-      const result = yield* tx.run(
+      const entry = (yield* readOutbox(tx, true)).find((candidate) => candidate.id === id && candidate.state === "not_sent");
+      if (entry?.command.type !== "timer.log") throw new Error("The log is no longer available for review.");
+      const { command } = entry;
+      const sameGeneration = entry.generation === context.generation;
+      const restored = !sameGeneration && entry.reason === "timer_log_generation_changed";
+      const expired = timerLogIsExpired(entry.reason);
+      const canRenew = sameGeneration && expired && hasTimerLogRun(command);
+      if ((!sameGeneration && !restored) || (entry.wire_command && !entry.receipt && !canRenew) || (!sameGeneration && expired))
+        throw new Error("The original delivery could not be confirmed.");
+      if (
+        !canRetryTimerLog(entry.reason) ||
+        entry.effect.timer?.log?.candidate ||
+        entry.effect.timer?.log?.promptSession !== undefined ||
+        (expired && !hasTimerLogRun(command))
+      )
+        throw new Error("This Timer entry cannot be retried.");
+
+      const input = command.payload.input;
+      const trackerId = input.trackerId;
+      if (typeof trackerId !== "string") throw new Error("Refresh the account before retrying this log.");
+      const { reason, tracker } = yield* readTrackerAccess(tx, context, trackerId);
+      if (reason || !tracker) throw new Error(reason);
+      if (typeof input.databaseId === "string" && input.databaseId !== tracker.databaseId) throw new Error("definition_edited");
+      const [claim] = yield* tx.all<{ command_id: string }>("SELECT command_id FROM timer_log_claims WHERE run_key = ?", [
+        typeof input.runKey === "string" ? input.runKey : "",
+      ]);
+      if (claim?.command_id !== id) throw new Error("The log is no longer available for review.");
+
+      let nextInput = input;
+      if (review) {
+        const { start, end, minutes, fields, comment } = review;
+        const result = validateTimerReview(start, end, minutes);
+        if ("error" in result) throw new Error(result.error);
+        if (!timerLogLongEnough(result, tracker)) throw new Error("shortLog");
+        if (
+          !trackerFieldsSchema.safeParse(fields).success ||
+          !trackerFieldsReady(tracker, fields) ||
+          Object.keys(fields).some((key) => !tracker.pickers.some(({ propertyId }) => propertyId === key)) ||
+          comment.length > TIMER_COMMENT_LIMIT
+        )
+          throw new Error("validation");
+        nextInput = { ...input, start, end, focusMs: result.focusMs, fields, comment };
+      } else if (expired || entry.reason === "timer_log_range") {
+        throw new Error("This Timer entry requires review.");
+      }
+
+      const tooOld = commandTime(command.id) <= (services.now ?? Date.now)() - MOBILE_COMMAND_RETENTION_MS;
+      const renewed = canRenew || tooOld || entry.effect.timer?.log?.renewed;
+      if (renewed && services.transport.personal?.support().timerLogRenewal !== true) throw new Error("timer_log_renewal_unavailable");
+      const edited = !!review && !equalValue(input, nextInput);
+      const replaced = canRenew || tooOld || (entry.wire_command && edited);
+      const commandId = replaced ? newCommandId(services) : command.id;
+      if (canRenew && entry.wire_command && !nextInput.previousEntryId) {
+        nextInput = { ...nextInput, previousEntryId: entry.wire_command.id };
+      }
+      const next = parseTimerCommand({ ...command, id: commandId, payload: { id: commandId, input: nextInput } });
+      const log = { ...entry.effect.timer?.log };
+      if (edited) log.reviewEdited = true;
+      delete log.review;
+      if (renewed) log.renewed = true;
+      if (restored || canRenew) delete log.prerequisite;
+      if (entry.wire_command && !replaced) log.retry = true;
+      else delete log.retry;
+      yield* tx.run(
         { table: "sync_outbox" },
-        `UPDATE sync_outbox
-        SET state = 'queued', reason = NULL, receipt = NULL, receipt_visible = 0, wire_command = NULL, session = ?, generation = ?,
-          effect = json_set(effect, '$.timer.log', json(?))
-        WHERE id = ? AND state = 'not_sent' AND generation = ? AND reason = ? AND (wire_command IS NULL OR receipt IS NOT NULL)`,
-        [context.session, context.generation, JSON.stringify(log), entry.id, entry.generation, entry.reason],
+        `UPDATE sync_outbox SET command = ?, state = 'queued', reason = NULL, receipt = NULL, receipt_visible = 0, wire_command = NULL,
+          session = ?, generation = ?, effect = json_set(effect, '$.timer.log', json(?)) WHERE id = ?`,
+        [JSON.stringify(next), context.session, context.generation, JSON.stringify(log), id],
       );
-      if (restored && result.changes)
-        yield* tx.run({ table: "timer_log_claims" }, "UPDATE timer_log_claims SET generation = ? WHERE command_id = ?", [context.generation, entry.id]);
-      if (!result.changes) throw new Error("The log is no longer available for review.");
+      if (restored) yield* tx.run({ table: "timer_log_claims" }, "UPDATE timer_log_claims SET generation = ? WHERE command_id = ?", [context.generation, id]);
+      return commandId;
     });
-    return entry.id;
   }
 
   supportsTimerTracking = () => this.services.transport.personal?.support().timerTracking === true;
 
-  private claimTimerLog: ClaimTimerLog = (tx, candidate, context, prerequisite) => {
+  private claimTimerLog: ClaimTimerLog = (tx, candidate, context, prerequisite, promptSession) => {
     const { services, supportsTimerTracking } = this;
     return (function* () {
       const sessionStart = candidate.state.sessionStart;
-      const effect = { prerequisite, sessionStart, candidate };
+      const effect = { prerequisite, sessionStart, candidate, promptSession };
       const prepared = yield* prepareTimerLog(tx, context, candidate, effect);
       if (prepared.kind === "short") return prepared.runKey;
       if (prepared.kind === "skip") return;

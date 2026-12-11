@@ -1,10 +1,10 @@
 import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mobileCommandResultsSchema, type MobilePersonalCommand } from "@nibloft/shared";
 import { validateMobileScope } from "../src/mobile/access/registry.js";
-import { pagePermissions, users } from "../src/db/schema.js";
+import { pagePermissions, pluginUserStore, users } from "../src/db/schema.js";
 import * as templates from "../src/templates.js";
 import { bearer, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -74,6 +74,141 @@ async function send(device: TokenPair, generation: string, command: MobilePerson
   return mobileCommandResultsSchema.parse(json(await call(device, "/timer/log", { incarnation: generation, command, ...(retry && { retry: true }) })))
     .outcomes[0]!;
 }
+
+it("accepts 2000 comment characters and rejects 2001 on both Timer routes", async () => {
+  const { device, generation, rows } = await setup(admin);
+  const limit = { ...base, comment: "a".repeat(2000) };
+  expect((await send(device, generation, logCommand(limit))).outcome).toBe("applied");
+  const over = { ...limit, comment: limit.comment + "a" };
+  expect(await send(device, generation, logCommand(over))).toMatchObject({ outcome: "refused", reason: "validation" });
+  json(await admin.post("/api/plugins/timer/log", { ...limit, entryId: "browser-within-comment-limit" }));
+  json(await admin.post("/api/plugins/timer/log", { ...over, entryId: "browser-over-comment-limit" }), 400);
+  expect(await rows()).toBe(2);
+});
+
+it("reports reuse only when stored review fields differ", async () => {
+  const { database, device, generation, rows } = await setup(admin);
+  const add = async (name: string, type: string) =>
+    json(await admin.post(`/api/databases/${database}/properties`, { name, type })).property.id as string;
+  const durationProperty = await add("Minutes", "number");
+  const project = await add("Project", "text");
+  const { trackers: [tracker] } = json(await admin.get("/api/plugins/timer/trackers"));
+  json(await admin.put("/api/plugins/timer/trackers/work", {
+    ...tracker, durationProperty, commentProperty: "title", pickers: [{ propertyId: project }],
+  }));
+  const runKey = "1765184400000:work";
+  const saved = { ...base, comment: "Original", fields: { [project]: "Work" } };
+  const { rowId } = json(await admin.post("/api/plugins/timer/log", { ...saved, entryId: runKey + ":tab" }));
+  const identical = await send(device, generation, logCommand({ ...saved, runKey }));
+  expect(identical).toMatchObject({ outcome: "applied", target: { fields: { rowId: { value: rowId } } } });
+  expect(identical.outcome === "applied" && identical.target.fields.reused).toBeUndefined();
+  for (const edited of [
+    { start: "2026-12-08T08:59" }, { end: "2026-12-08T09:26" }, { focusMs: base.focusMs - 60_000 },
+    { comment: "Edited" }, { fields: { [project]: "Edited" } },
+  ]) {
+    const command = logCommand({ ...saved, runKey, ...edited });
+    const outcome = await send(device, generation, command);
+    expect(outcome).toMatchObject({ outcome: "applied", target: { fields: {
+      rowId: { value: rowId }, databaseId: { value: database }, reused: { value: true },
+    } } });
+    expect(await send(device, generation, command)).toEqual(outcome);
+  }
+  expect(await rows()).toBe(1);
+});
+
+it("compares optional pickers with the row template defaults and respects an explicit clear", async () => {
+  const { database, device, generation, rows } = await setup(admin);
+  const path = `/api/databases/${database}`;
+  const picker = json(await admin.post(path + "/properties", { name: "Project", type: "text" })).property.id;
+  const { trackers: [tracker] } = json(await admin.get("/api/plugins/timer/trackers"));
+  json(await admin.put("/api/plugins/timer/trackers/work", { ...tracker, pickers: [{ propertyId: picker }] }));
+  const templateId = json(await admin.post(path + "/templates", {})).template.id;
+  json(await admin.patch(path + "/rows/" + templateId, { values: { [picker]: "Inbox" } }));
+  json(await admin.put(path + "/default-template", { templateId }));
+  const runKey = "1765184400000:work";
+  const { rowId } = json(await admin.post("/api/plugins/timer/log", { ...base, entryId: runKey + ":tab" }));
+  const expected = { outcome: "applied", target: { fields: { rowId: { value: rowId } } } };
+  const same = await send(device, generation, logCommand({ ...base, runKey }));
+  expect(same).toMatchObject(expected);
+  expect(same.outcome === "applied" && same.target.fields.reused).toBeUndefined();
+  expect(await send(device, generation, logCommand({ ...base, runKey, fields: { [picker]: "" } }))).toMatchObject({
+    outcome: "applied", target: { fields: { rowId: { value: rowId }, reused: { value: true } } },
+  });
+  expect(await rows()).toBe(1);
+});
+
+it.each(["multi_select", "person", "relation"])("compares %s picker values independently of order", async (type) => {
+  const { database, device, generation, rows } = await setup(admin);
+  const options = [{ id: "a", name: "A", color: "gray" }, { id: "b", name: "B", color: "gray" }];
+  let config: object = { options };
+  let ids = options.map(({ id }) => id);
+  if (type === "person") {
+    const member = await inviteUser(app, admin, { name: "Project member", email: "picker-member@example.test", password: "passphrase" });
+    ids = [await admin.id(), await member.id()];
+    config = {};
+  }
+  if (type === "relation") {
+    const related = json(await admin.post("/api/databases", { workspaceId: workspace, title: "Projects" })).database.id;
+    ids = [];
+    for (const title of ["A", "B"]) ids.push(json(await admin.post(`/api/databases/${related}/rows`, { title })).row.id);
+    config = { databaseId: related };
+  }
+  const picker = json(await admin.post(`/api/databases/${database}/properties`, { name: "Picker", type, config })).property.id;
+  const { trackers: [tracker] } = json(await admin.get("/api/plugins/timer/trackers"));
+  json(await admin.put("/api/plugins/timer/trackers/work", { ...tracker, pickers: [{ propertyId: picker }] }));
+  const runKey = "1765184400000:work";
+  const { rowId } = json(await admin.post("/api/plugins/timer/log", { ...base, entryId: runKey + ":tab", fields: { [picker]: ids } }));
+  const outcome = await send(device, generation, logCommand({ ...base, runKey, fields: { [picker]: [...ids].reverse() } }));
+  expect(outcome).toMatchObject({ outcome: "applied", target: { fields: { rowId: { value: rowId } } } });
+  expect(outcome.outcome === "applied" && outcome.target.fields.reused).toBeUndefined();
+  expect(await rows()).toBe(1);
+});
+
+it("reports a trashed saved Timer row in the receipt without replacing it (N8)", async () => {
+  const { database, device, generation, rows } = await setup(admin);
+  const runKey = "1765184400000:work";
+  const { rowId } = json(await admin.post("/api/plugins/timer/log", { ...base, entryId: runKey + ":tab" }));
+  json(await admin.post(`/api/databases/${database}/rows/delete`, { ids: [rowId] }));
+  const command = logCommand({ ...base, runKey, comment: "Keep my reviewed values" });
+  const outcome = await send(device, generation, command);
+  expect(outcome).toMatchObject({ outcome: "applied", target: { fields: {
+    rowId: { value: rowId }, databaseId: { value: database }, reused: { value: true }, trashed: { value: true },
+  } } });
+  expect(await send(device, generation, command)).toEqual(outcome);
+  expect(await rows()).toBe(0);
+});
+
+it.each(["known run", "aliased legacy row", "other tracker"])("ignores an unrelated Timer hint with a %s (N3/N4)", async (caseName) => {
+  const { device, generation, rows } = await setup(admin);
+  const runA = "1765184400000:work";
+  const original = logCommand({ ...base, runKey: runA });
+  const first = await send(device, generation, original);
+  if (first.outcome !== "applied") throw new Error("Fixture log refused");
+  const rowId = first.target.fields.rowId?.value;
+  app.db.run(sql`DELETE FROM mobile_personal_timer_logs WHERE id = ${"run:" + runA}`);
+  if (caseName !== "known run") {
+    const where = and(eq(pluginUserStore.pluginId, "timer"), eq(pluginUserStore.userId, await admin.id()), eq(pluginUserStore.key, "logged"));
+    const history = app.db.select().from(pluginUserStore).where(where).get()!;
+    const old = JSON.parse(history.value).map(({ runKey: _runKey, ...entry }: Record<string, unknown>) => entry);
+    app.db.update(pluginUserStore).set({ value: JSON.stringify(old) }).where(where).run();
+  }
+  if (caseName === "aliased legacy row") {
+    const renewal = await send(device, generation, logCommand({ ...base, runKey: runA, previousEntryId: original.id }));
+    expect(renewal).toMatchObject({ outcome: "applied", target: { fields: { rowId: { value: rowId } } } });
+  }
+  const trackerId = caseName === "other tracker" ? "another" : "work";
+  if (trackerId === "another") {
+    const { trackers: [tracker] } = json(await admin.get("/api/plugins/timer/trackers"));
+    json(await admin.put("/api/plugins/timer/trackers/another", { ...tracker, id: trackerId, name: "Another" }));
+  }
+  const other = await send(device, generation, logCommand({
+    ...base, trackerId, runKey: "1765188000000:" + trackerId, previousEntryId: original.id,
+    start: "2026-12-08T10:00", end: "2026-12-08T10:25",
+  }));
+  expect(other.outcome).toBe("applied");
+  expect(other.outcome === "applied" && other.target.fields.rowId?.value).not.toBe(rowId);
+  expect(await rows()).toBe(2);
+});
 
 it("two browser tabs with different write suffixes for the same run create one row", async () => {
   const { rows } = await setup(admin);

@@ -274,6 +274,13 @@ export const mobileCommandTargetSchema = z.strictObject({
   revision,
   fields: z.record(field, fieldState),
 });
+/** Optional Timer log fields carried inside the existing command target for older clients. */
+export const mobileTimerLogReuseFieldsSchema = z.object({
+  reused: fieldState.extend({ value: z.literal(true) }),
+  rowId: fieldState.extend({ value: id }),
+  databaseId: fieldState.extend({ value: id }),
+  trashed: fieldState.extend({ value: z.literal(true) }).optional(),
+});
 export const mobileCommandRevisionSchema = mobileCommandTargetSchema.extend({ incarnation });
 export const mobileCaptureResultSchema = z.strictObject({
   destination: z.enum(["inbox", "page", "database"]),

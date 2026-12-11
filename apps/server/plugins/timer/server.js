@@ -1,3 +1,4 @@
+import { TIMER_COMMENT_LIMIT, timerLogRangeInvalid, validTimerTime } from "./assets/review-rules.js";
 import { z } from "zod";
 import {
   defaults,
@@ -19,13 +20,7 @@ import { makeTemplate } from "./templates.js";
 
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 const instant = z.number().int().min(0).max(8_640_000_000_000_000);
-const localDate = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
-  .refine((value) => {
-    const date = new Date(value + "Z");
-    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 16) === value;
-  });
+const localDate = z.string().refine(validTimerTime);
 const durations = z.object(Object.fromEntries(Object.entries(durationLimits).map(([name, max]) => [name, z.number().int().min(1).max(max)])));
 const preferences = z.object({
   sound: z.boolean(),
@@ -83,9 +78,9 @@ const logShape = z
     focusMs: instant,
     mode,
     fields: fields.default({}),
-    comment: z.string().trim().max(2000).default(""),
+    comment: z.string().trim().max(TIMER_COMMENT_LIMIT).default(""),
   })
-  .refine(({ start, end, focusMs }) => start <= end && focusMs <= Date.parse(end + "Z") - Date.parse(start + "Z"));
+  .refine((entry) => !timerLogRangeInvalid(entry));
 const segment = encodeURIComponent;
 const dbPath = (id) => `/databases/${segment(id)}`;
 const editor = (role) => role === "editor" || role === "full";
@@ -406,7 +401,12 @@ export function activate(nibloft) {
     if (!isLongEnough(entry, tracker)) throw fail(422, "timer_short", "shortLog");
     const properties = columns(tracker.databaseId);
     validateTracker(tracker, properties, false);
-    return { ...entryValues(user, entry, tracker, properties), entryId: entry.entryId, trackerId: tracker.id, databaseId: tracker.databaseId };
+    const reviewedProperties = [tracker.whenProperty, tracker.durationProperty, tracker.commentProperty === "title" ? null : tracker.commentProperty,
+      ...tracker.pickers.map(({ propertyId }) => propertyId)].filter(Boolean);
+    return {
+      ...entryValues(user, entry, tracker, properties), entryId: entry.entryId, trackerId: tracker.id, databaseId: tracker.databaseId,
+      reviewedProperties, reviewTitle: tracker.commentProperty === "title",
+    };
   }
   nibloft.registerMobileTimer?.({
     state: timer,
@@ -417,8 +417,14 @@ export function activate(nibloft) {
     prepareLog,
     rememberLog,
     trackerDatabase: (user, trackerId) => trackers(user).find(({ id }) => id === trackerId)?.databaseId,
-    findLog: (user, entryId, run) =>
-      logged(user).find((record) => record.entryId === entryId || (run && nibloft.timerTracker.readRunKey(record.entryId, record.trackerId, true) === run)),
+    findLog(user, entryId, run, previousEntryId) {
+      const records = logged(user);
+      const knownRun = (record) => record.runKey ?? nibloft.timerTracker.readRunKey(record.entryId, record.trackerId, true);
+      return records.find((record) => record.entryId === entryId || (run && knownRun(record) === run))
+        // Legacy iPad history stored the original command UUID without the run key.
+        ?? (run && previousEntryId ? records.find((record) =>
+          record.entryId === previousEntryId && record.trackerId === run.split(":")[1] && !knownRun(record)) : undefined);
+    },
   });
 
   nibloft.route("POST", "/log", ({ user, body }) => nibloft.writeTimerLog(user.id, parse(logShape, body)));

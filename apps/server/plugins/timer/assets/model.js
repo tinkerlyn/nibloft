@@ -1,3 +1,4 @@
+import { timerLogRangeInvalid } from "./review-rules.js";
 import {
   advance,
   clock,
@@ -6,7 +7,6 @@ import {
   formatMinutes,
   initialState,
   isLongEnough,
-  localSpan,
   localTime,
   MINUTE,
   pause,
@@ -252,7 +252,7 @@ export function createTimer(nibloft, user) {
         const start = localTime(entry.start);
         // Keep the millisecond duration while storing a start and end at minute precision.
         const end = localTime(Math.ceil(entry.end / MINUTE) * MINUTE);
-        const invalidRange = localSpan(start, end) < entry.focusMs;
+        const invalidRange = timerLogRangeInvalid({ start, end, focusMs: entry.focusMs });
         queue.push({
           entry: { ...entry, start, end, now: localTime(entry.end) },
           writeRev: write.state.rev,

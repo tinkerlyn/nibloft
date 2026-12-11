@@ -1,5 +1,7 @@
 import ExpoModulesCore
+import GameController
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import UniformTypeIdentifiers
 
 private let replicaFileQueue = DispatchQueue(label: "dev.nibloft.replica.files", qos: .utility, attributes: .concurrent)
@@ -7,12 +9,16 @@ private let replicaFileQueue = DispatchQueue(label: "dev.nibloft.replica.files",
 public final class NibloftCoreModule: Module {
   private let timerChime = TimerChime()
   private var timerClockObservers: [NSObjectProtocol] = []
+  private var timerActivityObservers: [NSObjectProtocol] = []
+  private var timerTouchObservers: [TimerTouchObserver] = []
+  private weak var timerKeyboard: GCKeyboardInput?
   private let replicaLeases = ReplicaLeases()
   private var cellSaves: Set<UIBackgroundTaskIdentifier> = []
 
   public override func willDestroy() {
     replicaLeases.invalidate()
     timerClockObservers.forEach { NotificationCenter.default.removeObserver($0) }
+    stopTimerActivity()
   }
 
   public func definition() -> ModuleDefinition {
@@ -20,7 +26,7 @@ public final class NibloftCoreModule: Module {
 
     OnCreate { DispatchQueue.main.async { DatabaseFilePreview.clearStale() } }
 
-    Events("timerClockChanged")
+    Events("timerClockChanged", "timerActivity")
     OnStartObserving("timerClockChanged") {
       self.timerClockObservers = [UIApplication.significantTimeChangeNotification, .NSSystemClockDidChange].map { name in
         NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -31,6 +37,12 @@ public final class NibloftCoreModule: Module {
     OnStopObserving("timerClockChanged") {
       self.timerClockObservers.forEach { NotificationCenter.default.removeObserver($0) }
       self.timerClockObservers.removeAll()
+    }
+    OnStartObserving("timerActivity") {
+      DispatchQueue.main.async { self.observeTimerActivity() }
+    }
+    OnStopObserving("timerActivity") {
+      self.stopTimerActivity()
     }
     Function("playTimerChime") { self.timerChime.play() }
     View(TimerControlsView.self) {
@@ -239,7 +251,82 @@ public final class NibloftCoreModule: Module {
     }
   }
 
+  @MainActor private func observeTimerActivity() {
+    let center = NotificationCenter.default
+    timerActivityObservers = [UITextField.textDidChangeNotification, UITextView.textDidChangeNotification].map { name in
+      center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        self?.sendEvent("timerActivity", [:])
+      }
+    }
+    timerActivityObservers.append(center.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { [weak self] _ in
+      self?.observeTimerKeyboard()
+    })
+    timerActivityObservers.append(center.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+      MainActor.assumeIsolated {
+        if let window = note.object as? UIWindow { self?.observeTimerTouches(in: window) }
+      }
+    })
+    for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+      if let window = scene.keyWindow { observeTimerTouches(in: window) }
+    }
+    observeTimerKeyboard()
+  }
+
+  @MainActor private func observeTimerTouches(in window: UIWindow) {
+    timerTouchObservers.removeAll { $0.view == nil }
+    guard !timerTouchObservers.contains(where: { $0.view === window }) else { return }
+    let observer = TimerTouchObserver { [weak self] in self?.sendEvent("timerActivity", [:]) }
+    timerTouchObservers.append(observer)
+    window.addGestureRecognizer(observer)
+  }
+
+  private func observeTimerKeyboard() {
+    timerKeyboard?.keyChangedHandler = nil
+    timerKeyboard = GCKeyboard.coalesced?.keyboardInput
+    timerKeyboard?.keyChangedHandler = { [weak self] _, _, _, pressed in
+      if pressed { self?.sendEvent("timerActivity", [:]) }
+    }
+  }
+
+  private func stopTimerActivity() {
+    DispatchQueue.main.async {
+      self.timerActivityObservers.forEach { NotificationCenter.default.removeObserver($0) }
+      self.timerActivityObservers.removeAll()
+      self.timerTouchObservers.forEach { $0.view?.removeGestureRecognizer($0) }
+      self.timerTouchObservers.removeAll()
+      self.timerKeyboard?.keyChangedHandler = nil
+      self.timerKeyboard = nil
+    }
+  }
+
   @MainActor private func endCellSave(_ task: UIBackgroundTaskIdentifier) {
     if cellSaves.remove(task) != nil { UIApplication.shared.endBackgroundTask(task) }
   }
+}
+
+
+// A window-level observer also sees touches in presented sheets. It never recognizes a gesture.
+private final class TimerTouchObserver: UIGestureRecognizer {
+  private let activity: () -> Void
+  private var lastMove = 0.0
+
+  init(activity: @escaping () -> Void) {
+    self.activity = activity
+    super.init(target: nil, action: nil)
+    cancelsTouchesInView = false
+    delaysTouchesBegan = false
+    delaysTouchesEnded = false
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { activity() }
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+    if event.timestamp - lastMove >= 0.25 {
+      lastMove = event.timestamp
+      activity()
+    }
+  }
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { state = .failed }
+  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }

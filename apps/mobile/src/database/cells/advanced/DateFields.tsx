@@ -10,7 +10,7 @@ import { changeDate, dateDraft, formatPickerDay, todayForPicker, type DateDraft 
 
 import { pickerDay } from "./draft";
 
-const DatePicker = requireNativeView<
+export const DatePicker = requireNativeView<
   ViewProps & {
     value: string;
     language: string;

@@ -39,6 +39,8 @@ export const mobileOperationsSchema = z.object({
       timer: flag,
       timerSync: flag,
       timerTracking: flag,
+      timerLogRenewal: flag,
+      timerLogReuseNotice: flag,
       reminderBadge: flag,
     })
     .optional(),

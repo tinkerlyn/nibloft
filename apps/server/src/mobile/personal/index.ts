@@ -86,6 +86,8 @@ export const mobileArea: MobileArea = {
           timer,
           timerSync: timer,
           timerTracking: timer,
+          timerLogRenewal: timer,
+          timerLogReuseNotice: timer,
           reminderBadge: true,
         },
       },

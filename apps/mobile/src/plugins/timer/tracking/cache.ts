@@ -32,7 +32,8 @@ export function* writeTrackingCache(tx: WriteTransaction, context: CommandContex
     const visible = (value as TrackerList).trackers.filter(({ databaseId }) => (value as TrackerList).databases.some(({ id }) => id === databaseId));
     yield* tx.run(
       { table: trackingCacheTable },
-      "DELETE FROM timer_tracking_cache WHERE key LIKE 'history:%' AND substr(key, 9) NOT IN (SELECT value FROM json_each(?))",
+      `DELETE FROM timer_tracking_cache
+        WHERE (key LIKE 'history:%' OR key LIKE 'columns:%') AND substr(key, 9) NOT IN (SELECT value FROM json_each(?))`,
       [JSON.stringify(visible.map(({ id }) => id))],
     );
   }

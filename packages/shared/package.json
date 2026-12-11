@@ -6,11 +6,12 @@
   "license": "AGPL-3.0-only",
   "exports": {
     ".": "./src/index.ts",
+    "./timer-review": "./src/timer-review.js",
     "./server/database-evaluation": "./src/database-evaluation-server.ts"
   },
   "scripts": {
     "test": "node --import tsx --test test/*.test.ts",
-    "typecheck": "tsc -p .",
+    "typecheck": "tsc -p . && node scripts/check-timer-review-types.mjs",
     "i18n:check": "tsx scripts/i18n-check.ts"
   },
   "dependencies": {

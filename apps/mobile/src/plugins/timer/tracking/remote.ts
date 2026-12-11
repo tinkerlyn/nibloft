@@ -21,6 +21,8 @@ type Cached<T> = { fetchedAt: number; value: T };
 type TrackingView = {
   supported: boolean;
   online: boolean;
+  renewal?: boolean;
+  reuseNotice?: boolean;
   list?: Cached<TrackerList>;
   history?: Cached<TrackerHistory>;
   access?: TrackerAccess;
@@ -50,8 +52,15 @@ export class TrackingRemote {
     const { accounts, profiles } = this.connection.getSnapshot();
     const account = accounts.find(({ identity }) => accountKey(identity) === accountKey(this.identity));
     const profile = profiles.find(({ profile }) => profile.issuer === this.identity.issuer && profile.instanceId === this.identity.instanceId);
-    return { supported: !this.disposed && hasTimerTracking(profile?.profile), online: account?.state === "online" && !account.recoveryPending };
+    return {
+      supported: !this.disposed && hasTimerTracking(profile?.profile),
+      online: account?.state === "online" && !account.recoveryPending,
+      renewal: profile?.profile.descriptor.operations.personal?.timerLogRenewal === true,
+      reuseNotice: profile?.profile.descriptor.operations.personal?.timerLogReuseNotice === true,
+    };
   }
+
+  canRenew = () => this.connectionState().renewal;
 
   subscribe = (listener: () => void) => {
     const detach = this.replica.subscribe(({ changes }) => {
@@ -65,7 +74,7 @@ export class TrackingRemote {
   };
 
   read = async (id?: string): Promise<TrackingView> => {
-    const { supported, online } = this.connectionState();
+    const { supported, online, renewal, reuseNotice } = this.connectionState();
     const context = supported && (await this.engine.onlineWriteContext());
     if (!context) return { supported, online };
     return this.replica.readSnapshot(function* (tx) {
@@ -81,7 +90,7 @@ export class TrackingRemote {
       }
       const access = id ? yield* readTrackerAccess(tx, context, id) : undefined;
       const history = id && access?.tracker && !access.reason ? yield* readTrackingCache<TrackerHistory>(tx, context, historyKey(id)) : undefined;
-      return { supported, online, list, history, access, permitted };
+      return { supported, online, renewal, reuseNotice, list, history, access, permitted };
     });
   };
 
@@ -108,7 +117,7 @@ export class TrackingRemote {
     return context;
   }
 
-  private persist(context: CommandContext, key: string, data: TrackerList | TrackerHistory, beforeFetch = 0) {
+  private persist(context: CommandContext, key: string, data: unknown, beforeFetch = 0) {
     const allowed = () => this.connectionState().supported;
     return this.replica.write(function* (tx) {
       const catalog = yield* readCatalogState(tx);
@@ -151,7 +160,7 @@ export class TrackingRemote {
     const context = await this.online();
     const [pending] = await this.replica.read(
       `SELECT 1 FROM sync_outbox WHERE generation = ? AND state = 'not_sent'
-       AND reason = 'timer_tracker_needs_refresh' AND json_extract(effect, '$.timer.log.candidate') IS NOT NULL LIMIT 1`,
+       AND reason IN ('timer_tracker_needs_refresh', 'timer_log_expired') AND json_extract(effect, '$.timer.log.candidate') IS NOT NULL LIMIT 1`,
       [context.generation],
     );
     if (pending) await this.refresh();
@@ -178,6 +187,32 @@ export class TrackingRemote {
 
   async columns(id: string) {
     return this.request<{ properties: DatabaseProperty[] }>("/databases/" + segment(id) + "/columns", await this.online());
+  }
+
+  private async pickerContext(id: string) {
+    const { supported, online } = this.connectionState();
+    const context = supported && (await this.engine.onlineWriteContext());
+    if (!context) throw new ConnectionError("cancelled");
+    const access = await this.replica.readSnapshot((tx) => readTrackerAccess(tx, context, id));
+    if (!access.tracker || access.reason) throw new ConnectionError("forbidden");
+    return { context, online, tracker: access.tracker };
+  }
+
+  async pickerColumns(id: string, refresh: boolean) {
+    const { context, online, tracker } = await this.pickerContext(id);
+    const key = "columns:" + id;
+    if (online && refresh) {
+      try {
+        const data = await this.columns(tracker.databaseId);
+        await this.persist(context, key, { databaseId: tracker.databaseId, properties: data.properties });
+        return data;
+      } catch (error) {
+        if (!(error instanceof ConnectionError) || !["offline", "timeout"].includes(error.code)) throw error;
+      }
+    }
+    const cached = await this.replica.readSnapshot((tx) => readTrackingCache<{ databaseId: string; properties: DatabaseProperty[] }>(tx, context, key));
+    if (cached?.value.databaseId !== tracker.databaseId) throw new ConnectionError("offline");
+    return cached.value;
   }
 
   async addColumns(tracker: TimerTracker) {

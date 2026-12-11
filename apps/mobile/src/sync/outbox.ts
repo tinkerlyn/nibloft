@@ -1,6 +1,7 @@
 import { isSavedSearchCommand } from "../library/savedSearchCommands";
 import { propertyCommandSql } from "../database/schema/definition";
-import { releaseTimerRun } from "../plugins/timer/tracking/journal";
+import { mobileTimerLogReuseFieldsSchema } from "../reuse/timer";
+import { confirmTimerLogPrerequisite, hasTimerLogRun, releaseTimerRun } from "../plugins/timer/tracking/journal";
 import { isViewCommand, viewCommandSql, viewScopeKey, viewScopeSql } from "../database/view-config/command";
 import { hasUnsentTrashDocument } from "../page-actions/trashGuard";
 import { saveLifecycleReceipt } from "../page-actions/revisions";
@@ -101,7 +102,7 @@ const unsent =
   `state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR ${propertyCommandSql}
     OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete')
     OR json_extract(command, '$.type') GLOB 'savedSearch.*'))`;
-export const notSentFilter = "state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')";
+export const notSentFilter = "(state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')) AND json_extract(effect, '$.timer.log.promptSession') IS NULL";
 
 export const pendingSyncWork = {
   owner: "R02",
@@ -114,7 +115,7 @@ export const pendingSyncWork = {
 
 export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent[] {
   return entries.flatMap((entry) => {
-    if (entry.state !== "not_sent" && !(pending(entry) && entry.reason === "clock_skew")) return [];
+    if ((entry.state !== "not_sent" && !(pending(entry) && entry.reason === "clock_skew")) || entry.effect.timer?.log?.promptSession !== undefined) return [];
     if (entry.command.type === "task.check" && !frames.some((frame) => frame.type === "page" && frame.id === entry.effect.personal?.pageId)) return [];
     const receiptTarget = entry.receipt && "current" in entry.receipt ? entry.receipt.current : undefined;
     const current = {
@@ -134,7 +135,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
         : undefined;
     return [
       {
-        command: entry.command.type === "task.check" ? { ...entry.command, id: entry.id } : entry.command,
+        command: entry.command.type === "task.check" || entry.command.type === "timer.log" ? { ...entry.command, id: entry.id } : entry.command,
         reason: entry.reason!,
         outcome: entry.receipt,
         values: compareEdit(entry.command, entry.base_values, current),
@@ -142,7 +143,13 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
         ...(taskDates && { taskDates }),
         ...(entry.effect.personal && { personal: entry.effect.personal }),
         ...(entry.effect.propertyName && { propertyName: entry.effect.propertyName }),
-        ...(entry.effect.timer?.log && { timerLog: entry.effect.timer.log }),
+        ...(entry.effect.timer?.log && {
+          timerLog: {
+            ...entry.effect.timer.log,
+            ...(entry.wire_command && (!entry.receipt || (entry.receipt.outcome === "refused" && entry.receipt.reason === "expired"))
+              && { deliveryUnconfirmed: true }),
+          },
+        }),
         ...(entry.effect.relatedRowCreated && { relatedRowCreated: true }),
       },
     ];
@@ -584,14 +591,14 @@ export async function planBatch(
     const retryUnavailable = inbox && supported && entry.state === "not_sent" && entry.reason === "inbox_unavailable";
     const timerLog = command.type === "timer.log";
     const logPrerequisite = entry.effect.timer?.log?.prerequisite;
+    const timestamp = commandTime(entry.wire_command?.id ?? (timerLog ? command.id : id));
+    const expired = timestamp <= now - MOBILE_COMMAND_RETENTION_MS;
     const checkHeldLog =
       timerLog &&
       entry.state === "not_sent" &&
       entry.reason !== "dependency_failed" &&
-      !entry.wire_command &&
-      !entry.receipt &&
-      ((!!logPrerequisite && entry.generation === context.generation) ||
-        (entry.generation !== context.generation && entry.reason !== "timer_log_generation_changed"));
+      ((!entry.wire_command && !entry.receipt && !!logPrerequisite && entry.generation === context.generation && entry.reason !== "timer_log_expired") ||
+        (entry.generation !== context.generation && entry.reason !== "timer_log_generation_changed" && entry.reason !== "delivery_unconfirmed_after_reset"));
     if ((!pending(entry) && !retryUnavailable && !checkHeldLog) || deferred.has(id)) continue;
     // A later tap waits while its earlier wire envelope is still in flight.
     if (command.type === "task.check" && supported && (entry.effect.task?.after || !sameContext(entry, context) || !readyTasks?.has(id))) continue;
@@ -649,17 +656,25 @@ export async function planBatch(
     const knownUnapplied =
       entry.state === "queued" || entry.receipt?.outcome === "blocked" || (entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew");
     if (timerLog && entry.generation !== context.generation) {
-      rejected.set(id, entry.wire_command && !entry.receipt ? "delivery_unconfirmed_after_reset" : "timer_log_generation_changed");
+      rejected.set(
+        id,
+        entry.wire_command && (!entry.receipt || entry.reason === "timer_log_expired") ? "delivery_unconfirmed_after_reset" : "timer_log_generation_changed",
+      );
       continue;
     }
     if (timerLog && logPrerequisite && !generationProofs.has(logPrerequisite)) {
       const prerequisite = byId.get(logPrerequisite);
       if (prerequisite?.state !== "applied") {
-        if (!prerequisite || prerequisite.state === "not_sent" || rejected.has(logPrerequisite)) rejected.set(id, "dependency_failed");
+        if (!prerequisite && expired && hasTimerLogRun(command)) rejected.set(id, "timer_log_expired");
+        else if (!prerequisite || prerequisite.state === "not_sent" || rejected.has(logPrerequisite)) rejected.set(id, "dependency_failed");
         continue;
       }
     }
-    if (checkHeldLog || (timerLog && entry.effect.timer?.log?.candidate)) continue;
+    if (checkHeldLog || (timerLog && (entry.effect.timer?.log?.candidate || entry.effect.timer?.log?.promptSession !== undefined))) continue;
+    if (timerLog && entry.effect.timer?.log?.renewed && personalSupport?.timerLogRenewal !== true) {
+      rejected.set(id, "timer_log_expired");
+      continue;
+    }
     const timerCanRebind = timer && knownUnapplied && entry.generation === context.generation;
     // Unsent favourites have no field base. Duplicate keeps its client-assigned copy ID.
     const sidebarCanRebind =
@@ -685,7 +700,16 @@ export async function planBatch(
         );
       })
     ) {
-      rejected.set(id, "dependency_failed");
+      const expiredTimerDependency =
+        timer &&
+        !timerLog &&
+        entry.generation === context.generation &&
+        dependencies.some((dependency) => {
+          const prerequisite = byId.get(dependency);
+          const reason = rejected.get(dependency) ?? prerequisite?.reason;
+          return prerequisite?.generation === context.generation && (reason === "expired" || reason === "delivery_unconfirmed_after_expiry");
+        });
+      rejected.set(id, expiredTimerDependency ? "expired" : "dependency_failed");
       continue;
     }
     if (dependencies.some((dependency) => !proofs.has(dependency) && !selected.has(dependency))) continue;
@@ -939,9 +963,8 @@ export async function planBatch(
       rejected.set(id, "edit_base_requires_review");
       continue;
     }
-    const timestamp = commandTime(entry.wire_command?.id ?? id);
-    if (timestamp <= now - MOBILE_COMMAND_RETENTION_MS) {
-      rejected.set(id, entry.state === "sent" ? "delivery_unconfirmed_after_expiry" : "expired");
+    if (expired) {
+      rejected.set(id, timerLog && hasTimerLogRun(command) ? "timer_log_expired" : entry.state === "sent" ? "delivery_unconfirmed_after_expiry" : "expired");
       continue;
     }
 
@@ -1006,8 +1029,18 @@ export async function planBatch(
       yield* tx.run(outboxChange(command), "DELETE FROM sync_outbox WHERE id = ? AND state IN ('queued', 'sent')", [id]);
     }
     for (const [id, reason] of rejected) {
+      const entry = byId.get(id)!;
+      if (reason === "timer_log_generation_changed" || reason === "delivery_unconfirmed_after_reset") {
+        if (entry.command.type === "timer.log" && entry.effect.timer?.log?.promptSession !== undefined) {
+          yield* tx.run(change, "UPDATE sync_outbox SET effect = json_remove(effect, '$.timer.log.promptSession') WHERE id = ?", [id]);
+        }
+      }
       if (reason === "access_changed" || reason === "comment_page_gone")
         yield* tx.run(change, "UPDATE sync_outbox SET receipt = NULL, base_values = '{}', review_values = '{}' WHERE id = ?", [id]);
+      if (entry.command.type === "timer.log" && reason === "dependency_failed") {
+        const [held] = yield* tx.all("SELECT 1 FROM sync_outbox WHERE id = ? AND reason = 'timer_log_expired'", [id]);
+        if (held) continue;
+      }
       if (observed.has(id)) yield* tx.run(change, "UPDATE sync_outbox SET review_values = ? WHERE id = ?", [JSON.stringify(observed.get(id)), id]);
       yield* report(tx, id, reason, byId.get(id)!.command);
       const conflict = rowConflicts.get(id);
@@ -1018,7 +1051,17 @@ export async function planBatch(
         ]);
       const { command } = byId.get(id)!;
       if (command.type === "timer.log" && reason === "dependency_failed" && !byId.get(id)!.wire_command) yield* releaseTimerRun(tx, id);
-      if (isTimerCommand(command)) yield* receiveTimerOutcome(tx, id, now, undefined, usesTimerSync(command));
+      if (isTimerCommand(command)) {
+        yield* receiveTimerOutcome(
+          tx,
+          id,
+          now,
+          undefined,
+          usesTimerSync(command),
+          undefined,
+          reason === "expired" || reason === "delivery_unconfirmed_after_expiry",
+        );
+      }
     }
     for (const { entry, command } of batch) {
       const replaced = command.id !== (entry.wire_command?.id ?? entry.id);
@@ -1115,6 +1158,7 @@ export async function acknowledge(
         const decision = yield* reviewTimerConflict(tx, id, dispatch.command, dispatch.entry.effect.timer, outcome);
         if (decision === "satisfied") {
           if (dispatch.entry.effect.timer?.trackedState) {
+            yield* confirmTimerLogPrerequisite(tx, id, context.generation);
             yield* tx.run(
               { table: "sync_command_proofs" },
               "INSERT OR REPLACE INTO sync_command_proofs (id, wire_id, generation, session, target_id, scope_id, adopted_bases, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1136,7 +1180,18 @@ export async function acknowledge(
         }
       }
       const applied = outcome.outcome === "applied" || Boolean(adopted);
-      const reason = applied ? null : outcome.outcome === "conflicted" ? "conflicted" : "reason" in outcome ? outcome.reason : null;
+      const expired = outcome.outcome === "refused" && outcome.reason === "expired";
+      const alreadySaved = dispatch.command.type === "timer.log" && dispatch.entry.effect.timer?.log?.reviewEdited &&
+        outcome.outcome === "applied" && mobileTimerLogReuseFieldsSchema.safeParse(outcome.target.fields).success;
+      const reason = alreadySaved ? "timer_log_already_saved" : applied
+        ? null
+        : expired && dispatch.command.type === "timer.log" && hasTimerLogRun(dispatch.command)
+          ? "timer_log_expired"
+          : outcome.outcome === "conflicted"
+            ? "conflicted"
+            : "reason" in outcome
+              ? outcome.reason
+              : null;
       if (dispatch.command.type === "comment.delete" && (applied || reason === "target_deleted")) {
         yield* discardCommentEdits(tx, dispatch.entry.effect.personal!.pageId, dispatch.command.payload.id);
         if (!applied) {
@@ -1144,9 +1199,9 @@ export async function acknowledge(
           continue;
         }
       }
-      const visible = applied || outcome.outcome === "conflicted";
+      const visible = (applied && !alreadySaved) || outcome.outcome === "conflicted";
       yield* tx.run(outboxChange(dispatch.command), "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = ? WHERE id = ?", [
-        applied ? "applied" : "not_sent",
+        applied && !alreadySaved ? "applied" : "not_sent",
         reason,
         JSON.stringify(outcome),
         visible ? 1 : 0,
@@ -1157,6 +1212,9 @@ export async function acknowledge(
       }
       if (isTimerCommand(dispatch.command))
         yield* receiveTimerOutcome(tx, id, now, outcome, usesTimerSync(dispatch.command), dispatch.entry.effect.timer?.intent);
+      if (applied && isTimerCommand(dispatch.command) && dispatch.command.type !== "timer.log") {
+        yield* confirmTimerLogPrerequisite(tx, id, context.generation);
+      }
       if (applied) {
         if (dispatch.command.type === "row.create" && outcome.outcome === "applied") {
           yield* tx.run(

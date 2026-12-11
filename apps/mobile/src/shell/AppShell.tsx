@@ -1,3 +1,4 @@
+import { savedTimerEntry } from "../plugins/timer/tracking/journal";
 import { isSavedSearchCommand, savedSearchRefusalMessage } from "../library/savedSearchCommands";
 import { OPTIONAL_PAGE_TYPES, type Locale, type PaletteAction } from "../reuse/palette";
 import { BacklinksButton, BacklinksPanel } from "../library/BacklinksPanel";
@@ -38,7 +39,7 @@ import {
 } from "../tabs/model";
 import { SearchSheet } from "../search/SearchSheet";
 import { SearchPassage } from "../search/SearchPassage";
-import { TimerFeedback, TimerSheet, TimerWidget } from "../plugins/timer/core/TimerPanel";
+import { confirmDismissTimerNotice, TimerFeedback, TimerSheet, TimerWidget } from "../plugins/timer/core/TimerPanel";
 import { useTimer } from "../plugins/timer/core/TimerProvider";
 import { sharingClient } from "../sharing/client";
 import { canReadShares, pageShareDestination, supportsSharing } from "../sharing/model";
@@ -156,7 +157,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const imports = useImports(account, server, replica);
   const [importEntry, setImportEntry] = useState<ImportEntry>();
   const importMenus = useMemo(() => importActions(imports.files, imports.csv, !imports.online, t), [imports.files, imports.csv, imports.online, t]);
-  const { snapshot: timer, controller: timerController } = useTimer();
+  const { snapshot: timer, controller: timerController, selectReview: selectTimerReview, tracking: timerTracking } = useTimer();
   const [timerOpen, setTimerOpen] = useState(false);
   const [timerHeight, setTimerHeight] = useState(0);
   const [size, setSize] = useState({
@@ -1309,6 +1310,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           ))}
           {replica.held.map((record) => {
             const { command } = record;
+            const existingTimerEntry = savedTimerEntry(record);
             const write = isCommentWrite(command);
             const readableTask = command.type === "task.check" && catalog.pages.has(command.payload.pageId);
             const taskChecked = readableTask ? record.values.checked?.current : undefined;
@@ -1337,14 +1339,15 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 {intendedDue && <Text style={foreground}>{intendedDue}</Text>}
                 {currentDue && <Text style={foreground}>{currentDue}</Text>}
                 {canRetry &&
+                  (command.type !== "timer.log" || !!timerTracking) &&
                   (!write || replica.engine?.supportsCommentWrites()) &&
                   (!isViewCommand(command) || server?.descriptor.operations.commands?.views === true) &&
                   button(
                     t(
                       command.type === "property.update" && record.reason !== "clock_skew"
                         ? "mobileDatabase.replaceValue"
-                        : command.type === "timer.log" && (record.reason === "timer_log_review" || record.reason === "timer_log_generation_changed")
-                          ? "mobileTracker.logEntry"
+                        : command.type === "timer.log"
+                          ? "mobileTracker.reviewEntry"
                           : isViewCommand(command) && record.reason !== "clock_skew"
                             ? "mobileView.reapply"
                             : "surfaceSync.retry",
@@ -1352,6 +1355,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                     () => {
                       if (record.reason === "clock_skew") {
                         replica.send();
+                        return;
+                      }
+                      if (command.type === "timer.log") {
+                        selectTimerReview?.(command.id);
                         return;
                       }
                       if (command.type === "row.setCells" && ["conflicted", "edit_base_requires_review"].includes(record.reason)) {
@@ -1444,25 +1451,31 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                       }
                       void replica.engine?.resubmitNotSent(command.id).then(replica.send).catch(editError);
                     },
-                    replica.offline,
+                    replica.offline && command.type !== "timer.log",
                   )}
                 {copyText &&
                   button(
                     t(copyLabel ?? (command.type === "timer.log" ? "common.copy" : write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText")),
                     () => void copyShellText(copyText).catch(editError),
                   )}
-                {button(t("mobileSidebar.discard"), () =>
-                  Alert.alert(t("mobileSidebar.discard"), relatedRowDiscardMessage(record, t), [
-                    { text: t("common.cancel"), style: "cancel" },
-                    {
-                      text: t("mobileSidebar.discard"),
-                      style: "destructive",
-                      onPress: () => {
-                        void replica.engine?.discardNotSent(command.id).catch(editError);
+                {existingTimerEntry && button(t("mobileTracker.reviewEntry"), () => selectTimerReview?.(command.id))}
+                {existingTimerEntry && !existingTimerEntry.trashed && button(t("mobileTracker.openSavedEntry"), () =>
+                  openDatabaseRow(existingTimerEntry.databaseId, existingTimerEntry.rowId))}
+                {existingTimerEntry
+                  ? button(t("mobileTracker.dismissSavedEntry"), () =>
+                    confirmDismissTimerNotice(t, () => void replica.engine?.discardNotSent(command.id).catch(editError)))
+                  : button(t("mobileSidebar.discard"), () =>
+                    Alert.alert(t("mobileSidebar.discard"), relatedRowDiscardMessage(record, t), [
+                      { text: t("common.cancel"), style: "cancel" },
+                      {
+                        text: t("mobileSidebar.discard"),
+                        style: "destructive",
+                        onPress: () => {
+                          void replica.engine?.discardNotSent(command.id).catch(editError);
+                        },
                       },
-                    },
-                  ]),
-                )}
+                    ]),
+                  )}
               </View>
             );
           })}
@@ -1791,7 +1804,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       {importEntry && imports.files.length > 0 && (
         <ImportSheet entry={importEntry} identity={account.identity} imports={imports} close={() => setImportEntry(undefined)} />
       )}
-      <TimerSheet open={timerOpen} onClose={() => setTimerOpen(false)} />
+      <TimerSheet open={timerOpen} onClose={() => setTimerOpen(false)} openSavedEntry={openDatabaseRow} />
       {!timerOpen && <TimerFeedback />}
       {sharingPage && canReadShares(sharingPage.role) && replica.engine && (
         <SharingSheet

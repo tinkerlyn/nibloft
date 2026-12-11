@@ -1,5 +1,6 @@
+import type { TimerSessionPrompt } from "../../../reuse/timer";
 import { completedCandidates } from "../tracking/model";
-import { holdLogsForFailedTimerWrites, type ClaimTimerLog } from "../tracking/journal";
+import { holdLogsForFailedTimerWrites, resolveTimerPromptLogs, type ClaimTimerLog } from "../tracking/journal";
 import type { MobileCommandOutcome } from "../../../reuse/contracts";
 import { mobileTimerPreferences, type MobilePersonalFrame } from "../../../reuse/personal";
 import type { ReadTransaction, Task, WriteTransaction } from "../../../storage";
@@ -39,6 +40,9 @@ export type TimerSnapshot = {
   disabledSession?: number;
   notice?: TimerNotice;
   shortLog?: string;
+  prompt?: TimerSessionPrompt;
+  checkedPromptSession?: number;
+  activity?: { session: number; at: number };
   completions: TimerAlert[];
   signal: TimerAlert | null;
   scheduled: TimerAlert | null;
@@ -101,6 +105,7 @@ export function* changeTimerCapability(tx: WriteTransaction, current: TimerSnaps
     yield* saveTimer(tx, { ...current, synced: true, upgradePatch: legacyTimerPatch(current.prefs, current.durations) }, source);
     return;
   }
+  if (current.prompt && current.sync) yield* resolveTimerPromptLogs(tx, current.sync.context.generation, current.prompt.session, "review");
   if (current.synced || synced) yield* holdTimerTail(tx, current.pending, "timer_unavailable");
   else if (!enabled) yield* discardTimerTail(tx, current.pending);
   yield* saveTimer(
@@ -127,6 +132,9 @@ export function* changeTimerCapability(tx: WriteTransaction, current: TimerSnaps
             ? current.disabledSession
             : (current.state.sessionStart ?? current.server?.sessionStart ?? current.disabledSession),
       signal: null,
+      prompt: undefined,
+      checkedPromptSession: undefined,
+      activity: undefined,
       notice: !enabled && (current.state.status !== "idle" || current.notice === "permissionRefused") ? "disabled" : current.notice,
     },
     source,
@@ -179,7 +187,7 @@ export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, contex
   let shortLog = current.shortLog;
   if (claim && reached && current.state.trackerId && moved.events.length) {
     for (const log of completedCandidates(current.state, moved.events, current.prefs)) {
-      shortLog = (yield* claim(tx, log, context)) ?? shortLog;
+      shortLog = (yield* claim(tx, { ...log, checkedPromptSession: current.checkedPromptSession }, context, undefined, current.prompt?.kind === "max" ? current.prompt.session : undefined)) ?? shortLog;
     }
   }
   const completed = reached ? collectCompletions(current, moved.events) : current;
@@ -198,8 +206,12 @@ export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, contex
       : server.status === "idle"
         ? { ...server, mode }
         : server;
+  const prompt = current.prompt;
+  const keepPrompt = prompt && (server.sessionStart === prompt.session || reached || (sameState && current.state.status === "idle"));
+  if (prompt && !keepPrompt) yield* resolveTimerPromptLogs(tx, context.generation, prompt.session, "review");
   yield* saveTimer(tx, {
     ...completed,
+    prompt: keepPrompt ? prompt : undefined,
     enabled: true,
     synced: true,
     state,
@@ -261,6 +273,7 @@ function* receiveSyncedOutcome(
   outcome?: MobileCommandOutcome,
   satisfied = false,
   intent?: TimerEffect["intent"],
+  locallyExpired = false,
 ): Task<void> {
   const applied = outcome?.outcome === "applied";
   const fields = applied ? outcome.target.fields : outcome?.outcome === "conflicted" ? outcome.current.fields : undefined;
@@ -284,11 +297,15 @@ function* receiveSyncedOutcome(
     });
     return;
   }
-  if (outcome) {
+  if (outcome || locallyExpired) {
     const endedSession =
-      !satisfied && outcome.outcome === "conflicted" && state && intent?.sessionStart !== state.sessionStart ? intent?.sessionStart : undefined;
-    yield* holdLogsForFailedTimerWrites(tx, satisfied ? pending : [id, ...pending], endedSession ?? undefined);
+      !satisfied && outcome?.outcome === "conflicted" && state && intent?.sessionStart !== state.sessionStart ? intent?.sessionStart : undefined;
+    const expired = locallyExpired || (outcome?.outcome === "refused" && outcome.reason === "expired");
+    yield* holdLogsForFailedTimerWrites(tx, satisfied ? pending : [id, ...pending], endedSession ?? undefined, expired);
   }
+  const prompt = current.prompt;
+  const keepPrompt = prompt && server?.sessionStart === prompt.session;
+  if (prompt && !keepPrompt && sync) yield* resolveTimerPromptLogs(tx, sync.context.generation, prompt.session, "review");
   yield* holdTimerTail(tx, pending, "dependency_failed");
   yield* saveTimer(tx, {
     ...current,
@@ -299,6 +316,7 @@ function* receiveSyncedOutcome(
     phaseBase: undefined,
     legacyPaused: undefined,
     state: server ?? initialState(),
+    prompt: keepPrompt ? prompt : undefined,
     prefs: sync?.prefs ?? defaults,
     notice: satisfied
       ? undefined
@@ -317,10 +335,15 @@ export function* receiveTimerOutcome(
   outcome?: MobileCommandOutcome,
   syncedCommand = false,
   intent?: TimerEffect["intent"],
+  locallyExpired = false,
 ): Task<void> {
+  // Reauthentication can replace the snapshot before an expired state write is inspected.
+  if (locallyExpired || (outcome?.outcome === "refused" && outcome.reason === "expired")) {
+    yield* holdLogsForFailedTimerWrites(tx, [id], undefined, true);
+  }
   const current = yield* readTimer(tx);
   if ((current.synced && current.upgradePatch === undefined) || syncedCommand) {
-    if (current.enabled && current.pending.includes(id)) yield* receiveSyncedOutcome(tx, current, id, outcome, false, intent);
+    if (current.enabled && current.pending.includes(id)) yield* receiveSyncedOutcome(tx, current, id, outcome, false, intent, locallyExpired);
     return;
   }
   if (outcome?.outcome !== "applied") {

@@ -1,3 +1,4 @@
+import type { TimerSessionPrompt } from "../../../reuse/timer";
 import type { TimerTracker } from "../../../reuse/timer";
 import { canStartTracker, completedCandidates, manualCandidate, type TrackerStart } from "../tracking/model";
 import {
@@ -18,21 +19,38 @@ import { collectCompletions, type TimerSnapshot } from "./store";
 import { mergeLegacyPatch, mergeTimerPrefs } from "./preferences";
 import type { PlannedTimerDraft, TimerPreferencesPatch } from "./wire";
 
+export type PromptChoice = "keep" | "trim" | "discard";
+
 export type TimerAction =
   | "toggle"
   | "stop"
   | "skip"
   | { startTracker: TrackerStart }
+  | { prompt: TimerSessionPrompt; choice: PromptChoice }
   | { mode: TimerMode }
   | { duration: keyof Durations; minutes: number }
   | { autoStart: "autoStartBreaks" | "autoStartFocus"; enabled: boolean };
 
-export function planSyncedTimer(current: TimerSnapshot, now: number, action?: TimerAction, tracking?: { tracker?: TimerTracker; editable: boolean }) {
+export function planSyncedTimer(
+  current: TimerSnapshot,
+  now: number,
+  action?: TimerAction,
+  tracking?: { tracker?: TimerTracker; editable: boolean },
+  prompt = current.prompt,
+) {
   const { state: before, server, sync } = current;
   if (!server || !sync) return;
-  const moved = advance(before, now, current.prefs);
+  const answer = action && typeof action === "object" && "prompt" in action ? action : undefined;
+  if (answer && (!prompt || prompt.at !== answer.prompt.at || prompt.kind !== answer.prompt.kind || prompt.session !== answer.prompt.session)) return;
+  if (
+    answer?.choice === "trim" &&
+    (prompt?.kind !== "idle" || before.mode !== "stopwatch" || before.status !== "running" || before.sessionStart !== prompt.session)
+  )
+    return;
+  const moved = answer?.choice === "discard" ? { state: before, events: [] } : advance(before, now, current.prefs);
   const drafts: PlannedTimerDraft[] = [];
-  const manual = typeof action === "string" || (action && "startTracker" in action);
+  const manual = typeof action === "string" || (action && ("startTracker" in action || "prompt" in action));
+  const held = prompt && !answer && manual;
   let state = manual && current.phaseBase ? current.phaseBase : before;
   let prefs = current.prefs;
 
@@ -96,7 +114,15 @@ export function planSyncedTimer(current: TimerSnapshot, now: number, action?: Ti
   const logs = tracking ? completedCandidates(before, moved.events, prefs) : [];
   let manualLog: ReturnType<typeof manualCandidate>;
 
-  if (action === "toggle") {
+  if (answer) {
+    if (answer.choice === "discard" && state.sessionStart === prompt?.session) moveTo(stop(state, now));
+    if (answer.choice === "trim") {
+      transition(prompt!.at);
+      transition(now);
+    }
+  } else if (held) {
+    // The session choice takes priority over an ordinary Timer control.
+  } else if (action === "toggle") {
     if (!tracked && before.status === "idle") write(start({ ...state, trackerId: null, fields: {}, comment: "" }, now));
     else if (
       state.status !== "idle" &&
@@ -163,7 +189,7 @@ export function planSyncedTimer(current: TimerSnapshot, now: number, action?: Ti
     prefs = nextPrefs;
   }
 
-  if (state === before && !patch && !drafts.length && !upgrade) return;
+  if (state === before && !patch && !drafts.length && !upgrade && !answer && prompt === current.prompt) return;
   const first = drafts[0];
   const previous = current.pending.at(-1);
   if (first && previous && !first.dependsOn.includes(previous)) first.dependsOn.push(previous);
@@ -178,6 +204,9 @@ export function planSyncedTimer(current: TimerSnapshot, now: number, action?: Ti
       ...completed,
       state,
       prefs,
+      prompt: answer ? undefined : prompt,
+      checkedPromptSession: answer && prompt?.kind === "max" ? prompt.session : current.checkedPromptSession,
+      activity: answer ? { session: answer.prompt.session, at: now } : current.activity,
       phaseBase,
       upgradePatch: upgrade ? undefined : current.upgradePatch,
       legacyPaused: manual && drafts.length ? undefined : current.legacyPaused,

@@ -1,4 +1,5 @@
-import { elapsed, formatMinutes, localSpan, localTime, MINUTE, MODES } from "./engine.js";
+import { TIMER_COMMENT_LIMIT, timerReviewMinutes, validateTimerReview } from "./review-rules.js";
+import { elapsed, formatMinutes, localTime, MINUTE, MODES } from "./engine.js";
 
 const countdownPresets = [5, 10, 15, 25, 45, 60];
 const pomodoroPresets = [
@@ -492,7 +493,7 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
 
   function Review({ item, trackers }) {
     const [entry, setEntry] = React.useState(item.entry);
-    const [minutes, setMinutes] = React.useState(() => String(Number((item.entry.focusMs / MINUTE).toFixed(6))));
+    const [minutes, setMinutes] = React.useState(() => timerReviewMinutes(item.entry.focusMs));
     const [busy, setBusy] = React.useState(false);
     const [discarding, setDiscarding] = React.useState(false);
     const [validation, setValidation] = React.useState(null);
@@ -504,18 +505,13 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
     };
     function save(event) {
       event.preventDefault();
-      const span = localSpan(entry.start, entry.end);
-      if (!Number.isFinite(span) || span < 0) {
-        setValidation(t("endBeforeStart"));
-        return;
-      }
-      const focusMs = Math.round(Number(minutes) * MINUTE);
-      if (minutes === "" || !Number.isFinite(focusMs) || focusMs < 0 || focusMs > span) {
-        setValidation(t("logRange"));
+      const result = validateTimerReview(entry.start, entry.end, minutes);
+      if ("error" in result) {
+        setValidation(t(result.error));
         return;
       }
       setBusy(true);
-      void model.review(entry.entryId, { ...entry, focusMs }).finally(() => setBusy(false));
+      void model.review(entry.entryId, { ...entry, focusMs: result.focusMs }).finally(() => setBusy(false));
     }
     return h(
       Dialog,
@@ -559,7 +555,7 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
             fields: entry.fields,
             onChange: (fields) => set("fields", { ...entry.fields, ...fields }),
           }),
-        h(Field, { label: t("comment") }, h("input", { maxLength: 2000, value: entry.comment, onChange: ({ target }) => set("comment", target.value) })),
+        h(Field, { label: t("comment") }, h("input", { maxLength: TIMER_COMMENT_LIMIT, value: entry.comment, onChange: ({ target }) => set("comment", target.value) })),
         h(ErrorLine, { error: validation ?? item.error ?? error }),
         h(
           "div",

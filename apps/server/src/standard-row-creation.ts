@@ -35,6 +35,22 @@ export function writeStandardBlankRow(tx: DbLike, input: StandardRow, id?: strin
   return page.id;
 }
 
+export function templateRowValues(
+  tx: DbLike,
+  userId: string,
+  properties: ReturnType<typeof prepareRow>["properties"],
+  defaults: Record<string, CellValue> | null,
+  values: Record<string, CellValue>,
+) {
+  const props = { ...defaults };
+  for (const [key, value] of Object.entries(values)) {
+    if (value === null) delete props[key];
+    else props[key] = value;
+  }
+  for (const property of inaccessibleRelations(tx, userId, properties, props)) delete props[property.id];
+  return props;
+}
+
 /** Stage optional template files, then use the same row write in the caller's transaction. */
 export async function withStandardRowCreation<T>(
   app: FastifyInstance,
@@ -68,12 +84,7 @@ export async function withStandardRowCreation<T>(
       const row = { ...input, id: copiedId };
       const { properties, values, title } = prepareRow(tx, row);
       const copy = tx.select({ props: pages.props, title: pages.title }).from(pages).where(eq(pages.id, copiedId)).get()!;
-      const props = { ...(copy.props ?? {}) } as Record<string, CellValue>;
-      for (const [key, value] of Object.entries(values)) {
-        if (value === null) delete props[key];
-        else props[key] = value;
-      }
-      for (const property of inaccessibleRelations(tx, userId, properties, props)) delete props[property.id];
+      const props = templateRowValues(tx, userId, properties, copy.props as Record<string, CellValue> | null, values);
       checkRoleLinks(tx, databaseId, properties, copiedId, props);
       tx.update(pages)
         .set({ props, title: title ?? input.title ?? copy.title })

@@ -865,9 +865,13 @@ it("invalidates staged pages after a role downgrade and keeps a viewer from usin
 
 it("withdraws Timer discovery and access when the built-in plugin is disabled", async () => {
   const device = await signIn(admin);
-  expect(json(await anon.get("/api/mobile/discovery")).operations.personal.timer).toBe(true);
+  expect(json(await anon.get("/api/mobile/discovery")).operations.personal).toMatchObject({
+    timer: true, timerLogRenewal: true, timerLogReuseNotice: true,
+  });
   json(await admin.patch("/api/admin/plugins/timer", { enabled: false }));
-  expect(json(await anon.get("/api/mobile/discovery")).operations.personal.timer).toBe(false);
+  expect(json(await anon.get("/api/mobile/discovery")).operations.personal).toMatchObject({
+    timer: false, timerLogRenewal: false, timerLogReuseNotice: false,
+  });
   expect(json(await read(device, "/timer/state"), 404).error).toBe("not_found");
   expect(json(await admin.get("/api/plugins/timer/state"), 404).error).toBe("not_found");
 });

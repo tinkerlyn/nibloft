@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import * as web from "../../../server/plugins/timer/assets/engine.js";
+import { expirePersonalReceipts } from "../../../server/src/mobile/personal/retention.ts";
 import { startMobileGeneration } from "../../../server/src/mobile/changes/generation.ts";
 import { Client, inviteUser } from "../../../server/test/helpers.ts";
 import { AccountRecovery } from "../../src/account/recovery/flow";
@@ -13,6 +14,7 @@ import { ConnectionError } from "../../src/connection/errors";
 import { DatabaseReplica } from "../../src/database/model/replica";
 import { databaseTransport } from "../../src/database/model/wire";
 import { TrackingRemote } from "../../src/plugins/timer/tracking/remote";
+import { savedTimerEntry } from "../../src/plugins/timer/tracking/journal";
 import { badgeCount } from "../../src/plugins/timer/core/alerts";
 import { TimerController } from "../../src/plugins/timer/core/controller";
 import { observeTimerCapability, refreshAccountTimer } from "../../src/plugins/timer/core/remote";
@@ -58,6 +60,7 @@ async function fixture({ legacy = false } = {}) {
   const commands = [];
   const stream = [];
   let discoveryRequests = 0;
+  let renewal = true;
   const wallBase = Date.now();
   const clock = () => ({ elapsedMs, wallMs: wallBase + elapsedMs - 100_000 + wallOffset, bootId: "timer-fixture" });
   const deps = {
@@ -91,9 +94,10 @@ async function fixture({ legacy = false } = {}) {
         if (input.baseline !== undefined || !input.cursor) wire = { ...request, body: JSON.stringify({ ...input, limit: 1 }) };
       }
       const response = await local.transport(wire);
-      if (legacy && discovery && response.status === 200) {
+      if ((legacy || !renewal) && discovery && response.status === 200) {
         const descriptor = JSON.parse(response.body);
-        delete descriptor.operations.personal.timerSync;
+        if (legacy) delete descriptor.operations.personal.timerSync;
+        if (!renewal) delete descriptor.operations.personal.timerLogRenewal;
         return { ...response, body: JSON.stringify(descriptor) };
       }
       if (/\/personal\/timer\/(start|stop|pause|resume|prefs|log)$/.test(path)) {
@@ -210,6 +214,9 @@ async function fixture({ legacy = false } = {}) {
     connection: () => connection,
     discoveryRequests: () => discoveryRequests,
     discover: () => connection.checkServerProfile(identity),
+    supportRenewal: (value) => {
+      renewal = value;
+    },
     useLegacy: (value) => {
       legacy = value;
     },
@@ -227,6 +234,9 @@ async function fixture({ legacy = false } = {}) {
     },
     afterSend: (fn) => {
       afterSend = fn;
+    },
+    journalAt: (at) => {
+      journalNow = at;
     },
     advanceRetry: () => {
       journalNow += 60_000;
@@ -989,11 +999,11 @@ it("does not dispatch a Timer action held after the planner read it", async () =
   expect(await d.engine.readNotSent()).toMatchObject([{ reason: "timer_unavailable" }]);
 }, 60_000);
 
-async function crashAtClaim(f) {
+async function crashAtClaim(f, review = []) {
   const runner = fileURLToPath(new URL("tracking-crash-runner.ts", import.meta.url));
   const tsx = fileURLToPath(new URL("../../../server/node_modules/tsx/dist/cli.mjs", import.meta.url));
   const result = await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [tsx, runner, f.dir, JSON.stringify(f.partition(f.identity)), JSON.stringify(f.clock())], {
+    const child = spawn(process.execPath, [tsx, runner, f.dir, JSON.stringify(f.partition(f.identity)), JSON.stringify(f.clock()), ...review], {
       stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";
@@ -1007,7 +1017,7 @@ async function crashAtClaim(f) {
       resolve({ code, signal, stderr });
     });
   });
-  expect(result.stderr).toContain("Timer claim written in transaction");
+  expect(result.stderr).toContain(review.length ? "Timer review written in transaction" : "Timer claim written in transaction");
   expect(result.signal === "SIGKILL" || result.code === 137, result.stderr).toBe(true);
 }
 
@@ -1509,6 +1519,447 @@ it("RS2 a browser-created tracker missing from the iPad's cached list: the accep
   expect(logRequests(f)).toHaveLength(1);
   expect((await d.engine.readNotSent()).filter(({ command }) => command.type === "timer.log")).toEqual([]);
 }, 120_000);
+
+function reviewFields(record, change = {}) {
+  const { start, end, focusMs, fields, comment } = record.command.payload.input;
+  return { start, end, minutes: String(focusMs / web.MINUTE), fields, comment, ...change };
+}
+
+it("saves an offline edited review and restarts before send and after a lost receipt", async () => {
+  const f = await fixture();
+  let tracker = await trackerFixture(f, "stopwatch", { minMinutes: 1 });
+  const propertyId = ok(await f.browser.post(`/api/databases/${tracker.databaseId}/properties`, { name: "Project", type: "text" })).property.id;
+  tracker = ok(await f.browser.put(api + "/trackers/" + tracker.id, { ...tracker, pickers: [{ propertyId, required: true }] })).tracker;
+  await f.setPrefs({ askBeforeSaving: true });
+  let d = await f.open();
+  await readyTracking(d);
+  await d.tracking.pickerColumns(tracker.id, true);
+  await d.timer.command({ startTracker: { id: tracker.id, fields: { [propertyId]: "Original" }, comment: "Original" } });
+  await d.sync();
+  f.offline(true);
+  f.advance(2 * web.MINUTE);
+  await d.timer.command("stop");
+  await d.close();
+  d = await f.open();
+  expect((await d.tracking.pickerColumns(tracker.id, false)).properties.some(({ id }) => id === propertyId)).toBe(true);
+  const [record] = await d.engine.readNotSent();
+  expect(record.reason).toBe("timer_log_review");
+  const { id } = record.command;
+  await expect(d.engine.reviewTimerLog(id, reviewFields(record, { minutes: "1000" }))).rejects.toThrow("logRange");
+  await expect(d.engine.reviewTimerLog(id, reviewFields(record, { minutes: "0" }))).rejects.toThrow("shortLog");
+  await expect(d.engine.reviewTimerLog(id, reviewFields(record, { fields: {} }))).rejects.toThrow("validation");
+  await expect(d.engine.reviewTimerLog(id, reviewFields(record, { comment: "a".repeat(2001) }))).rejects.toThrow("validation");
+  await expect(d.engine.reviewTimerLog(id, reviewFields(record, { fields: { [propertyId]: "Project", unrelated: "value" } }))).rejects.toThrow("validation");
+  expect(logRequests(f)).toHaveLength(0);
+  const dates = { start: "2026-01-01T10:00", end: "2026-01-01T10:02" };
+  const review = reviewFields(record, { ...dates, minutes: "1.5", fields: { [propertyId]: "Edited project" }, comment: "Edited note" });
+  await d.close();
+  await crashAtClaim(f, [id, JSON.stringify(review)]);
+  d = await f.open();
+  const [unapproved] = await d.engine.readNotSent();
+  expect(unapproved).toMatchObject({ reason: record.reason, command: record.command });
+  const approved = await Promise.allSettled([d.engine.reviewTimerLog(id, review), d.engine.reviewTimerLog(id, review)]);
+  expect(approved.map(({ status }) => status)).toEqual(["fulfilled", "rejected"]);
+  await d.close();
+  d = await f.open();
+  expect(await d.engine.readNotSent()).toEqual([]);
+  f.offline(false);
+  f.loseReply("log");
+  expect((await d.engine.sync()).phase).toBe("retry");
+  await d.close();
+  d = await f.open();
+  f.advanceRetry();
+  await d.sync();
+  const requests = logRequests(f);
+  expect(requests).toHaveLength(2);
+  expect(requests[0].bytes).toBe(requests[1].bytes);
+  expect(requests[0].command).toMatchObject({ id, payload: { input: { ...dates, focusMs: 90_000, runKey: record.command.payload.input.runKey } } });
+  expect(await rows(f, tracker.databaseId)).toMatchObject([
+    { title: "Edited note", values: { [propertyId]: "Edited project", [tracker.whenProperty]: dates, [tracker.durationProperty]: 1.5 } },
+  ]);
+}, 60_000);
+
+it.each([false, true])("remembers a maximum prompt across relaunch and honors ask before saving (%s)", async (askBeforeSaving) => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "stopwatch", { maxHours: 0.1 });
+  await f.setPrefs({ askBeforeSaving });
+  let d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  await d.timer.setForeground(false);
+  f.advance(7 * web.MINUTE);
+  expect(d.timer.getSnapshot().prompt).toBeUndefined();
+  await d.close();
+  d = await f.open();
+  const prompt = d.timer.getSnapshot().prompt;
+  expect(prompt).toMatchObject({ kind: "max", duration: 7 * web.MINUTE });
+  await d.close();
+  d = await f.open();
+  expect(d.timer.getSnapshot().prompt).toEqual(prompt);
+  await d.timer.command("stop");
+  expect(d.timer.getSnapshot().state.status).toBe("running");
+  await d.timer.resolvePrompt(prompt, "keep");
+  await d.timer.refresh();
+  expect(d.timer.getSnapshot().prompt).toBeUndefined();
+  await d.timer.command("stop");
+  await d.sync();
+  if (askBeforeSaving) {
+    const [record] = await d.engine.readNotSent();
+    expect(record.reason).toBe("timer_log_review");
+    expect(logRequests(f)).toHaveLength(0);
+    await d.engine.reviewTimerLog(record.command.id, reviewFields(record));
+    await d.sync();
+  }
+  expect(logRequests(f)).toHaveLength(1);
+  expect(await d.engine.readNotSent()).toEqual([]);
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+}, 60_000);
+
+it("discards a countdown completion held behind its maximum prompt", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "countdown", { maxHours: 0.1 });
+  await f.setPrefs({ durations: { countdown: 9 } });
+  const d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  await d.timer.setForeground(false);
+  f.advance(10 * web.MINUTE);
+  await d.timer.setForeground(true);
+  const { prompt, state } = d.timer.getSnapshot();
+  expect(prompt).toMatchObject({ kind: "max", duration: 9 * web.MINUTE });
+  expect(state.status).toBe("idle");
+  await d.sync();
+  expect(logRequests(f)).toHaveLength(0);
+  expect(await d.engine.readNotSent()).toEqual([]);
+  expect(await claims(d)).toHaveLength(1);
+  await d.timer.resolvePrompt(prompt, "discard");
+  await d.sync();
+  expect(d.timer.getSnapshot().prompt).toBeUndefined();
+  expect(await d.engine.readNotSent()).toEqual([]);
+  expect(logRequests(f)).toHaveLength(0);
+  expect(await rows(f, tracker.databaseId)).toEqual([]);
+  expect(await claims(d)).toHaveLength(1);
+}, 60_000);
+
+it.each(["trim", "keep", "discard"])(
+  "handles the idle prompt with %s on a real server",
+  async (choice) => {
+    const f = await fixture();
+    const tracker = await trackerFixture(f, "stopwatch");
+    await f.setPrefs({ idleMinutes: 1 });
+    let d = await f.open();
+    await readyTracking(d);
+    await startTracked(d, tracker);
+    await d.sync();
+    const session = d.timer.getSnapshot().state.sessionStart;
+    f.advance(25_000);
+    d.timer.noteActivity();
+    await d.timer.refresh();
+    expect(d.timer.getSnapshot().activity).toMatchObject({ session, at: session + 25_000 });
+    await d.timer.setForeground(false);
+    await d.close();
+    f.advance(80_000);
+    d = await f.open();
+    const { prompt } = d.timer.getSnapshot();
+    expect(prompt).toEqual({ kind: "idle", session, at: session + 25_000 });
+    await d.timer.resolvePrompt({ ...prompt, session: session - 1 }, choice);
+    expect(d.timer.getSnapshot().prompt).toEqual(prompt);
+    await d.timer.resolvePrompt(prompt, choice);
+    await d.sync();
+    expect(d.timer.getSnapshot().prompt).toBeUndefined();
+    expect((await f.state()).status).toBe(choice === "discard" ? "idle" : "running");
+    if (choice !== "discard") {
+      expect((await f.state()).phaseElapsed).toBe(choice === "trim" ? 25_000 : 0);
+      f.advance(5_000);
+      await d.timer.command("stop");
+      await d.sync();
+      expect(logRequests(f)[0].command.payload.input.focusMs).toBe(choice === "trim" ? 30_000 : 110_000);
+    }
+    expect(await rows(f, tracker.databaseId)).toHaveLength(choice === "discard" ? 0 : 1);
+  },
+  60_000,
+);
+
+it("recovers throttled stopwatch activity after backgrounding and relaunch", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "stopwatch");
+  await f.setPrefs({ idleMinutes: 1 });
+  let d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  const session = d.timer.getSnapshot().state.sessionStart;
+  f.advance(20_000);
+  d.timer.noteActivity();
+  await d.timer.refresh();
+  expect(d.timer.getSnapshot().activity?.at).toBe(session + 20_000);
+  f.advance(8_000);
+  d.timer.noteActivity();
+  await d.timer.setForeground(false);
+  await d.close();
+  f.advance(54_000);
+  d = await f.open();
+  expect(d.timer.getSnapshot().activity?.at).toBe(session + 28_000);
+  expect(d.timer.getSnapshot().prompt).toBeUndefined();
+  f.advance(6_000);
+  await d.timer.refresh();
+  expect(d.timer.getSnapshot().prompt).toEqual({ kind: "idle", session, at: session + 28_000 });
+}, 60_000);
+
+it("preserves reviewed details when the browser's saved row is in the Trash", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "stopwatch");
+  await f.setPrefs({ askBeforeSaving: true });
+  const d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  f.advance(2 * web.MINUTE);
+  await d.timer.command("stop");
+  await d.sync();
+  const [record] = await d.engine.readNotSent();
+  const input = record.command.payload.input;
+  const { rowId } = ok(await f.browser.post(api + "/log", { ...input, entryId: input.runKey + ":browser" }));
+  ok(await f.browser.post(`/api/databases/${tracker.databaseId}/rows/delete`, { ids: [rowId] }));
+  await d.engine.reviewTimerLog(record.command.id, reviewFields(record, { comment: "Keep these edits" }));
+  await d.sync();
+  const [notice] = await d.engine.readNotSent();
+  expect(savedTimerEntry(notice)).toEqual({ databaseId: tracker.databaseId, rowId, trashed: true });
+  expect(describeNotSent(notice, {}, (key) => key)).toMatchObject({
+    message: "mobileTracker.savedEntryTrashed", copyText: expect.stringContaining("Keep these edits"),
+  });
+  expect(await rows(f, tracker.databaseId)).toEqual([]);
+}, 60_000);
+
+it("preserves a log when both the offline boundary and original log command are over 30 days old", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "stopwatch");
+  let d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  const now = Date.now();
+  f.journalAt(now - 31 * 24 * 60 * web.MINUTE);
+  f.offline(true);
+  f.advance(2 * web.MINUTE);
+  await d.timer.command("stop");
+  const [claim] = await claims(d);
+  await d.close();
+  d = await f.open();
+  f.offline(false);
+  f.journalAt(now);
+  await d.sync();
+  const record = (await d.engine.readNotSent()).find(({ command }) => command.type === "timer.log");
+  expect(record).toMatchObject({ reason: "timer_log_expired", command: { id: claim.command_id } });
+  expect(logRequests(f)).toHaveLength(0);
+  await expect(d.engine.resubmitNotSent(record.command.id)).rejects.toThrow("requires review");
+  await d.engine.reviewTimerLog(record.command.id, reviewFields(record, { comment: "Recovered offline log" }));
+  await d.sync();
+  expect(logRequests(f)).toHaveLength(1);
+  expect(logRequests(f)[0].command.id).not.toBe(claim.command_id);
+  expect(logRequests(f)[0].command.payload.input.runKey).toBe(claim.run_key);
+  expect(await rows(f, tracker.databaseId)).toMatchObject([{ title: "Recovered offline log" }]);
+  expect(await claims(d)).toEqual([claim]);
+}, 60_000);
+
+it("recovers an expired start, stop and log after signing in again", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "stopwatch");
+  let d = await f.open();
+  await readyTracking(d);
+  const now = Date.now();
+  const session = (await d.replica.readSnapshot(readCatalogState)).session;
+  f.journalAt(now - 31 * 24 * 60 * web.MINUTE);
+  f.offline(true);
+  await startTracked(d, tracker);
+  f.advance(2 * web.MINUTE);
+  await d.timer.command("stop");
+  const [claim] = await claims(d);
+  await d.close();
+  d = await f.open();
+  f.offline(false);
+  f.journalAt(now);
+  await f.signIn();
+  await d.sync();
+  expect((await d.replica.readSnapshot(readCatalogState)).session).not.toBe(session);
+  const record = (await d.engine.readNotSent()).find(({ command }) => command.type === "timer.log");
+  expect(record).toMatchObject({ reason: "timer_log_expired", command: { id: claim.command_id } });
+  expect(logRequests(f)).toHaveLength(0);
+  await d.tracking.refresh();
+  await expect(d.engine.resubmitNotSent(record.command.id)).rejects.toThrow("requires review");
+  await d.engine.reviewTimerLog(record.command.id, reviewFields(record, { comment: "Recovered offline log" }));
+  await d.sync();
+  expect(logRequests(f)).toHaveLength(1);
+  expect(logRequests(f)[0].command.id).not.toBe(claim.command_id);
+  expect(logRequests(f)[0].command.payload.input.runKey).toBe(claim.run_key);
+  expect(await rows(f, tracker.databaseId)).toMatchObject([{ title: "Recovered offline log" }]);
+  expect(await claims(d)).toEqual([claim]);
+}, 60_000);
+
+it.each([false, true])("retains a review notice when renewal reuses a saved row (old pruning: %s)", async (oldPruning) => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "stopwatch");
+  let d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  f.advance(60_000);
+  await d.timer.command("stop");
+  f.loseReply("log");
+  expect((await d.engine.sync()).phase).toBe("retry");
+  const [claim] = await claims(d);
+  const original = logRequests(f)[0].command.id;
+  const issuedAt = Number.parseInt(original.slice(0, 8) + original.slice(9, 13), 16);
+  const cutoff = Date.now();
+  const { db } = f.instance.app;
+  expect(expirePersonalReceipts(db, cutoff)).toBe(issuedAt);
+  expect(db.$client.prepare("SELECT id FROM mobile_personal_timer_logs WHERE id LIKE 'run:%'").all()).toEqual([{ id: "run:" + claim.run_key }]);
+  if (oldPruning) {
+    db.$client.prepare("DELETE FROM mobile_personal_timer_logs").run();
+    const history = db.$client.prepare("SELECT value FROM plugin_user_store WHERE plugin_id = 'timer' AND key = 'logged'").get();
+    const saved = JSON.parse(history.value);
+    const originalLog = saved.find(({ entryId }) => entryId === original);
+    expect(originalLog.runKey).toBe(claim.run_key);
+    delete originalLog.runKey;
+    db.$client.prepare("UPDATE plugin_user_store SET value = ? WHERE plugin_id = 'timer' AND key = 'logged'").run(JSON.stringify(saved));
+  }
+  db.$client.prepare("UPDATE mobile_command_retention SET cutoff = ? WHERE id = 1").run(cutoff);
+  f.advanceRetry();
+  await d.sync();
+  expect(logRequests(f)[1]).toMatchObject({ command: { id: original }, outcome: { outcome: "refused", reason: "expired" } });
+  const [record] = await d.engine.readNotSent();
+  expect(record).toMatchObject({ reason: "timer_log_expired", command: { id: claim.command_id }, timerLog: { deliveryUnconfirmed: true } });
+  await d.engine.reviewTimerLog(record.command.id, reviewFields(record, { comment: "Reviewed after expiry", minutes: "0.5" }));
+  f.loseReply("log");
+  expect((await d.engine.sync()).phase).toBe("retry");
+  await d.close();
+  d = await f.open();
+  f.advanceRetry();
+  await d.sync();
+  const logs = logRequests(f);
+  expect(logs).toHaveLength(4);
+  expect(logs[3].bytes).toBe(logs[2].bytes);
+  expect(logs[2].command.id).not.toBe(original);
+  expect(logs[2].command.payload.input.runKey).toBe(claim.run_key);
+  expect(logs[2].command.payload.input.previousEntryId).toBe(original);
+  expect(db.$client.prepare("SELECT id FROM mobile_personal_timer_logs WHERE id LIKE 'run:%'").all()).toEqual([{ id: "run:" + claim.run_key }]);
+  const [row] = await rows(f, tracker.databaseId);
+  expect(row.title).toBe("Tracked run");
+  const [notice] = await d.engine.readNotSent();
+  expect(notice).toMatchObject({ reason: "timer_log_already_saved", command: { payload: { input: { comment: "Reviewed after expiry" } } } });
+  expect(savedTimerEntry(notice)).toEqual({ databaseId: tracker.databaseId, rowId: row.id });
+  const browser = ok(
+    await f.browser.post(api + "/log", {
+      ...logs[0].command.payload.input,
+      entryId: claim.run_key + ":browser",
+      comment: "Browser replay",
+    }),
+  );
+  expect(browser.rowId).toBe(row.id);
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+  await d.engine.discardNotSent(notice.command.id);
+  expect(await d.engine.readNotSent()).toEqual([]);
+  expect(await claims(d)).toEqual([claim]);
+}, 60_000);
+
+it.each([false, true])("keeps the browser's row and reports different reviewed values only (%s)", async (different) => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "stopwatch");
+  await f.setPrefs({ askBeforeSaving: true });
+  const d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  f.advance(2 * web.MINUTE);
+  await d.timer.command("stop");
+  await d.sync();
+  const [record] = await d.engine.readNotSent();
+  const input = record.command.payload.input;
+  const edited = { comment: "iPad edit" };
+  const { rowId } = ok(await f.browser.post(api + "/log", {
+    ...input, entryId: input.runKey + ":browser", comment: different ? "Browser entry" : edited.comment,
+  }));
+  await d.engine.reviewTimerLog(record.command.id, reviewFields(record, edited));
+  await d.sync();
+  expect(await rows(f, tracker.databaseId)).toMatchObject([{ id: rowId, title: different ? "Browser entry" : edited.comment }]);
+  const notices = await d.engine.readNotSent();
+  if (different) {
+    expect(notices).toHaveLength(1);
+    expect(savedTimerEntry(notices[0])).toEqual({ databaseId: tracker.databaseId, rowId });
+  } else expect(notices).toEqual([]);
+}, 60_000);
+
+it("keeps an expired log on an older server and fences a previously renewed command after capability withdrawal", async () => {
+  const f = await fixture();
+  f.supportRenewal(false);
+  const tracker = await trackerFixture(f, "stopwatch");
+  let d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  const now = Date.now();
+  f.journalAt(now - 31 * 24 * 60 * web.MINUTE);
+  f.advance(web.MINUTE);
+  await d.timer.command("stop");
+  f.journalAt(now);
+  await d.sync();
+  const [record] = (await d.engine.readNotSent()).filter(({ command }) => command.type === "timer.log");
+  expect(record.reason).toBe("timer_log_expired");
+  expect((await d.tracking.read()).renewal).toBe(false);
+  await expect(d.engine.reviewTimerLog(record.command.id, reviewFields(record))).rejects.toThrow("timer_log_renewal_unavailable");
+  await d.engine.markUnsupportedTimerReviewShown(record.command.id);
+  await d.close();
+  d = await f.open();
+  const expiredLogs = (await d.engine.readNotSent()).filter(({ command }) => command.type === "timer.log");
+  expect(expiredLogs).toMatchObject([{ reason: "timer_log_expired", timerLog: { unsupportedReviewShown: true } }]);
+  expect(logRequests(f)).toHaveLength(0);
+  f.supportRenewal(true);
+  await f.discover();
+  await d.engine.reviewTimerLog(record.command.id, reviewFields(record));
+  f.supportRenewal(false);
+  await f.discover();
+  await d.sync();
+  expect(logRequests(f)).toHaveLength(0);
+  expect((await d.engine.readNotSent()).some(({ reason }) => reason === "timer_log_expired")).toBe(true);
+  f.supportRenewal(true);
+  await f.discover();
+  const recovered = (await d.engine.readNotSent()).find(({ command }) => command.type === "timer.log");
+  await d.engine.reviewTimerLog(record.command.id, reviewFields(recovered));
+  await d.sync();
+  expect(logRequests(f)).toHaveLength(1);
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+}, 60_000);
+
+it("serves the shared review rules from the browser Timer plugin assets", async () => {
+  const f = await fixture();
+  const result = await f.browser.get(api + "/assets/review-rules.js");
+  expect(result.statusCode).toBe(200);
+  expect(result.headers["content-type"]).toMatch(/javascript/);
+  const rules = await import("data:text/javascript;base64," + Buffer.from(result.body).toString("base64"));
+  expect(rules.validateTimerReview("2026-03-29T01:30", "2026-03-29T03:30", "60")).toEqual({ focusMs: 3_600_000 });
+});
+
+it.each(["max", "idle"])(
+  "opens the %s prompt on a foreground clock tick with the Timer sheet closed",
+  async (kind) => {
+    const f = await fixture();
+    const tracker = await trackerFixture(f, "stopwatch", { maxHours: 0.1 });
+    if (kind === "idle") await f.setPrefs({ idleMinutes: 1 });
+    const d = await f.open();
+    await readyTracking(d);
+    await startTracked(d, tracker);
+    await d.sync();
+    const window = (kind === "max" ? 6 : 1) * web.MINUTE;
+    f.advance(window - 100);
+    await d.timer.refresh();
+    expect(d.timer.getSnapshot().prompt).toBeUndefined();
+    f.advance(100);
+    await vi.waitFor(() => expect(d.timer.getSnapshot().prompt).toMatchObject({ kind }), { timeout: 2_000 });
+  },
+  60_000,
+);
 
 it.each(["pause", "resume"])("records a boundary proof when a browser %s satisfies a tracked Timer command", async (route) => {
   const f = await fixture();

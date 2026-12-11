@@ -89,10 +89,10 @@ export interface MobileTimerHandlers {
     user: TimerUser,
     input: unknown,
     history: (databaseId: string) => ReturnType<typeof listProperties>,
-  ) => { trackerId: string; databaseId: string; entryId: string; title: string; values: Record<string, unknown> };
-  rememberLog: (user: TimerUser, record: { entryId: string; rowId: string; trackerId: string; databaseId: string }) => void;
+  ) => { trackerId: string; databaseId: string; entryId: string; title: string; values: Record<string, unknown>; reviewedProperties: string[]; reviewTitle: boolean };
+  rememberLog: (user: TimerUser, record: { entryId: string; rowId: string; trackerId: string; databaseId: string; runKey?: string }) => void;
   trackerDatabase: (user: TimerUser, trackerId: string) => string | undefined;
-  findLog: (user: TimerUser, entryId: string, run?: string) => { rowId: string; databaseId: string } | undefined;
+  findLog: (user: TimerUser, entryId: string, run?: string, previousEntryId?: string) => { rowId: string; databaseId: string } | undefined;
 }
 
 /** Sends the browser to another address (e.g. a sign-in page of another service). */
@@ -729,6 +729,10 @@ export class PluginManager {
     if (!p?.runtime) return null;
     const contentType = ASSET_TYPES[path.extname(rest).toLowerCase()];
     if (!contentType) return null;
+    if (p.builtin && id === "timer" && rest === "review-rules.js") {
+      // The ESM asset is shared with iPad. Serve the package source to browsers that cannot resolve a bare import.
+      return { file: fileURLToPath(import.meta.resolve("@nibloft/shared/timer-review")), contentType };
+    }
     const root = path.join(p.dir, "assets");
     const file = path.resolve(root, rest);
     if (!file.startsWith(root + path.sep)) return null;

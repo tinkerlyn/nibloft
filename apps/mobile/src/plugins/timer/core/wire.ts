@@ -22,7 +22,12 @@ export type TimerEffect = {
   trackedState?: boolean;
   log?: {
     prerequisite?: string;
+    promptSession?: number;
     retry?: boolean;
+    renewed?: boolean;
+    reviewEdited?: boolean;
+    unsupportedReviewShown?: boolean;
+    deliveryUnconfirmed?: boolean;
     review?: boolean;
     candidate?: LogCandidate;
     sessionStart?: number;
