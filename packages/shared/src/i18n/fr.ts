@@ -1965,6 +1965,7 @@ export const fr: Messages = {
   "notion.note.relationNotShared": "Relations vers des bases que l'intégration ne voit pas",
   "notion.note.rollup": "Agrégations qui n'ont pas pu être recréées",
   "notion.note.rollupFunction": "Agrégations qui montrent les valeurs au lieu d'un calcul",
+  "notion.note.syncedBlock": "Blocs synchronisés conservés comme contenu ordinaire lorsqu’il était disponible",
   "notion.note.tableRowHeader": "Les en-têtes de ligne des tableaux sont des cellules normales",
   "notion.note.table_of_contents": "Les tables des matières sont ignorées",
   "notion.note.toggle": "Les blocs dépliables sont affichés ouverts",

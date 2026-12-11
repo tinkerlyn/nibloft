@@ -1943,6 +1943,7 @@ export const en = {
   "notion.note.relationNotShared": "Relations to databases the integration can't see",
   "notion.note.rollup": "Rollups that couldn't be rebuilt",
   "notion.note.rollupFunction": "Rollups that show the values instead of a calculation",
+  "notion.note.syncedBlock": "Synced blocks kept as ordinary content where available",
   "notion.note.tableRowHeader": "Row headers of tables are plain cells",
   "notion.note.table_of_contents": "Tables of contents are left out",
   "notion.note.toggle": "Toggles are shown open",

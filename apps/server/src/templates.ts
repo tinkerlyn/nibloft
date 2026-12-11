@@ -8,7 +8,7 @@ import { encodeContent, setProsemirrorJSON, writeContent, type Collab, type Pros
 import { assertDocumentBody, assertMayHaveChildren, assertPageTypeCreatable, isTypedPage, unsupportedPageType } from "./page-types.js";
 import { getOriginalPdf, unavailableFileBody, verifyOriginalPdf } from "./file-page-assets.js";
 import { copySurface } from "./surface-store.js";
-import { newUnreservedPageId } from "./surface-creation.js";
+import { newUnreservedPageId } from "./page-ids.js";
 import { insertFilePageBody } from "./file-pages.js";
 import { notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";

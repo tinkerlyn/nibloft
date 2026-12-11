@@ -802,11 +802,12 @@ it.each(["source", "destination"] as const)("keeps target_trashed for an older m
   expect(pageState(id)).toMatchObject({ parent_id: null });
 });
 
-it("uses the signed trash proof to detect a permanently deleted source, even if its ID was reused", async () => {
+it("uses the signed trash proof to detect a legacy replacement under the original ID", async () => {
   const id = await admin.createPage(space, "Original");
   const queued = await fixtureCommand("page.trash", [id], [space]);
   ok(await admin.delete(api(id)));
   ok(await admin.delete(api(id) + "/permanent"));
+  app.db.$client.prepare("DELETE FROM surface_retired_pages WHERE id = ?").run(id); // Model an ID reused before reservations.
   app.db.$client.prepare("INSERT INTO pages (id, workspace_id, title, created_at) VALUES (?, ?, 'Replacement', ?)").run(id, space, Date.now() + 1_000);
   expect((await send([queued]))[0]).toMatchObject({ outcome: "refused", reason: "target_deleted" });
   expect(pageState(id)).toMatchObject({ trashed: 0 });

@@ -38,8 +38,21 @@ import type { Db, DbLike } from "./db/index.js";
 import { getChain, getPageRole, isTrashed } from "./permissions.js";
 import { atLeast } from "@nibloft/shared";
 import { listDescendants } from "./pages.js";
+import { reservedPageId } from "./page-ids.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
-import { attachments, commentThreads, comments, databaseProperties, databaseViews, pages, syncChanges, syncLinks, syncState, users } from "./db/schema.js";
+import {
+  attachments,
+  commentThreads,
+  comments,
+  databaseProperties,
+  databaseViews,
+  pages,
+  retiredPageIds,
+  syncChanges,
+  syncLinks,
+  syncState,
+  users,
+} from "./db/schema.js";
 
 /** The fields of a page kept from the side that changed them last, as named in `field_clock`. */
 export const PAGE_FIELDS = [
@@ -154,7 +167,8 @@ export type SyncChange =
   | { entity: "attachment"; id: string; deleted?: false; data: SyncAttachment }
   | { entity: "thread"; id: string; deleted?: false; data: SyncThread }
   | { entity: "comment"; id: string; deleted?: false; data: SyncComment }
-  | { entity: SyncEntity; id: string; deleted: true };
+  | { entity: "page"; id: string; deleted: true; removedFromSpace?: true }
+  | { entity: Exclude<SyncEntity, "page">; id: string; deleted: true };
 
 /** The ids of people a change names. */
 export function usersOf(c: SyncChange): (string | null)[] {
@@ -396,6 +410,7 @@ export function changesSince(
       const row = pageRows.get(r.entityId);
       // Moved to another space: gone from this one.
       if (row && row.workspaceId === workspaceId) changes.push({ entity: "page", id: r.entityId, data: toSyncPage(row) });
+      else if (row) changes.push({ entity: "page", id: r.entityId, deleted: true, removedFromSpace: true });
       else changes.push({ entity: "page", id: r.entityId, deleted: true });
     } else {
       const row = (r.entity === "property" ? propRows : viewRows).get(r.entityId);
@@ -626,6 +641,7 @@ export async function applyChanges(
   changes: SyncChange[],
   opts: ApplyOptions = {},
 ): Promise<number> {
+  const pullingFromServer = opts.followMoves && !opts.pusher;
   const assertBatchSupported = (tx: DbLike) => {
     assertLegacySyncSpace(tx, workspaceId);
     for (const change of changes) {
@@ -644,7 +660,7 @@ export async function applyChanges(
   const sorted = changes.filter((c) => !c.deleted).sort((a, b) => order[a.entity] - order[b.entity]);
   const pageUpserts = sorted.filter((c): c is Extract<SyncChange, { entity: "page"; data: SyncPage }> => c.entity === "page" && !c.deleted);
   const upserts: SyncChange[] = [...parentsFirst(pageUpserts), ...sorted.filter((c) => c.entity !== "page")];
-  const deletions = changes.filter((c) => c.deleted).sort((a, b) => order[b.entity] - order[a.entity]);
+  const deletions = changes.filter((c) => c.deleted === true).sort((a, b) => order[b.entity] - order[a.entity]);
   const contentToMerge: { id: string; update: Uint8Array }[] = [];
   const filesToRemove: string[] = [];
   let cleanThumbnails = false;
@@ -779,6 +795,12 @@ export async function applyChanges(
             }
             if (!row) {
               if (!placeable(tx, workspaceId, p.id, p.parentId, p.kind)) continue;
+              if (reservedPageId(tx, p.id)) {
+                if (!pullingFromServer) continue;
+                // Only the linked server can bring back an ID retired by a desktop replica.
+                // The insert and its journal entry commit with this removal.
+                tx.delete(retiredPageIds).where(eq(retiredPageIds.id, p.id)).run();
+              }
               tx.insert(pages)
                 .values({
                   id: p.id,
@@ -956,7 +978,12 @@ export async function applyChanges(
                 if (isAttachmentId(a.id)) filesToRemove.push(a.id);
             // Columns, views and rows of a database go with it; rows' pages are its children.
             pagesToClose.push(c.id, ...listDescendants(db, c.id, { includeTrashed: true }).map((d) => d.id));
+            // Only a trusted desktop pull can evict a page that still exists on
+            // the server. Its next pull may deliver that same page in another space.
+            const evicting = pullingFromServer && c.removedFromSpace;
+            if (evicting) tx.insert(syncState).values({ key: "evicting_page", value: c.id }).run();
             tx.delete(pages).where(eq(pages.id, c.id)).run();
+            if (evicting) tx.delete(syncState).where(eq(syncState.key, "evicting_page")).run();
             relocated.add(c.id);
             cleanThumbnails = true;
             applied++;

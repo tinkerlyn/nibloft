@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -9,6 +9,8 @@ import path from "node:path";
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
+import { applyChanges, changesSince } from "../src/sync.js";
+import { writeLegacyPageIdMigrations } from "./fixtures/page-id-migrations.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 const TOKEN = "desktop-token-0123456789-0123456789";
@@ -19,6 +21,7 @@ let serverUrl: string;
 let local: FastifyInstance;
 let onServer: Client;
 let onLocal: Client;
+let oldSyncResponse: boolean;
 
 beforeEach(async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-sync-server-"));
@@ -28,18 +31,33 @@ beforeEach(async () => {
     db: openDb(":memory:"),
     config: loadConfig({ APP_SECRET: "server-secret-0123456789", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false", APP_URL: "http://127.0.0.1:1" }),
   });
+  oldSyncResponse = false;
+  server.addHook("preSerialization", async (req, _reply, payload) => {
+    if (!oldSyncResponse || req.routeOptions.url !== "/api/sync/:workspaceId/changes") return payload;
+    const result = payload as ReturnType<typeof changesSince>;
+    const changes = result.changes.map((change) =>
+      change.entity === "page" && change.deleted && change.removedFromSpace ? { entity: change.entity, id: change.id, deleted: true } : change,
+    );
+    return { ...result, changes };
+  });
   serverUrl = await server.listen({ port: 0, host: "127.0.0.1" });
   onServer = await setupAdmin(server);
 
   local = await makeApp(undefined, { NIBLOFT_DESKTOP_TOKEN: TOKEN, APP_URL: "http://127.0.0.1:45678" });
+  await signInLocal();
+});
+
+async function signInLocal() {
   onLocal = new Client(local);
   const ticket = (await local.inject({ method: "POST", url: "/api/desktop/ticket", headers: { "x-nibloft-desktop-token": TOKEN } })).json().ticket;
   await onLocal.get(`/api/desktop/session?ticket=${ticket}`);
-});
+}
 
 afterEach(async () => {
   await server.close();
   await local.close();
+  server.db.$client.close();
+  local.db.$client.close();
 });
 
 /** Links a server space as the user would: consent page on the server, back to the app with a code. */
@@ -74,11 +92,179 @@ const upload = async (c: Client, pageId: string, bytes: string) => {
   expect(res.statusCode, res.body).toBe(200);
   return res.json().attachment.id as string;
 };
-const syncNow = async (ws: string) => expect((await onLocal.post(`/api/desktop/sync/${ws}/now`)).json().links[0].lastError).toBeNull();
+async function syncNow(ws: string) {
+  const res = await onLocal.post(`/api/desktop/sync/${ws}/now`);
+  expect(res.statusCode, res.body).toBe(200);
+  expect(res.json().links.find((entry: { workspaceId: string }) => entry.workspaceId === ws)).toMatchObject({ lastError: null });
+}
+
+function isRetired(app: FastifyInstance, id: string) {
+  return !!app.db.$client.prepare("SELECT 1 FROM surface_retired_pages WHERE id = ?").get(id);
+}
+
+async function expectPage(client: Client, ws: string, id: string, state: "live" | "trashed" | "absent") {
+  const page = await client.get(`/api/pages/${id}`);
+  expect(page.statusCode).toBe(state === "live" ? 200 : 404);
+  if (state === "live") expect(page.json().page.workspaceId).toBe(ws);
+  const trash = await client.get(`/api/workspaces/${ws}/trash`);
+  expect(trash.statusCode, trash.body).toBe(200);
+  expect(trash.json().pages.some((entry: { id: string }) => entry.id === id)).toBe(state === "trashed");
+}
 type Thread = { id: string; resolvedAt: string | null; comments: { authorId: string; authorName: string; body: string }[] };
 const threads = async (c: Client, page: string) => (await c.get(`/api/pages/${page}/comments`)).json().threads as Thread[];
 
 describe("desktop app: linking a space of a server", () => {
+  it.each([false, true])("S1 accepts the destination copy after a cross-space move (legacy server: %s)", async (legacyServer) => {
+    oldSyncResponse = legacyServer;
+    const from = (await onServer.post("/api/workspaces", { name: "Before" })).json().workspace.id as string;
+    const to = (await onServer.post("/api/workspaces", { name: "After" })).json().workspace.id as string;
+    const id = await onServer.createPage(from, "Moving page");
+    const child = await onServer.createPage(from, "Moving child", id);
+    await link(from);
+    await expectPage(onLocal, from, id, "live");
+    expect((await onServer.post(`/api/pages/${id}/move`, { workspaceId: to, parentId: null })).statusCode).toBe(200);
+    await syncNow(from);
+    await expectPage(onLocal, from, id, "absent");
+    expect(isRetired(local, id)).toBe(legacyServer);
+    expect(isRetired(local, child)).toBe(legacyServer);
+    await link(to);
+    await expectPage(onLocal, to, id, "live");
+    await expectPage(onServer, to, id, "live");
+    expect((await onServer.get(`/api/pages/${child}`)).json().page.parentId).toBe(id);
+    expect((await onLocal.get(`/api/pages/${child}`)).json().page.parentId).toBe(id);
+    expect(isRetired(local, id)).toBe(false);
+    expect(isRetired(local, child)).toBe(false);
+  });
+
+  it("S2 accepts a server restore after the desktop cleared a linked space", async () => {
+    const ws = (await onServer.post("/api/workspaces", { name: "Clear here" })).json().workspace.id as string;
+    const id = await onServer.createPage(ws, "Temporary local deletion");
+    await link(ws);
+    expect((await onLocal.delete(`/api/workspaces/${ws}/content`)).statusCode).toBe(200);
+    await syncNow(ws);
+    await expectPage(onLocal, ws, id, "absent");
+    await expectPage(onServer, ws, id, "trashed");
+    expect((await onServer.post(`/api/pages/${id}/restore`)).statusCode).toBe(200);
+    await syncNow(ws);
+    await expectPage(onLocal, ws, id, "live");
+    await expectPage(onServer, ws, id, "live");
+    expect(isRetired(local, id)).toBe(false);
+  });
+
+  it.each([false, true])("S3 relinks a locally deleted space without trashing remote content (upgrade: %s)", async (upgraded) => {
+    const config = local.config;
+    const file = path.join(config.dataDir, "upgrade.db");
+    async function restartLocal(open: () => ReturnType<typeof openDb>) {
+      await local.close();
+      local.db.$client.close();
+      local = await buildApp({ db: open(), config });
+      await signInLocal();
+    }
+
+    if (upgraded) {
+      const migrations = path.join(config.dataDir, "legacy-migrations");
+      writeLegacyPageIdMigrations(migrations);
+      await restartLocal(() => {
+        vi.stubEnv("MIGRATIONS_DIR", migrations);
+        try {
+          return openDb(file);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      });
+    }
+    const ws = (await onServer.post("/api/workspaces", { name: "Relink here" })).json().workspace.id as string;
+    const localOnly = await onLocal.createPage(await onLocal.personalWorkspace(), "Local-only page");
+    expect((await onLocal.delete(`/api/pages/${localOnly}`)).statusCode).toBe(200);
+    expect((await onLocal.delete(`/api/pages/${localOnly}/permanent`)).statusCode).toBe(200);
+    const parent = await onServer.createPage(ws, "Server page");
+    const child = await onServer.createPage(ws, "Server child", parent);
+    await link(ws);
+    expect((await onLocal.delete(`/api/workspaces/${ws}`)).statusCode).toBe(200);
+    if (upgraded) {
+      expect(isRetired(local, parent)).toBe(false);
+      await restartLocal(() => openDb(file));
+    }
+    expect(isRetired(local, parent)).toBe(true);
+    expect(isRetired(local, child)).toBe(true);
+    await link(ws);
+    await syncNow(ws);
+    for (const id of [parent, child]) {
+      await expectPage(onLocal, ws, id, "live");
+      await expectPage(onServer, ws, id, "live");
+      expect(isRetired(local, id)).toBe(false);
+    }
+    expect(isRetired(local, localOnly)).toBe(true);
+  });
+
+  it("S4 keeps a server restore when the desktop permanently deletes its trashed copy", async () => {
+    const ws = (await onServer.post("/api/workspaces", { name: "Restore on server" })).json().workspace.id as string;
+    const id = await onServer.createPage(ws, "Keep on both");
+    await link(ws);
+    expect((await onLocal.delete(`/api/pages/${id}`)).statusCode).toBe(200);
+    await syncNow(ws);
+    await expectPage(onLocal, ws, id, "trashed");
+    await expectPage(onServer, ws, id, "trashed");
+    expect((await onServer.post(`/api/pages/${id}/restore`)).statusCode).toBe(200);
+    expect((await onLocal.delete(`/api/pages/${id}/permanent`)).statusCode).toBe(200);
+    await syncNow(ws);
+    await syncNow(ws);
+    await expectPage(onLocal, ws, id, "live");
+    await expectPage(onServer, ws, id, "live");
+    expect(isRetired(local, id)).toBe(false);
+  });
+
+  it("S5 keeps a server-deleted page absent after real pulls despite offline desktop edits", async () => {
+    const ws = (await onServer.post("/api/workspaces", { name: "Delete on server" })).json().workspace.id as string;
+    const id = await onServer.createPage(ws, "Original");
+    await link(ws);
+    expect((await onLocal.patch(`/api/pages/${id}`, { title: "Offline edit" })).statusCode).toBe(200);
+    expect((await onServer.delete(`/api/pages/${id}`)).statusCode).toBe(200);
+    expect((await onServer.delete(`/api/pages/${id}/permanent`)).statusCode).toBe(200);
+    await syncNow(ws);
+    await syncNow(ws);
+    await expectPage(onLocal, ws, id, "absent");
+    await expectPage(onServer, ws, id, "absent");
+    expect(isRetired(local, id)).toBe(true);
+    expect(isRetired(server, id)).toBe(true);
+  });
+
+  it("protects reservations in purely local spaces from non-authoritative sync writes", async () => {
+    const ws = await onLocal.personalWorkspace();
+    const id = await onLocal.createPage(ws, "Purely local");
+    const stale = changesSince(local.db, ws, 0, null).changes.filter((change) => change.id === id);
+    expect(stale).toHaveLength(1);
+    expect((await onLocal.delete(`/api/pages/${id}`)).statusCode).toBe(200);
+    expect((await onLocal.delete(`/api/pages/${id}/permanent`)).statusCode).toBe(200);
+    expect(await applyChanges(local.db, local.collab, ws, "test-peer", stale)).toBe(0);
+    expect(await applyChanges(local.db, local.collab, ws, "test-peer", stale, { followMoves: true, pusher: await onLocal.id() })).toBe(0);
+    expect(isRetired(local, id)).toBe(true);
+    await expectPage(onLocal, ws, id, "absent");
+  });
+
+  it("keeps a local reservation when a linked pull cannot insert the page", async () => {
+    const ws = (await onServer.post("/api/workspaces", { name: "Retry the pull" })).json().workspace.id as string;
+    const id = await onServer.createPage(ws, "Server page");
+    await link(ws);
+    expect((await onLocal.delete(`/api/pages/${id}`)).statusCode).toBe(200);
+    expect((await onLocal.delete(`/api/pages/${id}/permanent`)).statusCode).toBe(200);
+    const change = changesSince(server.db, ws, 0, null).changes.find((entry) => entry.id === id);
+    if (!change || change.entity !== "page" || change.deleted) throw new Error("Missing live fixture");
+    const pull = (parentId: string | null) =>
+      applyChanges(local.db, local.collab, ws, "server", [{ ...change, data: { ...change.data, parentId } }], { followMoves: true });
+
+    expect(await pull(randomUUID())).toBe(0);
+    expect(isRetired(local, id)).toBe(true);
+    local.db.$client.exec("CREATE TEMP TRIGGER fail_page_insert BEFORE INSERT ON pages BEGIN SELECT RAISE(ABORT, 'test insert failure'); END");
+    await expect(pull(null)).rejects.toThrow("test insert failure");
+    expect(isRetired(local, id)).toBe(true);
+    local.db.$client.exec("DROP TRIGGER fail_page_insert");
+    expect((await onServer.patch(`/api/pages/${id}`, { title: "Retry the server page" })).statusCode).toBe(200);
+    await syncNow(ws);
+    await expectPage(onLocal, ws, id, "live");
+    await expectPage(onServer, ws, id, "live");
+  });
+
   it("brings the space, then keeps both sides in sync", async () => {
     const ws = (await onServer.post("/api/workspaces", { name: "Famille" })).json().workspace.id;
     const page = (await onServer.post("/api/pages", { workspaceId: ws, title: "Vacances", parentId: null })).json().page.id;

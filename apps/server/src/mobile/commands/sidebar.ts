@@ -29,7 +29,7 @@ import {
   trashPage,
   verifyRestoreFiles,
 } from "../../sidebar-actions.js";
-import { reservedPageId } from "../../surface-creation.js";
+import { reservedPageId } from "../../page-ids.js";
 import { enqueueEffect } from "./effects.js";
 import type { CommandContext } from "./handlers.js";
 import { invalidCommand, type Actor } from "./revisions.js";

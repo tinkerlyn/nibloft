@@ -1929,20 +1929,20 @@ it("replicates the immediate task-index update before the editor saves", async (
 
 it("retracts a task when desktop sync inserts its missing trashed parent", async () => {
   const space = json(await admin.post("/api/workspaces", { name: "Desktop space" })).workspace.id;
-  const parent = await admin.createPage(space, "Trashed parent");
-  const child = await admin.createPage(space, "Child with task", parent);
+  const parent = randomUUID();
+  const child = await admin.createPage(space, "Child with task");
+  app.db.update(pages).set({ parentId: parent }).where(eq(pages.id, child)).run();
   plainTask(child);
-  json(await admin.delete(`/api/pages/${parent}`));
-  const change = changesSince(app.db, space, 0, null).changes.find((entry) => entry.entity === "page" && entry.id === parent);
-  if (!change || change.entity !== "page" || change.deleted || !change.data.deletedAt) throw new Error("Missing trashed parent change");
+  const change = changesSince(app.db, space, 0, null).changes.find((entry) => entry.entity === "page" && entry.id === child);
+  if (!change || change.entity !== "page" || change.deleted) throw new Error("Missing child fixture");
   const push = `/api/sync/${space}/push`;
-  expect(json(await admin.post(push, { peer: "desktop-archive", changes: [{ entity: "page", id: parent, deleted: true }] })).applied).toBe(1);
 
   const device = await signIn(admin);
   const initial = await snapshot(device);
   expect(frame(initial.frames, "task").pageId).toBe(child);
 
-  expect(json(await admin.post(push, { peer: "desktop-restore", changes: [{ ...change, data: { ...change.data, content: null } }] })).applied).toBe(1);
+  const parentData = { ...change.data, id: parent, parentId: null, title: "Trashed parent", deletedAt: Date.now(), content: null };
+  expect(json(await admin.post(push, { peer: "desktop-restore", changes: [{ entity: "page", id: parent, data: parentData }] })).applied).toBe(1);
   const updated = await follow(device, initial);
   expect(updated.frames).toEqual([]);
   await expectWebTasks(updated);

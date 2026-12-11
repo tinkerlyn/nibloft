@@ -1,13 +1,13 @@
-import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { isCanonicalId } from "@nibloft/surface";
 import { t, type CreatePageInput, type createRowInput } from "@nibloft/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { queueRowCreation } from "./automations.js";
 import type { DbLike } from "./db/index.js";
-import { pages, surfaceCreateKeys, surfaceRetiredPages } from "./db/schema.js";
+import { pages, surfaceCreateKeys } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { assertJsonPageType, insertPage, requireNewPageDestination } from "./page-creation.js";
+import { reservedPageId } from "./page-ids.js";
 import { initJsonBody } from "./page-types.js";
 import { requirePageRole } from "./permissions.js";
 import { insertRow, requireDatabase } from "./row-creation.js";
@@ -63,21 +63,6 @@ export function offlineSurfaceCreate(
     throw invalidSurfaceInput();
   }
   return { id, initialSheetId: typeof initialSheetId === "string" ? initialSheetId : undefined, incarnation, actor: userId, opId: idBytes(opId), hash };
-}
-
-export function reservedPageId(db: DbLike, id: string) {
-  return (
-    db.select({ id: surfaceCreateKeys.pageId }).from(surfaceCreateKeys).where(eq(surfaceCreateKeys.pageId, id)).get() ??
-    db.select({ id: surfaceRetiredPages.id }).from(surfaceRetiredPages).where(eq(surfaceRetiredPages.id, id)).get()
-  );
-}
-
-export function newUnreservedPageId(db: DbLike) {
-  let id: string;
-  do {
-    id = randomUUID();
-  } while (reservedPageId(db, id));
-  return id;
 }
 
 function checkOfflineCreate(db: DbLike, intent: OfflineCreate) {

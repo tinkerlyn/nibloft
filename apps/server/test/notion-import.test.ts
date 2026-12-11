@@ -6,8 +6,9 @@ import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import { databaseProperties, pages } from "../src/db/schema.js";
 import type { ProseMirrorNode } from "../src/collab.js";
+import { NotionClient } from "../src/notion/api.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
-import { fakeNotion, NOTION_FILE_ORIGIN } from "./notion-fake.js";
+import { fakeNotion, IDS, NOTION_FILE_ORIGIN } from "./notion-fake.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -248,8 +249,7 @@ describe("Notion import", () => {
     const pagesNow = await tree();
     const home = pagesNow.find((p) => p.title === "Home")!;
     const notes = pagesNow.find((p) => p.title === "Notes")!;
-    const syncedIn = (id: string) =>
-      (content(id).content ?? []).filter((n) => n.type === "syncedBlock").map((n) => n.attrs!.sourceId as string);
+    const syncedIn = (id: string) => (content(id).content ?? []).filter((n) => n.type === "syncedBlock").map((n) => n.attrs!.sourceId as string);
     const [original] = syncedIn(home.id);
     const [copy, orphan] = syncedIn(notes.id);
     expect(original).toBeTruthy();
@@ -271,6 +271,42 @@ describe("Notion import", () => {
     expect(app.db.select().from(pages).where(eq(pages.kind, "block")).all()).toHaveLength(2);
   });
 
+  it.each(["block", "host"])("continues an import when the synced %s is permanently deleted after discovery", async (deleted) => {
+    await runImport();
+    const all = await tree();
+    const home = all.find((page) => page.title === "Home")!.id;
+    const notes = all.find((page) => page.title === "Notes")!.id;
+    const blockId = content(home).content!.find((node) => node.type === "syncedBlock")!.attrs!.sourceId as string;
+    let removed = false;
+    const blockChildren = NotionClient.prototype.blockChildren;
+    vi.spyOn(NotionClient.prototype, "blockChildren").mockImplementation(async function (this: NotionClient, id) {
+      if (id === IDS.home && !removed) {
+        removed = true;
+        if (deleted === "host") {
+          expect((await boris.post(`/api/pages/${notes}/move`, { parentId: null })).statusCode).toBe(200);
+          expect((await boris.delete(`/api/pages/${home}`)).statusCode).toBe(200);
+          expect((await boris.delete(`/api/pages/${home}/permanent`)).statusCode).toBe(200);
+        } else {
+          // A hidden synced block has no public deletion endpoint.
+          app.db.delete(pages).where(eq(pages.id, blockId)).run();
+        }
+      }
+      return blockChildren.call(this, id);
+    });
+
+    notion.editNotes("Still imported.");
+    const { job } = await runImport({ refresh: true });
+    expect(removed).toBe(true);
+    expect(app.db.$client.prepare("SELECT id FROM surface_retired_pages WHERE id = ?").pluck().get(blockId)).toBe(blockId);
+    expect(job.report.details.syncedBlock).toContainEqual({ where: "Notes", url: "https://www.notion.so/22222222222222222222222222222222#s1" });
+    const doc = JSON.stringify(content(notes));
+    expect(doc).toContain("Still imported.");
+    expect(doc).toContain("Shared notice");
+    expect(doc).not.toContain(blockId);
+    expect(app.db.$client.prepare("SELECT 1 FROM notion_links WHERE page_id = ?").get(blockId)).toBeUndefined();
+    if (deleted === "host") expect((await boris.get(`/api/pages/${home}`)).statusCode).toBe(404);
+  });
+
   it("turns status columns imported as selects by older versions into status columns", async () => {
     await runImport();
     let tasks = await getDb((await tree()).find((p) => p.title === "Tasks")!.id);
@@ -283,7 +319,12 @@ describe("Notion import", () => {
       .where(eq(databaseProperties.id, status.id))
       .run();
     const ref = prop(tasks, "Ref");
-    for (const name of ["Phone", "Ref"]) app.db.update(databaseProperties).set({ type: "text", config: {} }).where(eq(databaseProperties.id, prop(tasks, name).id)).run();
+    for (const name of ["Phone", "Ref"])
+      app.db
+        .update(databaseProperties)
+        .set({ type: "text", config: {} })
+        .where(eq(databaseProperties.id, prop(tasks, name).id))
+        .run();
     for (const r of tasks.rows) {
       const props = { ...(app.db.select({ props: pages.props }).from(pages).where(eq(pages.id, r.id)).get()!.props ?? {}) };
       props[ref.id] = `TASK-${r.values[ref.id]}`;

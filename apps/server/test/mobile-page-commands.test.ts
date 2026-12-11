@@ -216,6 +216,7 @@ it("binds a metadata proof to its field, page, device and creation", async () =>
   }
   ok(await admin.delete(webPage(id)));
   ok(await admin.delete(webPage(id) + "/permanent"));
+  app.db.$client.prepare("DELETE FROM surface_retired_pages WHERE id = ?").run(id); // Model a replacement from before IDs were reserved.
   app.db.$client.prepare("INSERT INTO pages(id, workspace_id, title, created_at, updated_at) VALUES (?, ?, 'Replacement', 1, 1)").run(id, space);
   expect(await outcome(command("page.setIcon", { id, icon: "x" }, { icon }))).toMatchObject({ outcome: "refused", reason: "target_deleted" });
 });

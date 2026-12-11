@@ -26,7 +26,7 @@ import { parseMarkdown } from "../../../markdown-in.js";
 import { insertPage, requireNewPageDestination } from "../../../page-creation.js";
 import { isTrashed, requirePageRole } from "../../../permissions.js";
 import { insertRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../../row-creation.js";
-import { newUnreservedPageId } from "../../../surface-creation.js";
+import { newUnreservedPageId } from "../../../page-ids.js";
 import type { UserRow } from "../../../users.js";
 import { mobileActionBrowserRoutes } from "../../access/operations.js";
 import { enqueueEffect } from "../../commands/effects.js";

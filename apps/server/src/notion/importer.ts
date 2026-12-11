@@ -29,7 +29,8 @@ import { iconsDir } from "../routes/icons.js";
 import { fileStore } from "../files.js";
 import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
 import { assignUniqueIds, checkFormula, listProperties } from "../databases.js";
-import { nextPosition } from "../pages.js";
+import { getPageMeta, nextPosition } from "../pages.js";
+import { reservedPageId } from "../page-ids.js";
 import { assertDocumentBody, assertMayHaveChildren } from "../page-types.js";
 import { getPageRole, requirePageRole } from "../permissions.js";
 import { getInstanceSettings } from "../settings.js";
@@ -692,13 +693,14 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
 
   // Synced blocks, by the Notion id of their original: the hidden page holding their content (synced-blocks.ts), kept
   // from one import to the next. A copy whose original isn't imported (in a page left out) becomes the original.
-  const synced = new Map<string, { id: string; made: boolean; fallback?: { hostId: string; content: ProseMirrorNode[] } }>();
+  const synced = new Map<string, { id: string; made: boolean; fallback?: { hostId: string; content: ProseMirrorNode[]; detail: NotionImportDetail } }>();
   const placeSynced = async (key: string, entry: { id: string }, hostId: string, content: ProseMirrorNode[]) => {
     const host = db
       .select({ id: pages.id, workspaceId: pages.workspaceId, kind: pages.kind, pageType: pages.pageType })
       .from(pages)
       .where(eq(pages.id, hostId))
-      .get()!;
+      .get();
+    if (!host || reservedPageId(db, entry.id)) return false;
     assertMayHaveChildren(host);
     const exists = db
       .select({ id: pages.id })
@@ -708,19 +710,29 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
     if (exists) db.update(pages).set({ parentId: hostId, workspaceId: host.workspaceId, deletedAt: null }).where(eq(pages.id, entry.id)).run();
     else db.insert(pages).values({ id: entry.id, workspaceId: host.workspaceId, parentId: hostId, kind: "block", title: "", createdBy: o.userId }).run();
     await writeContent(o.collab, db, entry.id, { type: "doc", content: content.length ? content : [{ type: "paragraph" }] });
+    if (!getPageMeta(db, entry.id)) return false;
     db.insert(notionLinks)
       .values({ workspaceId: o.workspaceId, notionId: key, pageId: entry.id, notionEditedAt: null })
       .onConflictDoUpdate({ target: [notionLinks.workspaceId, notionLinks.notionId], set: { pageId: entry.id } })
       .run();
+    return true;
   };
-  const syncedFor = (hostId: string) => async (originalId: string, original: boolean, content: ProseMirrorNode[]) => {
+  const syncedFor = (notionPageId: string, hostId: string) => async (originalId: string, original: boolean, content: ProseMirrorNode[]) => {
     const key = `synced:${normId(originalId)}`;
     let entry = synced.get(key);
     if (!entry) synced.set(key, (entry = { id: links.get(key)?.pageId ?? randomUUID(), made: false }));
+    const detail = at(notionPageId, {}, originalId);
+    if (reservedPageId(db, entry.id)) {
+      note("syncedBlock", detail);
+      return null;
+    }
     if (original && !entry.made) {
-      await placeSynced(key, entry, hostId, content);
-      entry.made = true;
-    } else if (!original && !entry.made && !entry.fallback) entry.fallback = { hostId, content };
+      entry.made = await placeSynced(key, entry, hostId, content);
+      if (!entry.made) {
+        note("syncedBlock", detail);
+        return null;
+      }
+    } else if (!original && !entry.made && !entry.fallback) entry.fallback = { hostId, content, detail };
     return entry.id;
   };
 
@@ -730,6 +742,10 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
   for (const [id, item] of withContent) {
     const pageId = target.get(id)!.id;
     const blocks = await loadBlocks((item as Exclude<Item, { kind: "database" }>).page.id);
+    if (!getPageMeta(db, pageId)) {
+      job.done++;
+      continue;
+    }
     const doc = await blocksToDoc(blocks, {
       peertubeOrigins,
       pageFor: (notionId) => {
@@ -740,18 +756,24 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       },
       saveFile: (url, name) => saveFile(pageId, url, name),
       note: (what, detail) => note(what, at(id, { info: detail?.info }, detail?.blockId)),
-      synced: syncedFor(pageId),
+      synced: syncedFor(id, pageId),
     });
-    await writeContent(o.collab, db, pageId, doc);
+    if (getPageMeta(db, pageId)) await writeContent(o.collab, db, pageId, doc);
     job.done++;
   }
-  for (const [key, entry] of synced) if (!entry.made && entry.fallback) await placeSynced(key, entry, entry.fallback.hostId, entry.fallback.content);
+  for (const [key, entry] of synced) {
+    if (entry.made || !entry.fallback) continue;
+    const { hostId, content, detail } = entry.fallback;
+    if (!(await placeSynced(key, entry, hostId, content))) note("syncedBlock", detail);
+  }
 
   // --- 6. Remembered for the next import, as finished ----------------------------------------------
   for (const [id, item] of items) {
+    const pageId = target.get(id)!.id;
+    if (!getPageMeta(db, pageId)) continue;
     db.insert(notionLinks)
-      .values({ workspaceId: o.workspaceId, notionId: id, pageId: target.get(id)!.id, notionEditedAt: editedAt(item) })
-      .onConflictDoUpdate({ target: [notionLinks.workspaceId, notionLinks.notionId], set: { pageId: target.get(id)!.id, notionEditedAt: editedAt(item) } })
+      .values({ workspaceId: o.workspaceId, notionId: id, pageId, notionEditedAt: editedAt(item) })
+      .onConflictDoUpdate({ target: [notionLinks.workspaceId, notionLinks.notionId], set: { pageId, notionEditedAt: editedAt(item) } })
       .run();
   }
 }

@@ -4,6 +4,7 @@ import { rowSnapshot } from "../../automations.js";
 import type { DbLike } from "../../db/index.js";
 import { assertUnlocked } from "../../locks.js";
 import { assertPageCover, writePageEdit } from "../../page-editing.js";
+import { reservedPageId } from "../../page-ids.js";
 import { requireRow } from "../../row-creation.js";
 import { requireRowDuplicate } from "../../row-duplication.js";
 import { deleteTrashedPage } from "../../sidebar-actions.js";
@@ -94,6 +95,18 @@ export function replayPageCommand(
   outcome: Extract<MobileCommandOutcome, { outcome: "applied" | "conflicted" }>,
   secret: string,
 ) {
+  if (
+    outcome.outcome === "applied" &&
+    (command.type === "page.create" ||
+      command.type === "row.create" ||
+      command.type === "page.duplicate" ||
+      command.type === "row.duplicate" ||
+      command.type === "inbox.capture") &&
+    reservedPageId(tx, outcome.target.id)
+  ) {
+    // Keep the original acknowledgment and proof without returning the deleted page's field values.
+    return { ...outcome, target: { ...outcome.target, fields: {} } };
+  }
   if (command.type === "row.duplicate" && outcome.outcome === "applied") {
     createRevisions(actor, secret).assertTargetIdentity(tx, outcome.target);
     requireRow(tx, actor.userId, command.payload.databaseId, outcome.target.id, "viewer");

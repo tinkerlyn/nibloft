@@ -1372,8 +1372,10 @@ export const surfaceRetiredScopes = sqliteTable(
   (t) => [primaryKey({ columns: [t.head, t.id] })],
 );
 
-// A server-assigned surface ID must stay fenced after a permanent delete too.
-export const surfaceRetiredPages = sqliteTable("surface_retired_pages", {
+// Shared by every page kind. The mobile migration keeps the original table name.
+// If a migration rebuilds pages, recreate surface_retire_page_id and surface_reserved_page_id
+// from 0034_s19_retired_page_ids.sql after the rebuild.
+export const retiredPageIds = sqliteTable("surface_retired_pages", {
   id: text("id").primaryKey(),
 });
 

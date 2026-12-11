@@ -76,8 +76,10 @@ it.each([true, false])("applies 0033 on populated data with 0032 already present
   expect(sqlite.prepare("SELECT count(*) FROM mobile_personal_task_lines WHERE page_id = ?").pluck().get(pageId)).toBe(1);
 
   migrateMobile(sqlite, mobileDir, { strict: true });
-  expect(sqlite.prepare("SELECT tag FROM _nibloft_mobile_migrations ORDER BY rowid").pluck().all().slice(-3))
-    .toEqual(hasPageSlot ? [pageSlot, taskSlot, librarySlot] : [taskSlot, librarySlot, pageSlot]);
+  // Later migrations may follow these in the journal, so compare only the three slots under test.
+  const slots = [librarySlot, pageSlot, taskSlot];
+  const applied = sqlite.prepare("SELECT tag FROM _nibloft_mobile_migrations ORDER BY rowid").pluck().all() as string[];
+  expect(applied.filter((tag) => slots.includes(tag))).toEqual(hasPageSlot ? [pageSlot, taskSlot, librarySlot] : [taskSlot, librarySlot, pageSlot]);
 });
 
 it("gets the fresh schema in all six arrival orders for Library, page commands and task commands", () => {
@@ -90,8 +92,8 @@ it("gets the fresh schema in all six arrival orders for Library, page commands a
       sqlite.pragma("foreign_keys = ON");
       migrate(drizzle(sqlite), { migrationsFolder: migrations });
       for (const step of steps) migrateMobile(sqlite, step, { strict: true });
-      const applied = sqlite.prepare("SELECT tag FROM _nibloft_mobile_migrations ORDER BY rowid").pluck().all();
-      expect(applied.slice(-3)).toEqual(order);
+      const applied = sqlite.prepare("SELECT tag FROM _nibloft_mobile_migrations ORDER BY rowid").pluck().all() as string[];
+      expect(applied.filter((tag) => slots.includes(tag))).toEqual(order);
       return sqlite.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").all();
     } finally {
       sqlite.close();

@@ -18,6 +18,9 @@ ZFS or Btrfs. Markdown exports (pages) and CSV/JSON exports (databases) can be
 downloaded from the interface; they give you your data in a readable format, they don't replace backups.
 The admin can also download a full backup from **Administration › Backup** (a .zip to unzip into `/data`, with the container stopped, to restore).
 
+A backup includes the page ID reservations recorded when it was made. Restoring an older snapshot
+rolls those reservations back to that point in time along with the rest of the database.
+
 After restoring a database backup, device sessions revoked after the snapshot and the credentials
 that were current at backup time come back with it. Keep the service private after restarting, then
 use **Administration → Security → Revoke all iPad sessions** before reopening it to users. The action

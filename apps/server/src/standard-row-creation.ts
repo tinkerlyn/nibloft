@@ -11,7 +11,7 @@ import { initJsonBody } from "./page-types.js";
 import { nextPosition } from "./pages.js";
 import { finishRow, inaccessibleRelations, insertRow, prepareRow, requireDatabase, type NewRow } from "./row-creation.js";
 import { checkRoleLinks } from "./subitems.js";
-import { newUnreservedPageId } from "./surface-creation.js";
+import { newUnreservedPageId } from "./page-ids.js";
 import { copyTree } from "./templates.js";
 
 export type StandardRow = Omit<NewRow, "id"> & { templateId?: string | null };

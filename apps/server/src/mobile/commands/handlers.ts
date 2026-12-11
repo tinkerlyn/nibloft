@@ -25,7 +25,7 @@ import { checkPageMove, writePageEdit, writePageMove } from "../../page-editing.
 import { initJsonBody } from "../../page-types.js";
 import { insertRow, prepareRow, prepareRowEdit, requireRow, writeRowEdit } from "../../row-creation.js";
 import { getChain, isTrashed, roleFromChain } from "../../permissions.js";
-import { reservedPageId } from "../../surface-creation.js";
+import { reservedPageId } from "../../page-ids.js";
 import { databaseHandlers, retypedCellBases } from "./database.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
 import { onlineOnly } from "../parity/actions/definitions.js";

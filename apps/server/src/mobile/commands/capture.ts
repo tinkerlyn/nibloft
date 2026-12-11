@@ -10,7 +10,7 @@ import { insertCapturePage, planCapture, retryWithoutCapturePresets } from "../.
 import { parseMarkdown } from "../../markdown-in.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { standardRowTemplate, withStandardRowCreation, writeStandardBlankRow, type StandardRow, type StandardRowWrite } from "../../standard-row-creation.js";
-import { reservedPageId } from "../../surface-creation.js";
+import { reservedPageId } from "../../page-ids.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
 import type { CommandContext } from "./handlers.js";
 import { invalidCommand } from "./revisions.js";

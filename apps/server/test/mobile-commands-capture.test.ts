@@ -736,13 +736,16 @@ it("rejects unrecognized fields on a capture payload", async () => {
   expect(stored(command.payload.id)).toBeUndefined();
 });
 
-it("allows a permanently deleted ordinary page ID to be used for a capture", async () => {
+it("requires a fresh page ID to capture again after permanent deletion", async () => {
   const id = await browser.createPage(workspaceId, "Temporary");
   ok(await browser.delete(pageUrl(id)));
   ok(await browser.delete(pageUrl(id) + "/permanent"));
   const command = capture({ id });
-  expect(await send([command])).toMatchObject([{ outcome: "applied", target: { id } }]);
-  expect(stored(id)).toMatchObject({ title: "Offline idea" });
+  expect(await send([command])).toMatchObject([{ outcome: "refused", reason: "validation" }]);
+  expect(stored(id)).toBeUndefined();
+  const fresh = capture();
+  expect(await send([fresh])).toMatchObject([{ outcome: "applied", target: { id: fresh.payload.id } }]);
+  expect(stored(fresh.payload.id)).toMatchObject({ title: "Offline idea" });
 });
 
 it("refuses a guest even with edit access to the configured destination", async () => {

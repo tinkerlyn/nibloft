@@ -133,8 +133,8 @@ describe("moving pages between spaces", () => {
     const gone = changesSince(app.db, team, before.team, null, 1000).changes;
     expect(gone).toEqual(
       expect.arrayContaining([
-        { entity: "page", id: d.id, deleted: true },
-        { entity: "page", id: row.id, deleted: true },
+        { entity: "page", id: d.id, deleted: true, removedFromSpace: true },
+        { entity: "page", id: row.id, deleted: true, removedFromSpace: true },
       ]),
     );
     const came = changesSince(app.db, personal, before.personal, null, 1000).changes;

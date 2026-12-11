@@ -58,7 +58,8 @@ import {
   requireNewPageDestination,
 } from "../page-creation.js";
 import type { SurfaceBodyDescriptor } from "@nibloft/surface";
-import { createOfflineSurfacePage, newUnreservedPageId, offlineSurfaceCreate } from "../surface-creation.js";
+import { newUnreservedPageId } from "../page-ids.js";
+import { createOfflineSurfacePage, offlineSurfaceCreate } from "../surface-creation.js";
 import { surfaceDescriptor } from "../surface-store.js";
 import { surfaceReadLimit } from "../surface-reads.js";
 import { recheckRequest } from "../request-credentials.js";

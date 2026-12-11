@@ -1961,6 +1961,7 @@ export const es: Catalogue = {
   "notion.note.relationNotShared": "Relaciones con bases de datos que la integración no puede ver",
   "notion.note.rollup": "Resúmenes que no se pudieron reconstruir",
   "notion.note.rollupFunction": "Resúmenes que muestran los valores en lugar de un cálculo",
+  "notion.note.syncedBlock": "Bloques sincronizados conservados como contenido normal cuando estaba disponible",
   "notion.note.tableRowHeader": "Los encabezados de fila de las tablas son celdas normales",
   "notion.note.table_of_contents": "Los índices se omiten",
   "notion.note.toggle": "Los desplegables se muestran abiertos",

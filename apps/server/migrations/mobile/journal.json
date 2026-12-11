@@ -30,5 +30,6 @@
   "0030_s17_operator_admission",
   "0031_s18_library_device_api",
   "0032_s19_page_commands",
-  "0033_s20_task_commands"
+  "0033_s20_task_commands",
+  "0034_s19_retired_page_ids"
 ]

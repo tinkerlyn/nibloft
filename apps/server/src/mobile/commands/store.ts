@@ -212,9 +212,9 @@ function applyBatch<C extends Command>(
       const retrying = outcome.outcome === "refused" && retryRefusal?.(command, outcome.reason);
       if (outcome.outcome !== "blocked" && !retrying) {
         try {
-          if (capture && outcome.outcome === "applied") return { ...outcome, target: revisions.reissue(outcome.target) };
           if (outcome.outcome === "applied" || outcome.outcome === "conflicted") {
-            return replay?.(tx, actor, command, payloadHash, outcome) ?? outcome;
+            const result = replay?.(tx, actor, command, payloadHash, outcome) ?? outcome;
+            return capture && result.outcome === "applied" ? { ...result, target: revisions.reissue(result.target) } : result;
           }
           return outcome;
         } catch (error) {

@@ -504,6 +504,9 @@ describe("full backups of File pages", () => {
       const live = await makeFile("Scanned", { parentId: database, kind: "row" });
       const trashed = await makeFile("Trashed", { parentId: database, kind: "row", data: Buffer.concat([pdf, Buffer.from("T")]) });
       const doc = await admin.createPage(workspaceId, "A Document");
+      const { id: retired } = await makeFile("Deleted before backup");
+      ok(await admin.delete(pageApi(retired)));
+      ok(await admin.delete(pageApi(retired) + "/permanent"));
       ok(await admin.put(`${pageApi(doc)}/content`, { markdown: "My legacy Document" }));
       const legacy = app.db.select().from(pages).where(eq(pages.id, doc)).get()!;
       ok(await admin.patch(`${databaseApi(database)}/rows/${live.id}`, { values: { [cell]: "Rocks" } }));
@@ -549,6 +552,9 @@ describe("full backups of File pages", () => {
       expect(ok(await restoredAdmin.get(`${readerApi(trashed.attachment.id)}/annotations`)).annotations).toMatchObject([{ comment: "Also backed up" }]);
       expect(ok(await restoredAdmin.get(`${pageApi(doc)}/content`)).markdown).toContain("My legacy Document");
       expect(restoredDb.select().from(pages).where(eq(pages.id, doc)).get()?.contentState).toEqual(legacy.contentState);
+      problem(await restoredAdmin.get(pageApi(retired)), "not_found", 404);
+      expect(() => restoredDb!.$client.prepare("INSERT INTO pages (id, workspace_id) VALUES (?, ?)").run(retired, workspaceId))
+        .toThrow("page_id_unavailable");
       expect(restoredDb.$client.pragma("foreign_key_check")).toEqual([]);
     } finally {
       await restored?.close();

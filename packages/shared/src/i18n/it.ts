@@ -1963,6 +1963,7 @@ export const it: Catalogue = {
   "notion.note.relationNotShared": "Relazioni con database che l'integrazione non può vedere",
   "notion.note.rollup": "Rollup che non è stato possibile ricostruire",
   "notion.note.rollupFunction": "Rollup che mostrano i valori invece di un calcolo",
+  "notion.note.syncedBlock": "Blocchi sincronizzati conservati come contenuto normale, dove disponibile",
   "notion.note.tableRowHeader": "Le intestazioni di riga delle tabelle sono celle normali",
   "notion.note.table_of_contents": "Gli indici vengono esclusi",
   "notion.note.toggle": "Gli elenchi a scomparsa vengono mostrati aperti",

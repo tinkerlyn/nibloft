@@ -225,7 +225,8 @@ for (const seed of [1, 2, 3, 4]) {
     }
 
     const sql = app.db.$client;
-    let hardDeleted: { id: string; row: Record<string, unknown> } | undefined;
+    let hardDeleted: Record<string, unknown> | undefined;
+    let replacement = 0;
     const ops: [string, () => Promise<void> | void][] = [
       ["title", () => void sql.prepare("UPDATE pages SET title = ? WHERE id = ?").run(`t${Math.floor(random() * 4)}`, pick(liveA()))],
       ["number", () => void sql.prepare(`UPDATE pages SET props = json_set(props, '$."a-n"', ?) WHERE id = ?`).run(Math.floor(random() * 5), pick(liveA()))],
@@ -253,19 +254,19 @@ for (const seed of [1, 2, 3, 4]) {
         () => {
           if (hardDeleted) return;
           const id = pick(liveA());
-          hardDeleted = { id, row: sql.prepare("SELECT * FROM pages WHERE id = ?").get(id) as Record<string, unknown> };
+          hardDeleted = sql.prepare("SELECT * FROM pages WHERE id = ?").get(id) as Record<string, unknown>;
           sql.prepare("DELETE FROM pages WHERE id = ?").run(id);
         },
       ],
       [
-        "recreate",
+        "replace-deleted-row",
         () => {
           if (!hardDeleted) return;
-          const { row } = hardDeleted;
+          const row: Record<string, unknown> = { ...hardDeleted, id: `replacement-${replacement++}`, title: "Replacement" };
           const cols = Object.keys(row);
           sql
             .prepare(`INSERT INTO pages (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`)
-            .run(...cols.map((c) => (c === "title" ? "recreated" : row[c])));
+            .run(...cols.map((c) => row[c]));
           hardDeleted = undefined;
         },
       ],

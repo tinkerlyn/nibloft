@@ -1965,6 +1965,7 @@ export const de: Catalogue = {
   "notion.note.relationNotShared": "Verknüpfungen zu Datenbanken, die die Integration nicht sieht",
   "notion.note.rollup": "Rollups, die nicht nachgebaut werden konnten",
   "notion.note.rollupFunction": "Rollups, die die Werte statt einer Berechnung zeigen",
+  "notion.note.syncedBlock": "Synchronisierte Blöcke als gewöhnlicher Inhalt übernommen, soweit verfügbar",
   "notion.note.tableRowHeader": "Zeilenköpfe von Tabellen sind normale Zellen",
   "notion.note.table_of_contents": "Inhaltsverzeichnisse werden ausgelassen",
   "notion.note.toggle": "Aufklappbare Blöcke werden geöffnet angezeigt",

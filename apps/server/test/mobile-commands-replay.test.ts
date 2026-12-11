@@ -280,7 +280,7 @@ describe("client-supplied ids", () => {
     expect(titleOf(newRow)).toBe("New row");
   });
 
-  it("I2: queued renames and moves cannot edit a replacement page", async () => {
+  it("I2: queued renames and moves cannot edit a replacement page from before IDs were reserved", async () => {
     const id = randomUUID();
     expect((await outcomes([make("page.create", { id, workspaceId, parentId: null, title: "Original", linkInParent: false })]))[0]).toMatchObject({
       outcome: "applied",
@@ -288,6 +288,7 @@ describe("client-supplied ids", () => {
     const old = await revise(id); // device A reads it
     ok(await admin.delete(`/api/pages/${id}`));
     ok(await admin.delete(`/api/pages/${id}/permanent`));
+    app.db.$client.prepare("DELETE FROM surface_retired_pages WHERE id = ?").run(id); // Model legacy data that already reused this ID.
     const otherDevice = await signInDevice(anon, admin);
     const recreate = make("page.create", { id, workspaceId, parentId: null, title: "Unrelated new page", linkInParent: false });
     expect((await outcomes([recreate], otherDevice))[0]).toMatchObject({ outcome: "applied" });
@@ -362,7 +363,7 @@ it("accepts maximum clock skew and refuses the very next millisecond", () => {
   expect(store.execute(batch, authorize, now + 1).result.outcomes).toMatchObject([{ outcome: "applied" }, { outcome: "applied" }]);
 });
 
-it("refuses cell edits on a row re-created with an earlier revision's ID", async () => {
+it("refuses cell edits on a row that reused an earlier revision's ID before IDs were reserved", async () => {
   const db = await database();
   const id = randomUUID();
   const create = (title: string) => make("row.create", { id, databaseId: db.id, title, values: { [db.text]: title } });
@@ -370,6 +371,7 @@ it("refuses cell edits on a row re-created with an earlier revision's ID", async
   const old = await revise(id);
   ok(await admin.delete(`/api/pages/${id}`));
   ok(await admin.delete(`/api/pages/${id}/permanent`));
+  app.db.$client.prepare("DELETE FROM surface_retired_pages WHERE id = ?").run(id);
   expect(await outcomes([create("Replacement")])).toMatchObject([{ outcome: "applied" }]);
   const field = `p:${db.text}`;
   const edit = make("row.setCells", { id, databaseId: db.id, values: { [db.text]: "wrong row" } }, { [field]: old.fields[field]!.revision });
