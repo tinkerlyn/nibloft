@@ -40,6 +40,9 @@ export async function fullBackupZip(app: FastifyInstance) {
     try {
       copy.pragma("synchronous = FULL");
       markMobileBackupForRestore(copy);
+      // A database restore requires fresh push consent. Erase leases, grants and handles from the copied pages.
+      copy.pragma("secure_delete = ON");
+      copy.exec("DELETE FROM mobile_push_events; DELETE FROM mobile_push_installations; DELETE FROM mobile_push_sender;");
       copy.pragma("wal_checkpoint(TRUNCATE)");
     } finally {
       copy.close();

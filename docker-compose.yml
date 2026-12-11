@@ -18,6 +18,7 @@ services:
       APP_URL: "${APP_URL:-http://localhost:3000}"
       # Random string of at least 16 characters, generated once and kept. Required: Docker refuses to start without it.
       APP_SECRET: "${APP_SECRET:?Set APP_SECRET in a .env file next to docker-compose.yml (see .env.example)}"
+      MOBILE_PUSH_RELAY_ORIGIN: "${MOBILE_PUSH_RELAY_ORIGIN:-}"
       TZ: "${TZ:-Europe/Paris}"
     volumes:
       # All data (nibloft.db database, attached files) in a named Docker volume.

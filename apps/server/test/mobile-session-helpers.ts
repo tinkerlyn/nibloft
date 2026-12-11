@@ -24,8 +24,8 @@ export const approval = {
 export type TokenPair = { access_token: string; refresh_token: string; token_type: string; expires_in: number };
 export const bearer = (access: string) => ({ authorization: `Bearer ${access}` });
 
-export async function approveDevice(browser: Client, data: Partial<typeof approval> = {}) {
-  const res = await browser.post(PATH + "/authorize", { ...approval, ...data }, { origin: ORIGIN });
+export async function approveDevice(browser: Client, data: Partial<typeof approval> = {}, origin = ORIGIN) {
+  const res = await browser.post(PATH + "/authorize", { ...approval, ...data }, { origin });
   expect(res.statusCode, res.body).toBe(200);
   expect(res.headers["cache-control"]).toBe("no-store");
   return new URL(res.json().redirectUrl);
@@ -36,8 +36,8 @@ export function exchangeDevice(anon: Client, code: string | null, extra: Record<
   return anon.post("/api/oauth/token", body);
 }
 
-export async function signInDevice(anon: Client, browser: Client, data: Partial<typeof approval> = {}): Promise<TokenPair> {
-  const callback = await approveDevice(browser, data);
+export async function signInDevice(anon: Client, browser: Client, data: Partial<typeof approval> = {}, origin = ORIGIN): Promise<TokenPair> {
+  const callback = await approveDevice(browser, data, origin);
   const response = await exchangeDevice(anon, callback.searchParams.get("code"), { redirect_uri: data.redirectUri ?? REDIRECT });
   expect(response.statusCode, response.body).toBe(200);
   expect(response.headers["cache-control"]).toBe("no-store");

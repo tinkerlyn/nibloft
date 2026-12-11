@@ -8,6 +8,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { pages, pushSubscriptions, reminders } from "./db/schema.js";
 import { prosemirrorToText, type ProseMirrorNode } from "./collab.js";
 import { getPageRole } from "./permissions.js";
+import type { MobilePush } from "./mobile/push/service.js";
 import { personalEventRecipients } from "./mobile/personal/recipients.js";
 
 interface Found {
@@ -160,6 +161,7 @@ export function createNotifier(
     appUrl: string;
     log: { warn: (o: unknown, msg: string) => void };
     send?: PushSender;
+    mobilePush?: Pick<MobilePush, "configured" | "enqueueReminder">;
     /** Also e-mails the notification, when it has a kind (in the background). */
     email?: (userId: string, kind: EmailKind, payload: { title: string; body: string; url: string }) => void;
   },
@@ -200,9 +202,30 @@ export function createNotifier(
         .where(and(lte(reminders.remindAt, now), isNull(reminders.notifiedAt), isNull(reminders.dismissedAt)))
         .all();
       for (const { r, title, icon } of due) {
-        db.update(reminders).set({ notifiedAt: now }).where(eq(reminders.id, r.id)).run();
-        if (now.getTime() - r.remindAt.getTime() > TOO_LATE || !personalEventRecipients(db, { kind: "reminder", userId: r.userId, pageId: r.pageId }).size)
-          continue;
+        const markDue = (tx: DbLike) => {
+          const marked = tx
+            .update(reminders)
+            .set({ notifiedAt: now })
+            .where(and(eq(reminders.id, r.id), isNull(reminders.notifiedAt)))
+            .run();
+          if (!marked.changes) return false;
+          return (
+            now.getTime() - r.remindAt.getTime() <= TOO_LATE && personalEventRecipients(tx, { kind: "reminder", userId: r.userId, pageId: r.pageId }).size > 0
+          );
+        };
+        const mobilePush = opts.mobilePush;
+        const eligible = mobilePush?.configured()
+          ? db.transaction((tx) => {
+              if (!markDue(tx)) return false;
+              try {
+                mobilePush.enqueueReminder(tx, r, now);
+              } catch {
+                opts.log.warn({}, "Could not enqueue a native reminder.");
+              }
+              return true;
+            })
+          : markDue(db);
+        if (!eligible) continue;
         await push(
           r.userId,
           { title: `${icon ? `${icon} ` : ""}${title || appName()}`, body: r.text || r.date.replace("T", " "), url: `/page/${r.pageId}`, tag: r.id },

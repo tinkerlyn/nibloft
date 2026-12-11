@@ -30,6 +30,8 @@ import type { UserRow } from "./users.js";
 import { setupRoutes } from "./routes/setup.js";
 import { desktopRoutes } from "./routes/desktop.js";
 import { mobileRoutes } from "./mobile/index.js";
+import { createMobilePush, type MobilePush } from "./mobile/push/service.js";
+import type { RelayTransport } from "./mobile/push/relay.js";
 import { syncRoutes } from "./routes/sync.js";
 import { authRoutes } from "./routes/auth.js";
 import { groupAdminRoutes, groupRoutes } from "./routes/groups.js";
@@ -104,6 +106,7 @@ declare module "fastify" {
     plugins: PluginManager;
     extractor: Extractor;
     notifier: Notifier;
+    mobilePush: MobilePush;
     automations: Automations;
     recurrences: Recurrences;
     backups: Backups;
@@ -225,6 +228,7 @@ export async function buildApp(opts: {
   config: Config;
   logger?: FastifyServerOptions["logger"];
   pushSender?: PushSender;
+  mobilePushTransport?: RelayTransport;
   mailSender?: MailSender;
   /** Stand-ins of the photo libraries, in tests. */
   coverEndpoints?: Partial<CoverEndpoints>;
@@ -236,7 +240,7 @@ export async function buildApp(opts: {
       disableRequestLogging: (req) => {
         const path = decodedPath(req.url);
         const invitationLink = /^\/(?:invite|api\/invitations)\/[^/]+(?:\/accept)?\/?$/.test(path);
-        return invitationLink || stepUpRequestHasFlow(path, req.url) || (!!opts.config.desktop && path === "/api/desktop/session");
+        return path.startsWith("/api/mobile/v1/push/") || invitationLink || stepUpRequestHasFlow(path, req.url) || (!!opts.config.desktop && path === "/api/desktop/session");
       },
     }),
     trustProxy: opts.config.trustProxy ?? DEFAULT_TRUST_PROXY,
@@ -292,11 +296,16 @@ export async function buildApp(opts: {
   app.addHook("onReady", async () => updates.start());
   app.addHook("onClose", async () => updates.stop());
   app.addHook("onClose", async () => mailer.idle());
+  const mobilePush = createMobilePush(opts.db, opts.config, app.log, opts.mobilePushTransport);
+  app.decorate("mobilePush", mobilePush);
+  app.addHook("onReady", () => mobilePush.start());
+  app.addHook("onClose", () => mobilePush.stop());
   const notifier = createNotifier(opts.db, {
     dataDir: opts.config.dataDir,
     appUrl: opts.config.appUrl,
     log: app.log,
     send: opts.pushSender,
+    mobilePush,
     email: mailer.notifyLater,
   });
   app.decorate("notifier", notifier);
@@ -337,6 +346,7 @@ export async function buildApp(opts: {
   const cspEnabled = opts.config.contentSecurityPolicy !== false;
   if (!cspEnabled) app.log.warn("CONTENT_SECURITY_POLICY=off disables the interface's resource restrictions. Use it only for temporary debugging.");
   app.addHook("onRequest", async (req, reply) => {
+    if (req.routeOptions.url?.startsWith("/api/mobile/v1/push/")) reply.header("cache-control", "no-store");
     // Browsers: don't guess types, don't show Nibloft inside another site (clickjacking), don't tell other sites
     // which page a link was followed from (public links hold their secret in the address), stay on HTTPS.
     reply.header("x-content-type-options", "nosniff").header("referrer-policy", "same-origin");
@@ -477,7 +487,8 @@ export async function buildApp(opts: {
     if (statusCode && statusCode < 500) {
       return reply.status(statusCode).send({ error: "request_error", message });
     }
-    req.log.error(err);
+    if (req.routeOptions.url?.startsWith("/api/mobile/v1/push/")) req.log.error("Native push request failed.");
+    else req.log.error(err);
     return reply.status(500).send({ error: "internal", message: withLocale(requestLocale(req), () => t("error.internal")) });
   });
 

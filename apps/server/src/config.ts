@@ -51,6 +51,7 @@ export interface Config {
   sessionHintCookieDomain?: string | null;
   mobileOAuthRedirectUris?: string[];
   mobileOAuthAllowCustomScheme?: boolean;
+  mobilePushRelayOrigin?: string;
 }
 
 /** The source code linked from the interface when SOURCE_CODE_URL isn't set. */
@@ -111,6 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // Left unset without the variable, so the server can tell an operator's list from the built-in one.
     mobileOAuthRedirectUris: env.MOBILE_OAUTH_REDIRECT_URIS === undefined ? undefined : mobileRedirectsFromEnv(env.MOBILE_OAUTH_REDIRECT_URIS),
     mobileOAuthAllowCustomScheme: env.MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME === "true",
+    mobilePushRelayOrigin: pushRelayOrigin(env.MOBILE_PUSH_RELAY_ORIGIN),
     sessionHintCookieDomain: sessionHintCookieDomain(env.SESSION_HINT_COOKIE_DOMAIN, appUrl),
   };
 }
@@ -142,4 +144,17 @@ function desktopConfig(env: NodeJS.ProcessEnv): Config["desktop"] {
   if (!token) return null;
   if (token.length < 32) throw new Error("NIBLOFT_DESKTOP_TOKEN must be at least 32 characters long.");
   return { token, userName: env.NIBLOFT_DESKTOP_USER?.trim() || "Nibloft" };
+}
+
+function pushRelayOrigin(value: string | undefined) {
+  const configured = value?.trim().replace(/\/$/, "");
+  if (!configured) return undefined;
+  if (/^https:\/\/[^\s/?#@\\]+$/.test(configured)) {
+    try {
+      return new URL(configured).origin;
+    } catch {
+      // Report only the setting name.
+    }
+  }
+  throw new Error("MOBILE_PUSH_RELAY_ORIGIN must be an HTTPS origin without a path, credentials, query or fragment.");
 }

@@ -10,6 +10,7 @@ COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY packages/shared/package.json packages/shared/
 COPY packages/surface/package.json packages/surface/
+COPY packages/mobile-push-contract/package.json packages/mobile-push-contract/
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build \

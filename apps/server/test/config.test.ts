@@ -27,6 +27,22 @@ describe("configuration", () => {
     expect(loadConfig({}).host).toBe("0.0.0.0");
   });
 
+  it("accepts only a bare HTTPS origin for the push relay (MOBILE_PUSH_RELAY_ORIGIN)", () => {
+    expect(loadConfig({}).mobilePushRelayOrigin).toBeUndefined();
+    expect(loadConfig({ MOBILE_PUSH_RELAY_ORIGIN: " https://relay.example.test/ " }).mobilePushRelayOrigin).toBe("https://relay.example.test");
+    // Device capabilities travel to this origin, so plain HTTP and anything beyond an origin are refused.
+    for (const value of [
+      "http://relay.example.test",
+      "https://relay.example.test/path",
+      "https://user@relay.example.test",
+      "https://relay.example.test?x=1",
+      "https://relay.example.test#x",
+      "relay.example.test",
+    ]) {
+      expect(() => loadConfig({ MOBILE_PUSH_RELAY_ORIGIN: value }), value).toThrow("MOBILE_PUSH_RELAY_ORIGIN must be an HTTPS origin");
+    }
+  });
+
   it("links to the source code (SOURCE_CODE_URL)", () => {
     expect(loadConfig({}).sourceCodeUrl).toBe("https://github.com/tinkerlyn/nibloft");
     expect(loadConfig({ SOURCE_CODE_URL: " https://git.example.com/nibloft " }).sourceCodeUrl).toBe("https://git.example.com/nibloft");

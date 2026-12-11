@@ -15,6 +15,7 @@ await build({
   alias: {
     "@nibloft/shared/server/database-evaluation": "../../packages/shared/src/database-evaluation-server.ts",
     "@nibloft/shared": "../../packages/shared/src/index.ts",
+    "@nibloft/mobile-push-contract": "../../packages/mobile-push-contract/src/index.ts",
     "@nibloft/surface": "../../packages/surface/src/index.ts",
   },
   banner: {

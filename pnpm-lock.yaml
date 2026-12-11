@@ -156,6 +156,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
+      '@nibloft/mobile-push-contract':
+        specifier: workspace:*
+        version: link:../../packages/mobile-push-contract
       '@nibloft/shared':
         specifier: workspace:*
         version: link:../../packages/shared

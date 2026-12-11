@@ -42,7 +42,7 @@ export const mobileOperationsSchema = z.object({
     })
     .optional(),
   accountAdmin: z.object({ preferences: flag, deletion: flag, security: flag, administration: flag }).optional(),
-  push: z.object({ registration: flag }).optional(),
+  push: z.object({ registration: flag, contractVersion: version.optional(), relayOrigin: mobileIssuerSchema.optional() }).optional(),
 });
 
 export const mobileContractRangeSchema = z

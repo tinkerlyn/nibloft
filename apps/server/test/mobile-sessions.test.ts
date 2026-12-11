@@ -14,6 +14,7 @@ import { sharingPublicRoutes } from "../src/mobile/parity/sharing/inventory.js";
 import { s256 } from "../src/oauth.js";
 import { getPageRole, getWorkspaceRole } from "../src/permissions.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { pushInventory } from "./mobile-push-inventory.js";
 import { newSurfaceRoutes } from "./fixtures/mobile-surfaces.js";
 import { approval, approveDevice, bearer, exchangeDevice, ORIGIN, PATH, REDIRECT, signInDevice, VERIFIER, type TokenPair } from "./mobile-session-helpers.js";
 import { startFakeOidc } from "./oidc-fake.js";
@@ -641,6 +642,7 @@ describe("device principal and session revocation", () => {
       ["POST /api/mobile/v1/catalog/changes", 400],
     ]);
     for (const { key, url } of newSurfaceRoutes) allowed.set(key, url.includes("/:id/") ? 404 : 400);
+    for (const { key, method } of pushInventory) allowed.set(key, method === "GET" ? 200 : 400);
     const admitted = new Set([...admittedAccountAdmin.map(({ key }) => key), ...admittedSharing.map(({ key }) => key), ...admittedContent]);
     const routes = new Map(registeredRoutes.map((entry) => [`${entry.method} ${entry.url}`, entry]));
     expect(routes.size).toBeGreaterThan(200);
