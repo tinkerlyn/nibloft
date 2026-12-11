@@ -75,7 +75,7 @@ function nativeRequest<T>({ signal, timeoutMs }: WireRequest, send: (id: string)
   });
 }
 
-const transport: WireTransport = (request) => {
+export const nativeWireTransport: WireTransport = (request) => {
   const { url, method, headers, body, timeoutMs, maxResponseBytes } = request;
   return nativeRequest<WireResponse>(request, (id) => connectionKeychain.request(id, url, method, headers, body ?? null, timeoutMs, maxResponseBytes));
 };
@@ -102,7 +102,7 @@ export const nativeConnectionCrypto = {
 export const createNativeConnection = () =>
   new ConnectionClient({
     vault,
-    transport,
+    transport: nativeWireTransport,
     assetTransport,
     withLock: async (key, operation) => {
       const lease = await stored(() => connectionKeychain.acquireLock(key));

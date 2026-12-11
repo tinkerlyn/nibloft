@@ -7,6 +7,7 @@ import { connection, onConnectionPathChanged, partitionId } from "../connection/
 import { accountKey, isReauthentication, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
 import { expoReplicaFiles, replicaStorage } from "../storage/expo";
 import { child } from "../storage/layout";
+import { retireAccountNotifications } from "../notifications/cleanup";
 import { Queue } from "../storage/transaction";
 import { SyncEngine } from "./engine";
 import { pendingSyncWork } from "./outbox";
@@ -104,6 +105,7 @@ async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryR
   const recovery = await slot.recovery;
   const replica = slot.engine || isReauthentication(reason) ? await replicaStorage.open(replicaIdentity(identity)) : undefined;
   await recovery.begin(reason, replica);
+  await retireAccountNotifications(identity);
 }
 
 connection.configureAccountRecovery(beginRecovery);

@@ -55,6 +55,9 @@ importers:
       '@nibloft/document-model':
         specifier: workspace:*
         version: link:../../packages/document-model
+      '@nibloft/mobile-push-contract':
+        specifier: workspace:*
+        version: link:../../packages/mobile-push-contract
       '@nibloft/shared':
         specifier: workspace:*
         version: link:../../packages/shared

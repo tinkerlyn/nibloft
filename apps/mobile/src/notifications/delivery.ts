@@ -1,0 +1,239 @@
+import { Queue } from "../storage/transaction";
+import type { DeliveredNotification } from "../../modules/notifications";
+import { apnsAlertPayloadSchema, parsePushBody, type PushAlertKind } from "./contract";
+import { readPending, readResolved, type Destination, type PendingEvent, type PushRequest } from "./protocol";
+
+const prefix = "nibloft-push:";
+const maxReminders = 63;
+const historySeconds = 86400;
+// A remote hint gets its own window. Foreground-only reconciliation uses server time.
+const alertWindow = 240;
+const clockTolerance = 15;
+const handleWriteGrace = 30;
+const deliveryQueue = new Queue();
+
+export type LocalAlert = { title: string; body: string };
+export type AlertCenter = {
+  schedule(
+    id: string,
+    title: string,
+    body: string,
+    due: number | null,
+    target: string | null,
+    installationId?: string,
+    handles?: string[],
+  ): Promise<void | boolean>;
+  associate?(installationId: string, handles: string[]): Promise<void>;
+  scheduled(): Promise<string[]>;
+  delivered(): Promise<DeliveredNotification[]>;
+  removeScheduled(ids: string[]): Promise<void>;
+  removeDelivered(ids: string[]): Promise<void>;
+};
+
+export type LocalReminder = { reminderId: string; pageId: string; dueAt: number };
+export type ReminderSource = {
+  read(): Promise<readonly LocalReminder[]>;
+  subscribe(listener: () => void): () => void;
+};
+
+export function eventKey(event: PendingEvent): string {
+  const d = event.destination;
+  if ("reminderId" in d) return "reminder_due:" + d.reminderId;
+  return "commentId" in d ? "comment:" + d.commentId : event.kind + ":" + d.mentionId;
+}
+
+export const alertId = (partition: string, key: string) => prefix + partition + ":" + key;
+export const presentationTarget = (partition: string, pageId: string) => partition + ":" + pageId;
+
+export async function removeAccountAlerts(center: AlertCenter, partition: string, installationId?: string, kinds?: readonly PushAlertKind[]) {
+  const scope = alertId(partition, "");
+  const matches = (id: string) => id.startsWith(scope) && (!kinds || kinds.some((kind) => id.startsWith(alertId(partition, kind + ":"))));
+  const [pending, delivered] = await Promise.all([center.scheduled(), center.delivered()]);
+  await Promise.all([
+    center.removeScheduled(pending.filter(matches)),
+    center.removeDelivered(delivered.filter((item) => matches(item.id) || (!!installationId && item.installationId === installationId)).map(({ id }) => id)),
+  ]);
+}
+
+export async function scheduleReminders(
+  center: AlertCenter,
+  accounts: readonly { partition: string; reminders: readonly LocalReminder[]; copy: LocalAlert; live(): boolean }[],
+  now: number,
+) {
+  const [scheduled, delivered] = await Promise.all([center.scheduled(), center.delivered()]);
+  const scopes = accounts.map(({ partition }) => alertId(partition, "reminder_due:"));
+  const ours = scheduled.filter((id) => scopes.some((scope) => id.startsWith(scope)));
+  const capacity = Math.max(0, maxReminders - (scheduled.length - ours.length));
+  const existing = new Set(delivered.map(({ id }) => id));
+  const entries = accounts.flatMap((account) =>
+    account.live()
+      ? account.reminders.flatMap((reminder) => {
+          const id = alertId(account.partition, "reminder_due:" + reminder.reminderId);
+          return Number.isSafeInteger(reminder.dueAt) && reminder.dueAt > now && !existing.has(id) ? [{ account, reminder, id }] : [];
+        })
+      : [],
+  );
+  entries.sort((a, b) => a.reminder.dueAt - b.reminder.dueAt || (a.id < b.id ? -1 : 1));
+  const selected = [...new Map(entries.map((entry) => [entry.id, entry])).values()].slice(0, capacity);
+  const desired = new Set(selected.map(({ id }) => id));
+  await center.removeScheduled(ours.filter((id) => !desired.has(id)));
+  for (const { account, reminder, id } of selected) {
+    if (!account.live()) continue;
+    await center.schedule(id, account.copy.title, account.copy.body, reminder.dueAt, presentationTarget(account.partition, reminder.pageId));
+  }
+}
+
+export type DeliveryAccount = {
+  partition: string;
+  installationId: string;
+  categories: readonly PushAlertKind[];
+  server: PushRequest;
+  live(): boolean;
+  copy(event: PendingEvent): Promise<LocalAlert>;
+  seen(key: string, now: number): Promise<boolean>;
+  claim(key: string, expiresAt: number, now: number): Promise<boolean>;
+};
+
+type PendingSnapshot = { events: PendingEvent[]; serverTime?: number; fetchedAt: number };
+export type RemoteReceipt = { receivedAt: number; presented: boolean };
+
+export async function fetchPending(account: DeliveryAccount): Promise<PendingSnapshot | undefined> {
+  if (!account.live()) return;
+  const reply = await account.server("POST", "/pending", JSON.stringify({ installationId: account.installationId }));
+  if (reply.status !== 200 || !account.live()) return;
+  const events = readPending(reply.body);
+  if (!events) return;
+  const time = Math.floor(Date.parse(reply.headers.date ?? "") / 1000);
+  return {
+    events: events.filter(({ kind }) => account.categories.includes(kind)),
+    serverTime: Number.isSafeInteger(time) ? time : undefined,
+    fetchedAt: Math.floor(Date.now() / 1000),
+  };
+}
+
+export async function listPending(account: DeliveryAccount) {
+  return (await fetchPending(account))?.events ?? [];
+}
+
+type Reconciliation = {
+  serverTime?: number;
+  fetchedAt?: number;
+  receipts?: ReadonlyMap<string, RemoteReceipt>;
+  withdraw?: boolean;
+};
+
+function handlesFor(item: DeliveredNotification) {
+  return item.eventHandles ?? (item.eventHandle ? [item.eventHandle] : []);
+}
+
+export function presentPending(
+  center: AlertCenter,
+  account: DeliveryAccount,
+  events: readonly PendingEvent[],
+  now: number,
+  clock = () => now,
+  options: Reconciliation = {},
+) {
+  return deliveryQueue.add(async () => {
+    if (!account.live()) return false;
+    const [scheduled, delivered] = await Promise.all([center.scheduled(), center.delivered()]);
+    if (!account.live()) return false;
+    const existing = new Set(scheduled);
+    const groups = new Map<string, PendingEvent[]>();
+    for (const event of events) {
+      if (!account.categories.includes(event.kind)) continue;
+      const key = eventKey(event);
+      const group = groups.get(key);
+      if (group) group.push(event);
+      else groups.set(key, [event]);
+    }
+    const matches = delivered.filter(({ installationId }) => installationId === account.installationId);
+    const pendingHandles = new Set(events.flatMap(({ eventHandle }) => (eventHandle ? [eventHandle] : [])));
+    const awaitingHandle = [...(options.receipts ?? [])].some(
+      ([handle, receipt]) => receipt.presented && !pendingHandles.has(handle) && now - receipt.receivedAt < handleWriteGrace,
+    );
+    if (options.withdraw) {
+      const currentIds = new Set([...groups.keys()].map((key) => alertId(account.partition, key)));
+      await center.removeDelivered(
+        matches.flatMap((item) => {
+          if (currentIds.has(item.id) || handlesFor(item).some((handle) => pendingHandles.has(handle))) return [];
+          // APNs can arrive ahead of the server writing back its handle.
+          if (item.remote && (!item.deliveredAt || now - item.deliveredAt < handleWriteGrace)) return [];
+          return [item.id];
+        }),
+      );
+    }
+    const deliveredIds = new Set(delivered.map(({ id }) => id));
+    let changed = false;
+    for (const [key, entries] of groups) {
+      if (!account.live()) break;
+      const id = alertId(account.partition, key);
+      const handles = [...new Set(entries.flatMap(({ eventHandle }) => (eventHandle ? [eventHandle] : [])))];
+      const receipts = handles.flatMap((handle) => {
+        const receipt = options.receipts?.get(handle);
+        return receipt ? [receipt] : [];
+      });
+      const hasReceipt = receipts.some(({ presented }) => presented);
+      const shown = matches.filter((item) => handlesFor(item).some((handle) => handles.includes(handle)));
+      if (hasReceipt || shown.length || deliveredIds.has(id)) {
+        if ((hasReceipt || shown.length) && existing.has(id)) await center.removeScheduled([id]);
+        if (!account.live()) break;
+        await account.claim(key, now + historySeconds, now);
+        // Keep a single record if the reply and mention have both reached the system.
+        if (account.live() && shown.length > 1) await center.removeDelivered(shown.slice(1).map((item) => item.id));
+        if (account.live() && handles.length) await center.associate?.(account.installationId, handles);
+        continue;
+      }
+      // The server can expose the event before it attaches the relay's handle.
+      if (existing.has(id) || (!handles.length && awaitingHandle)) continue;
+      const event = entries.find(({ kind }) => kind === "mention") ?? entries[0]!;
+      const liveWindow = () => {
+        const current = clock();
+        if (receipts.length) return receipts.some(({ receivedAt }) => current >= receivedAt - clockTolerance && current < receivedAt + alertWindow);
+        const serverNow = options.serverTime === undefined ? current : options.serverTime + Math.max(0, current - (options.fetchedAt ?? now));
+        return event.occurredAt <= serverNow + clockTolerance && serverNow < event.occurredAt + alertWindow;
+      };
+      if (!liveWindow() || (await account.seen(key, now)) || !account.live()) continue;
+      const content = await account.copy(event);
+      if (!account.live() || !liveWindow()) continue;
+      const posted = await center.schedule(
+        id,
+        content.title,
+        content.body,
+        null,
+        presentationTarget(account.partition, event.destination.pageId),
+        account.installationId,
+        handles,
+      );
+      if (account.live()) {
+        // The native center can decline the add when a system banner won the race.
+        await account.claim(key, now + historySeconds, now);
+        if (account.live() && handles.length) await center.associate?.(account.installationId, handles);
+      }
+      if (!account.live() && posted !== false) {
+        await center.removeScheduled([id]);
+        await center.removeDelivered([id]);
+      } else if (posted !== false) changed = true;
+    }
+    return changed;
+  });
+}
+
+export type TapFailure = "wrongAccount" | "wrongServer" | "sessionEnded" | "missing" | "retry";
+export type TapResult = { destination: Destination } | { failure: TapFailure };
+
+export function readRemoteAlert(payload: string) {
+  const result = parsePushBody(apnsAlertPayloadSchema, payload);
+  return result.success ? result.data : undefined;
+}
+
+export async function resolveTap(account: DeliveryAccount, handle: string, pinnedServer: () => boolean): Promise<TapResult> {
+  if (!pinnedServer()) return { failure: "wrongServer" };
+  if (!account.live()) return { failure: "sessionEnded" };
+  const response = await account.server("POST", "/resolve", JSON.stringify({ installationId: account.installationId, eventHandle: handle }));
+  if (!account.live() || response.status === 401) return { failure: "sessionEnded" };
+  if (!pinnedServer()) return { failure: "wrongServer" };
+  if (response.status !== 200) return { failure: response.status === 404 || response.status === 403 ? "missing" : "retry" };
+  const event = readResolved(response.body);
+  return event?.eventHandle === handle && account.categories.includes(event.kind) ? { destination: event.destination } : { failure: "missing" };
+}

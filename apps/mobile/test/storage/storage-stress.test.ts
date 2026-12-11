@@ -330,6 +330,7 @@ describe("migrations", () => {
       { version: 11, id: 1100, owner: "A02", checksum: "01ae84131920e5d2da8cc94e9ff544579cd2a7576e9a4476411c596ac197cc14" },
       { version: 12, id: 1200, owner: "Personal", checksum: "e13e2e63bacb8cd19977f323184ef08c5e8e980998bcfb680278152a46337791" },
       { version: 13, id: 1300, owner: "Sharing", checksum: "247f0a0d955e4b6c137ba5b1c3d272f80d9b93880beafe8e0aadd865013836da" },
+      { version: 14, id: 900, owner: "Push", checksum: "e039acd91ee7fc5b747a64781cd8ca00152fcd2ca75e541337607f82b640d333" },
     ]);
   });
 

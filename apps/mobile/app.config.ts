@@ -12,6 +12,25 @@ if (associatedDomain && associatedDomain !== "nibloft.com") {
   throw new Error("NIBLOFT_IOS_ASSOCIATED_DOMAINS must be nibloft.com for the installed iPad callback.");
 }
 
+const bundleIdentifier = process.env.NIBLOFT_IOS_BUNDLE_ID || "dev.nibloft.ipad";
+const relayOrigin = process.env.NIBLOFT_PUSH_RELAY_ORIGIN?.trim();
+const topic = process.env.NIBLOFT_PUSH_APNS_TOPIC?.trim();
+const environment = process.env.NIBLOFT_PUSH_APNS_ENVIRONMENT?.trim();
+const push = relayOrigin && topic && environment ? { relayOrigin, topic, environment } : undefined;
+if (relayOrigin || topic || environment) {
+  const origin = relayOrigin && new URL(relayOrigin);
+  if (
+    !push ||
+    !origin ||
+    origin.protocol !== "https:" ||
+    origin.origin !== relayOrigin ||
+    topic !== bundleIdentifier ||
+    (environment !== "sandbox" && environment !== "production")
+  ) {
+    throw new Error("Set a canonical HTTPS NIBLOFT_PUSH_RELAY_ORIGIN, a matching NIBLOFT_PUSH_APNS_TOPIC and a valid NIBLOFT_PUSH_APNS_ENVIRONMENT.");
+  }
+}
+
 export default {
   name: "Nibloft",
   slug: "nibloft",
@@ -21,13 +40,15 @@ export default {
   orientation: "default",
   userInterfaceStyle: "automatic",
   locales: usageStrings,
-  extra: { appSource: buildSource(process.env) },
+  extra: { appSource: buildSource(process.env), ...(push && { push }) },
   ios: {
-    bundleIdentifier: process.env.NIBLOFT_IOS_BUNDLE_ID || "dev.nibloft.ipad",
+    bundleIdentifier,
+    ...(push && { entitlements: { "aps-environment": environment === "sandbox" ? "development" : "production" } }),
     buildNumber: process.env.NIBLOFT_IOS_BUILD_NUMBER || "1",
     ...(appleTeamId ? { appleTeamId } : {}),
     infoPlist: {
       ...usageStrings.en,
+      ...(push && { UIBackgroundModes: ["remote-notification"] }),
       CFBundleLocalizations: Object.keys(usageStrings),
       ITSAppUsesNonExemptEncryption: false,
     },

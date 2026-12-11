@@ -140,6 +140,7 @@ export function SettingsSwitch({
         <SettingsText>{label}</SettingsText>
       </View>
       <Switch
+        hitSlop={8}
         accessibilityLabel={label}
         accessibilityRole="switch"
         accessibilityState={{ checked: value, disabled }}

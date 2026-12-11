@@ -5,7 +5,7 @@ const { dirname, resolve, sep } = require("node:path");
 const { getDefaultConfig } = require("expo/metro-config");
 
 const config = getDefaultConfig(__dirname);
-const workspaceSources = ["shared", "surface"].map((name) => resolve(__dirname, "../../packages", name, "src") + sep);
+const workspaceSources = ["shared", "surface", "mobile-push-contract"].map((name) => resolve(__dirname, "../../packages", name, "src") + sep);
 const resolveRequest = config.resolver.resolveRequest;
 config.resolver.resolveRequest = (context, name, platform) => {
   // Expo can alias built-ins to an empty shim. Reject the original request.

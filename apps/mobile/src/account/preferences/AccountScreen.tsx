@@ -8,6 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { nibloftAbout } from "../../../modules/nibloft-about";
 import { accountKey, connection, ConnectionError, type AccountIdentity } from "../../connection";
 import { record } from "../../connection/errors";
+import { NotificationSettings } from "../../notifications/NotificationSettings";
 import { OfflineSettings } from "../../downloads/OfflineSettings";
 import { colors, layout, space } from "../../design/tokens";
 import { AccountSecurity } from "../../security/AccountSecurity";
@@ -201,6 +202,7 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
         </View>
       )}
       <ProfileSection identity={identity} online={online} onProfile={setProfile} />
+      <NotificationSettings identity={identity} />
       <SettingsGroup title={t("account.appearance")}>
         <Choices
           label={t("account.theme")}

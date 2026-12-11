@@ -22,7 +22,18 @@ import {
 } from "./credentials";
 import { Discovery, oauthMetadata, requireMobileSignIn } from "./discovery";
 import { canRetry, ConnectionError, isTerminal, isUnreachable, record } from "./errors";
-import { abortable, assertActive, controlResponseLimit, defaultTimeoutMs, exchangeHttp, json, responseError, successful, type WireTransport } from "./http";
+import {
+  abortable,
+  assertActive,
+  controlResponseLimit,
+  defaultTimeoutMs,
+  exchangeHttp,
+  json,
+  responseError,
+  successful,
+  type WireResponse,
+  type WireTransport,
+} from "./http";
 import {
   accountKey,
   profileKey,
@@ -61,6 +72,8 @@ export type RequestOptions = {
   maxResponseBytes?: number;
   beforeSend?: () => void;
 };
+
+type InternalRequestOptions = RequestOptions & { pushWire?: { body?: string; signature?: string } };
 
 export type RequestResult<T> = { status: 304; etag?: string; notModified: true } | { status: number; etag?: string; notModified: false; data: T | undefined };
 
@@ -359,6 +372,27 @@ export class ConnectionClient {
     const revision = this.revisions.get(accountKey(account)) ?? 0;
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
+      requestPush: async (method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: string, signature?: string) => {
+        if (
+          !/^\/(?:registration(?:\/(?:prepare|commit))?|pending|resolve)$/.test(path) ||
+          (signature !== undefined && (path !== "/registration/commit" || !/^[A-Za-z0-9_-]{86}$/.test(signature)))
+        ) {
+          throw new ConnectionError("invalid_request");
+        }
+        const result = await this.request<WireResponse>(
+          account,
+          `${mobileApiPrefix}/push${path}`,
+          {
+            method,
+            pushWire: { body, signature },
+            maxResponseBytes: 128 * 1024,
+          },
+          undefined,
+          revision,
+        );
+        if (result.notModified || !result.data) throw new ConnectionError("malformed");
+        return result.data;
+      },
       readAssetChunk: (assetId: string, incarnation: string, start: number, end: number, hash: string, signal?: AbortSignal) => {
         if (
           !/^[A-Za-z0-9-]{1,64}$/.test(assetId) ||
@@ -536,7 +570,7 @@ export class ConnectionClient {
   private async request<T>(
     identity: AccountIdentity,
     path: string,
-    options: RequestOptions = {},
+    options: InternalRequestOptions = {},
     asset?: AssetOperation,
     pinnedRevision?: number,
   ): Promise<RequestResult<T>> {
@@ -566,7 +600,7 @@ export class ConnectionClient {
         credentials = await abortable(this.refresh(identity, profile, credentials, revision), options.signal);
         response = await this.sendWithRetry(profile, key, revision, path, method, credentials.accessToken, options, asset);
       }
-      if (response.status !== 304 && !successful(response.status)) {
+      if (response.status !== 304 && !successful(response.status) && (!options.pushWire || response.status === 401)) {
         const error = responseError(response);
         if (isTerminal(error)) await this.invalidate(identity, key, revision, credentials.accessToken, terminalReason(error));
         if (error.code === "credential_rejected" && (refreshed || this.recentRotation(credentials))) {
@@ -594,6 +628,7 @@ export class ConnectionClient {
       void this.retryPendingRevocations().catch(() => undefined);
     }
     this.setAccountState(key, "online");
+    if (options.pushWire) return { status: response.status, data: response as T, notModified: false };
     const etag = response.headers.etag;
     if (response.status === 304) return { status: 304, etag, notModified: true };
     const data =
@@ -608,7 +643,7 @@ export class ConnectionClient {
     path: string,
     method: string,
     access: string,
-    options: RequestOptions,
+    options: InternalRequestOptions,
     asset?: AssetOperation,
   ) {
     for (let attempt = 0; ; attempt++) {
@@ -617,7 +652,7 @@ export class ConnectionClient {
         const response = await this.send(profile, path, method, access, options, asset);
         this.assertRevision(key, revision);
         if (response.status >= 500) this.revalidateInBackground(profile, true);
-        if (response.status === 429 || response.status >= 500) throw responseError(response);
+        if (!options.pushWire && (response.status === 429 || response.status >= 500)) throw responseError(response);
         return response;
       } catch (error) {
         if (!(error instanceof ConnectionError) || !canRetry(error) || !["GET", "HEAD", "OPTIONS"].includes(method) || attempt >= 2) throw error;
@@ -634,7 +669,7 @@ export class ConnectionClient {
     path: string,
     method: string,
     accessToken: string,
-    options: RequestOptions,
+    options: InternalRequestOptions,
     asset?: AssetOperation,
   ): Promise<AssetResponse> {
     this.assertUsable(profile);
@@ -643,14 +678,16 @@ export class ConnectionClient {
     const headers: Record<string, string> = { accept: "application/json", authorization: `Bearer ${accessToken}` };
     if (options.ifMatch !== undefined) headers["if-match"] = options.ifMatch;
     if (options.ifNoneMatch !== undefined) headers["if-none-match"] = options.ifNoneMatch;
+    const push = path.startsWith(mobileApiPrefix + "/push/") ? options.pushWire : undefined;
     if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
     if (options.generation !== undefined) headers["x-nibloft-generation"] = options.generation;
-    if (options.body !== undefined) headers["content-type"] = "application/json";
+    if (options.body !== undefined || push?.body !== undefined) headers["content-type"] = "application/json";
+    if (push?.signature !== undefined) headers["nibloft-push-signature"] = push.signature;
     const request = {
       url: url.href,
       method,
       headers,
-      body: JSON.stringify(options.body),
+      body: push?.body ?? JSON.stringify(options.body),
       timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
       maxResponseBytes: options.maxResponseBytes,
       signal: options.signal,

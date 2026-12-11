@@ -5,10 +5,15 @@ import { canReadShares, pageShareDestination, supportsSharing } from "../sharing
 import { SharingSheet } from "../sharing/SharingSheet";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, Modal, Share, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { useIsFocused } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { NativeShell, copyShellLink, copyShellText, smokeShellWidth, type NativeShellHandle, type ShellEvent } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { connection } from "../connection/runtime";
+import { notifications } from "../../modules/notifications";
+import { accountKey } from "../connection/types";
+import { presentationTarget } from "../notifications/delivery";
+import { clearNotificationTarget, useNotificationTarget } from "../notifications/navigation";
+import { connection, partitionId } from "../connection/runtime";
 import type { AccountConnection, ServerProfile } from "../connection/types";
 import {
   breakpoints,
@@ -282,6 +287,36 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   const handlers = useRef({ go, openBeside, back, setSidebar, showInspector, swap, focusOther });
+  const notificationTarget = useNotificationTarget();
+  const isFocused = useIsFocused();
+  useEffect(() => {
+    if (
+      !isFocused ||
+      !notificationTarget ||
+      accountKey(notificationTarget.account) !== accountKey(account.identity) ||
+      account.recoveryPending ||
+      account.deletionIntent
+    )
+      return;
+    handlers.current.go({ type: "page", id: notificationTarget.destination.pageId });
+    clearNotificationTarget(notificationTarget);
+  }, [account, isFocused, notificationTarget]);
+  useEffect(() => {
+    if (!notifications || !isFocused) return;
+    let active = true;
+    void partitionId(account.identity)
+      .then((partition) => {
+        if (!active) return;
+        const targets = [main, side].flatMap((target) => (target?.type === "page" ? [presentationTarget(partition, target.id)] : []));
+        return notifications?.setSuppressed(targets);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      void notifications?.setSuppressed([]).catch(() => undefined);
+    };
+  }, [account.identity, isFocused, main, side]);
+
   function swap() {
     if (!side) return;
     setHistory((state) => visit(state, side));
