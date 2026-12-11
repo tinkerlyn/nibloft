@@ -16,7 +16,7 @@ type PageRequest = { incarnation: string; id: string; cursor?: string };
 export type PersonalThread = ReturnType<typeof mobilePersonalCommentPageResult.parse>["threads"][number];
 
 export interface PersonalTransport {
-  support(): { stream: boolean; pages: boolean; comments: boolean; reminders?: boolean; notifications?: boolean };
+  support(): { stream: boolean; pages: boolean; comments: boolean; commentWrites?: boolean; reminders?: boolean; notifications?: boolean };
   snapshot(input: { cursor?: Cursor }, session: string): Promise<MobilePersonalPage>;
   changes(input: { cursor: Cursor; baseline?: string }, session: string): Promise<MobilePersonalPage>;
   heads(input: HeadRequest, session: string): Promise<ReturnType<typeof mobilePersonalCommentHeadsResult.parse>>;
@@ -50,9 +50,11 @@ export function personalTransport(
       for (const [index, outcome] of response.outcomes.entries()) {
         const command = input.commands[index];
         if (
-          command?.type === "comment.reply" &&
+          (command?.type === "comment.reply" || command?.type === "comment.create") &&
           outcome.outcome === "applied" &&
-          (typeof outcome.target.fields.commentId?.value !== "string" || outcome.target.id !== command.payload.id)
+          (typeof outcome.target.fields.commentId?.value !== "string" ||
+            outcome.target.id !== command.payload.id ||
+            (command.type === "comment.create" && outcome.target.fields.commentId.value !== command.payload.commentId))
         ) {
           throw new ConnectionError("malformed");
         }

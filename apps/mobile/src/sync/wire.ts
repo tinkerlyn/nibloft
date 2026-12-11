@@ -41,6 +41,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           stream: !!(operations?.comments || operations?.tasks || operations?.reminders || operations?.notifications),
           pages: !!operations?.commentPages,
           comments: !!operations?.comments,
+          commentWrites: operations?.commentWrites === true && operations.comments === true && operations.commentPages === true,
           reminders: operations?.reminders,
           notifications: operations?.notifications,
         };

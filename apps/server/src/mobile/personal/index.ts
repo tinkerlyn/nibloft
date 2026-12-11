@@ -63,6 +63,7 @@ export const mobileArea: MobileArea = {
           reminders: true,
           comments: true,
           commentPages: true,
+          commentWrites: true,
           notifications: true,
           timer,
           timerSync: timer,

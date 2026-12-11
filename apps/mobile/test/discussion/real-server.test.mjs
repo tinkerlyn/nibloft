@@ -6,7 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import { Client, inviteUser } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
-import { commentParts, projectDiscussion, queueDiscussion } from "../../src/discussion/model";
+import { commentParts, editDraftBody, projectDiscussion, queueDiscussion, seedEditDraft } from "../../src/discussion/model";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { connectionTransport } from "../../src/sync/wire";
@@ -23,7 +23,31 @@ function json(response, status = 200) {
   return response.body ? response.json() : undefined;
 }
 
-async function fixture(role = "commenter") {
+function deviceClient(transport) {
+  let catalog = { profiles: [], accounts: [] };
+  const tokens = new Map();
+  return new ConnectionClient({
+    vault: {
+      loadCatalog: async () => structuredClone(catalog),
+      saveCatalog: async (value) => {
+        catalog = structuredClone(value);
+      },
+      loadRevocations: async () => [],
+      saveRevocations: async () => undefined,
+      read: async (key) => structuredClone(tokens.get(key) ?? null),
+      write: async (key, value) => tokens.set(key, structuredClone(value)),
+      remove: async (key) => tokens.delete(key),
+    },
+    transport,
+    crypto: {
+      randomToken: () => randomBytes(32).toString("base64url"),
+      pkceChallenge: async (value) => createHash("sha256").update(value).digest("base64url"),
+    },
+    clock: () => ({ elapsedMs: performance.now(), wallMs: Date.now(), bootId: "a01" }),
+  });
+}
+
+async function fixture(role = "commenter", { legacyDiscovery = false } = {}) {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const instance = local.instances[0];
@@ -39,70 +63,76 @@ async function fixture(role = "commenter") {
   const browserReply = (body) => browser.post("/api/comments/threads/" + thread.id + "/replies", { body });
   const { thread: otherThread } = json(await browser.post("/api/pages/" + page + "/comments", { body: "A thread with no personal activity" }));
 
-  let catalog = { profiles: [], accounts: [] };
-  const tokens = new Map();
+  let dropRequest = false;
   let dropReply = false;
   const requests = [];
   let overlap;
-  const client = new ConnectionClient({
-    vault: {
-      loadCatalog: async () => structuredClone(catalog),
-      saveCatalog: async (value) => {
-        catalog = structuredClone(value);
-      },
-      loadRevocations: async () => [],
-      saveRevocations: async () => undefined,
-      read: async (key) => structuredClone(tokens.get(key) ?? null),
-      write: async (key, value) => tokens.set(key, structuredClone(value)),
-      remove: async (key) => tokens.delete(key),
-    },
-    transport: async (request) => {
-      const url = new URL(request.url);
-      const isScope = url.pathname.endsWith(mobileApiPrefix + "/personal/commands");
-      if (url.pathname.endsWith(mobileApiPrefix + "/personal/comments/page")) url.searchParams.set("limit", "1");
-      const response = await local.transport({ ...request, url: url.href });
-      if (isScope) {
-        requests.push({ request: request.body, response: JSON.parse(response.body) });
-        if (dropReply) {
-          dropReply = false;
-          throw new ConnectionError("timeout", { delivery: "unknown" });
-        }
-        if (overlap) {
-          const call = overlap;
-          overlap = undefined;
-          await call();
-        }
+  const client = deviceClient(async (request) => {
+    const url = new URL(request.url);
+    const isScope = url.pathname.endsWith(mobileApiPrefix + "/personal/commands");
+    if (isScope && dropRequest) {
+      dropRequest = false;
+      requests.push({ request: request.body, response: null });
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    }
+    if (url.pathname.endsWith(mobileApiPrefix + "/personal/comments/page")) url.searchParams.set("limit", "1");
+    const response = await local.transport({ ...request, url: url.href });
+    if (legacyDiscovery && url.pathname === "/api/mobile/discovery" && response.status === 200) {
+      const descriptor = JSON.parse(response.body);
+      delete descriptor.operations.personal.commentWrites;
+      const { etag: _etag, "content-length": _length, ...headers } = response.headers;
+      return { ...response, headers, body: JSON.stringify(descriptor) };
+    }
+    if (isScope) {
+      requests.push({ request: request.body, response: JSON.parse(response.body) });
+      if (dropReply) {
+        dropReply = false;
+        throw new ConnectionError("timeout", { delivery: "unknown" });
       }
-      return response;
-    },
-    crypto: {
-      randomToken: () => randomBytes(32).toString("base64url"),
-      pkceChallenge: async (value) => createHash("sha256").update(value).digest("base64url"),
-    },
-    clock: () => ({ elapsedMs: performance.now(), wallMs: Date.now(), bootId: "a01" }),
+      if (overlap) {
+        const call = overlap;
+        overlap = undefined;
+        await call();
+      }
+    }
+    return response;
   });
+  async function signIn(device, profile) {
+    const { handle, authorizeUrl } = await device.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+    return device.completeAuthorization(handle, await instance.approve(authorizeUrl, member.cookie));
+  }
   const profile = await client.connectServer(instance.issuer);
-  const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
-  const identity = await client.completeAuthorization(handle, await instance.approve(authorizeUrl, member.cookie));
+  expect(profile.descriptor.operations.personal.commentWrites).toBe(legacyDiscovery ? undefined : true);
+  const identity = await signIn(client, profile);
   const dir = await mkdtemp(join(tmpdir(), "nibloft-discussion-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
-  const manager = new ReplicaManager(nodeSql, nodeFiles(dir));
-  const replica = await manager.open({ canonicalOrigin: identity.issuer, accountId: userId, instanceId: identity.instanceId });
-  cleanup.push(() => replica.close());
+  const key = { canonicalOrigin: identity.issuer, accountId: userId, instanceId: identity.instanceId };
   let now = Date.now();
   const transport = connectionTransport(client, identity);
-  const engine = SyncEngine.open(replica, {
+  const services = {
     transport,
     digest: async (value) => createHash("sha256").update(value).digest(),
     now: () => now,
     randomBytes,
-  });
-  engine.personal.watchPage(page);
+  };
+  let replica, engine;
+  async function reopen() {
+    await replica?.close();
+    replica = undefined;
+    replica = await new ReplicaManager(nodeSql, nodeFiles(dir)).open(key);
+    engine = SyncEngine.open(replica, services);
+    engine.personal.watchPage(page);
+  }
+  cleanup.push(() => replica?.close());
+  await reopen();
   expect(await engine.sync()).toEqual({ phase: "idle" });
 
   async function converged() {
     const web = json(await member.get("/api/pages/" + page + "/comments")).threads;
-    const mobile = (await engine.readDiscussion(page)).threads.map(({ target: _target, ...value }) => value);
+    const mobile = (await engine.readDiscussion(page)).threads.map(({ target: _target, comments, ...value }) => ({
+      ...value,
+      comments: comments.map(({ target: _revision, ...comment }) => comment),
+    }));
     expect(mobile.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(web.toSorted((a, b) => a.id.localeCompare(b.id)));
     return web.find(({ id }) => id === thread.id);
   }
@@ -111,8 +141,13 @@ async function fixture(role = "commenter") {
     browser,
     member,
     transport,
-    engine,
-    replica,
+    reopen,
+    get engine() {
+      return engine;
+    },
+    get replica() {
+      return replica;
+    },
     page,
     thread,
     otherThread,
@@ -122,13 +157,40 @@ async function fixture(role = "commenter") {
     userId,
     body,
     requests,
+    async secondDevice() {
+      const device = deviceClient(local.transport);
+      const account = await signIn(device, await device.connectServer(instance.issuer));
+      const directory = await mkdtemp(join(tmpdir(), "nibloft-discussion-second-"));
+      cleanup.push(() => rm(directory, { recursive: true, force: true }));
+      const secondReplica = await new ReplicaManager(nodeSql, nodeFiles(directory)).open(key);
+      cleanup.push(() => secondReplica.close());
+      const secondEngine = SyncEngine.open(secondReplica, { ...services, transport: connectionTransport(device, account) });
+      secondEngine.personal.watchPage(page);
+      expect(await secondEngine.sync()).toEqual({ phase: "idle" });
+      return {
+        engine: secondEngine,
+        queue: (action, id) => queueDiscussion(secondEngine, page, id, "Luca Rossi", action, userId),
+      };
+    },
     revoke: () => browser.delete("/api/pages/" + page + "/shares/" + userId),
-    queue: (action) => queueDiscussion(engine, page, thread.id, "Luca Rossi", action),
+    queue: (action, id = thread.id) => queueDiscussion(engine, page, id, "Luca Rossi", action, userId),
+    project: async () => projectDiscussion(await engine.readDiscussion(page), userId),
+    async myThread(body = "Original body") {
+      const { thread } = json(await member.post("/api/pages/" + page + "/comments", { body }));
+      await engine.refreshDiscussion(page);
+      return thread;
+    },
+    async webThreads() {
+      return json(await member.get("/api/pages/" + page + "/comments")).threads;
+    },
     advance: () => {
       now += 60_000;
     },
     loseReply: () => {
       dropReply = true;
+    },
+    loseRequest: () => {
+      dropRequest = true;
     },
     beforePull: (call) => {
       overlap = call;
@@ -272,3 +334,566 @@ it("allows a commenter to reply to a locked page like the browser", async () => 
   expect(await f.engine.sync()).toEqual({ phase: "idle" });
   expect((await f.converged()).comments.at(-1).body).toBe("iPad reply on locked page");
 }, 30_000);
+
+it("keeps new comment controls disabled when the descriptor omits comment writes and still sends replies and resolutions", async () => {
+  const f = await fixture("commenter", { legacyDiscovery: true });
+  expect(f.engine.supportsCommentWrites()).toBe(false);
+  await expect(f.queue({ type: "comment.create", body: "Old server" })).rejects.toThrow("unavailable");
+  const thread = await f.myThread();
+  await expect(f.queue({ type: "comment.edit", commentId: thread.comments[0].id, body: "Old server" }, thread.id)).rejects.toThrow("unavailable");
+  await expect(f.queue({ type: "comment.delete", commentId: thread.comments[0].id }, thread.id)).rejects.toThrow("unavailable");
+  await f.queue({ type: "comment.reply", body: "Existing command" });
+  await f.queue({ type: "comment.resolve", resolved: true });
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const resolved = await f.converged();
+  expect(resolved.comments.at(-1).body).toBe("Existing command");
+  expect(resolved.resolvedAt).toBeTruthy();
+});
+
+it.each(["before", "after"])("converges when the browser edits %s the iPad edit reaches the server", async (order) => {
+  const f = await fixture();
+  const thread = await f.myThread();
+  const [{ id: commentId }] = thread.comments;
+  await f.queue({ type: "comment.edit", commentId, body: "Draft from iPad" }, thread.id);
+  const local = (await f.project()).threads.find(({ id }) => id === thread.id).comments[0];
+  expect(local).toMatchObject({ body: "Draft from iPad", pending: true });
+  expect(local.editedAt).not.toBeNull();
+  const browserEdit = async () => json(await f.member.patch("/api/comments/" + commentId, { body: "Browser edit" }));
+  if (order === "before") await browserEdit();
+  else f.beforePull(browserEdit);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  await f.converged();
+  const held = (await f.project()).held;
+  if (order === "before") {
+    expect(held).toMatchObject([{ reason: "conflicted", currentBody: "Browser edit", command: { payload: { body: "Draft from iPad" } } }]);
+    expect(await f.engine.readNotSent()).toMatchObject([{ values: { body: { intent: "Draft from iPad", base: "Original body", current: "Browser edit" } } }]);
+    await browserEdit();
+    json(await f.member.patch("/api/comments/" + commentId, { body: "Changed during review" }));
+    await expect(f.engine.resubmitNotSent(held[0].id, { overwrite: true, expectedBody: "Browser edit" })).rejects.toThrow("changed again");
+    expect((await f.project()).held[0].currentBody).toBe("Changed during review");
+    await f.engine.resubmitNotSent(held[0].id, { overwrite: true, expectedBody: "Changed during review" });
+    expect(await f.engine.sync()).toEqual({ phase: "idle" });
+    expect((await f.webThreads()).find(({ id }) => id === thread.id).comments[0].body).toBe("Draft from iPad");
+    expect((await f.project()).held).toEqual([]);
+  } else {
+    expect(held).toEqual([]);
+    expect((await f.webThreads()).find(({ id }) => id === thread.id).comments[0].body).toBe("Browser edit");
+  }
+});
+
+it("keeps an offline edit available to copy after its comment and thread are deleted in the browser", async () => {
+  const f = await fixture();
+  const thread = await f.myThread();
+  const [{ id: commentId }] = thread.comments;
+  await f.queue({ type: "comment.edit", commentId, body: "Text to recover" }, thread.id);
+  json(await f.member.delete("/api/comments/" + commentId));
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const held = (await f.project()).held;
+  expect(held).toMatchObject([{ reason: "target_deleted", threadId: thread.id, command: { payload: { body: "Text to recover" } } }]);
+  await expect(f.engine.resubmitNotSent(held[0].id)).rejects.toThrow("unavailable");
+  await f.converged();
+  expect(await f.engine.discardNotSent(held[0].id)).toBe(true);
+});
+
+it.each([true, false])("folds a new thread and offline edit, with delete=%s", async (deleted) => {
+  const f = await fixture();
+  const id = await f.queue({ type: "comment.create", body: " First draft " }, "");
+  const first = (await f.project()).threads.find((thread) => thread.id === id).comments[0];
+  expect(first).toMatchObject({ body: "First draft", pending: true, authorId: f.userId });
+  await f.queue({ type: "comment.edit", commentId: first.id, body: "Final draft" }, id);
+  if (deleted) {
+    await f.queue({ type: "comment.resolve", resolved: true }, id);
+    await f.queue({ type: "comment.delete", commentId: first.id }, id);
+  }
+  expect((await f.engine.readDiscussion(f.page)).entries).toHaveLength(deleted ? 0 : 1);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  await f.converged();
+  const created = (await f.webThreads()).find((thread) => thread.id === id);
+  if (deleted) {
+    expect(created).toBeUndefined();
+    expect(f.requests).toEqual([]);
+  } else {
+    const browserThread = await f.myThread("Final draft");
+    expect(Object.keys(created).sort()).toEqual(Object.keys(browserThread).sort());
+    expect(Object.keys(created.comments[0]).sort()).toEqual(Object.keys(browserThread.comments[0]).sort());
+    expect(created).toMatchObject({
+      pageId: f.page,
+      anchor: null,
+      quote: "",
+      resolvedAt: null,
+      resolvedByName: null,
+      comments: [
+        {
+          id: first.id,
+          createdAt: expect.any(String),
+          authorName: "Luca Rossi",
+          authorId: f.userId,
+          authorAvatarUrl: null,
+          body: "Final draft",
+          editedAt: null,
+        },
+      ],
+    });
+    expect(created.comments).toHaveLength(1);
+    expect(f.requests.flatMap(({ request }) => JSON.parse(request).commands).map(({ type }) => type)).toEqual(["comment.create"]);
+  }
+});
+
+it.each(["comment.create", "comment.edit", "comment.delete"])("replays an uncertain %s with the original envelope", async (type) => {
+  const f = await fixture();
+  const thread = type === "comment.create" ? null : await f.myThread();
+  const commentId = thread?.comments[0].id;
+  const action = type === "comment.create" ? { type, body: "New thread" } : type === "comment.edit" ? { type, commentId, body: "Edited" } : { type, commentId };
+  const id = await f.queue(action, thread?.id ?? "");
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  expect((await f.engine.readDiscussion(f.page)).entries).toMatchObject([{ state: "sent", wire_command: { type } }]);
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.requests).toHaveLength(2);
+  expect(f.requests[0].request).toEqual(f.requests[1].request);
+  expect(f.requests[1].response.outcomes[0].outcome).toBe("applied");
+  await f.converged();
+  const result = (await f.webThreads()).find((item) => item.id === (thread?.id ?? id));
+  if (type === "comment.delete") expect(result).toBeUndefined();
+  else expect(result.comments.map(({ body }) => body)).toEqual([action.body]);
+});
+
+it.each(["comment.create", "comment.reply"])("reads a signed comment base after an uncertain %s and chains two edits", async (type) => {
+  const f = await fixture();
+  const result = await f.queue({ type, body: "Original wire text" });
+  const threadId = type === "comment.create" ? result : f.thread.id;
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  const { id: commentId } = (await f.project()).threads.find(({ id }) => id === threadId).comments.at(-1);
+  const first = await f.queue({ type: "comment.edit", commentId, body: "First edit" }, threadId);
+  const second = await f.queue({ type: "comment.edit", commentId, body: "Second edit" }, threadId);
+  const entries = (await f.engine.readDiscussion(f.page)).entries;
+  expect(entries[0]).toMatchObject({ state: "sent", command: { payload: { body: "Original wire text" } } });
+  expect(entries[1]).toMatchObject({ id: first, command: { base: {}, dependsOn: [entries[0].id] } });
+  expect(entries[2]).toMatchObject({ id: second, command: { base: { body: { commandId: first } }, dependsOn: [first] } });
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.requests[1].request).toEqual(f.requests[0].request);
+  const [a, b] = JSON.parse(f.requests[2].request).commands;
+  expect(a.base.body).toMatch(/^\d+\.\d+\.[a-f0-9]{64}\.[a-f0-9]{64}$/);
+  expect(b).toMatchObject({ payload: { id: a.payload.id }, base: { body: { commandId: a.id } }, dependsOn: [a.id] });
+  expect((await f.webThreads()).find(({ id }) => id === threadId).comments.at(-1).body).toBe("Second edit");
+  await f.converged();
+});
+
+it("waits for the server ID when deleting a reply with unknown delivery", async () => {
+  const f = await fixture();
+  const replyId = await f.queue({ type: "comment.reply", body: "Reply with a server-chosen ID" });
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+  await f.queue({ type: "comment.delete", commentId: replyId });
+  const entries = (await f.engine.readDiscussion(f.page)).entries;
+  expect(entries.map(({ state }) => state)).toEqual(["sent", "queued"]);
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const serverId = f.requests[0].response.outcomes[0].target.fields.commentId.value;
+  expect(serverId).not.toBe(replyId);
+  expect(JSON.parse(f.requests[2].request).commands).toMatchObject([{ type: "comment.delete", payload: { id: serverId }, dependsOn: [replyId] }]);
+  expect((await f.converged()).comments).toHaveLength(1);
+});
+
+it("preserves replies when deleting a published first comment and allows an author to edit a resolved thread", async () => {
+  const f = await fixture();
+  const thread = await f.myThread();
+  const [first] = thread.comments;
+  json(await f.browser.post("/api/comments/threads/" + thread.id + "/replies", { body: "Keep me" }));
+  json(await f.browser.post("/api/comments/threads/" + thread.id + "/resolve", { resolved: true }));
+  await f.engine.refreshDiscussion(f.page);
+  const closed = (await f.project()).threads.find(({ id }) => id === thread.id);
+  expect(closed.resolvedAt).toBeTruthy();
+  await expect(f.queue({ type: "comment.delete", commentId: closed.comments[1].id }, thread.id)).rejects.toThrow("unavailable");
+  await f.queue({ type: "comment.edit", commentId: first.id, body: "Edit while resolved" }, thread.id);
+  expect((await f.project()).threads.find(({ id }) => id === thread.id).resolvedAt).toBe(closed.resolvedAt);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  await f.queue({ type: "comment.delete", commentId: first.id }, thread.id);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect((await f.webThreads()).find(({ id }) => id === thread.id)).toMatchObject({ resolvedAt: closed.resolvedAt, comments: [{ body: "Keep me" }] });
+  await f.converged();
+});
+
+it("holds an edit when a browser change arrives before the first signed base of an uncertain create", async () => {
+  const f = await fixture();
+  const id = await f.queue({ type: "comment.create", body: "Original iPad text" });
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+  const [{ id: commentId }] = (await f.project()).threads.find((thread) => thread.id === id).comments;
+  await f.queue({ type: "comment.edit", commentId, body: "Queued iPad edit" }, id);
+  json(await f.member.patch("/api/comments/" + commentId, { body: "Browser edit after create" }));
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.requests).toHaveLength(2);
+  expect((await f.project()).held).toMatchObject([{ reason: "conflicted", currentBody: "Browser edit after create" }]);
+  expect((await f.webThreads()).find((thread) => thread.id === id).comments[0].body).toBe("Browser edit after create");
+});
+
+it("keeps chained edits when the first is refused and does not send its unconfirmed successor", async () => {
+  const f = await fixture();
+  const thread = await f.myThread();
+  const [{ id: commentId }] = thread.comments;
+  await f.queue({ type: "comment.edit", commentId, body: "First draft" }, thread.id);
+  await f.queue({ type: "comment.edit", commentId, body: "Second draft" }, thread.id);
+  json(await f.member.patch("/api/comments/" + commentId, { body: "Server text" }));
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const held = (await f.project()).held;
+  expect(held).toMatchObject([
+    { reason: "conflicted", command: { payload: { body: "First draft" } } },
+    { reason: "dependency_failed", command: { payload: { body: "Second draft" } } },
+  ]);
+  expect((await f.webThreads()).find(({ id }) => id === thread.id).comments[0].body).toBe("Server text");
+});
+
+it("keeps a new thread draft recoverable when comment rights are lost and allows retry after they return", async () => {
+  const f = await fixture();
+  const id = await f.queue({ type: "comment.create", body: "Draft to retry" });
+  json(await f.share("viewer"));
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const held = (await f.project()).held;
+  expect(held).toMatchObject([{ reason: "access_changed", command: { payload: { id, body: "Draft to retry" } } }]);
+  await expect(f.engine.resubmitNotSent(held[0].id)).rejects.toThrow("unavailable");
+  json(await f.share("commenter"));
+  await f.engine.sync();
+  await f.engine.resubmitNotSent(held[0].id);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect((await f.webThreads()).filter((thread) => thread.id === id)).toMatchObject([{ comments: [{ body: "Draft to retry" }] }]);
+});
+
+it("saves an edit begun on a provisional reply after its real identity replaces the projection", async () => {
+  const f = await fixture();
+  const commentId = await f.queue({ type: "comment.reply", body: "Reply while offline" });
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect((await f.engine.readDiscussion(f.page)).entries).toEqual([]);
+  await f.queue({ type: "comment.edit", commentId, expectedBody: "Reply while offline", body: "Edit drafted before sync" });
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect((await f.converged()).comments.at(-1).body).toBe("Edit drafted before sync");
+});
+
+it("holds an open editor's text when a refresh already sees newer server text", async () => {
+  const f = await fixture();
+  const thread = await f.myThread();
+  const [{ id: commentId, body: expectedBody }] = thread.comments;
+  json(await f.member.patch("/api/comments/" + commentId, { body: "Updated while composing" }));
+  await f.engine.refreshDiscussion(f.page);
+  await f.queue({ type: "comment.edit", commentId, expectedBody, body: "Open editor text" }, thread.id);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.requests).toEqual([]);
+  expect((await f.project()).held).toMatchObject([
+    { reason: "conflicted", currentBody: "Updated while composing", command: { payload: { body: "Open editor text" } } },
+  ]);
+});
+
+it("keeps queued replies when the first comment of a new offline thread is deleted", async () => {
+  const f = await fixture();
+  const id = await f.queue({ type: "comment.create", body: "Opening comment" }, "");
+  const first = (await f.project()).threads.find((thread) => thread.id === id).comments[0];
+  await f.queue({ type: "comment.reply", body: "My own reply I still want" }, id);
+  await f.queue({ type: "comment.delete", commentId: first.id }, id);
+  const local = (await f.project()).threads.find((thread) => thread.id === id);
+  expect(local?.comments.map(({ body }) => body)).toEqual(["My own reply I still want"]);
+  const entries = (await f.engine.readDiscussion(f.page)).entries;
+  expect(entries.at(-1)?.command).toMatchObject({ type: "comment.delete", dependsOn: [entries[0].id] });
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const web = (await f.webThreads()).find((thread) => thread.id === id);
+  // The browser leaves the replies of a thread whose first comment was deleted.
+  expect(web?.comments.map(({ body }) => body)).toEqual(["My own reply I still want"]);
+});
+
+it("removes a held edit and its text when its author deletes the comment", async () => {
+  const f = await fixture();
+  const thread = await f.myThread("Secret v1");
+  const [{ id: commentId }] = thread.comments;
+  await f.queue({ type: "comment.edit", commentId, body: "Secret iPad draft" }, thread.id);
+  json(await f.member.patch("/api/comments/" + commentId, { body: "Secret browser v2" }));
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect((await f.project()).held).toMatchObject([{ reason: "conflicted", currentBody: "Secret browser v2" }]);
+  await f.queue({ type: "comment.delete", commentId }, thread.id);
+  expect(await f.engine.readNotSent()).toEqual([]);
+  expect(JSON.stringify(await f.replica.read("SELECT command, receipt, base_values, review_values FROM sync_outbox"))).not.toContain("Secret");
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect((await f.webThreads()).find(({ id }) => id === thread.id)).toBeUndefined();
+  const rows = await f.replica.read("SELECT state, reason, command, receipt, base_values, review_values FROM sync_outbox");
+  expect(await f.engine.readNotSent()).toEqual([]);
+  expect(JSON.stringify(rows)).not.toContain("Secret");
+});
+
+it("replays an offline thread and edited reply exactly once across restarts", async () => {
+  const f = await fixture();
+  const id = await f.queue({ type: "comment.create", body: "v1" }, "");
+  const first = (await f.project()).threads.find((thread) => thread.id === id).comments[0];
+  await f.queue({ type: "comment.edit", commentId: first.id, body: "v2" }, id);
+  const replyId = await f.queue({ type: "comment.reply", body: "r1" }, id);
+  await f.queue({ type: "comment.edit", commentId: replyId, body: "r2" }, id);
+  await f.reopen();
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+  await f.reopen();
+  // after the kill, edit both again while the first send is unconfirmed
+  await f.queue({ type: "comment.edit", commentId: first.id, body: "v3" }, id);
+  const projected = (await f.project()).threads.find((thread) => thread.id === id);
+  const replyLocal = projected.comments.at(-1);
+  await f.queue({ type: "comment.edit", commentId: replyLocal.id, body: "r3" }, id);
+  await f.reopen();
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const web = (await f.webThreads()).filter((thread) => thread.id === id);
+  expect(web).toHaveLength(1);
+  expect(web[0].comments.map(({ body }) => body)).toEqual(["v3", "r3"]);
+  expect((await f.project()).held).toEqual([]);
+  await f.converged();
+});
+
+it("preserves a refused create and its dependents after the page is trashed", async () => {
+  const f = await fixture("editor");
+  const id = await f.queue({ type: "comment.create", body: "On a page about to be trashed" }, "");
+  await f.queue({ type: "comment.reply", body: "Reply on it" }, id);
+  await f.queue({ type: "comment.resolve", resolved: true }, id);
+  json(await f.browser.delete("/api/pages/" + f.page));
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const held = (await f.project()).held.map(({ reason, command }) => ({ type: command.type, reason, body: command.payload.body }));
+  expect(held.map(({ type }) => type).sort()).toEqual(["comment.create", "comment.reply", "comment.resolve"]);
+});
+
+it("settles an offline deletion when the browser already deleted the comment", async () => {
+  const f = await fixture();
+  const thread = await f.myThread("Delete twice");
+  const [{ id: commentId }] = thread.comments;
+  await f.queue({ type: "comment.delete", commentId }, thread.id);
+  json(await f.member.delete("/api/comments/" + commentId));
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const notSent = await f.engine.readNotSent();
+  expect(notSent).toEqual([]);
+});
+
+it("matches browser comment writes on a locked page", async () => {
+  const f = await fixture();
+  const mine = await f.myThread("Before lock");
+  json(await f.browser.patch("/api/pages/" + f.page, { locked: true }));
+  const { thread: browserCreated } = json(await f.member.post("/api/pages/" + f.page + "/comments", { body: "Browser on locked" }));
+  json(await f.member.patch("/api/comments/" + mine.comments[0].id, { body: "Browser edit on locked" }));
+  json(await f.member.delete("/api/comments/" + browserCreated.comments[0].id));
+  await f.engine.sync();
+  const id = await f.queue({ type: "comment.create", body: "iPad on locked" }, "");
+  await f.queue({ type: "comment.edit", commentId: mine.comments[0].id, body: "iPad edit on locked" }, mine.id);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const held = (await f.project()).held.map(({ reason, command }) => ({ type: command.type, reason }));
+  expect(held).toEqual([]);
+  const web = await f.webThreads();
+  const created = web.find((thread) => thread.id === id);
+  expect(created.comments[0].body).toBe("iPad on locked");
+  expect(web.find((thread) => thread.id === mine.id).comments[0].body).toBe("iPad edit on locked");
+  await f.queue({ type: "comment.delete", commentId: created.comments[0].id }, id);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect((await f.webThreads()).some((thread) => thread.id === id)).toBe(false);
+});
+
+it("retries a held edit of a provisional reply after the final ID arrives", async () => {
+  const f = await fixture();
+  const replyId = await f.queue({ type: "comment.reply", body: "Provisional" });
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+  await f.queue({ type: "comment.edit", commentId: replyId, body: "Edit of provisional" });
+  // the page's comment cache goes unavailable while the edit is queued -> the edit is parked
+  const [{ id: editId }] = (await f.engine.readDiscussion(f.page)).entries.filter(({ command }) => command.type === "comment.edit");
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'not_sent', reason = 'comments_unavailable' WHERE id = ?", [editId]);
+  });
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const [held] = (await f.engine.readDiscussion(f.page)).entries.filter(({ command }) => command.type === "comment.edit");
+  const finalId = (await f.converged()).comments.at(-1).id;
+  expect(finalId).not.toBe(replyId);
+  expect(held.command.payload.id).toBe(finalId);
+  await expect(f.engine.resubmitNotSent(editId)).resolves.toBeTruthy();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect((await f.converged()).comments.at(-1)).toMatchObject({ id: finalId, body: "Edit of provisional" });
+});
+
+it("preserves the reviewed body when reopening an editor with a saved draft", async () => {
+  const f = await fixture();
+  const thread = await f.myThread("v1");
+  const [{ id: commentId, body: original }] = thread.comments;
+  const draft = { ...seedEditDraft(undefined, original, new Map()), text: "v1 plus my words" };
+  json(await f.member.patch("/api/comments/" + commentId, { body: "v2 from the browser" }));
+  await f.engine.refreshDiscussion(f.page);
+  const current = (await f.project()).threads.find(({ id }) => id === thread.id).comments[0].body;
+  const reopened = seedEditDraft(draft, current, new Map());
+  await f.queue({ type: "comment.edit", commentId, expectedBody: reopened.expectedBody, body: editDraftBody(reopened) }, thread.id);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const server = (await f.webThreads()).find(({ id }) => id === thread.id).comments[0].body;
+  expect(server).toBe("v2 from the browser");
+  expect((await f.project()).held).toMatchObject([{ reason: "conflicted", command: { payload: { body: draft.text } } }]);
+});
+
+it("deletes after an offline edit even when the browser changed the comment", async () => {
+  const f = await fixture();
+  const thread = await f.myThread("Published");
+  const [{ id: commentId }] = thread.comments;
+  await f.queue({ type: "comment.edit", commentId, body: "Offline edit" }, thread.id);
+  await f.queue({ type: "comment.delete", commentId }, thread.id);
+  expect((await f.engine.readDiscussion(f.page)).entries.map(({ command }) => command)).toEqual([
+    expect.objectContaining({ type: "comment.delete", dependsOn: [] }),
+  ]);
+  expect((await f.project()).threads.some(({ id }) => id === thread.id)).toBe(false);
+  json(await f.member.patch("/api/comments/" + commentId, { body: "Browser edit" }));
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const held = (await f.project()).held.map(({ reason, command }) => ({ type: command.type, reason }));
+  const server = (await f.webThreads()).find(({ id }) => id === thread.id);
+  expect(held).toEqual([]);
+  expect((await f.project()).threads.find(({ id }) => id === thread.id)).toBeUndefined();
+  // The person's last intent was deletion.
+  expect(server).toBeUndefined();
+});
+
+it("keeps an uncertain edit intact until an independent delete succeeds", async () => {
+  const f = await fixture();
+  const thread = await f.myThread("Original");
+  const [{ id: commentId }] = thread.comments;
+  const edit = await f.queue({ type: "comment.edit", commentId, body: "Uncertain edit" }, thread.id);
+  json(await f.member.patch("/api/comments/" + commentId, { body: "Server conflict text" }));
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+  expect(f.requests[0].response.outcomes[0]).toMatchObject({ outcome: "conflicted" });
+  const deletion = await f.queue({ type: "comment.delete", commentId }, thread.id);
+  const queued = (await f.engine.readDiscussion(f.page)).entries;
+  expect(queued).toMatchObject([
+    { id: edit, state: "sent" },
+    { id: deletion, state: "queued", command: { dependsOn: [] } },
+  ]);
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.requests[1].response.outcomes).toMatchObject([{ outcome: "conflicted" }, { outcome: "applied" }]);
+  expect(await f.engine.readNotSent()).toEqual([]);
+  expect((await f.webThreads()).find(({ id }) => id === thread.id)).toBeUndefined();
+});
+
+it("holds an edit waiting for its signed body when the comment disappears", async () => {
+  const f = await fixture();
+  const id = await f.queue({ type: "comment.create", body: "Temporary" }, "");
+  const [{ id: commentId }] = (await f.project()).threads.find((thread) => thread.id === id).comments;
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+  const edit = await f.queue({ type: "comment.edit", commentId, body: "Keep my edit" }, id);
+  json(await f.member.post("/api/comments/threads/" + id + "/replies", { body: "Keep the thread on the server" }));
+  json(await f.member.delete("/api/comments/" + commentId));
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(await f.engine.readNotSent()).toMatchObject([{ reason: "target_deleted", command: { id: edit, payload: { body: "Keep my edit" } } }]);
+  expect(f.requests).toHaveLength(2);
+});
+
+it("replays an uncertain edit with its first bound body revision and wire ID", async () => {
+  const f = await fixture();
+  const id = await f.queue({ type: "comment.create", body: "Before signed base" }, "");
+  const [{ id: commentId }] = (await f.project()).threads.find((thread) => thread.id === id).comments;
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+  await f.queue({ type: "comment.edit", commentId, body: "After signed base" }, id);
+  f.beforePull(() => f.loseReply());
+  f.advance();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+  const firstEdit = f.requests.at(-1);
+  expect(JSON.parse(firstEdit.request).commands).toEqual([expect.objectContaining({ type: "comment.edit", base: { body: expect.any(String) } })]);
+  await f.reopen();
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.requests.at(-1).request).toBe(firstEdit.request);
+  expect((await f.webThreads()).find((thread) => thread.id === id).comments[0].body).toBe("After signed base");
+  expect(await f.engine.readNotSent()).toEqual([]);
+});
+
+async function expectNoReplicaText(replica, text) {
+  const tables = await replica.read("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'");
+  for (const { name } of tables) {
+    const rows = await replica.read('SELECT * FROM "' + name.replaceAll('"', '""') + '"');
+    expect(JSON.stringify(rows, (_key, value) => (value instanceof Uint8Array ? Buffer.from(value).toString("utf8") : value)), name).not.toContain(text);
+  }
+}
+
+it.each(["before delivery", "during dispatch", "from a second iPad"])("erases the pending edit when the same comment is deleted %s", async (order) => {
+  const f = await fixture();
+  const thread = await f.myThread("Deleted-text sentinel original");
+  const [{ id: commentId }] = thread.comments;
+  await f.queue({ type: "comment.edit", commentId, body: "Deleted-text sentinel draft" }, thread.id);
+  const deleteOnThisIPad = () => f.queue({ type: "comment.delete", commentId }, thread.id);
+  if (order === "during dispatch") {
+    json(await f.member.delete("/api/comments/" + commentId));
+    f.beforePull(deleteOnThisIPad);
+  } else {
+    f.loseRequest();
+    expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+    if (order === "from a second iPad") {
+      const second = await f.secondDevice();
+      await second.queue({ type: "comment.delete", commentId }, thread.id);
+      expect(await second.engine.sync()).toEqual({ phase: "idle" });
+      await deleteOnThisIPad();
+    } else {
+      await deleteOnThisIPad();
+      json(await f.member.delete("/api/comments/" + commentId));
+      await f.reopen();
+    }
+    f.advance();
+  }
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.requests.flatMap(({ response }) => response?.outcomes ?? [])).toMatchObject([
+    { outcome: "refused", reason: "target_deleted" },
+    { outcome: "refused", reason: "target_deleted" },
+  ]);
+  expect(await f.engine.readNotSent()).toEqual([]);
+  expect(await f.replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+  expect((await f.webThreads()).find(({ id }) => id === thread.id)).toBeUndefined();
+  await expectNoReplicaText(f.replica, "Deleted-text sentinel");
+});
+
+it("folds a never-dispatched create when its first comment and final queued reply are both deleted", async () => {
+  const f = await fixture();
+  const threadId = await f.queue({ type: "comment.create", body: "Folded-text sentinel opening" }, "");
+  const [{ id: firstId }] = (await f.project()).threads.find(({ id }) => id === threadId).comments;
+  const replyId = await f.queue({ type: "comment.reply", body: "Folded-text sentinel reply" }, threadId);
+  await f.queue({ type: "comment.resolve", resolved: true }, threadId);
+  await f.queue({ type: "comment.delete", commentId: firstId }, threadId);
+  await f.queue({ type: "comment.delete", commentId: replyId }, threadId);
+  expect((await f.engine.readDiscussion(f.page)).entries).toEqual([]);
+  expect((await f.project()).threads.some(({ id }) => id === threadId)).toBe(false);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.requests).toEqual([]);
+  expect((await f.webThreads()).some(({ id }) => id === threadId)).toBe(false);
+  await expectNoReplicaText(f.replica, "Folded-text sentinel");
+});
+
+it("keeps the other queued reply when a locally deleted opening is followed by deleting one reply", async () => {
+  const f = await fixture();
+  const threadId = await f.queue({ type: "comment.create", body: "Opening comment" }, "");
+  const [{ id: firstId }] = (await f.project()).threads.find(({ id }) => id === threadId).comments;
+  const replyId = await f.queue({ type: "comment.reply", body: "Remove this reply" }, threadId);
+  await f.queue({ type: "comment.reply", body: "Keep this reply" }, threadId);
+  await f.queue({ type: "comment.delete", commentId: firstId }, threadId);
+  await f.queue({ type: "comment.delete", commentId: replyId }, threadId);
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  const result = (await f.webThreads()).find(({ id }) => id === threadId);
+  expect(result.comments.map(({ body }) => body)).toEqual(["Keep this reply"]);
+});
+
+it("replays a possibly delivered create and its delete after folding the last queued reply", async () => {
+  const f = await fixture();
+  const threadId = await f.queue({ type: "comment.create", body: "Possibly delivered opening" }, "");
+  const [{ id: firstId }] = (await f.project()).threads.find(({ id }) => id === threadId).comments;
+  f.loseReply();
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+  const replyId = await f.queue({ type: "comment.reply", body: "Remove before sending" }, threadId);
+  await f.queue({ type: "comment.delete", commentId: firstId }, threadId);
+  await f.queue({ type: "comment.delete", commentId: replyId }, threadId);
+  expect((await f.engine.readDiscussion(f.page)).entries).toMatchObject([
+    { state: "sent", command: { type: "comment.create" } },
+    { state: "queued", command: { type: "comment.delete", payload: { id: firstId } } },
+  ]);
+  f.advance();
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(JSON.parse(f.requests[1].request).commands[0]).toEqual(JSON.parse(f.requests[0].request).commands[0]);
+  expect((await f.webThreads()).find(({ id }) => id === threadId)).toBeUndefined();
+  expect(await f.engine.readNotSent()).toEqual([]);
+});

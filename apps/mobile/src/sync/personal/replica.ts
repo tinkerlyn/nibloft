@@ -201,10 +201,18 @@ export class PersonalReplica {
   }
 
   async currentTarget(id: string, pageId: string, context: CommandContext) {
+    const page = await this.currentPage(pageId, context);
+    for (const thread of page?.threads ?? []) {
+      if (thread.id === id) return thread.target ?? undefined;
+      const comment = thread.comments.find((item) => item.id === id);
+      if (comment) return comment.target ?? undefined;
+    }
+  }
+
+  async currentPage(pageId: string, context: CommandContext) {
     if (!this.transport.support().pages) return undefined;
     try {
-      const page = await this.readPage(pageId, context);
-      return page.threads.find((thread) => thread.id === id)?.target ?? undefined;
+      return await this.readPage(pageId, context);
     } catch (error) {
       if (gone(error)) return undefined;
       throw error;
@@ -359,7 +367,10 @@ export class PersonalReplica {
           entry = { first: fragment, comments: new Map() };
           threads.set(fragment.id, entry);
         }
-        for (const comment of fragment.comments) entry.comments.set(comment.id, comment);
+        for (const comment of fragment.comments) {
+          if (comment.target && comment.target.id !== comment.id) throw new ConnectionError("malformed");
+          entry.comments.set(comment.id, comment);
+        }
       }
       if (!page.cursor) break;
       if (!page.threads.length || seen.has(page.cursor)) throw new ConnectionError("malformed");

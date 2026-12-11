@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { queueDiscussion } from "../../src/discussion/model";
+import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
+import { projectDiscussion, queueDiscussion } from "../../src/discussion/model";
 import { apiError, ConnectionError } from "../../src/connection/errors";
 import {
   MOBILE_PERSONAL_FRAME_MAX,
@@ -20,9 +21,17 @@ import { documentEdit } from "../storage/yjs-fixture";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, type CommandDraft, type SyncTransport } from "../../src/sync";
 import { applyChanges, base64url, markReset, readCatalogState, readFrames, replaceCatalog } from "../../src/sync/catalog";
+import { acknowledge, pendingSyncWork, planBatch, restoreRejectedDispatch, type Entry } from "../../src/sync/outbox";
 import type { PageFrame } from "../../src/sync/types";
 import { readDiscussion } from "../../src/sync/personal/discussion";
-import { assertPersonalContext, hasCommentHead, pageUnavailable, readPersonalState, removePersonalPage } from "../../src/sync/personal/store";
+import {
+  assertPersonalContext,
+  hasCommentHead,
+  pageUnavailable,
+  readPersonalState,
+  removePersonalPage,
+  replaceCommentPage,
+} from "../../src/sync/personal/store";
 import { personalTransport, type PersonalThread, type PersonalTransport } from "../../src/sync/personal/wire";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
@@ -73,15 +82,16 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
 });
 
-async function fixture() {
+async function fixture(writes = false) {
   const root = await mkdtemp(join(tmpdir(), "nibloft-personal-"));
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const files = nodeFiles(root);
   let gen = generation;
   let now = Date.now();
   let currentSession = session;
+  const support = { stream: true, pages: true, comments: true, commentWrites: writes };
   const personal = {
-    support: () => ({ stream: true, pages: true, comments: true }),
+    support: (): ReturnType<PersonalTransport["support"]> => support,
     snapshot: vi.fn<PersonalTransport["snapshot"]>().mockResolvedValue(page("initial", [up(event("old", 1))])),
     changes: vi.fn<PersonalTransport["changes"]>().mockResolvedValue(page("same")),
     heads: vi.fn<PersonalTransport["heads"]>().mockImplementation(async ({ incarnation, pages }) => ({
@@ -151,6 +161,7 @@ async function fixture() {
   return {
     personal,
     transport,
+    support,
     open,
     manager,
     failCursor: () => {
@@ -788,7 +799,8 @@ it("dispatches a queued rename, reply and resolve by route and acknowledges all 
   ]);
   expect(await replica.read("SELECT id, target_id FROM sync_command_proofs ORDER BY target_id, id")).toEqual([
     { id: rename, target_id: pageId },
-    ...[reply, resolve].sort().map((id) => ({ id, target_id: "thread" })),
+    { id: reply, target_id: "received" },
+    { id: resolve, target_id: "thread" },
   ]);
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
 });
@@ -1290,4 +1302,580 @@ it("does not refresh an open page while one of its replies may still have reache
   await engine.refreshDiscussion(pageId);
   expect(f.personal.heads).not.toHaveBeenCalled();
   expect(f.personal.page).not.toHaveBeenCalled();
+});
+
+const commentTarget = { id: "one", revision, fields: { body: { revision, value: "one" } } };
+async function writeFixture() {
+  const f = await fixture(true);
+  f.personal.page.mockImplementation(async ({ incarnation, id }) => ({
+    id,
+    incarnation,
+    sequence,
+    cursor: null,
+    threads: [{ ...thread("one"), target: threadTarget, comments: [{ ...comment("one"), target: commentTarget }] }],
+  }));
+  const db = await f.open();
+  db.engine.personal!.watchPage(pageId);
+  await db.engine.sync();
+  return { ...f, ...db };
+}
+
+function discussionWrite(engine: SyncEngine, action: Parameters<typeof queueDiscussion>[4], threadId = "thread") {
+  return queueDiscussion(engine, pageId, threadId, "Ada", action, "author");
+}
+
+it("recovers a locally authored thread and its folded edit after closing and reopening the replica", async () => {
+  const f = await writeFixture();
+  const id = await discussionWrite(f.engine, { type: "comment.create", body: "Original" });
+  const first = projectDiscussion(await f.engine.readDiscussion(pageId), "author").threads.find((thread) => thread.id === id)!.comments[0]!;
+  await discussionWrite(f.engine, { type: "comment.edit", commentId: first.id, body: "Changed offline" }, id);
+  await f.replica.close();
+  const { engine } = await f.open();
+  const cache = await engine.readDiscussion(pageId);
+  expect(cache.entries).toMatchObject([
+    { state: "queued", command: { type: "comment.create", payload: { id, commentId: first.id, body: "Changed offline" } } },
+  ]);
+  expect(projectDiscussion(cache, "author").threads.find(({ id: threadId }) => threadId === id)?.comments).toMatchObject([
+    { pending: true, body: "Changed offline" },
+  ]);
+});
+
+it("folds a queued reply edit and rebinds resolve if that reply is deleted before it was sent", async () => {
+  const f = await writeFixture();
+  const id = await discussionWrite(f.engine, { type: "comment.reply", body: "Original" });
+  await discussionWrite(f.engine, { type: "comment.edit", commentId: id, body: "Edited" });
+  expect((await f.engine.readDiscussion(pageId)).entries).toMatchObject([{ id, command: { payload: { body: "Edited" } } }]);
+  await discussionWrite(f.engine, { type: "comment.resolve", resolved: true });
+  await discussionWrite(f.engine, { type: "comment.delete", commentId: id });
+  expect((await f.engine.readDiscussion(pageId)).entries).toMatchObject([
+    {
+      command: { type: "comment.resolve", base: { resolved: revision }, dependsOn: [] },
+    },
+  ]);
+});
+
+it.each(["sent", "applied", "not_sent", "clock_skew", "queued_with_wire"] as const)("never folds into a %s reply", async (status) => {
+  const f = await writeFixture();
+  const id = await discussionWrite(f.engine, { type: "comment.reply", body: "Wire text" });
+  const state = status === "clock_skew" ? "sent" : status === "queued_with_wire" ? "queued" : status;
+  const reason = status === "clock_skew" ? "clock_skew" : status === "not_sent" ? "no_permission" : null;
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = ?, reason = ?, wire_command = command WHERE id = ?", [state, reason, id]);
+  });
+  const queue = () => discussionWrite(f.engine, { type: "comment.edit", commentId: id, body: "Do not fold" });
+  if (status === "clock_skew" || status === "not_sent") await expect(queue()).rejects.toThrow("unavailable");
+  else await queue();
+  const entries = (await f.engine.readDiscussion(pageId)).entries;
+  expect(entries[0]).toMatchObject({ command: { payload: { body: "Wire text" } }, wire_command: { payload: { body: "Wire text" } } });
+  if (status === "clock_skew" || status === "not_sent") expect(entries).toHaveLength(1);
+  else expect(entries[1]).toMatchObject({ command: { type: "comment.edit", dependsOn: [id] } });
+});
+
+it.each(["viewer", "page gone", "not cached", "generation", "capability"] as const)("holds a queued create when the %s fence changes", async (condition) => {
+  const f = await writeFixture();
+  const threadId = await discussionWrite(f.engine, { type: "comment.create", body: "Recover this draft" });
+  let expected: string;
+  switch (condition) {
+    case "viewer": {
+      const changes = f.transport.changes;
+      f.transport.changes = async (...args) => {
+        const response = await changes(...args);
+        return { ...response, watermark: { ...response.watermark!, frameCount: 2 } };
+      };
+      await includePage(f.replica, { ...writablePage, role: "viewer" });
+      expected = "access_changed";
+      break;
+    }
+    case "page gone":
+      await f.replica.write((tx) => pageUnavailable(tx, pageId));
+      expected = "comment_page_gone";
+      break;
+    case "not cached":
+      await f.replica.write(function* (tx) {
+        yield* tx.run({ table: "personal_comment_pages" }, "DELETE FROM personal_comment_pages WHERE page_id = ?", [pageId]);
+      });
+      expected = "comment_not_cached";
+      break;
+    case "generation":
+      f.generation(nextGeneration);
+      f.personal.snapshot.mockResolvedValueOnce(page("reset", [], false, nextGeneration));
+      await f.replica.write((tx) => markReset(tx, "generation_changed"));
+      expected = "comment_generation_changed";
+      break;
+    case "capability":
+      f.support.commentWrites = false;
+      expected = "comments_unavailable";
+      break;
+  }
+  expect(await f.engine.sync()).toMatchObject({ phase: "idle" });
+  expect(f.personal.commands).not.toHaveBeenCalled();
+  expect(await f.engine.readNotSent()).toMatchObject([{ reason: expected, command: { payload: { id: threadId, body: "Recover this draft" } } }]);
+});
+
+it("rejects compose on an uncached page and rejects malformed, foreign, or missing comment targets", async () => {
+  const f = await writeFixture();
+  await expect(queueDiscussion(f.engine, "uncached", "", "Ada", { type: "comment.create", body: "Text" }, "author")).rejects.toThrow("unavailable");
+  await expect(discussionWrite(f.engine, { type: "comment.create", body: "  " })).rejects.toThrow();
+  await expect(queueDiscussion(f.engine, pageId, "thread", "Visitor", { type: "comment.delete", commentId: "one" }, "stranger")).rejects.toThrow("unavailable");
+  await expect(discussionWrite(f.engine, { type: "comment.edit", commentId: "missing", body: "Text" })).rejects.toThrow("unavailable");
+  expect((await f.engine.readDiscussion(pageId)).entries).toEqual([]);
+  f.personal.page.mockResolvedValueOnce({
+    id: pageId,
+    incarnation: generation,
+    sequence,
+    cursor: null,
+    threads: [{ ...thread("one"), comments: [{ ...comment("one"), target: { ...commentTarget, id: "wrong" } }] }],
+  });
+  await expect(f.engine.personal!.currentTarget("one", pageId, observation)).rejects.toMatchObject({ code: "malformed" });
+});
+
+it.each(["edit", "delete"] as const)("drops stale dispatch decisions when a concurrent fold wins: %s", async (action) => {
+  const f = await writeFixture();
+  const threadId = await discussionWrite(f.engine, { type: "comment.create", body: "Stale plan" });
+  const commentId = projectDiscussion(await f.engine.readDiscussion(pageId), "author").threads.find(({ id }) => id === threadId)!.comments[0]!.id;
+  const readSnapshot = f.replica.readSnapshot.bind(f.replica);
+  vi.spyOn(f.replica, "readSnapshot").mockImplementationOnce(async (read, options) => {
+    const value = await readSnapshot(read, options);
+    await discussionWrite(
+      f.engine,
+      action === "edit" ? { type: "comment.edit", commentId, body: "Fold wins" } : { type: "comment.delete", commentId },
+      threadId,
+    );
+    return value;
+  });
+  const services = { randomBytes, now: f.now };
+  const batch = await planBatch(
+    f.replica,
+    observation,
+    async () => false,
+    new Set(),
+    services,
+    async () => undefined,
+    50,
+    f.personal.support(),
+  );
+  expect(batch.map(({ command }) => command.payload)).toEqual(action === "edit" ? [expect.objectContaining({ body: "Fold wins" })] : []);
+});
+
+it("requires a create receipt to confirm both client-chosen identities", async () => {
+  const request = vi.fn();
+  const wire = personalTransport(request, () => ({ stream: true, pages: true, comments: true }));
+  const command = {
+    type: "comment.create" as const,
+    id: "018ef472-27f0-7000-8000-000000000001",
+    payload: { id: "018ef472-27f0-7000-8000-000000000002", commentId: "018ef472-27f0-7000-8000-000000000003", pageId, body: "New" },
+    base: {},
+    dependsOn: [],
+  };
+  request.mockResolvedValue({
+    incarnation: generation,
+    outcomes: [
+      {
+        id: command.id,
+        outcome: "applied",
+        target: {
+          id: command.payload.id,
+          revision,
+          fields: {
+            commentId: { revision, value: "different-id" },
+          },
+        },
+      },
+    ],
+  });
+  await expect(wire.commands({ incarnation: generation, commands: [command] }, session)).rejects.toMatchObject({ code: "malformed" });
+});
+
+const writePlanner = (
+  f: Awaited<ReturnType<typeof writeFixture>>,
+  observe: (entry: Entry) => Promise<typeof commentTarget | undefined> = async () => undefined,
+) =>
+  planBatch(
+    f.replica,
+    observation,
+    async () => false,
+    new Set(),
+    { randomBytes, now: f.now },
+    observe,
+    50,
+    f.personal.support(),
+  );
+
+it("retains a provisional edit's observed body for comparison and chains after a restored dispatch", async () => {
+  const f = await writeFixture();
+  const replyId = await discussionWrite(f.engine, { type: "comment.reply", body: "Original reply" });
+  const replyDispatch = await writePlanner(f);
+  const edit = await discussionWrite(f.engine, { type: "comment.edit", commentId: replyId, body: "First edit" });
+  await restoreRejectedDispatch(f.replica, replyDispatch);
+  const next = await discussionWrite(f.engine, { type: "comment.edit", commentId: replyId, body: "Second edit" });
+  expect((await f.engine.readDiscussion(pageId)).entries).toMatchObject([
+    { id: replyId, state: "queued", wire_command: null, command: { payload: { body: "Original reply" } } },
+    { id: edit, base_values: { body: "Original reply" }, command: { payload: { body: "First edit" }, dependsOn: [replyId] } },
+    { id: next, command: { payload: { body: "Second edit" }, base: { body: { commandId: edit } }, dependsOn: [edit] } },
+  ]);
+});
+
+it("folds away only the deleted offline thread and its own queued changes", async () => {
+  const f = await writeFixture();
+  const discarded = await discussionWrite(f.engine, { type: "comment.create", body: "Discard this thread" });
+  const retained = await discussionWrite(f.engine, { type: "comment.create", body: "Keep this thread" });
+  const reply = await discussionWrite(f.engine, { type: "comment.reply", body: "Keep this reply" }, retained);
+  await discussionWrite(f.engine, { type: "comment.resolve", resolved: true }, discarded);
+  const first = projectDiscussion(await f.engine.readDiscussion(pageId), "author").threads.find(({ id }) => id === discarded)!.comments[0]!;
+  await discussionWrite(f.engine, { type: "comment.delete", commentId: first.id }, discarded);
+  expect((await f.engine.readDiscussion(pageId)).entries).toMatchObject([
+    { command: { type: "comment.create", payload: { id: retained } } },
+    { id: reply, command: { type: "comment.reply", payload: { id: retained } } },
+  ]);
+});
+
+it("preserves an existing opening delete envelope when the last queued reply folds away", async () => {
+  const f = await writeFixture();
+  const threadId = await discussionWrite(f.engine, { type: "comment.create", body: "Original" });
+  const first = projectDiscussion(await f.engine.readDiscussion(pageId), "author").threads.find(({ id }) => id === threadId)!.comments[0]!;
+  const replyId = await discussionWrite(f.engine, { type: "comment.reply", body: "Queued reply" }, threadId);
+  const deleteId = await discussionWrite(f.engine, { type: "comment.delete", commentId: first.id }, threadId);
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET wire_command = command WHERE id = ?", [deleteId]);
+  });
+  await discussionWrite(f.engine, { type: "comment.delete", commentId: replyId }, threadId);
+  expect((await f.engine.readDiscussion(pageId)).entries).toMatchObject([
+    { command: { type: "comment.create", payload: { id: threadId } } },
+    { id: deleteId, wire_command: { type: "comment.delete", payload: { id: first.id } } },
+  ]);
+});
+
+it("refuses a resolution without a revision or a prior command and does not fabricate a base after folding", async () => {
+  const f = await writeFixture();
+  await f.replica.write((tx) => replaceCommentPage(tx, pageId, sequence, observation, [{ ...thread("one"), target: { ...threadTarget, fields: {} } }]));
+  const resolve = () => discussionWrite(f.engine, { type: "comment.resolve", resolved: true });
+  await expect(resolve()).rejects.toThrow("unavailable");
+  const reply = await discussionWrite(f.engine, { type: "comment.reply", body: "Only source of a base" });
+  const resolution = await resolve();
+  await discussionWrite(f.engine, { type: "comment.delete", commentId: reply });
+  expect((await f.engine.readDiscussion(pageId)).entries).toMatchObject([
+    { id: resolution, command: { base: { resolved: { commandId: reply } }, dependsOn: [reply] } },
+  ]);
+  expect(await writePlanner(f)).toEqual([]);
+  expect(await f.engine.readNotSent()).toMatchObject([{ reason: "dependency_failed", command: { id: resolution } }]);
+});
+
+it.each(["frozen", "restored"] as const)("refuses to fold a comment draft while its replica is %s", async (condition) => {
+  const f = await writeFixture();
+  const id = await discussionWrite(f.engine, { type: "comment.create", body: "Original" });
+  const first = projectDiscussion(await f.engine.readDiscussion(pageId), "author").threads.find((thread) => thread.id === id)!.comments[0]!;
+  if (condition === "frozen") f.engine.freeze();
+  else vi.spyOn(f.replica, "restoredFromBackup", "get").mockReturnValue(true);
+  await expect(discussionWrite(f.engine, { type: "comment.edit", commentId: first.id, body: "Cannot fold" }, id)).rejects.toThrow("account recovery");
+  expect(await f.replica.read("SELECT json_extract(command, '$.payload.body') AS body FROM sync_outbox")).toEqual([{ body: "Original" }]);
+});
+
+it("refreshes the saved comment page before retrying a cache-miss refusal", async () => {
+  const f = await writeFixture();
+  const id = await discussionWrite(f.engine, { type: "comment.create", body: "Retry after caching" });
+  const [created] = (await f.engine.readDiscussion(pageId)).entries;
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "personal_comment_pages" }, "DELETE FROM personal_comment_pages WHERE page_id = ?", [pageId]);
+  });
+  expect(await writePlanner(f)).toEqual([]);
+  expect(await f.engine.readNotSent()).toMatchObject([{ reason: "comment_not_cached" }]);
+  const retry = await f.engine.resubmitNotSent(created!.id);
+  expect(retry).toBeTruthy();
+  expect(await writePlanner(f)).toMatchObject([{ command: { type: "comment.create", payload: { id, body: "Retry after caching" } } }]);
+});
+
+it.each(["matching body", "different body", "old session", "old generation"] as const)("checks a retried create with %s", async (condition) => {
+  const f = await writeFixture();
+  const body = "Original draft";
+  const id = await discussionWrite(f.engine, { type: "comment.create", body });
+  const cache = await f.engine.readDiscussion(pageId);
+  const [created] = cache.entries;
+  const first = projectDiscussion(cache, "author").threads.find((thread) => thread.id === id)!.comments[0]!;
+  await f.replica.write(function* (tx) {
+    yield* tx.run(
+      { table: "sync_outbox" },
+      "UPDATE sync_outbox SET state = 'not_sent', reason = 'delivery_unconfirmed_after_reset', wire_command = command, session = ?, generation = ? WHERE id = ?",
+      [condition === "old session" ? "first-session" : session, condition === "old generation" ? nextGeneration : generation, created!.id],
+    );
+  });
+  if (condition === "matching body" || condition === "different body") {
+    f.personal.page.mockResolvedValueOnce({
+      id: pageId,
+      incarnation: generation,
+      sequence,
+      cursor: null,
+      threads: [{ ...thread(), id, comments: [{ ...comment(first.id), body: condition === "matching body" ? body : "A different server body" }] }],
+    });
+  }
+  if (condition === "matching body") {
+    await expect(f.engine.resubmitNotSent(created!.id)).resolves.toBeNull();
+    expect(await f.engine.readNotSent()).toEqual([]);
+  } else {
+    await expect(f.engine.resubmitNotSent(created!.id)).rejects.toThrow("original delivery");
+    expect(await f.engine.readNotSent()).toMatchObject([{ command: { payload: { id, body } } }]);
+  }
+});
+
+it("rebinds undispatched creates and deletes after sign-in and parks queued edits", async () => {
+  const f = await writeFixture();
+  const another = { ...comment("two"), target: { ...commentTarget, id: "two", fields: { body: { revision, value: "two" } } } };
+  await f.replica.write((tx) =>
+    replaceCommentPage(tx, pageId, sequence, observation, [
+      { ...thread(), target: threadTarget, comments: [{ ...comment("one"), target: commentTarget }, another] },
+    ]),
+  );
+  const created = await discussionWrite(f.engine, { type: "comment.create", body: "New thread" });
+  const deleted = await discussionWrite(f.engine, { type: "comment.delete", commentId: "one" });
+  const edited = await discussionWrite(f.engine, { type: "comment.edit", commentId: "two", body: "Original base" });
+  f.session("second-session");
+  f.personal.commands.mockRejectedValueOnce(new ConnectionError("timeout"));
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  expect(f.personal.commands).toHaveBeenCalledWith(
+    {
+      incarnation: generation,
+      commands: [
+        expect.objectContaining({ type: "comment.create", payload: expect.objectContaining({ id: created }), base: {} }),
+        expect.objectContaining({ type: "comment.delete", id: deleted, base: {} }),
+      ],
+    },
+    "second-session",
+  );
+  expect(await f.engine.readNotSent()).toMatchObject([{ reason: "comment_session_changed", command: { id: edited } }]);
+});
+
+it.each(["sent", "queued with wire"] as const)("keeps an uncertain create from crossing a sign-in session when %s", async (condition) => {
+  const f = await writeFixture();
+  const created = await discussionWrite(f.engine, { type: "comment.create", body: "May already have arrived" });
+  f.personal.commands.mockRejectedValueOnce(new ConnectionError("timeout"));
+  expect(await f.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  if (condition === "queued with wire") {
+    await f.replica.write(function* (tx) {
+      yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'queued'");
+    });
+  }
+  f.advance();
+  f.session("second-session");
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.commands).toHaveBeenCalledTimes(1);
+  expect(await f.engine.readNotSent()).toMatchObject([{ reason: "delivery_unconfirmed_after_reset", command: { payload: { id: created } } }]);
+});
+
+it("requires a retained page marker to rebind an undispatched create after sign-in", async () => {
+  const f = await writeFixture();
+  await discussionWrite(f.engine, { type: "comment.create", body: "Original cached draft" });
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "personal_comment_pages" }, "DELETE FROM personal_comment_pages WHERE page_id = ?", [pageId]);
+  });
+  f.session("second-session");
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.commands).not.toHaveBeenCalled();
+  expect(await f.engine.readNotSent()).toMatchObject([{ reason: "comment_not_cached" }]);
+});
+
+it("deletes a newly confirmed comment without retaining a create dependency", async () => {
+  const f = await writeFixture();
+  const id = await discussionWrite(f.engine, { type: "comment.create", body: "Confirmed" });
+  const [created] = await writePlanner(f);
+  const { id: commentId } = projectDiscussion(await f.engine.readDiscussion(pageId), "author").threads.find((thread) => thread.id === id)!.comments[0]!;
+  await acknowledge(
+    f.replica,
+    [created!],
+    observation,
+    { incarnation: generation, outcomes: [{ id: created!.command.id, outcome: "applied", target: { ...threadTarget, id } }] },
+    new Set(),
+    f.now(),
+  );
+  await discussionWrite(f.engine, { type: "comment.delete", commentId }, id);
+  expect((await f.engine.readDiscussion(pageId)).entries.at(-1)?.command).toMatchObject({
+    type: "comment.delete",
+    payload: { id: commentId },
+    dependsOn: [],
+    base: {},
+  });
+});
+
+it("removes a held edit with a wire envelope when its independent delete receives target_deleted", async () => {
+  const f = await writeFixture();
+  const edit = await discussionWrite(f.engine, { type: "comment.edit", commentId: "one", body: "Keep the drafted text" });
+  await writePlanner(f);
+  const deletion = await discussionWrite(f.engine, { type: "comment.delete", commentId: "one" });
+  f.personal.commands.mockImplementationOnce(async ({ commands, incarnation }) => {
+    expect(commands.map(({ type }) => type)).toEqual(["comment.edit", "comment.delete"]);
+    await f.replica.write(function* (tx) {
+      yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET review_values = ? WHERE id = ?", ['{"body":"Previously reviewed text"}', edit]);
+    });
+    return {
+      incarnation,
+      outcomes: [
+        { id: commands[0]!.id, outcome: "conflicted", current: { ...commentTarget, fields: { body: { revision, value: "Current text" } } } },
+        { id: commands[1]!.id, outcome: "refused", reason: "target_deleted", message: "The comment is gone." },
+      ],
+    };
+  });
+  expect(await f.engine.sync()).toEqual({ phase: "idle" });
+  expect(await f.replica.read("SELECT id FROM sync_outbox WHERE id IN (?, ?)", [edit, deletion])).toEqual([]);
+  expect(await f.engine.readNotSent()).toEqual([]);
+});
+
+it("keeps held edits of other comments when deleting one comment", async () => {
+  const f = await writeFixture();
+  const another = { ...comment("two"), target: { ...commentTarget, id: "two", fields: { body: { revision, value: "two" } } } };
+  await f.replica.write((tx) =>
+    replaceCommentPage(tx, pageId, sequence, observation, [
+      { ...thread(), target: threadTarget, comments: [{ ...comment("one"), target: commentTarget }, another] },
+    ]),
+  );
+  const keep = await discussionWrite(f.engine, { type: "comment.edit", commentId: "two", expectedBody: "Old two", body: "Keep my edit" });
+  await discussionWrite(f.engine, { type: "comment.edit", commentId: "one", expectedBody: "Old one", body: "Remove my edit" });
+  await discussionWrite(f.engine, { type: "comment.delete", commentId: "one" });
+  expect(await f.engine.readNotSent()).toMatchObject([{ command: { id: keep, payload: { id: "two", body: "Keep my edit" } } }]);
+});
+
+async function queueWaitingEdit(f: Awaited<ReturnType<typeof writeFixture>>) {
+  return f.engine.enqueue(
+    { type: "comment.edit", payload: { id: "one", body: "New body" }, base: {}, dependsOn: [] },
+    { personal: { ...effect.personal!, awaitBody: "one" } },
+    observation,
+  );
+}
+
+it("replans if a page revocation scrubs a body base before the page is downloaded again", async () => {
+  const f = await writeFixture();
+  const id = await queueWaitingEdit(f);
+  const current = { ...commentTarget, fields: { body: { revision, value: "Downloaded again" } } };
+  let observations = 0;
+  const batch = await writePlanner(f, async () => {
+    if (++observations > 1) return current;
+    await f.replica.write(function* (tx) {
+      yield* pageUnavailable(tx, pageId);
+      yield* replaceCommentPage(tx, pageId, sequence, observation, [
+        { ...thread(), target: threadTarget, comments: [{ ...comment("one"), body: "Downloaded again", target: current }] },
+      ]);
+    });
+    return commentTarget;
+  });
+  expect(batch).toEqual([]);
+  expect(observations).toBe(2);
+  expect(await f.replica.read("SELECT id, state, reason, base_values, review_values FROM sync_outbox")).toEqual([
+    { id, state: "not_sent", reason: "conflicted", base_values: "{}", review_values: '{"body":"Downloaded again"}' },
+  ]);
+});
+
+it("reevaluates access during dispatch even if the unavailable page cleared an already-empty base", async () => {
+  const f = await writeFixture();
+  const id = await queueWaitingEdit(f);
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET base_values = '{}' WHERE id = ?", [id]);
+  });
+  const batch = await writePlanner(f, async () => {
+    await f.replica.write((tx) => pageUnavailable(tx, pageId));
+    return commentTarget;
+  });
+  expect(batch).toEqual([]);
+  expect(await f.replica.read("SELECT id, state, reason, base_values FROM sync_outbox")).toEqual([
+    { id, state: "not_sent", reason: "comment_page_gone", base_values: "{}" },
+  ]);
+});
+
+it("limits dispatch replans while local edits keep invalidating the snapshot", async () => {
+  const f = await writeFixture();
+  const id = await queueWaitingEdit(f);
+  let observations = 0;
+  const batch = writePlanner(f, async () => {
+    if (++observations <= 4) {
+      await f.replica.write(function* (tx) {
+        yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET command = json_set(command, '$.payload.body', ?) WHERE id = ?", [
+          "Locally changed " + observations,
+          id,
+        ]);
+      });
+    }
+    return commentTarget;
+  });
+  await expect(batch).rejects.toThrow("changed while preparing commands");
+  expect(observations).toBe(4);
+  expect(await f.replica.read("SELECT state, wire_command FROM sync_outbox WHERE id = ?", [id])).toEqual([{ state: "queued", wire_command: null }]);
+});
+
+it("scrubs the body base when a signed edit is queued after its page became unavailable", async () => {
+  const f = await writeFixture();
+  await f.replica.write((tx) => pageUnavailable(tx, pageId));
+  const id = await queueWaitingEdit(f);
+  expect(await writePlanner(f)).toEqual([]);
+  expect(await f.replica.read("SELECT id, reason, base_values FROM sync_outbox")).toEqual([{ id, reason: "comment_page_gone", base_values: "{}" }]);
+});
+
+it("retains a newly verified signed body as the base after the local page was scrubbed and downloaded again", async () => {
+  const f = await writeFixture();
+  const id = await queueWaitingEdit(f);
+  await f.replica.write(function* (tx) {
+    yield* pageUnavailable(tx, pageId);
+    yield* replaceCommentPage(tx, pageId, sequence, observation, [
+      { ...thread(), target: threadTarget, comments: [{ ...comment("one"), target: commentTarget }] },
+    ]);
+  });
+  expect(await writePlanner(f, async () => commentTarget)).toMatchObject([{ entry: { id }, command: { base: { body: revision } } }]);
+  expect(await f.replica.read("SELECT id, state, base_values FROM sync_outbox")).toEqual([{ id, state: "sent", base_values: '{"body":"one"}' }]);
+});
+
+it("keeps the existing held draft when comment writes capability is withdrawn before retry", async () => {
+  const f = await writeFixture();
+  const id = await discussionWrite(f.engine, { type: "comment.edit", commentId: "one", expectedBody: "Previously read", body: "Keep my edit" });
+  const [before] = await f.engine.readNotSent();
+  f.support.commentWrites = false;
+  await expect(f.engine.resubmitNotSent(id, { overwrite: true })).rejects.toThrow("advertise comment writing");
+  expect(await f.engine.readNotSent()).toEqual([before]);
+  expect((await f.engine.readDiscussion(pageId)).entries).toHaveLength(1);
+});
+
+it.each(["session", "generation"] as const)("does not fold a write into a source with a different %s", async (lineage) => {
+  const f = await writeFixture();
+  const replyId = await discussionWrite(f.engine, { type: "comment.reply", body: "Original draft" });
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET session = ?, generation = ? WHERE id = ?", [
+      lineage === "session" ? "previous-session" : session,
+      lineage === "generation" ? nextGeneration : generation,
+      replyId,
+    ]);
+  });
+  await expect(discussionWrite(f.engine, { type: "comment.edit", commentId: replyId, body: "Must not fold" })).rejects.toThrow("prerequisite");
+  expect((await f.engine.readDiscussion(pageId)).entries).toMatchObject([{ id: replyId, command: { payload: { body: "Original draft" } } }]);
+});
+
+it("requires a target for the selected thread even when another thread is writable", async () => {
+  const f = await writeFixture();
+  await f.replica.write((tx) =>
+    replaceCommentPage(tx, pageId, sequence, observation, [
+      { ...thread("one"), target: threadTarget },
+      { ...thread("old"), id: "read-only-thread" },
+    ]),
+  );
+  await expect(discussionWrite(f.engine, { type: "comment.reply", body: "Can't reply" }, "read-only-thread")).rejects.toThrow("unavailable");
+});
+
+it("requires an owned comment's signed target even on a writable thread", async () => {
+  const f = await writeFixture();
+  await f.replica.write((tx) => replaceCommentPage(tx, pageId, sequence, observation, [{ ...thread("one"), target: threadTarget }]));
+  await expect(discussionWrite(f.engine, { type: "comment.delete", commentId: "one" })).rejects.toThrow("unavailable");
+});
+
+it("requires a sign-out decision and blocks replica deletion for a held conflicted comment edit", async () => {
+  const f = await writeFixture();
+  f.manager.registerUnsentWork(pendingSyncWork);
+  const draft = await discussionWrite(f.engine, { type: "comment.edit", commentId: "one", expectedBody: "Previously read", body: "Keep my edit" });
+  expect(await f.engine.readNotSent()).toMatchObject([{ reason: "conflicted", command: { id: draft } }]);
+  await expect(f.manager.delete(testIdentity)).rejects.toMatchObject({ code: "pending-work" });
+  let saved: RecoveryIntent | null = null;
+  const recovery = new AccountRecovery(f.manager, testIdentity, {
+    load: async () => saved,
+    save: async (intent) => {
+      saved = intent;
+    },
+    remove: async () => {
+      saved = null;
+    },
+  });
+  await recovery.begin("sign_out", f.replica);
+  expect(await recovery.finish()).toBe(false);
+  expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
 });

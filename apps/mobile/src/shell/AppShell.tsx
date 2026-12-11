@@ -60,6 +60,7 @@ import {
 } from "../sidebar/model";
 import { sidebarUpdate } from "../sidebar/updates";
 import { describeNotSent } from "../sidebar/notSent";
+import { isCommentWrite } from "../sync/personal/commands";
 import { useReplicaSidebar } from "../sidebar/useReplicaSidebar";
 import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } from "./context";
 import { columnModes, escapeShell, initialHistory, sameTarget, sidebarToggle, step, visit } from "./state";
@@ -876,6 +877,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           ))}
           {replica.held.map((record) => {
             const { command } = record;
+            const write = isCommentWrite(command);
             const { title, label, intent, current, message, canRetry, copyText } = describeNotSent(record, catalog, t);
             return (
               <View key={command.id} style={styles.held}>
@@ -885,11 +887,23 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 {intent && <Text style={foreground}>{intent}</Text>}
                 {current && current !== intent && <Text style={foreground}>{current}</Text>}
                 {canRetry &&
+                  (!write || replica.engine?.supportsCommentWrites()) &&
                   button(
                     t("surfaceSync.retry"),
                     () => {
                       if (record.reason === "clock_skew") {
                         replica.send();
+                        return;
+                      }
+                      if (command.type === "comment.edit" && current !== undefined) {
+                        Alert.alert(t("mobileDiscussion.sendMyEdit"), current, [
+                          { text: t("common.cancel"), style: "cancel" },
+                          {
+                            text: t("mobileDiscussion.sendMyEdit"),
+                            onPress: () =>
+                              void replica.engine?.resubmitNotSent(command.id, { overwrite: true, expectedBody: current }).then(replica.send).catch(editError),
+                          },
+                        ]);
                         return;
                       }
                       const resolved = record.values.resolved?.current;
@@ -911,7 +925,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                     },
                     replica.offline,
                   )}
-                {copyText && button(t("mobileDiscussion.copyText"), () => void copyShellText(copyText).catch(editError))}
+                {copyText &&
+                  button(t(write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText"), () => void copyShellText(copyText).catch(editError))}
                 {button(t("mobileSidebar.discard"), () =>
                   Alert.alert(t("mobileSidebar.discard"), undefined, [
                     { text: t("common.cancel"), style: "cancel" },

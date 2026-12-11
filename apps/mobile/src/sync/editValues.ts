@@ -28,6 +28,8 @@ export function editedValues(command: JournalCommand, base: FieldValues): FieldV
   switch (command.type) {
     case "comment.resolve":
       return { resolved: command.payload.resolved };
+    case "comment.edit":
+      return { body: command.payload.body };
     case "page.rename":
       return { title: command.payload.title };
     case "row.setCells":

@@ -1,87 +1,22 @@
 import { intlLocale, type Locale } from "../reuse/i18n";
-import { commentBodyInput, commentMentions, commentPlainText, type CommentInfo } from "../reuse/personal";
+import { commentMentions, commentPlainText } from "../reuse/personal";
 import type { SyncEngine } from "../sync/engine";
-import type { DiscussionCache } from "../sync/personal/discussion";
-import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
-import type { PersonalThread } from "../sync/personal/wire";
+import type { DiscussionAction } from "../sync/personal/journal";
 
-type DiscussionAction = { type: "comment.reply"; body: string } | { type: "comment.resolve"; resolved: boolean };
+export { projectDiscussion, canChangeComment, type DiscussionThread, type HeldComment, type Reply } from "../sync/personal/projection";
 
-export type Reply = CommentInfo & { pending?: boolean };
-export type DiscussionThread = Omit<PersonalThread, "comments"> & { comments: Reply[]; pendingResolution?: boolean };
-export type HeldComment = { id: string; threadId: string; command: DiscussionCommand; reason: string | null };
-
-const pending = (entry: DiscussionCache["entries"][number]) => entry.state === "queued" || (entry.state === "sent" && entry.reason !== "clock_skew");
-
-export function projectDiscussion(cache: DiscussionCache, accountId: string) {
-  const threads = new Map<string, DiscussionThread>(cache.threads.map((thread) => [thread.id, { ...thread, comments: [...thread.comments] }]));
-  const held: HeldComment[] = [];
-  for (const entry of cache.entries) {
-    const { command, receipt } = entry;
-    if (!isDiscussionCommand(command)) continue;
-    if (entry.state === "not_sent" || entry.reason === "clock_skew") {
-      held.push({ id: entry.id, threadId: command.payload.id, command, reason: entry.reason });
-      continue;
-    }
-    const thread = threads.get(command.payload.id);
-    if (!thread || (!pending(entry) && entry.state !== "applied")) continue;
-    const createdAt = new Date(Number.parseInt(entry.id.slice(0, 8) + entry.id.slice(9, 13), 16)).toISOString();
-    if (command.type === "comment.reply") {
-      const confirmedId = receipt?.outcome === "applied" ? receipt.target.fields.commentId?.value : undefined;
-      const id = typeof confirmedId === "string" ? confirmedId : entry.id;
-      if (!thread.comments.some((comment) => comment.id === id)) {
-        thread.comments.push({
-          id,
-          body: command.payload.body,
-          authorId: accountId,
-          authorName: entry.effect.personal?.authorName ?? "",
-          authorAvatarUrl: null,
-          createdAt,
-          editedAt: null,
-          pending: entry.state !== "applied",
-        });
-      }
-    }
-    const resolved =
-      receipt?.outcome === "applied" ? receipt.target.fields.resolved?.value === true : command.type === "comment.resolve" && command.payload.resolved;
-    thread.resolvedAt = resolved ? createdAt : null;
-    thread.resolvedByName = resolved ? (entry.effect.personal?.authorName ?? null) : null;
-    thread.pendingResolution = command.type === "comment.resolve" && entry.state !== "applied";
-  }
-  const activity = (thread: DiscussionThread) => thread.comments.at(-1)?.createdAt ?? "";
-  const sorted = [...threads.values()].sort((a, b) => Number(!!a.resolvedAt) - Number(!!b.resolvedAt) || activity(b).localeCompare(activity(a)));
-  return { threads: sorted, held };
+export function queueDiscussion(
+  engine: SyncEngine,
+  pageId: string,
+  threadId: string,
+  authorName: string,
+  action: DiscussionAction,
+  authorId = "",
+  authorAvatarUrl?: string | null,
+) {
+  return engine.queueDiscussion(pageId, threadId, { id: authorId, name: authorName, avatarUrl: authorAvatarUrl }, action);
 }
 
-export async function queueDiscussion(engine: SyncEngine, pageId: string, threadId: string, authorName: string, action: DiscussionAction) {
-  const cache = await engine.readDiscussion(pageId);
-  const target = cache.threads.find(({ id }) => id === threadId)?.target;
-  if (!cache.canComment || !cache.context || !target) throw new Error("The discussion is unavailable for editing.");
-  const effect = { personal: { pageId, authorName } };
-  const observation = { ...cache.context, target };
-  if (action.type === "comment.reply") {
-    const { body } = commentBodyInput.parse({ body: action.body });
-    return engine.enqueue({ type: action.type, payload: { id: threadId, body }, base: {}, dependsOn: [] }, effect, observation);
-  }
-  const prerequisite = cache.entries.findLast(
-    (entry) => isDiscussionCommand(entry.command) && entry.command.payload.id === threadId && (pending(entry) || entry.state === "applied"),
-  );
-  const revision = target.fields.resolved?.revision;
-  if (!revision) throw new Error("The thread has no resolution revision.");
-  return engine.enqueue(
-    {
-      type: action.type,
-      payload: { id: threadId, resolved: action.resolved },
-      base: { resolved: prerequisite ? { commandId: prerequisite.id } : revision },
-      dependsOn: prerequisite ? [prerequisite.id] : [],
-    },
-    { ...effect, fields: { resolved: action.resolved } },
-    observation,
-  );
-}
-
-// Drafts use the current text field verbatim. Existing structured mentions use
-// the same token parser and fallback as browser comments.
 export function commentParts(body: string, names: ReadonlyMap<string, string>) {
   const parts: { text: string; mention: boolean }[] = [];
   let start = 0;
@@ -94,6 +29,55 @@ export function commentParts(body: string, names: ReadonlyMap<string, string>) {
   }
   parts.push({ text: body.slice(start), mention: false });
   return parts;
+}
+
+export type EditDraft = {
+  text: string;
+  initialText: string;
+  expectedBody: string;
+  mentions: ReadonlyMap<string, string>;
+};
+
+const mentionToken = /<@[A-Za-z0-9-]{1,64}>/g;
+const displayEnd = String.raw`(?![\p{L}\p{N}_])`;
+const displayWord = /^[\p{L}\p{N}_]/u;
+const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Reopening an edited draft preserves the server text it was written against. */
+export function seedEditDraft(previous: EditDraft | undefined, body: string, names: ReadonlyMap<string, string>): EditDraft {
+  if (previous && previous.text !== previous.initialText) return previous;
+  const candidates = new Map<string, string[]>();
+  const prose = body.replace(mentionToken, " ");
+  for (const id of commentMentions(body)) {
+    const token = "<@" + id + ">";
+    const display = commentPlainText(token, (id) => names.get(id));
+    const matches = candidates.get(display) ?? [];
+    matches.push(token);
+    candidates.set(display, matches);
+  }
+  const displays = new Map<string, string>();
+  for (const [display, tokens] of candidates) {
+    // Unknown or ambiguous names keep their original, distinct tokens.
+    if (display === "@?" || display === "@" || tokens.length !== 1) continue;
+    if (new RegExp(escapePattern(display) + displayEnd, "u").test(prose)) continue;
+    displays.set(tokens[0]!, display);
+  }
+  const mentions = new Map<string, string>();
+  const text = body.replace(mentionToken, (token, offset: number) => {
+    const display = displays.get(token);
+    if (!display || displayWord.test(body.slice(offset + token.length))) return token;
+    mentions.set(display, token);
+    return display;
+  });
+  return { text, initialText: text, expectedBody: body, mentions };
+}
+
+export function editDraftBody({ text, mentions }: EditDraft) {
+  if (!mentions.size) return text;
+  // Match longer names first and skip raw tokens, which already carry their ID.
+  const alternatives = [...mentions.keys()].sort((a, b) => b.length - a.length).map(escapePattern);
+  const pattern = new RegExp(`${mentionToken.source}|(?:${alternatives.join("|")})${displayEnd}`, "gu");
+  return text.replace(pattern, (match) => mentions.get(match) ?? match);
 }
 
 export function commentTime(value: string, locale: Locale, now = Date.now()) {

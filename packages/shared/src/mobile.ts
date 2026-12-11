@@ -21,7 +21,7 @@ export const mobileOperationsSchema = z.object({
   database: z.object({ projection: flag, deltas: flag }).optional(),
   surfaces: z.object({ read: flag, commands: flag }).optional(),
   personal: z
-    .object({ tasks: flag, reminders: flag, comments: flag, commentPages: flag, notifications: flag, timer: flag, timerSync: flag, reminderBadge: flag })
+    .object({ tasks: flag, reminders: flag, comments: flag, commentPages: flag, commentWrites: flag, notifications: flag, timer: flag, timerSync: flag, reminderBadge: flag })
     .optional(),
   sharing: z.object({ grants: flag, publicLinks: flag, forms: flag, writeReceipts: flag, expectedRoles: flag, emailLookup: flag }).optional(),
   contentAdmin: z.object({ history: flag, templates: flag, import: flag, export: flag }).optional(),

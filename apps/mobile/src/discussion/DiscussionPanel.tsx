@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from "react";
 import {
   AccessibilityInfo,
+  ActionSheetIOS,
   Alert,
   Animated,
   FlatList,
@@ -17,15 +18,29 @@ import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { useConnectionSnapshot } from "../connection";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import { colors, hitTarget, motion, optionChip, radius, space, syncStatus, typography, type TypeToken } from "../design/tokens";
-import { commentRefusal } from "../sidebar/notSent";
+import { commentCanRetry, commentLabel, commentRefusal } from "../sidebar/notSent";
 import type { SyncEngine } from "../sync/engine";
 import { openAccountSync } from "../sync/native";
 import type { DiscussionCache } from "../sync/personal/discussion";
-import { commentParts, commentTime, projectDiscussion, queueDiscussion, type DiscussionThread, type HeldComment, type Reply } from "./model";
+import type { DiscussionAction } from "../sync/personal/journal";
+import { isCommentWrite } from "../sync/personal/commands";
+import {
+  canChangeComment,
+  commentParts,
+  commentTime,
+  editDraftBody,
+  projectDiscussion,
+  queueDiscussion,
+  seedEditDraft,
+  type DiscussionThread,
+  type EditDraft,
+  type HeldComment,
+  type Reply,
+} from "./model";
 
 export type DiscussionPanelProps = { account: AccountIdentity; pageId: string };
 
-type Drafts = Map<string, string>;
+type Drafts = Map<string, { text: string; expectedBody?: never; mentions?: never } | EditDraft>;
 const savedDrafts = new WeakMap<SyncEngine, Map<string, Drafts>>();
 const plannedRetries = new Set(["queue_remaining", "receipt_deferred", "snapshot_only"]);
 
@@ -119,19 +134,16 @@ function ConnectedDiscussion({ account, pageId }: DiscussionPanelProps) {
       failed={!offline && (loadError || unavailable || network === "failed")}
       drafts={drafts}
       onRefresh={() => engine && void refreshPage(engine)}
-      onReply={async (id, body) => {
+      commentWrites={!unavailable && engine?.supportsCommentWrites() === true}
+      onWrite={async (id, action) => {
         if (!engine) throw new Error();
-        await queueDiscussion(engine, pageId, id, person?.displayName ?? t("mobileDiscussion.you"), { type: "comment.reply", body });
+        const result = await queueDiscussion(engine, pageId, id, person?.displayName ?? t("mobileDiscussion.you"), action, account.userId);
         if (!offline) void engine.sync();
+        return result;
       }}
-      onResolve={async (id, resolved) => {
+      onRetry={async ({ id, reason }, expected) => {
         if (!engine) throw new Error();
-        await queueDiscussion(engine, pageId, id, person?.displayName ?? t("mobileDiscussion.you"), { type: "comment.resolve", resolved });
-        if (!offline) void engine.sync();
-      }}
-      onRetry={async ({ id, reason }, expectedResolved) => {
-        if (!engine) throw new Error();
-        if (reason !== "clock_skew") await engine.resubmitNotSent(id, { overwrite: expectedResolved !== undefined, expectedResolved });
+        if (reason !== "clock_skew") await engine.resubmitNotSent(id, { overwrite: expected !== undefined, ...expected });
         await engine.sync();
       }}
       onDiscard={async (id) => {
@@ -154,12 +166,14 @@ function Action({
   disabled,
   selected,
   symbol,
+  iconOnly,
 }: {
   label: string;
   onPress: () => void;
   disabled?: boolean;
   selected?: boolean;
   symbol?: string;
+  iconOnly?: boolean;
 }) {
   const { scheme } = useAccountPresentation();
   const style = useDiscussionType(typography.cardBody);
@@ -187,9 +201,11 @@ function Action({
       })}
     >
       {symbol && <NativeShellSymbol name={symbol} color={colors.tint[scheme]} style={{ width: style.fontSize, height: style.fontSize }} />}
-      <Text allowFontScaling={false} style={[style, { color: colors.tint[scheme], fontWeight: "600", flexShrink: 1 }]}>
-        {label}
-      </Text>
+      {!iconOnly && (
+        <Text allowFontScaling={false} style={[style, { color: colors.tint[scheme], fontWeight: "600", flexShrink: 1 }]}>
+          {label}
+        </Text>
+      )}
     </Pressable>
   );
 }
@@ -285,7 +301,7 @@ function Body({ parts }: { parts: Parts }) {
 
 const avatarColors = [optionChip.blue, optionChip.green, optionChip.orange, optionChip.purple, optionChip.pink, optionChip.brown];
 
-function Comment({ comment, names, reply }: { comment: Reply; names: ReadonlyMap<string, string>; reply: boolean }) {
+function Comment({ comment, names, reply, onOptions }: { comment: Reply; names: ReadonlyMap<string, string>; reply: boolean; onOptions?: () => void }) {
   const { scheme, locale, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const author = comment.authorName || t("mobileDiscussion.someone");
@@ -302,35 +318,34 @@ function Comment({ comment, names, reply }: { comment: Reply; names: ReadonlyMap
   const time = commentTime(comment.createdAt, locale);
   const queued = comment.pending && t("mobileDiscussion.queued");
   const edited = comment.editedAt && t("comments.edited");
-  const label = [
-    author,
-    time.accessibility,
-    edited,
-    parts.map(({ text, mention }) => (mention && text === "@?" ? t("mobileDiscussion.someone") : text)).join(""),
-    queued,
-  ]
-    .filter(Boolean)
-    .join(", ");
+  const spokenBody = parts.map(({ text, mention }) => (mention && text === "@?" ? t("mobileDiscussion.someone") : text)).join("");
+  const label = [author, time.accessibility, edited, spokenBody, queued].filter(Boolean).join(", ");
+  const optionsLabel = t("mobileDiscussion.commentOptions", {
+    comment: [author, time.accessibility, Array.from(spokenBody).slice(0, 80).join("")].join(", "),
+  });
   return (
-    <View accessible accessibilityLabel={label} style={{ flexDirection: "row", gap: space[2], marginStart: reply ? (fontScale >= 1.5 ? space[2] : 34) : 0 }}>
-      {fontScale < 1.5 && (
-        <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: avatar.fill[scheme], alignItems: "center", justifyContent: "center" }}>
-          <Text allowFontScaling={false} style={{ color: avatar.label[scheme], fontSize: typography.cardMeta.size }}>
-            {initials}
-          </Text>
+    <View style={{ flexDirection: "row", gap: space[1], marginStart: reply ? (fontScale >= 1.5 ? space[2] : 34) : 0 }}>
+      <View accessible accessibilityLabel={label} style={{ flex: 1, flexDirection: "row", gap: space[2] }}>
+        {fontScale < 1.5 && (
+          <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: avatar.fill[scheme], alignItems: "center", justifyContent: "center" }}>
+            <Text allowFontScaling={false} style={{ color: avatar.label[scheme], fontSize: typography.cardMeta.size }}>
+              {initials}
+            </Text>
+          </View>
+        )}
+        <View style={{ flex: 1, gap: space[1] }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: space[2] }}>
+            <Caption>{author}</Caption>
+            <Caption>
+              {time.display}
+              {edited ? " · " + edited : ""}
+            </Caption>
+          </View>
+          <Body parts={parts} />
+          {queued && <Caption>{queued}</Caption>}
         </View>
-      )}
-      <View style={{ flex: 1, gap: space[1] }}>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: space[2] }}>
-          <Caption>{author}</Caption>
-          <Caption>
-            {time.display}
-            {edited ? " · " + edited : ""}
-          </Caption>
-        </View>
-        <Body parts={parts} />
-        {queued && <Caption>{queued}</Caption>}
       </View>
+      {onOptions && <Action label={optionsLabel} symbol="ellipsis" iconOnly onPress={onOptions} />}
     </View>
   );
 }
@@ -342,6 +357,8 @@ function Thread({
   canComment,
   onReply,
   onResolve,
+  authorId,
+  onOptions,
 }: {
   thread: DiscussionThread;
   names: ReadonlyMap<string, string>;
@@ -349,6 +366,8 @@ function Thread({
   canComment: boolean;
   onReply: () => void;
   onResolve: () => void;
+  authorId: string;
+  onOptions?: (comment: Reply) => void;
 }) {
   const { scheme, t } = useAccountPresentation();
   const author = thread.comments[0]?.authorName || t("mobileDiscussion.someone");
@@ -379,11 +398,17 @@ function Thread({
         </View>
       )}
       {thread.comments.map((comment, index) => (
-        <Comment key={comment.id} comment={comment} names={names} reply={index > 0} />
+        <Comment
+          key={comment.id}
+          comment={comment}
+          names={names}
+          reply={index > 0}
+          onOptions={onOptions && canChangeComment(comment, authorId) ? () => onOptions(comment) : undefined}
+        />
       ))}
       {resolved && <Caption>{thread.resolvedByName ? t("comments.resolvedBy", { name: thread.resolvedByName }) : t("mobileDiscussion.resolved")}</Caption>}
       {thread.pendingResolution && <Caption>{t("mobileDiscussion.queued")}</Caption>}
-      {canComment && !!thread.target && (
+      {canComment && (thread.target || thread.localCreate) && (
         <View style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap" }}>
           <Action label={t("mobileDiscussion.replyTo", { name: author })} selected={selected} onPress={onReply} />
           <Action label={t(resolved ? "comments.reopen" : "comments.resolve")} symbol={resolved ? "arrow.uturn.backward" : "checkmark"} onPress={onResolve} />
@@ -401,14 +426,15 @@ type ContentProps = {
   failed: boolean;
   drafts: Drafts;
   onRefresh: () => void;
-  onReply: (id: string, body: string) => Promise<void>;
-  onResolve: (id: string, resolved: boolean) => Promise<void>;
-  onRetry: (held: HeldComment, expectedResolved?: boolean) => Promise<void>;
+  commentWrites: boolean;
+  onWrite: (id: string, action: DiscussionAction) => Promise<string>;
+  onRetry: (held: HeldComment, expected?: { expectedResolved?: boolean; expectedBody?: string }) => Promise<void>;
   onDiscard: (id: string) => Promise<void>;
 };
 
-function DiscussionContent({ cache, authorId, authorName, offline, failed, drafts, onRefresh, onReply, onResolve, onRetry, onDiscard }: ContentProps) {
+function DiscussionContent({ cache, authorId, authorName, offline, failed, drafts, commentWrites, onRefresh, onWrite, onRetry, onDiscard }: ContentProps) {
   const { scheme, t } = useAccountPresentation();
+  const [compose, setCompose] = useState<{ type: "comment.create" } | { type: "comment.edit"; threadId: string; commentId: string }>();
   const [selectedId, select] = useState<string | null>();
   const [draftVersion, setDraftVersion] = useState(0);
   const [resolved, showResolved] = useState(false);
@@ -433,24 +459,31 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
   const visible = threads.filter(({ resolvedAt }) => !resolvedAt || resolved);
   const selected =
     selectedId === undefined
-      ? (visible.find(({ id, target }) => target && drafts.has(id)) ?? visible.find(({ target }) => !!target))
-      : threads.find(({ id, target }) => id === selectedId && !!target);
+      ? (visible.find(({ id, target, localCreate }) => (target || localCreate) && drafts.has(id)) ??
+        visible.find(({ target, localCreate }) => target || localCreate))
+      : threads.find(({ id, target, localCreate }) => id === selectedId && (target || localCreate));
   const resolvedCount = threads.length - threads.filter(({ resolvedAt }) => !resolvedAt).length;
-  const draft = selected ? (drafts.get(selected.id) ?? "") : "";
+  const draftKey = compose && commentWrites ? (compose.type === "comment.create" ? "comment.create" : "comment.edit:" + compose.commentId) : selected?.id;
+  const record = draftKey ? drafts.get(draftKey) : undefined;
+  const draft = record?.text ?? "";
+  const replyTo = t("mobileDiscussion.replyTo", { name: selected?.comments[0]?.authorName || t("mobileDiscussion.someone") });
+  const composerLabel = compose?.type === "comment.create" ? t("comments.pagePlaceholder") : compose ? t("comments.edit") : replyTo;
+  const actionsAboveInput = !!compose && inputStyle.fontSize >= typography.cardBody.size * 1.5;
   const divider = { borderColor: colors.separator[scheme] };
   const rows = [...visible.map((thread) => ({ thread })), ...held.map((item) => ({ item }))];
 
   useEffect(() => {
     caret.current = undefined;
     setNextCaret(undefined);
-    if (focusReply.current && selected) {
+    if (focusReply.current && draftKey) {
       focusReply.current = false;
       input.current?.focus();
     }
-  }, [selected?.id]);
+  }, [draftKey]);
 
-  function updateDraft(id: string, text: string) {
-    if (text) drafts.set(id, text);
+  function updateDraft(id: string, text?: string) {
+    const previous = drafts.get(id);
+    if (text !== undefined && (text || previous?.expectedBody !== undefined)) drafts.set(id, { ...previous, text });
     else drafts.delete(id);
     setDraftVersion((version) => version + 1);
   }
@@ -472,28 +505,75 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
 
   function cancel() {
     Keyboard.dismiss();
-    select(null);
+    if (compose) setCompose(undefined);
+    else select(null);
   }
 
   function send() {
-    if (!selected || !draft.trim()) return;
-    const id = selected.id;
+    if (!draftKey || !draft.trim()) return;
+    let action: DiscussionAction = { type: compose?.type === "comment.create" ? "comment.create" : "comment.reply", body: draft };
+    if (compose?.type === "comment.edit") {
+      if (record?.expectedBody === undefined) return;
+      action = { ...compose, body: editDraftBody(record), expectedBody: record.expectedBody };
+    }
     void act(async () => {
-      await onReply(id, draft);
-      if (drafts.get(id) === draft) {
-        updateDraft(id, "");
-        Keyboard.dismiss();
-      }
+      const result = await onWrite(compose?.type === "comment.edit" ? compose.threadId : (selected?.id ?? ""), action);
+      if (drafts.get(draftKey) === record) updateDraft(draftKey);
+      if (compose) setCompose(undefined);
+      if (action.type === "comment.create") select(result);
+      Keyboard.dismiss();
     });
   }
 
   function newline() {
-    if (!selected) return;
+    if (!draftKey) return;
     const { start, end } = caret.current ?? { start: draft.length, end: draft.length };
     if (draft.length - (end - start) >= 10_000) return;
     setNextCaret({ start: start + 1, end: start + 1 });
-    updateDraft(selected.id, draft.slice(0, start) + "\n" + draft.slice(end));
+    updateDraft(draftKey, draft.slice(0, start) + "\n" + draft.slice(end));
   }
+
+  function options(threadId: string, comment: Reply) {
+    ActionSheetIOS.showActionSheetWithOptions(
+      {
+        title: t("comments.options"),
+        options: [t("comments.edit"), t("comments.delete"), t("common.cancel")],
+        destructiveButtonIndex: 1,
+        cancelButtonIndex: 2,
+        userInterfaceStyle: scheme,
+      },
+      (index) => {
+        if (index === 0) {
+          const key = "comment.edit:" + comment.id;
+          const previous = drafts.get(key);
+          drafts.set(key, seedEditDraft(previous?.expectedBody !== undefined ? previous : undefined, comment.body, names));
+          focusReply.current = true;
+          setCompose({ type: "comment.edit", threadId, commentId: comment.id });
+        } else if (index === 1) {
+          Alert.alert(t("comments.confirmDelete"), undefined, [
+            { text: t("common.cancel"), style: "cancel" },
+            {
+              text: t("comments.delete"),
+              style: "destructive",
+              onPress: () =>
+                void act(async () => {
+                  await onWrite(threadId, { type: "comment.delete", commentId: comment.id });
+                  updateDraft("comment.edit:" + comment.id);
+                  setCompose((current) => (current?.type === "comment.edit" && current.commentId === comment.id ? undefined : current));
+                }),
+            },
+          ]);
+        }
+      },
+    );
+  }
+
+  const composerActions = (
+    <View style={{ flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap" }}>
+      <Action label={t("common.cancel")} onPress={cancel} />
+      <Action label={t(compose?.type === "comment.edit" ? "common.save" : "comments.send")} disabled={busy || !draft.trim()} onPress={send} />
+    </View>
+  );
 
   return (
     <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.inspectorBackground[scheme] }}>
@@ -512,9 +592,18 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
         <Text accessibilityRole="header" allowFontScaling={false} style={[headerStyle, { color: colors.labelPrimary[scheme], paddingVertical: space[2] }]}>
           {t("comments.title")}
         </Text>
+        {commentWrites && cache?.canComment && (
+          <Action
+            label={t("mobileDiscussion.startThread")}
+            onPress={() => {
+              focusReply.current = true;
+              setCompose({ type: "comment.create" });
+            }}
+          />
+        )}
         {!!resolvedCount && <Action label={t("comments.showResolved", { count: resolvedCount })} selected={resolved} onPress={() => showResolved(!resolved)} />}
       </View>
-      {offline && <Banner kind="offline" message={t("mobileDiscussion.offline")} />}
+      {offline && <Banner kind="offline" message={t(commentWrites ? "mobileDiscussion.offlineWrites" : "mobileDiscussion.offline")} />}
       {failed && <Banner message={t("mobileDiscussion.loadFailed")} action={<Action label={t("mobileDiscussion.retry")} onPress={onRefresh} />} />}
       {error && <Banner message={t("mobileDiscussion.actionFailed")} />}
       <FlatList
@@ -542,14 +631,17 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
                 names={names}
                 selected={selected?.id === thread.id}
                 canComment={!!cache?.canComment}
+                authorId={authorId}
+                onOptions={commentWrites && cache?.canComment && !busy ? (comment) => options(thread.id, comment) : undefined}
                 onReply={() => {
-                  if (selected?.id === thread.id) input.current?.focus();
+                  setCompose(undefined);
+                  if (!compose && selected?.id === thread.id) input.current?.focus();
                   else focusReply.current = true;
                   select(thread.id);
                 }}
                 onResolve={() =>
                   void act(async () => {
-                    await onResolve(thread.id, !thread.resolvedAt);
+                    await onWrite(thread.id, { type: "comment.resolve", resolved: !thread.resolvedAt });
                     if (!thread.resolvedAt) showResolved(true);
                   })
                 }
@@ -558,20 +650,43 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
           }
           const { item } = row;
           const { command, reason } = item;
-          const body = command.type === "comment.reply" ? command.payload.body : undefined;
+          const body = "body" in command.payload ? command.payload.body : undefined;
+          const write = isCommentWrite(command);
           const current = cache?.threads.find(({ id }) => id === item.threadId);
+          const own = current?.comments.find((comment) => comment.id === command.payload.id && canChangeComment(comment, authorId));
+          const currentBody = item.currentBody ?? own?.body;
+          const canRetry =
+            cache?.canComment && commentCanRetry(reason, command.type) && (write ? commentWrites && (command.type === "comment.create" || !!own) : !!current);
           const unconfirmed = reason === "delivery_unconfirmed_after_reset" || reason === "delivery_unconfirmed_after_expiry";
           return (
             <View style={{ padding: space[3], gap: space[2], borderWidth: 1, borderRadius: radius.card, ...divider }}>
-              <Caption>{t(body ? "mobileDiscussion.replyHeld" : "mobileDiscussion.held")}</Caption>
-              {reason && <Caption>{t(commentRefusal(reason, !!body))}</Caption>}
+              <Caption>{t(command.type === "comment.reply" ? "mobileDiscussion.replyHeld" : "mobileDiscussion.held")}</Caption>
+              {write && <Caption>{t(commentLabel(command))}</Caption>}
+              {reason && <Caption>{t(commentRefusal(reason, command.type))}</Caption>}
               {body && <Body parts={commentParts(body, names)} />}
+              {command.type === "comment.edit" && currentBody !== undefined && currentBody !== body && (
+                <View style={{ gap: space[1] }}>
+                  <Caption>{t("mobileDiscussion.serverText")}</Caption>
+                  <Body parts={commentParts(currentBody, names)} />
+                </View>
+              )}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space[1] }}>
-                {current && cache?.canComment && reason !== "comment_delivery_unconfirmed" && (
+                {canRetry && (
                   <Action
-                    label={t("mobileDiscussion.retry")}
+                    label={t(command.type === "comment.edit" && currentBody !== undefined ? "mobileDiscussion.sendMyEdit" : "mobileDiscussion.retry")}
                     disabled={offline || busy}
                     onPress={() => {
+                      if (write) {
+                        if (command.type === "comment.edit" && currentBody !== undefined) {
+                          Alert.alert(t("mobileDiscussion.sendMyEdit"), currentBody, [
+                            { text: t("common.cancel"), style: "cancel" },
+                            { text: t("mobileDiscussion.sendMyEdit"), onPress: () => void act(() => onRetry(item, { expectedBody: currentBody })) },
+                          ]);
+                        } else {
+                          void act(() => onRetry(item));
+                        }
+                        return;
+                      }
                       if (command.type === "comment.reply" && !unconfirmed) {
                         void act(() => onRetry(item));
                         return;
@@ -579,23 +694,29 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
                       const message =
                         command.type === "comment.reply"
                           ? "mobileDiscussion.unconfirmed"
-                          : current.resolvedAt
+                          : current?.resolvedAt
                             ? "mobileDiscussion.currentResolved"
                             : "mobileDiscussion.currentOpen";
                       Alert.alert(t("mobileDiscussion.retry"), t(message), [
                         { text: t("common.cancel"), style: "cancel" },
                         {
                           text: t("mobileDiscussion.retry"),
-                          onPress: () => void act(() => onRetry(item, command.type === "comment.resolve" ? !!current.resolvedAt : undefined)),
+                          onPress: () =>
+                            void act(() => onRetry(item, command.type === "comment.resolve" ? { expectedResolved: !!current?.resolvedAt } : undefined)),
                         },
                       ]);
                     }}
                   />
                 )}
-                {body && <Action label={t("mobileDiscussion.copyText")} onPress={() => void act(() => copyShellText(body))} />}
+                {body && (
+                  <Action
+                    label={t(write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText")}
+                    onPress={() => void act(() => copyShellText(body))}
+                  />
+                )}
                 {reason !== "clock_skew" && (
                   <Action
-                    label={t("mobileDiscussion.discard")}
+                    label={t(command.type === "comment.edit" && currentBody !== undefined ? "mobileDiscussion.keepServer" : "mobileDiscussion.discard")}
                     disabled={busy}
                     onPress={() => {
                       Alert.alert(t("mobileDiscussion.discardConfirm"), undefined, [
@@ -610,9 +731,10 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
           );
         }}
       />
-      {selected && cache?.canComment && (
+      {draftKey && cache?.canComment && (!compose || commentWrites) && (
         <View style={{ padding: space[3], gap: space[1], borderTopWidth: 1, ...divider }}>
-          <Caption>{t("mobileDiscussion.replyTo", { name: selected.comments[0]?.authorName || t("mobileDiscussion.someone") })}</Caption>
+          <Caption>{composerLabel}</Caption>
+          {actionsAboveInput && composerActions}
           <NativeReplyKeys
             onReplyKey={({ nativeEvent }) => {
               if (nativeEvent.key === "send") send();
@@ -621,7 +743,7 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
             }}
           >
             <TextInput
-              key={selected.id}
+              key={draftKey}
               ref={input}
               multiline
               returnKeyType="send"
@@ -629,8 +751,10 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
               onSubmitEditing={send}
               maxLength={10_000}
               allowFontScaling={false}
-              accessibilityLabel={t("mobileDiscussion.replyTo", { name: selected.comments[0]?.authorName || t("mobileDiscussion.someone") })}
-              placeholder={t("comments.replyPlaceholder")}
+              accessibilityLabel={composerLabel}
+              placeholder={t(
+                compose?.type === "comment.edit" ? "mobileDiscussion.editPlaceholder" : compose ? "comments.pagePlaceholder" : "comments.replyPlaceholder",
+              )}
               placeholderTextColor={colors.labelSecondary[scheme]}
               value={draft}
               selection={nextCaret}
@@ -640,7 +764,7 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
               }}
               onChangeText={(text) => {
                 setNextCaret(undefined);
-                updateDraft(selected.id, text);
+                updateDraft(draftKey, text);
               }}
               style={[
                 inputStyle,
@@ -657,10 +781,7 @@ function DiscussionContent({ cache, authorId, authorName, offline, failed, draft
               ]}
             />
           </NativeReplyKeys>
-          <View style={{ flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap" }}>
-            <Action label={t("common.cancel")} onPress={cancel} />
-            <Action label={t("comments.send")} disabled={busy || !draft.trim()} onPress={send} />
-          </View>
+          {!actionsAboveInput && composerActions}
         </View>
       )}
     </KeyboardAvoidingView>

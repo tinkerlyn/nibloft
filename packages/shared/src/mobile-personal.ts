@@ -117,7 +117,14 @@ export const mobilePersonalCommentPageResult = z.object({
   id: pageId,
   incarnation,
   sequence,
-  threads: z.array(thread.extend({ comments: z.array(comment).max(100), target: mobileCommandTargetSchema.nullable() })).max(100),
+  threads: z
+    .array(
+      thread.extend({
+        comments: z.array(comment.extend({ target: mobileCommandTargetSchema.nullable().optional() })).max(100),
+        target: mobileCommandTargetSchema.nullable(),
+      }),
+    )
+    .max(100),
   cursor: z.string().min(1).max(160).nullable(),
 });
 

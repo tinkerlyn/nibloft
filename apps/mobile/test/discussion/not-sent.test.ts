@@ -68,3 +68,45 @@ it.each([
   };
   expect(describeNotSent({ ...reply, command }, catalog(page), t)).toMatchObject({ label, intent: undefined, copyText: undefined });
 });
+
+it.each([
+  ["conflicted", "mobileDiscussion.editConflict", true],
+  ["target_deleted", "mobileDiscussion.commentGone", false],
+  ["comment_page_gone", "mobileDiscussion.pageGone", false],
+  ["comment_not_cached", "mobileDiscussion.noCache", true],
+  ["comment_generation_changed", "mobileDiscussion.serverRestored", true],
+  ["comment_session_changed", "mobileDiscussion.sessionChanged", true],
+  ["dependency_failed", "mobileDiscussion.prerequisiteFailed", true],
+  ["validation", "mobileDiscussion.invalidWrite", true],
+] as const)("shows a held edit's text, current version, and retry choice for %s", (reason, message, canRetry) => {
+  const command: NotSent["command"] = {
+    type: "comment.edit",
+    id: "edit",
+    payload: { id: "comment", body: "My edit" },
+    base: {},
+    dependsOn: [],
+  };
+  expect(describeNotSent({ ...reply, command, reason, values: { body: { intent: "My edit", current: "Server edit" } } }, catalog(page), t)).toMatchObject({
+    label: "comments.edit",
+    message,
+    canRetry,
+    intent: "My edit",
+    copyText: "My edit",
+    current: "Server edit",
+  });
+});
+
+it.each(["delivery_unconfirmed_after_reset", "delivery_unconfirmed_after_expiry"])("keeps a create draft without offering another send after %s", (reason) => {
+  const command: NotSent["command"] = {
+    type: "comment.create",
+    id: "create",
+    payload: { id: "thread", commentId: "comment", pageId: "page", body: "New thread" },
+    base: {},
+    dependsOn: [],
+  };
+  expect(describeNotSent({ ...reply, command, reason }, catalog(page), t)).toMatchObject({
+    label: "mobileDiscussion.startThread",
+    copyText: "New thread",
+    canRetry: false,
+  });
+});

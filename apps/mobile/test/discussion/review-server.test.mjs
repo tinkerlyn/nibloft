@@ -123,8 +123,8 @@ it("converges when two devices and the browser reply and the devices both resolv
   expect(web.resolvedAt).toBeTruthy();
   for (const d of [a, b]) {
     const [thread] = (await d.view(s.page)).threads;
-    const { target: _target, ...value } = thread;
-    expect(value).toEqual(web);
+    const { target: _target, comments, ...value } = thread;
+    expect({ ...value, comments: comments.map(({ target: _revision, ...comment }) => comment) }).toEqual(web);
     expect(await d.engine.readNotSent()).toEqual([]);
   }
 }, 120_000);
@@ -159,7 +159,7 @@ it("does not resolve an inaccessible mention using invented directory data", asy
   expect(await d.engine.sync()).toEqual({ phase: "idle" });
   const [web] = json(await s.member.get("/api/pages/" + s.page + "/comments")).threads;
   const [view] = (await d.view(s.page)).threads;
-  expect(view.comments).toEqual(web.comments);
+  expect(view.comments.map(({ target: _revision, ...comment }) => comment)).toEqual(web.comments);
   const names = new Map(view.comments.map(({ authorId, authorName }) => [authorId, authorName]));
   expect(commentParts(view.comments[1].body, names)).toContainEqual({ text: "@?", mention: true });
   expect(await d.engine.personal.readFrames("notification")).toEqual(expect.not.arrayContaining([expect.objectContaining({ id: outsiderId })]));

@@ -37,7 +37,16 @@ export type LocalEffect = {
   /** The temporary frame for a new page or row. Its ID must match the command. */
   create?: PageFrame;
   /** Scope and authorship of a local discussion projection. */
-  personal?: { pageId: string; authorName: string };
+  personal?: {
+    pageId: string;
+    authorName: string;
+    authorAvatarUrl?: string | null;
+    threadId?: string;
+    /** A reply whose server comment ID is still provisional. */
+    replyId?: string;
+    /** A signed body base must be read after the create or reply receipt arrives. */
+    awaitBody?: string;
+  };
 };
 
 export type NotSent = {

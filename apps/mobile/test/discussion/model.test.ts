@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { commentParts, commentTime, projectDiscussion } from "../../src/discussion/model";
+import { commentParts, commentTime, editDraftBody, projectDiscussion, seedEditDraft } from "../../src/discussion/model";
 import type { DiscussionCache } from "../../src/sync/personal/discussion";
 
 it("uses the time for today and the short date for previous days", () => {
@@ -18,6 +18,72 @@ it("renders known and unknown structured mentions and preserves a typed name", (
     { text: "@?", mention: true },
     { text: ". @Luca", mention: false },
   ]);
+});
+
+it("edits displayed mention names and round-trips the original structured mentions", () => {
+  const body = "Ask <@ada-2>, <@ada>, <@unknown> and <@missing>. @Luca";
+  const names = new Map([
+    ["ada", "Ada"],
+    ["ada-2", "Ada (QA)"],
+  ]);
+  const draft = seedEditDraft(undefined, body, names);
+  expect(draft.text).toBe("Ask @Ada (QA), @Ada, <@unknown> and <@missing>. @Luca");
+  expect(draft.expectedBody).toBe(body);
+  expect(editDraftBody({ ...draft, text: draft.text + " again." })).toBe(body + " again.");
+  expect(editDraftBody({ ...draft, text: "Ask @Ada (QA) and @Luca." })).toBe("Ask <@ada-2> and @Luca.");
+});
+
+it("keeps the second unknown mention when the first is removed", () => {
+  const draft = seedEditDraft(undefined, "<@first> and <@second>", new Map());
+  expect(draft.text).toBe("<@first> and <@second>");
+  expect(editDraftBody({ ...draft, text: draft.text.split(" and ")[1]! })).toBe("<@second>");
+});
+
+it("keeps the intended ID when two mentioned people share a display name", () => {
+  const draft = seedEditDraft(
+    undefined,
+    "<@first> then <@second>",
+    new Map([
+      ["first", "Ada"],
+      ["second", "Ada"],
+    ]),
+  );
+  expect(draft.text).toBe("<@first> then <@second>");
+  expect(editDraftBody({ ...draft, text: draft.text.slice(draft.text.indexOf("then")) })).toBe("then <@second>");
+});
+
+it("keeps typed name extensions as prose, including Unicode letters and numbers", () => {
+  const draft = seedEditDraft(undefined, "Hi <@ada>", new Map([["ada", "Ada"]]));
+  expect(editDraftBody({ ...draft, text: "Hi @Ada, ask @Adam, @Adaé, @Ada٢, or @Ada_." })).toBe("Hi <@ada>, ask @Adam, @Adaé, @Ada٢, or @Ada_.");
+});
+
+it.each([undefined, "?", ""])("leaves a literal @? alone with a missing or placeholder mention name %s", (name) => {
+  const names = name === undefined ? new Map<string, string>() : new Map([["unknown", name]]);
+  const draft = seedEditDraft(undefined, "Hi <@unknown>", names);
+  expect(editDraftBody({ ...draft, text: draft.text + ", really @?" })).toBe("Hi <@unknown>, really @?");
+  expect(editDraftBody({ ...draft, text: "Really @?" })).toBe("Really @?");
+});
+
+it("keeps a structured mention raw when its displayed name already occurs in literal prose", () => {
+  const body = "The tag @Ada is literal. Ask <@ada>.";
+  const draft = seedEditDraft(undefined, body, new Map([["ada", "Ada"]]));
+  expect(draft.text).toBe(body);
+  expect(editDraftBody({ ...draft, text: draft.text + " Thanks." })).toBe(body + " Thanks.");
+});
+
+it("leaves an adjacent mention raw and skips it when encoding named mentions", () => {
+  const body = "Hi <@member> and <@Ada> and <@member>together.";
+  const draft = seedEditDraft(undefined, body, new Map([["member", "Ada"]]));
+  expect(draft.text).toBe("Hi @Ada and <@Ada> and <@member>together.");
+  expect(editDraftBody({ ...draft, text: draft.text + " Thanks." })).toBe(body + " Thanks.");
+});
+
+it("reseeds an untouched editor from the latest comment body", () => {
+  const names = new Map([["ada", "Ada"]]);
+  const first = seedEditDraft(undefined, "Hi <@ada>", names);
+  const reopened = seedEditDraft(first, "Revised by the browser", names);
+  expect(reopened).toMatchObject({ text: "Revised by the browser", expectedBody: "Revised by the browser" });
+  expect(editDraftBody({ ...reopened, text: "@Ada" })).toBe("@Ada");
 });
 
 it("projects one comment when a server reply ID already exists and keeps clock-skew work in the held list", () => {

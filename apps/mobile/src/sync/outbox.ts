@@ -1,10 +1,10 @@
 import { receiveTimerOutcome } from "../plugins/timer/core/store";
 import { isTimerCommand, parseTimerCommand } from "../plugins/timer/core/wire";
 import { mobilePersonalCommandSchema } from "../reuse/personal";
-import { isDiscussionCommand, isPersonalCommand } from "./personal/commands";
+import { isCommentWrite, isDiscussionCommand, isPersonalCommand } from "./personal/commands";
+import { hasCommentHead, readCommentHead } from "./personal/store";
 import { isInboxCommand } from "../reminders/model";
 import type { PersonalTransport } from "./personal/wire";
-import { readCommentHead } from "./personal/store";
 import {
   MOBILE_COMMAND_BATCH_MAX,
   MOBILE_COMMAND_FUTURE_MS,
@@ -18,7 +18,7 @@ import { ConnectionError } from "../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { frameKey, readCatalogState, readFrames } from "./catalog";
 import { compareEdit, editedValues, equalValue, fieldValues, matchesIntent, projectedFields, type FieldValues } from "./editValues";
-import type { CommandContext, CommandDraft, JournalCommand, LocalEffect, NotSent, PageFrame, SyncServices, SyncTransport } from "./types";
+import type { CommandContext, CommandDraft, JournalCommand, LocalEffect, NotSent, PageFrame, RevisionObservation, SyncServices, SyncTransport } from "./types";
 
 export type Entry = {
   id: string;
@@ -82,7 +82,7 @@ export function decodeOutbox(rows: EntryRow[]): Entry[] {
   }));
 }
 
-const unsent = "state IN ('queued', 'sent') OR (state = 'not_sent' AND reason IS NOT 'conflicted')";
+const unsent = "state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR json_extract(command, '$.type') = 'comment.edit'))";
 export const notSentFilter = "state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')";
 
 export const pendingSyncWork = {
@@ -165,12 +165,34 @@ export async function enqueue(
   services: SyncServices,
   draft: CommandDraft,
   effect: LocalEffect,
-  context?: CommandContext,
+  context?: CommandContext | RevisionObservation,
   supersedes?: string,
   project?: (tx: WriteTransaction, id: string) => Task<void>,
   guard?: (tx: WriteTransaction) => Task<void>,
 ): Promise<string> {
-  const candidate = { ...draft, id: uuid7(services.randomBytes(16), (services.now ?? Date.now)()) };
+  if (replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
+  return replica.write(function* (tx) {
+    const id = yield* enqueueIn(tx, services, draft, effect, context, supersedes, function* (tx) {
+      if (guard) yield* guard(tx);
+      if (replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
+    });
+    if (project) yield* project(tx, id);
+    return id;
+  });
+}
+
+export const newCommandId = (services: SyncServices) => uuid7(services.randomBytes(16), (services.now ?? Date.now)());
+
+export function* enqueueIn(
+  tx: WriteTransaction,
+  services: SyncServices,
+  draft: CommandDraft,
+  effect: LocalEffect,
+  context?: CommandContext | RevisionObservation,
+  supersedes?: string,
+  guard?: (tx: WriteTransaction) => Task<void>,
+): Task<string> {
+  const candidate = { ...draft, id: newCommandId(services) };
   const command = isTimerCommand(candidate)
     ? parseTimerCommand(candidate)
     : isPersonalCommand(candidate)
@@ -191,42 +213,41 @@ export async function enqueue(
     if (typeof base !== "string" && !dependencyIds.includes(base.commandId)) throw new Error("A base reference must be a command dependency.");
   }
 
-  await replica.write(function* (tx) {
-    yield* assertEditable(tx);
-    if (guard) yield* guard(tx);
-    const catalog = yield* readCatalogState(tx);
-    if (!catalog || replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
-    const {
-      session,
-      watermark: { incarnation },
-    } = catalog;
-    if ((bases.some((base) => typeof base === "string") && !context) || (context && (context.session !== session || context.generation !== incarnation))) {
-      throw new Error("The edit base belongs to a different sync session.");
-    }
-    if (batchBytes(incarnation, [command]) > maxPayload) throw new RangeError("The command exceeds the server's request limit.");
-    for (const id of dependencyIds) {
-      const [dependency] = yield* tx.all(
-        `SELECT id FROM sync_outbox WHERE id = ? AND state <> 'not_sent' AND generation = ? AND session = ?
+  yield* assertEditable(tx);
+  if (guard) yield* guard(tx);
+  const catalog = yield* readCatalogState(tx);
+  if (!catalog) throw new Error("Refresh the account before editing.");
+  const {
+    session,
+    watermark: { incarnation },
+  } = catalog;
+  if ((bases.some((base) => typeof base === "string") && !context) || (context && (context.session !== session || context.generation !== incarnation))) {
+    throw new Error("The edit base belongs to a different sync session.");
+  }
+  if (batchBytes(incarnation, [command]) > maxPayload) throw new RangeError("The command exceeds the server's request limit.");
+  for (const id of dependencyIds) {
+    const [dependency] = yield* tx.all(
+      `SELECT id FROM sync_outbox WHERE id = ? AND state <> 'not_sent' AND generation = ? AND session = ?
          UNION ALL SELECT id FROM sync_command_proofs WHERE id = ? AND generation = ? AND session = ?`,
-        [id, incarnation, session, id, incarnation, session],
-      );
-      if (!dependency) throw new Error("The prerequisite must be queued or confirmed in this sync session.");
-    }
-    if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
-    const observation = context && "target" in context ? (context.target as MobileCommandTarget) : undefined;
-    const base: FieldValues = { ...effect.rowBase?.values };
-    for (const [field, reference] of Object.entries(command.base)) {
-      if (typeof reference !== "string") continue;
-      const observed = observation?.id === targetId(command) ? observation.fields[field] : undefined;
-      if (observed?.revision === reference) base[field] = observed.value;
-    }
-    yield* tx.run(
-      outboxChange(command),
-      "INSERT INTO sync_outbox(sequence, id, command, effect, generation, session, state, base_values) VALUES (NULL, ?, ?, ?, ?, ?, 'queued', ?)",
-      [command.id, JSON.stringify(command), serializedEffect, incarnation, session, JSON.stringify(base)],
+      [id, incarnation, session, id, incarnation, session],
     );
-    if (project) yield* project(tx, command.id);
-  });
+    if (!dependency) throw new Error("The prerequisite must be queued or confirmed in this sync session.");
+  }
+  if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
+  const observation = context && "target" in context ? (context.target as MobileCommandTarget) : undefined;
+  const base: FieldValues = { ...effect.rowBase?.values };
+  if (effect.personal?.awaitBody !== undefined) base.body = effect.personal.awaitBody;
+  for (const [field, reference] of Object.entries(command.base)) {
+    if (typeof reference !== "string") continue;
+    const observed = observation?.id === targetId(command) ? observation.fields[field] : undefined;
+    if (observed?.revision === reference) base[field] = observed.value;
+  }
+  yield* tx.run(
+    outboxChange(command),
+    "INSERT INTO sync_outbox(sequence, id, command, effect, generation, session, state, base_values) VALUES (NULL, ?, ?, ?, ?, ?, 'queued', ?)",
+    [command.id, JSON.stringify(command), serializedEffect, incarnation, session, JSON.stringify(base)],
+  );
+
   return command.id;
 }
 
@@ -235,6 +256,16 @@ export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean>
   if (!entry) return false;
   const result = yield* tx.run(outboxChange(JSON.parse(entry.command) as JournalCommand), "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
   return result.changes > 0;
+}
+
+export function* discardCommentEdits(tx: WriteTransaction, pageId: string, id: string): Task<void> {
+  yield* tx.run(
+    change,
+    `DELETE FROM sync_outbox WHERE json_extract(command, '$.type') = 'comment.edit'
+      AND json_extract(effect, '$.personal.pageId') = ? AND json_extract(command, '$.payload.id') = ?
+      AND (state = 'not_sent' OR (state = 'queued' AND wire_command IS NULL))`,
+    [pageId, id],
+  );
 }
 
 function* report(tx: WriteTransaction, id: string, reason: string, command: JournalCommand): Task<void> {
@@ -248,7 +279,6 @@ async function canReplay(
   frames: Map<string, MobileCatalogEntry>,
   creates: Map<string, Entry>,
   probeRow: (id: string) => Promise<boolean>,
-  replica: Replica,
 ): Promise<boolean> {
   const { command } = entry;
   const page = (id: string) => frames.get("page:" + id) as PageFrame | undefined;
@@ -268,13 +298,6 @@ async function canReplay(
     case "notification.read": {
       const id = entry.effect.personal?.pageId;
       return !!id && !!page(id);
-    }
-    case "comment.reply":
-    case "comment.resolve": {
-      const id = entry.effect.personal?.pageId;
-      if (!id || page(id)?.role === "viewer") return false;
-      const head = await replica.readSnapshot((tx) => readCommentHead(tx, id));
-      return !head?.unavailable;
     }
     case "timer.start":
     case "timer.stop":
@@ -418,6 +441,7 @@ export async function planBatch(
   observeTarget: (entry: Entry) => Promise<MobileCommandTarget | undefined>,
   limit = MOBILE_COMMAND_BATCH_MAX,
   personalSupport?: ReturnType<PersonalTransport["support"]>,
+  replans = 0,
 ): Promise<Dispatch[]> {
   const now = (services.now ?? Date.now)();
   const { entries, frames, proofs } = await replica.readSnapshot(function* (tx) {
@@ -444,6 +468,7 @@ export async function planBatch(
   );
   const rejected = new Map<string, string>();
   const observed = new Map<string, FieldValues>();
+  const boundBases = new Map<string, FieldValues>();
   const rowConflicts = new Map<string, MobileCommandTarget>();
   const delivered = new Set<string>();
   const newId = () => uuid7(services.randomBytes(16), now);
@@ -459,6 +484,24 @@ export async function planBatch(
           : personalSupport?.comments;
     const retryUnavailable = inbox && supported && entry.state === "not_sent" && entry.reason === "inbox_unavailable";
     if ((!pending(entry) && !retryUnavailable) || deferred.has(id)) continue;
+    const commentWrite = isCommentWrite(command);
+    const lineageChanged = !sameContext(entry, context);
+    const rebindComment =
+      lineageChanged &&
+      entry.generation === context.generation &&
+      !entry.wire_command &&
+      (command.type === "comment.create" || command.type === "comment.delete");
+    if (commentWrite && lineageChanged && !rebindComment) {
+      rejected.set(
+        id,
+        entry.wire_command && !entry.receipt
+          ? "delivery_unconfirmed_after_reset"
+          : entry.generation !== context.generation
+            ? "comment_generation_changed"
+            : "comment_session_changed",
+      );
+      continue;
+    }
     // Timer routes take single commands. Settle an earlier refusal before sending its dependent edit.
     const timer = isTimerCommand(command);
     if (timer && batch.length) break;
@@ -473,20 +516,34 @@ export async function planBatch(
     }
     if (dependencies.some((dependency) => !proofs.has(dependency) && !selected.has(dependency))) continue;
 
-    if (isPersonalCommand(command) && !supported) {
+    if (isPersonalCommand(command) && (!supported || (commentWrite && !personalSupport?.commentWrites))) {
       rejected.set(id, inbox ? "inbox_unavailable" : entry.state === "sent" && !entry.receipt ? "comment_delivery_unconfirmed" : "comments_unavailable");
       continue;
     }
 
-    const lineageChanged = !sameContext(entry, context);
     const knownUnapplied =
       entry.state === "queued" || entry.receipt?.outcome === "blocked" || (entry.receipt?.outcome === "refused" && entry.receipt.reason === "clock_skew");
     const safeToRebind =
       !Object.values(command.base).some((base) => typeof base === "string") &&
-      (creation(command) ||
+      (rebindComment ||
+        creation(command) ||
         (command.type === "comment.reply" && entry.generation === context.generation) ||
         (knownUnapplied && dependencies.length > 0 && (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells")));
-    if (!(await canReplay(entry, frames, creates, probeRow, replica))) {
+    if (isDiscussionCommand(command)) {
+      const pageId = entry.effect.personal?.pageId;
+      const frame = pageId ? frames.get("page:" + pageId) : undefined;
+      const head = pageId ? await replica.readSnapshot((tx) => readCommentHead(tx, pageId)) : undefined;
+      if (!pageId || (frame?.type === "page" && frame.role === "viewer") || head?.unavailable) {
+        rejected.set(id, commentWrite && head?.unavailable ? "comment_page_gone" : "access_changed");
+        continue;
+      }
+      // Changing sessions clears the head sequence but keeps the page marker.
+      // These two baseless writes are checked against the live grant on the server.
+      if (commentWrite && entry.state === "queued" && !hasCommentHead(head, context) && !(rebindComment && head)) {
+        rejected.set(id, "comment_not_cached");
+        continue;
+      }
+    } else if (!(await canReplay(entry, frames, creates, probeRow))) {
       rejected.set(id, "access_changed");
       continue;
     }
@@ -495,6 +552,29 @@ export async function planBatch(
     if (batch.length && isPersonalCommand(batch[0]!.command) !== isPersonalCommand(command)) break;
 
     let rebased = entry;
+    if (entry.effect.personal?.replyId) continue; // The prerequisite receipt replaces the provisional ID in this queued command.
+    if (command.type === "comment.edit" && entry.effect.personal?.awaitBody !== undefined) {
+      // Creation and reply receipts describe the thread. Their command IDs are
+      // dependencies, but cannot supply an edit's body base.
+      if (dependencies.some((dependency) => !proofs.has(dependency))) continue;
+      let base = entry.wire_command?.base.body;
+      if (!base) {
+        const target = await observeTarget(entry);
+        const body = target?.fields.body;
+        if (!body) {
+          rejected.set(id, "target_deleted");
+          continue;
+        }
+        if (body.value !== entry.effect.personal.awaitBody) {
+          observed.set(id, { body: body.value });
+          rejected.set(id, "conflicted");
+          continue;
+        }
+        base = body.revision;
+        boundBases.set(id, { body: body.value });
+      }
+      rebased = { ...entry, command: { ...command, base: { body: base } } };
+    }
     if (lineageChanged && !safeToRebind) {
       const comparison = compareEdit(command, entry.base_values, {});
       const fields = Object.keys(comparison);
@@ -595,7 +675,7 @@ export async function planBatch(
     }
 
     const resolved = resolveCommand(rebased, context, selected, proofs, newId, now);
-    const wire = resolved && rebased !== entry && lineageChanged ? withCommandId(resolved, newId()) : resolved;
+    const wire = resolved && lineageChanged && rebased !== entry ? withCommandId(resolved, newId()) : resolved;
     if (!wire) {
       rejected.set(id, "edit_base_requires_review");
       continue;
@@ -613,8 +693,22 @@ export async function planBatch(
   }
 
   const cancelled = new Set<string>();
-  await replica.write(function* (tx) {
+  const planned = await replica.write(function* (tx) {
     yield* assertEditable(tx);
+    // Planning can await network and SQLite reads. A fold that wins this
+    // transaction must invalidate the entire stale plan, including its dependents.
+    for (const id of [...rejected.keys(), ...batch.map(({ entry }) => entry.id)]) {
+      const entry = byId.get(id)!;
+      if (!isDiscussionCommand(entry.command)) continue;
+      const [current] = yield* tx.all(
+        `SELECT 1 FROM sync_outbox WHERE id = ? AND state = ? AND json(command) = json(?) AND json(effect) = json(?)
+          AND json(base_values) = json(?)`,
+        [id, entry.state, JSON.stringify(entry.command), JSON.stringify(entry.effect), JSON.stringify(entry.base_values)],
+      );
+      if (!current) return false;
+      const pageId = entry.effect.personal?.pageId;
+      if (!rejected.has(id) && pageId && (yield* readCommentHead(tx, pageId))?.unavailable) return false;
+    }
     yield* tx.run({ table: "sync_command_proofs" }, "DELETE FROM sync_command_proofs WHERE expires_at <= ?", [now]);
     for (const id of delivered) {
       const proof = proofs.get(id)!;
@@ -632,7 +726,7 @@ export async function planBatch(
       yield* tx.run(outboxChange(command), "DELETE FROM sync_outbox WHERE id = ? AND state IN ('queued', 'sent')", [id]);
     }
     for (const [id, reason] of rejected) {
-      if (reason === "access_changed")
+      if (reason === "access_changed" || reason === "comment_page_gone")
         yield* tx.run(change, "UPDATE sync_outbox SET receipt = NULL, base_values = '{}', review_values = '{}' WHERE id = ?", [id]);
       if (observed.has(id)) yield* tx.run(change, "UPDATE sync_outbox SET review_values = ? WHERE id = ?", [JSON.stringify(observed.get(id)), id]);
       yield* report(tx, id, reason, byId.get(id)!.command);
@@ -648,19 +742,25 @@ export async function planBatch(
       const replaced = command.id !== (entry.wire_command?.id ?? entry.id);
       const result = yield* tx.run(
         change,
-        "UPDATE sync_outbox SET state = 'sent', generation = ?, session = ?, wire_command = ?, reason = ?, receipt = ? WHERE id = ?",
+        "UPDATE sync_outbox SET state = 'sent', generation = ?, session = ?, wire_command = ?, reason = ?, receipt = ?, base_values = ? WHERE id = ?",
         [
           context.generation,
           context.session,
           JSON.stringify(command),
           replaced || entry.reason === "inbox_unavailable" ? null : entry.reason,
           replaced || !entry.receipt ? null : JSON.stringify(entry.receipt),
+          JSON.stringify(boundBases.get(entry.id) ?? entry.base_values),
           entry.id,
         ],
       );
       if (!result.changes) cancelled.add(entry.id);
     }
+    return true;
   });
+  if (!planned) {
+    if (replans === 3) throw new Error("The discussion changed while preparing commands.");
+    return planBatch(replica, context, probeRow, deferred, services, observeTarget, limit, personalSupport, replans + 1);
+  }
   return batch.filter(({ entry }) => !cancelled.has(entry.id));
 }
 
@@ -726,6 +826,13 @@ export async function acknowledge(
 
       const applied = outcome.outcome === "applied" || Boolean(adopted);
       const reason = applied ? null : outcome.outcome === "conflicted" ? "conflicted" : "reason" in outcome ? outcome.reason : null;
+      if (dispatch.command.type === "comment.delete" && (applied || reason === "target_deleted")) {
+        yield* discardCommentEdits(tx, dispatch.entry.effect.personal!.pageId, dispatch.command.payload.id);
+        if (!applied) {
+          yield* tx.run(change, "DELETE FROM sync_outbox WHERE id = ?", [id]);
+          continue;
+        }
+      }
       const visible = applied || outcome.outcome === "conflicted";
       yield* tx.run(outboxChange(dispatch.command), "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = ? WHERE id = ?", [
         applied ? "applied" : "not_sent",
@@ -736,6 +843,15 @@ export async function acknowledge(
       ]);
       if (isTimerCommand(dispatch.command)) yield* receiveTimerOutcome(tx, id, now, outcome);
       if (applied) {
+        const commentId = dispatch.command.type === "comment.reply" && outcome.outcome === "applied" ? outcome.target.fields.commentId?.value : undefined;
+        if (typeof commentId === "string") {
+          yield* tx.run(
+            change,
+            `UPDATE sync_outbox SET command = json_set(command, '$.payload.id', ?), effect = json_remove(effect, '$.personal.replyId')
+              WHERE state IN ('queued', 'not_sent') AND json_extract(effect, '$.personal.replyId') = ?`,
+            [commentId, id],
+          );
+        }
         const payload = dispatch.command.payload;
         const scope = dispatch.entry.effect.personal?.pageId ?? ("databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null);
         yield* tx.run({ table: "sync_command_proofs" }, "INSERT OR REPLACE INTO sync_command_proofs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
@@ -743,7 +859,7 @@ export async function acknowledge(
           outcome.id,
           context.generation,
           context.session,
-          targetId(dispatch.command),
+          typeof commentId === "string" ? commentId : targetId(dispatch.command),
           scope,
           adopted ? JSON.stringify(Object.fromEntries(Object.entries(adopted.fields).map(([field, value]) => [field, value.revision]))) : null,
           commandTime(outcome.id) + MOBILE_COMMAND_RETENTION_MS,

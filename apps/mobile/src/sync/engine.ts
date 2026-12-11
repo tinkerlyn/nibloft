@@ -4,7 +4,8 @@ import { querySearch, readSearchPassage, type SearchLocator, type SearchResponse
 import { readDiscussion } from "./personal/discussion";
 import { isInboxCommand } from "../reminders/model";
 import { queueInboxAction, readDownloadedReminders, readReminderInbox } from "../reminders/replica";
-import { isPersonalCommand } from "./personal/commands";
+import { isCommentWrite, isPersonalCommand } from "./personal/commands";
+import { queueDiscussionIn, type DiscussionAction, type DiscussionAuthor } from "./personal/journal";
 import { PersonalReplica } from "./personal/replica";
 import { isTimerCommand } from "../plugins/timer/core/wire";
 import { SharingCache } from "../sharing/cache";
@@ -196,6 +197,13 @@ export class SyncEngine {
   readReminderInbox = () => readReminderInbox(this.replica, () => !this.frozen && !this.replica.restoredFromBackup);
   readDownloadedReminders = () => readDownloadedReminders(this.replica, () => !this.frozen && !this.replica.restoredFromBackup, this.now());
 
+  supportsCommentWrites = () => this.services.transport.personal?.support().commentWrites === true;
+
+  queueDiscussion(pageId: string, threadId: string, author: DiscussionAuthor, action: DiscussionAction) {
+    if (this.frozen || this.replica.restoredFromBackup) return Promise.reject(new Error("Finish account recovery before editing."));
+    return this.replica.write((tx) => queueDiscussionIn(tx, this.services, pageId, threadId, author, action));
+  }
+
   subscribeDiscussion = (listener: () => void) => this.subscribePersonalProjection(listener);
   subscribeReminders = (listener: () => void) => this.subscribePersonalProjection(listener, true);
 
@@ -296,7 +304,10 @@ export class SyncEngine {
         });
 
   /** Return null when the live values already satisfy the held intent. */
-  async resubmitNotSent(id: string, { overwrite = false, expectedResolved }: { overwrite?: boolean; expectedResolved?: boolean } = {}): Promise<string | null> {
+  async resubmitNotSent(
+    id: string,
+    { overwrite = false, expectedResolved, expectedBody }: { overwrite?: boolean; expectedResolved?: boolean; expectedBody?: string } = {},
+  ): Promise<string | null> {
     if (this.frozen) throw new Error("Finish account recovery before editing.");
     const { entry, frames } = await this.replica.readSnapshot(function* (tx) {
       if (yield* recoveryLocked(tx)) throw new Error("Finish account recovery before editing.");
@@ -328,18 +339,48 @@ export class SyncEngine {
     const edited = Object.keys(compareEdit(command, entry.base_values, {}));
     const fields = edited.length ? edited : Object.keys(command.base);
     let observation: RevisionObservation | undefined;
+    let discussionContext: CommandContext | undefined;
     if (isPersonalCommand(command)) {
       const pageId = entry.effect.personal?.pageId;
+      if (pageId && entry.reason === "comment_not_cached") await this.refreshDiscussion(pageId);
       const session = await this.services.transport.session();
       const catalog = await this.replica.readSnapshot(readCatalogState);
       if (!pageId || !catalog || catalog.session !== session || catalog.reset) throw new Error("Refresh the account before retrying the comment.");
       const context = { session, generation: catalog.watermark.incarnation };
-      const target = await this.personal?.currentTarget(targetId(command), pageId, context);
-      if (!target) throw new Error("The discussion is unavailable for editing.");
-      if (expectedResolved !== undefined && target.fields.resolved?.value !== expectedResolved) {
-        throw new Error("The thread changed again. Refresh its resolution before retrying.");
+      discussionContext = context;
+      if (isCommentWrite(command) && !this.supportsCommentWrites()) throw new Error("This server does not advertise comment writing.");
+      if (command.type === "comment.create") {
+        const page = await this.personal?.currentPage(pageId, context);
+        const frame = frames.find((value) => value.type === "page" && value.id === pageId);
+        if (!page || (frame?.type === "page" && frame.role === "viewer")) throw new Error("The discussion is unavailable for editing.");
+        const existing = page.threads.find((thread) => thread.id === command.payload.id);
+        if (existing) {
+          const first = existing.comments.find((comment) => comment.id === command.payload.commentId);
+          if (first?.body !== command.payload.body) throw new Error("The original delivery could not be confirmed.");
+          if (!(await this.discardNotSent(id))) throw new Error("The edit is no longer available for review.");
+          return null;
+        }
+        if (entry.wire_command && (entry.generation !== context.generation || entry.session !== context.session)) {
+          throw new Error("The original delivery could not be confirmed.");
+        }
+      } else {
+        const target = await this.personal?.currentTarget(targetId(command), pageId, context);
+        if (!target) throw new Error("The discussion is unavailable for editing.");
+        if (expectedResolved !== undefined && target.fields.resolved?.value !== expectedResolved) {
+          throw new Error("The thread changed again. Refresh its resolution before retrying.");
+        }
+        if (expectedBody !== undefined && target.fields.body?.value !== expectedBody) {
+          await this.replica.write(function* (tx) {
+            if (yield* recoveryLocked(tx)) return;
+            yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET review_values = ? WHERE id = ? AND state = 'not_sent'", [
+              JSON.stringify(fieldValues(target)),
+              id,
+            ]);
+          });
+          throw new Error("The comment changed again. Review the current text before retrying.");
+        }
+        observation = { ...context, target };
       }
-      observation = { ...context, target };
     } else if (fields.length) {
       observation = await this.revisions(targetId(command));
     }
@@ -371,7 +412,8 @@ export class SyncEngine {
       base[key] = field.revision;
     }
     const { id: _oldId, ...draft } = command;
-    return enqueue(this.replica, this.services, { ...draft, base, dependsOn: [] }, entry.effect, observation, id);
+    const effect = entry.effect.personal ? { ...entry.effect, personal: { ...entry.effect.personal, replyId: undefined, awaitBody: undefined } } : entry.effect;
+    return enqueue(this.replica, this.services, { ...draft, base, dependsOn: [] }, effect, observation ?? discussionContext, id);
   }
 
   enqueue(

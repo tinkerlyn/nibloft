@@ -48,7 +48,7 @@ Fastify's generated HEAD routes follow the browser GET rights and are outside de
 
 ## Device routes
 
-All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.notifications`, `personal.timer` and `personal.timerSync`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
+All routes start with `/api/mobile/v1/personal`. Use a device access token. Discovery contract 2 advertises `personal.tasks`, `personal.reminders`, `personal.comments`, `personal.commentPages`, `personal.commentWrites`, `personal.notifications`, `personal.timer` and `personal.timerSync`. The `commentWrites` flag advertises `comment.create`, `comment.edit` and `comment.delete` on `/commands`. Timer availability follows the built-in plugin. Admission is self-account. Page and database commands check the live grant in their write transaction.
 
 | Method and suffix | Request | Result |
 | --- | --- | --- |

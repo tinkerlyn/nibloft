@@ -39,6 +39,11 @@ try {
       const result = await author.delete("/api/pages/" + page + "/shares/" + deviceId);
       console.log(JSON.stringify({ accessRevoked: result.statusCode === 200 }));
     }
+    if (line.startsWith("edit ")) {
+      const [, id, ...words] = line.split(" ");
+      const result = await device.patch("/api/comments/" + id, { body: words.join(" ") });
+      console.log(JSON.stringify({ edited: result.statusCode === 200 }));
+    }
     if (line === "state") console.log((await author.get("/api/pages/" + page + "/comments")).body);
   }
 } finally {

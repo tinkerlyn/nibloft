@@ -1,4 +1,5 @@
 import type { NotSent } from "../sync";
+import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
 import { breadcrumb, pageTitle, type Translate, type indexCatalog } from "./model";
 
@@ -29,17 +30,19 @@ export function describeNotSent({ command, values, reason, personal }: NotSent, 
       copyText: undefined,
     };
   }
-  if (command.type === "comment.reply" || command.type === "comment.resolve") {
+  if (isDiscussionCommand(command)) {
     const page = personal && catalog.pages.get(personal.pageId);
-    const reply = command.type === "comment.reply";
+    const body = "body" in command.payload ? command.payload.body : undefined;
+    const label = commentLabel(command);
+    const current = values.body?.current;
     return {
       title: page ? pageTitle(page, t) : t("mobileDiscussion.unavailablePageTitle"),
-      label: t(reply ? "mobileDiscussion.reply" : command.payload.resolved ? "comments.resolve" : "comments.reopen"),
-      intent: reply ? command.payload.body : undefined,
-      current: undefined,
-      message: t(commentRefusal(reason, reply)),
-      canRetry: !!page && page.role !== "viewer" && reason !== "comment_delivery_unconfirmed" && reason !== "target_deleted",
-      copyText: reply ? command.payload.body : undefined,
+      label: t(label),
+      intent: body,
+      current: typeof current === "string" ? current : undefined,
+      message: t(commentRefusal(reason, command.type)),
+      canRetry: !!page && page.role !== "viewer" && commentCanRetry(reason, command.type),
+      copyText: body,
     };
   }
   const id = "id" in command.payload && typeof command.payload.id === "string" ? command.payload.id : undefined;
@@ -69,25 +72,64 @@ export function describeNotSent({ command, values, reason, personal }: NotSent, 
   return { title, label, intent, current, message, canRetry: true, copyText: undefined };
 }
 
-export function commentRefusal(reason: string | null, reply: boolean): Parameters<Translate>[0] {
+export function commentLabel(command: DiscussionCommand): Parameters<Translate>[0] {
+  switch (command.type) {
+    case "comment.create":
+      return "mobileDiscussion.startThread";
+    case "comment.edit":
+      return "comments.edit";
+    case "comment.delete":
+      return "comments.delete";
+    case "comment.reply":
+      return "mobileDiscussion.reply";
+    case "comment.resolve":
+      return command.payload.resolved ? "comments.resolve" : "comments.reopen";
+  }
+}
+
+export function commentCanRetry(reason: string | null, type: DiscussionCommand["type"]) {
+  return (
+    reason !== "comment_delivery_unconfirmed" &&
+    reason !== "comment_page_gone" &&
+    reason !== "target_deleted" &&
+    (type !== "comment.create" || (reason !== "delivery_unconfirmed_after_reset" && reason !== "delivery_unconfirmed_after_expiry"))
+  );
+}
+
+export function commentRefusal(reason: string | null, type: DiscussionCommand["type"]): Parameters<Translate>[0] {
   switch (reason) {
     case "access_changed":
     case "no_permission":
       return "mobileDiscussion.noPermission";
     case "target_deleted":
-      return "mobileDiscussion.threadGone";
+      return type === "comment.create"
+        ? "mobileDiscussion.pageGone"
+        : type === "comment.edit" || type === "comment.delete"
+          ? "mobileDiscussion.commentGone"
+          : "mobileDiscussion.threadGone";
     case "conflicted":
-      return "mobileDiscussion.conflict";
+      return type === "comment.edit" ? "mobileDiscussion.editConflict" : "mobileDiscussion.conflict";
     case "validation":
     case "invalid_input":
-      return "mobileDiscussion.invalidComment";
+      return type === "comment.reply" ? "mobileDiscussion.invalidComment" : "mobileDiscussion.invalidWrite";
     case "comments_unavailable":
       return "mobileDiscussion.commandsUnavailable";
     case "comment_delivery_unconfirmed":
     case "delivery_unconfirmed_after_reset":
     case "delivery_unconfirmed_after_expiry":
       return "mobileDiscussion.unconfirmed";
+    case "comment_not_cached":
+      return "mobileDiscussion.noCache";
+    case "comment_page_gone":
+      return "mobileDiscussion.pageGone";
+    case "comment_generation_changed":
+      return "mobileDiscussion.serverRestored";
+    case "comment_session_changed":
+      return "mobileDiscussion.sessionChanged";
+    case "dependency_failed":
+      if (type === "comment.edit" || type === "comment.delete") return "mobileDiscussion.prerequisiteFailed";
+      return "mobileDiscussion.held";
     default:
-      return reply ? "mobileDiscussion.replyHeld" : "mobileDiscussion.held";
+      return type === "comment.reply" ? "mobileDiscussion.replyHeld" : "mobileDiscussion.held";
   }
 }
