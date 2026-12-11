@@ -1,0 +1,13 @@
+{
+  "en": { "NSLocalNetworkUsageDescription": "Nibloft uses your local network to connect to the Nibloft server you enter if it is on this network." },
+  "fr": {
+    "NSLocalNetworkUsageDescription": "Nibloft utilise votre réseau local pour se connecter au serveur Nibloft dont vous saisissez l’adresse, s’il se trouve sur ce réseau."
+  },
+  "de": {
+    "NSLocalNetworkUsageDescription": "Nibloft verwendet dein lokales Netzwerk, um sich mit dem Nibloft-Server zu verbinden, dessen Adresse du eingibst, wenn er sich in diesem Netzwerk befindet."
+  },
+  "es": { "NSLocalNetworkUsageDescription": "Nibloft usa tu red local para conectarse al servidor de Nibloft cuya dirección indiques si está en esa red." },
+  "it": {
+    "NSLocalNetworkUsageDescription": "Nibloft usa la tua rete locale per connettersi al server Nibloft di cui inserisci l’indirizzo, se si trova su questa rete."
+  }
+}

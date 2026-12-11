@@ -1,0 +1,35 @@
+# App Review notes for Nibloft for iPad
+
+## Hosted demo
+
+1. Open Nibloft, choose **Continue with Nibloft**, and confirm **https://app.nibloft.com**. Tap **Continue** to open the server's secure sign-in sheet.
+2. Enter the review account supplied privately in App Store Connect. The account field is `<HOSTED_REVIEW_ACCOUNT>` and the password field is `<HOSTED_REVIEW_PASSWORD>`. Approve the iPad session on the server's consent screen. The system returns to the app, where the workspace syncs.
+3. Use a separate disposable account, `<DELETION_REVIEW_ACCOUNT>`, and its private password, `<DELETION_REVIEW_PASSWORD>`, to test account deletion. Keep a working hosted demo account available for the rest of the review.
+
+The signed build uses the app's claimed HTTPS callback. The owner must supply the final bundle identifier `<APP_STORE_BUNDLE_IDENTIFIER>`, verify the claimed callback on a signed iPad, and confirm the hosted server accepts the installed client's redirect. See the [sign-in implementation](../src/auth/SignInScreen.tsx) and [sign-in guide](../docs/sign-in.md).
+
+## Self-hosted sign-in
+
+Choose **Another server**, enter the full HTTPS address for a reachable Nibloft installation, and tap **Continue**. Check the resolved server address, tap **Continue** again, sign in with an account on that installation and approve the device. The instance must advertise a compatible mobile API and allow the installed client's claimed HTTPS redirect. The server handles sign-in and any second factor or passkey through the system browser sheet. The iPad keeps each account's session and offline workspace separate. See the [connection contract](../docs/connection.md).
+
+## Account deletion
+
+Open the account menu and choose **My account**. In the account screen, open the delete action at the bottom. Review the effects and any unsent work. The sheet can export eligible unsent edits and shows whether there are pending files to save separately. Enter the account email, choose **Delete my account for good**, and complete the server's fresh verification in the browser sheet. See [My account](../src/account/preferences/AccountScreen.tsx) and the [deletion sheet](../src/account/deletion/AccountDeletionRow.tsx).
+
+The server deletes the account, its sessions and memberships, and spaces that are personal or have no other members. Content authored in remaining shared spaces and the deletion audit record remain. The server blocks deletion if the user is the last administrator with other users present or is the only owner of an in-use workspace. Transfer ownership or appoint another administrator before retrying. The app removes the local account and replica when deletion is confirmed. If the reply is lost, it checks the device session and offers export or discard when unsent work remains. See the [server transaction](../../server/src/mobile/parity/account-admin/delete-account.ts) and [iPad deletion flow](../src/account/deletion/README.md).
+
+## Sharing and offline use
+
+The iPad page menu has **Copy link**. It copies the selected server's ordinary page address and leaves sharing permissions in place. Use the connected server's web app to grant access or publish a public link. An ordinary private link requires an authorized account. A public link opens a read-only browser view without a Nibloft account. The owner's settings control access protections and whether the link includes subpages. Revoking the link removes public access. See the [iPad page menu](../src/shell/AppShell.tsx), [web sharing controls](../../web/src/components/ShareDialog.tsx) and [public page](../../web/src/pages/PublicPage.tsx).
+
+After signing in and syncing, turn off the network and reopen a synced page. You can read cached content and make supported edits such as editing an available Document or renaming a page. The app queues those edits on the iPad and sends them when the connection resumes, subject to the server's access and conflict checks. First sign-in, a server confirmation such as account deletion, and content that has yet to download need a connection. See the [sync behavior](../src/sync/README.md) and [storage behavior](../src/storage/README.md).
+
+## iPad permissions
+
+| Prompt or system access | What it is for |
+| --- | --- |
+| Local Network (`NSLocalNetworkUsageDescription`) | A server address the user enters can resolve to a host on their local network. The prompt explains that Nibloft connects to that server. The English fallback and English, French, German, Spanish and Italian strings are in [usage-strings.json](usage-strings.json). |
+| Files picker and share sheet | The user chooses an avatar file in Files or a destination for an export. iPadOS grants access to the selected item. The app has no blanket Files, Photos or Camera authorization prompt. |
+| Sign-in sheet | iPadOS can ask to open the named server in a system authentication session. Credentials and second factors are handled by that server and its sign-in provider. The app stores the resulting session using Keychain. |
+
+The iPad app at this revision does not register for or request permission for remote notifications. When the iPad integration ships, the notification prompt will explain the reminder, reply and mention alerts. The authorization prompt is managed by iPadOS and has no usage-description key.

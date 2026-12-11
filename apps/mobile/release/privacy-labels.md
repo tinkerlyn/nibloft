@@ -1,0 +1,53 @@
+# App Store privacy-label worksheet
+
+Nibloft sends workspace content and account requests only to the server the user chooses. Nibloft operates the hosted service at **app.nibloft.com**. An independent operator controls a self-hosted installation and its data retention, integrations and policies. The app keeps an account-scoped offline replica on the iPad. Local-only handling and data fetched for display do not by themselves establish collection. The table uses Apple's collection and linkage definitions and covers the shipped paths and the planned relay integration. [Apple's App Privacy Details](https://developer.apple.com/app-store/app-privacy-details/)
+
+The relay and contract exist in this revision. The iPad does not yet register an APNs token. Once enabled, the relay enrollment sees the device token, app topic and APNs environment, a public installation key bound to a public server-instance key, and signed enrollment or revocation metadata. The start contains a relay nonce and an optional replaced capability ID. The relay sends a temporary challenge secret through silent APNs. The installation returns a receipt proving delivery, and the server redeems the grant for a leased capability. A send has the capability ID, 16-byte idempotency key, one of three event kinds (`reminder_due`, `comment_reply`, `mention`), expiry, and server signature. It receives no server URL, account or session ID, page ID, document content, comment text or title. It returns a random 24-byte event handle. APNs receives the target token, route and delivery headers, the installation ID, the event handle, a fixed localization key for the kind and the default sound. The relay uses source addresses for admission limits and retains redacted delivery outcomes and coarse timing for operations. Device linkage counts even though the relay cannot see the account identity. The contract limits token storage to a pending enrollment or an active lease of up to seven days. It expires enrollment attempts within 2.5 minutes and removes queued events and deduplication records at their delivery deadline. [Wire schema](../../../packages/mobile-push-contract/src/wire.ts) · [APNs payload](../../../packages/mobile-push-contract/src/apns.ts) · [Relay storage and logging](../../push-relay/README.md) · [Contract retention rules](../../../docs/mobile/push-relay.md#retention)
+
+“App Functionality” covers account access, synchronization, notifications, security or operation. “No” reflects the reviewed app and relay code. Questions marked **to confirm** concern deployment, a future integration or an operational process outside this code. The last column names the types whose hosted collection is already verified and included in the app manifest.
+
+| Category | Data type | iPad and hosted service | Relay | Purpose and evidence | Linked | Tracking | Manifest type |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Contact Info | Name | Yes, hosted account | No | App Functionality. Display name and account audit. | Yes, account | No | Name |
+| Contact Info | Email Address | Yes, hosted account | No | App Functionality. Sign in, account information and account deletion confirmation. | Yes, account | No | EmailAddress |
+| Contact Info | Phone Number | No | No | There is no phone number field or phone verification path in the iPad account flow. | — | No | — |
+| Contact Info | Physical Address | No | No | There is no address field in the iPad account flow. | — | No | — |
+| Contact Info | Other User Contact Info | No | No | There is no additional contact field in the iPad account flow. | — | No | — |
+| Health & Fitness | Health | No | No | There is no feature that requests or extracts health information. Free-form notes can contain information the user chooses to write. | — | No | — |
+| Health & Fitness | Fitness | No | No | There is no HealthKit or fitness activity path. | — | No | — |
+| Financial Info | Payment Info | No | No | There is no payment path in the iPad app or relay. | — | No | — |
+| Financial Info | Credit Info | No | No | There is no credit-information path. | — | No | — |
+| Financial Info | Other Financial Info | No | No | There is no finance-specific collection path. | — | No | — |
+| Location | Precise Location | No | No | There is no location request or coordinate upload. | — | No | — |
+| Location | Coarse Location | No derivation in reviewed code | No derivation in reviewed code | **To confirm.** Do the hosted reverse proxy, relay edge, or other operators derive or retain location from source IPs? | To confirm | No | — |
+| Sensitive Info | Sensitive Info | No dedicated path | No | The app does not extract sensitive fields from notes or receive raw biometrics. The system browser can handle passkeys. | — | No | — |
+| Contacts | Contacts | No | No | There is no address-book access. | — | No | — |
+| User Content | Emails or Text Messages | No | No | The app does not read or upload mailboxes or device messages. Document comments are workspace content. | — | No | — |
+| User Content | Photos or Videos | Yes, hosted avatar upload | No | App Functionality. The user selects an image in Files for their profile. | Yes, account | No | PhotosorVideos |
+| User Content | Audio Data | No | No | There is no audio capture or upload in the reviewed iPad app. | — | No | — |
+| User Content | Gameplay Content | No | No | There is no gameplay feature. | — | No | — |
+| User Content | Customer Support | No in-app support submission | No | **To confirm.** Is there a support workflow reachable from the shipped app or linked hosted experience, and what request data is retained? | To confirm | No | — |
+| User Content | Other User Content | Yes, hosted workspace | No | App Functionality. Page edits, document changes and workspace state sync to the chosen server. User-entered content can contain arbitrary information. | Yes, account | No | OtherUserContent |
+| Browsing History | Browsing History | No | No | The system sign-in sheet and browser links do not return browsing history to the app. | — | No | — |
+| Search History | Search History | No | No | Replica search runs against its on-device index. There is no search-query submission in the reviewed app. | — | No | — |
+| Identifiers | User ID | Yes, hosted account | No | App Functionality. Session identity binds API requests, workspace access and audit to an account. | Yes, account | No | UserID |
+| Identifiers | Device ID | Yes, device session identifier | Planned push token and installation public key | App Functionality. The server persists a device session ID. The relay routes notifications via the token and installation binding. **To confirm.** Which registrations are enabled in the first signed build, and is the relay's retention configured as documented? | Yes, account or installation | No | DeviceID |
+| Purchases | Purchase History | No | No | There is no StoreKit or billing-history path in the iPad app. | — | No | — |
+| Usage Data | Product Interaction | Yes, hosted account and security events | No tap or launch stream | App Functionality. Sign-ins, device activity and deletion are retained for security and account management. | Yes, account | No | ProductInteraction |
+| Usage Data | Advertising Data | No | No | There is no ad or ad-measurement path. | — | No | — |
+| Usage Data | Other Usage Data | No additional stream in app source | Planned typed event envelopes | App Functionality. The relay temporarily retains a kind and delivery state linked to a capability. **To confirm.** Is this flow enabled for release, and should the deployed event and timing metadata also be reported as Other Usage Data? | Yes to device when enabled | No | — |
+| Diagnostics | Crash Data | No app crash reporting found | No app crash reports | **To confirm.** Are Apple crash reports or an external crash collection service enabled and retained for this app? | To confirm | No | — |
+| Diagnostics | Performance Data | No native performance reporting found | Coarse delivery timing and counters | App Functionality. The relay tracks delivery for operations. **To confirm.** What performance logs or Apple metrics will operators retain, and can those records be tied to a device or account? | To confirm | No | — |
+| Diagnostics | Other Diagnostic Data | Session network details and audit | Redacted operational outcomes | App Functionality. The server retains last network details and security audit. The relay logs topic, environment, event class, timestamp, outcome and APNs status. **To confirm.** What additional hosted and relay edge logs are retained, and what identifiers are in them? | Server yes, relay log fields have no direct account or installation ID | No | — |
+| Surroundings | Environment Scanning | No | No | There is no environment scan or AR data path. | — | No | — |
+| Body | Hands | No | No | PencilKit strokes are authored content. The app does not model hands or hand movements. | — | No | — |
+| Body | Head | No | No | There is no head-tracking path. | — | No | — |
+| Other Data | Other Data Types | Yes, session network information | Yes in relay code, admission source and protocol data | App Functionality. Source IP and user agent support session security. The relay uses source IP or subnet and stores scoped delivery metadata. **To confirm.** What retention is configured at each production edge and which providers have access? | Yes for hosted sessions and device-bound relay records | No | OtherDataTypes |
+
+## Code behind the collected rows
+
+- Name, email, user ID and the device session ID travel through the [connection client](../src/connection/client.ts) and [account preferences](../src/account/preferences/runtime.ts). The selected server's [device grant store](../../server/src/mobile/sessions/store.ts) retains account-linked session identifiers, last IP and user agent. The [server audit](../../server/src/audit.ts) records account security activity and source IP. The sign-in browser hands the app an authorization code. The app stores the resulting tokens locally in Keychain.
+- The [profile picker](../src/account/profile/ProfileSection.tsx) sends a user-selected image through the [avatar API](../src/account/profile/api.ts). The [sync engine](../src/sync/engine.ts) sends queued edits and Document changes to the chosen server. The [replica](../src/storage/README.md) keeps the local copy, including supported offline edits.
+- The [relay listener and store](../../push-relay/src/) process the enrollment, send and operational fields listed above. Push rollout decisions and deployment-specific logging need owner confirmation before the privacy label is submitted.
+
+<!-- Reviewed push wire fingerprint: 17deb3bb79cd27236d7ec8548e64587ddc6d5cb8a4307a91e05ba2a006ab354c -->

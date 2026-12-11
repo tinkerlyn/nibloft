@@ -31,6 +31,16 @@ Expo prebuild owns the native project. `app.config.ts` controls iPad-only device
 
 `NIBLOFT_IOS_BUNDLE_ID` overrides the simulator default of `dev.nibloft.ipad`. Set `NIBLOFT_APPLE_TEAM_ID` when you have a team for device signing. The simulator build scripts disable signing. Keep personal signing values and material outside the checkout. [Expo SDK 58](https://expo.dev/changelog/sdk-58) · [Expo build properties](https://docs.expo.dev/versions/v58.0.0/sdk/build-properties/)
 
+## Release evidence
+
+- [Privacy labels](release/privacy-labels.md) maps App Store data types to the hosted app and relay code. [Native privacy evidence](release/native-privacy.md) explains the app manifest and records the SDK audit. Expo turns [the manifest input](release/privacy-manifest.json) into the app's `PrivacyInfo.xcprivacy`.
+- [Export compliance](release/encryption.md) explains the `ITSAppUsesNonExemptEncryption` setting and records the reviewed dependency graph.
+- [Review notes](release/review-notes.md) describe sign-in, deletion, sharing, offline use and the prompts displayed to reviewers. [Usage strings](release/usage-strings.json) supplies the translations for iPadOS.
+
+Run `pnpm --filter @nibloft/mobile release:check` after a frozen install. It runs offline, exports the iOS Metro graph to a temporary directory, and compares it with the generated notices and reviewed CocoaPods snapshot. Add `--network` to check the About source URL without credentials. On macOS, use `--ios-dir /path/to/ios` for the generated plists and, when pods are installed, the real CocoaPods lock and SDK archives. Add `--app /path/to/Nibloft.app` to compare the shipped plist, manifest, localized prompts and notice resources.
+
+Use `--final` for submission. It fails while review placeholders, privacy questions, the missing Hermes SDK evidence or release inputs remain unresolved. Supply the demo credentials privately in App Store Connect. The default About source link also needs a public destination. It returned HTTP 404 without credentials during release verification. See the [Corresponding Source workflow](legal/README.md) for the public archive and matching build settings.
+
 ## Extending the app
 
 - Export a screen from your `src/<feature>/` directory. The integrator registers it and its link path in `src/navigation/MobileApp.tsx`. React Navigation gives us a central typed route table with explicit link paths. The workspace can mount a navigator inside its persistent sidebar and toolbar layout, and hold independent state for the inspector, focus mode and a second pane. Each UIKit scene mounts a separate React root. When adding links to specific pages, scope link delivery and any persisted navigation state to the intended scene.

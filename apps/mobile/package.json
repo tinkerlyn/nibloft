@@ -6,6 +6,7 @@
   "main": "index.ts",
   "scripts": {
     "test": "node scripts/notices.mjs --check && vitest run",
+    "release:check": "node scripts/check-release.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "ios:prebuild": "expo prebuild --platform ios --no-install && pod install --project-directory=ios",
     "ios:debug": "expo run:ios --no-install --device",

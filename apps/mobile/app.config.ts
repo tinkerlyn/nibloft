@@ -1,4 +1,6 @@
 import type { ExpoConfig } from "expo/config";
+import privacyManifests from "./release/privacy-manifest.json";
+import usageStrings from "./release/usage-strings.json";
 import { buildSource } from "./scripts/build-source.cjs";
 import { checkReleaseAuth } from "./scripts/release-auth.cjs";
 
@@ -18,11 +20,18 @@ export default {
   scheme: "nibloft",
   orientation: "default",
   userInterfaceStyle: "automatic",
+  locales: usageStrings,
   extra: { appSource: buildSource(process.env) },
   ios: {
     bundleIdentifier: process.env.NIBLOFT_IOS_BUNDLE_ID || "dev.nibloft.ipad",
     buildNumber: process.env.NIBLOFT_IOS_BUILD_NUMBER || "1",
     ...(appleTeamId ? { appleTeamId } : {}),
+    infoPlist: {
+      ...usageStrings.en,
+      CFBundleLocalizations: Object.keys(usageStrings),
+      ITSAppUsesNonExemptEncryption: false,
+    },
+    privacyManifests,
     supportsTablet: true,
     isTabletOnly: true,
     requireFullScreen: false,
