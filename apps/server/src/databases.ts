@@ -60,11 +60,12 @@ export function toProperty(p: PropertyRow): DatabaseProperty {
   return { id: p.id, name: p.name, type: p.type as PropertyType, config: p.config as PropertyConfig, position: p.position };
 }
 
-export function listProperties(db: DbLike, databaseId: string): DatabaseProperty[] {
+export function listProperties(db: DbLike, databaseId: string, limit = -1): DatabaseProperty[] {
   return db
     .select()
     .from(databaseProperties)
     .where(eq(databaseProperties.databaseId, databaseId))
+    .limit(limit)
     .all()
     .map(toProperty)
     .sort((a, b) => a.position - b.position);
@@ -95,11 +96,13 @@ export const viewScope = (databaseId: string, owner?: ViewOwner | null) =>
   );
 
 /** The views of a database, or with `owner` those of one of its linked views, in their order. */
-export function listViews(db: DbLike, databaseId: string, owner?: ViewOwner | null): DatabaseViewInfo[] {
+export function listViews(db: DbLike, databaseId: string, owner?: ViewOwner | null, limit = -1): DatabaseViewInfo[] {
   return db
     .select()
     .from(databaseViews)
     .where(viewScope(databaseId, owner))
+    .orderBy(...(limit < 0 ? [] : [databaseViews.position]))
+    .limit(limit)
     .all()
     .map(toViewInfo)
     .sort((a, b) => a.position - b.position);
@@ -181,18 +184,24 @@ const rowPageColumns = {
   updatedBy: pages.updatedBy,
   position: pages.position,
 };
-const liveRowOf = (databaseId: string) => and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), eq(pages.template, false), isNull(pages.deletedAt));
+export const liveRowOf = (databaseId: string, includeTemplates = false) =>
+  and(eq(pages.parentId, databaseId), eq(pages.kind, "row"), includeTemplates ? undefined : eq(pages.template, false), isNull(pages.deletedAt));
 
 /** One row of a database (not a template, not in the trash), without reading the others. */
 export function getRowPage(db: DbLike, databaseId: string, rowId: string): RowPage | undefined {
   return db.select(rowPageColumns).from(pages).where(and(eq(pages.id, rowId), liveRowOf(databaseId))).get();
 }
 
-export function listRowPages(db: DbLike, databaseId: string): RowPage[] {
+export function listRowPages(
+  db: DbLike,
+  databaseId: string,
+  { limit = -1, ids, includeTemplates }: { limit?: number; ids?: string[]; includeTemplates?: boolean } = {},
+): RowPage[] {
   return db
     .select(rowPageColumns)
     .from(pages)
-    .where(liveRowOf(databaseId))
+    .where(and(liveRowOf(databaseId, includeTemplates), ids && inArray(pages.id, ids)))
+    .limit(limit)
     .all()
     .sort((a, b) => a.position - b.position || a.createdAt.getTime() - b.createdAt.getTime());
 }
@@ -366,7 +375,20 @@ function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
  * Fills relation and rollup cells. Relations keep only live rows of databases the reader can see;
  * rollups follow a relation and compute a property of the related rows.
  */
-export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead, project?: ProjectRow, now?: () => number) {
+interface RelatedEvaluation {
+  load: (databaseId: string, ids: string[]) => { properties: DatabaseProperty[]; rows: DatabaseRow[] };
+  personName: ServerEvaluationEnvironment["personName"];
+  readProperty: (databaseId: string, rowId: string, property: DatabaseProperty) => void;
+  captureClock?: (recompute: RecomputeDatabaseClock) => void;
+}
+
+export type RecomputeDatabaseClock = (
+  at: number,
+  columns: ReadonlySet<string>,
+  relatedColumns: ReadonlyMap<string, ReadonlySet<string>>,
+) => DatabaseRow[];
+
+export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead, project?: ProjectRow, now?: () => number, relatedEvaluation?: RelatedEvaluation) {
   if (project) for (const row of rows) project(row, properties);
   const related: Record<string, RelatedRow> = {};
   const rollupTargets: Record<string, DatabaseProperty | null> = {};
@@ -376,6 +398,16 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
   type TargetRow = { row: DatabaseRow; evaluation?: EvaluationInput<EvaluationRelatedRow> };
   type Target = { rows: Map<string, TargetRow>; input: EvaluationRelatedDatabase };
   const targetCache = new Map<string, EvaluationInput<Target>>();
+  const referenced = new Map<string, Set<string>>();
+  if (relatedEvaluation) {
+    for (const prop of properties) {
+      const id = prop.config.databaseId;
+      if (prop.type !== "relation" || !id) continue;
+      const ids = referenced.get(id) ?? new Set<string>();
+      for (const row of rows) for (const rowId of (row.values[prop.id] as string[] | null) ?? []) ids.add(rowId);
+      referenced.set(id, ids);
+    }
+  }
   const target = (databaseId: string) => {
     const cached = targetCache.get(databaseId);
     if (cached) return cached;
@@ -384,10 +416,12 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
     if (!isDatabase) result = { kind: "empty" };
     else if (!canRead(databaseId)) result = { kind: "redacted" };
     else {
-      const props = listProperties(db, databaseId);
-      const targetRows = listRowPages(db, databaseId).map((r) => toRow(r, props));
+      const { properties: props, rows: targetRows } = relatedEvaluation ? relatedEvaluation.load(databaseId, [...(referenced.get(databaseId) ?? [])]) : (() => {
+        const properties = listProperties(db, databaseId);
+        return { properties, rows: listRowPages(db, databaseId).map((r) => toRow(r, properties)) };
+      })();
       if (project) for (const row of targetRows) project(row, props);
-      evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone, now), properties: props, rows: targetRows });
+      evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), properties: props, rows: targetRows });
       const byId = new Map<string, TargetRow>(targetRows.map((row) => [row.id, { row }]));
       result = {
         kind: "available",
@@ -435,22 +469,53 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
   };
 
   const targets = evaluateServerDatabaseRows(
-    { ...evaluationEnvironment(db, timeZone, now), databaseId: "", properties, rows, relatedDatabase },
+    { ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), databaseId: "", properties, rows, relatedDatabase, readRelatedProperty: relatedEvaluation?.readProperty },
     (id) => related[id]?.title,
   );
+  relatedEvaluation?.captureClock?.((at, columns, relatedColumns) => {
+    const environment = evaluationEnvironment(db, timeZone, () => at, relatedEvaluation.personName);
+    const copied = rows.map((row) => ({ ...row, values: { ...row.values } }));
+    const anchored = new Map<string, EvaluationRelatedDatabase>();
+    for (const [id, selected] of relatedColumns) {
+      if (!selected.size) continue;
+      const found = targetCache.get(id);
+      if (found?.kind !== "available") continue;
+      const { rows, input } = found.value;
+      const clones = new Map([...rows].map(([key, { row }]) => [key, { ...row, values: { ...row.values } }]));
+      evaluateServerRelatedFormulas({ ...environment, properties: input.properties, rows: [...clones.values()], columns: selected });
+      anchored.set(id, {
+        properties: input.properties,
+        row: (key) => {
+          const row = clones.get(key);
+          return row ? { kind: "available", value: { label: row.title, raw: { kind: "available", value: row } } } : { kind: "empty" };
+        },
+      });
+    }
+    evaluateServerDatabaseRows(
+      {
+        ...environment, databaseId: "", properties, rows: copied, columns,
+        relatedDatabase: (id) => {
+          const value = anchored.get(id);
+          return value ? { kind: "available", value } : relatedDatabase(id);
+        },
+      },
+      (id) => related[id]?.title,
+    );
+    return copied;
+  });
   return { related, rollupTargets: targets };
 }
 
-function evaluationEnvironment(db: DbLike, timeZone: string, now = Date.now): ServerEvaluationEnvironment {
+function evaluationEnvironment(db: DbLike, timeZone: string, now = Date.now, personName?: ServerEvaluationEnvironment["personName"]): ServerEvaluationEnvironment {
   let names: Map<string, string> | undefined;
   return {
     locale: currentLocale(),
     timeZone,
     now,
-    personName: (id) => {
+    personName: personName ?? ((id) => {
       names ??= new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
       return names.get(id) ?? "";
-    },
+    }),
     functions: registeredFormulaFunction,
     parse: parseCached,
   };

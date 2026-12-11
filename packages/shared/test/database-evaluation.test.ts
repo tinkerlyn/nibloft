@@ -48,6 +48,14 @@ const goldens = [
       "formula-dates.json": "cde03a08037115267e3741bf0141f48306a3725f662bf0696b9d77a3c005c841",
     },
   },
+  {
+    revision: 4,
+    files: {
+      "database-evaluation.json": "effc719396ee5b6550db9de5354dc838646bd1b76e2091f15d13d296a7efd7ad",
+      "database-calendar.json": "7ae4c05a59bb254812a2d41fd04c7d0c0923ba3be2126cd61ff9e755ece3bd3c",
+      "formula-dates.json": "cde03a08037115267e3741bf0141f48306a3725f662bf0696b9d77a3c005c841",
+    },
+  },
 ] as const;
 
 test("server golden bytes are pinned to the evaluator revision", () => {

@@ -40,6 +40,8 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/content/history/version",
     "GET /api/mobile/v1/content/templates",
     "GET /api/mobile/v1/content/templates/rows",
+    "GET /api/mobile/v1/database/changes",
+    "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
     "GET /api/mobile/v1/personal/comments/page",
     "GET /api/mobile/v1/personal/timer/state",
@@ -1387,6 +1389,32 @@ exports[`snapshots device admission and every registered declaration > declared 
     "target": "self",
   },
   "GET /api/mobile/v1/content/templates/rows": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/databases/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/database/changes": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/databases/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/database/projection": {
     "credentials": "device",
     "guests": {
       "method": "GET",
@@ -3170,6 +3198,8 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/content/history/version",
     "GET /api/mobile/v1/content/templates",
     "GET /api/mobile/v1/content/templates/rows",
+    "GET /api/mobile/v1/database/changes",
+    "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
     "GET /api/mobile/v1/personal/comments/page",
     "GET /api/mobile/v1/personal/timer/state",

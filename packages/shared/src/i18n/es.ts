@@ -703,6 +703,8 @@ export const es: Catalogue = {
   "error.databaseLocked": "Esta base de datos está bloqueada: sus columnas y vistas no se pueden cambiar hasta que se desbloquee.",
   "error.pageLocked": "Esta página está bloqueada: desbloquéala para cambiarla.",
   "error.pageTrashed": "Esta página está en la papelera.",
+  "error.databaseProjectionReset": "Inicia una nueva proyección de la base de datos.",
+  "error.databaseProjectionTooLarge": "Esta base de datos es demasiado grande para descargarla y usarla sin conexión.",
   "error.requestTooLarge": "El cuerpo de la solicitud es demasiado grande.",
   "error.documentTooLarge": "Este documento es demasiado grande para sincronizarlo.",
   "error.invalidDocumentUpdate": "No se pudo leer este cambio del documento.",

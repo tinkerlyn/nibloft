@@ -704,6 +704,8 @@ export const de: Catalogue = {
   "error.databaseLocked": "Diese Datenbank ist gesperrt: Ihre Spalten und Ansichten können erst nach dem Entsperren geändert werden.",
   "error.pageLocked": "Diese Seite ist gesperrt: Entsperre sie, um sie zu ändern.",
   "error.pageTrashed": "Diese Seite befindet sich im Papierkorb.",
+  "error.databaseProjectionReset": "Starten Sie eine neue Datenbankprojektion.",
+  "error.databaseProjectionTooLarge": "Diese Datenbank ist zu groß für den Offline-Download.",
   "error.requestTooLarge": "Der Inhalt der Anfrage ist zu groß.",
   "error.documentTooLarge": "Dieses Dokument ist zu groß für die Synchronisierung.",
   "error.invalidDocumentUpdate": "Diese Dokumentänderung konnte nicht gelesen werden.",

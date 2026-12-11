@@ -1,0 +1,88 @@
+import { MOBILE_DATABASE_MAX_LIMIT, mobileDatabaseCursorSchema, t, viewOwnerSchema } from "@nibloft/shared";
+import { z } from "zod";
+import { HttpError, parseBody } from "../../http.js";
+import { recheckMobileAccess } from "../access.js";
+import { catalogPublicationError } from "../changes/publication.js";
+import type { MobileArea } from "../index.js";
+import { createDatabaseStore } from "./store.js";
+
+const id = z.string().min(1).max(100);
+const query = z
+  .strictObject({
+    databaseId: id,
+    rowId: id.optional(),
+    pageId: viewOwnerSchema.shape.pageId.optional(),
+    blockId: viewOwnerSchema.shape.blockId.optional(),
+    generation: mobileDatabaseCursorSchema.shape.generation.optional(),
+    position: mobileDatabaseCursorSchema.shape.position.optional(),
+    limit: z
+      .string()
+      .regex(/^[1-9]\d{0,2}$/)
+      .transform(Number)
+      .pipe(z.int().max(MOBILE_DATABASE_MAX_LIMIT))
+      .default(MOBILE_DATABASE_MAX_LIMIT),
+  })
+  .refine(({ rowId, pageId, blockId, generation, position }) => !!pageId === !!blockId && !(rowId && pageId) && !!generation === !!position);
+
+export const mobileArea: MobileArea = {
+  describe: () => ({ operations: { database: { projection: true, deltas: true } } }),
+  routes: async (app) => {
+    const store = createDatabaseStore(app.db, app.config.appSecret);
+    const cleanup = setInterval(() => {
+      try {
+        store.expire();
+      } catch (error) {
+        app.log.warn({ err: error }, "Could not expire mobile database checkpoints");
+      }
+    }, 60_000).unref();
+    app.addHook("onClose", async () => clearInterval(cleanup));
+
+    const budget = app.rateLimit({
+      max: 120,
+      timeWindow: "1 minute",
+      keyGenerator: (req) => req.mobilePrincipal!.sessionId,
+      errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
+    });
+    for (const mode of ["projection", "changes"] as const) {
+      app.get(
+        `/v1/database/${mode}`,
+        {
+          exposeHeadRoute: false,
+          config: {
+            mobileScopes: [
+              {
+                credentials: "device",
+                methods: ["GET"],
+                kind: "account",
+                target: "self",
+                minimum: "viewer",
+                guests: { method: "GET", route: "/api/databases/:id" },
+              },
+            ],
+          },
+        },
+        async (req, reply) => {
+          if (req.url.length > 1024) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
+          const { databaseId, rowId, pageId, blockId, generation, position, limit } = parseBody(query, req.query);
+          if (mode === "changes" && !position) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
+          await budget.call(app, req, reply);
+          try {
+            return store.read(
+              (tx) => {
+                recheckMobileAccess(tx, req);
+                return req.mobilePrincipal!;
+              },
+              { databaseId, rowId, ...(pageId && blockId ? { owner: { pageId, blockId } } : {}) },
+              mode,
+              limit,
+              generation && position ? { stream: "database", generation, position } : undefined,
+            );
+          } catch (error) {
+            if (error instanceof HttpError && error.statusCode === 429) reply.header("retry-after", error.data?.retryAfter ?? 60);
+            return catalogPublicationError(reply, error);
+          }
+        },
+      );
+    }
+  },
+};

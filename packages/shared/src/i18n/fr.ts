@@ -705,6 +705,8 @@ export const fr: Messages = {
   "error.databaseLocked": "Cette base est verrouillée : ses colonnes et ses vues ne peuvent pas changer tant qu'elle n'est pas déverrouillée.",
   "error.pageLocked": "Cette page est verrouillée : déverrouillez-la pour la modifier.",
   "error.pageTrashed": "Cette page est dans la corbeille.",
+  "error.databaseProjectionReset": "Démarrez une nouvelle projection de la base de données.",
+  "error.databaseProjectionTooLarge": "Cette base de données est trop volumineuse pour être téléchargée et utilisée hors ligne.",
   "error.requestTooLarge": "Le corps de la requête est trop volumineux.",
   "error.documentTooLarge": "Ce document est trop volumineux pour être synchronisé.",
   "error.invalidDocumentUpdate": "Impossible de lire cette modification du document.",

@@ -168,11 +168,13 @@ it("accounts for every registered route with a device owner or a legacy reason",
                     ? "Annotations"
                     : url.startsWith("/api/mobile/v1/documents/")
                       ? "Documents"
-                      : url.startsWith("/api/mobile/v1/personal/")
-                        ? "Personal"
-                        : url === "/api/mobile/v1/actions/revisions"
-                          ? "Actions"
-                          : undefined;
+                      : url.startsWith("/api/mobile/v1/database/")
+                        ? "Database"
+                        : url.startsWith("/api/mobile/v1/personal/")
+                          ? "Personal"
+                          : url === "/api/mobile/v1/actions/revisions"
+                            ? "Actions"
+                            : undefined;
         expect(entry?.credentials === "public" || devicePolicy(entry) !== undefined, key).toBe(true);
         expect(other.owner, key).toBe(owner);
         expect(other.role, key).toBe(owner === "Discovery" ? "Public" : owner === "Access" ? "Account" : "Device");

@@ -17,7 +17,8 @@ export const inventory = [...readme.matchAll(/^\| `([A-Z]+) ([^`]+)` \| (Yes|No)
 );
 
 const serverRoutes = readFileSync(new URL("routes.md", folder), "utf8");
-export const supplementalInventory = [...serverRoutes.matchAll(/^\| (`[A-Z]+`(?:, `[A-Z]+`)*) \| `([^`]+)` \| (.*?) \| (.*?) \| (.*?) \| (.*?) \|/gm)].flatMap(
+const databaseRoutes = readFileSync(new URL("../../database/README.md", folder), "utf8");
+export const supplementalInventory = [...(serverRoutes + "\n" + databaseRoutes).matchAll(/^\| (`[A-Z]+`(?:, `[A-Z]+`)*) \| `([^`]+)` \| (.*?) \| (.*?) \| (.*?) \| (.*?) \|/gm)].flatMap(
   ([, methods, url, owner, role, online, reason]) =>
     methods!
       .replaceAll("`", "")

@@ -1,0 +1,71 @@
+{
+  "clock": "2026-03-08T06:30:00.000Z",
+  "timeZone": "America/New_York",
+  "databases": {
+    "source": {
+      "identity": ["title", "Name", {}],
+      "amount": ["number", "Amount", {}],
+      "links": ["relation", "Links", { "databaseId": "target" }],
+      "private-links": ["relation", "Private links", { "databaseId": "hidden" }],
+      "sum": ["rollup", "Sum", { "relationPropertyId": "links", "targetPropertyId": "target-price", "rollupFunction": "sum" }],
+      "deep-sum": ["rollup", "Formula sum", { "relationPropertyId": "links", "targetPropertyId": "target-doubled", "rollupFunction": "sum" }],
+      "secret-sum": ["rollup", "Private sum", { "relationPropertyId": "private-links", "targetPropertyId": "private-price", "rollupFunction": "sum" }],
+      "lookup": ["formula", "Lookup", { "expression": "map(prop(\"Links\"), current.prop(\"Double\"))" }],
+      "labels": ["formula", "Labels", { "expression": "prop(\"Links\")" }],
+      "private-labels": ["formula", "Private labels", { "expression": "prop(\"Private links\")" }],
+      "dep-depth": ["formula", "Nested count", { "expression": "length(prop(\"Links\").prop(\"Deep\").flat())" }],
+      "current-clock": ["formula", "Right now", { "expression": "now()" }],
+      "dst-gap": ["formula", "DST gap", { "expression": "dateAdd(parseDate(\"2026-03-08T01:30\"), 1, \"hours\")" }],
+      "dst-fold": ["formula", "DST fold", { "expression": "dateAdd(parseDate(\"2026-11-01T00:30\"), 1, \"hours\")" }],
+      "cycle-a": ["formula", "Cycle A", { "expression": "prop(\"Cycle B\")" }],
+      "cycle-b": ["formula", "Cycle B", { "expression": "prop(\"Cycle A\")" }],
+      "plugin": ["formula", "Plugin", { "expression": "mobileFixtureDouble(prop(\"Amount\"))" }]
+    },
+    "target": {
+      "target-title": ["title", "Name", {}],
+      "target-price": ["number", "Price", {}],
+      "target-doubled": ["formula", "Double", { "expression": "prop(\"Price\") * 2" }],
+      "target-unused-schema": ["text", "Unused target field", {}],
+      "target-deep": ["relation", "Deep", { "databaseId": "hidden" }]
+    },
+    "hidden": {
+      "private-title": ["title", "Private name", {}],
+      "private-price": ["number", "Private price", {}]
+    }
+  },
+  "rows": [
+    { "id": "shared-row", "parentId": "source", "title": "Shared row", "props": { "amount": 6, "links": ["target-row", "deleted-target", "missing-target"], "private-links": ["hidden-row"] } },
+    { "id": "sibling-row", "parentId": "source", "title": "Sibling row", "props": { "amount": 4, "links": ["target-row"] } },
+    { "id": "target-row", "parentId": "target", "title": "Related row", "props": { "target-price": 11, "target-deep": ["hidden-row"], "target-unused-schema": "Unused field sentinel" } },
+    { "id": "deleted-target", "parentId": "target", "title": "Deleted target", "props": {}, "deleted": true },
+    { "id": "hidden-row", "parentId": "hidden", "title": "Hidden row title", "props": { "private-price": 771706 } }
+  ],
+  "expected": {
+    "owner": {
+      "links": ["target-row"],
+      "private-links": ["hidden-row"],
+      "sum": { "kind": "number", "value": 11 },
+      "deep-sum": { "kind": "number", "value": 22 },
+      "secret-sum": { "kind": "number", "value": 771706 },
+      "lookup": { "kind": "list", "value": ["22"] },
+      "labels": { "kind": "list", "value": ["Related row"] },
+      "plugin": { "kind": "number", "value": 12 }
+    },
+    "guest": {
+      "links": ["target-row"],
+      "private-links": null,
+      "secret-sum": null,
+      "private-labels": null,
+      "dep-depth": { "kind": "number", "value": 1 }
+    },
+    "rowOnly": {
+      "links": null,
+      "private-links": null,
+      "sum": null,
+      "deep-sum": null,
+      "lookup": null,
+      "labels": null,
+      "plugin": { "kind": "number", "value": 12 }
+    }
+  }
+}

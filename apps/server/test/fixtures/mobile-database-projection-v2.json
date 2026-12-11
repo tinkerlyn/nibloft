@@ -1,0 +1,1754 @@
+{
+  "owner": {
+    "selector": {},
+    "frames": [
+      {
+        "type": "schema",
+        "databaseId": "source",
+        "properties": [
+          {
+            "id": "identity",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "amount",
+            "name": "Amount",
+            "type": "number",
+            "config": {},
+            "position": 1
+          },
+          {
+            "id": "links",
+            "name": "Links",
+            "type": "relation",
+            "config": {
+              "databaseId": "target"
+            },
+            "position": 2
+          },
+          {
+            "id": "private-links",
+            "name": "Private links",
+            "type": "relation",
+            "config": {
+              "databaseId": "hidden"
+            },
+            "position": 3
+          },
+          {
+            "id": "sum",
+            "name": "Sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "links",
+              "targetPropertyId": "target-price",
+              "rollupFunction": "sum"
+            },
+            "position": 4
+          },
+          {
+            "id": "deep-sum",
+            "name": "Formula sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "links",
+              "targetPropertyId": "target-doubled",
+              "rollupFunction": "sum"
+            },
+            "position": 5
+          },
+          {
+            "id": "secret-sum",
+            "name": "Private sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "private-links",
+              "targetPropertyId": "private-price",
+              "rollupFunction": "sum"
+            },
+            "position": 6
+          },
+          {
+            "id": "lookup",
+            "name": "Lookup",
+            "type": "formula",
+            "config": {
+              "expression": "map(prop(\"Links\"), current.prop(\"Double\"))"
+            },
+            "position": 7
+          },
+          {
+            "id": "labels",
+            "name": "Labels",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Links\")"
+            },
+            "position": 8
+          },
+          {
+            "id": "private-labels",
+            "name": "Private labels",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Private links\")"
+            },
+            "position": 9
+          },
+          {
+            "id": "dep-depth",
+            "name": "Nested count",
+            "type": "formula",
+            "config": {
+              "expression": "length(prop(\"Links\").prop(\"Deep\").flat())"
+            },
+            "position": 10
+          },
+          {
+            "id": "current-clock",
+            "name": "Right now",
+            "type": "formula",
+            "config": {
+              "expression": "now()"
+            },
+            "position": 11
+          },
+          {
+            "id": "dst-gap",
+            "name": "DST gap",
+            "type": "formula",
+            "config": {
+              "expression": "dateAdd(parseDate(\"2026-03-08T01:30\"), 1, \"hours\")"
+            },
+            "position": 12
+          },
+          {
+            "id": "dst-fold",
+            "name": "DST fold",
+            "type": "formula",
+            "config": {
+              "expression": "dateAdd(parseDate(\"2026-11-01T00:30\"), 1, \"hours\")"
+            },
+            "position": 13
+          },
+          {
+            "id": "cycle-a",
+            "name": "Cycle A",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Cycle B\")"
+            },
+            "position": 14
+          },
+          {
+            "id": "cycle-b",
+            "name": "Cycle B",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Cycle A\")"
+            },
+            "position": 15
+          },
+          {
+            "id": "plugin",
+            "name": "Plugin",
+            "type": "formula",
+            "config": {
+              "expression": "mobileFixtureDouble(prop(\"Amount\"))"
+            },
+            "position": 16
+          }
+        ],
+        "role": "full",
+        "database": {
+          "title": "Database source",
+          "icon": null,
+          "locked": false
+        }
+      },
+      {
+        "type": "view",
+        "view": {
+          "id": "main-view",
+          "name": "Main",
+          "type": "table",
+          "config": {
+            "filters": []
+          },
+          "position": 0
+        }
+      },
+      {
+        "type": "relatedRow",
+        "databaseId": "target",
+        "label": {
+          "title": "Related row",
+          "icon": null,
+          "pageType": "document",
+          "databaseId": "target"
+        },
+        "raw": {
+          "id": "target-row",
+          "title": "Related row",
+          "values": {
+            "target-price": 11,
+            "target-deep": [
+              "hidden-row"
+            ]
+          },
+          "cellAccess": {}
+        }
+      },
+      {
+        "type": "relatedSchema",
+        "databaseId": "target",
+        "properties": [
+          {
+            "id": "target-price",
+            "name": "Renamed price",
+            "type": "number",
+            "config": {},
+            "position": 1
+          },
+          {
+            "id": "target-doubled",
+            "name": "Double",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Renamed price\") * 2"
+            },
+            "position": 2
+          },
+          {
+            "id": "target-deep",
+            "name": "Deep",
+            "type": "relation",
+            "config": {},
+            "position": 4
+          }
+        ]
+      },
+      {
+        "type": "relatedRow",
+        "databaseId": "hidden",
+        "label": {
+          "title": "Hidden row title",
+          "icon": null,
+          "pageType": "document",
+          "databaseId": "hidden"
+        },
+        "raw": {
+          "id": "hidden-row",
+          "title": "Hidden row title",
+          "values": {
+            "private-price": 771706
+          },
+          "cellAccess": {}
+        }
+      },
+      {
+        "type": "relatedSchema",
+        "databaseId": "hidden",
+        "properties": [
+          {
+            "id": "private-price",
+            "name": "Private price",
+            "type": "number",
+            "config": {},
+            "position": 1
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "after": null,
+        "row": {
+          "id": "shared-row",
+          "pageType": "document",
+          "title": "Shared row",
+          "icon": null,
+          "values": {
+            "identity": "Shared row",
+            "amount": 6,
+            "links": [
+              "target-row"
+            ],
+            "private-links": [
+              "hidden-row"
+            ]
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-03-08T06:30:00.000Z",
+          "updatedAt": "2026-03-08T06:30:00.000Z",
+          "createdBy": null
+        },
+        "computed": {
+          "links": {
+            "value": [
+              "target-row"
+            ]
+          },
+          "private-links": {
+            "value": [
+              "hidden-row"
+            ]
+          },
+          "sum": {
+            "value": {
+              "kind": "number",
+              "value": 11
+            }
+          },
+          "deep-sum": {
+            "value": {
+              "kind": "number",
+              "value": 22
+            }
+          },
+          "secret-sum": {
+            "value": {
+              "kind": "number",
+              "value": 771706
+            }
+          },
+          "lookup": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "22"
+              ]
+            }
+          },
+          "labels": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "Related row"
+              ]
+            }
+          },
+          "private-labels": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "Hidden row title"
+              ]
+            }
+          },
+          "dep-depth": {
+            "value": {
+              "kind": "number",
+              "value": 1
+            }
+          },
+          "current-clock": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T06:30:00.000Z"
+            },
+            "clock": true
+          },
+          "dst-gap": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T07:30:00.000Z"
+            }
+          },
+          "dst-fold": {
+            "value": {
+              "kind": "date",
+              "value": "2026-11-01T05:30:00.000Z"
+            }
+          },
+          "cycle-a": {
+            "value": {
+              "kind": "error",
+              "value": "La colonne « Cycle B » est en erreur."
+            }
+          },
+          "cycle-b": {
+            "value": {
+              "kind": "error",
+              "value": "Référence circulaire entre formules."
+            }
+          },
+          "plugin": {
+            "value": {
+              "kind": "number",
+              "value": 12
+            },
+            "partial": "plugin-function"
+          }
+        }
+      },
+      {
+        "type": "row",
+        "after": "shared-row",
+        "row": {
+          "id": "sibling-row",
+          "pageType": "document",
+          "title": "Sibling row",
+          "icon": null,
+          "values": {
+            "identity": "Sibling row",
+            "amount": 4,
+            "links": [
+              "target-row"
+            ],
+            "private-links": null
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-03-08T06:30:00.000Z",
+          "updatedAt": "2026-03-08T06:30:00.000Z",
+          "createdBy": null
+        },
+        "computed": {
+          "links": {
+            "value": [
+              "target-row"
+            ]
+          },
+          "private-links": {
+            "value": null
+          },
+          "sum": {
+            "value": {
+              "kind": "number",
+              "value": 11
+            }
+          },
+          "deep-sum": {
+            "value": {
+              "kind": "number",
+              "value": 22
+            }
+          },
+          "secret-sum": {
+            "value": {
+              "kind": "number",
+              "value": 0
+            }
+          },
+          "lookup": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "22"
+              ]
+            }
+          },
+          "labels": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "Related row"
+              ]
+            }
+          },
+          "private-labels": {
+            "value": null
+          },
+          "dep-depth": {
+            "value": {
+              "kind": "number",
+              "value": 1
+            }
+          },
+          "current-clock": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T06:30:00.000Z"
+            },
+            "clock": true
+          },
+          "dst-gap": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T07:30:00.000Z"
+            }
+          },
+          "dst-fold": {
+            "value": {
+              "kind": "date",
+              "value": "2026-11-01T05:30:00.000Z"
+            }
+          },
+          "cycle-a": {
+            "value": {
+              "kind": "error",
+              "value": "La colonne « Cycle B » est en erreur."
+            }
+          },
+          "cycle-b": {
+            "value": {
+              "kind": "error",
+              "value": "Référence circulaire entre formules."
+            }
+          },
+          "plugin": {
+            "value": {
+              "kind": "number",
+              "value": 8
+            },
+            "partial": "plugin-function"
+          }
+        }
+      }
+    ],
+    "locale": "fr",
+    "timeZone": "America/New_York",
+    "evaluatedAt": 1772951400000,
+    "evaluatorRevision": 4
+  },
+  "guest": {
+    "selector": {},
+    "frames": [
+      {
+        "type": "schema",
+        "databaseId": "source",
+        "properties": [
+          {
+            "id": "identity",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "amount",
+            "name": "Amount",
+            "type": "number",
+            "config": {},
+            "position": 1
+          },
+          {
+            "id": "links",
+            "name": "Links",
+            "type": "relation",
+            "config": {
+              "databaseId": "target"
+            },
+            "position": 2
+          },
+          {
+            "id": "private-links",
+            "name": "Private links",
+            "type": "relation",
+            "config": {
+              "databaseId": "hidden"
+            },
+            "position": 3
+          },
+          {
+            "id": "sum",
+            "name": "Sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "links",
+              "targetPropertyId": "target-price",
+              "rollupFunction": "sum"
+            },
+            "position": 4
+          },
+          {
+            "id": "deep-sum",
+            "name": "Formula sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "links",
+              "targetPropertyId": "target-doubled",
+              "rollupFunction": "sum"
+            },
+            "position": 5
+          },
+          {
+            "id": "secret-sum",
+            "name": "Private sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "private-links",
+              "targetPropertyId": "private-price",
+              "rollupFunction": "sum"
+            },
+            "position": 6
+          },
+          {
+            "id": "lookup",
+            "name": "Lookup",
+            "type": "formula",
+            "config": {
+              "expression": "map(prop(\"Links\"), current.prop(\"Double\"))"
+            },
+            "position": 7
+          },
+          {
+            "id": "labels",
+            "name": "Labels",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Links\")"
+            },
+            "position": 8
+          },
+          {
+            "id": "private-labels",
+            "name": "Private labels",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Private links\")"
+            },
+            "position": 9
+          },
+          {
+            "id": "dep-depth",
+            "name": "Nested count",
+            "type": "formula",
+            "config": {
+              "expression": "length(prop(\"Links\").prop(\"Deep\").flat())"
+            },
+            "position": 10
+          },
+          {
+            "id": "current-clock",
+            "name": "Right now",
+            "type": "formula",
+            "config": {
+              "expression": "now()"
+            },
+            "position": 11
+          },
+          {
+            "id": "dst-gap",
+            "name": "DST gap",
+            "type": "formula",
+            "config": {
+              "expression": "dateAdd(parseDate(\"2026-03-08T01:30\"), 1, \"hours\")"
+            },
+            "position": 12
+          },
+          {
+            "id": "dst-fold",
+            "name": "DST fold",
+            "type": "formula",
+            "config": {
+              "expression": "dateAdd(parseDate(\"2026-11-01T00:30\"), 1, \"hours\")"
+            },
+            "position": 13
+          },
+          {
+            "id": "cycle-a",
+            "name": "Cycle A",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Cycle B\")"
+            },
+            "position": 14
+          },
+          {
+            "id": "cycle-b",
+            "name": "Cycle B",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Cycle A\")"
+            },
+            "position": 15
+          },
+          {
+            "id": "plugin",
+            "name": "Plugin",
+            "type": "formula",
+            "config": {
+              "expression": "mobileFixtureDouble(prop(\"Amount\"))"
+            },
+            "position": 16
+          }
+        ],
+        "role": "viewer",
+        "database": {
+          "title": "Database source",
+          "icon": null,
+          "locked": false
+        }
+      },
+      {
+        "type": "view",
+        "view": {
+          "id": "main-view",
+          "name": "Main",
+          "type": "table",
+          "config": {
+            "filters": []
+          },
+          "position": 0
+        }
+      },
+      {
+        "type": "relatedRow",
+        "databaseId": "target",
+        "label": {
+          "title": "Related row",
+          "icon": null,
+          "pageType": "document",
+          "databaseId": "target"
+        },
+        "raw": {
+          "id": "target-row",
+          "title": "Related row",
+          "values": {
+            "target-price": 11
+          },
+          "cellAccess": {
+            "target-deep": "unavailable"
+          }
+        }
+      },
+      {
+        "type": "relatedSchema",
+        "databaseId": "target",
+        "properties": [
+          {
+            "id": "target-price",
+            "name": "Renamed price",
+            "type": "number",
+            "config": {},
+            "position": 1
+          },
+          {
+            "id": "target-doubled",
+            "name": "Double",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Renamed price\") * 2"
+            },
+            "position": 2
+          },
+          {
+            "id": "target-deep",
+            "name": "Deep",
+            "type": "relation",
+            "config": {},
+            "position": 4
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "after": null,
+        "row": {
+          "id": "shared-row",
+          "pageType": "document",
+          "title": "Shared row",
+          "icon": null,
+          "values": {
+            "identity": "Shared row",
+            "amount": 6,
+            "links": [
+              "target-row"
+            ],
+            "private-links": null
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-03-08T06:30:00.000Z",
+          "updatedAt": "2026-03-08T06:30:00.000Z",
+          "createdBy": null
+        },
+        "computed": {
+          "links": {
+            "value": [
+              "target-row"
+            ]
+          },
+          "private-links": {
+            "value": null
+          },
+          "sum": {
+            "value": {
+              "kind": "number",
+              "value": 11
+            }
+          },
+          "deep-sum": {
+            "value": {
+              "kind": "number",
+              "value": 22
+            }
+          },
+          "secret-sum": {
+            "value": null
+          },
+          "lookup": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "22"
+              ]
+            }
+          },
+          "labels": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "Related row"
+              ]
+            }
+          },
+          "private-labels": {
+            "value": null
+          },
+          "dep-depth": {
+            "value": {
+              "kind": "number",
+              "value": 1
+            },
+            "partial": "unavailable"
+          },
+          "current-clock": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T06:30:00.000Z"
+            },
+            "clock": true
+          },
+          "dst-gap": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T07:30:00.000Z"
+            }
+          },
+          "dst-fold": {
+            "value": {
+              "kind": "date",
+              "value": "2026-11-01T05:30:00.000Z"
+            }
+          },
+          "cycle-a": {
+            "value": {
+              "kind": "error",
+              "value": "The column “Cycle B” has an error."
+            }
+          },
+          "cycle-b": {
+            "value": {
+              "kind": "error",
+              "value": "Circular reference between formulas."
+            }
+          },
+          "plugin": {
+            "value": {
+              "kind": "number",
+              "value": 12
+            },
+            "partial": "plugin-function"
+          }
+        }
+      },
+      {
+        "type": "row",
+        "after": "shared-row",
+        "row": {
+          "id": "sibling-row",
+          "pageType": "document",
+          "title": "Sibling row",
+          "icon": null,
+          "values": {
+            "identity": "Sibling row",
+            "amount": 4,
+            "links": [
+              "target-row"
+            ],
+            "private-links": null
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-03-08T06:30:00.000Z",
+          "updatedAt": "2026-03-08T06:30:00.000Z",
+          "createdBy": null
+        },
+        "computed": {
+          "links": {
+            "value": [
+              "target-row"
+            ]
+          },
+          "private-links": {
+            "value": null
+          },
+          "sum": {
+            "value": {
+              "kind": "number",
+              "value": 11
+            }
+          },
+          "deep-sum": {
+            "value": {
+              "kind": "number",
+              "value": 22
+            }
+          },
+          "secret-sum": {
+            "value": null
+          },
+          "lookup": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "22"
+              ]
+            }
+          },
+          "labels": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "Related row"
+              ]
+            }
+          },
+          "private-labels": {
+            "value": null
+          },
+          "dep-depth": {
+            "value": {
+              "kind": "number",
+              "value": 1
+            },
+            "partial": "unavailable"
+          },
+          "current-clock": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T06:30:00.000Z"
+            },
+            "clock": true
+          },
+          "dst-gap": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T07:30:00.000Z"
+            }
+          },
+          "dst-fold": {
+            "value": {
+              "kind": "date",
+              "value": "2026-11-01T05:30:00.000Z"
+            }
+          },
+          "cycle-a": {
+            "value": {
+              "kind": "error",
+              "value": "The column “Cycle B” has an error."
+            }
+          },
+          "cycle-b": {
+            "value": {
+              "kind": "error",
+              "value": "Circular reference between formulas."
+            }
+          },
+          "plugin": {
+            "value": {
+              "kind": "number",
+              "value": 8
+            },
+            "partial": "plugin-function"
+          }
+        }
+      }
+    ],
+    "locale": "en",
+    "timeZone": "America/New_York",
+    "evaluatedAt": 1772951400000,
+    "evaluatorRevision": 4
+  },
+  "rowOnly": {
+    "selector": {
+      "rowId": "shared-row"
+    },
+    "frames": [
+      {
+        "type": "schema",
+        "databaseId": "source",
+        "properties": [
+          {
+            "id": "identity",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "amount",
+            "name": "Amount",
+            "type": "number",
+            "config": {},
+            "position": 1
+          },
+          {
+            "id": "links",
+            "name": "Links",
+            "type": "relation",
+            "config": {
+              "databaseId": "target"
+            },
+            "position": 2
+          },
+          {
+            "id": "private-links",
+            "name": "Private links",
+            "type": "relation",
+            "config": {
+              "databaseId": "hidden"
+            },
+            "position": 3
+          },
+          {
+            "id": "sum",
+            "name": "Sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "links",
+              "targetPropertyId": "target-price",
+              "rollupFunction": "sum"
+            },
+            "position": 4
+          },
+          {
+            "id": "deep-sum",
+            "name": "Formula sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "links",
+              "targetPropertyId": "target-doubled",
+              "rollupFunction": "sum"
+            },
+            "position": 5
+          },
+          {
+            "id": "secret-sum",
+            "name": "Private sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "private-links",
+              "targetPropertyId": "private-price",
+              "rollupFunction": "sum"
+            },
+            "position": 6
+          },
+          {
+            "id": "lookup",
+            "name": "Lookup",
+            "type": "formula",
+            "config": {
+              "expression": "map(prop(\"Links\"), current.prop(\"Double\"))"
+            },
+            "position": 7
+          },
+          {
+            "id": "labels",
+            "name": "Labels",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Links\")"
+            },
+            "position": 8
+          },
+          {
+            "id": "private-labels",
+            "name": "Private labels",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Private links\")"
+            },
+            "position": 9
+          },
+          {
+            "id": "dep-depth",
+            "name": "Nested count",
+            "type": "formula",
+            "config": {
+              "expression": "length(prop(\"Links\").prop(\"Deep\").flat())"
+            },
+            "position": 10
+          },
+          {
+            "id": "current-clock",
+            "name": "Right now",
+            "type": "formula",
+            "config": {
+              "expression": "now()"
+            },
+            "position": 11
+          },
+          {
+            "id": "dst-gap",
+            "name": "DST gap",
+            "type": "formula",
+            "config": {
+              "expression": "dateAdd(parseDate(\"2026-03-08T01:30\"), 1, \"hours\")"
+            },
+            "position": 12
+          },
+          {
+            "id": "dst-fold",
+            "name": "DST fold",
+            "type": "formula",
+            "config": {
+              "expression": "dateAdd(parseDate(\"2026-11-01T00:30\"), 1, \"hours\")"
+            },
+            "position": 13
+          },
+          {
+            "id": "cycle-a",
+            "name": "Cycle A",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Cycle B\")"
+            },
+            "position": 14
+          },
+          {
+            "id": "cycle-b",
+            "name": "Cycle B",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Cycle A\")"
+            },
+            "position": 15
+          },
+          {
+            "id": "plugin",
+            "name": "Plugin",
+            "type": "formula",
+            "config": {
+              "expression": "mobileFixtureDouble(prop(\"Amount\"))"
+            },
+            "position": 16
+          }
+        ],
+        "role": "viewer"
+      },
+      {
+        "type": "row",
+        "after": null,
+        "row": {
+          "id": "shared-row",
+          "pageType": "document",
+          "title": "Shared row",
+          "icon": null,
+          "values": {
+            "identity": "Shared row",
+            "amount": 6,
+            "links": null,
+            "private-links": null
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-03-08T06:30:00.000Z",
+          "updatedAt": "2026-03-08T06:30:00.000Z",
+          "createdBy": null
+        },
+        "computed": {
+          "links": {
+            "value": null
+          },
+          "private-links": {
+            "value": null
+          },
+          "sum": {
+            "value": null
+          },
+          "deep-sum": {
+            "value": null
+          },
+          "secret-sum": {
+            "value": null
+          },
+          "lookup": {
+            "value": null
+          },
+          "labels": {
+            "value": null
+          },
+          "private-labels": {
+            "value": null
+          },
+          "dep-depth": {
+            "value": {
+              "kind": "number",
+              "value": 0
+            }
+          },
+          "current-clock": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T06:30:00.000Z"
+            },
+            "clock": true
+          },
+          "dst-gap": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T07:30:00.000Z"
+            }
+          },
+          "dst-fold": {
+            "value": {
+              "kind": "date",
+              "value": "2026-11-01T05:30:00.000Z"
+            }
+          },
+          "cycle-a": {
+            "value": {
+              "kind": "error",
+              "value": "The column “Cycle B” has an error."
+            }
+          },
+          "cycle-b": {
+            "value": {
+              "kind": "error",
+              "value": "Circular reference between formulas."
+            }
+          },
+          "plugin": {
+            "value": {
+              "kind": "number",
+              "value": 12
+            },
+            "partial": "plugin-function"
+          }
+        }
+      }
+    ],
+    "locale": "en",
+    "timeZone": "America/New_York",
+    "evaluatedAt": 1772951400000,
+    "evaluatorRevision": 4
+  },
+  "placement": {
+    "selector": {
+      "pageId": "host",
+      "blockId": "block-a"
+    },
+    "frames": [
+      {
+        "type": "schema",
+        "databaseId": "source",
+        "properties": [
+          {
+            "id": "identity",
+            "name": "Name",
+            "type": "title",
+            "config": {},
+            "position": 0
+          },
+          {
+            "id": "amount",
+            "name": "Amount",
+            "type": "number",
+            "config": {},
+            "position": 1
+          },
+          {
+            "id": "links",
+            "name": "Links",
+            "type": "relation",
+            "config": {
+              "databaseId": "target"
+            },
+            "position": 2
+          },
+          {
+            "id": "private-links",
+            "name": "Private links",
+            "type": "relation",
+            "config": {
+              "databaseId": "hidden"
+            },
+            "position": 3
+          },
+          {
+            "id": "sum",
+            "name": "Sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "links",
+              "targetPropertyId": "target-price",
+              "rollupFunction": "sum"
+            },
+            "position": 4
+          },
+          {
+            "id": "deep-sum",
+            "name": "Formula sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "links",
+              "targetPropertyId": "target-doubled",
+              "rollupFunction": "sum"
+            },
+            "position": 5
+          },
+          {
+            "id": "secret-sum",
+            "name": "Private sum",
+            "type": "rollup",
+            "config": {
+              "relationPropertyId": "private-links",
+              "targetPropertyId": "private-price",
+              "rollupFunction": "sum"
+            },
+            "position": 6
+          },
+          {
+            "id": "lookup",
+            "name": "Lookup",
+            "type": "formula",
+            "config": {
+              "expression": "map(prop(\"Links\"), current.prop(\"Double\"))"
+            },
+            "position": 7
+          },
+          {
+            "id": "labels",
+            "name": "Labels",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Links\")"
+            },
+            "position": 8
+          },
+          {
+            "id": "private-labels",
+            "name": "Private labels",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Private links\")"
+            },
+            "position": 9
+          },
+          {
+            "id": "dep-depth",
+            "name": "Nested count",
+            "type": "formula",
+            "config": {
+              "expression": "length(prop(\"Links\").prop(\"Deep\").flat())"
+            },
+            "position": 10
+          },
+          {
+            "id": "current-clock",
+            "name": "Right now",
+            "type": "formula",
+            "config": {
+              "expression": "now()"
+            },
+            "position": 11
+          },
+          {
+            "id": "dst-gap",
+            "name": "DST gap",
+            "type": "formula",
+            "config": {
+              "expression": "dateAdd(parseDate(\"2026-03-08T01:30\"), 1, \"hours\")"
+            },
+            "position": 12
+          },
+          {
+            "id": "dst-fold",
+            "name": "DST fold",
+            "type": "formula",
+            "config": {
+              "expression": "dateAdd(parseDate(\"2026-11-01T00:30\"), 1, \"hours\")"
+            },
+            "position": 13
+          },
+          {
+            "id": "cycle-a",
+            "name": "Cycle A",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Cycle B\")"
+            },
+            "position": 14
+          },
+          {
+            "id": "cycle-b",
+            "name": "Cycle B",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Cycle A\")"
+            },
+            "position": 15
+          },
+          {
+            "id": "plugin",
+            "name": "Plugin",
+            "type": "formula",
+            "config": {
+              "expression": "mobileFixtureDouble(prop(\"Amount\"))"
+            },
+            "position": 16
+          }
+        ],
+        "role": "full",
+        "database": {
+          "title": "Database source",
+          "icon": null,
+          "locked": false
+        },
+        "linked": {
+          "pageId": "host",
+          "blockId": "block-a",
+          "canEditViews": true,
+          "inherited": false
+        }
+      },
+      {
+        "type": "view",
+        "view": {
+          "id": "linked-view",
+          "name": "Linked",
+          "type": "board",
+          "config": {
+            "filters": [
+              {
+                "propertyId": "amount",
+                "op": "gt",
+                "value": 5
+              }
+            ]
+          },
+          "position": 0
+        }
+      },
+      {
+        "type": "relatedRow",
+        "databaseId": "target",
+        "label": {
+          "title": "Related row",
+          "icon": null,
+          "pageType": "document",
+          "databaseId": "target"
+        },
+        "raw": {
+          "id": "target-row",
+          "title": "Related row",
+          "values": {
+            "target-price": 11,
+            "target-deep": [
+              "hidden-row"
+            ]
+          },
+          "cellAccess": {}
+        }
+      },
+      {
+        "type": "relatedSchema",
+        "databaseId": "target",
+        "properties": [
+          {
+            "id": "target-price",
+            "name": "Renamed price",
+            "type": "number",
+            "config": {},
+            "position": 1
+          },
+          {
+            "id": "target-doubled",
+            "name": "Double",
+            "type": "formula",
+            "config": {
+              "expression": "prop(\"Renamed price\") * 2"
+            },
+            "position": 2
+          },
+          {
+            "id": "target-deep",
+            "name": "Deep",
+            "type": "relation",
+            "config": {},
+            "position": 4
+          }
+        ]
+      },
+      {
+        "type": "relatedRow",
+        "databaseId": "hidden",
+        "label": {
+          "title": "Hidden row title",
+          "icon": null,
+          "pageType": "document",
+          "databaseId": "hidden"
+        },
+        "raw": {
+          "id": "hidden-row",
+          "title": "Hidden row title",
+          "values": {
+            "private-price": 771706
+          },
+          "cellAccess": {}
+        }
+      },
+      {
+        "type": "relatedSchema",
+        "databaseId": "hidden",
+        "properties": [
+          {
+            "id": "private-price",
+            "name": "Private price",
+            "type": "number",
+            "config": {},
+            "position": 1
+          }
+        ]
+      },
+      {
+        "type": "row",
+        "after": null,
+        "row": {
+          "id": "shared-row",
+          "pageType": "document",
+          "title": "Shared row",
+          "icon": null,
+          "values": {
+            "identity": "Shared row",
+            "amount": 6,
+            "links": [
+              "target-row"
+            ],
+            "private-links": [
+              "hidden-row"
+            ]
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-03-08T06:30:00.000Z",
+          "updatedAt": "2026-03-08T06:30:00.000Z",
+          "createdBy": null
+        },
+        "computed": {
+          "links": {
+            "value": [
+              "target-row"
+            ]
+          },
+          "private-links": {
+            "value": [
+              "hidden-row"
+            ]
+          },
+          "sum": {
+            "value": {
+              "kind": "number",
+              "value": 11
+            }
+          },
+          "deep-sum": {
+            "value": {
+              "kind": "number",
+              "value": 22
+            }
+          },
+          "secret-sum": {
+            "value": {
+              "kind": "number",
+              "value": 771706
+            }
+          },
+          "lookup": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "22"
+              ]
+            }
+          },
+          "labels": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "Related row"
+              ]
+            }
+          },
+          "private-labels": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "Hidden row title"
+              ]
+            }
+          },
+          "dep-depth": {
+            "value": {
+              "kind": "number",
+              "value": 1
+            }
+          },
+          "current-clock": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T06:30:00.000Z"
+            },
+            "clock": true
+          },
+          "dst-gap": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T07:30:00.000Z"
+            }
+          },
+          "dst-fold": {
+            "value": {
+              "kind": "date",
+              "value": "2026-11-01T05:30:00.000Z"
+            }
+          },
+          "cycle-a": {
+            "value": {
+              "kind": "error",
+              "value": "La colonne « Cycle B » est en erreur."
+            }
+          },
+          "cycle-b": {
+            "value": {
+              "kind": "error",
+              "value": "Référence circulaire entre formules."
+            }
+          },
+          "plugin": {
+            "value": {
+              "kind": "number",
+              "value": 12
+            },
+            "partial": "plugin-function"
+          }
+        }
+      },
+      {
+        "type": "row",
+        "after": "shared-row",
+        "row": {
+          "id": "sibling-row",
+          "pageType": "document",
+          "title": "Sibling row",
+          "icon": null,
+          "values": {
+            "identity": "Sibling row",
+            "amount": 4,
+            "links": [
+              "target-row"
+            ],
+            "private-links": null
+          },
+          "cover": null,
+          "coverPosition": 50,
+          "createdAt": "2026-03-08T06:30:00.000Z",
+          "updatedAt": "2026-03-08T06:30:00.000Z",
+          "createdBy": null
+        },
+        "computed": {
+          "links": {
+            "value": [
+              "target-row"
+            ]
+          },
+          "private-links": {
+            "value": null
+          },
+          "sum": {
+            "value": {
+              "kind": "number",
+              "value": 11
+            }
+          },
+          "deep-sum": {
+            "value": {
+              "kind": "number",
+              "value": 22
+            }
+          },
+          "secret-sum": {
+            "value": {
+              "kind": "number",
+              "value": 0
+            }
+          },
+          "lookup": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "22"
+              ]
+            }
+          },
+          "labels": {
+            "value": {
+              "kind": "list",
+              "value": [
+                "Related row"
+              ]
+            }
+          },
+          "private-labels": {
+            "value": null
+          },
+          "dep-depth": {
+            "value": {
+              "kind": "number",
+              "value": 1
+            }
+          },
+          "current-clock": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T06:30:00.000Z"
+            },
+            "clock": true
+          },
+          "dst-gap": {
+            "value": {
+              "kind": "date",
+              "value": "2026-03-08T07:30:00.000Z"
+            }
+          },
+          "dst-fold": {
+            "value": {
+              "kind": "date",
+              "value": "2026-11-01T05:30:00.000Z"
+            }
+          },
+          "cycle-a": {
+            "value": {
+              "kind": "error",
+              "value": "La colonne « Cycle B » est en erreur."
+            }
+          },
+          "cycle-b": {
+            "value": {
+              "kind": "error",
+              "value": "Référence circulaire entre formules."
+            }
+          },
+          "plugin": {
+            "value": {
+              "kind": "number",
+              "value": 8
+            },
+            "partial": "plugin-function"
+          }
+        }
+      }
+    ],
+    "locale": "fr",
+    "timeZone": "America/New_York",
+    "evaluatedAt": 1772951400000,
+    "evaluatorRevision": 4
+  }
+}

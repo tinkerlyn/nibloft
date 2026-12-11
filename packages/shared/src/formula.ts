@@ -298,14 +298,11 @@ export function parseFormula(src: string, functions: FormulaFunctionRegistry = r
   return node;
 }
 
-/** Names of the columns an expression reads. */
-export function formulaReferences(node: FormulaNode): string[] {
-  const out = new Set<string>();
+export function walkFormula(node: FormulaNode, visit: (node: FormulaNode) => void): void {
   const walk = (n: FormulaNode) => {
-    // current.prop("Price") reads a column of the related database, not of this one.
+    visit(n);
     if (n.type === "prop") {
       if (n.of) walk(n.of);
-      else out.add(n.name);
     } else if (n.type === "call") n.args.forEach(walk);
     else if (n.type === "list") n.items.forEach(walk);
     else if (n.type === "unary") walk(n.arg);
@@ -319,6 +316,14 @@ export function formulaReferences(node: FormulaNode): string[] {
     }
   };
   walk(node);
+}
+
+/** Names of the local columns an expression reads. */
+export function formulaReferences(node: FormulaNode): string[] {
+  const out = new Set<string>();
+  walkFormula(node, (n) => {
+    if (n.type === "prop" && !n.of) out.add(n.name);
+  });
   return [...out];
 }
 

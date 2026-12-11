@@ -702,6 +702,8 @@ export const it: Catalogue = {
   "error.databaseLocked": "Questo database è bloccato: le sue colonne e viste non possono essere modificate finché non viene sbloccato.",
   "error.pageLocked": "Questa pagina è bloccata: sbloccala per modificarla.",
   "error.pageTrashed": "Questa pagina è nel cestino.",
+  "error.databaseProjectionReset": "Avvia una nuova proiezione del database.",
+  "error.databaseProjectionTooLarge": "Questo database è troppo grande per essere scaricato e usato offline.",
   "error.requestTooLarge": "Il corpo della richiesta è troppo grande.",
   "error.documentTooLarge": "Questo documento è troppo grande per la sincronizzazione.",
   "error.invalidDocumentUpdate": "Impossibile leggere questa modifica al documento.",

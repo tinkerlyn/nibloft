@@ -1,0 +1,422 @@
+import { createHash, randomBytes } from "node:crypto";
+import {
+  currentLocale,
+  DATABASE_EVALUATOR_REVISION,
+  mobileDatabaseFrameKey,
+  t,
+  type MobileDatabaseChange,
+  type MobileDatabaseCursor,
+  type MobileDatabasePage,
+  type MobileDatabaseReset,
+} from "@nibloft/shared";
+import type { Db, DbLike } from "../../db/index.js";
+import { canReadAs } from "../../databases.js";
+import { HttpError } from "../../http.js";
+import { catalogCursors } from "../changes/cursor.js";
+import { observeMobileWatermark } from "../changes/generation.js";
+import type { MobilePrincipal } from "../sessions/store.js";
+import { databaseCheckpoints } from "./checkpoints.js";
+import { databaseFrameIndex, type IndexedFrame } from "./frame-index.js";
+import { MAX_BYTES, MAX_DATABASES, PAGE_BYTES, tooLarge } from "./limits.js";
+import { projectDatabase, selectionAccess, type DatabaseSelection } from "./projection.js";
+import { databaseRevisions } from "./revisions.js";
+
+const ACTIVE_TTL = 60_000;
+const ACTIVE_MAX_AGE = 10 * 60_000;
+const RETRY_TTL = 15 * 60_000;
+const DEVICE_STATES = 16;
+const DEVICE_BYTES = 16 * 1024 * 1024;
+const ACCOUNT_STATES = 24;
+const ACCOUNT_BYTES = 24 * 1024 * 1024;
+const BUILDS_PER_MINUTE = 24;
+const PROCESS_STATES = 192;
+const PROCESS_BYTES = 192 * 1024 * 1024;
+const CHECKPOINT_BYTES = 64 * 1024;
+
+type Mode = "projection" | "changes";
+type Projection = ReturnType<typeof projectDatabase>;
+type PageOperation = { change: MobileDatabaseChange; size: number };
+type Scope = Pick<ReturnType<typeof selectionAccess>, "role" | "canEditViews">;
+type Environment = Pick<Projection, "locale" | "timeZone" | "evaluatedAt">;
+type Revisions = { source: string; dependencies: Record<string, string>; people: string; plugins: string };
+
+interface Checkpoint extends Environment {
+  format: 3;
+  evaluatorRevision: number;
+  digestAt: number;
+  mode: Mode;
+  scope: Scope;
+  watermark: MobileDatabasePage["watermark"];
+  count: number;
+  frameCount: number;
+  permissions: [string, boolean][];
+  revisions: Revisions;
+}
+
+interface Batch {
+  checkpoint: Checkpoint;
+  originalRevisions: Revisions;
+  account: string;
+  session: string;
+  selection: string;
+  from?: string;
+  startedAt: number;
+  expires: number;
+  bytes: number;
+  visibleDependencies: string[];
+  replace?: true;
+  pending?: { operations: PageOperation[]; rowParents: string; changed: IndexedFrame[]; removed: string[]; expectedHead?: string; full: boolean };
+  last?: { offset: number; changes: MobileDatabaseChange[] };
+}
+
+const invalid = () => new HttpError(400, "invalid_input", t("error.invalidInput"));
+const reset = (reason: MobileDatabaseReset["reason"], generation: string) =>
+  new HttpError(409, "database_projection_reset", t("error.databaseProjectionReset"), { reason, generation });
+const accessFailure = (error: unknown) => error instanceof HttpError && error.statusCode === 404;
+const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const throttled = (until: number, now: number) =>
+  new HttpError(429, "too_many_requests", t("error.tooManyRequests"), { retryAfter: Math.max(1, Math.ceil((until - now) / 1000)) });
+
+function replyPage(checkpoint: Checkpoint, cursor: MobileDatabaseCursor, changes: MobileDatabaseChange[] = []): MobileDatabasePage {
+  return {
+    evaluatorRevision: checkpoint.evaluatorRevision,
+    locale: checkpoint.locale,
+    timeZone: checkpoint.timeZone,
+    evaluatedAt: checkpoint.evaluatedAt,
+    watermark: checkpoint.watermark,
+    staleDependencies: [],
+    cursor,
+    more: false,
+    changes,
+  };
+}
+
+export function createDatabaseStore(db: Db, secret: string) {
+  const versions = databaseRevisions(db.$client);
+  const checkpoints = databaseCheckpoints(db.$client);
+  const index = databaseFrameIndex(db.$client);
+  const movedRows = db.$client.prepare<[string], { parentId: string | null }>(`
+    SELECT DISTINCT p.parent_id AS parentId
+    FROM json_each(?) j JOIN pages p ON p.id = j.value ->> 0
+    WHERE p.parent_id IS NOT (j.value ->> 1)
+    LIMIT ${MAX_DATABASES + 1}
+  `);
+  const batches = new Map<string, Batch>();
+  const buildLimits = new Map<string, { count: number; until: number }>();
+  let bytes = 0;
+  function drop(id: string) {
+    const found = batches.get(id);
+    if (!found) return;
+    batches.delete(id);
+    bytes -= found.bytes;
+  }
+  function expire() {
+    const now = Date.now();
+    for (const [id, batch] of batches) if (batch.expires <= now) drop(id);
+    for (const [session, budget] of buildLimits) if (budget.until <= now) buildLimits.delete(session);
+  }
+
+  function chargeBuild(session: string, now: number) {
+    const budget = buildLimits.get(session) ?? { count: 0, until: now + 60_000 };
+    if (budget.count >= BUILDS_PER_MINUTE) throw throttled(budget.until, now);
+    budget.count++;
+    buildLimits.set(session, budget);
+  }
+
+  function cache(batch: Batch, now: number) {
+    const evictions = new Set<string>();
+    function fit(match: (other: Batch) => boolean, maxStates: number, maxBytes: number) {
+      const pool = [...batches].filter(([id, other]) => !evictions.has(id) && match(other));
+      let count = pool.length;
+      let total = pool.reduce((sum, [, other]) => sum + other.bytes, 0);
+      for (const [id, other] of pool) {
+        if (count < maxStates && total + batch.bytes <= maxBytes) break;
+        if (other.pending) continue;
+        evictions.add(id);
+        count--;
+        total -= other.bytes;
+      }
+      if (count >= maxStates || total + batch.bytes > maxBytes) {
+        const firstExpiry = Math.min(now + ACTIVE_TTL, ...pool.filter(([, other]) => other.pending).map(([, other]) => other.expires));
+        throw throttled(firstExpiry, now);
+      }
+    }
+    fit((other) => other.session === batch.session, DEVICE_STATES, DEVICE_BYTES);
+    fit((other) => other.account === batch.account, ACCOUNT_STATES, ACCOUNT_BYTES);
+    if (batches.size >= PROCESS_STATES || bytes + batch.bytes > PROCESS_BYTES) fit(() => true, PROCESS_STATES, PROCESS_BYTES);
+    for (const id of evictions) drop(id);
+    const id = randomBytes(16).toString("base64url");
+    batches.set(id, batch);
+    bytes += batch.bytes;
+    return id;
+  }
+
+  function revisionStamp(selection: DatabaseSelection, permissions: Checkpoint["permissions"], position: ReturnType<typeof versions.position>): Revisions {
+    return {
+      source: versions.version(selection.databaseId),
+      dependencies: Object.fromEntries(permissions.flatMap(([id, allowed]) => (allowed ? [[id, versions.version(id)]] : []))),
+      people: position.people,
+      plugins: position.plugins,
+    };
+  }
+
+  function build(
+    tx: DbLike,
+    principal: MobilePrincipal,
+    selection: DatabaseSelection,
+    scope: ReturnType<typeof selectionAccess>,
+    watermark: Checkpoint["watermark"],
+    position: ReturnType<typeof versions.position>,
+    now: number,
+    mode: Mode,
+    key: [string, string],
+    previous?: { id: string; checkpoint: Checkpoint },
+  ): Batch {
+    chargeBuild(principal.sessionId, now);
+    const expectedHead = index.head(key);
+    const savedFrames =
+      previous && expectedHead === previous.id && previous.checkpoint.evaluatorRevision === DATABASE_EVALUATOR_REVISION ? index.frames(key) : undefined;
+    const baseline = previous && savedFrames?.length === previous.checkpoint.frameCount ? previous.checkpoint : undefined;
+    const full = !baseline;
+    const digestAt = baseline?.digestAt ?? now;
+    const { frames: projected, digestValues, permissions, ...environment } = projectDatabase(tx, principal.user.id, selection, scope, now, digestAt);
+    const before = new Map(full ? [] : savedFrames!.map((entry) => [entry.key, entry.digest]));
+    const rowParents: [string, string][] = [];
+    const upserts: PageOperation[] = [];
+    const changed: IndexedFrame[] = [];
+    let snapshotBytes = 0;
+    let indexBytes = 0;
+    for (const frame of projected) {
+      const rowId = frame.type === "row" ? frame.row.id : frame.type === "relatedRow" ? frame.raw.id : null;
+      const parentId = frame.type === "row" ? selection.databaseId : frame.type === "relatedRow" ? frame.databaseId : null;
+      if (rowId && parentId) rowParents.push([rowId, parentId]);
+      const frameKey = mobileDatabaseFrameKey(frame);
+      const change = { op: "upsert", key: frameKey, frame } as const;
+      const json = JSON.stringify(change);
+      const size = Buffer.byteLength(json) + 1;
+      snapshotBytes += size;
+      if (size >= PAGE_BYTES || snapshotBytes > MAX_BYTES) tooLarge();
+      const anchored = rowId && frame.type === "row" ? digestValues.get(rowId) : undefined;
+      const digest = createHash("sha256")
+        .update(anchored && frame.type === "row" ? JSON.stringify({ ...change, frame: { ...frame, computed: anchored } }) : json)
+        .digest()
+        .subarray(0, 16);
+      if (!before.get(frameKey)?.equals(digest)) {
+        upserts.push({ change, size });
+        changed.push({ key: frameKey, digest, rowId, parentId });
+        indexBytes += Buffer.byteLength(frameKey) + digest.length + Buffer.byteLength(rowId ?? "") + Buffer.byteLength(parentId ?? "");
+      }
+      before.delete(frameKey);
+    }
+    const removed = [...before.keys()];
+    const removals = removed.map((key) => {
+      const change = { op: "remove", key } as const;
+      return { change, size: byteLength(change) + 1 };
+    });
+    const operations = [...removals, ...upserts];
+    const operationBytes = operations.reduce((sum, { size }) => sum + size, 0);
+    if (operationBytes > MAX_BYTES) tooLarge();
+    const recorded = [...permissions];
+    const revisions = revisionStamp(selection, recorded, position);
+    const checkpoint: Checkpoint = {
+      ...environment,
+      format: 3,
+      evaluatorRevision: DATABASE_EVALUATOR_REVISION,
+      digestAt,
+      mode,
+      scope: { role: scope.role, canEditViews: scope.canEditViews },
+      watermark,
+      count: operations.length,
+      frameCount: projected.length,
+      permissions: recorded,
+      revisions,
+    };
+    const checkpointBytes = byteLength(checkpoint);
+    if (checkpointBytes > CHECKPOINT_BYTES) tooLarge();
+    const parents = JSON.stringify(rowParents);
+    const visibleDependencies = [...new Set(projected.flatMap((f) => (f.type === "relatedRow" || f.type === "relatedSchema" ? [f.databaseId] : [])))];
+    return {
+      checkpoint,
+      originalRevisions: revisions,
+      account: principal.user.id,
+      session: principal.sessionId,
+      selection: key[1],
+      from: previous?.id,
+      startedAt: now,
+      expires: now + ACTIVE_TTL,
+      bytes: operationBytes + indexBytes + Buffer.byteLength(parents) + checkpointBytes + byteLength(visibleDependencies),
+      visibleDependencies,
+      pending: { operations, rowParents: parents, changed, removed, expectedHead, full },
+      replace: previous && full ? true : undefined,
+    };
+  }
+
+  function read(
+    authorize: (tx: DbLike) => MobilePrincipal,
+    selection: DatabaseSelection,
+    mode: Mode,
+    limit: number,
+    cursor?: MobileDatabaseCursor,
+  ): MobileDatabasePage {
+    return db.transaction((tx) => {
+      const principal = authorize(tx);
+      const now = Date.now();
+      expire();
+      const catalog = versions.clock();
+      const generation = catalog.incarnation;
+      const position = versions.position();
+      const watermark = { incarnation: generation, seq: position.seq };
+      const selectionKey = createHash("sha256").update(JSON.stringify(selection)).digest("base64url");
+      const key: [string, string] = [principal.sessionId, selectionKey];
+      const codec = catalogCursors(JSON.stringify([secret, "database", selection]));
+      let batch: Batch | undefined;
+      let checkpoint: Checkpoint | undefined;
+      let id: string | undefined;
+      let after = 0;
+      if (cursor) {
+        const signed = codec.read(principal, { ...cursor, stream: "catalog" });
+        if (!signed || !("batchId" in signed)) throw invalid();
+        if (cursor.generation !== generation) throw reset("generation_changed", generation);
+        id = signed.batchId;
+        after = signed.after - 1;
+        batch = batches.get(id);
+        checkpoint = batch?.checkpoint;
+        if (!checkpoint && mode === "changes") {
+          const saved = checkpoints.read(id, principal.sessionId, now);
+          if (saved) {
+            const recorded = JSON.parse(saved) as Checkpoint;
+            if (recorded.format !== 3 || after !== recorded.count) throw reset("projection_unavailable", generation);
+            checkpoint = recorded;
+          }
+        }
+        if (!checkpoint) throw reset("projection_unavailable", generation);
+        if (after > checkpoint.count) throw invalid();
+        if (BigInt(checkpoint.watermark.seq) > BigInt(position.seq)) throw reset("cursor_ahead", generation);
+      }
+
+      let scope: ReturnType<typeof selectionAccess>;
+      try {
+        scope = selectionAccess(tx, principal.user.id, selection);
+      } catch (error) {
+        if (checkpoint && accessFailure(error)) throw reset("grants_changed", generation);
+        throw error;
+      }
+      const canRead = canReadAs(tx, principal.user.id);
+      function checkMoves(moved: { parentId: string | null }[]) {
+        if (moved.length > MAX_DATABASES || moved.some(({ parentId }) => !parentId || !canRead(parentId))) throw reset("grants_changed", generation);
+      }
+
+      function validate(saved: Checkpoint, cached?: Batch, applied?: string) {
+        if (scope.role !== saved.scope.role || scope.canEditViews !== saved.scope.canEditViews) throw reset("grants_changed", generation);
+        for (const [id, allowed] of saved.permissions) if (canRead(id) !== allowed) throw reset("grants_changed", generation);
+        const live = revisionStamp(selection, saved.permissions, position);
+        const old = cached?.originalRevisions ?? saved.revisions;
+        if (live.source !== old.source || JSON.stringify(live.dependencies) !== JSON.stringify(old.dependencies)) {
+          if (cached?.pending) checkMoves(movedRows.all(cached.pending.rowParents));
+          if (applied && index.head(key) === applied) checkMoves(index.moved(key));
+        }
+        if (cached) cached.expires = cached.pending ? Math.min(now + ACTIVE_TTL, cached.startedAt + ACTIVE_MAX_AGE) : now + RETRY_TTL;
+        return live;
+      }
+
+      if (checkpoint) {
+        const live = validate(checkpoint, batch, batch?.pending ? batch.from : id);
+        const complete = after === checkpoint.count;
+        if (mode === "projection" ? checkpoint.mode !== mode || complete : checkpoint.mode === "projection" && !complete) throw invalid();
+        if (mode === "changes" && complete) {
+          const applied = id!;
+          const matching = [...batches].find(
+            ([candidateId, candidate]) =>
+              candidate.session === principal.sessionId &&
+              candidate.selection === selectionKey &&
+              candidate.from === applied &&
+              (candidate.pending || (candidate.last?.offset === 0 && index.head(key) === candidateId)),
+          );
+          if (matching) {
+            [id, batch] = matching;
+            validate(batch.checkpoint, batch, batch.pending ? applied : id);
+          } else {
+            const indexed = index.head(key) === applied;
+            if (indexed) {
+              index.touch(key, now);
+              checkpoints.renew(applied, principal.sessionId, now);
+            }
+            if (
+              indexed &&
+              checkpoint.evaluatorRevision === DATABASE_EVALUATOR_REVISION &&
+              JSON.stringify(live) === JSON.stringify(checkpoint.revisions) &&
+              checkpoint.locale === currentLocale() &&
+              checkpoint.timeZone === new Intl.DateTimeFormat().resolvedOptions().timeZone
+            )
+              return replyPage(checkpoint, cursor!);
+            const built = build(tx, principal, selection, scope, watermark, position, now, mode, key, { checkpoint, id: applied });
+            observeMobileWatermark(db, catalog);
+            if (!built.checkpoint.count) {
+              // No indexed frames changed. Keep the applied cursor and advance its inputs.
+              const { locale, timeZone, revisions } = built.checkpoint;
+              const advanced = { ...checkpoint, locale, timeZone, revisions };
+              checkpoints.update(applied, principal.sessionId, JSON.stringify(advanced));
+              if (batch) batch.checkpoint = advanced;
+              return replyPage(advanced, cursor!);
+            }
+            id = cache(built, now);
+            batch = built;
+          }
+          after = 0;
+        }
+      } else {
+        batch = build(tx, principal, selection, scope, watermark, position, now, mode, key);
+        observeMobileWatermark(db, catalog);
+        id = cache(batch, now);
+      }
+
+      const selected = batch!;
+      const pending = selected.pending;
+      let changes: MobileDatabaseChange[];
+      if (pending) {
+        if (index.head(key) !== pending.expectedHead) throw reset("projection_unavailable", generation);
+        const offset = after;
+        changes = [];
+        let pageBytes = 0;
+        while (after < pending.operations.length && changes.length < limit) {
+          const { change, size } = pending.operations[after]!;
+          if (pageBytes + size >= PAGE_BYTES && changes.length) break;
+          pageBytes += size;
+          changes.push(change);
+          after++;
+        }
+        if (after === selected.checkpoint.count) {
+          const payload = JSON.stringify(selected.checkpoint);
+          checkpoints.save(id!, principal.sessionId, now, payload);
+          index.commit(key, id!, principal.user.id, selection.databaseId, now, selected.checkpoint.frameCount, pending.full, pending.removed, pending.changed);
+          checkpoints.trim(principal.sessionId);
+          selected.pending = undefined;
+          selected.last = { offset, changes };
+          bytes -= selected.bytes;
+          selected.bytes = pageBytes + Buffer.byteLength(payload) + byteLength(selected.visibleDependencies);
+          bytes += selected.bytes;
+          selected.expires = now + RETRY_TTL;
+        }
+      } else {
+        if (selected.last?.offset !== after || index.head(key) !== id) throw reset("projection_unavailable", generation);
+        changes = selected.last.changes;
+        after = selected.checkpoint.count;
+      }
+      const next = codec.issue(principal, generation, { batchId: id!, after: after + 1 });
+      return {
+        ...replyPage(selected.checkpoint, { ...next, stream: "database" }, changes),
+        ...(selected.replace ? { replace: true } : {}),
+        staleDependencies: selected.visibleDependencies.filter((id) => versions.version(id) !== selected.originalRevisions.dependencies[id]),
+        more: after < selected.checkpoint.count,
+      };
+    });
+  }
+  return {
+    read,
+    expire() {
+      expire();
+      index.expire(Date.now());
+      checkpoints.expire(Date.now());
+    },
+  };
+}

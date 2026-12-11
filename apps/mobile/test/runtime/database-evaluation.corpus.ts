@@ -235,7 +235,7 @@ export const databaseEvaluationCorpus = defineCorpus("database-evaluation", (tes
       };
     },
     {
-      revision: 3,
+      revision: 4,
       rows: [
         [{ kind: "number", value: 0 }, null, null, { kind: "number", value: 1 }, null],
         [{ kind: "number", value: 0 }, null, null, { kind: "number", value: 1 }, null],

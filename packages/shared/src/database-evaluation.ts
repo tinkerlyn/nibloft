@@ -16,7 +16,7 @@ import {
 import { tIn, type Locale } from "./i18n/index.js";
 
 /** Bump when a change can alter previously computed values or their meaning. */
-export const DATABASE_EVALUATOR_REVISION = 3;
+export const DATABASE_EVALUATOR_REVISION = 4;
 
 export type EvaluationInput<T> = { kind: "available"; value: T } | { kind: "empty" } | { kind: "redacted" } | { kind: "unavailable" };
 
@@ -35,6 +35,8 @@ export interface EvaluationRelatedRow {
 
 export interface EvaluationRelatedDatabase {
   properties: readonly DatabaseProperty[];
+  /** A projection may omit fields that a later local edit could start using. */
+  completeProperties?: boolean;
   row(id: string): EvaluationInput<EvaluationRelatedRow>;
 }
 
@@ -290,11 +292,13 @@ function serverResult(row: EvaluationRow): EvaluationRowResult {
 }
 
 /** The server prepares shallow formula cells on its freshly loaded related rows, in load order. */
-export function evaluateServerRelatedFormulas(input: ServerEvaluationEnvironment & { properties: readonly DatabaseProperty[]; rows: readonly ServerRow[] }) {
+export function evaluateServerRelatedFormulas(
+  input: ServerEvaluationEnvironment & { properties: readonly DatabaseProperty[]; rows: readonly ServerRow[]; columns?: ReadonlySet<string> },
+) {
   const plan = formulaPlan(input.properties);
   if (!plan.ordered.length) return;
   const ctx = shallowContext(runtime(input, input.parse));
-  for (const row of input.rows) fillFormulas("", row, plan, ctx, serverResult(row), undefined, undefined, undefined, true);
+  for (const row of input.rows) fillFormulas("", row, plan, ctx, serverResult(row), undefined, input.columns, undefined, true);
 }
 
 function relatedInputs(input: DatabaseEvaluationInput) {
@@ -362,6 +366,8 @@ interface Tracking {
 interface ServerProjection {
   parse: Runtime["parse"];
   label: (id: string) => string | undefined;
+  readRelatedProperty?: (databaseId: string, rowId: string, property: DatabaseProperty) => void;
+  columns?: ReadonlySet<string>;
 }
 
 function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, server?: ServerProjection) {
@@ -516,7 +522,9 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
       title: row.label,
       prop: (name) => {
         const p = relatedProperty(database, name);
+        if (!p && database.completeProperties === false) throw new UnavailableCell();
         if (!p) throw new FormulaError(rt.translate("formula.error.unknownColumn", { name }));
+        server && server.readRelatedProperty?.(databaseId, id, p);
         if (p.type === "title") return row.label || null;
         const raw = relatedValue(database, databaseId, row, id, p, read, mark);
         // Deeper links cannot read columns, but can use labels already visible in this evaluation.
@@ -582,6 +590,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
     let lastIds: string[] | null = null;
     let lastTargets: EvaluationRelatedRow[] = [];
     for (const { prop, relation, target, database } of rollups) {
+      if (server?.columns && !server.columns.has(prop.id)) continue;
       if (cached && !affected?.has(prop.id)) continue;
       const read = record?.(prop.id);
       if (relation) read?.(input.databaseId, row.id, relation.id);
@@ -634,7 +643,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
       result.values[prop.id] = value;
       if (!server) setIncomplete(result, prop.id, issue);
     }
-    if (formulas.ordered.length) fillFormulas(input.databaseId, row, formulas, ctx, result, relationPages, cached ? affected : undefined, record, !!server);
+    if (formulas.ordered.length) fillFormulas(input.databaseId, row, formulas, ctx, result, relationPages, server?.columns ?? (cached ? affected : undefined), record, !!server);
     if (result.incomplete && !Object.keys(result.incomplete).length) delete result.incomplete;
     if (!server) rows.set(row.id, result);
   }
@@ -649,10 +658,10 @@ export function evaluateDatabaseRows(input: DatabaseEvaluationInput): DatabaseEv
 
 /** Writes computed cells into the server's authorized row projection. Loading and redaction remain the caller's job. */
 export function evaluateServerDatabaseRows(
-  input: DatabaseEvaluationInput<ServerRow> & ServerEvaluationEnvironment,
+  input: DatabaseEvaluationInput<ServerRow> & ServerEvaluationEnvironment & Pick<ServerProjection, "readRelatedProperty" | "columns">,
   label: ServerProjection["label"],
 ): DatabaseEvaluationResult["rollupTargets"] {
-  return computeDatabase(input, undefined, { parse: input.parse, label }).rollupTargets;
+  return computeDatabase(input, undefined, { parse: input.parse, label, readRelatedProperty: input.readRelatedProperty, columns: input.columns }).rollupTargets;
 }
 
 interface Trace {

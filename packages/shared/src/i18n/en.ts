@@ -697,6 +697,8 @@ export const en = {
   "error.databaseLocked": "This database is locked: its columns and views can't be changed until it is unlocked.",
   "error.pageLocked": "This page is locked: unlock it to change it.",
   "error.pageTrashed": "This page is in the trash.",
+  "error.databaseProjectionReset": "Start a new database projection.",
+  "error.databaseProjectionTooLarge": "This database is too large to download for offline use.",
   "error.requestTooLarge": "The request body is too large.",
   "error.documentTooLarge": "This Document is too large to sync.",
   "error.invalidDocumentUpdate": "This Document update could not be read.",
