@@ -101,7 +101,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         sessions: { signIn: true, refresh: true, revoke: true },
         catalog: { snapshot: true },
         changes: { deltas: true },
-        commands: { pages: true, rows: true, sidebar: true },
+        commands: { pages: true, rows: true, sidebar: true, inboxCapture: true },
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
         assets: { manifest: true, resumableUpload: true },
         annotations: { reconcile: true },
@@ -119,6 +119,8 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
       },
       pageTypes: { supported: ["document", "file", "notebook", "whiteboard"], creatable: ["document"] },
     });
+    const old = { ...descriptor, operations: { ...descriptor.operations, commands: { pages: true, rows: true, sidebar: true } } };
+    expect(mobileDiscoverySchema.parse(old).operations.commands?.inboxCapture).toBeUndefined();
     expect(publicResponse.json()).toEqual(descriptor);
     expect((await app.inject("/api/capabilities")).statusCode).toBe(401);
     const admin = await setupAdmin(app);

@@ -1,5 +1,6 @@
 import {
   t,
+  type MobileCaptureResult,
   type MobileActionCommand,
   type MobileActionResult,
   type MobileCommand,
@@ -27,6 +28,7 @@ import { onlineOnly } from "../parity/actions/definitions.js";
 import { preferenceCommands } from "../parity/account-admin/preferences.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, type Actor } from "./revisions.js";
 import { sidebarHandlers, type SidebarPreparation } from "./sidebar.js";
+import { applyCapture, type CapturePreparation } from "./capture.js";
 
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
 export type CommandContext = {
@@ -38,10 +40,11 @@ export type CommandContext = {
   dependency: (id: string) => Applied | undefined;
   request?: FastifyRequest;
   preparation?: SidebarPreparation;
+  capturePreparation?: CapturePreparation;
 };
 type CoreCommand = MobileStructuredCommand | MobileSidebarCommand;
 type Handlers = { [K in CoreCommand["type"]]: (ctx: CommandContext, command: Extract<CoreCommand, { type: K }>) => MobileCommandTarget };
-export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult };
+export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult; capture?: MobileCaptureResult };
 export type ActionHandler = (ctx: CommandContext, command: MobileActionCommand) => CommandApplication;
 
 function assertAvailable({ tx, actor, revisions }: CommandContext, id: string, base: MobileCommand["base"], kind: "page" | "row") {
@@ -144,6 +147,7 @@ const handlers: Handlers = {
 };
 
 export function applyCommand(context: CommandContext, command: MobileDeviceCommand, action?: ActionHandler): CommandApplication {
+  if (command.type === "inbox.capture") return applyCapture(context, command);
   const handler = handlers[command.type as CoreCommand["type"]] as ((ctx: CommandContext, input: MobileDeviceCommand) => MobileCommandTarget) | undefined;
   if (handler) return { target: handler(context, command) };
   if (!action) throw new Error("Mobile command actions are not registered.");

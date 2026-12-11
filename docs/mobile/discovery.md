@@ -42,6 +42,9 @@ Contract 2 introduces the current catalog wire shape. Servers using it advertise
 that understand only contract 1 report an app upgrade during discovery. The authenticated route prefix is
 always `/api/mobile/v1`, independent of the negotiated contract.
 
+Quick capture uses `operations.commands.inboxCapture`. Show the offline capture queue only when this flag
+is true. The flag is optional within contract 2.
+
 Behind an HTTPS reverse proxy, set `APP_URL` to the canonical public HTTPS address clients use. Discovery
 takes its issuer from that setting, just as OAuth does. It never uses `Host`, `Forwarded` or
 `X-Forwarded-*` to select an issuer, so an alias or a spoofed header cannot change the credential target.

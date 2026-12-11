@@ -9,15 +9,14 @@ import {
   fillTemplate,
   t,
   type CaptureInput,
-  type CaptureTarget,
   type DatabaseProperty,
   type InboxItem,
 } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { pages, users, workspaceMembers, workspaces } from "./db/schema.js";
 import { linkChildPage, writeContent, type Collab } from "./collab.js";
 import { parseMarkdown } from "./markdown-in.js";
-import { getPageRole } from "./permissions.js";
+import { getPageRole, requirePageRole } from "./permissions.js";
 import { getPageMeta, nextPosition, toSummary, type PageMeta } from "./pages.js";
 import { listProperties } from "./databases.js";
 import { findUser, type Call } from "./buttons.js";
@@ -27,7 +26,7 @@ import type { UserRow } from "./users.js";
 const TITLE_MAX = 200;
 
 /** Id of the user's inbox, created (or created again, if it was deleted) at the top of their personal workspace. */
-export function ensureInbox(db: Db, userId: string): string {
+export function ensureInbox(db: DbLike, userId: string): string {
   const user = db.select({ inboxPageId: users.inboxPageId }).from(users).where(eq(users.id, userId)).get();
   if (user?.inboxPageId && getPageRole(db, userId, user.inboxPageId)) return user.inboxPageId;
   const personal = db
@@ -81,17 +80,10 @@ export function splitNote(input: CaptureInput): { title: string; markdown: strin
 }
 
 /** A page or database notes may be sent to: anything but a block, which the person may add to. */
-export function captureTargetPage(db: Db, userId: string, pageId: string): PageMeta | null {
+export function captureTargetPage(db: DbLike, userId: string, pageId: string): PageMeta | null {
   if (!atLeast(getPageRole(db, userId, pageId), "editor")) return null;
   const page = getPageMeta(db, pageId);
   return page && page.kind !== "block" && !isTypedPage(page) ? page : null;
-}
-
-/** Where the user's notes go: the page or database they chose, while they may still add to it; null for their inbox. */
-export function captureDestination(db: Db, userId: string): { target: CaptureTarget; page: PageMeta } | null {
-  const target = db.select({ captureTarget: users.captureTarget }).from(users).where(eq(users.id, userId)).get()?.captureTarget;
-  const page = target ? captureTargetPage(db, userId, target.pageId) : null;
-  return target && page ? { target, page } : null;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -107,7 +99,7 @@ export const presettable = (p: DatabaseProperty) => p.type !== "title" && p.type
  * that cell is left out, so that a note is never lost to a column changed since.
  */
 export function presetCells(
-  db: Db,
+  db: DbLike,
   user: Pick<UserRow, "id" | "name" | "locale" | "dateOrder">,
   properties: DatabaseProperty[],
   values: Record<string, string>,
@@ -139,40 +131,55 @@ export function presetCells(
   return out;
 }
 
-/**
- * Drops a note where the user sends their notes: a new row of their database (made through the API as them, so the row
- * starts from the database's default template and its automations run), a subpage of their page, or else their inbox,
- * as a subpage they file later by moving it.
- */
-export async function capture(db: Db, collab: Collab, user: UserRow, input: CaptureInput, call: Call) {
-  const destination = captureDestination(db, user.id);
+export function planCapture(db: DbLike, user: UserRow, input: CaptureInput) {
+  const target = db.select({ captureTarget: users.captureTarget }).from(users).where(eq(users.id, user.id)).get()?.captureTarget;
+  const page = target ? captureTargetPage(db, user.id, target.pageId) : null;
   const { title, markdown } = splitNote(input);
-  if (destination?.page.kind === "database") {
-    const databaseId = destination.page.id;
-    const values = presetCells(db, user, listProperties(db, databaseId), destination.target.values, input.now, false);
-    const add = (cells: Record<string, unknown>) =>
-      call<{ row: { id: string } }>("POST", `/databases/${encodeURIComponent(databaseId)}/rows`, { title, values: cells, ...(markdown ? { markdown } : {}) });
-    // Values the database no longer takes (an option removed since…): the note still arrives, without them.
-    const { row } = await add(values).catch((err: unknown) => {
-      if (err instanceof HttpError && err.statusCode === 400 && Object.keys(values).length) return add({});
-      throw err;
-    });
-    return toSummary(db.select().from(pages).where(eq(pages.id, row.id)).get()!);
+  if (target && page?.kind === "database") {
+    const values = presetCells(db, user, listProperties(db, page.id), target.values, input.now, false);
+    return { destination: "database", parentId: page.id, title, markdown, values } as const;
   }
-  const parentId = destination?.page.id ?? ensureInbox(db, user.id);
+  if (page) return { destination: "page", parentId: page.id, title, markdown } as const;
+  const parentId = ensureInbox(db, user.id);
+  requirePageRole(db, user.id, parentId, "editor");
+  return { destination: "inbox", parentId, title, markdown, fallback: target ? "destination_unavailable" : undefined } as const;
+}
+
+/** A rejected preset set gets one retry without presets. Permission and other errors are returned as-is. */
+export function retryWithoutCapturePresets(error: unknown, values: Record<string, unknown>) {
+  if (!(error instanceof HttpError) || error.statusCode !== 400 || !Object.keys(values).length) throw error;
+}
+
+export function insertCapturePage(db: DbLike, userId: string, id: string, { parentId, title }: { parentId: string; title: string }) {
   const parent = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, parentId)).get()!;
-  const page = db
+  return db
     .insert(pages)
     .values({
-      id: randomUUID(),
+      id,
       workspaceId: parent.workspaceId,
       parentId,
       title,
       position: nextPosition(db, parent.workspaceId, parentId),
-      createdBy: user.id,
+      createdBy: userId,
     })
     .returning()
     .get();
+}
+
+/** Browser captures use the row API so its authentication, templates and automation dispatch remain in effect. */
+export async function capture(db: Db, collab: Collab, user: UserRow, input: CaptureInput, call: Call) {
+  const plan = planCapture(db, user, input);
+  const { parentId, title, markdown } = plan;
+  if (plan.destination === "database") {
+    const add = (values: Record<string, unknown>) =>
+      call<{ row: { id: string } }>("POST", `/databases/${encodeURIComponent(parentId)}/rows`, { title, values, ...(markdown ? { markdown } : {}) });
+    const { row } = await add(plan.values).catch((error: unknown) => {
+      retryWithoutCapturePresets(error, plan.values);
+      return add({});
+    });
+    return toSummary(db.select().from(pages).where(eq(pages.id, row.id)).get()!);
+  }
+  const page = insertCapturePage(db, user.id, randomUUID(), plan);
   if (markdown) await writeContent(collab, db, page.id, parseMarkdown(markdown));
   await linkChildPage(collab, db, parentId, page);
   return toSummary(page);

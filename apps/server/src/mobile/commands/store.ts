@@ -1,4 +1,5 @@
 import {
+  MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT,
   MOBILE_COMMAND_FUTURE_MS,
   MOBILE_COMMAND_REORDER_IDS_MAX,
   MOBILE_COMMAND_RETENTION_MS,
@@ -7,14 +8,17 @@ import {
   type MobileDeviceCommand,
   type MobileCommandOutcome,
 } from "@nibloft/shared";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { withoutTokenScope } from "../../api-tokens.js";
 import type { Db, DbLike } from "../../db/index.js";
+import { users } from "../../db/schema.js";
+import { guestForbidden, isGuest } from "../../guests.js";
 import { HttpError } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { expirePersonalReceipts } from "../personal/retention.js";
 import { assertCommandGeneration } from "./generation.js";
+import { PrepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { applyCommand, type ActionHandler, type CommandApplication, type CommandContext } from "./handlers.js";
 import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, invalidCommand, type Actor } from "./revisions.js";
 import { PrepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
@@ -22,19 +26,20 @@ import { PrepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
 type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
 type Receipt = { payloadHash: string; outcome: string };
 type Session = Omit<Actor, "incarnation">;
-type Command = Pick<MobileCommand, "id" | "dependsOn">;
+type Command = Pick<MobileCommand, "id" | "dependsOn"> & { type?: string };
 type Batch<C extends Command> = { incarnation: string; commands: C[] };
 type Apply<C extends Command> = (context: CommandContext, command: C) => CommandApplication;
 export type CheckedCommandOutcome = Extract<MobileCommandOutcome, { outcome: "applied" | "conflicted" }>;
 type Replay<C extends Command> = (tx: DbLike, actor: Actor, command: C, payloadHash: string, outcome: CheckedCommandOutcome) => MobileCommandOutcome | void;
-type SidebarRequest = {
+type CommandRequest = {
   request: FastifyRequest;
-  prepared?: { command: MobileDeviceCommand; value: SidebarPreparation };
+  prepared?: { command: MobileDeviceCommand; value: SidebarPreparation | CapturePreparation };
   excessReorders: ReadonlySet<Command>;
 };
 type ReceiptHooks<C extends Command> = {
   replay?: Replay<C>;
   encode?: (command: C, outcome: MobileCommandOutcome) => MobileCommandOutcome;
+  accountCaptures?: boolean;
 };
 
 function refuse(id: string, reason: Exclude<Refused["reason"], "already_created">, message: string): Refused {
@@ -66,14 +71,16 @@ export function commandRetention(tx: DbLike, now: number) {
 
 export function advanceCommandRetention(tx: DbLike, now: number) {
   const { saved, cutoff } = commandRetention(tx, now);
-  const { commands, annotations } = tx.get<{ commands: number | null; annotations: number | null }>(sql`
+  const { commands, annotations, captures } = tx.get<{ commands: number | null; annotations: number | null; captures: number | null }>(sql`
     SELECT
       (SELECT max(issued_at) FROM mobile_command_receipts WHERE issued_at <= ${cutoff}) AS commands,
-      (SELECT max(issued_at) FROM mobile_annotation_receipts WHERE issued_at <= ${cutoff}) AS annotations
+      (SELECT max(issued_at) FROM mobile_annotation_receipts WHERE issued_at <= ${cutoff}) AS annotations,
+      (SELECT max(issued_at) FROM mobile_capture_receipts WHERE issued_at <= ${cutoff}) AS captures
   `)!;
   if (commands !== null) tx.run(sql`DELETE FROM mobile_command_receipts WHERE issued_at <= ${cutoff}`);
   if (annotations !== null) tx.run(sql`DELETE FROM mobile_annotation_receipts WHERE issued_at <= ${cutoff}`);
-  const expired = Math.max(commands ?? saved, annotations ?? saved, expirePersonalReceipts(tx, cutoff) ?? saved);
+  if (captures !== null) tx.run(sql`DELETE FROM mobile_capture_receipts WHERE issued_at <= ${cutoff}`);
+  const expired = Math.max(commands ?? saved, annotations ?? saved, captures ?? saved, expirePersonalReceipts(tx, cutoff) ?? saved);
   if (expired > saved) tx.run(sql`UPDATE mobile_command_retention SET cutoff = ${expired} WHERE id = 1`);
   return cutoff;
 }
@@ -97,6 +104,30 @@ export function commandReceipts(tx: DbLike, actor: Actor) {
   return { read, save, insert };
 }
 
+function captureReceipts(tx: DbLike, actor: Actor) {
+  const key = sql`user_id = ${actor.userId} AND incarnation = ${actor.incarnation}`;
+  const read = (id: string) =>
+    tx.get<Receipt>(sql`
+    SELECT payload_hash AS payloadHash, outcome FROM mobile_capture_receipts WHERE ${key} AND command_id = ${id}
+  `);
+  const usedOnAnotherDevice = (id: string) =>
+    tx.get(sql`
+    SELECT 1 FROM mobile_command_receipts WHERE ${key} AND command_id = ${id} AND session_id <> ${actor.sessionId}
+  `);
+  const atCapacity = () =>
+    tx.get(sql`
+    SELECT 1 FROM mobile_capture_receipts WHERE user_id = ${actor.userId} LIMIT 1 OFFSET ${MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT - 1}
+  `) !== undefined;
+  function save(id: string, issuedAt: number, payloadHash: string, outcome: MobileCommandOutcome) {
+    tx.run(sql`
+      INSERT INTO mobile_capture_receipts (user_id, incarnation, command_id, payload_hash, issued_at, outcome)
+      VALUES (${actor.userId}, ${actor.incarnation}, ${id}, ${payloadHash}, ${issuedAt}, ${JSON.stringify(outcome)})
+      ON CONFLICT (user_id, incarnation, command_id) DO UPDATE SET outcome = excluded.outcome
+    `);
+  }
+  return { read, save, usedOnAnotherDevice, atCapacity };
+}
+
 function applyBatch<C extends Command>(
   tx: DbLike,
   batch: Batch<C>,
@@ -105,12 +136,14 @@ function applyBatch<C extends Command>(
   hashes: Map<C, string>,
   now: number,
   apply: Apply<C>,
-  { replay, encode }: ReceiptHooks<C>,
-  sidebar?: SidebarRequest,
+  { replay, encode, accountCaptures }: ReceiptHooks<C>,
+  request?: CommandRequest,
 ) {
   const cutoff = advanceCommandRetention(tx, now);
   const revisions = createRevisions(actor, secret);
   const { read, save } = commandReceipts(tx, actor);
+  const captureGuest = accountCaptures && isGuest(tx.select({ role: users.role }).from(users).where(eq(users.id, actor.userId)).get());
+  const captures = accountCaptures && !captureGuest ? captureReceipts(tx, actor) : undefined;
   const stored = (receipt: Receipt) => JSON.parse(receipt.outcome) as MobileCommandOutcome;
   const byId = new Map<string, C>();
   for (const command of batch.commands) if (!byId.has(command.id)) byId.set(command.id, command);
@@ -138,14 +171,18 @@ function applyBatch<C extends Command>(
 
   function evaluate(command: C, payloadHash: string): MobileCommandOutcome {
     const { id, dependsOn } = command;
+    const capture = accountCaptures && command.type === "inbox.capture";
+    if (capture && captureGuest) return outcomeForError(id, guestForbidden());
     const issuedAt = commandTime(id);
     if (issuedAt <= cutoff) return refuse(id, "expired", "This edit is outside the command replay window.");
-    const previous = read(id);
+    const previous = captures?.read(id) ?? read(id);
     if (previous && previous.payloadHash !== payloadHash) return reused(id);
+    if (capture && !previous && captures?.usedOnAnotherDevice(id)) return reused(id);
     if (previous) {
       const outcome = stored(previous);
       if (outcome.outcome !== "blocked") {
         try {
+          if (capture && outcome.outcome === "applied") return { ...outcome, target: revisions.reissue(outcome.target) };
           if (outcome.outcome === "applied" || outcome.outcome === "conflicted") {
             return replay?.(tx, actor, command, payloadHash, outcome) ?? outcome;
           }
@@ -157,18 +194,22 @@ function applyBatch<C extends Command>(
     }
 
     if (!previous && issuedAt > now + MOBILE_COMMAND_FUTURE_MS) return refuse(id, "clock_skew", "Correct this device's clock before retrying.");
+    if (capture && !previous && captures?.atCapacity()) {
+      return refuse(id, "receipt_limit", "This account has reached its quick capture receipt limit. Retry after receipts expire.");
+    }
     const dependencies = new Map<string, Extract<MobileCommandOutcome, { outcome: "applied" }>>();
     let outcome: MobileCommandOutcome | undefined;
     for (const dependencyId of dependsOn) {
       let found = evaluated.get(dependencyId)?.outcome;
       if (!found) {
-        const receipt = read(dependencyId);
+        const receipt = captures?.read(dependencyId) ?? read(dependencyId);
         found = receipt && stored(receipt);
         const pending = byId.get(dependencyId);
         if ((!found || found.outcome === "blocked") && pending) found = visit(pending);
       }
       if (found?.outcome === "applied") {
-        dependencies.set(dependencyId, found);
+        // The stored result is stable across devices. Its field proofs are signed for the original session.
+        dependencies.set(dependencyId, found.capture ? { ...found, target: revisions.reissue(found.target) } : found);
         continue;
       }
       const reason =
@@ -182,13 +223,26 @@ function applyBatch<C extends Command>(
     }
     if (!outcome) {
       try {
-        if (sidebar?.excessReorders.has(command)) throw invalidCommand(`A batch can reorder up to ${MOBILE_COMMAND_REORDER_IDS_MAX} sidebar IDs.`);
+        if (request?.excessReorders.has(command)) throw invalidCommand(`A batch can reorder up to ${MOBILE_COMMAND_REORDER_IDS_MAX} sidebar IDs.`);
         // Expected service errors roll their writes back to this savepoint. Unexpected errors
         // abort the outer transaction, including all effects and receipts.
-        const prepared = sidebar?.prepared;
+        const prepared = request?.prepared;
         const preparation = prepared && Object.is(prepared.command, command) ? prepared.value : undefined;
         const result = tx.transaction((write) =>
-          apply({ tx: write, actor, now, payloadHash, revisions, dependency: (id) => dependencies.get(id), request: sidebar?.request, preparation }, command),
+          apply(
+            {
+              tx: write,
+              actor,
+              now,
+              payloadHash,
+              revisions,
+              dependency: (id) => dependencies.get(id),
+              request: request?.request,
+              preparation: preparation?.type === "capture" ? undefined : preparation,
+              capturePreparation: preparation?.type === "capture" ? preparation : undefined,
+            },
+            command,
+          ),
         );
         outcome = { id, outcome: "applied", ...result };
         applied = true;
@@ -197,16 +251,17 @@ function applyBatch<C extends Command>(
         outcome = outcomeForError(id, error);
       }
     }
-    save(id, issuedAt, payloadHash, encode?.(command, outcome) ?? outcome);
+    if (capture && captures) captures.save(id, issuedAt, payloadHash, outcome);
+    else save(id, issuedAt, payloadHash, encode?.(command, outcome) ?? outcome);
     return outcome;
   }
 
   const outcomes: MobileCommandOutcome[] = [];
-  let pending: PrepareSidebarCommand | undefined;
+  let pending: PrepareSidebarCommand | PrepareCaptureCommand | undefined;
   try {
     for (const command of batch.commands) outcomes.push(visit(command));
   } catch (error) {
-    if (!sidebar || !(error instanceof PrepareSidebarCommand)) throw error;
+    if (!request || !(error instanceof PrepareSidebarCommand || error instanceof PrepareCaptureCommand)) throw error;
     // Commit the prerequisites before starting file I/O. Resuming the batch reads their receipts
     // and rechecks credentials, generation and resource access before using the staged files.
     pending = error;
@@ -220,7 +275,7 @@ export function createScopedCommandStore<C extends Command>(db: Db, secret: stri
     authorize: (tx: DbLike) => Session,
     now = Date.now(),
     input: readonly unknown[] = batch.commands,
-    sidebar?: SidebarRequest,
+    request?: CommandRequest,
   ) {
     const hashes = new Map(batch.commands.map((command, index) => [command, canonicalPayloadHash(input[index])]));
     return withoutTokenScope(() =>
@@ -228,7 +283,7 @@ export function createScopedCommandStore<C extends Command>(db: Db, secret: stri
         (tx) => {
           const actor = { ...authorize(tx), incarnation: batch.incarnation };
           assertCommandGeneration(tx, actor.incarnation);
-          return applyBatch(tx, batch, actor, secret, hashes, now, apply, receipts, sidebar);
+          return applyBatch(tx, batch, actor, secret, hashes, now, apply, receipts, request);
         },
         { behavior: "immediate" },
       ),
@@ -239,5 +294,5 @@ export function createScopedCommandStore<C extends Command>(db: Db, secret: stri
 }
 
 export function createCommandStore(db: Db, secret: string, action?: ActionHandler) {
-  return createScopedCommandStore<MobileDeviceCommand>(db, secret, (ctx, command) => applyCommand(ctx, command, action));
+  return createScopedCommandStore<MobileDeviceCommand>(db, secret, (ctx, command) => applyCommand(ctx, command, action), { accountCaptures: true });
 }

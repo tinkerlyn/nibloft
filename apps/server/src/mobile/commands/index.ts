@@ -1,7 +1,15 @@
-import { mobileDeviceCommandBatchSchema, mobileCommandRevisionQuery, type MobileDeviceCommand } from "@nibloft/shared";
-import { parseBody } from "../../http.js";
+import {
+  MOBILE_CAPTURE_BATCH_MAX_BYTES,
+  MOBILE_COMMAND_BATCH_MAX_BYTES,
+  mobileDeviceCommandBatchSchema,
+  mobileCommandRevisionQuery,
+  t,
+  type MobileDeviceCommand,
+} from "@nibloft/shared";
+import { HttpError, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
+import { PrepareCaptureCommand, prepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { actionHandler } from "../parity/actions/execute.js";
 import { commandEffects } from "./effects.js";
 import { mobileGeneration } from "./generation.js";
@@ -10,11 +18,26 @@ import { excessSidebarReorders, prepareSidebarCommand, requireLifecyclePage, typ
 import { createCommandStore } from "./store.js";
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { commands: { pages: true, rows: true, sidebar: true } } }),
+  describe: () => ({ operations: { commands: { pages: true, rows: true, sidebar: true, inboxCapture: true } } }),
   routes: async (app) => {
     const { db } = app;
     const store = createCommandStore(db, app.config.appSecret, actionHandler(app));
     const effects = commandEffects(app);
+    const parseJson = app.getDefaultJsonParser("error", "error");
+    app.removeContentTypeParser("application/json");
+    // Measure the wire bytes, including whitespace and escapes, for ordinary command batches.
+    app.addContentTypeParser("application/json", { parseAs: "buffer" }, (req, body, done) => {
+      parseJson(req, body.toString("utf8"), (error, value: { commands?: Array<{ type?: string } | null> } | null) => {
+        if (error) return done(error);
+        if (
+          body.length > MOBILE_COMMAND_BATCH_MAX_BYTES &&
+          !(Array.isArray(value?.commands) && value.commands.some((command) => command?.type === "inbox.capture"))
+        ) {
+          return done(new HttpError(413, "payload_too_large", t("error.requestTooLarge")));
+        }
+        done(null, value);
+      });
+    });
     const cleanup = setInterval(() => {
       try {
         store.expire();
@@ -59,7 +82,7 @@ export const mobileArea: MobileArea = {
     app.post(
       "/v1/commands",
       {
-        bodyLimit: 256 * 1024,
+        bodyLimit: MOBILE_CAPTURE_BATCH_MAX_BYTES,
         config: {
           mobileScopes: [
             {
@@ -79,7 +102,7 @@ export const mobileArea: MobileArea = {
         const excessReorders = excessSidebarReorders(batch.commands);
         const now = Date.now();
         let applied = false;
-        function execute(prepared?: { command: MobileDeviceCommand; value: SidebarPreparation }) {
+        function execute(prepared?: { command: MobileDeviceCommand; value: SidebarPreparation | CapturePreparation }) {
           const step = app.liveEvents.routeRowCreationSeparately(() =>
             store.execute(
               batch,
@@ -100,10 +123,12 @@ export const mobileArea: MobileArea = {
           let step = execute();
           while (step.pending) {
             const pending = step.pending;
-            await prepareSidebarCommand(req, pending, (value) => {
+            const commit = (value: SidebarPreparation | CapturePreparation) => {
               step = execute({ command: pending.command, value });
               return step.committedPreparation;
-            });
+            };
+            if (pending instanceof PrepareCaptureCommand) await prepareCaptureCommand(app, pending, commit);
+            else await prepareSidebarCommand(req, pending, commit);
           }
           return step.result;
         } finally {

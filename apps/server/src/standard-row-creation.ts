@@ -14,7 +14,7 @@ import { checkRoleLinks } from "./subitems.js";
 import { newUnreservedPageId } from "./surface-creation.js";
 import { copyTree } from "./templates.js";
 
-type StandardRow = Omit<NewRow, "id"> & { templateId?: string | null };
+export type StandardRow = Omit<NewRow, "id"> & { templateId?: string | null };
 export type StandardRowWrite = (tx: DbLike) => string;
 type Commit<T> = { value: T; created: boolean };
 
@@ -27,8 +27,22 @@ export function standardRowTemplate(db: DbLike, input: StandardRow) {
   return { database, template };
 }
 
+export function writeStandardBlankRow(tx: DbLike, input: StandardRow, id?: string) {
+  const { page: database } = requireDatabase(tx, input.userId, input.databaseId, "editor");
+  assertJsonPageType(tx, input.pageType, input.templateId, database.workspaceId);
+  const page = insertRow(tx, { ...input, id: id ?? newUnreservedPageId(tx) });
+  initJsonBody(tx, page);
+  return page.id;
+}
+
 /** Stage optional template files, then use the same row write in the caller's transaction. */
-export async function withStandardRowCreation<T>(app: FastifyInstance, input: StandardRow, notify: boolean, commit: (write: StandardRowWrite) => Commit<T>) {
+export async function withStandardRowCreation<T>(
+  app: FastifyInstance,
+  input: StandardRow,
+  notify: boolean,
+  commit: (write: StandardRowWrite) => Commit<T>,
+  rootId?: string,
+) {
   const { db } = app;
   const { userId, databaseId } = input;
   const { database, template } = standardRowTemplate(db, input);
@@ -37,20 +51,15 @@ export async function withStandardRowCreation<T>(app: FastifyInstance, input: St
     return id;
   };
   if (!template) {
-    return commit((tx) => {
-      const { page: liveDatabase } = requireDatabase(tx, userId, databaseId, "editor");
-      assertJsonPageType(tx, input.pageType, input.templateId, liveDatabase.workspaceId);
-      const page = insertRow(tx, { ...input, id: newUnreservedPageId(tx) });
-      initJsonBody(tx, page);
-      return finish(tx, page.id);
-    }).value;
+    return commit((tx) => finish(tx, writeStandardBlankRow(tx, input, rootId))).value;
   }
-  prepareRow(db, { ...input, id: newUnreservedPageId(db) });
+  prepareRow(db, { ...input, id: rootId ?? newUnreservedPageId(db) });
   let result!: Commit<T>;
   let createdId: string;
   await copyTree(db, app.collab, app.config.dataDir, template.id, {
     workspaceId: database.workspaceId,
     parentId: databaseId,
+    rootId,
     position: nextPosition(db, database.workspaceId, databaseId),
     userId,
     onFilesCopied: app.extractor.wake,

@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { captureInput, captureTargetInput, t, type CaptureTarget, type CaptureTargetInfo } from "@nibloft/shared";
 import { HttpError, parseBody, requireUser } from "../http.js";
-import { capture, captureDestination, captureTargetPage, ensureInbox, inboxItems, presetCells, presettable } from "../inbox.js";
+import { capture, captureTargetPage, ensureInbox, inboxItems, presetCells, presettable } from "../inbox.js";
 import { requirePageRole } from "../permissions.js";
 import { caller, requestRunner } from "../buttons.js";
 import { listProperties } from "../databases.js";
@@ -27,8 +27,6 @@ export const inboxRoutes: FastifyPluginAsync = async (app) => {
   app.post("/inbox", async (req) => {
     const user = requireUser(req);
     const input = parseBody(captureInput, req.body);
-    // Notes sent elsewhere don't need the inbox; the destination is checked with the same reach (a token's spaces).
-    if (!captureDestination(db, user.id)) inboxOf(user.id, "editor");
     return { page: await capture(db, app.collab, user, input, caller(app, requestRunner(req).headers)) };
   });
 

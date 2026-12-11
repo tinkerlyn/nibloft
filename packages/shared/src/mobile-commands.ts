@@ -9,10 +9,14 @@ import { commentBodyInput, resolveThreadInput } from "./comments.js";
 import { checkTaskInput } from "./tasks.js";
 import { createPageInput, movePageInput, reorderFavoritesInput, updatePageInput } from "./pages.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
+import { captureInput } from "./inbox.js";
 
 export const MOBILE_COMMAND_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const MOBILE_COMMAND_FUTURE_MS = 5 * 60_000;
 export const MOBILE_COMMAND_BATCH_MAX = 50;
+export const MOBILE_COMMAND_BATCH_MAX_BYTES = 256 * 1024;
+export const MOBILE_CAPTURE_BATCH_MAX_BYTES = 640 * 1024;
+export const MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT = 20_000;
 export const MOBILE_COMMAND_REORDER_IDS_MAX = 1000;
 
 const id = z.string().min(1).max(128);
@@ -45,11 +49,14 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("page.move", movePageInput.strict().extend({ id })),
   command("row.create", createRowInput.omit({ templateId: true }).strict().extend({ id: targetId, databaseId: id })),
   command("row.setCells", z.strictObject({ id, databaseId: id, values: rowInput.shape.values.unwrap() })),
-  command("preferences.set", updateMeInput.pick({ locale: true, dateOrder: true }).extend({
-    id: z.literal("preferences"),
-    sidebarHidden: sidebarInput.shape.hidden.optional(),
-    email: emailPrefsInput.strict().optional(),
-  })),
+  command(
+    "preferences.set",
+    updateMeInput.pick({ locale: true, dateOrder: true }).extend({
+      id: z.literal("preferences"),
+      sidebarHidden: sidebarInput.shape.hidden.optional(),
+      email: emailPrefsInput.strict().optional(),
+    }),
+  ),
   command("history.restore", z.object({ id }).passthrough()),
   command("content.import", z.object({ id }).passthrough()),
   command("content.export", z.object({ id }).passthrough()),
@@ -93,9 +100,10 @@ export const mobileCommandBatchSchema = z.strictObject({
 
 // Current clients use an exhaustive command switch. They opt in to sidebar commands when wired.
 export const mobileSidebarCommandSchema = z.discriminatedUnion("type", sidebarCommands);
+export const mobileCaptureCommandSchema = command("inbox.capture", captureInput.strict().safeExtend({ id: targetId }));
 export const mobileDeviceCommandBatchSchema = mobileCommandBatchSchema.extend({
   commands: z
-    .array(z.discriminatedUnion("type", [...mobileCommandSchema.options, ...sidebarCommands]))
+    .array(z.discriminatedUnion("type", [...mobileCommandSchema.options, ...sidebarCommands, mobileCaptureCommandSchema]))
     .min(1)
     .max(MOBILE_COMMAND_BATCH_MAX),
 });
@@ -108,8 +116,20 @@ export const mobileCommandTargetSchema = z.strictObject({
   fields: z.record(field, fieldState),
 });
 export const mobileCommandRevisionSchema = mobileCommandTargetSchema.extend({ incarnation });
+export const mobileCaptureResultSchema = z.strictObject({
+  destination: z.enum(["inbox", "page", "database"]),
+  parentId: id,
+  fallback: z.literal("destination_unavailable").optional(),
+  presetsDiscarded: z.literal(true).optional(),
+});
 export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
-  z.strictObject({ id: commandId, outcome: z.literal("applied"), target: mobileCommandTargetSchema, action: mobileActionResultSchema.optional() }),
+  z.strictObject({
+    id: commandId,
+    outcome: z.literal("applied"),
+    target: mobileCommandTargetSchema,
+    action: mobileActionResultSchema.optional(),
+    capture: mobileCaptureResultSchema.optional(),
+  }),
   z.discriminatedUnion("reason", [
     z.strictObject({
       id: commandId,
@@ -123,6 +143,7 @@ export const mobileCommandOutcomeSchema = z.discriminatedUnion("outcome", [
         "id_reused",
         "expired",
         "clock_skew",
+        "receipt_limit",
         "definition_edited",
         "definition_deleted",
         "online_only",
@@ -155,7 +176,9 @@ export const mobileCommandResetSchema = z.strictObject({
 
 export type MobileCommand = z.infer<typeof mobileCommandSchema>;
 export type MobileSidebarCommand = z.infer<typeof mobileSidebarCommandSchema>;
-export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand;
+export type MobileCaptureCommand = z.infer<typeof mobileCaptureCommandSchema>;
+export type MobileCaptureResult = z.infer<typeof mobileCaptureResultSchema>;
+export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand | MobileCaptureCommand;
 export type MobileActionCommand = Extract<MobileCommand, { type: MobileActionType }>;
 export type MobileStructuredCommand = Exclude<MobileCommand, MobileActionCommand>;
 export type MobileCommandBatch = z.infer<typeof mobileCommandBatchSchema>;

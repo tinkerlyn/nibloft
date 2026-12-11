@@ -1,6 +1,6 @@
 # iPad structured commands
 
-Use a device access token for both routes. Discovery advertises `operations.commands.pages`, `operations.commands.rows` and `operations.commands.sidebar`. Enable the sidebar actions when `operations.commands.sidebar` is true. Both routes use the existing device account scope. Find the full batch schema, `mobileDeviceCommandBatchSchema`, and the sidebar command schema in `@nibloft/shared`.
+Use a device access token for both routes. Discovery advertises `operations.commands.pages`, `operations.commands.rows`, `operations.commands.sidebar` and `operations.commands.inboxCapture`. Enable each feature when its flag is true. Both routes use the existing device account scope. The full batch schema is `mobileDeviceCommandBatchSchema` in `@nibloft/shared`.
 
 ## Capture a base revision
 
@@ -29,7 +29,9 @@ Send `POST /api/mobile/v1/commands` with `{ incarnation, commands }`. Use the ca
 }
 ```
 
-Generate each lowercase UUIDv7 at the moment the edit is queued. Retain the entire original command until confirmed. The command ID's timestamp supplies its conflict clock and replay expiry. Submit at most 50 commands and 256 KiB per request. A field in `base` takes the revision string from the last observed value or `{ commandId }` from a declared dependency on the same target. Use that reference for a second offline edit based on a first one, even if the device has yet to receive a receipt for the first.
+Generate each lowercase UUIDv7 at the moment the edit is queued. Retain the entire original command until confirmed. The command ID's timestamp supplies its conflict clock and replay expiry. Submit at most 50 commands per request. The JSON body limit is 256 KiB, or 640 KiB when the batch includes `inbox.capture`. Both values are exported by `@nibloft/shared` as `MOBILE_COMMAND_BATCH_MAX_BYTES` and `MOBILE_CAPTURE_BATCH_MAX_BYTES`. HTTP 413 with `error: "payload_too_large"` refuses the whole batch before any command runs. Split the batch and submit the same commands unchanged.
+
+A field in `base` takes the revision string from the last observed value or `{ commandId }` from a declared dependency on the same target. Use that reference for a second offline edit based on a first one, even if the device has yet to receive a receipt for the first.
 
 | Type | Payload | Base |
 | --- | --- | --- |
@@ -38,6 +40,7 @@ Generate each lowercase UUIDv7 at the moment the edit is queued. Retain the enti
 | `page.move` | `id`, `parentId`, optional `workspaceId`, optional sibling `index` | `location` |
 | `row.create` | `id`, `databaseId`, optional `title`, `pageType`, initial `values`, `links` and `after` | `{}` |
 | `row.setCells` | `id`, `databaseId`, nonempty `values` by column ID | One `p:<columnId>` for each supplied value |
+| `inbox.capture` | New `id` and the browser capture fields `text`, `title`, `url`, `now` | `{}` |
 
 | Sidebar command | Payload | Base | Browser route |
 | --- | --- | --- | --- |
@@ -51,11 +54,36 @@ Generate each lowercase UUIDv7 at the moment the edit is queued. Retain the enti
 
 Buttons, signed-in forms and automation controls use the same batch endpoint. See the [actions contract](../parity/actions/README.md) for definitions, payloads and queueing.
 
-Creates start with a blank body. Rows start blank when values are absent, even on a database with a default template. Templates, document body edits and File uploads have separate contracts. A database's lock protects its structure and leaves its rows fillable. A row's own lock protects its cells. Move follows the browser. The source requires full page access, which space owners and editors both have. Moving between spaces also requires owner or editor membership of both spaces. Moving under a parent requires editor access there, and moving to a space root requires the right to create pages there. Locked pages can move. Destination type, row, cycle and desktop-sync restrictions follow the browser.
+`page.create` and `row.create` start with a blank body. A database's default template applies to quick captures and browser row creation. Templates, document body edits and File uploads also have separate contracts. A database's lock protects its structure and leaves its rows fillable. A row's own lock protects its cells. Move follows the browser. The source requires full page access, which space owners and editors both have. Moving between spaces also requires owner or editor membership of both spaces. Moving under a parent requires editor access there, and moving to a space root requires the right to create pages there. Locked pages can move. Destination type, row, cycle and desktop-sync restrictions follow the browser.
 
 Adding a favourite requires read access to a live page. Removing one only changes the caller's own list, including a retained favourite the caller can no longer read. Reordering favourites only touches the caller's existing favourites. Space reorder keeps only IDs in the caller's visible spaces. Device sidebar commands and their revision reads reject hidden synced-block pages.
 
 Trash and restore require full page access. Trash refuses the caller's Home. Restore requires a directly trashed page. A regular page whose parent is in Trash returns to the space root. A row needs its live database. Shares, descendants and favourites follow the browser's visibility rules. Duplicate requires a readable source and editor access to its parent, or the right to create a root in its space. It refuses standalone row duplication and the caller's Home. It copies nested pages, database rows, files and supported typed bodies using the browser's copy rules. These sidebar actions can run on locked pages.
+
+## Quick capture
+
+Enable the queue when discovery sets `operations.commands.inboxCapture` to `true`. Send an ordinary batch command with `type: "inbox.capture"`, an empty `base`, and a fresh lowercase UUID in `payload.id` for the page or row. Its optional `dependsOn` entries use the batch rules. Supply the same note fields as `POST /api/inbox`. Text defaults to an empty string. At least one of text, title or URL must contain visible content. The optional local minute `now` (for example `2027-01-23T09:30`) determines date presets, including `{{today}}`. The 640 KiB batch limit fits any single capture, even when the 100,000 text, 500 title and 4,000 URL UTF-16 code units each use six bytes of JSON escaping.
+
+The server reads the account's current destination, presets and permissions when it applies the capture. A preference changed in the browser while a command was queued takes effect. An applied outcome has the usual `target` and a `capture` object with the actual `destination` and `parentId`.
+
+| Destination at apply time | Outcome |
+| --- | --- |
+| The account has no configured destination. | `capture.destination: "inbox"`. The server creates or recreates the inbox when necessary. |
+| A writable Document page or row. | `capture.destination: "page"`. The note is a subpage. A locked parent accepts the subpage and keeps its Document body unchanged. |
+| A writable database, including one locked against structural changes. | `capture.destination: "database"`. The note is a row using the current default template and presets. Deleted columns and unreadable preset texts are skipped. If the row service returns HTTP 400 for a nonempty preset set, it tries once with empty presets and reports `capture.presetsDiscarded: true` on success. |
+| A configured destination is missing, trashed, a block, a typed page or no longer editable. | `capture.destination: "inbox"` with `capture.fallback: "destination_unavailable"`. The receipt names the inbox as the actual parent. |
+| The inbox is readable but cannot be edited, a preset relation has lost access, or the actor is a guest. | `refused: no_permission`. No page or row is created. Other row validation errors follow the usual command error mapping. |
+| The new page or row ID is occupied or reserved. | The same `refused: validation` for live, trashed, own and foreign records, with a generic unavailable-ID message and no target fields. A malformed ID or capture payload fails batch validation with HTTP 400. A nonempty base receives `refused: validation`. |
+
+As with `page.create`, the ID of a permanently deleted ordinary page can be used for a new capture.
+
+Capture receipts use the account ID, restore generation and command UUID. They survive a process restart and ending a device session. An eligible device on the same account receives the original terminal outcome, including the original destination. The server signs revision proofs for the device receiving the reply. A replay on the same device returns the identical body. Changed input under that UUID receives `id_reused`. The usual 30-day window and authentication errors apply.
+
+Each account can retain 20,000 capture receipts, including refusals and receipts from earlier generations. At capacity, requests for existing receipts still work from any eligible device. A new capture returns `refused: receipt_limit` without creating a page, row or receipt. Retrying the same command can succeed once capacity frees up and while its UUID is within the replay window.
+
+If a response was lost, retry the same envelope and payload until the outcome is known. A `blocked: dependency_missing` outcome confirms the capture is waiting for its prerequisite and can be retried unchanged. The command keeps its original payload while blocked. An expired receipt, a reused UUID or an authentication error may follow an earlier success. Reconcile those responses against the catalog and database before submitting the note as new. Deduplication is scoped to one generation. A generation reset calls for a catalog refresh and reconciliation of queued intent before resubmitting.
+
+The created page is delivered by the catalog stream. A new database row is delivered by the existing database projection and changes stream. Page captures publish the parent link in the browser editor when the parent is unlocked. Device row captures intentionally send a database refresh hint, as `row.create` does. The browser's capture route emits no live hint for ordinary rows. Both run the same row-added automations. Captured bodies go through the normal stored-content hook. Plain Markdown in either capture route treats `@name` as text.
 
 ## Apply outcomes
 
@@ -73,7 +101,7 @@ A cell edit returns the row revision and only the cells named by the command. Me
 
 Refusal reasons are `already_created`, `no_permission`, `target_trashed`, `target_deleted`, `locked`, `validation`, `id_reused`, `expired` and `clock_skew`. A signed base for a deleted target or an earlier creation with the same ID produces `target_deleted` and leaves the replacement untouched. For other unavailable targets the app receives `no_permission`. A `clock_skew` refusal can be retried unchanged once the device's time has been corrected and the timestamp is within five minutes of server time. Malformed batches receive HTTP 400. A revoked device, including a guest whose access to the instance was turned off, receives HTTP 401 with `session_revoked`. Follow the device session recovery flow.
 
-A create for an ID already held by a visible page or row authored by the same account returns `already_created`. A foreign, invisible, trashed, or reserved ID returns the generic unavailable-ID `validation` response. The two answers differ. IDs are random 128-bit client-generated values, so the distinction is only available to a caller who already knows the ID. The generic response carries no target data. If the user finds their page under that ID in Trash, keep the local content and offer to save it as a new page with a fresh ID.
+`page.create` and `row.create` return `already_created` for an ID already held by a visible page or row authored by the same account. A foreign, invisible, trashed, or reserved ID returns the generic unavailable-ID `validation` response. The two answers differ. IDs are random 128-bit client-generated values, so the distinction is only available to a caller who already knows the ID. The generic response carries no target data. If the user finds their page under that ID in Trash, keep the local content and offer to save it as a new page with a fresh ID.
 
 HTTP 409 with `error: "commands_reset"` and `reason: "incarnation_changed"` means the request was made against an earlier restore generation. Start a new authorized catalog snapshot and reconcile unsent intent before generating new commands. An older generation applies no commands.
 
@@ -87,13 +115,13 @@ Favourite add and remove need no base. A second add preserves the existing posit
 
 Trash and restore require the exact signed `lifecycle` revision. For callers who still have full access, a stale revision returns a conflict, including when another device already completed the same action. If an ancestor enters Trash and the page's own revision still matches, a queued trash returns `target_trashed`. Moving a page whose source or destination entered Trash also returns `target_trashed` when the caller has the required access. An unrelated edit, such as a rename, leaves the lifecycle revision valid. Duplicate copies the browser's current saved source and has no field base. Use a fresh `copyId` for each intended copy. The receipt returns the copied page ID and revisions. A replay returns the stored receipt. The favourite commands return the submitted page ID and a `favorite` flag. Reorders return an acknowledgment for `favorites` or `spaces`. Read the catalog delta for the new order.
 
-An immediate SQLite write transaction checks device credentials, generation, grants, lifecycle and locks. The writes, journal entries, effect intents and terminal receipts commit together. The key is user ID, device session lineage, restore generation and command UUID. A SHA-256 hash of canonical JSON covers the original command, including its type, payload, bases and dependencies. JSON member order is immaterial. A changed command under a known UUID receives `id_reused`.
+An immediate SQLite write transaction checks device credentials, generation, grants, lifecycle and locks. The writes, journal entries, effect intents and terminal receipts commit together. Most commands are keyed by user ID, device session lineage, restore generation and command UUID. Quick capture uses the account key above. A SHA-256 hash of canonical JSON covers the original command, including its type, payload, bases and dependencies. JSON member order is immaterial. A changed command under a known UUID receives `id_reused`.
 
-After a transport failure or HTTP 503, retry the same commands unchanged. Stored terminal outcomes are returned with their original values, even if the resource has since changed. A command that has not applied yet checks the caller's current access. A blocked receipt binds the payload and is reevaluated on retry. Only a successful dependency receipt in the same lineage and generation satisfies a dependency.
+After a transport failure or HTTP 503, retry the same commands unchanged. Stored terminal outcomes are returned with their original values, even if the resource has since changed. A command that has not applied yet checks the caller's current access. A blocked receipt binds the payload and is reevaluated on retry. A successful dependency receipt must belong to the same lineage and generation, or the same account and generation for quick capture.
 
-Duplicate and restore prepare file I/O outside SQLite. If a batch reaches one of those commands, it commits any work already applied in that batch, prepares the files, then resumes from the committed receipts. The staged command still commits its writes, effects and receipt together after checking credentials, generation and grants again. A copy whose transaction fails discards its staged files. A missing original or an integrity mismatch is a validation refusal. A storage outage returns a server error before the command gets a receipt. Retry the original batch to apply the remaining work.
+Duplicate, restore and capture into a default row template prepare file I/O outside SQLite. If a batch reaches one of those commands, it commits any work already applied in that batch, prepares the files, then resumes from the committed receipts. The staged command still commits its writes, effects and receipt together after checking credentials, generation and grants again. A copy whose transaction fails discards its staged files. A missing original or an integrity mismatch is a validation refusal. A storage outage returns a server error before the command gets a receipt. Retry the original batch to apply the remaining work.
 
-Receipts are retained for 30 days from the UUID's timestamp, with up to five minutes of tolerated future skew. The server compares the UUID timestamp with the later of the saved cutoff and server time minus 30 days. It only advances the saved cutoff to the newest timestamp it actually pruned. A clock correction therefore allows fresh IDs above that timestamp again, and pruned IDs remain expired. Ending the device lineage removes its receipts. Re-signing starts a different lineage and requires reconciling queued intent. A prerequisite outside the replay window can no longer satisfy a dependency.
+Receipts are retained for 30 days from the UUID's timestamp, with up to five minutes of tolerated future skew. The server compares the UUID timestamp with the later of the saved cutoff and server time minus 30 days. It only advances the saved cutoff to the newest timestamp it actually pruned. A clock correction therefore allows fresh IDs above that timestamp again, and pruned IDs remain expired. Ending the device lineage removes its session-scoped receipts. Re-signing starts a different lineage and requires reconciling queued intent. A prerequisite outside the replay window can no longer satisfy a dependency.
 
 ## Effects
 
@@ -101,7 +129,7 @@ Row inserts and cell edits use the same validation, relations, dependency date s
 
 Sidebar actions use the same catalog, search and live update triggers as the browser. Trash queues closing editors on the page and its descendants. Trash and restore record an audit entry in the command transaction. Duplicate queues the parent link, file extraction wake-up and typed-row live notifications when applicable. The browser's copy service remaps links and attachments, clears copied reminders and writes the typed body and database data.
 
-Favourite add and remove touch one personal entry. Favourite reorder updates at most 1,000 entries across a batch, and space reorder writes one account record per command. Trash, restore, duplicate and move do the browser's sibling, subtree and file work. The existing limit of 50 commands and 256 KiB per request and the device session budget apply.
+Favourite add and remove touch one personal entry. Favourite reorder updates at most 1,000 entries across a batch, and space reorder writes one account record per command. Trash, restore, duplicate and move do the browser's sibling, subtree and file work. The batch limits and the device session budget apply.
 
 The server claims an effect in SQLite before dispatch. A lost HTTP reply, retry or concurrent submit cannot schedule it again. Startup and periodic dispatch recover intents that were committed before a process stopped. If a process stops after claiming an effect, delivery may be incomplete. Effects pending under a previous restore generation are discarded. The iPad sees the reset and refreshes the restored catalog. If an automation was edited between commit and delivery, its captured webhook is skipped and the user still sees the committed row edit. External recipients can use the webhook key to deduplicate delivery.
 

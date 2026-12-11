@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import type { Db, DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { captureRowCommand, type RowChange } from "../../automations.js";
-import { hasLinkLine, linkChildPage, unlinkChildPage } from "../../collab.js";
+import { hasLinkLine, linkChildPage, unlinkChildPage, type ProseMirrorNode } from "../../collab.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { listDescendants } from "../../pages.js";
 import { isTypedPage } from "../../page-types.js";
@@ -17,7 +17,8 @@ type Effect =
   | PersonalEffect
   | { type: "sidebar_close_pages"; pageId: string }
   | { type: "sidebar_duplicate"; pageId: string; parentId: string | null; sourceId: string; filesCopied: boolean; hasTypedRows: boolean }
-  | { type: "row_created" | "row_edited"; databaseId: string; rowId: string; subscriptions: ReturnType<typeof captureRowCommand> }
+  | { type: "capture_content"; pageId: string }
+  | { type: "row_created" | "row_edited"; databaseId: string; rowId: string; subscriptions: ReturnType<typeof captureRowCommand>; templateCopy?: true }
   | { type: "relocate_link"; pageId: string; previousParent: string | null; parentId: string | null; closePages: boolean };
 
 export function enqueueEffect(db: DbLike, actor: Actor, commandId: string, effect: Effect) {
@@ -25,7 +26,7 @@ export function enqueueEffect(db: DbLike, actor: Actor, commandId: string, effec
   db.run(sql`INSERT INTO mobile_command_effects (id, incarnation, effect) VALUES (${id}, ${actor.incarnation}, ${JSON.stringify(effect)})`);
 }
 
-export function enqueueRowEffect(db: DbLike, actor: Actor, commandId: string, change: RowChange) {
+export function enqueueRowEffect(db: DbLike, actor: Actor, commandId: string, change: RowChange, templateCopy = false) {
   const subscriptions = captureRowCommand(db, change);
   if (change.before === null || subscriptions.length) {
     enqueueEffect(db, actor, commandId, {
@@ -33,6 +34,7 @@ export function enqueueRowEffect(db: DbLike, actor: Actor, commandId: string, ch
       databaseId: change.databaseId,
       rowId: change.rowId,
       subscriptions,
+      ...(templateCopy ? { templateCopy: true } : {}),
     });
   }
 }
@@ -56,6 +58,11 @@ export function commandEffects(app: FastifyInstance) {
     if (effect.type === "personal_task" || effect.type === "personal_comment" || effect.type === "personal_timer") return deliverPersonalEffect(app, effect);
     if (effect.type === "action") return deliverAction(app, id, effect);
     if (effect.type === "sidebar_close_pages") return collab.closePages([effect.pageId]);
+    if (effect.type === "capture_content") {
+      const body = db.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, effect.pageId)).get()?.json;
+      if (body) collab.storeHooks.onStored?.(effect.pageId, body as ProseMirrorNode);
+      return;
+    }
     if (effect.type === "sidebar_duplicate") {
       if (effect.filesCopied) app.extractor.wake();
       if (effect.hasTypedRows) {
@@ -68,6 +75,11 @@ export function commandEffects(app: FastifyInstance) {
     }
     if (effect.type !== "relocate_link") {
       if (effect.type === "row_created") app.liveEvents.rowCreated(effect.rowId);
+      if (effect.templateCopy) {
+        for (const page of listDescendants(db, effect.rowId)) {
+          if (page.kind === "row" && isTypedPage(page)) app.liveEvents.rowCreated(page.id);
+        }
+      }
       await automations.runCommandEvent(id, effect.databaseId, effect.rowId, effect.subscriptions);
       return;
     }
