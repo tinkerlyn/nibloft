@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setImmediate as scanTurn } from "node:timers/promises";
 import Database from "better-sqlite3";
 import { mobileCommandResultsSchema, type MobileDeviceCommand } from "@nibloft/shared";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
@@ -9,16 +10,22 @@ import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-te
 import { timeOrderedId } from "../src/audit.js";
 import { holdBackupFiles } from "../src/attachments.js";
 import { buildApp } from "../src/app.js";
+import { writeContent } from "../src/collab.js";
 import { loadConfig } from "../src/config.js";
 import { releaseCoverFile } from "../src/covers.js";
 import { openDb } from "../src/db/index.js";
 import { insertFilePageRecord } from "../src/file-pages.js";
 import { fileStore } from "../src/files.js";
-import { expireCoverDrafts } from "../src/mobile/assets/covers.js";
+import { expireCoverDrafts, MAX_COVER_DRAFTS_PER_DEVICE } from "../src/mobile/assets/covers.js";
 import { wakeCommandEffects } from "../src/mobile/commands/effects.js";
 import { Client, setupAdmin } from "./helpers.js";
 import { catalogSpace } from "./fixtures/mobile-catalog.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
+
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const timers = await importOriginal<typeof import("node:timers/promises")>();
+  return { ...timers, setImmediate: vi.fn(timers.setImmediate) };
+});
 
 const mobile = "/api/mobile/v1";
 const webPage = (id: string) => "/api/pages/" + id;
@@ -63,18 +70,19 @@ function multipart(bytes: Buffer) {
   ]);
   return { payload, type: `multipart/form-data; boundary=${boundary}` };
 }
-const upload = async (id: string) => {
+const requestUpload = (id: string) => {
   const { payload, type } = multipart(png);
-  const response = await anon.request("POST", `${mobile}/covers/upload?pageId=${id}&incarnation=${generation}`, payload, { ...auth, "content-type": type });
-  return ok(response).cover as string;
+  return anon.request("POST", `${mobile}/covers/upload?pageId=${id}&incarnation=${generation}`, payload, { ...auth, "content-type": type });
 };
+const upload = async (id: string) => ok(await requestUpload(id)).cover as string;
 const browserUpload = async (id: string) => {
   const { payload, type } = multipart(png);
   return ok(await admin.request("POST", webPage(id) + "/attachments", payload, { "content-type": type })).attachment as { id: string; url: string };
 };
 const size = (id: string) => fileStore(app.config.dataDir).size(id);
 const served = async (url: string) => (await admin.get(url)).statusCode;
-const doc = (...urls: string[]) => JSON.stringify({ type: "doc", content: urls.map((src) => ({ type: "image", attrs: { src } })) });
+const imageDoc = (...urls: string[]) => ({ type: "doc", content: urls.map((src) => ({ type: "image", attrs: { src } })) });
+const doc = (...urls: string[]) => JSON.stringify(imageDoc(...urls));
 const fileId = (url: string) => url.split("/").at(-1)!;
 
 async function deviceCoverThenReplace(id: string, before?: (url: string) => void) {
@@ -292,4 +300,228 @@ it("copies the current cover and body attachments but leaves unused drafts on th
   await expireCoverDrafts(app, afterExpiry());
   expect(await size(fileId(unusedDraft))).toBeNull();
   for (const url of [copiedCover, ...copiedImages]) expect(await served(url)).toBe(200);
+});
+
+/** Pause between reads once the real scanner has passed the row that the writer will edit. */
+async function writeDuringScan(row: string, write: () => unknown, table: "pages" | "page_snapshots" = "pages") {
+  const sqlite = app.db.$client;
+  const rowid = sqlite.prepare<[string], bigint>(`SELECT rowid FROM ${table} WHERE id = ?`).safeIntegers().pluck().get(row);
+  expect(rowid).toBeDefined();
+  const prepare = sqlite.prepare.bind(sqlite);
+  let markPaused!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    markPaused = resolve;
+  });
+  let resume!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  let seen = false;
+  const spy = vi.spyOn(sqlite, "prepare").mockImplementation((query) => {
+    const statement = prepare(query);
+    if (query.startsWith("SELECT p.rowid,") && query.includes(`FROM main.${table} AS p`)) {
+      const iterate = statement.iterate.bind(statement);
+      vi.spyOn(statement, "iterate").mockImplementation(function* (...args) {
+        try {
+          for (const row of iterate(...args)) {
+            if ((row as { rowid: bigint }).rowid === rowid) seen = true;
+            yield row;
+          }
+        } finally {
+          if (seen) {
+            seen = false;
+            vi.mocked(scanTurn).mockImplementationOnce(() => {
+              markPaused();
+              return wait;
+            });
+          }
+        }
+      });
+    }
+    return statement;
+  });
+  const pass = expireCoverDrafts(app, afterExpiry());
+  try {
+    await Promise.race([
+      paused,
+      pass.then(() => {
+        throw new Error("Expiry finished before the target row was read");
+      }),
+    ]);
+    expect(sqlite.inTransaction).toBe(false);
+    await write();
+  } finally {
+    spy.mockRestore();
+    resume();
+    await pass;
+  }
+}
+
+it.each([
+  ["browser document PUT", async (id: string, url: string) => ok(await admin.put(`${webPage(id)}/content`, { content: imageDoc(url) }))],
+  ["collaboration writeContent", (id: string, url: string) => writeContent(app.collab, app.db, id, imageDoc(url))],
+  ["browser cover PATCH", async (id: string, url: string) => ok(await admin.patch(webPage(id), { cover: url }))],
+  ["device page.setCover", setCover],
+] as const)("keeps a reference written to a scanned page through %s", async (_name, writer) => {
+  const id = await page("Draft owner");
+  const cover = await upload(id);
+  await writeDuringScan(id, () => writer(id, cover));
+  expect(await served(cover)).toBe(200);
+  expect(await size(fileId(cover))).toBe(png.length);
+  expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(0);
+});
+
+it("keeps a file cell patched after the row was scanned", async () => {
+  const { database } = ok(await admin.post("/api/databases", { workspaceId: space, parentId: null, title: "Files" }));
+  const properties = `/api/databases/${database.id}/properties`;
+  const rows = `/api/databases/${database.id}/rows`;
+  const property = ok(await admin.post(properties, { name: "File", type: "file", config: {} })).property;
+  const row: string = ok(await admin.post(rows, { title: "Holder" })).row.id;
+  const cover = await upload(row);
+  await writeDuringScan(row, async () => ok(await admin.patch(`${rows}/${row}`, { values: { [property.id]: [{ id: fileId(cover), name: "cover.png" }] } })));
+  expect(await served(cover)).toBe(200);
+  expect(await size(fileId(cover))).toBe(png.length);
+  expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(0);
+});
+
+it("rechecks a late cover update even when the draft record is still pending", async () => {
+  const id = await page("Draft owner");
+  const cover = await upload(id);
+  const attachmentId = fileId(cover);
+  const sessionId = value<string>("SELECT session_id FROM mobile_cover_drafts WHERE attachment_id = ?", attachmentId)!;
+
+  await writeDuringScan(id, () => {
+    exec("UPDATE pages SET cover = ? WHERE id = ?", cover, id);
+    // Keep the candidate pending so the late cover must be found in the changed row.
+    exec("INSERT INTO mobile_cover_drafts VALUES (?, ?, 1)", attachmentId, sessionId);
+  });
+
+  expect(await served(cover)).toBe(200);
+  expect(await size(attachmentId)).toBe(png.length);
+  expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(0);
+});
+
+it("keeps a reference written to an already scanned history version", async () => {
+  const id = await page("Draft owner");
+  const snapshot = randomUUID();
+  exec("INSERT INTO page_snapshots(id, page_id, title, content, authors, created_at) VALUES (?, ?, 'History', ?, '[]', 1)", snapshot, id, doc());
+  const cover = await upload(id);
+  await writeDuringScan(snapshot, () => exec("UPDATE page_snapshots SET content = ? WHERE id = ?", doc(cover), snapshot), "page_snapshots");
+  expect(await size(fileId(cover))).toBe(png.length);
+  expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(0);
+});
+
+function addFiller(count: number) {
+  exec(
+    `
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < ?)
+    INSERT INTO pages(id, workspace_id, title) SELECT hex(randomblob(16)), ?, 'Filler' FROM n;
+  `,
+    count,
+    space,
+  );
+}
+
+it.each(["move the reference", "move the rowid"] as const)("keeps a draft when a writer can %s behind the scan cursor", async (operation) => {
+  const early = await page("Scanned early");
+  const cover = await upload(early);
+  addFiller(128);
+  const late = await page("Scanned later");
+  exec("UPDATE pages SET content_json = ? WHERE id = ?", doc(cover), late);
+
+  await writeDuringScan(early, () =>
+    app.db.$client.transaction(() => {
+      if (operation === "move the reference") {
+        exec("UPDATE pages SET content_json = ? WHERE id = ?", doc(cover), early);
+        exec("UPDATE pages SET content_json = NULL WHERE id = ?", late);
+      } else {
+        exec("UPDATE pages SET _rowid_ = -1 WHERE id = ?", late);
+      }
+    })(),
+  );
+
+  expect(await size(fileId(cover))).toBe(png.length);
+  expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(0);
+});
+
+it("defers a second connection's write to an already scanned page", async () => {
+  const id = await page("Draft owner");
+  const cover = await upload(id);
+  const other = new Database(app.db.$client.name);
+  try {
+    await writeDuringScan(id, () => other.prepare("UPDATE pages SET content_json = ? WHERE id = ?").run(doc(cover), id));
+  } finally {
+    other.close();
+  }
+  expect(await size(fileId(cover))).toBe(png.length);
+  expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(1);
+
+  await expireCoverDrafts(app, afterExpiry());
+  expect(await size(fileId(cover))).toBe(png.length);
+  expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(0);
+});
+
+it("reclaims an unreferenced draft after a mid-scan write rolls back", async () => {
+  const id = await page("Draft owner");
+  const cover = await upload(id);
+  addFiller(80);
+
+  await writeDuringScan(id, () => {
+    const rolledBack = app.db.$client.transaction(() => {
+      exec("UPDATE pages SET content_json = ? WHERE workspace_id = ?", doc(cover), space);
+      throw new Error("roll back the edit");
+    });
+    expect(rolledBack).toThrow("roll back the edit");
+  });
+
+  expect(await size(fileId(cover))).toBeNull();
+  expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(0);
+});
+
+it("clears the device's expired draft limit under steady unrelated edits", async () => {
+  const id = await page("Draft owner");
+  const other = await page("Someone editing");
+  addFiller(512);
+  for (let index = 0; index < MAX_COVER_DRAFTS_PER_DEVICE; index++) await upload(id);
+  expect(ok(await requestUpload(id), 429).error).toBe("cover_draft_limit");
+
+  let done = false;
+  let writes = 0;
+  const pass = expireCoverDrafts(app, afterExpiry()).finally(() => {
+    done = true;
+  });
+  const writer = (async () => {
+    const update = app.db.$client.prepare("UPDATE OR ABORT pages SET cover = ? WHERE id = ?");
+    while (!done) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (!done) {
+        update.run(`gradient:edit-${writes}`, other);
+        writes++;
+      }
+    }
+  })();
+  await Promise.all([pass, writer]);
+
+  expect(writes).toBeGreaterThan(4);
+  expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(0);
+  expect(await upload(id)).toMatch(/^\/api\/attachments\//);
+});
+
+it("clears unreferenced drafts when a 600 KB page is edited during every pass", async () => {
+  const id = await page("Draft owner");
+  const edited = await page("Large document");
+
+  for (let pass = 0; pass < 3; pass++) {
+    const orphan = await upload(id);
+    const referenced = await upload(id);
+    const body = imageDoc(referenced);
+    const content = {
+      ...body,
+      content: [{ type: "paragraph", content: [{ type: "text", text: `Edit ${pass} ${"0123456789".repeat(60_000)}` }] }, ...body.content],
+    };
+    await writeDuringScan(edited, () => exec("UPDATE pages SET content_json = ? WHERE id = ?", JSON.stringify(content), edited));
+    expect(await size(fileId(orphan))).toBeNull();
+    expect(await served(referenced)).toBe(200);
+    expect(value("SELECT count(*) FROM mobile_cover_drafts")).toBe(0);
+  }
 });

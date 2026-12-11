@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import Database from "better-sqlite3";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { sql } from "drizzle-orm";
 import sharp from "sharp";
 import { z } from "zod";
 import { COVER_GRADIENTS, MOBILE_COMMAND_RETENTION_MS, coverPickInput, coverSearchQuery, mobileCatalogClockSchema, t } from "@nibloft/shared";
-import { cleanOrphanFiles, insertAttachment } from "../../attachments.js";
+import { cleanDeletedAttachments, insertAttachment } from "../../attachments.js";
 import { coverMaxBytes, discardCoverAttachment, pickPhoto } from "../../covers.js";
 import type { Db, DbLike } from "../../db/index.js";
 import { fileStore, holdFiles, streamToTemp } from "../../files.js";
@@ -15,6 +17,7 @@ import { requirePageRole } from "../../permissions.js";
 import { sha256OfFile } from "../../pdf.js";
 import { recheckMobileAccess, type MobileRouteScope } from "../access.js";
 import { assertMobileGeneration } from "../changes/assert-generation.js";
+import { changedCoverReferences, referencedDrafts, startCoverReferenceTracking, stopCoverReferenceTracking } from "./cover-references.js";
 
 const target = z.strictObject({ incarnation: mobileCatalogClockSchema.shape.incarnation, pageId: z.string().min(1).max(128) });
 const imageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
@@ -78,62 +81,102 @@ function coverDraft(app: FastifyInstance, req: FastifyRequest, pageId: string, i
   };
 }
 
-function referencedDrafts(db: Db, ids: string[]) {
-  const wanted = new Set(ids);
-  const referenced = new Set<string>();
-  const matches = new RegExp(ids.map((id) => id.replace(/[^a-z0-9]/gi, "\\$&")).join("|"), "g");
-  const rows = db.$client
-    .prepare<[], { cover: string | null; body: string | null; props: string | null }>(
-      `
-    SELECT cover, content_json AS body, props FROM pages
-    UNION ALL SELECT NULL, content, NULL FROM page_snapshots
-  `,
-    )
-    .iterate();
-  for (const { cover, body, props } of rows) {
-    const coverId = cover?.startsWith("/api/attachments/") ? cover.slice(17) : undefined;
-    if (coverId && wanted.has(coverId)) referenced.add(coverId);
-    for (const value of [body, props]) {
-      if (!value) continue;
-      matches.lastIndex = 0;
-      for (let match = matches.exec(value); match; match = matches.exec(value)) {
-        referenced.add(match[0]);
-        matches.lastIndex = match.index + 1;
-      }
-    }
-    if (referenced.size === wanted.size) break;
-  }
-  return referenced;
+const DRAFTS_PER_WRITE = 4;
+const FAILED_DRAFT_RETRY_MS = 60 * 60_000;
+
+const expiryPasses = new Map<string, Promise<void>>();
+
+/** A call during an active pass joins that pass, including its original expiry cutoff. */
+export function expireCoverDrafts(app: FastifyInstance, now = Date.now()): Promise<void> {
+  const { dataDir } = app.config;
+  const running = expiryPasses.get(dataDir);
+  if (running) return running;
+  const pass = runCoverExpiry(app, now).finally(() => expiryPasses.delete(dataDir));
+  expiryPasses.set(dataDir, pass);
+  return pass;
 }
 
-export async function expireCoverDrafts(app: FastifyInstance, now = Date.now()) {
+async function runCoverExpiry(app: FastifyInstance, now: number) {
   const { db } = app;
-  const version = db.$client.pragma("data_version", { simple: true });
-  const expired = db.all<{ id: string; pageId: string }>(sql`
+  const sqlite = db.$client;
+  type Draft = { id: string; pageId: string };
+  const expired = db.all<Draft>(sql`
     SELECT a.id, a.page_id AS pageId FROM mobile_cover_drafts d JOIN attachments a ON a.id = d.attachment_id
     WHERE d.expires_at <= ${now} ORDER BY d.expires_at LIMIT 100
   `);
   if (!expired.length) return;
-  const referenced = referencedDrafts(
-    db,
-    expired.map(({ id }) => id),
-  );
-  const removed = db.transaction(
-    (tx) => {
-      // Another SQLite connection may have attached or referenced a draft during the scan.
-      if (version !== db.$client.pragma("data_version", { simple: true })) return false;
-      let removed = false;
-      for (const { id, pageId } of expired) {
-        const draft = tx.get(sql`SELECT 1 FROM mobile_cover_drafts WHERE attachment_id = ${id} AND expires_at <= ${now}`);
-        if (!draft) continue;
-        removed = discardCoverAttachment(tx, pageId, id, referenced.has(id)) || removed;
-        tx.run(sql`DELETE FROM mobile_cover_drafts WHERE attachment_id = ${id}`);
+
+  // Temp triggers see only this connection. The version checks cover other connections and
+  // a local schema change such as VACUUM, which can renumber the rows used by the scan.
+  const version = sqlite.pragma("data_version", { simple: true });
+  const schema = sqlite.pragma("schema_version", { simple: true });
+  const removed: string[] = [];
+  try {
+    startCoverReferenceTracking(db);
+    const referenced = await referencedDrafts(
+      db,
+      expired.map(({ id }) => id),
+    );
+    const batches: Draft[][] = [];
+    for (let offset = 0; offset < expired.length; offset += DRAFTS_PER_WRITE) {
+      batches.push(expired.slice(offset, offset + DRAFTS_PER_WRITE));
+    }
+    while (batches.length) {
+      const batch = batches.shift()!;
+      await nextTurn();
+      try {
+        const deleted = tryExpiryWrite(db, (tx) => {
+          if (version !== sqlite.pragma("data_version", { simple: true }) || schema !== sqlite.pragma("schema_version", { simple: true })) return;
+          const changed = changedCoverReferences(
+            db,
+            batch.map(({ id }) => id),
+          );
+          if (!changed) return;
+          const deleted: string[] = [];
+          for (const { id, pageId } of batch) {
+            const draft = tx.get(sql`SELECT 1 FROM mobile_cover_drafts WHERE attachment_id = ${id} AND expires_at <= ${now}`);
+            if (!draft) continue;
+            if (discardCoverAttachment(tx, pageId, id, referenced.has(id) || changed.has(id))) deleted.push(id);
+            tx.run(sql`DELETE FROM mobile_cover_drafts WHERE attachment_id = ${id}`);
+          }
+          return deleted;
+        });
+        if (!deleted) break;
+        removed.push(...deleted);
+      } catch (error) {
+        if (!(error instanceof Database.SqliteError) || !error.code.startsWith("SQLITE_CONSTRAINT")) throw error;
+        // SQLite rolled back the batch. Retry its drafts individually to isolate a bad row.
+        if (batch.length > 1) {
+          batches.unshift(...batch.map((draft) => [draft]));
+        } else {
+          app.log.warn({ code: error.code }, "Could not expire a cover draft");
+          // Move a persistently failing draft out of the next pass's oldest-first window.
+          tryExpiryWrite(db, (tx) => {
+            tx.run(sql`UPDATE mobile_cover_drafts SET expires_at = ${now + FAILED_DRAFT_RETRY_MS}
+              WHERE attachment_id = ${batch[0]!.id} AND expires_at <= ${now}`);
+          });
+        }
       }
-      return removed;
-    },
-    { behavior: "immediate" },
-  );
-  if (removed) await cleanOrphanFiles(db, app.config.dataDir);
+    }
+  } finally {
+    if (sqlite.open) stopCoverReferenceTracking(db);
+    await cleanDeletedAttachments(db, app.config.dataDir, removed);
+  }
+}
+
+function tryExpiryWrite<T>(db: Db, write: (tx: DbLike) => T): T | undefined {
+  // Background cleanup can retry next minute when another connection is writing.
+  const sqlite = db.$client;
+  const timeout = sqlite.pragma("busy_timeout", { simple: true });
+  sqlite.pragma("busy_timeout = 0");
+  try {
+    return db.transaction(write, { behavior: "immediate" });
+  } catch (error) {
+    if (error instanceof Database.SqliteError && error.code.startsWith("SQLITE_BUSY")) return;
+    throw error;
+  } finally {
+    sqlite.pragma(`busy_timeout = ${timeout}`);
+  }
 }
 
 export function registerDeviceCovers(app: FastifyInstance) {

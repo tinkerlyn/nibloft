@@ -163,6 +163,24 @@ export function holdBackupFiles(db: Db, dataDir: string, onError: (error: unknow
   };
 }
 
+async function removeOrphanFile(db: Db, dataDir: string, id: string): Promise<boolean> {
+  if (isFileBusy(id)) return false;
+  // An upload may have published its attachment while cleanup was waiting for I/O.
+  if (db.select({ id: attachments.id }).from(attachments).where(eq(attachments.id, id)).get()) return false;
+  const backup = backups.get(dataDir);
+  if (backup) {
+    backup.deferred = true;
+    return false;
+  }
+  await fileStore(dataDir).remove(id);
+  return true;
+}
+
+/** Reclaims files for a known batch of deleted attachments. Regular sweeps handle caches and interrupted removals. */
+export async function cleanDeletedAttachments(db: Db, dataDir: string, ids: string[]): Promise<void> {
+  for (const id of ids) await removeOrphanFile(db, dataDir, id);
+}
+
 /**
  * Removes files whose attachment row is gone (deleted pages or workspaces). Runs in the background: one pass at a time,
  * per data folder. Calls during a pass share the next pass. Files being written are left alone (`isFileBusy`).
@@ -195,16 +213,7 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
     await cleanPdfPageCache(db, dataDir);
     let removed = 0;
     for (const id of ids) {
-      if (known.has(id) || isFileBusy(id)) continue;
-      // A stage may have committed after the snapshot while we awaited cache cleanup or a store delete.
-      if (db.select({ id: attachments.id }).from(attachments).where(eq(attachments.id, id)).get()) continue;
-      const backup = backups.get(dataDir);
-      if (backup) {
-        backup.deferred = true;
-        continue;
-      }
-      await store.remove(id);
-      removed++;
+      if (!known.has(id) && (await removeOrphanFile(db, dataDir, id))) removed++;
     }
     return removed;
   })().finally(() => {
