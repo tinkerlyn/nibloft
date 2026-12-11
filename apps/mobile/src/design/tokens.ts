@@ -449,6 +449,9 @@ export interface TypeToken {
  * by one factor; React Native text must take the factor of its own style from the design module's native helper
  * (components.md, "Text") rather than `allowFontScaling` alone, so that captions don't grow as fast as titles.
  */
+/** React Native font-scale threshold for the accessibility text layout. */
+export const typeScale = { accessibility: 1.5 } as const;
+
 export const typography = {
   /** Page title above a Document or database. Web: apps/web/src/pages/PagePage.tsx `text-3xl … sm:text-4xl font-bold` (36/40). */
   pageTitle: { size: 38, lineHeight: 44, weight: "700", textStyle: "largeTitle", tracking: -0.4 },
@@ -492,6 +495,8 @@ export const typography = {
   cardMeta: { size: 13, lineHeight: 16, weight: "400", textStyle: "footnote" },
   /** Buttons with text (sheets, banners, empty states). */
   button: { size: 17, lineHeight: 22, weight: "600", textStyle: "headline" },
+  /** Timer readout. Web: apps/server/plugins/timer/assets/ui.js `.timer-clock`. */
+  timerClock: { size: 52, lineHeight: 56, weight: "600", textStyle: "largeTitle", maxScale: 2 },
   /** Small badges (counts). Web: AppShell.tsx reminders badge `text-[11px] font-semibold`. */
   badge: { size: 11, lineHeight: 16, weight: "600", textStyle: "caption2", maxScale: 2 },
   /** Status pill text. Web: apps/web/src/components/SyncStatus.tsx `text-xs` (12). */
@@ -686,6 +691,7 @@ export const layout = {
   /** Banners at the top of a page (trashed, locked, offline, newer version). */
   banner: { minHeight: 44 },
   /** Toasts, bottom centre. Web: apps/web/src/components/Toasts.tsx `bottom-4`. */
+  emptyState: { maxWidth: 420 },
   toast: { bottomInset: 16, maxWidth: 480 },
 } as const;
 
@@ -729,6 +735,8 @@ export const windowMinimum = { width: 375, height: 480, designFloorWidth: 320 } 
  * Web: apps/web/src/index.css `--nt-dur-fast/base/slow` and `--nt-ease-*`, and `.nt-panel-right` (280/200 ms).
  */
 export const motion = {
+  /** Toast dwell time. See components.md. */
+  toast: 4_000,
   /** Hovers, presses, colour changes. Web: `--nt-dur-fast: 120ms`. */
   fast: 120,
   /** Menus, popovers, toolbars, palette changes. Web: `--nt-dur-base: 180ms`. */

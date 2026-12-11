@@ -10,11 +10,16 @@ import { recoveryMessages } from "../../src/account/recovery/messages";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError, apiError } from "../../src/connection/errors";
 import { accountKey } from "../../src/connection/types";
+import { foregroundTimerAlerts } from "../../src/plugins/timer/core/alerts";
+import { defaults, initialState, MINUTE, skip, start, stop } from "../../src/plugins/timer/core/clock";
+import { TimerController, trackedTimer } from "../../src/plugins/timer/core/controller";
+import { refreshAccountTimer } from "../../src/plugins/timer/core/remote";
 import { appendDocumentUpdate, putSearchEntry } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
-import { frameKey } from "../../src/sync/catalog";
-import { pendingSyncWork } from "../../src/sync/outbox";
+import { discardTimerTail, readTimer } from "../../src/plugins/timer/core/store";
+import { frameKey, readCatalogState } from "../../src/sync/catalog";
+import { pendingSyncWork, planBatch } from "../../src/sync/outbox";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
@@ -32,7 +37,11 @@ async function fixture() {
   browser.cookie = instance.cookie;
   const sqlite = instance.app.db.$client;
   const calls = [];
+  const timerCalls = [];
+  const orderedCalls = [];
+  let rejectTimerBody = false;
   let dropReply;
+  let keepNextTimerReplay = false;
   let catalogUnavailable = false;
   let catalog = { profiles: [], accounts: [] };
   let revocations = [];
@@ -57,10 +66,15 @@ async function fixture() {
       },
     },
     transport: async (request) => {
-      const response = await local.transport(request);
-      if (request.url.endsWith(mobileApiPrefix + "/commands")) {
-        calls.push({ request: request.body, response: response.body });
-        if (dropReply) {
+      const timerCommand = /\/personal\/timer\/(start|stop)$/.test(request.url);
+      const response =
+        timerCommand && rejectTimerBody ? await local.transport({ ...request, body: JSON.stringify({ invalid: true }) }) : await local.transport(request);
+      if (timerCommand || request.url.endsWith(mobileApiPrefix + "/commands")) {
+        const observed = { request: request.body, response: response.body };
+        (timerCommand ? timerCalls : calls).push(observed);
+        orderedCalls.push(observed);
+        if (keepNextTimerReplay && timerCommand) keepNextTimerReplay = false;
+        else if (dropReply) {
           const drop = dropReply;
           dropReply = undefined;
           drop();
@@ -113,6 +127,14 @@ async function fixture() {
     },
     restartClient: () => new ConnectionClient(deps),
     calls,
+    timerCalls,
+    orderedCalls,
+    rejectTimerBody: () => {
+      rejectTimerBody = true;
+    },
+    keepNextTimerReplay: () => {
+      keepNextTimerReplay = true;
+    },
     sqlite,
     open,
     signIn,
@@ -712,3 +734,427 @@ it("accepts only known reset reasons and keeps five matching recovery catalogues
     expect(Object.values(catalogue).every((value) => value.trim().length > 0)).toBe(true);
   }
 });
+
+const timerRoute = "/api/plugins/timer/state";
+
+async function openTimer(f, identity, services = {}, existing) {
+  const account = await f.open(identity, existing);
+  const controller = new TimerController(account.replica, account.engine, {
+    alerts: foregroundTimerAlerts(),
+    phaseEnded: () => undefined,
+    ...services,
+  });
+  cleanup.push(() => controller.dispose());
+  await controller.setForeground(true);
+  return { ...account, controller, refresh: () => refreshAccountTimer(controller, f.client, identity) };
+}
+
+it("shares an iPad start and a browser stop across an offline reconnect", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const { engine, controller, refresh } = await openTimer(f, identity);
+  expect((await engine.sync()).phase).toBe("idle");
+  await refresh();
+  expect(controller.getSnapshot().enabled).toBe(true);
+  const observed = controller.getSnapshot().server;
+  await controller.command("toggle");
+  expect(controller.getSnapshot().state.status).toBe("running");
+  await engine.sync();
+  const { state: webState } = (await f.browser.get(timerRoute)).json();
+  expect(webState).toMatchObject({ rev: 1, status: "running" });
+  expect(controller.getSnapshot().state.runningSince).toBe(webState.runningSince);
+  await controller.acceptRemote(observed, observed);
+  expect(controller.getSnapshot().state).toMatchObject({ rev: 1, status: "running" });
+  f.instance.setOffline(true);
+  const response = await f.browser.put(timerRoute, { baseRev: 1, state: stop(webState, Date.now()) });
+  expect(response.statusCode).toBe(200);
+  expect(controller.getSnapshot().state.status).toBe("running");
+  f.instance.setOffline(false);
+  await refresh();
+  expect(controller.getSnapshot()).toMatchObject({ notice: "updated", state: { rev: 2, status: "idle" } });
+});
+
+it("recovers a locally applied start after termination and sends byte-for-byte retries for start and stop", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  let device = await openTimer(f, identity);
+  await device.engine.sync();
+  await device.refresh();
+  await device.controller.command("toggle");
+  device.controller.dispose();
+  await device.replica.close();
+  expect(f.timerCalls).toHaveLength(0);
+
+  device = await openTimer(f, identity, {}, device.manager);
+  expect(device.controller.getSnapshot()).toMatchObject({ state: { rev: 1, status: "running" }, pending: [expect.any(String)] });
+  await device.controller.command("stop");
+  expect(device.controller.getSnapshot()).toMatchObject({ state: { rev: 2, status: "idle" }, pending: [expect.any(String), expect.any(String)] });
+  f.dropReply();
+  expect((await device.engine.sync()).phase).toBe("retry");
+  f.turn();
+  f.dropReply();
+  // Let the start replay through, then drop the stop's response.
+  f.keepNextTimerReplay();
+  expect((await device.engine.sync()).phase).toBe("retry");
+  f.turn();
+  expect((await device.engine.sync()).phase).toBe("idle");
+  await device.controller.refresh();
+  const requests = f.timerCalls.map(({ request }) => JSON.parse(request));
+  expect(requests.map(({ command }) => [command.type, command.payload.input.baseRev])).toEqual([
+    ["timer.start", 0],
+    ["timer.start", 0],
+    ["timer.stop", 1],
+    ["timer.stop", 1],
+  ]);
+  expect(requests[0]).toEqual(requests[1]);
+  expect(requests[2]).toEqual(requests[3]);
+  expect(requests.every(({ command }) => command.id === command.payload.id)).toBe(true);
+  expect((await f.browser.get(timerRoute)).json().state).toMatchObject({ rev: 2, status: "idle" });
+  expect(device.controller.getSnapshot().pending).toEqual([]);
+}, 25_000);
+
+it("adopts a conflict, drops the stale dependent write and preserves a completed focus phase", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  let now = Date.now();
+  const delivered = [];
+  const { engine, controller, refresh } = await openTimer(f, identity, { now: () => now, phaseEnded: (alert) => delivered.push(alert) });
+  await engine.sync();
+  await refresh();
+  await controller.command({ duration: "focus", minutes: 1 });
+  await controller.command("toggle");
+  const remote = start({ ...initialState(), mode: "stopwatch" }, now + 1);
+  expect((await f.browser.put(timerRoute, { baseRev: 0, state: remote })).statusCode).toBe(200);
+  now += MINUTE;
+  await controller.refresh();
+  expect(controller.getSnapshot().state.phase).toBe("short");
+  await controller.command("stop"); // The requested stop depends on the still-pending start.
+  expect(delivered.map(({ kind }) => kind)).toEqual(["focus"]);
+  await engine.sync();
+  await controller.refresh();
+  expect(f.timerCalls).toHaveLength(1);
+  expect(controller.getSnapshot()).toMatchObject({
+    state: { rev: 1, status: "running", mode: "stopwatch" },
+    pending: [],
+    notice: "conflict",
+    completions: [{ id: delivered[0].id, kind: "focus", focusMs: MINUTE }],
+  });
+  expect(delivered).toHaveLength(1);
+  expect(await engine.readNotSentCount()).toBe(0);
+}, 20_000);
+
+it("stops a running Timer when discovery withdraws it and keeps the entry disabled until it returns", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const alerts = { scheduleTimerAlert: vi.fn(async () => {}), cancelTimerAlert: vi.fn(async () => {}), completeTimerAlert: vi.fn(async () => true) };
+  const { engine, controller, refresh } = await openTimer(f, identity, { alerts });
+  await engine.sync();
+  await refresh();
+  await controller.command("toggle");
+  await engine.sync();
+  await controller.refresh();
+  const scheduled = alerts.scheduleTimerAlert.mock.calls[0][0];
+  await controller.command("skip");
+  expect(controller.getSnapshot().pending).toHaveLength(1);
+  expect((await f.browser.patch("/api/admin/plugins/timer", { enabled: false })).statusCode).toBe(200);
+  await refresh();
+  expect(controller.getSnapshot()).toMatchObject({ enabled: false, state: { status: "idle" }, pending: [], notice: "disabled" });
+  expect(alerts.cancelTimerAlert).toHaveBeenCalledWith(scheduled.id);
+  expect(alerts.cancelTimerAlert).toHaveBeenCalledTimes(2);
+  await controller.command("toggle");
+  await engine.sync();
+  expect(f.timerCalls).toHaveLength(1);
+  expect((await f.browser.patch("/api/admin/plugins/timer", { enabled: true })).statusCode).toBe(200);
+  await refresh();
+  expect(controller.getSnapshot()).toMatchObject({ enabled: true, state: { status: "idle" } });
+  await engine.sync();
+  const { state } = (await f.browser.get(timerRoute)).json();
+  expect(state).toMatchObject({ status: "idle", rev: 2 });
+});
+
+it("deduplicates completion through rescheduling, suspend, relaunch and adoption of the same running phase", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  let now = Date.now();
+  const phaseEnded = vi.fn();
+  const alerts = { scheduleTimerAlert: vi.fn(async () => {}), cancelTimerAlert: vi.fn(async () => {}), completeTimerAlert: vi.fn(async () => true) };
+  const services = { alerts, now: () => now, phaseEnded };
+  let device = await openTimer(f, identity, services);
+  await device.engine.sync();
+  await device.refresh();
+  await device.controller.command({ duration: "countdown", minutes: 1 });
+  await device.controller.command({ mode: "countdown" });
+  await device.controller.command("toggle");
+  const original = device.controller.getSnapshot().state;
+  const first = alerts.scheduleTimerAlert.mock.calls[0][0];
+  await device.controller.refresh();
+  expect(alerts.scheduleTimerAlert).toHaveBeenCalledTimes(1);
+
+  now += 1_000;
+  await device.controller.command("toggle");
+  expect(alerts.cancelTimerAlert).toHaveBeenCalledExactlyOnceWith(first.id);
+  now += 1_000;
+  await device.controller.command("toggle");
+  const resumed = alerts.scheduleTimerAlert.mock.calls[1][0];
+  expect(resumed).toMatchObject({ id: first.id, fireAt: first.fireAt + 1_000 });
+  await device.controller.setForeground(false);
+  now += MINUTE;
+  await device.controller.refresh();
+  expect(phaseEnded).not.toHaveBeenCalled();
+  device.controller.dispose();
+  await device.replica.close();
+
+  device = await openTimer(f, identity, services, device.manager);
+  expect(device.controller.getSnapshot().state.status).toBe("idle");
+  expect(alerts.completeTimerAlert).toHaveBeenCalledExactlyOnceWith(resumed);
+  expect(phaseEnded).toHaveBeenCalledExactlyOnceWith(resumed);
+  expect(alerts.scheduleTimerAlert).toHaveBeenCalledTimes(2);
+  // A concurrent browser write uses the same phase clock. Its conflict must not replay completion.
+  expect((await f.browser.put(timerRoute, { baseRev: 0, state: original })).statusCode).toBe(200);
+  await device.engine.sync();
+  await device.controller.refresh();
+  expect(device.controller.getSnapshot().notice).toBe("conflict");
+  expect(alerts.scheduleTimerAlert).toHaveBeenCalledTimes(2);
+  expect(alerts.completeTimerAlert).toHaveBeenCalledTimes(1);
+  expect(phaseEnded).toHaveBeenCalledTimes(1);
+});
+
+it("P1 settles a disabled Timer refusal and still sends a later page rename", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const page = await f.browser.createPage(await f.browser.personalWorkspace(), "Before");
+  const { engine, controller, refresh, replica } = await openTimer(f, identity);
+  await engine.sync();
+  await refresh();
+  await controller.command("toggle");
+  await rename(engine, page, "After");
+  ok(await f.browser.patch("/api/admin/plugins/timer", { enabled: false }));
+  expect((await engine.sync()).phase).toBe("idle");
+  await controller.refresh();
+  expect(JSON.parse(f.timerCalls[0].response).outcomes[0]).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  expect(controller.getSnapshot().notice).toBe("permissionRefused");
+  expect(await engine.readNotSentCount()).toBe(0);
+  expect(await replica.read(pendingSyncWork.query)).toEqual([]);
+  expect(ok(await f.browser.get("/api/pages/" + page)).page.title).toBe("After");
+  await refresh();
+  expect(controller.getSnapshot()).toMatchObject({ enabled: false, notice: "disabled" });
+}, 25_000);
+
+it("P2 advances a web break locally without writing a phase change", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const now = Date.now();
+  const phaseEnded = vi.fn();
+  const { engine, controller, refresh } = await openTimer(f, identity, { now: () => now, phaseEnded });
+  await engine.sync();
+  const web = start(initialState({ focus: 1, short: 1, long: 1, rounds: 4, countdown: 1 }), now - 2 * MINUTE - 5000);
+  const { state: saved } = ok(await f.browser.put(timerRoute, { baseRev: 0, state: web }));
+  await refresh();
+  await controller.refresh();
+  expect(controller.getSnapshot()).toMatchObject({
+    state: { status: "paused", phase: "focus", round: 2 },
+    completions: [{ kind: "focus" }, { kind: "short" }],
+  });
+  expect(phaseEnded).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "short" }));
+  await engine.sync();
+  expect(ok(await f.browser.get(timerRoute)).state).toEqual(saved);
+  expect(f.timerCalls).toEqual([]);
+}, 25_000);
+
+it("P3 guards tracked sessions through stop, skip and the toggle used by keyboard and VoiceOver", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const { engine, controller, refresh } = await openTimer(f, identity);
+  await engine.sync();
+  const { state: saved } = ok(
+    await f.browser.put(timerRoute, {
+      baseRev: 0,
+      state: { ...start(initialState(), Date.now() - 10 * MINUTE), trackerId: "test-tracker" },
+    }),
+  );
+  await refresh();
+  expect(trackedTimer(controller.getSnapshot())).toBe(true);
+  for (const action of ["stop", "skip", "toggle"]) await controller.command(action);
+  await engine.sync();
+  expect(ok(await f.browser.get(timerRoute)).state).toEqual(saved);
+  expect(f.timerCalls).toEqual([]);
+}, 25_000);
+
+it("P4 adopts a simultaneous manual phase change, clears review and sends the later page rename", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const page = await f.browser.createPage(await f.browser.personalWorkspace(), "Before");
+  const now = Date.now();
+  const { engine, controller, refresh } = await openTimer(f, identity, { now: () => now });
+  await engine.sync();
+  const { state: saved } = ok(await f.browser.put(timerRoute, { baseRev: 0, state: start(initialState(), now - 2000) }));
+  await refresh();
+  await controller.command("skip");
+  await rename(engine, page, "After");
+  const { state: winner } = ok(await f.browser.put(timerRoute, { baseRev: saved.rev, state: { ...skip(saved, now, defaults), writeId: "browser-winner" } }));
+  await engine.sync();
+  await controller.refresh();
+  expect(controller.getSnapshot()).toMatchObject({ notice: "conflict", state: winner, pending: [] });
+  expect(await engine.readNotSentCount()).toBe(0);
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(ok(await f.browser.get("/api/pages/" + page)).page.title).toBe("After");
+}, 25_000);
+
+it("P5 skips past alert scheduling even when a server read completes in the background", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const now = Date.now();
+  const alerts = { scheduleTimerAlert: vi.fn(async () => {}), cancelTimerAlert: vi.fn(async () => {}), completeTimerAlert: vi.fn(async () => true) };
+  const { engine, controller, refresh } = await openTimer(f, identity, { alerts, now: () => now });
+  await engine.sync();
+  await controller.setForeground(false);
+  ok(
+    await f.browser.put(timerRoute, {
+      baseRev: 0,
+      state: start({ ...initialState(), mode: "countdown", durations: { ...defaults.durations, countdown: 1 } }, now - 2 * MINUTE),
+    }),
+  );
+  await refresh();
+  expect(alerts.scheduleTimerAlert).not.toHaveBeenCalled();
+  await controller.setForeground(true);
+  expect(alerts.completeTimerAlert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "countdown" }));
+  expect(f.timerCalls).toEqual([]);
+}, 25_000);
+
+it("isolates a Timer start between two page renames and acknowledges all three", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const space = await f.browser.personalWorkspace();
+  const before = await f.browser.createPage(space, "First original");
+  const after = await f.browser.createPage(space, "Second original");
+  const { engine, controller, refresh } = await openTimer(f, identity);
+  await engine.sync();
+  await refresh();
+  const first = await rename(engine, before, "First renamed");
+  await controller.command("toggle");
+  const timer = controller.getSnapshot().pending[0];
+  const last = await rename(engine, after, "Second renamed");
+  await engine.sync();
+  const result = f.orderedCalls.map(({ request, response }) => {
+    const input = JSON.parse(request);
+    const outcomes = JSON.parse(response).outcomes;
+    return {
+      commands: (input.commands ?? [input.command]).map((command) => [command.id, command.type]),
+      outcomes: outcomes.map((outcome) => [outcome.id, outcome.outcome]),
+    };
+  });
+  expect(result).toEqual([
+    { commands: [[first, "page.rename"]], outcomes: [[first, "applied"]] },
+    { commands: [[timer, "timer.start"]], outcomes: [[timer, "applied"]] },
+    { commands: [[last, "page.rename"]], outcomes: [[last, "applied"]] },
+  ]);
+  expect(ok(await f.browser.get("/api/pages/" + before)).page.title).toBe("First renamed");
+  expect(ok(await f.browser.get("/api/pages/" + after)).page.title).toBe("Second renamed");
+  expect(controller.getSnapshot().pending).toEqual([]);
+}, 20_000);
+
+it("Drops a Timer selected for dispatch if the replica removes it before marking it sent", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const { engine, controller, refresh, replica } = await openTimer(f, identity);
+  await engine.sync();
+  await refresh();
+  await controller.command("toggle");
+  const write = replica.write.bind(replica);
+  const { session, watermark } = await replica.readSnapshot(readCatalogState);
+  const pending = controller.getSnapshot().pending;
+  const spy = vi.spyOn(replica, "write").mockImplementationOnce(async (work) => {
+    await write((tx) => discardTimerTail(tx, pending));
+    return write(work);
+  });
+  try {
+    expect(
+      await planBatch(
+        replica,
+        { session, generation: watermark.incarnation },
+        async () => false,
+        new Set(),
+        { randomBytes },
+        async () => undefined,
+      ),
+    ).toEqual([]);
+  } finally {
+    spy.mockRestore();
+  }
+}, 25_000);
+
+it.each(["content", "lineage"])(
+  "settles a Timer %s failure atomically without held work",
+  async (failure) => {
+    const f = await fixture();
+    const identity = await f.signIn(f.instance.cookie);
+    const { engine, controller, refresh, replica } = await openTimer(f, identity);
+    await engine.sync();
+    await refresh();
+    await controller.command("toggle");
+    if (failure === "content") f.rejectTimerBody();
+    else f.rotate();
+    await engine.sync();
+    await controller.refresh();
+    expect(controller.getSnapshot()).toMatchObject({ notice: "saveError", state: { status: "idle" }, pending: [] });
+    expect(await engine.readNotSentCount()).toBe(0);
+    expect(await replica.read(pendingSyncWork.query)).toEqual([]);
+  },
+  25_000,
+);
+
+it("refuses generic resubmit of a legacy held Timer command", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const { engine, controller, refresh, replica } = await openTimer(f, identity);
+  await engine.sync();
+  await refresh();
+  await controller.command("toggle");
+  const [id] = controller.getSnapshot().pending;
+  await replica.write(function* (tx) {
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'not_sent', reason = 'validation' WHERE id = ?", [id]);
+  });
+  await expect(engine.resubmitNotSent(id)).rejects.toThrow("Refresh the action definition");
+  expect(f.timerCalls).toEqual([]);
+}, 25_000);
+
+it("scrubs the Timer projection and completions while recovery holds unrelated unsent work", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  const page = await f.browser.createPage(await f.browser.personalWorkspace(), "Before");
+  const now = Date.now();
+  const device = await openTimer(f, identity, { now: () => now });
+  const { engine, refresh, replica } = device;
+  await engine.sync();
+  ok(await f.browser.put(timerRoute, { baseRev: 0, state: start(initialState({ ...defaults.durations, focus: 1 }), now - 2 * MINUTE) }));
+  await refresh();
+  expect(await replica.readSnapshot(readTimer)).toMatchObject({ enabled: true, server: { rev: 1 }, completions: [{ kind: "focus" }] });
+  await rename(engine, page, "Unsent");
+  const recovery = recoveryFor(f, identity, device);
+  await f.client.signOut(identity);
+  expect(await recovery.finish()).toBe(false);
+  expect(await replica.read("SELECT value FROM timer_snapshot")).toEqual([]);
+  expect((await recovery.getIntent()).scrubbed).toBe(true);
+}, 20_000);
+
+it("sends pause as a server-accepted idle state and resumes the retained clock", async () => {
+  const f = await fixture();
+  const identity = await f.signIn(f.instance.cookie);
+  let now = Date.now();
+  const { engine, controller, refresh } = await openTimer(f, identity, { now: () => now });
+  await engine.sync();
+  await refresh();
+  await controller.command("toggle");
+  await engine.sync();
+  now += 5421;
+  await controller.command("toggle");
+  await engine.sync();
+  await refresh();
+  expect(ok(await f.browser.get(timerRoute)).state).toMatchObject({ status: "idle", rev: 2 });
+  expect(controller.getSnapshot().state).toMatchObject({ status: "paused", phaseElapsed: 5421, rev: 2 });
+  now += MINUTE;
+  await controller.command("toggle");
+  await engine.sync();
+  expect(ok(await f.browser.get(timerRoute)).state).toMatchObject({ status: "running", phaseElapsed: 5421, runningSince: now, rev: 3 });
+  expect(f.timerCalls.map(({ response }) => JSON.parse(response).outcomes[0].outcome)).toEqual(["applied", "applied", "applied"]);
+}, 25_000);

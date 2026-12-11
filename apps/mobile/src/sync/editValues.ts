@@ -1,4 +1,5 @@
-import type { MobileCatalogEntry, MobileCommand, MobileCommandTarget } from "../reuse/contracts";
+import type { MobileCatalogEntry, MobileCommandTarget } from "../reuse/contracts";
+import type { JournalCommand } from "./types";
 
 export type FieldValue = MobileCommandTarget["fields"][string]["value"];
 export type FieldValues = Record<string, FieldValue>;
@@ -23,7 +24,7 @@ export function fieldValues(target?: MobileCommandTarget): FieldValues {
   return Object.fromEntries(Object.entries(target?.fields ?? {}).map(([field, observation]) => [field, observation.value]));
 }
 
-export function editedValues(command: MobileCommand, base: FieldValues): FieldValues {
+export function editedValues(command: JournalCommand, base: FieldValues): FieldValues {
   switch (command.type) {
     case "page.rename":
       return { title: command.payload.title };
@@ -40,7 +41,7 @@ export function editedValues(command: MobileCommand, base: FieldValues): FieldVa
   }
 }
 
-export function compareEdit(command: MobileCommand, base: FieldValues, current: FieldValues): EditComparison {
+export function compareEdit(command: JournalCommand, base: FieldValues, current: FieldValues): EditComparison {
   return Object.fromEntries(
     Object.entries(editedValues(command, base)).map(([field, intent]) => [
       field,

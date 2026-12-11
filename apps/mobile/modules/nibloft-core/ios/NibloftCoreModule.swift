@@ -5,14 +5,50 @@ import UniformTypeIdentifiers
 private let replicaFileQueue = DispatchQueue(label: "dev.nibloft.replica.files", qos: .utility, attributes: .concurrent)
 
 public final class NibloftCoreModule: Module {
+  private let timerChime = TimerChime()
+  private var timerClockObservers: [NSObjectProtocol] = []
   private let replicaLeases = ReplicaLeases()
 
   public override func willDestroy() {
     replicaLeases.invalidate()
+    timerClockObservers.forEach { NotificationCenter.default.removeObserver($0) }
   }
 
   public func definition() -> ModuleDefinition {
     Name("NibloftCore")
+
+    Events("timerClockChanged")
+    OnStartObserving("timerClockChanged") {
+      self.timerClockObservers = [UIApplication.significantTimeChangeNotification, .NSSystemClockDidChange].map { name in
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+          self?.sendEvent("timerClockChanged", [:])
+        }
+      }
+    }
+    OnStopObserving("timerClockChanged") {
+      self.timerClockObservers.forEach { NotificationCenter.default.removeObserver($0) }
+      self.timerClockObservers.removeAll()
+    }
+    Function("playTimerChime") { self.timerChime.play() }
+    View(TimerControlsView.self) {
+      Events("onMode")
+      Prop("modes") { (view: TimerControlsView, titles: [String]) in view.setModes(titles) }
+      Prop("index") { (view: TimerControlsView, index: Int) in view.select(index) }
+      Prop("editable") { (view: TimerControlsView, editable: Bool) in view.setEditable(editable) }
+      Prop("menuTitle") { (view: TimerControlsView, title: String) in view.setMenuTitle(title) }
+      Prop("modeLabel") { (view: TimerControlsView, label: String) in view.setModeLabel(label) }
+    }
+
+
+    View(TimerSymbolView.self) {
+      Prop("symbol") { (view: TimerSymbolView, symbol: String) in view.setSymbol(symbol) }
+      Prop("color") { (view: TimerSymbolView, color: UIColor) in view.setColor(color) }
+    }
+    View(TimerSheetBar.self) {
+      Events("onDone")
+      Prop("title") { (view: TimerSheetBar, title: String) in view.setTitle(title) }
+      Prop("done") { (view: TimerSheetBar, done: String) in view.setDone(done) }
+    }
 
     Function("ping") { "pong" }
 

@@ -92,6 +92,7 @@ export type SidebarOptions = {
   brand?: { name: string; logoUrl: string | null };
   version?: string;
   status?: string;
+  timer?: boolean;
   commands: boolean;
   creatable: readonly string[];
   hidden?: readonly string[];
@@ -208,6 +209,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
       id === "search" ? "⌘K" : id === "capture" ? "⌥⌘N" : undefined,
     );
   }
+  if (options.timer) destination("timer", t("mobileTimer.timer"), "timer");
   const bodyStart = rows.length;
   if (tree.favorites.length && !hidden.has("favorites") && section("favorites", t("favorites.title"), "star")) {
     for (const page of tree.favorites) appendPage(page, "favorite", 0, false, "favorites", false);

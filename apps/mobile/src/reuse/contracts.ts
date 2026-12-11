@@ -16,6 +16,8 @@ export {
   mobileCommandResultsSchema,
   mobileCommandRevisionSchema,
   mobileCommandSchema,
+  mobilePersonalCommandSchema,
+  type MobilePersonalCommand,
   type MobileCatalogChange,
   type MobileCatalogChanges,
   type MobileCatalogEntry,

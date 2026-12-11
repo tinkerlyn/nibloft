@@ -327,6 +327,7 @@ describe("migrations", () => {
       { version: 8, id: 200, owner: "R03", checksum: "7f055ec44587e40327e1f4d2025d28ab6dc1e052fed1eb746051d66e6ba64d61" },
       { version: 9, id: 300, owner: "R04", checksum: "12ae367a86feaf04fae302a67083592adb1c03c636f8d274b4be6b6411afb104" },
       { version: 10, id: 301, owner: "R04", checksum: "dd6a1720a283d19e65ba6bead6ccfef5274de325c9337ae3006d8939c284e667" },
+      { version: 11, id: 1100, owner: "A02", checksum: "01ae84131920e5d2da8cc94e9ff544579cd2a7576e9a4476411c596ac197cc14" },
     ]);
   });
 
@@ -343,6 +344,7 @@ describe("migrations", () => {
       Annotations: 800,
       Push: 900,
       A03: 1000,
+      A02: 1100,
     });
     const base = replicaMigrations[0]!;
     for (const [name, id] of Object.entries(migrationRanges)) {

@@ -1,3 +1,5 @@
+import { TimerFeedback, TimerSheet, TimerWidget } from "../plugins/timer/core/TimerPanel";
+import { useTimer } from "../plugins/timer/core/TimerProvider";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -58,7 +60,18 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const { scheme, t } = useAccountPresentation();
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
-  const [size, setSize] = useState({ width: 0, pageWidth: 0, pageHeight: 0, inspectorWidth: 0, inspectorHeight: 0, compact: undefined as boolean | undefined });
+  const { snapshot: timer, controller: timerController } = useTimer();
+  const [timerOpen, setTimerOpen] = useState(false);
+  const [timerHeight, setTimerHeight] = useState(0);
+  const [size, setSize] = useState({
+    width: 0,
+    pageWidth: 0,
+    pageHeight: 0,
+    inspectorWidth: 0,
+    inspectorHeight: 0,
+    sidebarWidth: 0,
+    compact: undefined as boolean | undefined,
+  });
   const inferred = measureClass(size.width || windowSize.width);
   const layoutClass = size.compact === true ? "compact" : size.compact === false && inferred === "compact" ? "medium" : inferred;
   const [docked, setDocked] = useState(true);
@@ -133,11 +146,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             : undefined,
         version: server?.descriptor.version,
         status,
+        timer: timer.enabled,
         commands,
         creatable: types,
         hidden,
       }),
-    [replica.tree, t, opened, closed, guest, replica.profile, account.displayName, replica.avatar, server, status, commands, types, hidden],
+    [replica.tree, t, opened, closed, guest, replica.profile, account.displayName, replica.avatar, server, status, timer.enabled, commands, types, hidden],
   );
   const rows = useMemo(() => new Map(model.rows.map((row) => [row.id, row])), [model]);
   useEffect(() => {
@@ -400,6 +414,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         pageHeight: event.height ?? 0,
         inspectorWidth: event.inspectorWidth ?? 0,
         inspectorHeight: event.inspectorHeight ?? 0,
+        sidebarWidth: event.sidebarWidth ?? 0,
         compact: event.compact,
       });
       return;
@@ -445,7 +460,15 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       if (row) navigateEvent({ action: action.slice(6), row: row.id });
       return;
     }
+    if (action === "timerToggle") {
+      void timerController?.command("toggle").catch(() => undefined);
+      return;
+    }
     const row = event.row ? rows.get(event.row) : undefined;
+    if (action === "open" && row?.id === "timer") {
+      setTimerOpen(true);
+      return;
+    }
     if (action === "drop" && !row) return Alert.alert(t("mobileSidebar.moveFailed"));
     if (row) {
       if (action === "toggle") return toggle(row);
@@ -599,6 +622,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       .slice(history.current + 1)
       .map((target, index) => ({ id: "history:" + (index + history.current + 1), title: targetTitle(target) })),
     labels: {
+      ...(timer.enabled && { timerToggle: t("mobileTimer.toggleTimer") }),
       sidebar: t(modes.sidebar === "docked" || modes.sidebar === "overlay" ? "sidebar.collapse" : "sidebar.open"),
       inspector: t("mobileSidebar.inspector"),
       back: t("common.back"),
@@ -763,6 +787,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         configuration={JSON.stringify(config)}
         selection={selected.type === "page" ? "page:" + selected.id : selected.id}
         badges={badges}
+        timerHeight={timer.enabled ? timerHeight : 0}
         onShellEvent={({ nativeEvent }) => navigateEvent(nativeEvent)}
       >
         <View
@@ -802,7 +827,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             </>
           )}
         </View>
+        <View
+          collapsable={false}
+          style={{ width: Math.max(0, (size.sidebarWidth || layout.sidebar.width) - layout.sidebarRow.horizontalInset * 2) }}
+          onLayout={({ nativeEvent }) => setTimerHeight(nativeEvent.layout.height)}
+        >
+          <TimerWidget onOpen={() => setTimerOpen(true)} />
+        </View>
       </NativeShell>
+      <TimerSheet open={timerOpen} onClose={() => setTimerOpen(false)} />
+      {!timerOpen && <TimerFeedback />}
       <Modal visible={!!move} onRequestClose={() => setMove(undefined)} presentationStyle="formSheet" animationType="none">
         <SafeAreaView style={[styles.dialog, { backgroundColor: colors.background[scheme] }]}>
           <Text accessibilityRole="header" style={[styles.title, foreground]}>

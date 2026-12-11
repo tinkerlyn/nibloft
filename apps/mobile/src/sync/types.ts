@@ -1,3 +1,4 @@
+import type { TimerCommand } from "../plugins/timer/core/wire";
 import type { EditComparison } from "./editValues";
 import type {
   MobileCatalogChange,
@@ -20,7 +21,8 @@ export type ChangesRequest = {
   baseline?: string;
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
-export type CommandDraft = MobileCommand extends infer C ? (C extends MobileCommand ? Omit<C, "id"> : never) : never;
+export type JournalCommand = MobileCommand | TimerCommand;
+export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
 export type RevisionObservation = CommandContext & { target: MobileCommandTarget };
 export type LocalEffect = {
@@ -31,7 +33,7 @@ export type LocalEffect = {
 };
 
 export type NotSent = {
-  command: MobileCommand;
+  command: JournalCommand;
   reason: string;
   outcome: MobileCommandOutcome | null;
   values: EditComparison;
@@ -49,6 +51,7 @@ export interface SyncTransport {
   snapshot(cursor?: string, session?: string): Promise<MobileCatalogSnapshot>;
   changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
   commands(input: MobileCommandBatch, session?: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
+  timerCommand?(input: { incarnation: string; command: TimerCommand }, session: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   revisions(id: string, session?: string): Promise<MobileCommandTarget & { incarnation: string }>;
 }
 

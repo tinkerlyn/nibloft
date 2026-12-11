@@ -28,7 +28,7 @@ private final class WorkspaceSplit: UISplitViewController {
   var labels: [String: String] = [:]
   override var canBecomeFirstResponder: Bool { true }
   override var keyCommands: [UIKeyCommand]? {
-    let shortcuts: [(String, String, UIKeyModifierFlags)] = [
+    var shortcuts: [(String, String, UIKeyModifierFlags)] = [
       ("sidebar", "\\", .command), ("sidebar", "s", [.control, .command]),
       ("inspector", "i", [.alternate, .command]), ("focus", "f", [.control, .command]),
       ("side", "\\", [.shift, .command]), ("otherPane", "\\", [.alternate, .command]),
@@ -37,6 +37,7 @@ private final class WorkspaceSplit: UISplitViewController {
       ("new", "n", .command),
       ("escape", UIKeyCommand.inputEscape, [])
     ]
+    if labels["timerToggle"] != nil { shortcuts.append(("timerToggle", "t", [.alternate, .shift])) }
     return shortcuts.map { id, input, flags in
       let command = UIKeyCommand(title: labels[id] ?? "", action: #selector(routeKey), input: input, modifierFlags: flags, propertyList: id)
       if id == "escape" { command.wantsPriorityOverSystemBehavior = true }
@@ -56,6 +57,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
   private let inspector = ContentColumn()
   private var config: ShellConfiguration?
   private var reactChildren: [UIView] = []
+  private var timerHeight: CGFloat = 0
   private var lastBounds: [CGFloat] = []
   private var pendingBounds = false
   private var applying = false
@@ -136,11 +138,18 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
   private func mountSlots() {
     page.loadViewIfNeeded()
     inspector.loadViewIfNeeded()
-    for (index, child) in reactChildren.enumerated() {
+    for (index, child) in reactChildren.prefix(2).enumerated() {
       let slot = index == 0 ? page.slot : inspector.slot
       if child.superview !== slot { slot.addSubview(child) }
     }
+    sidebar.setTimerWidget(reactChildren.count > 2 ? reactChildren[2] : nil, height: timerHeight)
     reportBounds()
+  }
+
+  func setTimerHeight(_ height: CGFloat) {
+    guard timerHeight != height else { return }
+    timerHeight = height
+    sidebar.setTimerWidget(reactChildren.count > 2 ? reactChildren[2] : nil, height: height)
   }
 
   func configure(_ next: ShellConfiguration) {
@@ -337,10 +346,11 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
       let page = self.page.slot.bounds
       let inspector = self.inspector.slot.bounds
       let compact = self.split.isCollapsed || self.split.traitCollection.horizontalSizeClass == .compact
-      let values = [window.bounds.width, page.width, page.height, inspector.width, inspector.height, compact ? 1 : 0]
+      let sidebarWidth = self.sidebar.view.bounds.width
+      let values = [window.bounds.width, page.width, page.height, inspector.width, inspector.height, sidebarWidth, compact ? 1 : 0]
       guard values != self.lastBounds else { return }
       self.lastBounds = values
-      self.onShellEvent(["action": "bounds", "width": window.bounds.width, "height": page.height, "text": String(Double(page.width)), "inspectorWidth": inspector.width, "inspectorHeight": inspector.height, "compact": compact])
+      self.onShellEvent(["action": "bounds", "width": window.bounds.width, "height": page.height, "text": String(Double(page.width)), "inspectorWidth": inspector.width, "inspectorHeight": inspector.height, "sidebarWidth": sidebarWidth, "compact": compact])
     }
   }
 

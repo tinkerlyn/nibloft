@@ -21,6 +21,7 @@ public final class NibloftShellModule: Module {
     }
 
     View(ShellView.self) {
+      Prop("timerHeight") { (view: ShellView, height: Double) in view.setTimerHeight(CGFloat(height)) }
       Events("onShellEvent")
       Prop("configuration") { (view: ShellView, value: String) in
         if let config = try? JSONDecoder().decode(ShellConfiguration.self, from: Data(value.utf8)) {

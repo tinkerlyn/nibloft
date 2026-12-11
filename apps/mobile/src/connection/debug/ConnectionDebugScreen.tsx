@@ -1,3 +1,4 @@
+import { TimerTrial } from "../../plugins/timer/core/TimerPanel";
 import { SyncDebugPanel } from "../../sync/DebugPanel";
 import { useNavigation } from "@react-navigation/native";
 import { useState } from "react";
@@ -59,6 +60,7 @@ export function ConnectionDebugScreen() {
         <Text accessibilityRole="header" style={{ ...text, fontSize: typography.heading2.size, fontWeight: typography.heading2.weight }}>
           Connections
         </Text>
+        <TimerTrial />
         <TextInput
           accessibilityLabel="Server address"
           autoCapitalize="none"

@@ -1,10 +1,11 @@
+import { receiveTimerOutcome } from "../plugins/timer/core/store";
+import { isTimerCommand, parseTimerCommand } from "../plugins/timer/core/wire";
 import {
   MOBILE_COMMAND_BATCH_MAX,
   MOBILE_COMMAND_FUTURE_MS,
   MOBILE_COMMAND_RETENTION_MS,
   mobileCommandSchema,
   type MobileCatalogEntry,
-  type MobileCommand,
   type MobileCommandOutcome,
   type MobileCommandTarget,
 } from "../reuse/contracts";
@@ -12,12 +13,12 @@ import { ConnectionError } from "../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { frameKey, readCatalogState, readFrames } from "./catalog";
 import { compareEdit, equalValue, fieldValues, matchesIntent, projectedFields, type FieldValues } from "./editValues";
-import type { CommandContext, CommandDraft, LocalEffect, NotSent, PageFrame, SyncServices, SyncTransport } from "./types";
+import type { CommandContext, CommandDraft, JournalCommand, LocalEffect, NotSent, PageFrame, SyncServices, SyncTransport } from "./types";
 
 export type Entry = {
   id: string;
   sequence: number;
-  command: MobileCommand;
+  command: JournalCommand;
   effect: LocalEffect;
   generation: string;
   session: string;
@@ -25,7 +26,7 @@ export type Entry = {
   reason: string | null;
   receipt: MobileCommandOutcome | null;
   receipt_visible: number;
-  wire_command: MobileCommand | null;
+  wire_command: JournalCommand | null;
   base_values: FieldValues;
   review_values: FieldValues;
 };
@@ -45,7 +46,7 @@ type CommandProof = {
   target_id: string;
   adopted_bases: string | null;
 };
-export type Dispatch = { entry: Entry; command: MobileCommand };
+export type Dispatch = { entry: Entry; command: JournalCommand };
 
 const pending = (entry: Entry) => entry.state === "queued" || entry.state === "sent";
 const change = { table: "sync_outbox" };
@@ -88,7 +89,7 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
   });
 }
 
-export function targetId(command: MobileCommand): string {
+export function targetId(command: JournalCommand): string {
   if ("id" in command.payload) return command.payload.id;
   if ("source" in command.payload) {
     return command.payload.source.kind === "block" ? command.payload.source.pageId : command.payload.source.rowId;
@@ -96,7 +97,7 @@ export function targetId(command: MobileCommand): string {
   return ("rowId" in command.payload && command.payload.rowId) || command.payload.databaseId;
 }
 
-function creation(command: MobileCommand) {
+function creation(command: JournalCommand) {
   return command.type === "page.create" || command.type === "row.create";
 }
 
@@ -122,7 +123,7 @@ function payloadBytes(value: string) {
 }
 
 const maxPayload = 256 * 1024;
-const batchBytes = (incarnation: string, commands: MobileCommand[]) => payloadBytes(JSON.stringify({ incarnation, commands }));
+const batchBytes = (incarnation: string, commands: JournalCommand[]) => payloadBytes(JSON.stringify({ incarnation, commands }));
 
 export function* recoveryLocked(tx: ReadTransaction): Task<boolean> {
   const [recovery] = yield* tx.all("SELECT 1 FROM sync_recovery");
@@ -140,8 +141,10 @@ export async function enqueue(
   effect: LocalEffect,
   context?: CommandContext,
   supersedes?: string,
+  project?: (tx: WriteTransaction, id: string) => Task<void>,
 ): Promise<string> {
-  const command = mobileCommandSchema.parse({ ...draft, id: uuid7(services.randomBytes(16), (services.now ?? Date.now)()) });
+  const candidate = { ...draft, id: uuid7(services.randomBytes(16), (services.now ?? Date.now)()) };
+  const command = isTimerCommand(candidate) ? parseTimerCommand(candidate) : mobileCommandSchema.parse(candidate);
   const serializedEffect = JSON.stringify(effect);
   if (effect.create && (!creation(command) || effect.create.id !== targetId(command))) throw new Error("The new frame must match its command.");
   const bases = Object.values(command.base);
@@ -184,6 +187,7 @@ export async function enqueue(
       "INSERT INTO sync_outbox(sequence, id, command, effect, generation, session, state, base_values) VALUES (NULL, ?, ?, ?, ?, ?, 'queued', ?)",
       [command.id, JSON.stringify(command), serializedEffect, incarnation, session, JSON.stringify(base)],
     );
+    if (project) yield* project(tx, command.id);
   });
   return command.id;
 }
@@ -200,7 +204,7 @@ function* report(tx: WriteTransaction, id: string, reason: string): Task<void> {
 const pageWritable = (page?: PageFrame) => page?.role === "full" || page?.role === "editor";
 
 async function canReplay(
-  command: MobileCommand,
+  command: JournalCommand,
   frames: Map<string, MobileCatalogEntry>,
   creates: Map<string, Entry>,
   probeRow: (id: string) => Promise<boolean>,
@@ -218,6 +222,8 @@ async function canReplay(
   const row = (id: string) => (page(id) || local(id) ? editor(id) : probeRow(id));
 
   switch (command.type) {
+    case "timer.start":
+    case "timer.stop":
     case "preferences.set":
       return true;
     case "history.restore":
@@ -311,7 +317,7 @@ function resolveCommand(
     if (proof?.adopted_bases) adopted.set(id, JSON.parse(proof.adopted_bases));
     else ids.set(id, selected.get(id)?.command.id ?? proof?.wire_id ?? id);
   }
-  const base: MobileCommand["base"] = {};
+  const base: JournalCommand["base"] = {};
   for (const [field, value] of Object.entries(command.base)) {
     if (typeof value === "string") {
       const bound = sameContext(entry, context) ? entry.wire_command?.base[field] : undefined;
@@ -324,23 +330,27 @@ function resolveCommand(
     } else base[field] = { commandId: ids.get(value.commandId)! };
   }
   const resolved = { ...command, dependsOn: [...ids.values()], base };
-  const equivalent = (candidate: MobileCommand) =>
+  const equivalent = (candidate: JournalCommand) =>
     JSON.stringify([resolved.dependsOn, resolved.base]) === JSON.stringify([candidate.dependsOn, candidate.base]);
   if (
     entry.receipt?.outcome === "refused" &&
     entry.receipt.reason === "clock_skew" &&
     commandTime(entry.wire_command?.id ?? command.id) > now + MOBILE_COMMAND_FUTURE_MS
   ) {
-    return { ...resolved, id: newId() };
+    return withCommandId(resolved, newId());
   }
   if (entry.wire_command && sameContext(entry, context)) {
     if (equivalent(entry.wire_command)) return entry.wire_command;
     // The server binds a blocked command to its old bytes. Rebuild only once
     // we know that attempt was blocked and therefore made no edit.
     if (entry.receipt?.outcome !== "blocked") return undefined;
-    return { ...resolved, id: newId() };
+    return withCommandId(resolved, newId());
   }
-  return equivalent(command) ? command : { ...resolved, id: newId() };
+  return equivalent(command) ? command : withCommandId(resolved, newId());
+}
+
+function withCommandId(command: JournalCommand, id: string): JournalCommand {
+  return isTimerCommand(command) ? parseTimerCommand({ ...command, id }) : { ...command, id };
 }
 
 export async function planBatch(
@@ -383,6 +393,9 @@ export async function planBatch(
   for (const entry of entries) {
     if (!pending(entry) || deferred.has(entry.id)) continue;
     const { command, id } = entry;
+    // Timer routes take single commands. Settle an earlier refusal before sending its dependent edit.
+    const timer = isTimerCommand(command);
+    if (timer && batch.length) break;
     const dependencies = command.dependsOn;
     if (
       dependencies.some(
@@ -468,7 +481,7 @@ export async function planBatch(
     }
 
     const resolved = resolveCommand(rebased, context, selected, proofs, newId, now);
-    const wire = resolved && rebased !== entry ? { ...resolved, id: newId() } : resolved;
+    const wire = resolved && rebased !== entry ? withCommandId(resolved, newId()) : resolved;
     if (!wire) {
       rejected.set(id, "edit_base_requires_review");
       continue;
@@ -482,9 +495,10 @@ export async function planBatch(
     batch.push(dispatch);
     selected.set(id, dispatch);
     if (creation(command)) creates.set(targetId(command), entry);
-    if (batch.length === limit) break;
+    if (timer || batch.length === limit) break;
   }
 
+  const cancelled = new Set<string>();
   await replica.write(function* (tx) {
     yield* assertEditable(tx);
     yield* tx.run({ table: "sync_command_proofs" }, "DELETE FROM sync_command_proofs WHERE expires_at <= ?", [now]);
@@ -508,20 +522,26 @@ export async function planBatch(
         yield* tx.run(change, "UPDATE sync_outbox SET receipt = NULL, base_values = '{}', review_values = '{}' WHERE id = ?", [id]);
       if (observed.has(id)) yield* tx.run(change, "UPDATE sync_outbox SET review_values = ? WHERE id = ?", [JSON.stringify(observed.get(id)), id]);
       yield* report(tx, id, reason);
+      if (isTimerCommand(byId.get(id)!.command)) yield* receiveTimerOutcome(tx, id, now);
     }
     for (const { entry, command } of batch) {
       const replaced = command.id !== (entry.wire_command?.id ?? entry.id);
-      yield* tx.run(change, "UPDATE sync_outbox SET state = 'sent', generation = ?, session = ?, wire_command = ?, reason = ?, receipt = ? WHERE id = ?", [
-        context.generation,
-        context.session,
-        JSON.stringify(command),
-        replaced ? null : entry.reason,
-        replaced || !entry.receipt ? null : JSON.stringify(entry.receipt),
-        entry.id,
-      ]);
+      const result = yield* tx.run(
+        change,
+        "UPDATE sync_outbox SET state = 'sent', generation = ?, session = ?, wire_command = ?, reason = ?, receipt = ? WHERE id = ?",
+        [
+          context.generation,
+          context.session,
+          JSON.stringify(command),
+          replaced ? null : entry.reason,
+          replaced || !entry.receipt ? null : JSON.stringify(entry.receipt),
+          entry.id,
+        ],
+      );
+      if (!result.changes) cancelled.add(entry.id);
     }
   });
-  return batch;
+  return batch.filter(({ entry }) => !cancelled.has(entry.id));
 }
 
 function adoptedCreate(dispatch: Dispatch, outcome: MobileCommandOutcome) {
@@ -539,6 +559,7 @@ export async function acknowledge(
   context: CommandContext,
   response: { incarnation: string; outcomes: MobileCommandOutcome[] },
   deferred: Set<string>,
+  now: number,
 ): Promise<void> {
   if (
     response.incarnation !== context.generation ||
@@ -593,6 +614,7 @@ export async function acknowledge(
         visible ? 1 : 0,
         id,
       ]);
+      if (isTimerCommand(dispatch.command)) yield* receiveTimerOutcome(tx, id, now, outcome);
       if (applied) {
         const payload = dispatch.command.payload;
         const scope = "databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null;
@@ -611,8 +633,11 @@ export async function acknowledge(
   });
 }
 
-export async function reportContentFailure(replica: Replica, { entry }: Dispatch, reason: string) {
-  await replica.write((tx) => report(tx, entry.id, reason));
+export async function reportContentFailure(replica: Replica, { entry }: Dispatch, reason: string, now: number) {
+  await replica.write(function* (tx) {
+    yield* report(tx, entry.id, reason);
+    if (isTimerCommand(entry.command)) yield* receiveTimerOutcome(tx, entry.id, now);
+  });
 }
 
 export async function restoreRejectedDispatch(replica: Replica, batch: Dispatch[]) {

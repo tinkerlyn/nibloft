@@ -1,3 +1,5 @@
+import { isTimerCommand } from "../plugins/timer/core/wire";
+import type { Task, WriteTransaction } from "../storage";
 import { MOBILE_COMMAND_BATCH_MAX, type MobileCatalogEntry, type MobileCatalogWatermark } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import { compareEdit, equalValue, fieldValues, matchesIntent } from "./editValues";
@@ -166,7 +168,7 @@ export class SyncEngine {
     });
     if (!entry) throw new Error("The edit is no longer available for review.");
     const { command } = entry;
-    if (command.type === "button.press" || command.type === "form.submit" || command.type.startsWith("automation.")) {
+    if (command.type === "button.press" || command.type === "form.submit" || command.type.startsWith("automation.") || isTimerCommand(command)) {
       throw new Error("Refresh the action definition in its feature before submitting it again.");
     }
     const edited = Object.keys(compareEdit(command, entry.base_values, {}));
@@ -203,9 +205,9 @@ export class SyncEngine {
     return enqueue(this.replica, this.services, { ...draft, base, dependsOn: [] }, entry.effect, observation, id);
   }
 
-  enqueue(command: CommandDraft, effect: LocalEffect = {}, context?: CommandContext) {
+  enqueue(command: CommandDraft, effect: LocalEffect = {}, context?: CommandContext, project?: (tx: WriteTransaction, id: string) => Task<void>) {
     if (this.frozen) return Promise.reject(new Error("Finish account recovery before editing."));
-    return enqueue(this.replica, this.services, command, effect, context);
+    return enqueue(this.replica, this.services, command, effect, context, undefined, project);
   }
 
   async revisions(id: string) {
@@ -435,8 +437,15 @@ export class SyncEngine {
         if (!batch.length || this.frozen) break;
         this.publish({ phase: "sending" });
         try {
-          const response = await this.services.transport.commands({ incarnation: context.generation, commands: batch.map(({ command }) => command) }, session);
-          await acknowledge(this.replica, batch, context, response, deferred);
+          const { transport } = this.services;
+          const incarnation = context.generation;
+          const first = batch[0]!.command;
+          const commands = batch.flatMap(({ command }) => (isTimerCommand(command) ? [] : [command]));
+          const response = isTimerCommand(first)
+            ? await transport.timerCommand?.({ incarnation, command: first }, session)
+            : await transport.commands({ incarnation, commands }, session);
+          if (!response) throw new ConnectionError("malformed");
+          await acknowledge(this.replica, batch, context, response, deferred, this.now());
           pulledAfterSend = false;
         } catch (error) {
           if (!(error instanceof ConnectionError)) throw error;
@@ -446,7 +455,7 @@ export class SyncEngine {
               await restoreRejectedDispatch(this.replica, batch);
               singles = true;
             } else {
-              await reportContentFailure(this.replica, batch[0]!, badContent);
+              await reportContentFailure(this.replica, batch[0]!, badContent, this.now());
             }
             continue;
           }

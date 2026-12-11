@@ -1,3 +1,4 @@
+import { TimerProvider } from "../plugins/timer/core/TimerProvider";
 import { RecoveryPresenter } from "../account/recovery/RecoveryPresenter";
 import { ThemedStatusBar } from "./ThemedStatusBar";
 import { AccountProvider, useAccountPresentation } from "../account/preferences/AccountProvider";
@@ -80,7 +81,9 @@ export function MobileAppRoot({ fixtureScheme }: { fixtureScheme?: string }) {
     <NavigationIndependentTree>
       <AccountProvider>
         <RecoveryPresenter>
-          <AccountNavigation fixtureScheme={fixtureScheme} />
+          <TimerProvider>
+            <AccountNavigation fixtureScheme={fixtureScheme} />
+          </TimerProvider>
         </RecoveryPresenter>
       </AccountProvider>
     </NavigationIndependentTree>

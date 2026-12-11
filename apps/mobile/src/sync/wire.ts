@@ -37,6 +37,10 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     async commands(input, session) {
       return mobileCommandResultsSchema.parse(await request(pinned(session), "/commands", { method: "POST", body: input }));
     },
+    async timerCommand(input, session) {
+      const operation = input.command.type === "timer.start" ? "start" : "stop";
+      return mobileCommandResultsSchema.parse(await request(pinned(session), "/personal/timer/" + operation, { method: "POST", body: input }));
+    },
     async revisions(id, session) {
       const route = id === "preferences" ? "/account/preferences" : "/commands/revisions?id=" + encodeURIComponent(id);
       const target = mobileCommandRevisionSchema.parse(await request(pinned(session), route));

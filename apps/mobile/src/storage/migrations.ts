@@ -1,5 +1,6 @@
 import { downloadRecheckMigration } from "../downloads/recheck-migration";
 import { downloadsMigration } from "../downloads/migration";
+import { timerMigration } from "../plugins/timer/core/migration";
 import { preferencesMigration, preferenceRecoveryMigration } from "../account/preferences/migration";
 import { sidebarRevisionMigration } from "../sidebar/migration";
 import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration } from "../sync/migrations";
@@ -19,6 +20,7 @@ export const migrationRanges = {
   Annotations: 800,
   Push: 900,
   A03: 1000,
+  A02: 1100,
 } as const;
 
 export interface Migration {
@@ -39,6 +41,7 @@ export const replicaMigrations: readonly Migration[] = [
   sidebarRevisionMigration,
   downloadsMigration,
   downloadRecheckMigration,
+  timerMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

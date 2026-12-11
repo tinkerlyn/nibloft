@@ -9,6 +9,7 @@ export type ShellEvent = {
   zone?: string;
   text?: string;
   width?: number;
+  sidebarWidth?: number;
   height?: number;
   inspectorWidth?: number;
   inspectorHeight?: number;
@@ -32,6 +33,7 @@ export const NativeShell = requireNativeView<
     configuration: string;
     selection: string;
     badges: string;
+    timerHeight: number;
     onShellEvent: (event: { nativeEvent: ShellEvent }) => void;
   }
 >("NibloftShell");

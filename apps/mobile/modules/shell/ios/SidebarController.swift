@@ -100,6 +100,26 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
   private var dropZone: String?
   private var iconTask: Task<Void, Never>?
   private var dimensions: [NSLayoutConstraint] = []
+  private weak var embeddedWidget: UIView?
+  private var widgetHeight: NSLayoutConstraint?
+
+  func showTimerWidget(_ widget: UIView?, height: CGFloat) {
+    if embeddedWidget !== widget || widget?.superview !== self {
+      if embeddedWidget?.superview === self { embeddedWidget?.removeFromSuperview() }
+      embeddedWidget = widget
+      if let widget { addSubview(widget) }
+    }
+    body.isHidden = widget != nil
+    widgetHeight?.isActive = false
+    if height > 0 {
+      widgetHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: height)
+      widgetHeight?.isActive = true
+    } else {
+      widgetHeight = nil
+    }
+    setNeedsLayout()
+  }
+
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -153,6 +173,13 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover)))
   }
   required init?(coder: NSCoder) { nil }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if let widget = embeddedWidget, widget.superview === self {
+      widget.frame.origin = CGPoint(x: layoutMargins.left, y: max(0, (bounds.height - widget.bounds.height) / 2))
+    }
+  }
 
   @objc private func hover(_ recognizer: UIHoverGestureRecognizer) {
     hovered = recognizer.state == .began || recognizer.state == .changed
@@ -343,6 +370,8 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
   private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
   private let header = UIStackView()
   private let footer = UIStackView()
+  private weak var timerWidget: UIView?
+  private var timerHeight: CGFloat = 0
   private let stack = UIStackView()
   private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
   private var rows: [String: SidebarRow] = [:]
@@ -456,8 +485,17 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     }
     let item = SidebarRowView()
     item.accessibilityIdentifier = id
-    populate(item, row: row)
+    populate(item, row: row, measuring: measure)
     return item
+  }
+
+  func setTimerWidget(_ widget: UIView?, height: CGFloat) {
+    guard widget !== timerWidget || height != timerHeight else { return }
+    timerWidget = widget
+    timerHeight = height
+    guard isViewLoaded else { return }
+    reconfigure(["timer"])
+    collection.collectionViewLayout.invalidateLayout()
   }
 
   func apply(_ update: SidebarUpdate) {
@@ -575,12 +613,13 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     populate(cell.rowView, row: row)
   }
 
-  private func populate(_ item: SidebarRowView, row: SidebarRow) {
+  private func populate(_ item: SidebarRowView, row: SidebarRow, measuring: Bool = false) {
     guard let config else { return }
     item.configure(row, config: config, editing: editingRow == row.id, selected: isSelected(row, selection: selection),
                    keyboard: row.id == keyboardRow, badge: row.pageID.flatMap { badges[$0] }) { [weak self] action, text in
       self?.handle(action, id: row.id, text: text)
     }
+    item.showTimerWidget(row.id == "timer" && !measuring && timerHeight > 0 ? timerWidget : nil, height: row.id == "timer" ? timerHeight : 0)
   }
 
   private func handle(_ action: String, id: String, text: String? = nil, keepFocus: Bool = false) {
