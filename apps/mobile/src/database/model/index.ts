@@ -13,7 +13,7 @@ import { RatingConflict } from "../../plugins/rating/conflict";
 import { DatabaseReplica, frameBodies, frameKey, readableProjection, selectionFromKey, type ProjectionState } from "./replica";
 import { selectionKey } from "./selection";
 import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RowCreate, RowFrame } from "./types";
-import { DatabaseView, type ViewOptions } from "./view";
+import { DatabaseView, type RowTitle, type ViewOptions } from "./view";
 
 export type { DatabaseSelection, DatabaseTransport, ViewChange, ViewInfo, ViewRow, ViewWindow, CellMark, RowCreate, CellEdits } from "./types";
 export type { ViewOptions, ViewWork } from "./view";
@@ -190,6 +190,15 @@ export class DatabaseModel {
         view.close();
         this.views.delete(view);
       },
+    };
+  }
+
+  observeRowTitle(databaseId: string, rowId: string, receive: (title: RowTitle) => void): () => void {
+    const view = new DatabaseView(this.replica, { databaseId }, {}, Date.now, this.dependencies.accountId, this.canRead, () => false);
+    const stop = view.observeRowTitle(rowId, receive);
+    return () => {
+      stop();
+      view.close();
     };
   }
 

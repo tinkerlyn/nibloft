@@ -65,6 +65,8 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
   let sidebar = SidebarController()
   private let page = ContentColumn()
   private let inspector = ContentColumn()
+  private lazy var back = button("back", symbol: "chevron.left", label: "back")
+  private lazy var forward = button("forward", symbol: "chevron.right", label: "forward")
   private var config: ShellConfiguration?
   private var reactChildren: [UIView] = []
   private var timerHeight: CGFloat = 0
@@ -73,6 +75,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
   private var applying = false
   private var restoredAccount: String?
   private var pendingSceneState: String?
+  private weak var titledScene: UIWindowScene?
   private var keyWindowObserver: NSObjectProtocol?
   static let workspaceCommandSelector = #selector(WorkspaceSplit.routeKey(_:))
   var workspaceCommands: [WorkspaceCommand] { config?.workspaceCommands ?? [] }
@@ -111,6 +114,8 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
     if let keyWindowObserver { NotificationCenter.default.removeObserver(keyWindowObserver) }
     keyWindowObserver = nil
     if window == nil {
+      if titledScene?.title == config?.title { titledScene?.title = "" }
+      titledScene = nil
       WorkspaceMenus.disconnect(self)
       if split.parent != nil {
         split.willMove(toParent: nil)
@@ -133,7 +138,9 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
     keyWindowObserver = NotificationCenter.default.addObserver(forName: UIWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { if let self { WorkspaceMenus.focus(self) } }
     }
+    titledScene = window?.windowScene
     if let config {
+      titledScene?.title = config.title
       setMinimumWindowSize(config)
       sizeSmokeWindow(config)
       restoreWorkspace(config)
@@ -200,7 +207,8 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
       split.preferredInspectorColumnWidth = m["inspectorWidth"] ?? UISplitViewController.automaticDimension
       split.minimumSecondaryColumnWidth = m["contentMin"] ?? UISplitViewController.automaticDimension
     }
-    updateToolbar(next)
+    titledScene?.title = next.title
+    updateToolbar(next, previous: previous)
     if next.renameId != previous?.renameId {
       if let id = next.renameId { sidebar.beginRename("page:" + id) }
       else { _ = sidebar.cancelRename() }
@@ -268,7 +276,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
     WorkspaceSceneState.save(value, account: account, in: session)
   }
 
-  private func updateToolbar(_ config: ShellConfiguration) {
+  private func updateToolbar(_ config: ShellConfiguration, previous: ShellConfiguration?) {
     let item = page.navigationItem
     item.style = .browser
     if let icon = config.icon, !icon.contains("/") && URL(string: icon)?.scheme == nil {
@@ -289,17 +297,17 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
     }
     item.largeTitleDisplayMode = .never
     item.hidesBackButton = true
+    updateHistory(back, actions: config.backHistory, previousActions: previous?.backHistory, enabled: config.canBack, label: config.labels["back"] ?? "back")
+    updateHistory(forward, actions: config.forwardHistory, previousActions: previous?.forwardHistory, enabled: config.canForward, label: config.labels["forward"] ?? "forward")
+    // Rebuild groups only for changes to item membership, labels, or registered groups.
+    // History actions and enabled states update above without replacing their buttons.
+    guard previous?.sidebar != config.sidebar || previous?.focus != config.focus ||
+          previous?.labels != config.labels || previous?.toolbarGroups != config.toolbarGroups else { return }
     var leading: [UIBarButtonItem] = []
     if config.sidebar != "docked" {
       leading.append(button("sidebar", symbol: "sidebar.left", config: config))
     }
     if !config.focus {
-      let back = button("back", symbol: "chevron.left", config: config)
-      let forward = button("forward", symbol: "chevron.right", config: config)
-      back.menu = makeMenu(config.backHistory) { [weak self] in self?.route($0) }
-      forward.menu = makeMenu(config.forwardHistory) { [weak self] in self?.route($0) }
-      back.isEnabled = config.canBack
-      forward.isEnabled = config.canForward
       leading += [back, forward]
     }
     let trailing = config.focus ? [] : [
@@ -319,6 +327,19 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
     inspector.navigationItem.rightBarButtonItem = button("inspector", symbol: "xmark", config: config)
   }
 
+  private func updateHistory(
+    _ item: UIBarButtonItem, actions: [ShellAction], previousActions: [ShellAction]?, enabled: Bool, label: String
+  ) {
+    item.isEnabled = enabled
+    if item.accessibilityLabel != label {
+      item.title = label
+      item.accessibilityLabel = label
+    }
+    if actions != previousActions {
+      item.menu = actions.isEmpty ? nil : makeMenu(actions) { [weak self] in self?.route($0) }
+    }
+  }
+
   private func makeToolbarGroup(_ group: ShellToolbarGroup) -> UIBarButtonItemGroup {
     UIBarButtonItemGroup(barButtonItems: group.items.map { entry in
       let item = UIBarButtonItem(title: entry.title, image: UIImage(systemName: entry.symbol),
@@ -329,7 +350,10 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
   }
 
   private func button(_ action: String, symbol: String, config: ShellConfiguration) -> UIBarButtonItem {
-    let label = config.labels[action] ?? action
+    button(action, symbol: symbol, label: config.labels[action] ?? action)
+  }
+
+  private func button(_ action: String, symbol: String, label: String) -> UIBarButtonItem {
     let item = UIBarButtonItem(title: label, image: UIImage(systemName: symbol), primaryAction: UIAction { [weak self] _ in self?.route(action) })
     item.accessibilityLabel = label
     return item

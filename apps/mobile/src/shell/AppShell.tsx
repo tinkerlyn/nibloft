@@ -120,6 +120,7 @@ import { isCommentWrite } from "../sync/personal/commands";
 import { useReplicaSidebar } from "../sidebar/useReplicaSidebar";
 import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } from "./context";
 import { backDestination, canOpenTarget, columnModes, databaseRowParent, escapeShell, home, sameTarget, sidebarToggle } from "./state";
+import { historyEntries, useRowTitles } from "./useRowTitles";
 
 export { useShell } from "./context";
 
@@ -198,6 +199,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const currentPane = navigation[focusedPane] ?? navigation.main;
   const history = shownTab(currentPane);
   const selected = history.entries[history.current]!.target;
+  const rowTitle = useRowTitles(account.identity, navigation, catalog.pages, t);
   const weekStartsOn = useWeekStart(account.identity, replica.canPrefetch);
   useEffect(() => {
     let current = true;
@@ -977,7 +979,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   function targetTitle(target: Target) {
     if (target.type === "page") {
       const frame = catalog.pages.get(target.id);
-      return frame ? pageTitle(frame, t) : t("common.untitled");
+      return rowTitle(target) ?? (frame ? pageTitle(frame, t) : t("common.untitled"));
     }
     const row = rows.get(target.id);
     if (row?.kind === "section") return row.title;
@@ -1145,13 +1147,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       ...(crumbs?.ancestors.map(({ id, title }) => ({ id: "breadcrumb:" + id, title })) ?? []),
       ...titleMenu.map((item) => ({ ...item, group: (item.group ?? 0) + 1, id: "title:" + item.id })),
     ],
-    backHistory: history.entries
-      .slice(0, history.current)
-      .map(({ target }, index) => ({ id: "history:" + index, title: targetTitle(target) }))
-      .reverse(),
-    forwardHistory: history.entries
-      .slice(history.current + 1)
-      .map(({ target }, index) => ({ id: "history:" + (index + history.current + 1), title: targetTitle(target) })),
+    backHistory: historyEntries(history, "back").map(({ id, target }) => ({ id, title: targetTitle(target) })),
+    forwardHistory: historyEntries(history, "forward").map(({ id, target }) => ({ id, title: targetTitle(target) })),
     labels: {
       ...(timer.enabled && { timerToggle: t("mobileTimer.toggleTimer") }),
       sidebar: t(modes.sidebar === "docked" || modes.sidebar === "overlay" ? "sidebar.collapse" : "sidebar.open"),

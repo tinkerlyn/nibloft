@@ -3,15 +3,19 @@ import { filterKind, formulaCalcInput, rollupCalcInput } from "../../reuse/datab
 import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, RelatedRow, ViewConfig, ViewContext } from "../../reuse/database";
 import type { Commit, ReadTransaction, Replica, Task } from "../../storage";
 import { Queue } from "../../storage/transaction";
-import { targetId } from "../../sync/outbox";
+import { readCatalogState } from "../../sync/catalog";
+import { recoveryLocked, targetId } from "../../sync/outbox";
 import { evaluateRows, readEvaluationContext, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
 import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type Fact } from "./layout";
 import { overlayRow, rowCommands, rowCreates, sameCell, type RowOverlay } from "./overlay";
-import { frameBodies, frameKey, layoutSelectionKey, manualRowIds, pageSize, readableProjection, rowLinks, type ProjectionState } from "./replica";
+import { frameBodies, frameKey, layoutSelectionKey, manualRowIds, pageSize, projectionState, readableProjection, rowLinks, type ProjectionState } from "./replica";
 import { reciprocalEdits, type Reciprocal } from "./reciprocal";
 import { framesTable, unavailableSelectionKey } from "./purge";
 import { selectionKey } from "./selection";
 import type { CellMark, DatabaseSelection, ViewChange, ViewRow, ViewWindow } from "./types";
+
+// null allows the catalog fallback. undefined means the title must be concealed.
+export type RowTitle = string | null | undefined;
 
 type Notice = { rows: Set<string>; related: Set<string>; reset: boolean; overlays: boolean; viewList: boolean };
 type RowLookup = { id: string; allowCold?: true };
@@ -306,6 +310,54 @@ export class DatabaseView {
 
   readRowWindow(id: string): Promise<ViewWindow | undefined> {
     return this.readResult(0, 1, undefined, { id, allowCold: true }, (window) => window);
+  }
+
+  observeRowTitle(id: string, receive: (title: RowTitle) => void): () => void {
+    let revision = 0;
+    let current = true;
+    const load = (invalidate = false) => {
+      const reading = ++revision;
+      if (invalidate) receive(undefined);
+      void this.readRowTitle(id).then(
+        (title) => { if (current && !this.closed && reading === revision) receive(this.canRead() ? title : undefined); },
+        () => { if (current && !this.closed && reading === revision) receive(undefined); },
+      );
+    };
+    const stop = this.subscribe(({ rows, layout, unavailable }) => {
+      this.pending = notice();
+      if (unavailable || !rows || rows.includes(id)) load(unavailable || layout);
+    });
+    const stopCatalog = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => table === "sync_catalog")) {
+        load(changes.some(({ table, key }) => table === "sync_catalog" && key === "reset"));
+      }
+    });
+    load();
+    return () => {
+      current = false;
+      stop();
+      stopCatalog();
+    };
+  }
+
+  private readRowTitle(id: string): Promise<RowTitle> {
+    if (!this.canRead() || this.replica.restoredFromBackup) return Promise.resolve(undefined);
+    const { key, selection, account } = this;
+    return this.replica.readSnapshot(function* (tx) {
+      const projection = yield* readableProjection(tx, key);
+      if (!projection) {
+        const registered = yield* projectionState(tx, key);
+        const catalog = yield* readCatalogState(tx);
+        if (registered?.environment || registered?.fence || !catalog || catalog.reset || (yield* recoveryLocked(tx))) return;
+        return null;
+      }
+      const frames = yield* frameBodies(tx, key, ["schema", frameKey("row", id)]);
+      const schema = frames.find((frame) => frame.type === "schema");
+      if (!schema) return;
+      const row = frames.find((frame) => frame.type === "row");
+      const [overlay] = yield* rowCommands(tx, selection.databaseId, projection, [id]);
+      return overlayRow(schema.properties, row, overlay?.entries ?? [], account)?.row.title;
+    });
   }
 
   async indexOf(id: string, group?: string): Promise<number> {
