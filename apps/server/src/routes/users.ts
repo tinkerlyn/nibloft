@@ -3,10 +3,14 @@ import path from "node:path";
 import type { FastifyPluginAsync } from "fastify";
 import { t, type UserDirectoryEntry } from "@nibloft/shared";
 import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
 import { users } from "../db/schema.js";
-import { HttpError, notFound, requireUser } from "../http.js";
+import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { avatarsDir, avatarUrl, knownUserIds } from "../users.js";
 import { IMAGE_MIME } from "../images.js";
+import { sharingLookupAndInviteLimit } from "../mobile/parity/sharing/write.js";
+
+const lookupInput = z.object({ email: z.string().trim().toLowerCase().max(254).default("") });
 
 export const userRoutes: FastifyPluginAsync = async (app) => {
   // The people the user works with, to share with, mention or put in a "person" column: see knownUserIds.
@@ -25,9 +29,13 @@ export const userRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Someone the user doesn't work with yet, found by their exact e-mail address (to share a page or a space with them).
-  app.get<{ Querystring: { email?: string } }>("/lookup", { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (req) => {
+  app.get<{ Querystring: { email?: string } }>("/lookup", { config: { rateLimit: sharingLookupAndInviteLimit } }, async (req) => {
     requireUser(req);
-    const email = String(req.query.email ?? "").trim().toLowerCase();
+    const email = req.mobilePrincipal
+      ? parseBody(lookupInput, req.query).email
+      : String(req.query.email ?? "")
+          .trim()
+          .toLowerCase();
     const found = email
       ? app.db
           .select({ id: users.id, name: users.name, email: users.email, avatar: users.avatar, disabled: users.disabled })

@@ -1,6 +1,6 @@
 # iPad sharing and publishing
 
-Discovery advertises `operations.sharing.grants`, `publicLinks` and `forms` in contract 2. Use the existing browser API paths below with the device bearer. The browser handlers check the target and its current grants. An instance administrator needs a page grant to manage that page.
+Discovery advertises `operations.sharing.grants`, `publicLinks` and `forms` in contract 2. The optional flags `writeReceipts`, `expectedRoles` and `emailLookup` under `operations.sharing` identify the additions in S15. Use the existing browser API paths below with the device bearer. The browser handlers check the target and its current grants. An instance administrator needs a page grant to manage that page.
 
 The registry admits the exact method and checks the signed-in account and guest policy. For page and form sharing, the minimum in the declaration records the handler's required page role. The handler applies that role to the page and binds any recipient, invitation or form block to the request.
 
@@ -14,7 +14,8 @@ The registry admits the exact method and checks the signed-in account and guest 
 | GET | `/api/users` | No | Account | — | Account directory. |
 | HEAD | `/api/users` | No | Account | — | Browser HEAD alias. |
 | HEAD | `/api/users/` | No | Account | — | Browser HEAD alias. |
-| GET, HEAD | `/api/users/lookup` | No | Member or administrator | — | Account directory. |
+| GET | `/api/users/lookup` | Yes | Member or administrator | Yes | Finds one active, verified account by exact email. |
+| HEAD | `/api/users/lookup` | No | Member or administrator | — | Browser HEAD alias. |
 | GET | `/api/pages/:id/shares` | Yes | Viewer | Yes | Lists direct and inherited grants. Guests see the same filtered response as on the web. |
 | HEAD | `/api/pages/:id/shares` | No | Viewer | — | Browser HEAD alias. |
 | PUT | `/api/pages/:id/shares` | Yes | Full, member or administrator | Yes | Grants or changes an account's access. |
@@ -63,14 +64,28 @@ The registry admits the exact method and checks the signed-in account and guest 
 ## Requests and responses
 
 - `GET /api/groups` returns `{ groups }`. Use a group's ID when granting access.
+- `GET /api/users/lookup?email=…` returns `{ user: { id, name, email, avatarUrl } }`. It trims and lowercases one email of up to 254 characters. Unknown, unverified and disabled accounts all return `404 unknown_person`. Repeated or overlong email parameters return `400 invalid_input` for devices. Use the returned user ID with the direct grant route, including when guest invitations are disabled.
 - `GET /api/pages/:id/shares` returns `{ shares, groupShares, pendingGuests, guestsAllowed }`. Direct person and group grants include their role and any ancestor they came from. A guest receives an empty group list and an empty pending invitation list. The effective role is the highest of the applicable grants.
-- `PUT /api/pages/:id/shares` takes `{ userId, role }`. The group equivalent takes `{ groupId, role }`. Each returns `{ ok: true }`. Delete a direct share using its recipient ID in the path. Deleting a grant leaves grants from other sources in effect.
-- `POST /api/pages/:id/guests` takes `{ email, role }`. A verified account receives the grant immediately and the response is `{ shared: true }`. A new guest receives `{ shared: false, invitation, url, emailed }`. The `url` is shown once and the invitation expires after seven days. The separate email link can verify the invited address. Password and SSO enrollment check that the inviter still has full page access. An attempt to redeem an invitation after the inviter loses that access withdraws the invitation. SSO then applies the instance sign-up policy and uses its default role for eligible accounts. Delete an unused invitation using its ID and original page. Remove an accepted guest's access through the direct share route.
+- `PUT /api/pages/:id/shares` takes `{ userId, role, expectedRole? }`. The group equivalent takes `{ groupId, role, expectedRole? }`. Each returns `{ ok: true }`. Delete a direct share using its recipient ID in the path and an optional `{ expectedRole }` JSON body. Deleting a grant leaves grants from other sources in effect.
+- `POST /api/pages/:id/guests` takes `{ email, role, expectedRole? }`. A verified account receives the direct grant immediately and the response is `{ shared: true }`. A new guest receives `{ shared: false, invitation, url, emailed }`. An address without an account has no direct role. A new key for the same unaccepted address and page replaces the invitation. A retry of the original request returns the original URL and delivery result. Invitation links expire after seven days. The separate email link can verify the invited address. Password and SSO enrollment check that the inviter still has full page access. An attempt to redeem an invitation after the inviter loses that access withdraws the invitation. SSO then applies the instance sign-up policy and uses its default role for eligible accounts.
+- `DELETE /api/pages/:id/guests/:invitationId` returns `{ ok: true }` and withdraws an unused invitation bound to that page and ID. Remove an accepted guest's access through the direct share route.
 - The page public-link routes return `{ link }` for GET and PUT. `link` carries `token`, `url`, `includeSubpages`, `hasPassword`, `expiresAt` and `expired`. GET returns `{ link: null }` when there is no link. PUT takes optional `includeSubpages`, `password` and `expiresAt`. Leave a field out to keep its value. Use `null` to clear the password or expiry. Use an ISO 8601 timestamp to set the expiry. DELETE returns `{ ok: true }`.
 - For `/api/buttons/public-link`, supply `pageId` and `blockId` as GET query fields or in the PUT or DELETE JSON body. GET and PUT return `{ link }` with the token, URL, protection state, `stale` and `canRepublish`. PUT accepts the same optional protection fields as the page link. Supply `publish` with the reviewed button configuration when first publishing or republishing. DELETE returns `{ ok: true }`.
 - Instance invitations and the guest summaries listed in the inventory use the [account administration contract](../account-admin/README.md). Sending and withdrawing an instance invitation require the `administration-users` step-up. Guest summaries omit account settings and security fields.
 
-Password values and hashes are kept out of management responses and audit events. The server checks device credentials and the current grant inside the write transaction after any password hashing. Guest email is sent after the invitation commits. Use a fresh GET to confirm the state after a failed or interrupted write.
+## Device writes and retries
+
+For every page or form sharing write, send the catalog watermark's `incarnation` as `X-Nibloft-Generation` and a lowercase UUIDv7 as `Idempotency-Key`. A stale generation returns `409 mobile_generation_changed`. Refresh the catalog and reconcile before submitting a new change.
+
+Retry a lost reply using the same key, generation, method, route, target and JSON. Object member order does not affect a retry. The server rechecks the device and live page permission before returning the original reply. Replays neither apply the write again nor create a second audit event or mail attempt. If someone changed the grant or link meanwhile, the original reply still describes what the original request did. Use GET for current state. Reusing the key with different input gives `409 idempotency_key_reused`.
+
+The optional `expectedRole` guards direct person and group grants, including a direct grant to an account found through the guest route. Use `viewer`, `commenter`, `editor` or `full` for the direct role you saw, or `null` when you saw no direct grant. Grants inherited from another page, group or workspace are outside this comparison. A mismatch returns `409 sharing_role_conflict` with `currentRole` set to the observed direct role or `null`. That conflict is also receipted. To act on the changed state, use a fresh key with the new expectation. A client that omits the expectation can still write with the required headers.
+
+Successful changes and audits commit atomically with the receipt. The server attempts guest mail after commit and saves whether delivery was confirmed. A concurrent retry on the server waits for that result. If the server stops before recording the mail result, replay returns the original invitation with `emailed: false`, meaning delivery was unconfirmed. A retry never attempts a second delivery.
+
+Sharing reuses the S06 command receipt store and its 30-day window, five-minute future clock allowance and account, device session and generation scope. Slot `0026` adds a partial index for the sharing quota so other command rows stay outside the quota scan. Each device session can keep up to 1,024 outstanding sharing receipts, with up to 4,096 across an account. At capacity, existing receipts can still be replayed and new keys return `429` with `Retry-After` until space opens. Revoking a device frees its receipts. Account deletion removes all its receipts through the device session foreign key.
+
+Fingerprints are keyed so a database copy cannot be used to guess an email address or password from the request hash. The receipt authenticates the fingerprint and encrypts the reply using `APP_SECRET`. A damaged receipt or a receipt made with a previous secret returns `409 expired` and prevents the same key from applying the write again. The invitation receipt omits the recipient and email contents. An invitation secret is kept only in the encrypted reply and as a hash on the invitation itself.
 
 ## Refusals and limits
 
@@ -78,6 +93,6 @@ A revoked device receives `401 session_revoked` on protected sharing routes. The
 
 The page and form public protocols use their own link tokens, unlock cookies, expiry, published scope and limits. They ignore device bearers, including stale ones. A public link gives access to its public projection and leaves the account's private grants unchanged. Browser invitation enrollment keeps its own credentials.
 
-The legacy routes use the 5 MiB JSON body limit and their existing field validation. The device request budget is 300 requests per minute per session by default and uses the server's `API_RATE_LIMIT` setting. Guest invitation requests also use the existing 20-per-minute IP limit. Mobile throttling returns `429 too_many_requests` with `Retry-After`. The public unlock and submission limits continue to apply independently.
+The sharing routes use the existing 5 MiB JSON body limit and field validation. The device request budget is 300 requests per minute per session by default and uses the server's `API_RATE_LIMIT` setting. Guest invitations and email lookups each use the corresponding browser route's 20-per-minute IP budget, shared by browser and device requests. Mobile throttling returns `429 too_many_requests` with `Retry-After`. Public unlock and submission have their own limits.
 
 The catalog emits the affected accounts' new visibility and roles. When access ends, reconcile the returned removal mask and clear cached content for the removed pages. Sharing details and public-link settings are live reads. They are outside the catalog projection.

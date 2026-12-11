@@ -1,8 +1,15 @@
 import type { ButtonConfigInput } from "@nibloft/shared";
+import type { FastifyInstance } from "fastify";
+import { timeOrderedId } from "../src/audit.js";
+import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { catalogSpace, ok } from "./fixtures/mobile-catalog.js";
 import type { Client } from "./helpers.js";
 
 export const formSource = { blockId: "feedback" };
+
+export function sharingHeaders(app: FastifyInstance, auth: Record<string, string>, id = timeOrderedId()): Record<string, string> {
+  return { ...auth, "idempotency-key": id, "x-nibloft-generation": mobileGeneration(app.db) };
+}
 
 export function pauseAfter<T, R>(prepare: (input: T) => Promise<R>, count = 1) {
   let remaining = count;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PAGE_ROLES } from "./pages.js";
 
 const version = z.int().positive();
 const httpUrl = z.url({ protocol: /^https?$/ });
@@ -20,7 +21,7 @@ export const mobileOperationsSchema = z.object({
   database: z.object({ projection: flag, deltas: flag }).optional(),
   surfaces: z.object({ read: flag, commands: flag }).optional(),
   personal: z.object({ tasks: flag, reminders: flag, comments: flag, commentPages: flag, notifications: flag, timer: flag }).optional(),
-  sharing: z.object({ grants: flag, publicLinks: flag, forms: flag }).optional(),
+  sharing: z.object({ grants: flag, publicLinks: flag, forms: flag, writeReceipts: flag, expectedRoles: flag, emailLookup: flag }).optional(),
   contentAdmin: z.object({ history: flag, templates: flag, import: flag, export: flag }).optional(),
   actions: z
     .object({
@@ -44,6 +45,14 @@ export const mobileOperationsSchema = z.object({
   accountAdmin: z.object({ preferences: flag, deletion: flag, security: flag, administration: flag }).optional(),
   push: z.object({ registration: flag, contractVersion: version.optional(), relayOrigin: mobileIssuerSchema.optional() }).optional(),
 });
+
+export const mobileSharingExpectedRoleSchema = z.object({ expectedRole: z.enum(PAGE_ROLES).nullable().optional() });
+export const mobileSharingConflictSchema = z.object({
+  error: z.literal("sharing_role_conflict"),
+  message: z.string(),
+  currentRole: z.enum(PAGE_ROLES).nullable(),
+});
+export type MobileSharingConflict = z.infer<typeof mobileSharingConflictSchema>;
 
 export const mobileContractRangeSchema = z
   .object({ contractVersion: version, minContractVersion: version })

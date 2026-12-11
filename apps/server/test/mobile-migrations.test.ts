@@ -17,6 +17,7 @@ const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const mobileDir = path.join(migrations, "mobile");
 const deletionReasonSlot = "0019_a03a_tombstone_reason";
 const revocationLookupSlot = "0020_s02d_revocation_lookup";
+const sharingReceiptsSlot = "0026_s15_sharing_receipts";
 let dir: string;
 let sqlite: Database.Database;
 
@@ -50,6 +51,35 @@ it("checks allocations, dependencies and release checksums for all shipped mobil
   expect(applied()).toContain("0001_s01_instance_id");
   expect(applied()).toContain(revocationLookupSlot);
   expect(applied()).toContain(deletionReasonSlot);
+});
+
+it("adds the sharing quota index to a main database while preserving the original command receipts", () => {
+  migrate(drizzle(sqlite), { migrationsFolder: migrations });
+  fs.cpSync(mobileDir, dir, { recursive: true, filter: (source) => !path.basename(source).startsWith(sharingReceiptsSlot) });
+  writeJournal(...readMobileMigrationJournal(dir).filter((tag) => tag !== sharingReceiptsSlot));
+  migrateMobile(sqlite, dir, { strict: true });
+
+  sqlite.exec(`
+    INSERT INTO users (id, name, email, password_hash) VALUES ('owner', 'Owner', 'owner@example.test', 'fixture');
+    INSERT INTO mobile_device_sessions (
+      id, user_id, client_id, device_name, created_at, last_used_at, last_ip, last_user_agent, expires_at, absolute_expires_at, access_hash, access_expires_at
+    ) VALUES ('device', 'owner', 'client', 'iPad', 1, 1, '', '', 100, 100, 'fixture', 100);
+    INSERT INTO mobile_command_receipts VALUES ('owner', 'device', 'generation', 'command', 'hash', 1, '{"outcome":"applied"}');
+  `);
+  const saved = () => sqlite.prepare("SELECT * FROM mobile_command_receipts ORDER BY command_id").all();
+  const before = saved();
+  const oldTags = applied();
+  expect(oldTags).toContain("0021_s11a_comment_commands");
+  expect(oldTags).not.toContain(sharingReceiptsSlot);
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  migrateMobile(sqlite, mobileDir, { strict: true });
+  expect(applied()).toEqual([...oldTags, sharingReceiptsSlot].sort());
+  expect(saved()).toEqual(before);
+  expect(
+    sqlite
+      .prepare("EXPLAIN QUERY PLAN SELECT count(*), min(issued_at) FROM mobile_command_receipts WHERE user_id = 'owner' AND command_id GLOB 'sharing:*'")
+      .all(),
+  ).toEqual([expect.objectContaining({ detail: expect.stringContaining("mobile_command_receipts_sharing_quota") })]);
 });
 
 it("preserves the generic terminal outcome of a tombstone written before the deletion-reason migration", () => {

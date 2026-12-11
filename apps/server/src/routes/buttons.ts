@@ -10,7 +10,7 @@ import { pages, publicForms, users } from "../db/schema.js";
 import { listProperties } from "../databases.js";
 import { getChain, isTrashed, requirePageRole } from "../permissions.js";
 import { guestsAllowed, isGuest } from "../guests.js";
-import { sharingAudit, sharingWrite } from "../mobile/parity/sharing/write.js";
+import { sharingAudit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, protectionInfo, protectionUpdate, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { secretKey } from "../secrets.js";
@@ -102,12 +102,15 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Publishes reviewed settings, or changes protection without publishing any changes to the button.
-  app.put("/public-link", async (req) => {
+  app.put("/public-link", async (req, reply) => {
     const user = requireUser(req);
     const { pageId, blockId, publish, ...input } = parseBody(publishInput, req.body);
     requirePageRole(db, user.id, pageId, "editor");
+    const receipt = sharingReceipt<ReturnType<typeof linkInfo>>(req, reply, { pageId, minimum: "editor" });
+    const previous = receipt?.replay();
+    if (previous) return previous;
     const protection = await protectionUpdate(input);
-    return sharingWrite(req, (db) => {
+    const write = (db: DbLike) => {
       const { page } = requirePageRole(db, user.id, pageId, "editor");
       const existing = findLink(db, pageId, blockId);
       let hash: string | undefined;
@@ -145,13 +148,14 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
         .get();
       sharingAudit(db, req, { action: "form.public_link_created", target, details: facts(link) });
       return linkInfo(db, link, user.id);
-    });
+    };
+    return receipt ? receipt.apply(write).result : write(db);
   });
 
-  app.delete("/public-link", async (req) =>
-    sharingWrite(req, (db) => {
-      const user = requireUser(req);
-      const { pageId, blockId } = parseBody(blockInput, req.body);
+  app.delete("/public-link", async (req, reply) => {
+    const user = requireUser(req);
+    const { pageId, blockId } = parseBody(blockInput, req.body);
+    return sharingWrite(req, reply, { pageId, minimum: "editor" }, (db) => {
       const { page } = requirePageRole(db, user.id, pageId, "editor");
       const removed = db
         .delete(publicForms)
@@ -159,8 +163,8 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
         .run().changes;
       if (removed) sharingAudit(db, req, { action: "form.public_link_removed", target: { type: "form", id: pageId, label: page.title }, details: { blockId } });
       return { ok: true };
-    }),
-  );
+    });
+  });
 };
 
 /** Public forms, reached by their link without an account. */

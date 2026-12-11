@@ -3227,6 +3227,7 @@ export const es: Catalogue = {
   "workspace.shared": "Espacio compartido",
   "error.creationKey": "Envía una cabecera Idempotency-Key de 1 a 128 caracteres entre letras ASCII, números, guiones bajos y guiones.",
   "error.creationKeyReused": "Esta clave Idempotency-Key ya se usó en otra solicitud de creación.",
+  "error.sharingRoleConflict": "Otra persona cambió este permiso.",
   "error.commandIdReused": "Este ID de comando ya se usó con otros datos.",
   "error.surfaceBodyUnavailable": "No se pudo abrir el dibujo de esta página.",
   "error.surfaceInvalidStroke": "Este trazo está dañado.",

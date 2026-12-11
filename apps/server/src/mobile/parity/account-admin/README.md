@@ -2,6 +2,8 @@
 
 The HTTP methods below are explicit. The [server-wide route inventory](routes.md) covers the other API methods, including browser HEAD responses and aliases. Account routes act on the signed-in account. Instance administrators have the same role as on the web. Space owners gain no instance permissions. The step-up column describes the iPad contract. A dash means the route is outside that contract.
 
+Exact email lookup is documented in the [sharing contract](../sharing/README.md).
+
 | Method and route | Device | Required role or credential | Step-up | Online-only | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `GET /api/auth/me` | Yes | Account | No | Yes | |
@@ -64,7 +66,6 @@ The HTTP methods below are explicit. The [server-wide route inventory](routes.md
 | `GET /api/invitations/:token` | No | Invitation link | — | — | Browser enrollment. |
 | `POST /api/invitations/:token/accept` | No | Invitation link | — | — | Browser enrollment. |
 | `GET /api/users` | No | Account | — | — | Directory. |
-| `GET /api/users/lookup` | No | Member or administrator | — | — | Directory. |
 | `GET /api/users/:id/avatar` | Yes | Account | No | Yes | The device can read its own profile picture. |
 | `GET /api/me/reader-settings` | No | Account | — | — | Reader settings belong to annotations. |
 | `PUT /api/me/reader-settings` | No | Account | — | — | Reader settings belong to annotations. |

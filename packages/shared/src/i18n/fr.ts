@@ -3230,6 +3230,7 @@ export const fr: Messages = {
   "workspace.shared": "Espace partagé",
   "error.creationKey": "Envoyez un en-tête Idempotency-Key de 1 à 128 caractères parmi les lettres ASCII, les chiffres, le trait de soulignement et le tiret.",
   "error.creationKeyReused": "Cette clé Idempotency-Key est déjà utilisée pour une autre demande de création.",
+  "error.sharingRoleConflict": "Une autre personne a modifié cet accès.",
   "error.commandIdReused": "Cet identifiant de commande a déjà été utilisé avec d’autres données.",
   "error.surfaceBodyUnavailable": "Le dessin de cette page n’a pas pu être ouvert.",
   "error.surfaceInvalidStroke": "Ce trait est endommagé.",

@@ -1,13 +1,15 @@
-import { MOBILE_COMMAND_FUTURE_MS, mobileCatalogWatermarkSchema, t } from "@nibloft/shared";
+import { t } from "@nibloft/shared";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { DbLike } from "../../../db/index.js";
-import { HttpError, parseBody } from "../../../http.js";
+import { HttpError } from "../../../http.js";
 import { canonicalPayloadHash } from "../../../page-creation.js";
 import { recheckMobileAccess, type MobileRouteScope } from "../../access.js";
 import { assertMobileGeneration } from "../../changes/assert-generation.js";
-import { commandTime } from "../../commands/revisions.js";
-import { advanceCommandRetention, commandReceipts } from "../../commands/store.js";
+import { assertOnlineWriteWindow, onlineWriteKey } from "../../commands/online-keys.js";
+import { commandReceipts } from "../../commands/store.js";
+
+export { onlineWriteHeaders as contentHeaders } from "../../commands/online-keys.js";
 
 export type Verb = "GET" | "POST" | "PUT" | "DELETE";
 type BrowserRoute = { method: Verb; route: string };
@@ -47,18 +49,8 @@ export function contentBudget(req: FastifyRequest, reply: FastifyReply, heavy = 
   }
 }
 
-const headers = z.object({
-  "idempotency-key": z.uuidv7().regex(/^[a-f0-9-]+$/),
-  "x-nibloft-generation": mobileCatalogWatermarkSchema.shape.incarnation,
-});
-
-export const contentHeaders = (req: FastifyRequest) => parseBody(headers, req.headers);
-
 export function contentReceipt<T extends object>(req: FastifyRequest, payload: unknown = req.body ?? null) {
-  const parsed = contentHeaders(req);
-  const id = parsed["idempotency-key"];
-  const issuedAt = commandTime(id);
-  const incarnation = parsed["x-nibloft-generation"];
+  const { id, issuedAt, incarnation } = onlineWriteKey(req);
   const payloadHash = canonicalPayloadHash({ online: req.routeOptions.url, method: req.method, params: req.params, payload });
 
   const { user, sessionId } = req.mobilePrincipal!;
@@ -70,10 +62,7 @@ export function contentReceipt<T extends object>(req: FastifyRequest, payload: u
 
   function read(tx: DbLike): T | undefined {
     authorize(tx);
-    const now = Date.now();
-    const cutoff = advanceCommandRetention(tx, now);
-    if (issuedAt <= cutoff) throw new HttpError(409, "expired", t("error.creationKey"));
-    if (issuedAt > now + MOBILE_COMMAND_FUTURE_MS) throw new HttpError(400, "clock_skew", t("error.creationKey"));
+    assertOnlineWriteWindow(tx, issuedAt, Date.now());
     const previous = commandReceipts(tx, actor).read(id);
     if (!previous) return undefined;
     if (previous.payloadHash !== payloadHash) throw new HttpError(409, "idempotency_key_reused", t("error.creationKeyReused"));

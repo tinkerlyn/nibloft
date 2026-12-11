@@ -3197,6 +3197,7 @@ export const en = {
   "workspace.shared": "Shared space",
   "error.creationKey": "Send an Idempotency-Key with 1 to 128 letters, digits, underscores or hyphens.",
   "error.creationKeyReused": "This Idempotency-Key is already in use for a different creation request.",
+  "error.sharingRoleConflict": "Someone else changed this grant.",
   "error.commandIdReused": "This command ID was already used with a different payload.",
   "error.surfaceBodyUnavailable": "This page’s drawing could not be opened.",
   "error.surfaceInvalidStroke": "This ink stroke is damaged.",

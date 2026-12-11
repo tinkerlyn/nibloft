@@ -19,5 +19,6 @@
   "0018_s13_push",
   "0019_a03a_tombstone_reason",
   "0020_s02d_revocation_lookup",
-  "0021_s11a_comment_commands"
+  "0021_s11a_comment_commands",
+  "0026_s15_sharing_receipts"
 ]

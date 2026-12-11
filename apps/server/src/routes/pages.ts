@@ -75,13 +75,20 @@ import {
   verifyRestoreFiles,
 } from "../sidebar-actions.js";
 import { mobilePageTemplateReceipt, mobileTemplateApplication } from "../mobile/parity/content-admin/templates.js";
-import { guestInvitationLimit, sharingAudit, sharingWrite } from "../mobile/parity/sharing/write.js";
+import { expectSharingRole, sharingAudit, sharingLookupAndInviteLimit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
 
 const contentBody = z.object({ markdown: z.string().max(2_000_000).optional(), content: z.unknown().optional() }).passthrough();
 
 /** A page, as the activity log names it. */
 const pageTarget = (p: { id: string; title: string }) => ({ type: "page" as const, id: p.id, label: p.title });
 const personLabel = (u: { name: string; email: string }) => `${u.name} <${u.email}>`;
+
+const directShare = (pageId: string, userId: string) => and(eq(pagePermissions.pageId, pageId), eq(pagePermissions.userId, userId));
+const directShareRole = (db: DbLike, pageId: string, userId: string) =>
+  db.select({ role: pagePermissions.role }).from(pagePermissions).where(directShare(pageId, userId)).get()?.role;
+const directGroupShare = (pageId: string, groupId: string) => and(eq(pageGroupPermissions.pageId, pageId), eq(pageGroupPermissions.groupId, groupId));
+const directGroupShareRole = (db: DbLike, pageId: string, groupId: string) =>
+  db.select({ role: pageGroupPermissions.role }).from(pageGroupPermissions).where(directGroupShare(pageId, groupId)).get()?.role;
 
 export const pageRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
@@ -437,17 +444,14 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // Shares the page (and its subpages) with a group, or changes its access.
-  app.put<{ Params: { id: string } }>("/:id/group-shares", async (req) =>
-    sharingWrite(req, (db) => {
+  app.put<{ Params: { id: string } }>("/:id/group-shares", async (req, reply) =>
+    sharingWrite(req, reply, { pageId: req.params.id }, (db) => {
       const user = requireUser(req);
       const input = parseBody(sharePageGroupInput, req.body);
       const { page } = requirePageRole(db, user.id, req.params.id, "full");
       const group = requireGroup(db, input.groupId);
-      const was = db
-        .select({ role: pageGroupPermissions.role })
-        .from(pageGroupPermissions)
-        .where(and(eq(pageGroupPermissions.pageId, req.params.id), eq(pageGroupPermissions.groupId, input.groupId)))
-        .get()?.role;
+      const was = directGroupShareRole(db, page.id, input.groupId);
+      expectSharingRole(req, () => was);
       if (was !== input.role)
         sharingAudit(db, req, { action: "page.shared", target: pageTarget(page), details: { group: group.name, role: input.role, ...(was && { from: was }) } });
       db.insert(pageGroupPermissions)
@@ -458,14 +462,12 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     }),
   );
 
-  app.delete<{ Params: { id: string; groupId: string } }>("/:id/group-shares/:groupId", async (req) =>
-    sharingWrite(req, (db) => {
+  app.delete<{ Params: { id: string; groupId: string } }>("/:id/group-shares/:groupId", async (req, reply) =>
+    sharingWrite(req, reply, { pageId: req.params.id }, (db) => {
       const user = requireUser(req);
       const { page } = requirePageRole(db, user.id, req.params.id, "full");
-      const removed = db
-        .delete(pageGroupPermissions)
-        .where(and(eq(pageGroupPermissions.pageId, req.params.id), eq(pageGroupPermissions.groupId, req.params.groupId)))
-        .run().changes;
+      expectSharingRole(req, () => directGroupShareRole(db, page.id, req.params.groupId));
+      const removed = db.delete(pageGroupPermissions).where(directGroupShare(page.id, req.params.groupId)).run().changes;
       if (removed)
         sharingAudit(db, req, {
           action: "page.unshared",
@@ -476,14 +478,15 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     }),
   );
 
-  app.put<{ Params: { id: string } }>("/:id/shares", async (req) =>
-    sharingWrite(req, (db) => {
+  app.put<{ Params: { id: string } }>("/:id/shares", async (req, reply) =>
+    sharingWrite(req, reply, { pageId: req.params.id }, (db) => {
       const user = requireUser(req);
       const input = parseBody(sharePageInput, req.body);
       const { page } = requirePageRole(db, user.id, req.params.id, "full");
       const target = db.select().from(users).where(eq(users.id, input.userId)).get();
       if (!target || target.disabled) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
       if (isGuest(target) && input.role === "full") throw new HttpError(400, "guest_role", t("error.guestRole"));
+      expectSharingRole(req, () => directShareRole(db, page.id, input.userId));
       db.insert(pagePermissions)
         .values({ pageId: req.params.id, userId: input.userId, role: input.role, grantedBy: user.id })
         .onConflictDoUpdate({ target: [pagePermissions.pageId, pagePermissions.userId], set: { role: input.role, grantedBy: user.id } })
@@ -493,14 +496,12 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     }),
   );
 
-  app.delete<{ Params: { id: string; userId: string } }>("/:id/shares/:userId", async (req) =>
-    sharingWrite(req, (db) => {
+  app.delete<{ Params: { id: string; userId: string } }>("/:id/shares/:userId", async (req, reply) =>
+    sharingWrite(req, reply, { pageId: req.params.id }, (db) => {
       const user = requireUser(req);
       const { page } = requirePageRole(db, user.id, req.params.id, "full");
-      const removed = db
-        .delete(pagePermissions)
-        .where(and(eq(pagePermissions.pageId, req.params.id), eq(pagePermissions.userId, req.params.userId)))
-        .run().changes;
+      expectSharingRole(req, () => directShareRole(db, page.id, req.params.userId));
+      const removed = db.delete(pagePermissions).where(directShare(page.id, req.params.userId)).run().changes;
       if (removed)
         sharingAudit(db, req, {
           action: "page.unshared",
@@ -524,14 +525,19 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
    * "Invite a guest": someone without an account gets a link by e-mail; once their account is made, the page is
    * shared with them, and only it. Someone who already has an account gets the page shared at once.
    */
-  app.post<{ Params: { id: string } }>("/:id/guests", { config: { rateLimit: guestInvitationLimit } }, async (req) => {
+  app.post<{ Params: { id: string } }>("/:id/guests", { config: { rateLimit: sharingLookupAndInviteLimit } }, async (req, reply) => {
     const user = requireUser(req);
     const input = parseBody(inviteGuestInput, req.body);
+    type GuestResult = { shared: true } | { shared: false; invitation: Omit<PendingGuest, "email">; url: string; emailed: boolean };
+    const check = (db: DbLike) => {
+      if (!guestsAllowed(db)) throw guestsOff();
+    };
     const auditInvitation = (db: DbLike, page: { id: string; title: string }) =>
       sharingAudit(db, req, { action: "page.guest_invited", target: pageTarget(page), details: { email: input.email, role: input.role } });
-    const pending = sharingWrite(req, (db) => {
+    let delivery: { page: { id: string; title: string }; emailToken: string | undefined } | undefined;
+    const write = (db: DbLike): GuestResult => {
       const { page } = requirePageRole(db, user.id, req.params.id, "full");
-      if (!guestsAllowed(db)) throw guestsOff();
+      check(db);
       const existing = db
         .select()
         .from(users)
@@ -539,13 +545,15 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         .get();
       if (existing) {
         if (existing.disabled || !existing.emailVerified) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
+        expectSharingRole(req, () => directShareRole(db, page.id, existing.id));
         db.insert(pagePermissions)
           .values({ pageId: page.id, userId: existing.id, role: input.role, grantedBy: user.id })
           .onConflictDoUpdate({ target: [pagePermissions.pageId, pagePermissions.userId], set: { role: input.role, grantedBy: user.id } })
           .run();
         sharingAudit(db, req, { action: "page.shared", target: pageTarget(page), details: { with: personLabel(existing), role: input.role } });
-        return { shared: true } as const;
+        return { shared: true };
       }
+      expectSharingRole(req, () => undefined);
       // One invitation per address and page: inviting again sends a new link.
       db.delete(invitations)
         .where(and(eq(invitations.pageId, page.id), eq(invitations.email, input.email), isNull(invitations.usedAt)))
@@ -568,13 +576,17 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         .returning()
         .get();
       if (req.mobilePrincipal) auditInvitation(db, page);
-      return { invitation, page, token, emailToken };
-    });
-    if ("shared" in pending) return pending;
-    const { invitation, page, token, emailToken } = pending;
-    const url = `${app.config.appUrl}/invite/${token}`;
-    let emailed = false;
-    if (emailToken) {
+      delivery = { page, emailToken };
+      return {
+        shared: false,
+        invitation: { id: invitation.id, role: invitation.pageRole ?? "viewer", expiresAt: invitation.expiresAt.toISOString() },
+        url: `${app.config.appUrl}/invite/${token}`,
+        emailed: false,
+      };
+    };
+    const send = async (result: GuestResult): Promise<GuestResult> => {
+      if (result.shared || !delivery?.emailToken) return result;
+      const { page, emailToken } = delivery;
       const locale = (isLocale(user.locale) ? user.locale : "en") as Locale;
       const title = page.title || tIn(locale, "common.untitled");
       try {
@@ -585,19 +597,28 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
           action: { label: tIn(locale, "mail.guestInviteAction"), url: `${app.config.appUrl}/invite/${emailToken}` },
           footer: tIn(locale, "mail.inviteFooter"),
         });
-        emailed = true;
+        return { ...result, emailed: true };
       } catch (err) {
         if (req.mobilePrincipal) req.log.warn("Couldn't send a guest invitation e-mail");
         else req.log.warn({ err }, "Couldn't send a guest invitation e-mail");
       }
-    }
-    if (!req.mobilePrincipal) auditInvitation(db, page);
-    // The link is shown once (only its hash is kept), to be sent another way when there is no e-mail.
-    return { shared: false, invitation: toPendingGuest(invitation), url, emailed };
+      return result;
+    };
+    const receipt = sharingReceipt<GuestResult>(req, reply, { pageId: req.params.id, check });
+    const result = receipt ? await receipt.afterMail(write, send) : await send(write(db));
+    if (result.shared) return result;
+    if (!receipt && delivery) auditInvitation(db, delivery.page);
+    const { id, role, expiresAt } = result.invitation;
+    return {
+      shared: false,
+      invitation: { id, email: input.email, role, expiresAt },
+      url: result.url,
+      emailed: result.emailed,
+    };
   });
 
-  app.delete<{ Params: { id: string; invitationId: string } }>("/:id/guests/:invitationId", async (req) =>
-    sharingWrite(req, (db) => {
+  app.delete<{ Params: { id: string; invitationId: string } }>("/:id/guests/:invitationId", async (req, reply) =>
+    sharingWrite(req, reply, { pageId: req.params.id }, (db) => {
       const user = requireUser(req);
       requirePageRole(db, user.id, req.params.id, "full");
       const gone = db
@@ -631,13 +652,15 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     return { link: link ? linkInfo(link) : null };
   });
 
-  app.put<{ Params: { id: string } }>("/:id/public-link", async (req) => {
+  app.put<{ Params: { id: string } }>("/:id/public-link", async (req, reply) => {
     const user = requireUser(req);
     const input = parseBody(publicLinkInput, req.body);
     const { page } = requirePageRole(db, user.id, req.params.id, "full");
+    const receipt = sharingReceipt<{ link: PublicLinkInfo }>(req, reply, { pageId: req.params.id });
+    const previous = receipt?.replay();
+    if (previous) return previous;
     const protection = await protectionUpdate(input);
-    return sharingWrite(req, (db) => {
-      const current = req.mobilePrincipal ? requirePageRole(db, user.id, req.params.id, "full").page : page;
+    const write = (db: DbLike, current: { id: string; title: string }) => {
       const before = db.select().from(publicLinks).where(eq(publicLinks.pageId, req.params.id)).get();
       const changes = { ...protection, ...(input.includeSubpages !== undefined && { includeSubpages: input.includeSubpages }) };
       const link = db
@@ -651,11 +674,12 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       if (!before) sharingAudit(db, req, { action: "page.public_link_created", target: pageTarget(current), details: facts });
       else if (Object.keys(changes).length) sharingAudit(db, req, { action: "page.public_link_changed", target: pageTarget(current), details: facts });
       return { link: info };
-    });
+    };
+    return receipt ? receipt.apply(write).result : write(db, page);
   });
 
-  app.delete<{ Params: { id: string } }>("/:id/public-link", async (req) =>
-    sharingWrite(req, (db) => {
+  app.delete<{ Params: { id: string } }>("/:id/public-link", async (req, reply) =>
+    sharingWrite(req, reply, { pageId: req.params.id }, (db) => {
       const user = requireUser(req);
       const { page } = requirePageRole(db, user.id, req.params.id, "full");
       if (db.delete(publicLinks).where(eq(publicLinks.pageId, req.params.id)).run().changes) {

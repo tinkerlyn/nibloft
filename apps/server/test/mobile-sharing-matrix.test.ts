@@ -7,7 +7,7 @@ import { catalogGuest, catalogMember, ok } from "./fixtures/mobile-catalog.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 import { admittedSharing, isSharingRoute, sharingInventory } from "./mobile-sharing-inventory.js";
-import { formFixture, formSource } from "./mobile-sharing-fixtures.js";
+import { formFixture, formSource, sharingHeaders } from "./mobile-sharing-fixtures.js";
 import { eq } from "drizzle-orm";
 
 const registered = vi.hoisted(() => new Set<string>());
@@ -32,6 +32,7 @@ type Role = (typeof roles)[number];
 // The browser status for each role in the order above. A revoked device belongs to the owner.
 const expectedBrowserStatus: Record<string, readonly [number, number, number, number, number, number, number, number, number]> = {
   "GET /api/groups": [200, 200, 200, 403, 403, 200, 200, 200, 200],
+  "GET /api/users/lookup": [200, 200, 200, 403, 403, 200, 200, 200, 200],
   "GET /api/pages/:id/shares": [200, 404, 200, 200, 200, 200, 200, 200, 200],
   "PUT /api/pages/:id/shares": [200, 404, 200, 403, 403, 404, 404, 404, 200],
   "DELETE /api/pages/:id/shares/:userId": [200, 404, 200, 403, 403, 404, 404, 404, 200],
@@ -124,6 +125,9 @@ function requestFor(row: (typeof admittedSharing)[number], invitationId: string)
   let url = row.url.replace(/:(\w+)/g, (_, field: keyof typeof bound) => bound[field]);
   let body: object | undefined;
   switch (row.key) {
+    case "GET /api/users/lookup":
+      url += "?email=target@example.com";
+      break;
     case "POST /api/admin/invitations":
       body = { role: "member" };
       break;
@@ -168,7 +172,7 @@ it.each(roles)("compares browser and device answers for %s", async (role) => {
     const remoteAddress = `192.0.2.${roleIndex + 1}`;
     const request = (headers: Record<string, string>) => app.inject({ method: row.method, url, payload: body, headers, remoteAddress });
     const web = await request({ cookie: browser.cookie });
-    const ipad = await request(auth);
+    const ipad = await request(row.method === "GET" ? auth : sharingHeaders(app, auth));
     const expected = expectedBrowserStatus[row.key]![roleIndex];
     expect(web.statusCode, row.key).toBe(expected);
     if (expected === 404) expect(web.json().error, row.key).toBe("not_found");

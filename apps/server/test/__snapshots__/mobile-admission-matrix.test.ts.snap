@@ -1733,6 +1733,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       },
     },
   },
+  "GET /api/users/lookup": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "GET",
+        "route": "/api/users/lookup",
+      },
+      "kind": "account",
+      "methods": [
+        "GET",
+      ],
+      "minimum": "viewer",
+      "target": "self",
+    },
+  },
   "GET /api/workspaces/:id/export": {
     "credentials": "legacy",
     "device": {
@@ -3074,7 +3090,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/synced-blocks/:id",
     "GET /api/tasks",
     "GET /api/users",
-    "GET /api/users/lookup",
     "GET /api/whats-new",
     "GET /api/workspaces",
     "GET /api/workspaces/:id/members",
@@ -3312,6 +3327,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/plugins/accounts",
     "GET /api/tokens",
     "GET /api/tokens/activity",
+    "GET /api/users/lookup",
     "GET /api/workspaces/:id/export",
     "HEAD /api/mobile/v1/assets/download",
     "PATCH /api/auth/me",

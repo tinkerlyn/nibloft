@@ -4,6 +4,7 @@ type AccountScope = Extract<DeviceRouteScope, { kind: "account" }>;
 
 const deviceRoutes = {
   "GET /api/groups": "viewer",
+  "GET /api/users/lookup": "viewer",
   "DELETE /api/pages/:id/group-shares/:groupId": "full",
   "PUT /api/pages/:id/group-shares": "full",
   "DELETE /api/pages/:id/guests/:invitationId": "full",

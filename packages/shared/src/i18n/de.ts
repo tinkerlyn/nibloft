@@ -3229,6 +3229,7 @@ export const de: Catalogue = {
   "workspace.shared": "Geteilter Bereich",
   "error.creationKey": "Sende einen Idempotency-Key mit 1 bis 128 ASCII-Buchstaben, Ziffern, Unterstrichen oder Bindestrichen.",
   "error.creationKeyReused": "Dieser Idempotency-Key wird bereits für eine andere Erstellungsanfrage verwendet.",
+  "error.sharingRoleConflict": "Jemand anderes hat diese Freigabe geändert.",
   "error.commandIdReused": "Diese Befehls-ID wurde bereits mit anderen Daten verwendet.",
   "error.surfaceBodyUnavailable": "Die Zeichnung dieser Seite konnte nicht geöffnet werden.",
   "error.surfaceInvalidStroke": "Dieser Strich ist beschädigt.",

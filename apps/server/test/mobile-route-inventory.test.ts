@@ -52,7 +52,6 @@ const browserRoles = new Map([
   ["POST /api/mobile/v1/account/step-up/browser", "Browser flow and fresh cookie for approval"],
   ["GET /api/setup", "Public"],
   ["POST /api/setup", "Uninitialized instance"],
-  ["GET /api/users/lookup", "Member or administrator"],
   ["GET /api/inbox/target", "Member or administrator"],
   ["PUT /api/inbox/target", "Member or administrator"],
   ["GET /api/plugins", "Public"],

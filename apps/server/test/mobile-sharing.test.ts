@@ -9,7 +9,7 @@ import { pull, snapshot, ordered } from "./fixtures/mobile-changes.js";
 import { catalogGuest, catalogMember, ok } from "./fixtures/mobile-catalog.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
-import { formFixture, formSource, pauseAfter } from "./mobile-sharing-fixtures.js";
+import { formFixture, formSource, pauseAfter, sharingHeaders } from "./mobile-sharing-fixtures.js";
 import { admittedSharing } from "./mobile-sharing-inventory.js";
 
 const sender = vi.fn<MailSender>();
@@ -31,6 +31,7 @@ afterEach(async () => {
 });
 
 const device = async (browser = admin) => bearer((await signInDevice(anon, browser)).access_token);
+const writeHeaders = (auth: Record<string, string>) => sharingHeaders(app, auth);
 const pagePath = (page: string) => `/api/pages/${page}`;
 const newPage = async (title: string, parent?: string) => admin.createPage(await admin.personalWorkspace(), title, parent);
 
@@ -57,7 +58,7 @@ it("keeps the public page password, expiry, link scope and origin checks indepen
   const linkPath = pagePath(page) + "/public-link";
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
   const password = "only-the-visitor-knows";
-  const { link } = ok(await anon.request("PUT", linkPath, { password, expiresAt, includeSubpages: false }, owner));
+  const { link } = ok(await anon.request("PUT", linkPath, { password, expiresAt, includeSubpages: false }, writeHeaders(owner)));
   expect(link).toEqual({
     token: expect.any(String),
     url: `http://localhost:3000/p/${link.token}`,
@@ -84,15 +85,19 @@ it("keeps the public page password, expiry, link scope and origin checks indepen
   expectError(await anon.request("GET", pagePath(page) + "/shares", undefined, { ...visitor, cookie: admin.cookie }), 404, "not_found");
 
   const past = new Date(Date.now() - 1000).toISOString();
-  expect(ok(await anon.request("PUT", linkPath, { expiresAt: past }, owner)).link).toMatchObject({ token: link.token, expired: true, hasPassword: true });
+  expect(ok(await anon.request("PUT", linkPath, { expiresAt: past }, writeHeaders(owner))).link).toMatchObject({
+    token: link.token,
+    expired: true,
+    hasPassword: true,
+  });
   expectError(await samePublicAnswer("GET", published, owner, undefined, unlocked), 410, "link_expired");
-  expect(ok(await anon.request("PUT", linkPath, { password: null, expiresAt: null }, owner)).link).toMatchObject({
+  expect(ok(await anon.request("PUT", linkPath, { password: null, expiresAt: null }, writeHeaders(owner))).link).toMatchObject({
     token: link.token,
     expiresAt: null,
     hasPassword: false,
   });
   expect((await samePublicAnswer("GET", published, visitor)).statusCode).toBe(200);
-  expect(ok(await anon.request("DELETE", linkPath, undefined, owner))).toEqual({ ok: true });
+  expect(ok(await anon.request("DELETE", linkPath, undefined, writeHeaders(owner)))).toEqual({ ok: true });
   expectError(await samePublicAnswer("GET", published, visitor), 404, "not_found");
   expect(ok(await anon.request("GET", linkPath, undefined, owner))).toEqual({ link: null });
   const audit = app.db.select().from(auditEvents).where(eq(auditEvents.targetId, page)).all();
@@ -116,9 +121,9 @@ it("uses the reviewed public form and its author for anonymous and device-bearin
   const management = "/api/buttons/public-link";
   const source = { pageId: page, ...formSource };
   const password = "form-password";
-  expectError(await anon.request("PUT", management, source, owner), 409, "form_review_required");
-  expectError(await anon.request("PUT", management, { ...source, publish }, other), 404, "not_found");
-  const { link } = ok(await anon.request("PUT", management, { ...source, publish, password }, owner));
+  expectError(await anon.request("PUT", management, source, writeHeaders(owner)), 409, "form_review_required");
+  expectError(await anon.request("PUT", management, { ...source, publish }, writeHeaders(other)), 404, "not_found");
+  const { link } = ok(await anon.request("PUT", management, { ...source, publish, password }, writeHeaders(owner)));
   expect(link).toEqual({
     token: expect.any(String),
     url: `http://localhost:3000/f/${link.token}`,
@@ -130,7 +135,7 @@ it("uses the reviewed public form and its author for anonymous and device-bearin
   });
   const settings = `${management}?pageId=${page}&blockId=${formSource.blockId}`;
   expect(ok(await anon.request("GET", settings, undefined, other)).link).toEqual({ ...link, canRepublish: false });
-  expectError(await anon.request("PUT", management, { ...source, publish }, other), 403, "forbidden");
+  expectError(await anon.request("PUT", management, { ...source, publish }, writeHeaders(other)), 403, "forbidden");
 
   const url = `/api/forms/${link.token}`;
   expectError(await samePublicAnswer("GET", url, owner), 401, "password_required");
@@ -146,12 +151,14 @@ it("uses the reviewed public form and its author for anonymous and device-bearin
   expect(rows).toHaveLength(2);
   const adminId = await admin.id();
   for (const row of rows) expect(row).toMatchObject({ title: "Test suggestion", createdBy: adminId });
-  expect(ok(await anon.request("PUT", management, { ...source, password: null, expiresAt: "2000-01-01T00:00:00.000Z" }, other)).link).toMatchObject({
+  expect(
+    ok(await anon.request("PUT", management, { ...source, password: null, expiresAt: "2000-01-01T00:00:00.000Z" }, writeHeaders(other))).link,
+  ).toMatchObject({
     hasPassword: false,
     expired: true,
   });
   expectError(await samePublicAnswer("POST", url, other, { ...submitted, revision }), 410, "link_expired");
-  expect(ok(await anon.request("DELETE", management, source, other))).toEqual({ ok: true });
+  expect(ok(await anon.request("DELETE", management, source, writeHeaders(other)))).toEqual({ ok: true });
   expectError(await samePublicAnswer("GET", url, other), 404, "not_found");
 });
 
@@ -168,7 +175,7 @@ it("sends and withdraws a page invitation with the web mailer, page binding and 
   const auth = await device();
   sender.mockClear();
   const routes = pagePath(page);
-  const invited = ok(await anon.post(routes + "/guests", { email: "new@example.com", role: "commenter" }, auth));
+  const invited = ok(await anon.post(routes + "/guests", { email: "new@example.com", role: "commenter" }, writeHeaders(auth)));
   expect(invited).toEqual({
     shared: false,
     invitation: { id: expect.any(String), email: "new@example.com", role: "commenter", expiresAt: expect.any(String) },
@@ -182,10 +189,10 @@ it("sends and withdraws a page invitation with the web mailer, page binding and 
   expect(invitations).toHaveLength(1);
   expect(ok(await anon.request("GET", routes + "/shares", undefined, auth)).pendingGuests).toEqual([invited.invitation]);
   const wrongPage = pagePath(otherPage) + "/guests/" + invited.invitation.id;
-  expect(ok(await anon.request("DELETE", wrongPage, undefined, auth))).toEqual({ ok: true });
+  expect(ok(await anon.request("DELETE", wrongPage, undefined, writeHeaders(auth)))).toEqual({ ok: true });
   expect((await anon.get(invitationPath)).statusCode).toBe(200);
   const withdrawal = routes + "/guests/" + invited.invitation.id;
-  expect(ok(await anon.request("DELETE", withdrawal, undefined, auth))).toEqual({ ok: true });
+  expect(ok(await anon.request("DELETE", withdrawal, undefined, writeHeaders(auth)))).toEqual({ ok: true });
   expectError(await anon.get(invitationPath), 404, "invalid_invitation");
   expect(ok(await anon.request("GET", routes + "/shares", undefined, auth)).pendingGuests).toEqual([]);
   const audit = app.db.select().from(auditEvents).all();
@@ -202,7 +209,7 @@ it.each(["member", "administrator", "owner"] as const)("redeems a guest invitati
   const inviter = role === "owner" ? owner : role === "administrator" ? admin : await catalogMember(app, admin, "Inviter");
   const inviterId = await inviter.id();
   if (role !== "owner") ok(await owner.put(pagePath(page) + "/shares", { userId: inviterId, role: "full" }));
-  const invite = ok(await anon.post(pagePath(page) + "/guests", { email: invitee.email, role: "editor" }, await device(inviter)));
+  const invite = ok(await anon.post(pagePath(page) + "/guests", { email: invitee.email, role: "editor" }, writeHeaders(await device(inviter))));
   const path = "/api/invitations/" + invite.url.split("/invite/")[1];
   const guest = new Client(app);
   const { user } = ok(await guest.post(path + "/accept", invitee));
@@ -224,7 +231,7 @@ it.each(["member", "administrator"] as const)("removes an invitation when its %s
   ok(await owner.put(pagePath(page) + "/shares", { userId: inviterId, role: "full" }));
   const payload = { email: invitee.email, role: "editor" };
   const route = pagePath(page) + "/guests";
-  const invite = ok(await (role === "member" ? anon.post(route, payload, await device(inviter)) : inviter.post(route, payload)));
+  const invite = ok(await (role === "member" ? anon.post(route, payload, writeHeaders(await device(inviter))) : inviter.post(route, payload)));
   ok(await owner.delete(pagePath(page) + "/shares/" + inviterId));
   const path = "/api/invitations/" + invite.url.split("/invite/")[1];
   const guest = new Client(app);
@@ -277,13 +284,13 @@ it.each(["member", "group", "guest"] as const)("sends new grants and removals to
 
   if (kind === "group") {
     ok(await admin.put(`/api/admin/groups/${group}/members`, { userId: recipient }));
-    ok(await anon.request("PUT", parent + "/group-shares", { groupId: group, role: "commenter" }, writer));
+    ok(await anon.request("PUT", parent + "/group-shares", { groupId: group, role: "commenter" }, writeHeaders(writer)));
   } else if (kind === "guest") {
-    expectError(await anon.request("PUT", parent + "/shares", { userId: recipient, role: "full" }, writer), 400, "guest_role");
+    expectError(await anon.request("PUT", parent + "/shares", { userId: recipient, role: "full" }, writeHeaders(writer)), 400, "guest_role");
     app.db.update(users).set({ emailVerified: true }).where(eq(users.id, recipient)).run();
-    expect(ok(await anon.post(parent + "/guests", { email: "guest@example.com", role: "commenter" }, writer))).toEqual({ shared: true });
+    expect(ok(await anon.post(parent + "/guests", { email: "guest@example.com", role: "commenter" }, writeHeaders(writer)))).toEqual({ shared: true });
   } else {
-    ok(await anon.request("PUT", parent + "/shares", { userId: recipient, role: "commenter" }, writer));
+    ok(await anon.request("PUT", parent + "/shares", { userId: recipient, role: "commenter" }, writeHeaders(writer)));
   }
 
   for (const [index, added] of (await changes()).entries()) {
@@ -298,7 +305,7 @@ it.each(["member", "group", "guest"] as const)("sends new grants and removals to
     bases[index] = added;
   }
   const removal = kind === "group" ? `group-shares/${group}` : `shares/${recipient}`;
-  ok(await anon.request("DELETE", parent + "/" + removal, undefined, writer));
+  ok(await anon.request("DELETE", parent + "/" + removal, undefined, writeHeaders(writer)));
   for (const [index, gone] of (await changes()).entries()) {
     expect(gone.changes[0]?.type).toBe("remove");
     expect(retake(gone.entries)).toEqual([]);
@@ -437,7 +444,7 @@ it("checks the device again inside the form write after hashing the password", a
   const auth = await device();
   const { session } = ok(await anon.request("GET", PATH + "/current", undefined, auth));
   const stage = pauseProtectionUpdate();
-  const pending = anon.request("PUT", "/api/buttons/public-link", { pageId: page, ...formSource, publish, password: "will-not-commit" }, auth);
+  const pending = anon.request("PUT", "/api/buttons/public-link", { pageId: page, ...formSource, publish, password: "will-not-commit" }, writeHeaders(auth));
   await stage.started;
   try {
     expect((await anon.request("DELETE", PATH + "/" + session.id, undefined, auth)).statusCode).toBe(204);
@@ -454,7 +461,7 @@ it.each(["browser", "device"] as const)("refuses a %s form publish if the editor
   const id = await editor.id();
   ok(await admin.put(pagePath(page) + "/shares", { userId: id, role: "editor" }));
   ok(await admin.put(pagePath(databaseId) + "/shares", { userId: id, role: "editor" }));
-  const headers = channel === "device" ? await device(editor) : { cookie: editor.cookie };
+  const headers = channel === "device" ? writeHeaders(await device(editor)) : { cookie: editor.cookie };
   const stage = pauseProtectionUpdate();
   const pending = anon.request("PUT", "/api/buttons/public-link", { pageId: page, ...formSource, publish, password: "will-not-commit" }, headers);
   await stage.started;
@@ -495,7 +502,7 @@ it("checks the live full grant again inside the page link write after password h
   ok(await admin.put(pagePath(page) + "/shares", { userId: id, role: "full" }));
   const auth = await device(editor);
   const stage = pauseProtectionUpdate();
-  const pending = anon.request("PUT", pagePath(page) + "/public-link", { password: "will-not-commit" }, auth);
+  const pending = anon.request("PUT", pagePath(page) + "/public-link", { password: "will-not-commit" }, writeHeaders(auth));
   await stage.started;
   try {
     ok(await admin.delete(pagePath(page) + "/shares/" + id));
@@ -515,7 +522,7 @@ it("rolls the mobile grant back if its atomic audit cannot be saved", async () =
     BEGIN SELECT RAISE(ABORT, 'fixture audit failure'); END;
   `);
   const body = { userId: await receiver.id(), role: "viewer" };
-  expectError(await anon.request("PUT", pagePath(page) + "/shares", body, auth), 500, "internal");
+  expectError(await anon.request("PUT", pagePath(page) + "/shares", body, writeHeaders(auth)), 500, "internal");
   expect(app.db.select().from(pagePermissions).where(eq(pagePermissions.pageId, page)).all()).toEqual([]);
   expect(ok(await admin.put(pagePath(page) + "/shares", body))).toEqual({ ok: true });
 });
@@ -524,11 +531,15 @@ it("applies request size, invite IP and device session limits with typed mobile 
   const page = await newPage("Limits");
   const auth = await device();
   const second = await device();
-  expectError(await anon.request("PUT", pagePath(page) + "/public-link", { password: "x".repeat(5 * 1024 * 1024) }, auth), 413, "payload_too_large");
+  expectError(
+    await anon.request("PUT", pagePath(page) + "/public-link", { password: "x".repeat(5 * 1024 * 1024) }, writeHeaders(auth)),
+    413,
+    "payload_too_large",
+  );
   for (let i = 0; i < 20; i++) {
-    ok(await anon.post(pagePath(page) + "/guests", { email: "waiting@example.com", role: "viewer" }, auth));
+    ok(await anon.post(pagePath(page) + "/guests", { email: "waiting@example.com", role: "viewer" }, writeHeaders(auth)));
   }
-  const blockedInvite = await anon.post(pagePath(page) + "/guests", { email: "waiting@example.com", role: "viewer" }, auth);
+  const blockedInvite = await anon.post(pagePath(page) + "/guests", { email: "waiting@example.com", role: "viewer" }, writeHeaders(auth));
   expectError(blockedInvite, 429, "too_many_requests");
   expect(Number(blockedInvite.headers["retry-after"])).toBeGreaterThan(0);
   expectError(await admin.post(pagePath(page) + "/guests", { email: "waiting@example.com", role: "viewer" }), 429, "request_error");
