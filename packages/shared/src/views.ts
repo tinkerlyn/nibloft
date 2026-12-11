@@ -157,6 +157,25 @@ const TEXT_TYPES: readonly PropertyType[] = ["title", "text", "url", "email", "p
 const NUMBER_TYPES: readonly PropertyType[] = ["number", "currency", "percent"];
 const DATE_TYPES: readonly PropertyType[] = ["date", "created_time", "last_edited_time"];
 
+const isRelativeDate = (value: unknown) => (RELATIVE_DATES as readonly unknown[]).includes(value);
+const isDay = (value: unknown) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+/** A filter with another condition, keeping what still makes sense of its value. */
+export function withFilterOperator(f: ViewFilter, kind: FilterKind, operator: FilterOperator): ViewFilter {
+  if (VALUELESS_OPERATORS.includes(operator)) return { ...f, operator, value: null };
+  if (kind !== "date") return { ...f, operator, value: VALUELESS_OPERATORS.includes(f.operator) ? null : f.value };
+  if (operator === "within") return { ...f, operator, value: parseRelativePeriod(f.value) ? f.value : "this:week" };
+  if (operator === "between") {
+    if (f.operator === "between") return { ...f, operator };
+    return { ...f, operator, value: isDay(f.value) ? `${f.value}/` : null };
+  }
+  if (f.operator === "between") {
+    const start = typeof f.value === "string" ? f.value.split("/")[0] : undefined;
+    return { ...f, operator, value: start || "today" };
+  }
+  return { ...f, operator, value: isDay(f.value) || isRelativeDate(f.value) ? f.value : "today" };
+}
+
 export function filterKind(prop: DatabaseProperty, ctx: Pick<ViewContext, "rows">): FilterKind {
   const t = prop.type;
   if (TEXT_TYPES.includes(t)) return "text";
@@ -556,6 +575,11 @@ export function applyView(ctx: ViewContext, config: ViewOrderConfig, now = new D
     .map((row) => ({ row, keys: pipeline.keys(row) }))
     .sort((a, b) => pipeline.compare(a.keys, b.keys))
     .map(({ row }) => row);
+}
+
+/** Types offered by the view's sort editor. */
+export function canSortBy(type: PropertyType): boolean {
+  return type !== "file" && type !== "button";
 }
 
 /** Types a view can be grouped by. */

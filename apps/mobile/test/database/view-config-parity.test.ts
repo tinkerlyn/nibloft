@@ -1,0 +1,162 @@
+import { expect, it } from "vitest";
+import { ViewLayout, type Fact } from "../../src/database/model/layout";
+import { makeLayout } from "../../src/database/table/window";
+import {
+  applyView,
+  calcFunctionsFor,
+  computeCalc,
+  FILTER_OPERATORS_BY_KIND,
+  groupRows,
+  PAGE_TYPE_FILTER_ID,
+  VALUELESS_OPERATORS,
+  type CellValue,
+  type FilterKind,
+  type ViewConfig,
+  type ViewContext,
+  type ViewFilter,
+} from "../../src/reuse/database";
+import { at, property, row } from "./fixture";
+
+const options = {
+  options: [
+    { id: "red", name: "Red", color: "red" as const },
+    { id: "blue", name: "Blue", color: "blue" as const },
+  ],
+};
+const columns = {
+  text: property("text", "text"),
+  number: property("number", "number"),
+  date: property("date", "date"),
+  select: property("select", "select", "Select", options),
+  multi_select: property("tags", "multi_select", "Tags", options),
+  people: property("people", "person"),
+  list: property("file", "file"),
+  checkbox: property("checkbox", "checkbox"),
+};
+const properties = Object.values(columns);
+const fixtures: { pageType: string; cells: CellValue[] }[] = [
+  { pageType: "document", cells: ["Élan", 3, { start: "2026-03-29" }, "red", ["blue", "red"], ["ada"], [{ id: "file-1", name: "Scan.pdf" }], true] },
+  { pageType: "notebook", cells: ["Alpine", 4, { start: "2026-03-31" }, "blue", ["blue"], ["ada", "ben"], [{ id: "file-2", name: "Other.pdf" }], false] },
+  { pageType: "notebook", cells: ["Élan", 2, { start: "2026-03-24" }, "red", ["red"], ["ben"], [], true] },
+  { pageType: "whiteboard", cells: [null, null, null, null, [], [], null, null] },
+  { pageType: "document", cells: ["Other", 3, { start: "2026-03-28" }, "red", ["red"], ["ben"], [], false] },
+];
+const ctx: ViewContext = {
+  rows: fixtures.map(({ pageType, cells }, index) => ({
+    ...row("row-" + index, null, Object.fromEntries(properties.map(({ id }, i) => [id, cells[i]!]))).row,
+    pageType,
+  })),
+  properties,
+  people: { ada: "Ada", ben: "Ben" },
+  related: {},
+  rollupTargets: {},
+  locale: "en",
+  timeZone: "Europe/Amsterdam",
+  weekStartsOn: 1,
+  me: "ada",
+};
+const now = at + 60 * 60 * 1000;
+const ids = ctx.rows.map(({ id }) => id);
+const facts = new Map<string, Fact>(ctx.rows.map((row) => [row.id, { row, partial: new Set<string>() }]));
+function device(config: ViewConfig) {
+  const view = new ViewLayout({ id: "view", type: "table", name: "Table", position: 0, config });
+  view.update(ctx, ids, facts, new Set(ids), now, true);
+  const layout = view.materialize(ctx, facts, new Set());
+  return { layout, rows: (group?: string) => view.window(layout, 0, ids.length, group).map(({ id }) => id) };
+}
+const inputs: Record<FilterKind, ViewFilter["value"]> = {
+  text: "elan",
+  number: 3,
+  date: "today",
+  select: "red",
+  multi_select: "red",
+  people: "me",
+  list: "scan",
+  checkbox: null,
+  page_type: "notebook",
+};
+const filters = Object.entries(FILTER_OPERATORS_BY_KIND).flatMap(([name, operators]) => {
+  const kind = name as FilterKind;
+  const propertyId = kind === "page_type" ? PAGE_TYPE_FILTER_ID : columns[kind].id;
+  return operators.map((operator) => ({
+    kind,
+    operator,
+    propertyId,
+    value: VALUELESS_OPERATORS.includes(operator)
+      ? null
+      : operator === "between"
+        ? "2026-03-29/2026-03-30"
+        : operator === "within"
+          ? "this:week"
+          : inputs[kind],
+  }));
+});
+it.each(filters)("matches the browser's $kind $operator filter", ({ propertyId, operator, value }) => {
+  const config: ViewConfig = { filters: [{ propertyId, operator, value }] };
+  expect(device(config).rows()).toEqual(applyView(ctx, config, new Date(now)).map(({ id }) => id));
+});
+
+it.each(["and", "or"] as const)("combines simple filters, %s rules, and ordered sorts as the browser does", (filterMode) => {
+  const config: ViewConfig = {
+    simpleFilters: [{ propertyId: columns.select.id, operator: "is", value: "red" }],
+    filters: [
+      { propertyId: columns.number.id, operator: "gte", value: 3 },
+      { propertyId: columns.text.id, operator: "contains", value: "elan" },
+    ],
+    filterMode,
+    sorts: [
+      { propertyId: columns.number.id, direction: "desc" },
+      { propertyId: columns.text.id, direction: "asc" },
+    ],
+  };
+  expect(device(config).rows()).toEqual(applyView(ctx, config, new Date(now)).map(({ id }) => id));
+});
+
+it.each(properties.filter(({ type }) => type !== "file"))("matches browser groups and grouped totals for $type", (prop) => {
+  const config: ViewConfig = { groupBy: prop.id, groupOrder: ["blue", "red"], calculations: { number: "sum" } };
+  const expected = groupRows(prop, ctx.rows, ctx, config.groupOrder).filter(({ rows }) => rows.length > 0);
+  const result = device(config);
+  expect(result.layout.groups).toEqual(expected.map(({ key, label, rows }) => ({ key, label, count: rows.length })));
+  for (const { key, rows } of expected) {
+    expect(result.rows(key)).toEqual(rows.map(({ id }) => id));
+    expect(result.layout.groupSummaries?.[key]?.number?.value).toEqual(
+      computeCalc(
+        "sum",
+        rows.map(({ values }) => values.number ?? null),
+        "number",
+      ),
+    );
+  }
+});
+
+const summaries = properties.flatMap(({ id, type }) => calcFunctionsFor(type).map((fn) => ({ id, type, fn })));
+it.each(summaries)("matches the browser's $fn summary for $type", ({ id, type, fn }) => {
+  const config: ViewConfig = { calculations: { [id]: fn }, filters: [{ propertyId: columns.number.id, operator: "is_not_empty" }] };
+  const rows = applyView(ctx, config, new Date(now));
+  expect(device(config).layout.summaries[id]).toEqual({
+    partial: false,
+    value: computeCalc(
+      fn,
+      rows.map(({ values }) => values[id] ?? null),
+      type,
+    ),
+  });
+});
+
+it("places grouped table summaries after each visible group's rows", () => {
+  const config: ViewConfig = { groupBy: "select", calculations: { number: "sum" } };
+  const { layout } = device(config);
+  const window = makeLayout(
+    {
+      view: { id: "table", type: "table", name: "Table", position: 0, config },
+      count: layout.count,
+      groups: layout.groups,
+      summaries: layout.summaries,
+      groupSummaries: layout.groupSummaries,
+    },
+    new Map([["blue", true]]),
+  );
+  expect(window.slotAt(4)).toEqual({ kind: "summary", group: "red" });
+  expect(window.slotAt(5)).toMatchObject({ kind: "group", group: { key: "blue" }, folded: true });
+  expect(window.slotAt(8)).toEqual({ kind: "summary", group: "" });
+});

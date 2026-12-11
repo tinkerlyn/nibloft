@@ -1,3 +1,4 @@
+import { viewCommandSql } from "../view-config/command";
 import type { Task, WriteTransaction } from "../../storage";
 
 const selectTable = { table: "database_selections" };
@@ -27,12 +28,13 @@ export function* clearDatabaseProjections(tx: WriteTransaction): Task<void> {
 /** A grant reset carries no affected IDs. Clear every potentially exposed projection and receipt. */
 export function* revokeDatabaseGrants(tx: WriteTransaction): Task<void> {
   yield* clearDatabaseProjections(tx);
-  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE ${commands} AND state = 'applied'`);
+  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE (${commands} OR ${viewCommandSql}) AND state = 'applied'`);
   yield* tx.run(
     { table: "sync_outbox" },
     `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, review_values = '{}',
-         base_values = CASE WHEN state IN ('queued', 'sent') THEN base_values ELSE '{}' END
-     WHERE ${commands}`,
+         base_values = CASE WHEN state IN ('queued', 'sent') THEN base_values ELSE '{}' END,
+         effect = json_replace(effect, '$.view.created.config', json('{}'))
+     WHERE ${commands} OR ${viewCommandSql}`,
   );
 }
 
@@ -44,14 +46,13 @@ export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptK
     [pageId, pageId, pageId, pageId, pageId],
   );
   for (const { key } of matches) if (key !== exceptKey) yield* clearSelection(tx, key);
-  yield* tx.run({ table: "sync_outbox", key: pageId }, `DELETE FROM sync_outbox WHERE state = 'applied' AND ${commands} AND (${ROW} = ? OR ${DB} = ?)`, [
-    pageId,
-    pageId,
-  ]);
+  const affectsView = `(${viewCommandSql} AND (${DB} = ? OR json_extract(command, '$.payload.owner.pageId') = ?))`;
+  yield* tx.run({ table: "sync_outbox", key: pageId }, `DELETE FROM sync_outbox WHERE state = 'applied' AND ((${commands} AND (${ROW} = ? OR ${DB} = ?)) OR ${affectsView})`, [pageId, pageId, pageId, pageId]);
   yield* tx.run(
     { table: "sync_outbox", key: pageId },
-    `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}'
-     WHERE ${commands} AND (${ROW} = ? OR ${DB} = ?)`,
-    [pageId, pageId],
+    `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}',
+       effect = json_replace(effect, '$.view.created.config', json('{}'))
+     WHERE (${commands} AND (${ROW} = ? OR ${DB} = ?)) OR ${affectsView}`,
+    [pageId, pageId, pageId, pageId],
   );
 }

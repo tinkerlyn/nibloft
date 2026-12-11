@@ -56,12 +56,13 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
               <ScrollView horizontal contentContainerStyle={[styles.summary, { backgroundColor: colors.fillSecondary[scheme] }]}>
                 {properties.map((prop) => {
                   const summary = info.summaries[prop.id];
-                  if (!summary?.value) return null;
-                  const value = formatCalc(summary.value, info.rollupTargets[prop.id] ?? prop, format);
+                  const fn = info.view?.config.calculations?.[prop.id];
+                  if (!summary || !fn) return null;
+                  const value = summary.value ? formatCalc(summary.value, info.rollupTargets[prop.id] ?? prop, format) : "—";
                   return (
                     <Text key={prop.id} style={secondary} accessibilityHint={summary.partial ? t("mobileDatabase.partial") : undefined}>
                       {prop.name} {summary.partial ? "≈ " : ""}
-                      {value}
+                      {t(`calc.short.${fn}`)} {value}
                     </Text>
                   );
                 })}

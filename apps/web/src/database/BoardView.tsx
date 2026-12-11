@@ -14,10 +14,10 @@ import {
   type DatabaseViewInfo,
   type RowGroup,
   type ViewContext,
+  orderedColumns,
 } from "@nibloft/shared";
 import { Cell } from "./Cell";
 import { OptionChip } from "./OptionPicker";
-import { orderedColumns } from "./DatabaseTable";
 import type { useDatabaseActions } from "./hooks";
 import { t } from "@nibloft/shared";
 import { RowTitle } from "../lib/icons";

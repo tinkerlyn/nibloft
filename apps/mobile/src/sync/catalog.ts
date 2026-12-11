@@ -1,3 +1,4 @@
+import { viewCommandSql } from "../database/view-config/command";
 import { clearDatabaseProjections, purgeDatabasePage, revokeDatabaseGrants } from "../database/model/purge";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { finishSearchPurges, indexCatalogTitle, refreshLinkedDocuments, removeEntries } from "../search/indexing";
@@ -170,8 +171,9 @@ export async function replaceCatalog(
 }
 
 function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
-  // Row commands do not update this stream. Their receipt belongs to the database projection, and a personal command's to its own stream.
-  const other = "(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR json_extract(effect, '$.personal.pageId') IS NOT NULL)";
+  // Database and personal receipts are covered by their own projections.
+  const other = `(json_extract(command, '$.type') IN ('row.create', 'row.setCells') OR ${viewCommandSql}
+    OR json_extract(effect, '$.personal.pageId') IS NOT NULL)`;
   yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE state = 'applied' AND NOT ${other}`);
   yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND NOT ${other}`);
 }

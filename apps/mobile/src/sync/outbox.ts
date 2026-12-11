@@ -1,3 +1,4 @@
+import { isViewCommand, viewCommandSql, viewScopeKey, viewScopeSql } from "../database/view-config/command";
 import { hasUnsentTrashDocument } from "../page-actions/trashGuard";
 import { saveLifecycleReceipt } from "../page-actions/revisions";
 import { isSidebarCommand } from "../page-actions/commands";
@@ -17,6 +18,7 @@ import {
   MOBILE_COMMAND_RETENTION_MS,
   MOBILE_COMMAND_REORDER_IDS_MAX,
   mobileCommandSchema,
+  mobileDatabaseCommandSchema,
   mobileSidebarCommandSchema,
   type MobileCatalogEntry,
   type MobileCommandOutcome,
@@ -65,6 +67,7 @@ const pending = (entry: Entry) => entry.state === "queued" || entry.state === "s
 const change = { table: "sync_outbox" };
 
 function outboxChange(command: JournalCommand) {
+  if (isViewCommand(command)) return { ...change, key: JSON.stringify(["database-view", viewScopeKey(command.payload)]) };
   if (command.type === "row.create" || command.type === "row.setCells") {
     const { databaseId, id, values } = command.payload;
     return { ...change, key: JSON.stringify(["database-row", databaseId, id, command.type === "row.create" ? null : Object.keys(values)]) };
@@ -90,7 +93,7 @@ export function decodeOutbox(rows: EntryRow[]): Entry[] {
   }));
 }
 
-const unsent = "state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR json_extract(command, '$.type') = 'comment.edit'))";
+const unsent = "state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete')))";
 export const notSentFilter = "state = 'not_sent' OR (state = 'sent' AND reason = 'clock_skew')";
 
 export const pendingSyncWork = {
@@ -213,7 +216,7 @@ export function* enqueueIn(
   effect: LocalEffect,
   context?: CommandContext | RevisionObservation,
   supersedes?: string,
-  guard?: (tx: WriteTransaction) => Task<void>,
+  guard?: (tx: WriteTransaction) => Task<void> | void,
 ): Task<string> {
   const candidate = { ...draft, id: newCommandId(services) };
   const command = isTimerCommand(candidate)
@@ -222,12 +225,15 @@ export function* enqueueIn(
       ? mobilePersonalCommandSchema.parse(candidate)
       : isSidebarCommand(candidate)
         ? mobileSidebarCommandSchema.parse(candidate)
-        : mobileCommandSchema.parse(candidate);
+        : isViewCommand(candidate)
+          ? mobileDatabaseCommandSchema.parse(candidate) as typeof candidate
+          : mobileCommandSchema.parse(candidate);
   if (isPersonalCommand(command) && (!(isDiscussionCommand(command) || isInboxCommand(command) || command.type === "task.check") || !effect.personal?.pageId)) {
     throw new Error("The personal command needs a supported local scope.");
   }
   const serializedEffect = JSON.stringify({
     ...effect,
+    view: effect.view?.created && { created: effect.view.created },
     rowBase: effect.rowBase && { createdAt: effect.rowBase.createdAt, updatedAt: effect.rowBase.updatedAt },
   });
   if (effect.create && (!creation(command) || effect.create.id !== targetId(command))) throw new Error("The new frame must match its command.");
@@ -239,7 +245,8 @@ export function* enqueueIn(
   }
 
   yield* assertEditable(tx);
-  if (guard) yield* guard(tx);
+  const guarded = guard?.(tx);
+  if (guarded) yield* guarded;
   const catalog = yield* readCatalogState(tx);
   if (!catalog || (catalog.reset && isSidebarCommand(command))) throw new Error("Refresh the account before editing.");
   const {
@@ -250,17 +257,21 @@ export function* enqueueIn(
     throw new Error("The edit base belongs to a different sync session.");
   }
   if (batchBytes(incarnation, [command]) > maxPayload) throw new RangeError("The command exceeds the server's request limit.");
+  const placement = isViewCommand(command) ? viewScopeKey(command.payload) : null;
   for (const id of dependencyIds) {
+    // A view edit may wait behind a still-outstanding edit from the previous sign-in
+    // in the same placement. The planner must rebind that prerequisite before sending.
     const [dependency] = yield* tx.all(
-      `SELECT id FROM sync_outbox WHERE id = ? AND state <> 'not_sent' AND generation = ? AND session = ?
+      `SELECT id FROM sync_outbox WHERE id = ? AND state <> 'not_sent' AND generation = ?
+         AND (session = ? OR (state IN ('queued', 'sent') AND ${viewCommandSql} AND ${viewScopeSql} = ?))
          UNION ALL SELECT id FROM sync_command_proofs WHERE id = ? AND generation = ? AND session = ?`,
-      [id, incarnation, session, id, incarnation, session],
+      [id, incarnation, session, placement, id, incarnation, session],
     );
     if (!dependency) throw new Error("The prerequisite must be queued or confirmed in this sync session.");
   }
   if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
   const observation = context && "target" in context ? context.target : undefined;
-  const base: FieldValues = { ...effect.rowBase?.values };
+  const base: FieldValues = { ...effect.rowBase?.values, ...effect.view?.original };
   if (effect.personal?.awaitBody !== undefined) base.body = effect.personal.awaitBody;
   for (const [field, reference] of Object.entries(command.base)) {
     if (typeof reference !== "string") continue;
@@ -357,6 +368,12 @@ async function canReplay(
       if (destination !== sourceSpace && (!workspace(sourceSpace) || !workspace(destination))) return false;
       const parent = parentId && page(parentId);
       return parentId ? editor(parentId) && (!parent || parent.workspaceId === destination) : workspace(destination);
+    }
+    case "view.create":
+    case "view.update":
+    case "view.delete": {
+      const { databaseId, owner } = command.payload;
+      return owner ? !!page(databaseId) && !!page(owner.pageId) && (editor(databaseId) || editor(owner.pageId)) : editor(databaseId);
     }
     case "row.create":
       return editor(command.payload.databaseId);
@@ -548,9 +565,14 @@ export async function planBatch(
     // A pull may remove the source or a cached prerequisite before a lost reply is retried.
     // The device server looks up a receipt before checking current page access.
     const sidebar = isSidebarCommand(command);
-    const uncertain = sidebar && sameContext(entry, context) && entry.state === "sent" && !entry.receipt ? entry.wire_command : null;
+    const view = isViewCommand(command);
+    const uncertain = (sidebar || view) && sameContext(entry, context) && entry.state === "sent" && !entry.receipt ? entry.wire_command : null;
     if (sidebar && services.transport?.supportsSidebarCommands?.() !== true) {
       rejected.set(id, uncertain ? "sidebar_delivery_unconfirmed" : "sidebar_commands_unavailable");
+      continue;
+    }
+    if (view && services.transport?.supportsViewCommands?.() !== true) {
+      rejected.set(id, uncertain ? "delivery_unconfirmed_after_reset" : "view_commands_unavailable");
       continue;
     }
     const knownUnapplied =
@@ -565,7 +587,13 @@ export async function planBatch(
         : command.dependsOn;
     if (
       dependencies.some(
-        (dependency) => !proofs.has(dependency) && (!byId.has(dependency) || byId.get(dependency)?.state === "not_sent" || rejected.has(dependency)),
+        (dependency) => {
+          const prerequisite = byId.get(dependency);
+          return !proofs.has(dependency) && (
+            !prerequisite || prerequisite.state === "not_sent" || rejected.has(dependency) ||
+            (view && prerequisite.state === "applied")
+          );
+        },
       )
     ) {
       rejected.set(id, "dependency_failed");
@@ -599,9 +627,9 @@ export async function planBatch(
       !Object.values(command.base).some((base) => typeof base === "string") &&
       (rebindComment ||
         timerCanRebind ||
-        creation(command) ||
+        creation(command) || command.type === "view.create" ||
         (command.type === "comment.reply" && entry.generation === context.generation) ||
-        (knownUnapplied && dependencies.length > 0 && (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells")));
+        (knownUnapplied && dependencies.length > 0 && (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view)));
     if (isDiscussionCommand(command)) {
       const pageId = entry.effect.personal?.pageId;
       const frame = pageId ? frames.get("page:" + pageId) : undefined;
@@ -616,7 +644,7 @@ export async function planBatch(
         rejected.set(id, "comment_not_cached");
         continue;
       }
-    } else if (!(await canReplay(entry, frames, creates, probeRow))) {
+    } else if (!uncertain && !(await canReplay(entry, frames, creates, probeRow))) {
       rejected.set(id, "access_changed");
       continue;
     }
@@ -677,7 +705,14 @@ export async function planBatch(
     } else if (lineageChanged && !safeToRebind && !recoverTimer) {
       const comparison = compareEdit(command, entry.base_values, {});
       const fields = Object.keys(comparison);
-      const target = fields.length && (!isPersonalCommand(command) || entry.generation === context.generation) ? await observeTarget(entry) : undefined;
+      let target: MobileCommandTarget | undefined;
+      try {
+        if (fields.length && (!isPersonalCommand(command) || entry.generation === context.generation)) target = await observeTarget(entry);
+      } catch (error) {
+        if (!(view && error instanceof ConnectionError && error.code === "locked")) throw error;
+        rejected.set(id, "locked");
+        continue;
+      }
       const values = fieldValues(target);
       if (target) observed.set(id, values);
       const newSession = entry.generation === context.generation && entry.session !== context.session;
@@ -765,6 +800,10 @@ export async function planBatch(
           command: { ...command, base: { ...command.base, ...Object.fromEntries(fields.map((field) => [field, target.fields[field]!.revision])) } },
         };
       }
+    }
+    if (view && !uncertain && Object.keys(editedValues(command, entry.base_values)).some((field) => !Object.hasOwn(rebased.command.base, field))) {
+      rejected.set(id, "edit_base_requires_review");
+      continue;
     }
     const timestamp = commandTime(entry.wire_command?.id ?? id);
     if (timestamp <= now - MOBILE_COMMAND_RETENTION_MS) {
@@ -868,7 +907,7 @@ export async function planBatch(
 }
 
 function adoptedCreate(dispatch: Dispatch, outcome: MobileCommandOutcome) {
-  return creation(dispatch.command) &&
+  return (creation(dispatch.command) || dispatch.command.type === "view.create") &&
     outcome.outcome === "refused" &&
     outcome.reason === "already_created" &&
     outcome.current.id === targetId(dispatch.command)
@@ -985,7 +1024,11 @@ export async function acknowledge(
           context.session,
           typeof commentId === "string" ? commentId : targetId(dispatch.command),
           scope,
-          adopted ? JSON.stringify(Object.fromEntries(Object.entries(adopted.fields).map(([field, value]) => [field, value.revision]))) : null,
+          // A recovered database create can supply its original field proofs on the server.
+          // Replacing references with current revisions would bypass intervening browser changes.
+          adopted && dispatch.command.type !== "view.create"
+            ? JSON.stringify(Object.fromEntries(Object.entries(adopted.fields).map(([field, value]) => [field, value.revision])))
+            : null,
           commandTime(outcome.id) + MOBILE_COMMAND_RETENTION_MS,
         ]);
       }

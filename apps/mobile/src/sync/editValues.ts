@@ -1,3 +1,4 @@
+import { isViewCommand, viewIntent } from "../database/view-config/command";
 import type { MobileCatalogEntry, MobileCommandTarget } from "../reuse/contracts";
 import type { JournalCommand } from "./types";
 
@@ -25,6 +26,7 @@ export function fieldValues(target?: Pick<MobileCommandTarget, "fields">): Field
 }
 
 export function editedValues(command: JournalCommand, base: FieldValues): FieldValues {
+  if (isViewCommand(command)) return viewIntent(command);
   switch (command.type) {
     case "task.check":
       return { checked: command.payload.checked };

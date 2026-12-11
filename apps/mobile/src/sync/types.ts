@@ -1,3 +1,5 @@
+import type { ViewCommand, ViewTarget } from "../database/view-config/command";
+import type { DatabaseViewInfo } from "../reuse/database";
 import type { RequestOptions } from "../connection/client";
 import type { PersonalTransport } from "./personal/wire";
 import type { TimerCommand, TimerEffect } from "../plugins/timer/core/wire";
@@ -27,7 +29,7 @@ export type ChangesRequest = {
   baseline?: string;
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
-export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePersonalCommand;
+export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePersonalCommand | ViewCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
 export type RevisionObservation = CommandContext & { target: Pick<MobileCommandTarget, "id" | "fields">; editVersion?: number };
@@ -35,6 +37,8 @@ export type LocalEffect = {
   /** Identity observed at the tap, plus any immutable attempt a later tap follows. */
   task?: { date: string | null; repeat: string | null; after?: string };
   timer?: TimerEffect;
+  /** Optimistic view values and the original fields for journal review. */
+  view?: { created?: DatabaseViewInfo; original?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
   /** Database projection values to check before obtaining signed row revisions. */
   rowBase?: { createdAt: number; updatedAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
   /** JSON field values owned by this command, using the server's target and field names. */
@@ -77,7 +81,7 @@ export interface SyncTransport {
   snapshot(cursor?: string, session?: string, sidebarVersion?: 2): Promise<MobileCatalogSnapshot>;
   changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
   commands(
-    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand)[] },
+    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | ViewCommand)[] },
     session?: string,
   ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarCommands?(
@@ -88,6 +92,8 @@ export interface SyncTransport {
   timerCommand?(input: { incarnation: string; command: TimerCommand }, session: string): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarProjection?(): boolean;
   supportsSidebarCommands?(): boolean;
+  supportsViewCommands?(): boolean;
+  viewRevisions?(target: ViewTarget, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   catalogRevisions?(ids: string[], session: string): Promise<ReturnType<typeof mobileCatalogRevisionsSchema.parse>>;
   trash?(cursor: MobileCatalogTrashPage["cursor"], session: string): Promise<MobileCatalogTrashPage>;
   revisions(id: string, session?: string, field?: "lifecycle" | "location"): Promise<MobileCommandTarget & { incarnation: string }>;

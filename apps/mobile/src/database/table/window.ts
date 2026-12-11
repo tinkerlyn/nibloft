@@ -4,11 +4,11 @@ type ModelView = ReturnType<DatabaseModel["openView"]>;
 export type ViewReader = Pick<ModelView, "read" | "readRowWindow" | "subscribe"> & Partial<Pick<ModelView, "indexOf">>;
 export type Range = { start: number; end: number };
 export type RowSlot = { kind: "row"; offset: number; group?: string };
-type Supplement = { kind: "group"; group: ViewInfo["groups"][number]; folded: boolean } | { kind: "summary" };
+type Supplement = { kind: "group"; group: ViewInfo["groups"][number]; folded: boolean } | { kind: "summary"; group?: string };
 type Segment = { start: number; end: number; group?: string; supplement?: Supplement };
 export type Slot = RowSlot | Supplement;
 
-export function makeLayout(info: ViewInfo, groupFolds: ReadonlyMap<string, boolean>) {
+export function makeLayout(info: Pick<ViewInfo, "view" | "count" | "groups" | "summaries" | "groupSummaries">, groupFolds: ReadonlyMap<string, boolean>) {
   const segments: Segment[] = [];
   let count = 0;
   function add(length: number, group?: string, supplement?: Supplement) {
@@ -20,10 +20,13 @@ export function makeLayout(info: ViewInfo, groupFolds: ReadonlyMap<string, boole
     for (const group of info.groups) {
       const folded = groupFolds.get(group.key) ?? info.view?.config.collapsedGroups?.includes(group.key) === true;
       add(1, undefined, { kind: "group", group, folded });
-      if (!folded) add(group.count, group.key);
+      if (!folded) {
+        add(group.count, group.key);
+        if (info.groupSummaries?.[group.key]) add(1, undefined, { kind: "summary", group: group.key });
+      }
     }
   } else add(info.count);
-  if (Object.keys(info.summaries).length) add(1, undefined, { kind: "summary" });
+  if (!info.groupSummaries && Object.keys(info.summaries).length) add(1, undefined, { kind: "summary" });
 
   function segmentAt(index: number) {
     let low = 0;

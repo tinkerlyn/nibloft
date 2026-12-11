@@ -1,0 +1,52 @@
+import type { MobileDatabaseCommand } from "../../reuse/contracts";
+import type { DatabaseViewInfo, ViewConfig } from "../../reuse/database";
+import type { FieldValue, FieldValues } from "../../sync/editValues";
+
+export type ViewCommand = Extract<MobileDatabaseCommand, { type: `view.${string}` }>;
+export type ViewTarget = Extract<ViewCommand, { type: "view.delete" }>["payload"];
+export type ViewScope = Pick<ViewTarget, "databaseId" | "owner">;
+export type ViewPatch = Omit<Extract<ViewCommand, { type: "view.update" }>["payload"], keyof ViewScope | "id">;
+export type ViewDraft = { [K in ViewCommand["type"]]: Omit<Extract<ViewCommand, { type: K }>, "id"> }[ViewCommand["type"]];
+export type ViewRevisions = Record<string, Record<string, string>>;
+
+export function isViewCommand<C extends { type: string }>(command: C): command is C & ViewCommand {
+  return command.type === "view.create" || command.type === "view.update" || command.type === "view.delete";
+}
+
+export const viewScopeKey = ({ databaseId, owner }: ViewScope) => JSON.stringify([databaseId, null, owner?.pageId ?? null, owner?.blockId ?? null]);
+
+export const viewCommandSql = "json_extract(command, '$.type') IN ('view.create', 'view.update', 'view.delete')";
+export const viewScopeSql = `json_array(json_extract(command, '$.payload.databaseId'), NULL,
+  json_extract(command, '$.payload.owner.pageId'), json_extract(command, '$.payload.owner.blockId'))`;
+
+export function viewRevisionQuery({ id, databaseId, owner }: ViewTarget) {
+  const query = new URLSearchParams({ kind: "view", id, databaseId });
+  if (owner) {
+    query.set("pageId", owner.pageId);
+    query.set("blockId", owner.blockId);
+  }
+  return "/commands/revisions?" + query;
+}
+
+export function viewIntent(command: ViewCommand | ViewDraft): FieldValues {
+  if (command.type === "view.delete") return { view: null };
+  if (command.type !== "view.update") return {};
+  const { name, type, position, config, unsetConfig } = command.payload;
+  return {
+    ...(name !== undefined && { name }),
+    ...(type !== undefined && { type }),
+    ...(position !== undefined && { position }),
+    ...Object.fromEntries(Object.entries(config ?? {}).map(([key, value]) => ["config:" + key, { value } as FieldValue])),
+    ...Object.fromEntries((unsetConfig ?? []).map((key) => ["config:" + key, null])),
+  };
+}
+
+export function viewField(view: DatabaseViewInfo, field: string): FieldValue {
+  const { name, type, position, config } = view;
+  if (field === "view") return { name, type, position, config } as unknown as FieldValue;
+  if (field === "name") return name;
+  if (field === "type") return type;
+  if (field === "position") return position;
+  const setting = field.slice("config:".length);
+  return Object.hasOwn(config, setting) ? ({ value: config[setting as keyof ViewConfig] } as FieldValue) : null;
+}

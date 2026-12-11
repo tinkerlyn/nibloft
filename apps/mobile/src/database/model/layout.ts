@@ -1,5 +1,6 @@
 import {
   calcFunctionsFor,
+  canGroupBy,
   computeCalc,
   filterKind,
   formulaCalcInput,
@@ -30,6 +31,7 @@ export type Layout = {
   subGroups: ViewGroup[];
   groupRows: Map<string, Slot[]>;
   summaries: Record<string, ViewSummary>;
+  groupSummaries?: Record<string, Record<string, ViewSummary>>;
 };
 
 export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseProperty[]): Set<string> {
@@ -183,8 +185,8 @@ export class ViewLayout {
   materialize(ctx: ViewContext, facts: ReadonlyMap<string, Fact>, folded: ReadonlySet<string>): Layout {
     if (this.current) return this.current;
     const config = this.view?.config ?? {};
-    const group = !this.disabled && ctx.properties.find((p) => p.id === config.groupBy);
-    const subGroup = !this.disabled && this.view?.type === "board" && ctx.properties.find((p) => p.id === config.subGroupBy);
+    const group = !this.disabled && ctx.properties.find((p) => p.id === config.groupBy && canGroupBy(p.type));
+    const subGroup = !this.disabled && this.view?.type === "board" && ctx.properties.find((p) => p.id === config.subGroupBy && canGroupBy(p.type));
     const parent = subItemProps(ctx.properties)?.parent;
     const nest = !group && parent && (!this.view || this.view.type === "table" || this.view.type === "list" || this.view.type === "timeline");
     if (!group && !subGroup && !nest && !Object.keys(config.calculations ?? {}).length) {
@@ -198,17 +200,19 @@ export class ViewLayout {
     const nested = nest
       ? nestRows(ordered, ctx.rows, parent.id, folded).map(({ row, depth, context, childCount }) => ({ id: row.id, depth, context, childCount }))
       : undefined;
-    const summaries: Record<string, ViewSummary> = {};
-    for (const [id, fn] of Object.entries(config.calculations ?? {})) {
-      const prop = ctx.properties.find((p) => p.id === id);
-      if (!prop) continue;
-      const values = ordered.map((r): CellValue => (prop.type === "title" ? r.title : (r.values[id] ?? null)));
-      const arg = calculationInput(prop, values, ctx.rollupTargets[id]);
-      summaries[id] = {
-        value: calcFunctionsFor(arg.type).includes(fn) ? computeCalc(fn, arg.values, arg.type) : null,
-        partial: this.disabled || ordered.some((row) => facts.get(row.id)!.partial.has(id)),
-      };
-    }
+    const calculations = Object.entries(config.calculations ?? {}).flatMap(([id, fn]) => {
+      const property = ctx.properties.find((p) => p.id === id);
+      return property ? [{ id, property, fn }] : [];
+    });
+    const summarize = (rows: DatabaseRow[]): Record<string, ViewSummary> =>
+      Object.fromEntries(calculations.map(({ id, property, fn }) => {
+        const values = rows.map((row): CellValue => property.type === "title" ? row.title : (row.values[id] ?? null));
+        const arg = calculationInput(property, values, ctx.rollupTargets[id]);
+        return [id, {
+          value: calcFunctionsFor(arg.type).includes(fn) ? computeCalc(fn, arg.values, arg.type) : null,
+          partial: this.disabled || rows.some((row) => facts.get(row.id)!.partial.has(id)),
+        }];
+      }));
     const describe = ({ key, label, rows }: { key: string; label: string; rows: DatabaseRow[] }): ViewGroup => ({ key, label, count: rows.length });
     this.current = {
       entries: nested ?? null,
@@ -216,7 +220,10 @@ export class ViewLayout {
       groups: presentedGroups.map(describe),
       subGroups: subGroups.map(describe),
       groupRows: new Map(presentedGroups.map(({ key, rows }) => [key, rows.map(flat)])),
-      summaries,
+      summaries: summarize(ordered),
+      groupSummaries: this.view?.type === "table" && presentedGroups.length && calculations.length
+        ? Object.fromEntries(presentedGroups.map(({ key, rows }) => [key, summarize(rows)]))
+        : undefined,
     };
     return this.current;
   }

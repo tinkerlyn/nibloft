@@ -1,3 +1,5 @@
+import { mobileCommandRevisionSchema } from "../../reuse/contracts";
+import { viewRevisionQuery } from "../view-config/command";
 import { mobileApiPrefix, type ConnectionClient } from "../../connection/client";
 import { ConnectionError, record } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
@@ -6,7 +8,17 @@ import type { DatabaseTransport } from "./types";
 
 export function databaseTransport(connection: ConnectionClient, identity: AccountIdentity): DatabaseTransport {
   let pin: { session: string; account: Awaited<ReturnType<ConnectionClient["pinAccount"]>> } | undefined;
+  const supported = () => connection.getSnapshot().profiles.find(({ profile }) =>
+    profile.issuer === identity.issuer && profile.instanceId === identity.instanceId,
+  )?.profile.descriptor.operations.commands?.views === true;
   return {
+    supportsViews: supported,
+    async viewRevisions(target, session, signal) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
+      const response = await pin.account.request(mobileApiPrefix + viewRevisionQuery(target), { maxResponseBytes: 256 * 1024, signal });
+      if (response.notModified) throw new ConnectionError("malformed");
+      return mobileCommandRevisionSchema.parse(response.data);
+    },
     async session(signal) {
       const account = await connection.pinAccount(identity);
       const response = await account.request(mobileApiPrefix + "/sessions/current", { maxResponseBytes: 64 * 1024, signal });
@@ -17,7 +29,7 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       pin = { session: id, account };
       return id;
     },
-    async page({ databaseId, rowId, owner }, mode, session, cursor, signal) {
+    async page({ databaseId, rowId, owner }, mode, session, cursor, signal, pendingCommands) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
       const query = new URLSearchParams({ databaseId });
       if (rowId) query.set("rowId", rowId);
@@ -25,6 +37,7 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
         query.set("pageId", owner.pageId);
         query.set("blockId", owner.blockId);
       }
+      if (pendingCommands?.length) query.set("pendingCommands", pendingCommands.join(","));
       if (cursor) {
         query.set("generation", cursor.generation);
         query.set("position", cursor.position);

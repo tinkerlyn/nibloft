@@ -1,6 +1,7 @@
 import { BacklinksButton, BacklinksPanel } from "../library/BacklinksPanel";
 import { LibraryScreen } from "../library/LibraryScreen";
 import { GraphScreen } from "../graph/GraphScreen";
+import { isViewCommand } from "../database/view-config/command";
 import { PageActions, type LifecycleResult } from "../page-actions/edits";
 import { headerMenu, lifecycleMessages, offersPageAction, trashUnavailableMessage } from "../page-actions/model";
 import { TrashView } from "../page-actions/TrashView";
@@ -1076,11 +1077,20 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 {currentDue && <Text style={foreground}>{currentDue}</Text>}
                 {canRetry &&
                   (!write || replica.engine?.supportsCommentWrites()) &&
+                  (!isViewCommand(command) || server?.descriptor.operations.commands?.views === true) &&
                   button(
-                    t("surfaceSync.retry"),
+                    t(isViewCommand(command) && record.reason !== "clock_skew" ? "mobileView.reapply" : "surfaceSync.retry"),
                     () => {
                       if (record.reason === "clock_skew") {
                         replica.send();
+                        return;
+                      }
+                      if (isViewCommand(command)) {
+                        Alert.alert(t("mobileView.reapply"), t("mobileView.applyToCurrent"), [
+                          { text: t("common.cancel"), style: "cancel" },
+                          { text: t("mobileView.reapply"), onPress: () => void openAccountDatabaseModel(account.identity)
+                            .then((model) => model.reapplyView(command.id)).then(replica.send).catch(editError) },
+                        ]);
                         return;
                       }
                       if (command.type === "task.check" && record.currentTaskText !== undefined) {
@@ -1237,6 +1247,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           online={replica.canPrefetch}
           send={replica.send}
           weekStartsOn={weekStartsOn}
+          viewCommands={server?.descriptor.operations.commands?.views === true}
+          creatable={server?.descriptor.pageTypes.creatable}
           viewId={databaseViews[id]}
           selectView={(viewId) => setDatabaseViews((previous) => ({ ...previous, [id]: viewId }))}
           openRow={(rowId) => openDatabaseRow(id, rowId)}

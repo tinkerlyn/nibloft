@@ -31,6 +31,7 @@ import {
   subItemProps,
   type MessageKey,
   canGroupBy,
+  canSortBy,
   calendarDateProp,
   VIEW_TYPES,
   isActiveFilter,
@@ -42,13 +43,13 @@ import {
   type ViewSort,
   type ViewType,
   atLeast,
+  orderedColumns,
 } from "@nibloft/shared";
 import { Popover } from "./Popover";
 import { TemplatesMenu } from "./TemplatesMenu";
 import { AutomationsDialog } from "./Automations";
 import { PropertyIcon } from "./icons";
 import { AddFilterMenu, FilterBar, newFilter, type FilterFocus } from "./Filters";
-import { orderedColumns } from "./DatabaseTable";
 import { boardGroupProp } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
@@ -497,7 +498,7 @@ function PropertySelect({
 }
 
 function SortEditor({ properties, sorts, onChange }: { properties: DatabaseProperty[]; sorts: ViewSort[]; onChange: (sorts: ViewSort[]) => void }) {
-  const sortable = (p: DatabaseProperty) => p.type !== "file" && p.type !== "button";
+  const sortable = (p: DatabaseProperty) => canSortBy(p.type);
   const unused = properties.filter((p) => sortable(p) && !sorts.some((s) => s.propertyId === p.id));
   return (
     <div className="space-y-1.5 p-1">

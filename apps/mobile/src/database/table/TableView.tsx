@@ -365,16 +365,18 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
               if (slot.kind === "summary") {
                 const format = cellFormat(locale, dateOrder, { people: {}, related: {}, rollupTargets: info.rollupTargets });
                 return renderColumns(({ prop, pinned }) => {
-                  const summary = info.summaries[prop.id];
-                  const value = summary?.value ? formatCalc(summary.value, info.rollupTargets[prop.id] ?? prop, format) : "";
+                  const summary = (slot.group === undefined ? info.summaries : info.groupSummaries?.[slot.group])?.[prop.id];
+                  const fn = info.view?.config.calculations?.[prop.id];
+                  const value = summary?.value ? formatCalc(summary.value, info.rollupTargets[prop.id] ?? prop, format) : "—";
+                  const text = fn && summary ? t(`calc.short.${fn}`) + " " + value : pinned ? t("table.calculations") : "";
                   return (
                     <Text
                       numberOfLines={1}
                       style={[styles.header, { color: colors.labelSecondary[scheme] }]}
-                      accessibilityLabel={summary?.partial ? t("mobileDatabase.partial") + ", " + value : undefined}
+                      accessibilityLabel={summary?.partial ? t("mobileDatabase.partial") + ", " + text : undefined}
                     >
                       {summary?.partial ? "≈ " : ""}
-                      {value || (pinned && !summary ? t("table.calculations") : "")}
+                      {text}
                     </Text>
                   );
                 }, colors.fillSecondary[scheme]);

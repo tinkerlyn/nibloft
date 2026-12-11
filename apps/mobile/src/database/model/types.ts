@@ -1,3 +1,6 @@
+import type { MobileCommandTarget } from "../../reuse/contracts";
+import type { FilterKind, PropertyType } from "../../reuse/database";
+import type { ViewTarget } from "../view-config/command";
 import type {
   CalcResult,
   CellValue,
@@ -16,12 +19,15 @@ export type DatabaseSelection = Readonly<
 
 export type DatabaseTransport = {
   session(signal?: AbortSignal): Promise<string>;
+  supportsViews?(): boolean;
+  viewRevisions?(view: ViewTarget, session: string, signal: AbortSignal): Promise<MobileCommandTarget & { incarnation: string }>;
   page(
     selection: DatabaseSelection,
     mode: "projection" | "changes",
     session: string,
     cursor?: MobileDatabaseCursor,
     signal?: AbortSignal,
+    pendingCommands?: readonly string[],
   ): Promise<MobileDatabasePage>;
 };
 
@@ -52,11 +58,13 @@ export type ViewInfo = {
   serverEvaluatedAt: number;
   canCreate: boolean;
   canEditCells: boolean;
+  canConfigureViews?: boolean;
   canReorder: false;
   count: number;
   groups: ViewGroup[];
   subGroups: ViewGroup[];
   summaries: Record<string, ViewSummary>;
+  groupSummaries?: Record<string, Record<string, ViewSummary>>;
   rollupTargets: Record<string, DatabaseProperty | null>;
   timeZone?: string;
   partial: boolean;
@@ -79,3 +87,11 @@ export type ViewChange = {
 
 export type CellEdits = { [propertyId: string]: CellValue };
 export type RowCreate = { id: string; title?: string; values?: CellEdits; after?: string | null; pageType?: "document" | "notebook" | "whiteboard" };
+
+
+export type ViewEditorOptions = {
+  people: Record<string, string>;
+  pageTypes: string[];
+  filterKinds: Record<string, FilterKind>;
+  calculationTypes: Record<string, PropertyType>;
+};

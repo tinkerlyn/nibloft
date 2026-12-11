@@ -1,3 +1,4 @@
+import { mobileCommandIdSchema } from "../../reuse/contracts";
 import { ConnectionError, record } from "../../connection/errors";
 import { LOCALES, mobileDatabaseCursorSchema, type MobileDatabaseChange, type MobileDatabasePage, type MobileDatabaseWatermark } from "../../reuse/database";
 import type { DatabaseSelection } from "./types";
@@ -74,6 +75,10 @@ export function readDatabasePage(value: unknown): MobileDatabasePage {
     !Array.isArray(page.staleDependencies) ||
     page.staleDependencies.length > 32 ||
     page.staleDependencies.some((id) => typeof id !== "string") ||
+    (page.settledCommands !== undefined &&
+      (page.more || !Array.isArray(page.settledCommands) || page.settledCommands.length > 16 ||
+        new Set(page.settledCommands).size !== page.settledCommands.length ||
+        page.settledCommands.some((id) => !mobileCommandIdSchema.safeParse(id).success))) ||
     !Array.isArray(page.changes) ||
     page.changes.length > 500
   ) {

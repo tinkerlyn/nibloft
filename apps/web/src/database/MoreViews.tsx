@@ -10,9 +10,9 @@ import {
   type DatabaseRow,
   type DatabaseViewInfo,
   type ViewContext,
+  orderedColumns,
 } from "@nibloft/shared";
 import { Cell } from "./Cell";
-import { orderedColumns } from "./DatabaseTable";
 import { isEmpty } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
 import { CoverFill } from "../components/PageCover";

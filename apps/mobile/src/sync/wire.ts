@@ -1,3 +1,4 @@
+import { viewRevisionQuery } from "../database/view-config/command";
 import {
   mobileCatalogChangesSchema,
   mobileCatalogRevisionsSchema,
@@ -43,6 +44,10 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
 
   return {
     sidebarProjection: () => operations()?.catalog?.sidebarExtras === true,
+    supportsViewCommands: () => operations()?.commands?.views === true,
+    async viewRevisions(target, session) {
+      return mobileCommandRevisionSchema.parse(await request(pinned(session), viewRevisionQuery(target)));
+    },
     supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
     personal: personalTransport(
       (session, path, options) => request(pinned(session), path, options),

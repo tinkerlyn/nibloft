@@ -1,4 +1,5 @@
 import { DiscoveryReplica } from "../library/replica";
+import { isViewCommand, type ViewDraft } from "../database/view-config/command";
 import { isSidebarCommand } from "../page-actions/commands";
 import { primePageActionRevisions, readLifecycleRevision, readRemoteLifecycle, rememberLifecycle } from "../page-actions/revisions";
 import type { MobileCatalogTrashPage } from "../reuse/contracts";
@@ -422,7 +423,7 @@ export class SyncEngine {
     ) {
       throw new Error("Refresh the action definition in its feature before submitting it again.");
     }
-    if (isSidebarCommand(command)) throw new Error("Review the current page before performing the action again.");
+    if (isViewCommand(command) || isSidebarCommand(command)) throw new Error("Review the current page before performing the action again.");
     const edited = Object.keys(compareEdit(command, entry.base_values, {}));
     const fields = edited.length ? edited : Object.keys(command.base);
     let observation: RevisionObservation | undefined;
@@ -512,10 +513,31 @@ export class SyncEngine {
     supersedes?: string,
   ) {
     if (this.frozen) return Promise.reject(new Error("Finish account recovery before editing."));
+    if (isViewCommand(command)) return Promise.reject(new Error("Review view changes in the database model."));
     if (isSidebarCommand(command) && !this.services.transport.supportsSidebarCommands?.()) {
       return Promise.reject(new Error("Page commands are unavailable on this server."));
     }
     return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
+  }
+
+  enqueueViews<T>(
+    plan: (
+      tx: WriteTransaction,
+      queue: (draft: ViewDraft, effect: LocalEffect, context: CommandContext, supersedes?: string) => Task<string>,
+    ) => Task<T>,
+  ) {
+    const { replica, services } = this;
+    if (this.frozen || replica.restoredFromBackup || services.transport.supportsViewCommands?.() !== true) {
+      return Promise.reject(new Error("View commands are unavailable."));
+    }
+    const guard = () => {
+      if (this.frozen || !services.transport.supportsViewCommands?.()) throw new Error("View commands are unavailable.");
+    };
+    return replica.write(function* (tx) {
+      const queue = (draft: ViewDraft, effect: LocalEffect, context: CommandContext, supersedes?: string) =>
+        enqueueIn(tx, services, draft, effect, context, supersedes, guard);
+      return yield* plan(tx, queue);
+    });
   }
 
   enqueueTimer(
@@ -910,12 +932,15 @@ export class SyncEngine {
             return pageId ? this.personal?.currentTarget(id, pageId, context) : undefined;
           }
           try {
-            const target = await this.services.transport.revisions(id, session);
+            const target = isViewCommand(entry.command)
+              ? await this.services.transport.viewRevisions?.(entry.command.payload, session)
+              : await this.services.transport.revisions(id, session);
+            if (!target) return undefined;
             if (target.incarnation !== context.generation) throw new ResetRequired("generation_changed");
             if (target.id !== id) throw new ConnectionError("malformed");
             return target;
           } catch (error) {
-            if (error instanceof ConnectionError && error.details.status === 404) return undefined;
+            if (error instanceof ConnectionError && (error.details.status === 404 || (isViewCommand(entry.command) && error.details.status === 403))) return undefined;
             throw error;
           }
         };

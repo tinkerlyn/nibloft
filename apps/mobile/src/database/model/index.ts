@@ -1,3 +1,6 @@
+import { equalValue } from "../../sync/editValues";
+import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
+import { writeView, type ViewAction } from "../view-config/writes";
 import { COMPUTED_TYPES, valueSchema, type DatabaseProperty } from "../../reuse/database";
 import type { Replica, Task, WriteTransaction } from "../../storage";
 import type { SyncEngine } from "../../sync/engine";
@@ -17,7 +20,7 @@ export type { ViewOptions, ViewWork } from "./view";
 
 type Dependencies = {
   accountId: string;
-  sync: Pick<SyncEngine, "enqueue" | "readNotSent">;
+  sync: Pick<SyncEngine, "enqueue" | "readNotSent"> & Partial<Pick<SyncEngine, "enqueueViews" | "discardNotSent">>;
   transport: DatabaseTransport;
   now?: () => number;
   canRead?: () => boolean;
@@ -124,13 +127,13 @@ export class DatabaseModel {
     return this.data.unfollow(selection);
   }
 
-  refresh(selection: DatabaseSelection) {
+  refresh(selection: DatabaseSelection, renewViewRevisions = false): ReturnType<DatabaseReplica["refresh"]> {
     if (!this.canRead()) return Promise.resolve("superseded" as const);
     const key = selectionKey(selection);
     const running = this.running.get(key);
-    if (running) return running.result;
+    if (running) return renewViewRevisions ? running.result.then(() => this.refresh(selection, true)) : running.result;
     const controller = new AbortController();
-    const result = this.data.refresh(selection, controller.signal).finally(() => {
+    const result = this.data.refresh(selection, controller.signal, renewViewRevisions).finally(() => {
       if (this.running.get(key)?.controller === controller) this.running.delete(key);
     });
     this.running.set(key, { controller, result });
@@ -169,10 +172,12 @@ export class DatabaseModel {
       () => (this.instant ??= (this.dependencies.now ?? Date.now)()),
       this.dependencies.accountId,
       this.canRead,
+      this.viewCommandsAvailable,
     );
     this.views.add(view);
     return {
       read: view.read.bind(view),
+      editorOptions: view.editorOptions.bind(view),
       readRow: view.readRow.bind(view),
       readRowWindow: view.readRowWindow.bind(view),
       indexOf: view.indexOf.bind(view),
@@ -224,6 +229,62 @@ export class DatabaseModel {
         propertyNames: Object.fromEntries(Object.entries(properties).map(([field, prop]) => [field, prop.name])),
       };
     });
+  }
+
+  private viewCommandsAvailable = () => this.canRead() && this.dependencies.transport.supportsViews?.() === true;
+
+  changeView(selection: DatabaseSelection, action: ViewAction, supersedes?: string) {
+    const { sync } = this.dependencies;
+    if (!sync.enqueueViews) throw new Error("View commands are unavailable.");
+    return writeView(sync.enqueueViews.bind(sync), selection, action, this.viewCommandsAvailable, supersedes);
+  }
+
+  async reapplyView(id: string) {
+    const { sync } = this.dependencies;
+    const item = (await sync.readNotSent()).find(({ command }) => command.id === id);
+    if (!item || !isViewCommand(item.command) || !sync.discardNotSent) throw new Error("The edit is no longer available for review.");
+    const { command } = item;
+    const { databaseId, owner } = command.payload;
+    const selection = owner ? { databaseId, owner } : { databaseId };
+    const release = await this.retainForViewing(selection);
+    try {
+      await this.reviewView(selection, id, command);
+    } finally {
+      release();
+    }
+  }
+
+  private async reviewView(selection: DatabaseSelection, id: string, command: ViewCommand) {
+    if (await this.refresh(selection, true) !== "current") throw new Error("The placement is unavailable.");
+    const view = this.openView(selection);
+    let views;
+    try {
+      views = (await view.read(0, 0))?.info.views;
+    } finally {
+      view.close();
+    }
+    if (!views) throw new Error("The placement is unavailable.");
+    const { id: viewId } = command.payload;
+    const { discardNotSent } = this.dependencies.sync;
+    const exists = views.some(({ id }) => id === viewId);
+    if ((command.type === "view.create" && exists) || (command.type === "view.delete" && !exists)) {
+      if (!(await discardNotSent?.(id))) throw new Error("The edit is no longer available for review.");
+      return;
+    }
+    if (command.type === "view.create") {
+      const { name, type, duplicateOf } = command.payload;
+      await this.changeView(selection, { kind: "create", id: viewId, name, type, duplicateOf }, id);
+    } else if (command.type === "view.delete") {
+      await this.changeView(selection, { kind: "delete", id: viewId }, id);
+    } else {
+      const { name, type, position, config, unsetConfig } = command.payload;
+      const compare = views.find(({ id }) => id === viewId);
+      if (compare && Object.entries(viewIntent(command)).every(([field, value]) => equalValue(value, viewField(compare, field)))) {
+        if (!(await discardNotSent?.(id))) throw new Error("The edit is no longer available for review.");
+        return;
+      }
+      await this.changeView(selection, { kind: "update", id: viewId, patch: { name, type, position, config, unsetConfig } }, id);
+    }
   }
 
   async createRow(selection: DatabaseSelection, input: RowCreate): Promise<string> {

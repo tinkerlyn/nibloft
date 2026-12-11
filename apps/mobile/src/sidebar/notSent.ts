@@ -1,3 +1,5 @@
+import { describeViewFailure } from "../database/view-config/notSent";
+import { isViewCommand } from "../database/view-config/command";
 import { describeDatabaseFailure, type DatabaseFailure, type FailureFormat } from "../database/notSent";
 import { lifecycleLabels, type PageAction } from "../page-actions/model";
 import type { NotSent } from "../sync";
@@ -22,6 +24,10 @@ function location(catalog: Catalog, value: Value | undefined, t: Translate) {
 
 export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Catalog, t: Translate, format?: FailureFormat) {
   const { command, values, reason, outcome, personal } = record;
+  if (isViewCommand(command)) {
+    const database = catalog.pages.get(command.payload.databaseId);
+    return describeViewFailure(record, command, database && pageTitle(database, t), t);
+  }
   if (command.type === "task.check") {
     const page = catalog.pages.get(command.payload.pageId);
     const repeated = !!page && "taskDates" in record && record.taskDates?.repeated;

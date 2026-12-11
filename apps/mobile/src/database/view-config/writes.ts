@@ -1,0 +1,169 @@
+import { discardNotSent } from "../../sync/outbox";
+import type { DatabaseViewInfo } from "../../reuse/database";
+import type { SyncEngine } from "../../sync/engine";
+import { equalValue, type FieldValues } from "../../sync/editValues";
+import type { CommandDraft } from "../../sync/types";
+import { frameBodies, readableProjection } from "../model/replica";
+import type { DatabaseSelection } from "../model/types";
+import { isViewCommand, viewField, viewIntent, viewScopeKey, type ViewCommand, type ViewPatch } from "./command";
+import { canConfigureViews, projectViews, storedViews, viewEntries, viewLocks } from "./projection";
+
+export type ViewAction =
+  | { kind: "create"; id: string; name: string; type: DatabaseViewInfo["type"]; duplicateOf?: string }
+  | { kind: "update"; id: string; patch: ViewPatch; placementId?: string; expected?: FieldValues }
+  | { kind: "delete"; id: string }
+  | { kind: "move"; id: string; direction: -1 | 1 };
+
+const editable = (view: DatabaseViewInfo) => view.type === "table" || view.type === "list";
+
+export function writeView(
+  enqueue: SyncEngine["enqueueViews"],
+  selection: DatabaseSelection,
+  action: ViewAction,
+  canWrite: () => boolean,
+  supersedes?: string,
+): Promise<string> {
+  const key = viewScopeKey(selection);
+  return enqueue(function* (tx, queue) {
+    if (!canWrite() || selection.rowId) throw new Error("View commands are unavailable.");
+    const state = yield* readableProjection(tx, key);
+    if (!state?.session || !state.generation) throw new Error("The database is unavailable offline.");
+    const context = { session: state.session, generation: state.generation };
+    const [schema] = yield* frameBodies(tx, key, ["schema"]);
+    const { sourceLocked, hostLocked } = yield* viewLocks(tx, selection);
+    if (schema?.type !== "schema" || !canConfigureViews(selection, schema, sourceLocked, hostLocked)) {
+      throw new Error("This placement does not permit view changes.");
+    }
+    const saved = yield* storedViews(tx, key);
+    const entries = yield* viewEntries(tx, state);
+    const views = projectViews(saved, entries, schema.linked?.inherited === true);
+    const view = views.find(({ id }) => id === action.id);
+    const payload = (id: string) => ({ id, databaseId: selection.databaseId, owner: selection.owner });
+
+    function* create(input: Extract<ViewAction, { kind: "create" }>, source?: DatabaseViewInfo) {
+      if (views.some(({ id }) => id === input.id) || !canWrite()) throw new Error("This view cannot be created.");
+      const owned = schema?.type === "schema" && schema.linked?.inherited ? views.some(({ id }) => !saved.some((view) => view.id === id)) : true;
+      if (owned && views.length >= 64) throw new Error("This placement has too many views.");
+      if (input.duplicateOf && !source) throw new Error("The view to duplicate is unavailable.");
+      const previous =
+        source && entries.findLast(({ command }) => isViewCommand(command) && command.payload.id === source.id && command.type !== "view.delete");
+      const { id, name, type, duplicateOf } = input;
+      return yield* queue(
+        {
+          type: "view.create",
+          payload: { ...payload(id), name, type, duplicateOf },
+          base: {},
+          dependsOn: previous ? [previous.id] : [],
+        },
+        {
+          view: {
+            created: {
+              id,
+              name: name.trim(),
+              type,
+              config: source?.config ?? {},
+              position: owned ? Math.max(-1, ...views.map(({ position }) => position)) + 1 : 0,
+            },
+          },
+        },
+        context,
+        supersedes,
+      );
+    }
+
+    function* change(command: Extract<ViewCommand, { type: "view.update" | "view.delete" }>, current: DatabaseViewInfo) {
+      const fields = Object.keys(viewIntent(command));
+      const base: CommandDraft["base"] = {};
+      const original: FieldValues = {};
+      const dependsOn = new Set(command.dependsOn);
+      for (const field of fields) {
+        const previous = entries.findLast(
+          ({ command: earlier }) =>
+            isViewCommand(earlier) &&
+            earlier.payload.id === current.id &&
+            (earlier.type === "view.create" || (earlier.type === "view.update" && (field === "view" || Object.hasOwn(viewIntent(earlier), field)))),
+        );
+        original[field] = viewField(current, field);
+        if (previous) {
+          base[field] = { commandId: previous.id };
+          dependsOn.add(previous.id);
+        } else {
+          const revision = state?.environment?.viewRevisions?.[current.id]?.[field];
+          if (revision) base[field] = revision;
+        }
+      }
+      if (supersedes && fields.some((field) => !base[field])) throw new Error("Refresh the placement before reapplying this edit.");
+      if (!canWrite()) throw new Error("View commands are unavailable.");
+      const { id: _id, ...draft } = command;
+      return yield* queue({ ...draft, base, dependsOn: [...dependsOn] }, { view: { original } }, context, supersedes);
+    }
+
+    if (action.kind === "create") {
+      yield* create(
+        action,
+        views.find(({ id }) => id === action.duplicateOf),
+      );
+      return action.id;
+    }
+    if (!view) throw new Error("This view is unavailable.");
+    const inherited = schema.linked?.inherited === true && saved.some(({ id }) => id === view.id);
+    if (action.kind === "delete") {
+      if (inherited || views.length <= 1) throw new Error("Keep at least one view in this placement.");
+      yield* change({ id: "", type: "view.delete", payload: payload(view.id), base: {}, dependsOn: [] }, view);
+      return view.id;
+    }
+    if (action.kind === "move") {
+      const at = views.indexOf(view);
+      const next = views[at + action.direction];
+      if (!next || inherited) return view.id;
+      const ordered = [...views];
+      ordered[at] = next;
+      ordered[at + action.direction] = view;
+      const uniquePositions = new Set(views.map(({ position }) => position)).size === views.length;
+      let previous: string | undefined;
+      for (const [index, item] of ordered.entries()) {
+        const position = uniquePositions ? views[index]!.position : index;
+        if (item.position !== position) {
+          previous = yield* change(
+            {
+              id: "",
+              type: "view.update",
+              payload: { ...payload(item.id), position },
+              base: {},
+              dependsOn: previous ? [previous] : [],
+            },
+            item,
+          );
+        }
+      }
+      return view.id;
+    }
+    if (!editable(view) && (action.patch.config || action.patch.unsetConfig)) throw new Error("This view cannot be configured on iPad.");
+    const update: Extract<ViewCommand, { type: "view.update" }> = {
+      id: "",
+      type: "view.update",
+      payload: { ...payload(view.id), ...action.patch },
+      base: {},
+      dependsOn: [],
+    };
+    const intent = viewIntent(update);
+    if (!Object.keys(intent).length) return view.id;
+    if (action.expected && Object.keys(intent).some((field) => !equalValue(action.expected?.[field], viewField(view, field)))) {
+      throw new Error("The view settings changed while editing.");
+    }
+    if (Object.entries(intent).every(([field, value]) => equalValue(value, viewField(view, field)))) {
+      if (supersedes && !(yield* discardNotSent(tx, supersedes))) throw new Error("The edit is no longer available for review.");
+      return view.id;
+    }
+    if (inherited) {
+      if (!action.placementId) throw new Error("Supply an ID for the linked view.");
+      const id = action.placementId;
+      const created = yield* create({ kind: "create", id, name: view.name, type: view.type, duplicateOf: view.id }, view);
+      const base = Object.fromEntries(Object.keys(intent).map((field) => [field, { commandId: created }]));
+      yield* queue({ ...update, payload: { ...update.payload, id }, base, dependsOn: [created] }, {}, context);
+      return id;
+    }
+    yield* change(update, view);
+    return view.id;
+  });
+}

@@ -11,6 +11,7 @@ import {
   RELATIVE_UNITS,
   VALUELESS_OPERATORS,
   filterKind,
+  withFilterOperator,
   formatDateRange,
   formatRelativePeriod,
   intlLocale,
@@ -86,22 +87,6 @@ function useFilterFields(data: DatabaseData, config: ViewConfig): FilterField[] 
 /** A new filter on a column, with its first condition. */
 export function newFilter(prop: FilterField, data: Pick<DatabaseData, "rows">): ViewFilter {
   return { propertyId: prop.id, operator: FILTER_OPERATORS_BY_KIND[fieldKind(prop, data)][0]!, value: null };
-}
-
-/** A filter with another condition, keeping what still makes sense of its value. */
-export function withOperator(f: ViewFilter, kind: FilterKind, operator: FilterOperator): ViewFilter {
-  if (VALUELESS_OPERATORS.includes(operator)) return { ...f, operator, value: null };
-  if (kind !== "date") return { ...f, operator, value: VALUELESS_OPERATORS.includes(f.operator) ? null : f.value };
-  if (operator === "within") return { ...f, operator, value: parseRelativePeriod(f.value) ? f.value : "this:week" };
-  if (operator === "between") {
-    if (f.operator === "between") return { ...f, operator };
-    return { ...f, operator, value: isDay(f.value) ? `${f.value}/` : null };
-  }
-  if (f.operator === "between") {
-    const [start] = rangeParts(f.value);
-    return { ...f, operator, value: start ?? "today" };
-  }
-  return { ...f, operator, value: isDay(f.value) || isRelativeDate(f.value) ? f.value : "today" };
 }
 
 /** Short text of a filter for its chip ("" while it has no value). */
@@ -282,7 +267,7 @@ function SimpleFilterChip({
         <Popover anchor={el} onClose={onClose} width={kind === "date" && !VALUELESS_OPERATORS.includes(filter.operator) ? 300 : 280}>
           <div className="flex items-center gap-1 px-1 pb-1 text-xs text-neutral-500">
             <span className="max-w-28 truncate font-medium">{prop.name}</span>
-            <OperatorPicker kind={kind} value={filter.operator} onChange={(op) => onChange(withOperator(filter, kind, op))} />
+            <OperatorPicker kind={kind} value={filter.operator} onChange={(op) => onChange(withFilterOperator(filter, kind, op))} />
             <FilterMoreMenu onDelete={onDelete} onToAdvanced={onToAdvanced} />
           </div>
           {!VALUELESS_OPERATORS.includes(filter.operator) && (
@@ -545,7 +530,7 @@ function AdvancedFilterEditor({
             <select
               aria-label={t("filter.condition")}
               value={f.operator}
-              onChange={(e) => replace(i, withOperator(f, kind, e.target.value as FilterOperator))}
+              onChange={(e) => replace(i, withFilterOperator(f, kind, e.target.value as FilterOperator))}
               className={`${control} w-40`}
             >
               {FILTER_OPERATORS_BY_KIND[kind].map((op) => (

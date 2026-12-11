@@ -1,0 +1,415 @@
+import { useCallback, useEffect, useState } from "react";
+import { Alert, FlatList, Keyboard, Modal, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { NativeSheetContent } from "../../../modules/shell";
+import { useAccountPresentation } from "../../account/preferences/AccountProvider";
+import { colors } from "../../design/tokens";
+import {
+  calcFunctionsFor,
+  canGroupBy,
+  canSortBy,
+  orderedColumns,
+  type CalcFunction,
+  type DatabaseViewInfo,
+  type ViewConfig,
+  type ViewSort,
+} from "../../reuse/database";
+import { equalValue } from "../../sync/editValues";
+import type { ViewEditorOptions, ViewInfo } from "../model/types";
+import { viewField, type ViewPatch } from "./command";
+import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, styles, type Choice, type OpenPicker } from "./controls";
+import { editorToday, Filters } from "./Filters";
+import type { ViewAction } from "./writes";
+
+type Mode = "menu" | "rename" | "create" | "filter" | "sort" | "group" | "columns" | "calculations";
+type Picker = { label: string; value: string; options: readonly Choice[]; change: (value: string) => void };
+type Props = {
+  info: ViewInfo;
+  creatable: readonly string[];
+  newId: () => string;
+  submit: (action: ViewAction) => Promise<void>;
+  editorOptions: () => Promise<ViewEditorOptions | undefined>;
+};
+
+function moveItem<T>(list: readonly T[], index: number, step: -1 | 1) {
+  const next = [...list];
+  const target = index + step;
+  if (target >= 0 && target < next.length) [next[index], next[target]] = [next[target]!, next[index]!];
+  return next;
+}
+
+export function ViewControls(props: Props) {
+  const { t } = useAccountPresentation();
+  const [open, setOpen] = useState<"menu" | "create">();
+  const viewId = props.info.view?.id;
+  useEffect(() => setOpen(undefined), [viewId]);
+  return (
+    <>
+      {props.info.view && <Action label={t("mobileView.settings")} press={() => setOpen("menu")} />}
+      <Action label={t("view.add")} press={() => setOpen("create")} disabled={props.info.views.length >= 64} />
+      {open && <ViewSheet {...props} initial={open} close={() => setOpen(undefined)} />}
+    </>
+  );
+}
+
+function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptions }: Props & { initial: Mode; close: () => void }) {
+  const { scheme, t } = useAccountPresentation();
+  const { fontScale } = useWindowDimensions();
+  const [mode, setMode] = useState(initial);
+  const [base] = useState(info.view);
+  const [picker, setPicker] = useState<Picker>();
+  const [options, setOptions] = useState<ViewEditorOptions>();
+  const [draft, setDraft] = useState<ViewConfig>({});
+  const [name, setName] = useState(base?.name ?? "");
+  const [type, setType] = useState<"table" | "list">("table");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
+  const markInvalid = useCallback((id: string, value: boolean) => {
+    setInvalid((prior) => {
+      if (prior.has(id) === value) return prior;
+      const next = new Set(prior);
+      if (value) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const initialConfig = base?.config ?? {};
+  const config = { ...initialConfig, ...draft };
+  const supported = base?.type === "table" || base?.type === "list";
+  const placementId = info.schema.linked?.inherited ? newId : undefined;
+  const labels = {
+    menu: "mobileView.settings",
+    rename: "common.rename",
+    create: "view.new",
+    filter: "view.filter",
+    sort: "view.sort",
+    group: "view.groupBy",
+    columns: "view.columns",
+    calculations: "table.calculations",
+  } as const;
+  const openPicker: OpenPicker = (label, value, options, change) => {
+    Keyboard.dismiss();
+    setPicker({ label, value, options, change });
+  };
+  const update = (patch: ViewConfig) => setDraft((prior) => ({ ...prior, ...patch }));
+  const dismiss = () => {
+    if (busy) return;
+    if (picker) setPicker(undefined);
+    else close();
+  };
+  const run = async (action: ViewAction) => {
+    setBusy(true);
+    setError(false);
+    try {
+      await submit(action);
+      close();
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    if (mode !== "filter" && mode !== "calculations") return;
+    let active = true;
+    void editorOptions().then(
+      (result) => {
+        if (active) {
+          setOptions(result);
+          setError(!result);
+        }
+      },
+      () => {
+        if (active) setError(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [editorOptions, mode]);
+
+  const defaultName = (chosen: "table" | "list") => {
+    const count = info.views.filter((view) => view.type === chosen).length;
+    return t(`view.${chosen}`) + (count ? " " + (count + 1) : "");
+  };
+
+  function updateView(view: DatabaseViewInfo, patch: ViewPatch) {
+    const keys = [...Object.keys(patch.config ?? {}).map((key) => "config:" + key), ...(patch.name !== undefined ? ["name"] : [])];
+    const expected = Object.fromEntries(keys.map((key) => [key, viewField(view, key)]));
+    return run({ kind: "update", id: view.id, patch, expected, placementId: placementId?.() });
+  }
+
+  function save() {
+    if (mode === "create") {
+      void run({ kind: "create", id: newId(), type, name: name.trim() || defaultName(type) });
+    } else if (base && mode === "rename") {
+      void updateView(base, { name });
+    } else if (base) {
+      const next = { ...base, config };
+      const patch: ViewConfig = Object.fromEntries(
+        Object.entries(draft).filter(([key]) => {
+          const field = "config:" + key;
+          return !equalValue(viewField(base, field), viewField(next, field));
+        }),
+      );
+      if (Object.keys(patch).length) void updateView(base, { config: patch });
+      else close();
+    }
+  }
+
+  const changeMode = (next: Mode) => {
+    setDraft({});
+    setError(false);
+    setMode(next);
+  };
+  const viewIndex = info.views.findIndex(({ id }) => id === base?.id);
+  const saveDisabled = busy || invalid.size > 0 || (mode === "rename" && !name.trim()) || ((mode === "filter" || mode === "calculations") && !options);
+  const props = info.schema.properties;
+  const sortChoices = props.filter(({ type }) => canSortBy(type)).map(({ id, name }) => ({ id, label: name }));
+  const none = { id: "", label: t("calc.none") };
+  const sorts = config.sorts ?? [];
+  const unusedSorts = sortChoices.filter(({ id }) => !sorts.some(({ propertyId }) => propertyId === id));
+  const columns = orderedColumns(props, config.columns).map(({ col }) => col);
+  const setSort = (index: number, sort: ViewSort) => update({ sorts: sorts.map((item, i) => (i === index ? sort : item)) });
+  const separator = { borderColor: colors.separator[scheme] };
+
+  return (
+    <Modal visible animationType="slide" presentationStyle="formSheet" onRequestClose={dismiss}>
+      <SafeAreaView style={[styles.sheet, { backgroundColor: colors.background[scheme] }]}>
+        <NativeSheetContent
+          style={styles.sheet}
+          prefersLargeDetent={fontScale >= 1.6}
+          acceptsSubmit={!picker && mode !== "menu" && !saveDisabled}
+          onSheetCommand={({ nativeEvent }) => (nativeEvent.command === "submit" ? save() : dismiss())}
+          onAccessibilityEscape={dismiss}
+        >
+          <View style={styles.header}>
+            <Action label={t(picker ? "common.back" : "common.cancel")} press={dismiss} disabled={busy} />
+            <Heading>{picker?.label ?? t(labels[mode])}</Heading>
+            {!picker && mode !== "menu" && <Action label={t("common.save")} press={save} disabled={saveDisabled} />}
+          </View>
+          {picker && (
+            <FlatList
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.content}
+              data={picker.options}
+              keyExtractor={({ id }) => id}
+              renderItem={({ item: { id, label } }) => (
+                <Action
+                  label={label}
+                  selected={id === picker.value}
+                  press={() => {
+                    picker.change(id);
+                    setPicker(undefined);
+                  }}
+                />
+              )}
+            />
+          )}
+          <ScrollView
+            style={picker ? { display: "none" } : undefined}
+            accessibilityElementsHidden={!!picker}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            contentContainerStyle={styles.content}
+          >
+            {error && (
+              <Text accessibilityRole="alert" style={{ color: colors.labelPrimary[scheme] }}>
+                {t("mobileSidebar.editFailed")}
+              </Text>
+            )}
+            <InputValidity.Provider value={markInvalid}>
+              {mode === "menu" && base && (
+                <>
+                  <Heading>{base.name}</Heading>
+                  {supported &&
+                    (["filter", "sort", "group", "columns", "calculations"] as const).map((section) => (
+                      <Action key={section} label={t(labels[section])} press={() => changeMode(section)} disabled={busy} />
+                    ))}
+                  <Action label={t("common.rename")} press={() => changeMode("rename")} disabled={busy} />
+                  <Action
+                    label={t("view.duplicate")}
+                    disabled={busy || info.views.length >= 64}
+                    press={() =>
+                      void run({
+                        kind: "create",
+                        id: newId(),
+                        type: base.type,
+                        duplicateOf: base.id,
+                        name: t("view.copyName", { name: base.name.slice(0, 80) }).slice(0, 100),
+                      })
+                    }
+                  />
+                  <View style={styles.row}>
+                    <Action
+                      label={t("mobileSidebar.moveEarlier")}
+                      disabled={busy || viewIndex <= 0}
+                      press={() => void run({ kind: "move", id: base.id, direction: -1 })}
+                    />
+                    <Action
+                      label={t("mobileSidebar.moveLater")}
+                      disabled={busy || viewIndex < 0 || viewIndex >= info.views.length - 1}
+                      press={() => void run({ kind: "move", id: base.id, direction: 1 })}
+                    />
+                  </View>
+                  <Action
+                    label={t("view.delete")}
+                    disabled={busy || info.views.length <= 1}
+                    press={() =>
+                      Alert.alert(t("view.delete"), t("view.confirmDelete", { name: base.name }), [
+                        { text: t("common.cancel"), style: "cancel" },
+                        { text: t("common.delete"), style: "destructive", onPress: () => void run({ kind: "delete", id: base.id }) },
+                      ])
+                    }
+                  />
+                </>
+              )}
+              {mode === "create" && (
+                <ChoiceField
+                  label={t("view.layout")}
+                  value={type}
+                  open={openPicker}
+                  options={[
+                    { id: "table", label: t("view.table") },
+                    { id: "list", label: t("view.list") },
+                  ]}
+                  change={(id) => setType(id === "list" ? "list" : "table")}
+                />
+              )}
+              {(mode === "create" || mode === "rename") && (
+                <Field
+                  label={t("view.name")}
+                  value={name}
+                  placeholder={mode === "create" ? defaultName(type) : undefined}
+                  onChangeText={setName}
+                  maxLength={100}
+                />
+              )}
+              {mode === "filter" && options && (
+                <Filters
+                  properties={props}
+                  options={options}
+                  config={config}
+                  creatable={creatable}
+                  today={() => editorToday(info.timeZone)}
+                  open={openPicker}
+                  update={update}
+                />
+              )}
+              {(mode === "filter" || mode === "calculations") && !options && !error && <Heading>{t("common.loading")}</Heading>}
+              {mode === "sort" && (
+                <>
+                  {sorts.map((sort, index) => (
+                    <View key={index} style={[styles.block, separator]}>
+                      <ChoiceField
+                        label={t("view.sort")}
+                        value={sort.propertyId}
+                        options={sortChoices}
+                        open={openPicker}
+                        change={(id) => setSort(index, { ...sort, propertyId: id })}
+                      />
+                      <ChoiceField
+                        label={t("sort.direction")}
+                        value={sort.direction}
+                        open={openPicker}
+                        options={[
+                          { id: "asc", label: t("sort.asc") },
+                          { id: "desc", label: t("sort.desc") },
+                        ]}
+                        change={(id) => setSort(index, { ...sort, direction: id === "desc" ? "desc" : "asc" })}
+                      />
+                      <View style={styles.row}>
+                        <Action label={t("mobileSidebar.moveEarlier")} disabled={index === 0} press={() => update({ sorts: moveItem(sorts, index, -1) })} />
+                        <Action
+                          label={t("mobileSidebar.moveLater")}
+                          disabled={index === sorts.length - 1}
+                          press={() => update({ sorts: moveItem(sorts, index, 1) })}
+                        />
+                        <Action label={t("sort.remove")} press={() => update({ sorts: sorts.filter((_, i) => i !== index) })} />
+                      </View>
+                    </View>
+                  ))}
+                  <Action
+                    label={t("sort.add")}
+                    disabled={sorts.length >= 20 || !unusedSorts.length}
+                    press={() => openPicker(t("view.sort"), "", unusedSorts, (propertyId) => update({ sorts: [...sorts, { propertyId, direction: "asc" }] }))}
+                  />
+                </>
+              )}
+              {mode === "group" && (
+                <>
+                  <ChoiceField
+                    label={t("view.groupBy")}
+                    value={config.groupBy ?? ""}
+                    open={openPicker}
+                    options={[none, ...props.filter(({ type }) => canGroupBy(type)).map(({ id, name }) => ({ id, label: name }))]}
+                    change={(id) => update({ groupBy: id || null, collapsedGroups: [], groupOrder: [] })}
+                  />
+                  {!!config.groupOrder?.length && <Action label={t("view.resetGroupOrder")} press={() => update({ groupOrder: [] })} />}
+                </>
+              )}
+              {mode === "columns" &&
+                orderedColumns(props, config.columns).map(({ col, prop }, index) => (
+                  <View key={prop.id} style={[styles.block, separator]}>
+                    <Heading>{prop.name}</Heading>
+                    <InputDraft
+                      label={t("mobileView.columnWidth")}
+                      initial={col.width?.toString() ?? ""}
+                      maxLength={4}
+                      keyboardType="number-pad"
+                      placeholder={t("mobileView.defaultWidth")}
+                      valid={(text) => !text || (/^\d+$/.test(text) && Number(text) >= 60 && Number(text) <= 1200)}
+                      change={(text) =>
+                        update({ columns: columns.map((entry) => (entry.propertyId === prop.id ? { ...col, width: text ? Number(text) : undefined } : entry)) })
+                      }
+                    />
+                    {prop.type !== "title" && (
+                      <View style={styles.row}>
+                        <Action
+                          label={t(col.hidden ? "view.hidden" : "view.shown")}
+                          selected={!col.hidden}
+                          press={() => update({ columns: columns.map((entry) => (entry.propertyId === prop.id ? { ...col, hidden: !col.hidden } : entry)) })}
+                        />
+                        <Action
+                          label={t("mobileSidebar.moveEarlier")}
+                          disabled={index <= (props.some(({ type }) => type === "title") ? 1 : 0)}
+                          press={() => update({ columns: moveItem(columns, index, -1) })}
+                        />
+                        <Action
+                          label={t("mobileSidebar.moveLater")}
+                          disabled={index === columns.length - 1}
+                          press={() => update({ columns: moveItem(columns, index, 1) })}
+                        />
+                      </View>
+                    )}
+                  </View>
+                ))}
+              {mode === "calculations" &&
+                options &&
+                props.map((prop) => {
+                  const fns = calcFunctionsFor(options.calculationTypes[prop.id] ?? prop.type);
+                  if (!fns.length) return null;
+                  return (
+                    <ChoiceField
+                      key={prop.id}
+                      label={t("table.calcOf", { name: prop.name })}
+                      value={config.calculations?.[prop.id] ?? ""}
+                      open={openPicker}
+                      options={[none, ...fns.map((id) => ({ id, label: t(`calc.${id}`) }))]}
+                      change={(id) => {
+                        const calculations = { ...config.calculations };
+                        if (id) calculations[prop.id] = id as CalcFunction;
+                        else delete calculations[prop.id];
+                        update({ calculations });
+                      }}
+                    />
+                  );
+                })}
+            </InputValidity.Provider>
+          </ScrollView>
+        </NativeSheetContent>
+      </SafeAreaView>
+    </Modal>
+  );
+}

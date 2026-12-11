@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AccountIdentity } from "../connection/types";
 import { openAccountDatabaseModel } from "../sync/native";
 import type { DatabaseModel, DatabaseSelection, ViewOptions, ViewWindow } from "./model";
@@ -94,7 +94,8 @@ export function useViewport(model: DatabaseModel | undefined, selection: Databas
     [],
   );
   const snapshot = useSyncExternalStore(viewport?.subscribe ?? emptySubscribe, viewport?.getSnapshot ?? emptySnapshot);
-  return { viewport, snapshot };
+  const editorOptions = useCallback(() => viewRef.current?.editorOptions() ?? Promise.resolve(undefined), []);
+  return { viewport, snapshot, editorOptions };
 }
 
 export function useDatabaseRow(model: DatabaseModel | undefined, selection: DatabaseSelection, rowId: string, weekStartsOn: 0 | 1) {

@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState } from "react";
+import { ViewControls } from "./view-config/ViewControls";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import type { DatabaseViewInfo } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
@@ -21,6 +22,8 @@ export type DatabasePageProps = {
   title: string;
   online: boolean;
   weekStartsOn: 0 | 1;
+  viewCommands?: boolean;
+  creatable?: readonly string[];
   viewId?: string;
   selectView: (id?: string) => void;
   openRow: (id: string) => void;
@@ -40,6 +43,8 @@ function DatabaseView({
   title,
   online,
   weekStartsOn,
+  viewCommands,
+  creatable = [],
   viewId,
   selectView,
   openRow,
@@ -62,13 +67,21 @@ function DatabaseView({
   const [subFolds, setSubFolds] = useState<ReadonlySet<string>>(() => new Set());
   const [groupFolds, setGroupFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const options = useMemo(() => ({ viewId, folded: subFolds, weekStartsOn }), [viewId, subFolds, weekStartsOn]);
-  const { viewport, snapshot } = useViewport(model, selection, options);
+  const { viewport, snapshot, editorOptions } = useViewport(model, selection, options);
   const { info, layout, rows, range, anchor, ready } = snapshot;
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const accent = { color: colors.tint[scheme] };
   const largeText = fontScale >= 1.6;
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
+
+  const groupedViewId = info?.view?.id;
+  const groupProperty = info?.view?.config.groupBy;
+  useEffect(() => {
+    const next = new Map<string, boolean>();
+    setGroupFolds(next);
+    viewport?.setFolds(next);
+  }, [groupedViewId, groupProperty, viewport]);
 
   if (!info || !layout) {
     return (
@@ -172,6 +185,20 @@ function DatabaseView({
             );
           })}
         </ScrollView>
+        {viewCommands && info.canConfigureViews && model && (
+          <ViewControls
+            info={info}
+            creatable={creatable}
+            newId={nativePageId}
+            editorOptions={editorOptions}
+            submit={async (action) => {
+              const selected = await model.changeView(selection, action);
+              if (action.kind === "delete") selectView(undefined);
+              else selectView(selected);
+              send();
+            }}
+          />
+        )}
         <Pressable
           accessibilityRole="button"
           disabled={!!createDisabled}
