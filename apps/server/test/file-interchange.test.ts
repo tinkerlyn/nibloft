@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -32,7 +33,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await app.close();
-  fs.rmSync(app.config.dataDir, { recursive: true, force: true });
+  removeTestTempDirSync(app.config.dataDir);
 });
 
 function ok(response: LightMyRequestResponse) {
@@ -492,7 +493,7 @@ describe("full backups of File pages", () => {
         const previous = app;
         app = await makeApp(undefined, fakeS3Env(bucket, { FILES_S3_PREFIX: "file-backup" }));
         await previous.close();
-        fs.rmSync(previous.config.dataDir, { recursive: true, force: true });
+        removeTestTempDirSync(previous.config.dataDir);
         admin = await setupAdmin(app);
         workspaceId = await admin.personalWorkspace();
         ok(await admin.put("/api/admin/settings", { pageTypes: { file: true } }));
@@ -557,7 +558,7 @@ describe("full backups of File pages", () => {
         await bucket.close();
         await matchedBucket?.close();
       }
-      fs.rmSync(restoredDir, { recursive: true, force: true });
+      removeTestTempDirSync(restoredDir);
     }
   });
 });

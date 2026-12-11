@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -14,7 +15,7 @@ afterEach(async () => {
 });
 async function open() {
   const root = await mkdtemp(join(tmpdir(), "nibloft-r04-guards-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  cleanup.push(() => removeTestTempDir(root));
   const f = await fixture(root);
   cleanup.push(f.close);
   return f;

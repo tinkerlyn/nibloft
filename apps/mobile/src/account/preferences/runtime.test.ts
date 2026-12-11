@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -68,7 +69,7 @@ beforeEach(async () => {
 afterEach(async () => {
   sessions.forEach((session) => session.dispose());
   await Promise.all(replicas.splice(0).map((replica) => replica.close()));
-  await rm(directory, { recursive: true, force: true });
+  await removeTestTempDir(directory);
 });
 
 async function start(account: AccountIdentity) {

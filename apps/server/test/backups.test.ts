@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,7 +45,7 @@ async function fakeDav() {
 }
 
 let dir: string;
-afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+afterEach(() => removeTestTempDirSync(dir));
 
 describe("automatic backups", () => {
   it("puts copies in a folder at the scheduled time, keeping the last ones", async () => {

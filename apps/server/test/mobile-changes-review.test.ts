@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { hash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -185,7 +186,7 @@ it("rotates and rewrites malformed sidecars and warns once per repair", () => {
     }
     expect(warnings.mock.calls.filter(([line]) => String(line).includes("sidecar is unreadable"))).toHaveLength(2);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });
 
@@ -207,7 +208,7 @@ it("continues after directory sync is refused at startup and when publishing a w
     expect(JSON.parse(fs.readFileSync(path.join(dir, "nibloft.db.mobile-generation"), "utf8"))).toEqual({ incarnation, seq });
   } finally {
     db.$client.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });
 
@@ -234,7 +235,7 @@ it("deleting the sidecar after restoring the database and sidecar together force
   } finally {
     if (db.$client.open) db.$client.close();
     reopened?.$client.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });
 

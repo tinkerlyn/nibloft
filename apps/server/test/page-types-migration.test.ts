@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -102,6 +103,6 @@ it("upgrades the populated pre-type SQLite schema without changing any existing 
       migrated.$client.close();
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });

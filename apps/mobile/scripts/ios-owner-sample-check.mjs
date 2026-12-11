@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout } from "node:timers/promises";
+import { spawnConnectionFixture } from "../test/connection/spawn-fixture.mjs";
 import { checkBundleGraph } from "./check-bundle-graph.mjs";
 
 const udid = process.env.NIBLOFT_SIMULATOR_UDID;
@@ -168,35 +167,6 @@ async function checkAccountList(expected, status) {
   assert.fail(`Expected each fixture account to be shown as ${status}.`);
 }
 
-async function startBrowserFixture() {
-  const fixture = spawn(
-    process.execPath,
-    ["--import", resolve("../server/node_modules/tsx/dist/loader.mjs"), "test/connection/real-server.mjs", "--browser-consent"],
-    {
-      stdio: ["ignore", "pipe", "inherit"],
-    },
-  );
-  const reader = createInterface({ input: fixture.stdout });
-  const exited = once(fixture, "exit");
-  const close = async () => {
-    reader.close();
-    fixture.kill();
-    await exited;
-  };
-  try {
-    const [line] = await Promise.race([
-      once(reader, "line", { signal: AbortSignal.timeout(45_000) }),
-      exited.then(([status]) => {
-        throw new Error(`The HTTPS fixture exited with status ${status}.`);
-      }),
-    ]);
-    return { ...JSON.parse(line), close };
-  } catch (error) {
-    await close();
-    throw error;
-  }
-}
-
 const results = { simulator: { name: simulator.name, udid }, configuration: "Release", bundleGraph, steps: {} };
 let servers;
 try {
@@ -236,7 +206,7 @@ try {
   results.steps.pdfFingerStrokeAfterProcessRelaunch = { baseline: baseline.blue, drawn: drawn.blue, restored: restored.blue };
   console.log("PencilKit finger stroke restored after process relaunch.");
 
-  servers = await startBrowserFixture();
+  servers = await spawnConnectionFixture("--browser-consent");
   simctl("keychain", udid, "add-root-cert", servers.caPath);
   const accounts = servers.issuers.map((issuer, index) => ({ issuer, name: `Admin ${index}` }));
   backToSample();

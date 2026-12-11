@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -61,7 +62,7 @@ afterEach(async () => {
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "nibloft-reminders-"));
-  cleanup.push(() => rm(root, { force: true, recursive: true }));
+  cleanup.push(() => removeTestTempDir(root));
   const files = nodeFiles(root);
   const transport: SyncTransport = {
     session: async () => "session",

@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHmac, createPrivateKey, sign } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
@@ -40,7 +41,7 @@ const testCrypto = {
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "nibloft-push-"));
-  stop.push(() => rm(root, { force: true, recursive: true }));
+  stop.push(() => removeTestTempDir(root));
   const manager = new ReplicaManager(nodeSql, nodeFiles(root));
   const identity = { canonicalOrigin: "https://nibloft.example.test", instanceId: messages.intent.instanceId, accountId: "owner" };
   let replica = await manager.open(identity);

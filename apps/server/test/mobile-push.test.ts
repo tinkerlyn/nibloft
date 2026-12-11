@@ -1,5 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { Writable } from "node:stream";
 import Database from "better-sqlite3";
@@ -50,7 +51,7 @@ afterEach(async () => {
   for (const app of apps.splice(0)) {
     await app.close();
     app.db.$client.close();
-    rmSync(app.config.dataDir, { recursive: true, force: true });
+    removeTestTempDirSync(app.config.dataDir);
   }
 });
 

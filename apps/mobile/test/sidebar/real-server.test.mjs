@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -35,7 +36,7 @@ async function fixture() {
   const owner = await setupAdmin(app);
   const anon = new Client(app);
   const root = await mkdtemp(join(tmpdir(), "nibloft-sidebar-"));
-  stop.push(() => rm(root, { recursive: true, force: true }));
+  stop.push(() => removeTestTempDir(root));
   const manager = new ReplicaManager(nodeSql, nodeFiles(root));
   let time = Date.now();
 

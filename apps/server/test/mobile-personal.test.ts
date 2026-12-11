@@ -1,5 +1,5 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -45,7 +45,7 @@ afterEach(async () => {
   if (!app) return;
   await app.close();
   app.db.$client.close();
-  rmSync(app.config.dataDir, { recursive: true, force: true });
+  removeTestTempDirSync(app.config.dataDir);
 });
 
 function json(res: LightMyRequestResponse, status = 200) {

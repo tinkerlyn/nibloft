@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import type { ServerResponse } from "node:http";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import {
@@ -35,7 +35,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await app.close();
   app.db.$client.close();
-  rmSync(app.config.dataDir, { recursive: true, force: true });
+  removeTestTempDirSync(app.config.dataDir);
 });
 
 function json(response: LightMyRequestResponse, status = 200) {

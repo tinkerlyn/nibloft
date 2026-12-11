@@ -1,4 +1,5 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
+import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -56,6 +57,6 @@ it("rotates the shared generation after rolling back a published personal-only c
   } finally {
     await app.close();
     if (app.db.$client.open) app.db.$client.close();
-    rmSync(directory, { recursive: true, force: true });
+    removeTestTempDirSync(directory);
   }
 });

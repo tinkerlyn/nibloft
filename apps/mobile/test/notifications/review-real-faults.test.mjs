@@ -1,6 +1,7 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 // Lost replies and key reuse against the real relay and server.
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -107,8 +108,8 @@ async function world() {
       await replica.close();
       await app.close();
       app.db.$client.close();
-      await rm(app.config.dataDir, { recursive: true, force: true });
-      await rm(dir, { recursive: true, force: true });
+      await removeTestTempDir(app.config.dataDir);
+      await removeTestTempDir(dir);
       await h.close();
     },
   };

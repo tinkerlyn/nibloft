@@ -1,6 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { rmSync } from "node:fs";
 import { createConnection } from "node:net";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import { IncomingMessage, MessageType } from "@hocuspocus/server";
@@ -317,7 +317,7 @@ afterEach(async () => {
   await app.close();
   await vi.waitFor(() => expect(app.collab.documents.size).toBe(0));
   app.db.$client.close();
-  rmSync(app.config.dataDir, { recursive: true, force: true });
+  removeTestTempDirSync(app.config.dataDir);
 });
 
 it("matches browser admission for roles, groups, guests, row-only shares, locks, trash and typed pages", { timeout: 15_000 }, async () => {

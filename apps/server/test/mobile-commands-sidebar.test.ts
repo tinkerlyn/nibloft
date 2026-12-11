@@ -1,5 +1,5 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
 import {
   MOBILE_COMMAND_REORDER_IDS_MAX,
   mobileCommandResultsSchema,
@@ -109,7 +109,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await app.close();
   app.db.$client.close();
-  rmSync(app.config.dataDir, { recursive: true, force: true });
+  removeTestTempDirSync(app.config.dataDir);
 });
 
 const favorites = async (browser = admin) => ok(await browser.get("/api/favorites")).pages.map((page: { id: string }) => page.id);

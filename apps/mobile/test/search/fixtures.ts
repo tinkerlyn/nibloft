@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Y from "yjs";
@@ -31,7 +32,7 @@ export async function searchFixture(driver: SqlDriver = nodeSql, prefix?: number
     },
     async close() {
       await replica.close();
-      await rm(root, { force: true, recursive: true });
+      await removeTestTempDir(root);
     },
   };
 }

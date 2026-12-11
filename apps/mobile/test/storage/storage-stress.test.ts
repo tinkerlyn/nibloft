@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -29,7 +30,7 @@ async function fixture() {
   return { root, files: nodeFiles(root) };
 }
 afterEach(async () => {
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) await removeTestTempDir(root);
 });
 async function code(promise: Promise<unknown>) {
   try {

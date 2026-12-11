@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -28,6 +29,6 @@ it("uses Expo's production env file unless the shell sets a value", () => {
     expect(checkReleaseProjectAuth(dir)).toBe("false");
   } finally {
     vi.unstubAllEnvs();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });

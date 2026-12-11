@@ -1,3 +1,4 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 // Rebuild comparison and fault coverage from the independent review of R05.
 import { afterEach, expect, it } from "vitest";
 import { removePage } from "../../src/downloads/purge";
@@ -247,7 +248,7 @@ async function oldReplicaWithData(root: string, docs = 60) {
 }
 
 it("migrations 400/401: kill at every write of the upgrade and of the backfill, reopen, and converge", async () => {
-  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { mkdtemp } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const outcomes: string[] = [];
@@ -280,7 +281,7 @@ it("migrations 400/401: kill at every write of the upgrade and of the backfill, 
       }
       if (outcomes.at(-1)!.endsWith(":ok") && step > 30) break;
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeTestTempDir(root);
     }
   }
   console.info("MIGRATION kill outcomes", outcomes.join(" "));

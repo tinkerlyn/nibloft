@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -36,6 +37,6 @@ it("upgrades the released history without losing a queued row edit", async () =>
       await current.close();
     }
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await removeTestTempDir(root);
   }
 });

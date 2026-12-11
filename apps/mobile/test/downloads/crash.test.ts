@@ -1,10 +1,11 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { content, fixture, hash } from "./fixtures";
 
 const worker = fileURLToPath(new URL("./crash-worker.ts", import.meta.url));
@@ -20,11 +21,16 @@ it.each([
     const root = await mkdtemp(join(tmpdir(), "nibloft-r04-kill-"));
     try {
       const child = spawn(process.execPath, ["--import", loader, worker, root, point], { stdio: ["ignore", "ignore", "pipe"] });
+      const exited = once(child, "exit");
+      onTestFinished(async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        await exited;
+      });
       let stderr = "";
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
         stderr += chunk;
       });
-      const [status, signal] = await once(child, "exit");
+      const [status, signal] = await exited;
       expect([status, signal], stderr).toEqual([null, "SIGKILL"]);
       const f = await fixture(root);
       try {
@@ -42,7 +48,7 @@ it.each([
         await f.close();
       }
     } finally {
-      await rm(root, { recursive: true, force: true });
+      await removeTestTempDir(root);
     }
   },
   45_000,

@@ -1,5 +1,5 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
@@ -92,7 +92,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await app.close();
   app.db.$client.close();
-  rmSync(app.config.dataDir, { recursive: true, force: true });
+  removeTestTempDirSync(app.config.dataDir);
 });
 
 it("replays the lost reply once, delivers a live inbox link, and journals the page for the capturing device", async () => {

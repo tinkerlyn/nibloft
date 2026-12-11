@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "./test-temp.mjs";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -32,7 +33,7 @@ let temp, repo, commit, out, archive, manifest, entries, extracted;
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const command = (program, args, options) => execFileSync(program, args, { encoding: "utf8", ...options }).trim();
 const git = (args, options) => command("git", args, { cwd: repo, ...options });
-const run = (args, env = testEnv) => spawnSync(process.execPath, [script, ...args], { cwd: repo, env, encoding: "utf8" });
+const run = (args, env = testEnv) => spawnSync(process.execPath, [script, ...args], { cwd: repo, env: { ...env, TMPDIR: temp }, encoding: "utf8" });
 const verify = (manifestPath, archivePath) => run(["--verify", manifestPath, "--archive", archivePath]);
 const generated = (file) => fs.readFileSync(path.join(out, file));
 const parseJson = (bytes) => JSON.parse(bytes.toString("utf8"));
@@ -157,7 +158,7 @@ importers:
   command("tar", ["-xzf", archive, "-C", extracted]);
 });
 
-after(() => fs.rmSync(temp, { recursive: true, force: true }));
+after(() => removeTestTempDirSync(temp));
 
 test("packages the same commit in deterministic bytes with the About inputs", () => {
   const second = path.join(temp, "second");
@@ -324,7 +325,9 @@ test("downloads anonymously, follows an asset redirect and rejects login or unsu
   const { port } = server.address();
   const verifyUrl = (route) =>
     new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [script, "--verify", path.join(out, "source-manifest.json"), "--url", `http://127.0.0.1:${port}${route}`]);
+      const child = spawn(process.execPath, [script, "--verify", path.join(out, "source-manifest.json"), "--url", `http://127.0.0.1:${port}${route}`], {
+        env: { ...process.env, TMPDIR: temp },
+      });
       let stdout = "";
       let stderr = "";
       child.stdout.on("data", (text) => {

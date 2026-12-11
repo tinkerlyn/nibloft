@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -105,7 +106,7 @@ async function fixture(role = "commenter", { legacyDiscovery = false } = {}) {
   expect(profile.descriptor.operations.personal.commentWrites).toBe(legacyDiscovery ? undefined : true);
   const identity = await signIn(client, profile);
   const dir = await mkdtemp(join(tmpdir(), "nibloft-discussion-"));
-  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  cleanup.push(() => removeTestTempDir(dir));
   const key = { canonicalOrigin: identity.issuer, accountId: userId, instanceId: identity.instanceId };
   let now = Date.now();
   const transport = connectionTransport(client, identity);
@@ -161,7 +162,7 @@ async function fixture(role = "commenter", { legacyDiscovery = false } = {}) {
       const device = deviceClient(local.transport);
       const account = await signIn(device, await device.connectServer(instance.issuer));
       const directory = await mkdtemp(join(tmpdir(), "nibloft-discussion-second-"));
-      cleanup.push(() => rm(directory, { recursive: true, force: true }));
+      cleanup.push(() => removeTestTempDir(directory));
       const secondReplica = await new ReplicaManager(nodeSql, nodeFiles(directory)).open(key);
       cleanup.push(() => secondReplica.close());
       const secondEngine = SyncEngine.open(secondReplica, { ...services, transport: connectionTransport(device, account) });

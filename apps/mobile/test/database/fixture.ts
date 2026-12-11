@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseModel, type DatabaseSelection, type DatabaseTransport } from "../../src/database/model";
@@ -206,7 +207,7 @@ export async function device(transport: DatabaseTransport, driver: SqlDriver = n
     manager,
     close: async () => {
       await replica.close();
-      await rm(root, { recursive: true, force: true });
+      await removeTestTempDir(root);
     },
   };
 }

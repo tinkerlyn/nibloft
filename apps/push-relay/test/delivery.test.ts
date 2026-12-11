@@ -1,5 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { verify } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -23,7 +24,7 @@ async function harness(options?: TestOptions) {
 
 function databasePath() {
   const dir = mkdtempSync(join(tmpdir(), "nibloft-relay-test-"));
-  resources.push(() => rmSync(dir, { recursive: true, force: true }));
+  resources.push(() => removeTestTempDirSync(dir));
   return join(dir, "queue.sqlite");
 }
 

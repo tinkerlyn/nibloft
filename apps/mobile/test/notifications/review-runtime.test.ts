@@ -1,6 +1,7 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 // Coordinator tests using the real replica and mocked native and connection layers.
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -191,7 +192,7 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "push-runtime-"));
 });
 afterAll(async () => {
-  await rm(root, { recursive: true, force: true });
+  await removeTestTempDir(root);
 });
 beforeEach(async () => {
   vi.resetModules();

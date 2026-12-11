@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -84,7 +85,7 @@ afterEach(async () => {
 
 async function fixture(writes = false) {
   const root = await mkdtemp(join(tmpdir(), "nibloft-personal-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  cleanup.push(() => removeTestTempDir(root));
   const files = nodeFiles(root);
   let gen = generation;
   let now = Date.now();
@@ -1105,7 +1106,7 @@ it("updates a limited report at the same cursor", async () => {
 
 it.each([200, 1100])("migrates a replica through migration %s with queued commands intact", async (migrationId) => {
   const root = await mkdtemp(join(tmpdir(), "nibloft-personal-upgrade-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  cleanup.push(() => removeTestTempDir(root));
   const files = nodeFiles(root);
   const version = replicaMigrations.findIndex((migration) => migration.id === migrationId) + 1;
   expect(version).toBeGreaterThan(0);

@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it } from "vitest";
@@ -36,7 +37,7 @@ async function fixture() {
   const server = await deletionServer();
   cleanup.push(() => server.close());
   const root = await mkdtemp(join(tmpdir(), "nibloft-delete-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  cleanup.push(() => removeTestTempDir(root));
   const files = nodeFiles(root);
   const manager = new ReplicaManager(nodeSql, files);
   manager.registerUnsentWork(pendingSyncWork);

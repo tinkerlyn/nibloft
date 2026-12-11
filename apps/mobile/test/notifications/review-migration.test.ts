@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 // Migration 900 on a replica built without it and holding data.
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -36,6 +37,6 @@ it("upgrades a main-built replica with data, then refuses a different migration 
     expect(() => validateMigrations(swapped)).not.toThrow();
     await expect(new ReplicaManager(nodeSql, nodeFiles(root), swapped).open(identity)).rejects.toMatchObject({ code: "migration" });
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await removeTestTempDir(root);
   }
 });

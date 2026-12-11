@@ -1,5 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -89,7 +90,7 @@ it.each(Array.from({ length: raceRuns }, (_, index) => index + 1))(
       check.$client.close();
     } finally {
       await Promise.all(workers.map((w) => w.terminate()));
-      rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
       await app.close();
       app.db.$client.close();
     }

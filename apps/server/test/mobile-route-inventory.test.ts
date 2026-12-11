@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -193,7 +194,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
   } finally {
     await app.close();
     app.db.$client.close();
-    rmSync(webDir, { recursive: true, force: true });
+    removeTestTempDirSync(webDir);
   }
 });
 

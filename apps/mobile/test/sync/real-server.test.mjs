@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -94,7 +95,7 @@ async function fixture() {
   const client = new ConnectionClient(deps);
   const profile = await client.connectServer(instance.issuer);
   const root = await mkdtemp(join(tmpdir(), "nibloft-real-sync-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  cleanup.push(() => removeTestTempDir(root));
   const replicaIdentity = (identity) => ({ canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId });
   let offset = 0;
   let time = Date.now();

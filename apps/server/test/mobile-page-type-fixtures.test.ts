@@ -1,6 +1,7 @@
+import { removeTestTempDir } from "../../../scripts/test-temp.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import {
   annotationBatchInput,
@@ -268,7 +269,7 @@ afterEach(async () => {
   if (app) {
     await app.close();
     app.db.$client.close();
-    await rm(app.config.dataDir, { recursive: true, force: true });
+    await removeTestTempDir(app.config.dataDir);
   }
 });
 

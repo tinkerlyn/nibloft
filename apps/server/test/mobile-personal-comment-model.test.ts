@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 // Model of threads and comments driven by two device sessions and browsers,
 // with lost replies, duplicated batches, dependency reordering and server restarts on a file database.
 import fs from "node:fs";
@@ -67,7 +68,7 @@ it.each(SEEDS)(
     cleanup = async () => {
       await app.close();
       app.db.$client.close();
-      fs.rmSync(dataDir, { recursive: true, force: true });
+      removeTestTempDirSync(dataDir);
     };
     let admin = await setupAdmin(app);
     let anon = new Client(app);

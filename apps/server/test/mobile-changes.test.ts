@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -288,7 +289,7 @@ it.each(["backup ZIP on a fresh machine", "raw database rollback"])(
         await running.close();
         running.db.$client.close();
       }
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
       app = await makeApp();
     }
   },

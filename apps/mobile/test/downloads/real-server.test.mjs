@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { request } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -148,6 +149,6 @@ it("real S07 and S08 routes seed browser recents, read a snapshot and delta, and
   } finally {
     await f?.close();
     await local.close();
-    await rm(root, { recursive: true, force: true });
+    await removeTestTempDir(root);
   }
 }, 70_000);

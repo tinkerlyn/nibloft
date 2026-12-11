@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -30,7 +31,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   sqlite.close();
-  fs.rmSync(dir, { recursive: true, force: true });
+  removeTestTempDirSync(dir);
 });
 
 const write = (file: string, value: string) => fs.writeFileSync(path.join(dir, file), value);

@@ -1,5 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mobileCommandBatchSchema } from "@nibloft/shared";
@@ -95,7 +96,7 @@ it("claims delivery once across a second dispatch attempt and a restart during t
     }
     await app.close();
     app.db.$client.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });
 
@@ -126,6 +127,6 @@ it.each(["restore", "edited automation"])("dispatch discards stale work after %s
     restarted?.db.$client.close();
     await app.close();
     app.db.$client.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });

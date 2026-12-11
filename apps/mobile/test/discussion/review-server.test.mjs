@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -66,7 +67,7 @@ async function device({ local, instance }, member, userId, name) {
   const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
   const identity = await client.completeAuthorization(handle, await instance.approve(authorizeUrl, member.cookie));
   const dir = await mkdtemp(join(tmpdir(), "nibloft-discussion-review-"));
-  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  cleanup.push(() => removeTestTempDir(dir));
   const manager = new ReplicaManager(nodeSql, nodeFiles(dir));
   const replica = await manager.open({ canonicalOrigin: identity.issuer, accountId: userId, instanceId: identity.instanceId });
   cleanup.push(() => replica.close());

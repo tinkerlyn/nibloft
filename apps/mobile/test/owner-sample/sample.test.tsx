@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { removeTestTempDirSync } from "../../../../scripts/test-temp.mjs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -31,7 +32,7 @@ function withFile(test: (path: string) => void) {
   try {
     test(join(directory, "sample.sqlite"));
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    removeTestTempDirSync(directory);
   }
 }
 

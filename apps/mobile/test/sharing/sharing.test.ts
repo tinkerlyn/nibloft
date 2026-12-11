@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -135,7 +136,7 @@ describe("sharing permissions", () => {
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "nibloft-sharing-"));
   const manager = new ReplicaManager(nodeSql, nodeFiles(root));
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  cleanups.push(() => removeTestTempDir(root));
   const replica = await manager.open(testIdentity);
   cleanups.push(() => replica.close());
   const cache = new SharingCache(replica);

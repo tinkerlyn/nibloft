@@ -1,5 +1,5 @@
+import { removeTestTempDir } from "../../../scripts/test-temp.mjs";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { Db } from "../src/db/index.js";
@@ -107,7 +107,7 @@ afterAll(async () => {
   if (!app) return;
   await app.close();
   app.db.$client.close();
-  await rm(app.config.dataDir, { recursive: true, force: true });
+  await removeTestTempDir(app.config.dataDir);
 });
 
 it("lists every registered surface route and its device admission in the README", () => {

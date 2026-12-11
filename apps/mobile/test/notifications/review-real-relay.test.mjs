@@ -1,7 +1,8 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 // Device code against the real push relay (apps/push-relay, in-process HTTP and a fake APNs)
 // and the real server (apps/server via makeApp).
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -246,8 +247,8 @@ it("enrols, renews with a rotated token, delivers, resolves and revokes against 
     for (const close of closes.reverse()) await close();
     await app.close();
     app.db.$client.close();
-    await rm(app.config.dataDir, { recursive: true, force: true });
-    await rm(dir, { recursive: true, force: true });
+    await removeTestTempDir(app.config.dataDir);
+    await removeTestTempDir(dir);
     await h.close();
   }
 }, 120_000);

@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -33,7 +34,7 @@ async function start(file: string, dataDir: string) {
 
 it("upgrade: data created before 0028 works with the new commands afterwards, and a re-run is a no-op", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-database-command-upgrade-"));
-  onTestFinished(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  onTestFinished(() => removeTestTempDirSync(tmp));
   const old = path.join(tmp, "migrations");
   fs.cpSync(migrations, old, { recursive: true });
   for (const f of fs.readdirSync(path.join(old, "mobile"))) if (f.startsWith("0028_")) fs.rmSync(path.join(old, "mobile", f));

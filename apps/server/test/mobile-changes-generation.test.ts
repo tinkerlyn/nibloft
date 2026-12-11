@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -126,7 +127,7 @@ it.each(["initialized copy", "copy from before the first checkpoint"])(
       for (let i = 0; i < 3; i++) expect(incarnationOf(file)).toBe(fresh);
     } finally {
       if (running) await stop();
-      fs.rmSync(root, { recursive: true, force: true });
+      removeTestTempDirSync(root);
     }
   },
   60_000,
@@ -160,7 +161,7 @@ it("names an invalid directory sidecar and tolerates future fields and an older 
     fs.mkdirSync(sidecar);
     expect(() => openDb(file)).toThrow(`Mobile generation checkpoint path is a directory: ${sidecar}`);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });
 
@@ -219,6 +220,6 @@ it("keeps returning a retryable 503 and preserves snapshot and delta state throu
     vi.restoreAllMocks();
     await running.close();
     running.db.$client.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });

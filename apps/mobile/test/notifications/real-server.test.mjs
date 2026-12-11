@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -249,7 +250,7 @@ it("enrols two accounts, presents and resolves replies, mentions and reminders, 
     for (const close of closes.reverse()) await close();
     await app.close();
     app.db.$client.close();
-    await rm(app.config.dataDir, { recursive: true, force: true });
-    await rm(dir, { recursive: true, force: true });
+    await removeTestTempDir(app.config.dataDir);
+    await removeTestTempDir(dir);
   }
 }, 60_000);

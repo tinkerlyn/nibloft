@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -20,7 +21,7 @@ beforeEach(() => {
     fs.cpSync(path.join(root, "registry", name), installed(name, version), { recursive: true });
   }
 });
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(() => removeTestTempDirSync(root));
 
 function installed(name: string, version: string) {
   return path.join(root, "node_modules", ".pnpm", `${name}@${version}`, "node_modules", name);

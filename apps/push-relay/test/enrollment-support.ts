@@ -1,5 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { connect } from "node:http2";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -300,7 +301,7 @@ export async function setupEnrolled(overrides: Partial<RelayConfig> = {}, provid
     async close() {
       await closeRelay();
       await fake.close();
-      rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     },
   };
 }

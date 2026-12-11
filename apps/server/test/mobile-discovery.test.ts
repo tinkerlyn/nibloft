@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +22,7 @@ const oauthMetadata = "/.well-known/oauth-authorization-server";
 async function close(app: FastifyInstance) {
   await app.close();
   app.db.$client.close();
-  fs.rmSync(app.config.dataDir, { recursive: true, force: true });
+  removeTestTempDirSync(app.config.dataDir);
 }
 
 afterEach(() => vi.unstubAllEnvs());
@@ -318,6 +319,6 @@ it("upgrades a populated pre-mobile SQLite database and preserves its new ID acr
     const id = await boot();
     expect(await boot()).toBe(id);
   } finally {
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    removeTestTempDirSync(dataDir);
   }
 });

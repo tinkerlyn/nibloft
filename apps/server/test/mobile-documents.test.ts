@@ -1,9 +1,10 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, rmSync } from "node:fs";
+import { copyFileSync } from "node:fs";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import {
   MOBILE_COMMAND_RETENTION_MS,
@@ -144,7 +145,7 @@ afterEach(async () => {
   for (const doc of docs.splice(0)) doc.destroy();
   await app.close();
   app.db.$client.close();
-  rmSync(app.config.dataDir, { recursive: true, force: true });
+  removeTestTempDirSync(app.config.dataDir);
 });
 
 async function webEditor(id = page) {
@@ -643,7 +644,7 @@ it.each([5, 23, 99])("converges through repeatable random interleavings of web, 
   expect(receipts()).toBe(pending.length);
 });
 
-it("survives an abrupt process exit with a loaded room and rotates after a file rollback", async () => {
+it("survives an abrupt process exit with a loaded room and rotates after a file rollback", async ({ onTestFinished }) => {
   const file = join(app.config.dataDir, "durable.sqlite");
   const backup = join(app.config.dataDir, "before.sqlite");
   await app.db.$client.backup(file);
@@ -665,6 +666,10 @@ it("survives an abrupt process exit with a loaded room and rotates after a file 
     execArgv: ["--import", "tsx"],
   });
   const exited = once(process, "exit");
+  onTestFinished(async () => {
+    if (process.exitCode === null && process.signalCode === null) process.kill("SIGKILL");
+    await exited;
+  });
   const reply = once(process, "message");
   try {
     process.send({ file, env, authorization: access.authorization, payload });

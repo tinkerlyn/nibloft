@@ -1,5 +1,5 @@
+import { removeTestTempDir } from "../../../scripts/test-temp.mjs";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
 import { MOBILE_CLIENT_ID } from "@nibloft/shared";
 import { RETENTION_MS } from "../src/surface-store.js";
 import { SURFACE_LIMITS, type SurfaceOperation } from "@nibloft/surface";
@@ -66,7 +66,7 @@ afterEach(async () => {
   if (!app) return;
   await app.close();
   app.db.$client.close();
-  await rm(app.config.dataDir, { recursive: true, force: true });
+  await removeTestTempDir(app.config.dataDir);
 });
 
 const read = (url: string, headers = device) => anon.request("GET", url, undefined, headers);

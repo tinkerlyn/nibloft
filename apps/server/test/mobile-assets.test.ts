@@ -1,3 +1,4 @@
+import { removeTestTempDir } from "../../../scripts/test-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -38,7 +39,7 @@ afterEach(async () => {
   if (!app) return;
   await app.close();
   app.db.$client.close();
-  await fs.rm(app.config.dataDir, { recursive: true, force: true });
+  await removeTestTempDir(app.config.dataDir);
   app = undefined;
 });
 

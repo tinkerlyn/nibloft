@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -9,7 +10,7 @@ import { nodeFiles } from "../storage/node-driver";
 
 const paths: string[] = [];
 afterEach(async () => {
-  await Promise.all(paths.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  await Promise.all(paths.splice(0).map((path) => removeTestTempDir(path)));
 });
 
 async function fixture() {

@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { removeTestTempDirSync } from "../../../../scripts/test-temp.mjs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -139,7 +140,7 @@ describe("release notices and dependency identity", () => {
       expect(packageIdentity(join(fixture, "lib/index.js"), dir)).toEqual(pkg);
       expect(packageIdentity(join(dir, "apps/mobile/index.js"), dir)).toBeUndefined();
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     }
   });
 

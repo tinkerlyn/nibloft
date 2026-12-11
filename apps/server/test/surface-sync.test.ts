@@ -1,5 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, mkdtempSync, writeFileSync, rmSync, copyFileSync, mkdirSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync, copyFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1159,7 +1160,7 @@ describe("database durability", () => {
         await restoredApp.close();
         restoredApp.db.$client.close();
       }
-      rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     }
   });
 
@@ -1203,7 +1204,7 @@ describe("database durability", () => {
         upgraded.$client.close();
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     }
   });
 });
@@ -1384,7 +1385,7 @@ describe("surface notifications and concurrency", () => {
     } finally {
       reader.close();
       writer.$client.close();
-      rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     }
   });
 });

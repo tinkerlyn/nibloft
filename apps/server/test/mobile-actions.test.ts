@@ -1,5 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -301,7 +302,7 @@ it("accepts concurrent first delivery of all five actions from independent SQLit
     await Promise.all(workers.map((worker) => worker.terminate()));
     await server?.close();
     server?.db.$client.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 }, 30_000);
 
@@ -517,7 +518,7 @@ it("uses the same row writes, triggers, webhook payloads and automation controls
   } finally {
     await webServer?.close();
     webServer?.db.$client.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 });
 

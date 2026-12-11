@@ -1,5 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -84,7 +85,7 @@ async function copyServer() {
     async close() {
       await server.close();
       server.db.$client.close();
-      rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     },
   };
 }

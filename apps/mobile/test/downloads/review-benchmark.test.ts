@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -58,6 +59,6 @@ it("loads and rechecks 5,000 pinned Documents with bounded writes and view publi
     stop();
   } finally {
     await f.close();
-    await rm(root, { force: true, recursive: true });
+    await removeTestTempDir(root);
   }
 }, 280_000);

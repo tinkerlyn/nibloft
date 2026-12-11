@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -57,6 +58,6 @@ it("uses the staged server versions in both installer layouts", () => {
     expect(notices).toContain("Licence for staged Fastify 1.2.3");
     expect(notices).toContain("Licence for staged Fastify 4.5.6");
   } finally {
-    fs.rmSync(server, { recursive: true, force: true });
+    removeTestTempDirSync(server);
   }
 }, 15_000);

@@ -1,5 +1,5 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import type { MobilePersonalFrame, MobilePersonalPage } from "@nibloft/shared";
 import { writeInitialContent } from "../src/collab.js";
@@ -33,7 +33,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await app.close();
   app.db.$client.close();
-  rmSync(app.config.dataDir, { recursive: true, force: true });
+  removeTestTempDirSync(app.config.dataDir);
 });
 
 const token = async (client = browser) => bearer((await signInDevice(anon, client)).access_token);

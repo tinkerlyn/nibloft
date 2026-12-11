@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MobileCatalogEntry, MobileCatalogWatermark, MobileCommand, MobileCommandOutcome } from "../../src/reuse/contracts";
@@ -53,7 +54,7 @@ async function fixture(driver = nodeSql) {
   const manager = new ReplicaManager(driver, files);
   const { pendingSyncWork } = await import("../../src/sync/outbox");
   manager.registerUnsentWork(pendingSyncWork);
-  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  cleanups.push(() => removeTestTempDir(root));
   let now = Date.now();
   let rev = generation;
   let seq = 0;

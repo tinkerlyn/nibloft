@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -27,7 +28,7 @@ afterEach(async () => {
 async function fixture(state: TimerState | null = initial, patch: Partial<TimerSnapshot> = {}) {
   const root = await mkdtemp(join(tmpdir(), "nibloft-timer-guards-"));
   const manager = new ReplicaManager(nodeSql, nodeFiles(root));
-  cleanup.push(() => rm(root, { force: true, recursive: true }));
+  cleanup.push(() => removeTestTempDir(root));
   const replica = await manager.open({
     canonicalOrigin: connectionIdentity.issuer,
     instanceId: connectionIdentity.instanceId,

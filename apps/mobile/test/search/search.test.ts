@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -176,7 +177,7 @@ it.each(["search only", "search and capture"] as const)(
       ...replicaMigrations.slice(firstSearch, firstSearch + (layout === "search only" ? 1 : 2)),
     ];
     const root = await mkdtemp(join(tmpdir(), "nibloft-r05-legacy-"));
-    cleanup.push(() => rm(root, { force: true, recursive: true }));
+    cleanup.push(() => removeTestTempDir(root));
     const files = nodeFiles(root);
     const old = await new ReplicaManager(nodeSql, files, legacy).open(identity);
     try {

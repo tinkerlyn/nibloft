@@ -1,5 +1,6 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -253,7 +254,7 @@ it("accepts only one transaction for simultaneous first delivery on two SQLite c
     }
   } finally {
     await Promise.all(workers.map((worker) => worker.terminate()));
-    rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   }
 }, 30_000);
 

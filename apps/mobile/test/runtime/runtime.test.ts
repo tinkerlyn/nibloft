@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { writeFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vitest";
@@ -11,7 +12,7 @@ import { runCase, type RuntimeResult } from "./suite";
 const results: RuntimeResult[] = [];
 const storage = storageCorpus(async () => {
   const root = await mkdtemp(join(tmpdir(), "nibloft-storage-"));
-  return { files: nodeFiles(root), sql: nodeSql, cleanup: () => rm(root, { force: true, recursive: true }) };
+  return { files: nodeFiles(root), sql: nodeSql, cleanup: () => removeTestTempDir(root) };
 });
 for (const runtimeCase of [...corpora, ...storage]) {
   test(

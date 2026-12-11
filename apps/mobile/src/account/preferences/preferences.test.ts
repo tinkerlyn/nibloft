@@ -1,6 +1,7 @@
+import { removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { dateTimeFormat, intlLocale, type Locale } from "../../reuse/i18n";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mobileCommandBatchSchema, type MobileCommandOutcome } from "../../reuse/account";
@@ -101,7 +102,7 @@ describe("account preferences", () => {
   });
   afterEach(async () => {
     await Promise.all(handles.map((replica) => replica.close()));
-    await rm(directory, { recursive: true, force: true });
+    await removeTestTempDir(directory);
   });
 
   async function open(instanceId = "a".repeat(32), accountId = "same-user") {

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -38,7 +39,7 @@ beforeAll(async () => {
   const groupId = ok(await admin.post("/api/admin/groups", { name: "Study team" })).group.id;
   const targetId = await (await catalogMember(instance.app, admin, "Target")).id();
   const root = await mkdtemp(join(tmpdir(), "nibloft-real-spaces-"));
-  cleanup.push(() => rm(root, { force: true, recursive: true }));
+  cleanup.push(() => removeTestTempDir(root));
 
   async function device(role, label = role) {
     let catalog = { profiles: [], accounts: [] };

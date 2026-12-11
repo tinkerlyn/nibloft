@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { checkAccountScreen } from "../test/connection/account-screen.mjs";
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
+import { spawnConnectionFixture } from "../test/connection/spawn-fixture.mjs";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { setTimeout } from "node:timers/promises";
 
 function run(command, args, options = {}) {
@@ -97,16 +96,7 @@ const resultFile = join(container, "tmp", "nibloft-smoke.json");
 const connectionData = join(container, "Library/Application Support/NibloftConnection");
 rmSync(connectionData, { recursive: true, force: true });
 
-const fixture = spawn(
-  process.execPath,
-  ["--import", resolve("../server/node_modules/tsx/dist/loader.mjs"), "test/connection/real-server.mjs", ...(security ? ["--security"] : [])],
-  {
-    stdio: ["ignore", "pipe", "inherit"],
-  },
-);
-const reader = createInterface({ input: fixture.stdout });
-const stop = () => fixture.kill();
-process.once("exit", stop);
+const fixture = await spawnConnectionFixture(...(security ? ["--security"] : []));
 
 async function runPhase(input) {
   rmSync(resultFile, { force: true });
@@ -121,13 +111,7 @@ async function runPhase(input) {
 }
 
 try {
-  const [line] = await Promise.race([
-    once(reader, "line", { signal: AbortSignal.timeout(45_000) }),
-    once(fixture, "exit").then(([status]) => {
-      throw new Error(`HTTPS fixture exited with ${status}`);
-    }),
-  ]);
-  const { issuers, caPath, refusedOrigin } = JSON.parse(line);
+  const { issuers, caPath, refusedOrigin } = fixture;
   simctl("keychain", device.udid, "add-root-cert", caPath);
   if (security) {
     const issuer = issuers[0];
@@ -186,11 +170,5 @@ try {
     console.log(JSON.stringify(results, null, 2));
   }
 } finally {
-  reader.close();
-  if (fixture.exitCode === null && fixture.signalCode === null) {
-    const closed = once(fixture, "exit");
-    stop();
-    await closed;
-  }
-  process.removeListener("exit", stop);
+  await fixture.close();
 }

@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -83,7 +84,7 @@ async function fixture() {
   });
   const profile = await connection.connectServer(instance.issuer);
   const root = await mkdtemp(join(tmpdir(), "nibloft-import-server-"));
-  cleanup.push(() => rm(root, { force: true, recursive: true }));
+  cleanup.push(() => removeTestTempDir(root));
   let now = Date.now();
 
   async function signIn(cookie) {

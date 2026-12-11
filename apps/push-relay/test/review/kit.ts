@@ -2,12 +2,13 @@
 // one enrolment state, one virtual clock and one fake APNs, so a "crash" can be simulated by abandoning a
 // Delivery without letting it finish and opening a new one on a copy of the file.
 import { randomBytes } from "node:crypto";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync } from "node:fs";
 import { connect } from "node:http2";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import type { SendRequest } from "@nibloft/mobile-push-contract";
+import { removeTestTempDirSync } from "../../../../scripts/test-temp.mjs";
 import { Delivery, RelayStore, type Capability } from "../../src/delivery/index.js";
 import type { RelayLog } from "../../src/delivery/metrics.js";
 import { fakeApns } from "../fake-apns.js";
@@ -113,7 +114,7 @@ export async function kit(options: KitOptions = {}) {
         }
       }
       await fake.close();
-      rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     },
   };
 }

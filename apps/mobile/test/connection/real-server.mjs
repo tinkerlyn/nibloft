@@ -2,13 +2,13 @@ import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
 import { httpsTransport } from "./fixture-transport.mjs";
 export { httpsTransport } from "./fixture-transport.mjs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { loadConfig } from "../../../server/src/config.ts";
 import { buildApp } from "../../../server/src/app.ts";
 import { mobileApiPrefix } from "../../src/connection/client.ts";
@@ -53,13 +53,13 @@ export async function startConnectionServers({
   allowCustomScheme = browserConsent || securityCheck,
   webDir,
 } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), "nibloft-connection-"));
+  const directory = makeTestTempDir("nibloft-connection-");
   const cleanups = [];
   const close = async () => {
     try {
       await Promise.all(cleanups.reverse().map((cleanup) => cleanup()));
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await removeTestTempDir(directory);
     }
   };
   try {
@@ -68,19 +68,22 @@ export async function startConnectionServers({
     const instances = [];
     for (const index of [0, 1]) {
       const server = createServer({ cert, key });
+      let db, app;
+      cleanups.push(async () => {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+        try {
+          await app?.close();
+        } finally {
+          db?.$client.close();
+        }
+      });
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
       const issuer = `https://127.0.0.1:${server.address().port}`;
       const dataDir = join(directory, `server-${index}`);
       mkdirSync(dataDir);
-      const db = openDb(join(dataDir, "nibloft.db"));
-      let app;
-      cleanups.push(async () => {
-        server.closeAllConnections();
-        await new Promise((resolve) => server.close(resolve));
-        await app?.close();
-        db.$client.close();
-      });
+      db = openDb(join(dataDir, "nibloft.db"));
       const config = loadConfig({
         APP_URL: issuer,
         WEB_DIR: webDir,

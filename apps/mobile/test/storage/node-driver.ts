@@ -1,3 +1,4 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { constants, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -64,7 +65,7 @@ export const nodeSql: SqlDriver = {
         db.close();
       }
     } finally {
-      await rm(scratch, { recursive: true, force: true });
+      await removeTestTempDir(scratch);
     }
   },
 };

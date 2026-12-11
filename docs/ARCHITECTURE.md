@@ -221,6 +221,9 @@ key, and the existing events stream can send plugin messages to one person's tab
 `makeApp`, `setupAdmin`, `inviteUser`) and talks to it over HTTP, as a client would. Formulas, views and dates
 have unit tests in the same folder (`formula.test.ts`, `views.test.ts`…). `pnpm test` runs everything; CI runs it on every pull request.
 
+Tests remove their temporary fixtures automatically. Set `NIBLOFT_KEEP_TEST_TMP=1` to keep them for debugging.
+Vitest prints the location of the retained directory.
+
 ## Where to look
 
 | To change… | Start in |

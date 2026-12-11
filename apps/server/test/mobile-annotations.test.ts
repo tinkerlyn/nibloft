@@ -1,3 +1,4 @@
+import { removeTestTempDir } from "../../../scripts/test-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -88,7 +89,7 @@ afterEach(async () => {
   if (!app) return;
   await app.close();
   app.db.$client.close();
-  await fs.rm(app.config.dataDir, { recursive: true, force: true });
+  await removeTestTempDir(app.config.dataDir);
   app = undefined;
 });
 
@@ -679,7 +680,7 @@ it("fences an acknowledged annotation command and cursor after a raw database ro
     problem(await client.post(PATH, { ...f.target, incarnation: f.incarnation, command: op }, f.headers), 409, "mobile_generation_changed");
     expect(restored.db.select().from(fileAnnotations).all()).toEqual([]);
   } finally {
-    if (!app) await fs.rm(dataDir, { recursive: true, force: true });
+    if (!app) await removeTestTempDir(dataDir);
   }
 });
 

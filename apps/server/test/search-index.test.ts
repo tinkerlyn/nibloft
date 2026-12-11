@@ -1,3 +1,4 @@
+import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -183,6 +184,6 @@ describe("search index migration", () => {
     expect(match("annotations_fts", "annotation_id", "krill")).toEqual(["n2"]);
     expectConsistent(client);
     client.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    removeTestTempDirSync(dir);
   });
 });

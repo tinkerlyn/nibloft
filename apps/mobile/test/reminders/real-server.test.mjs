@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -28,7 +29,7 @@ async function setup({ sameTime = false, pages = false } = {}) {
   disposers.push(async () => {
     await app.close();
     app.db.$client.close();
-    await rm(app.config.dataDir, { recursive: true, force: true });
+    await removeTestTempDir(app.config.dataDir);
   });
   const browser = await setupAdmin(app);
   const member = await inviteUser(app, browser, { name: "Inbox recipient", email: "reminder@test.example", password: "fixture-password" });
@@ -92,7 +93,7 @@ async function setup({ sameTime = false, pages = false } = {}) {
     personal: personalTransport(request, () => ({ stream: true, pages, comments: false, reminders, notifications: true })),
   };
   const path = await mkdtemp(join(tmpdir(), "nibloft-reminders-server-"));
-  disposers.push(() => rm(path, { force: true, recursive: true }));
+  disposers.push(() => removeTestTempDir(path));
   const files = nodeFiles(path);
   const identity = { canonicalOrigin: "https://reminders.test", instanceId: "1".repeat(32), accountId: userId };
   let now = Date.now();

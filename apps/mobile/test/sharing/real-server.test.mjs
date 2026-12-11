@@ -1,5 +1,6 @@
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -123,7 +124,7 @@ async function fixture({ legacy = false } = {}) {
   });
   const pinned = await client.connectServer(instance.issuer);
   const root = await mkdtemp(join(tmpdir(), "nibloft-real-sharing-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  cleanup.push(() => removeTestTempDir(root));
   const replicas = new ReplicaManager(nodeSql, nodeFiles(root));
   async function device(role) {
     const { handle, authorizeUrl } = await client.beginAuthorization(pinned, { redirectUri: "https://nibloft.com/ipad/callback" });

@@ -1,4 +1,5 @@
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { mkdtemp, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ afterEach(async () => {
 });
 async function open(options?: Parameters<typeof fixture>[1]) {
   const path = await mkdtemp(join(tmpdir(), "nibloft-r04-review-"));
-  cleanup.push(() => rm(path, { recursive: true, force: true }));
+  cleanup.push(() => removeTestTempDir(path));
   const f = await fixture(path, options);
   cleanup.push(f.close);
   return f;
