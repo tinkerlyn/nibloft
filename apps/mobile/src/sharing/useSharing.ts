@@ -117,10 +117,12 @@ export function useSharing(
     return () => controller.abort();
   }, [operation, online, role, read.live]);
 
+  const waiting = write.attempt?.receipt && write.attempt.dispatched ? write.attempt : undefined;
+
   async function send(change: ShareChange, attempt?: ShareAttempt) {
     const snapshot = read.snapshot;
     const replay = !!attempt?.receipt && attempt.dispatched === true;
-    const controller = writing.start(online && manage && (replay || (!!snapshot && !!read.live && (!write.attempt?.receipt || !!attempt))));
+    const controller = writing.start(online && manage && (replay || (!!snapshot && !!read.live && (!waiting || !!attempt))));
     if (!controller) return false;
     const { signal } = controller;
     const retrying = attempt !== undefined;
@@ -165,6 +167,27 @@ export function useSharing(
     }
   }
 
+  async function discard() {
+    if (!waiting) return;
+    const controller = writing.start(true);
+    if (!controller) return;
+    try {
+      if (!operation.discard(waiting)) return;
+      setBusy(true);
+      setWrite({});
+      setRead((previous) => ({ ...previous, live: false }));
+      if (online) {
+        await refresh(controller.signal);
+      } else {
+        const snapshot = await cache.read(pageId).catch(() => undefined);
+        if (!controller.signal.aborted) setRead({ snapshot });
+      }
+    } finally {
+      writing.finish(controller);
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
   const retry = (failure: SharingFailure) => {
     if (failure.retry === "write" && write.attempt) {
       return send(write.attempt.change, write.attempt);
@@ -186,10 +209,12 @@ export function useSharing(
     manage,
     readFailure: read.failure,
     write,
+    waiting,
     groupChoices,
     retry,
     reloadGroups: () => reloadGroups((value) => value + 1),
     busy,
     send,
+    discard,
   };
 }

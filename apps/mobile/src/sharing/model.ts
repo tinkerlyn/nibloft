@@ -1,9 +1,9 @@
 import {
   atLeast,
   GUEST_PAGE_ROLES,
+  inviteGuestInput,
   PAGE_ROLES,
   type GroupSummary,
-  type GuestPageRole,
   type PageGroupShare,
   type PageRole,
   type PageShare,
@@ -24,12 +24,14 @@ export type ShareChange =
   | { kind: "removePerson"; id: string }
   | { kind: "group"; id: string; role: PageRole }
   | { kind: "removeGroup"; id: string }
-  | { kind: "invite"; email: string; role: GuestPageRole }
+  | { kind: "invite"; email: string; role: PageRole; replaceInvitationId?: string }
   | { kind: "withdraw"; id: string };
 
 export const pageRoles = [...PAGE_ROLES].reverse();
 export const guestRoles = [...GUEST_PAGE_ROLES].reverse();
 export const guestRoleForMenu = (id: string) => guestRoles.find((role) => role === id);
+export const emailAddress = inviteGuestInput.shape.email;
+export const emailRoles = (lookup: boolean | undefined): readonly PageRole[] => (lookup ? pageRoles : guestRoles);
 
 /** Labels match apps/web/src/lib/labels.ts. */
 export const roleLabel = {
@@ -90,7 +92,7 @@ export function allowsChange(change: ShareChange, list: ShareList, groups: reado
     case "removeGroup":
       return model.groups.some(({ grant, editable }) => editable && grant.groupId === change.id);
     case "invite":
-      return model.invite && guestRoles.includes(change.role);
+      return model.invite && emailRoles(emailLookup).includes(change.role);
     case "withdraw":
       return model.pending.some(({ id }) => id === change.id);
   }
@@ -99,6 +101,28 @@ export function allowsChange(change: ShareChange, list: ShareList, groups: reado
 export function directShareForEmail(list: ShareList, email: string) {
   const normalized = email.trim().toLowerCase();
   return list.shares.find((grant) => !grant.inheritedFrom && grant.email.toLowerCase() === normalized);
+}
+
+export function pendingInvitationForEmail(list: ShareList, email: string) {
+  const normalized = email.trim().toLowerCase();
+  return list.pendingGuests.find((grant) => grant.email.toLowerCase() === normalized);
+}
+
+export function shareRecipient(change: ShareChange, list: ShareList, groups: readonly GroupChoice[]) {
+  switch (change.kind) {
+    case "invite":
+      return change.email.trim();
+    case "person":
+    case "removePerson": {
+      const person = list.shares.find(({ userId }) => userId === change.id);
+      return person?.name || person?.email || change.id;
+    }
+    case "group":
+    case "removeGroup":
+      return list.groupShares.find(({ groupId }) => groupId === change.id)?.name || groups.find(({ id }) => id === change.id)?.name || change.id;
+    case "withdraw":
+      return list.pendingGuests.find(({ id }) => id === change.id)?.email || change.id;
+  }
 }
 
 export function expectedDirectRole(change: ShareChange, list: ShareList): PageRole | null | undefined {
@@ -138,7 +162,7 @@ export function needsShareConfirmation(change: ShareChange, ownId: string, list:
 export function changeTarget(change: ShareChange, list: ShareList): string | undefined {
   switch (change.kind) {
     case "invite": {
-      const pending = list.pendingGuests.find((grant) => grant.email.toLowerCase() === change.email.trim().toLowerCase());
+      const pending = pendingInvitationForEmail(list, change.email);
       const direct = directShareForEmail(list, change.email);
       return pending ? pending.id : direct?.role;
     }

@@ -89,11 +89,12 @@ export function sharingClient(request: AccountRequest) {
   }
 
   return {
-    async lookup(email: string, signal?: AbortSignal): Promise<string | undefined> {
+    async lookup(email: string, signal?: AbortSignal): Promise<{ id: string; name?: string } | undefined> {
       try {
         const { user } = record(await json(`/api/users/lookup?email=${encodeURIComponent(email)}`, { signal }));
-        const id = string(record(user).id);
-        return id || malformed();
+        const { id, name } = record(user);
+        if (typeof id !== "string" || !id) return malformed();
+        return { id, name: typeof name === "string" ? name : undefined };
       } catch (error) {
         if (error instanceof ConnectionError && error.details.status === 404 && error.details.serverCode === "unknown_person") return;
         throw error;

@@ -14,6 +14,7 @@ import {
   canReadShares,
   changeTarget,
   directShareForEmail,
+  expectedDirectRole,
   guestRoleForMenu,
   needsShareConfirmation,
   pageShareDestination,
@@ -269,6 +270,7 @@ describe("sharing request and reply guards", () => {
     [403, "mobile_route_not_allowed", "mobileSharing.unavailable", false],
     [400, "guest_role", "error.guestRole", "read"],
     [400, "invalid_input", "mobileSharing.refused", "read"],
+    [400, "clock_skew", "mobileSharing.clockSkew", "read"],
     [409, "mobile_generation_changed", "mobileSharing.generationChanged", "sync"],
     [401, "session_revoked", "mobileSharing.sessionEnded", false],
     [429, "too_many_requests", "mobileSharing.rateLimited", "write"],
@@ -470,6 +472,8 @@ describe("sharing request and reply guards", () => {
     const signal = new AbortController().signal;
     const send = operation.send(attempt, groups, true, signal);
     await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce());
+    expect(await operation.pendingAttempt()).toMatchObject({ failure: { message: "mobileSharing.writeUncertain", retry: "write" } });
+    expect(operation.discard(attempt)).toBe(false);
     await expect(operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "forbidden" });
     await expect(operation.send(competing, groups, true, signal)).rejects.toMatchObject({ code: "forbidden" });
     reject(new ConnectionError("timeout", { delivery: "unknown" }));
@@ -518,7 +522,179 @@ describe("sharing request and reply guards", () => {
     const operation = createSharingOperation(client, cache, pageId, false, { emailLookup: true });
     const attempt = await operation.prepare(invitation, snapshot, groups, owner);
     await expect(operation.send(attempt, groups, true, new AbortController().signal)).rejects.toMatchObject({ details: { serverCode: "not_found" } });
+    expect(attempt.failure).toEqual({ message: "mobileSharing.readFailed", retry: "read" });
     expect(writes).not.toHaveBeenCalled();
+  });
+
+  it.each(["lookup", "session check"] as const)("reports a %s timeout before dispatch as a read failure", async (stage) => {
+    const { cache, snapshot } = await fixture();
+    const writes = vi.fn();
+    const timeout = () => {
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    };
+    const client = mockResponse(shareList, writes);
+    const operation = createSharingOperation({ ...client, lookup: async () => timeout() }, cache, pageId, false, {
+      emailLookup: true,
+      receipts: { randomBytes, pin: async () => (stage === "session check" ? timeout() : client) },
+    });
+    const attempt = await operation.prepare(stage === "lookup" ? invitation : person, snapshot, groups, owner);
+    await expect(operation.send(attempt, groups, true, new AbortController().signal)).rejects.toMatchObject({ code: "timeout" });
+    expect(attempt.failure).toEqual({ message: "mobileSharing.readFailed", retry: "read" });
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("keeps a lookup throttle as a timed retry without dispatching a write", async () => {
+    const { cache, snapshot } = await fixture();
+    const writes = vi.fn();
+    const lookup = vi.fn(async () => {
+      throw apiError(429, { error: "too_many_requests" }, 60_000);
+    });
+    const client = { ...mockResponse(shareList, writes), lookup };
+    const operation = createSharingOperation(client, cache, pageId, false, { emailLookup: true });
+    const attempt = await operation.prepare(invitation, snapshot, groups, owner);
+    const signal = new AbortController().signal;
+    await expect(operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "throttled" });
+    expect(attempt.failure).toMatchObject({ message: "mobileSharing.rateLimited", retry: "write" });
+    expect(attempt.failure?.retryAfter).toBeGreaterThan(Date.now());
+    await expect(operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "forbidden" });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original receipt when only a retry's session check fails", async () => {
+    const { cache, snapshot } = await fixture();
+    const timeout = new ConnectionError("timeout", { delivery: "unknown" });
+    const writes = vi.fn().mockImplementationOnce(() => {
+      throw timeout;
+    });
+    const client = mockResponse(shareList, writes);
+    const pin = vi.fn().mockResolvedValueOnce(client).mockRejectedValueOnce(timeout).mockResolvedValue(client);
+    const operation = createSharingOperation(client, cache, pageId, false, { receipts: { randomBytes, pin } });
+    const attempt = await operation.prepare(person, snapshot, groups, owner);
+    const signal = new AbortController().signal;
+    await expect(operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
+    await expect(operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "timeout" });
+    expect(attempt.failure).toEqual({ message: "mobileSharing.readFailed", retry: "write" });
+    expect(await operation.pendingAttempt()).toBe(attempt);
+    expect(writes).toHaveBeenCalledOnce();
+    await operation.send(attempt, groups, true, signal, true);
+    expect(writes.mock.calls[0]).toEqual(writes.mock.calls[1]);
+  });
+
+  it("replays a looked-up person grant without resolving the email again", async () => {
+    const { cache, snapshot } = await fixture();
+    const writes = vi.fn().mockImplementationOnce(() => {
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    });
+    const lookup = vi.fn().mockResolvedValueOnce({ id: "first", name: "Alex" }).mockResolvedValue({ id: "second" });
+    const client = { ...mockResponse(shareList, writes), lookup };
+    const operation = createSharingOperation(client, cache, pageId, false, {
+      emailLookup: true,
+      expectedRoles: true,
+      receipts: { randomBytes, pin: async () => client },
+    });
+    const attempt = await operation.prepare(invitation, snapshot, groups, owner);
+    const signal = new AbortController().signal;
+    await expect(operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
+    expect(attempt.recipientName).toBe("Alex");
+    expect(await operation.send(attempt, groups, true, signal, true)).toEqual({ result: { shared: true } });
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(writes.mock.calls[0]).toEqual(writes.mock.calls[1]);
+    expect(writes.mock.calls[1]![1]).toMatchObject({ body: { userId: "first", role: "viewer", expectedRole: null } });
+  });
+
+  it.each(["session", "generation"] as const)("forgets a receipt after the catalog %s changes and blocks old replay", async (scope) => {
+    const { cache, replica, snapshot, frames } = await fixture();
+    const writes = vi.fn().mockImplementationOnce(() => {
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    });
+    const client = mockResponse(shareList, writes);
+    const pin = vi.fn(async () => client);
+    const operation = createSharingOperation(client, cache, pageId, false, { receipts: { randomBytes, pin } });
+    const attempt = await operation.prepare(person, snapshot, groups, owner);
+    const signal = new AbortController().signal;
+    await expect(operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
+    expect(await operation.pendingAttempt()).toBe(attempt);
+    await replaceCatalog(
+      replica,
+      scope === "session" ? "new-session" : "session",
+      watermark(frames, "1", scope === "generation" ? "b".repeat(32) : undefined),
+      frames,
+      Date.now(),
+    );
+    expect(await operation.pendingAttempt()).toBeUndefined();
+    expect(cache.pendingWrites.size).toBe(0);
+    await expect(operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject(
+      scope === "session" ? { code: "signed_out" } : { details: { serverCode: "mobile_generation_changed" } },
+    );
+    expect(pin).toHaveBeenCalledOnce();
+    expect(writes).toHaveBeenCalledOnce();
+  });
+
+  it("only restores a pending receipt to a full non-guest manager with a current catalog", async () => {
+    const { cache, snapshot, context } = await fixture();
+    const writes = vi.fn().mockImplementationOnce(() => {
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    });
+    const client = mockResponse(shareList, writes);
+    const options = { receipts: { randomBytes, pin: async () => client } };
+    const operation = createSharingOperation(client, cache, pageId, false, options);
+    const attempt = await operation.prepare(person, snapshot, groups, owner);
+    await expect(operation.send(attempt, groups, true, new AbortController().signal)).rejects.toMatchObject({ code: "timeout" });
+    expect(await createSharingOperation(client, cache, pageId, true, options).pendingAttempt()).toBeUndefined();
+    const read = vi.spyOn(cache, "context");
+    try {
+      read.mockResolvedValueOnce({ ...context, role: "editor" });
+      expect(await operation.pendingAttempt()).toBeUndefined();
+      read.mockResolvedValueOnce({ ...context, reset: "generation_changed" });
+      expect(await operation.pendingAttempt()).toBeUndefined();
+      expect(await operation.pendingAttempt()).toBe(attempt);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("rechecks the catalog scope after the live session check before dispatching", async () => {
+    const { cache, replica, snapshot, frames } = await fixture();
+    const writes = vi.fn();
+    const client = mockResponse(shareList, writes);
+    const operation = createSharingOperation(client, cache, pageId, false, {
+      receipts: {
+        randomBytes,
+        pin: async () => {
+          await replaceCatalog(replica, "new-session", watermark(frames, "1"), frames, Date.now());
+          return client;
+        },
+      },
+    });
+    const attempt = await operation.prepare(person, snapshot, groups, owner);
+    await expect(operation.send(attempt, groups, true, new AbortController().signal)).rejects.toMatchObject({ code: "signed_out" });
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("discards a throttled receipt and requires a new key for the next change", async () => {
+    const { cache, snapshot } = await fixture();
+    const writes = vi.fn().mockImplementationOnce(() => {
+      throw apiError(429, { error: "too_many_requests" }, 2_500_000_000);
+    });
+    const client = mockResponse(shareList, writes);
+    const options = { receipts: { randomBytes, pin: async () => client } };
+    const operation = createSharingOperation(client, cache, pageId, false, options);
+    const attempt = await operation.prepare(person, snapshot, groups, owner);
+    const signal = new AbortController().signal;
+    await expect(operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "throttled" });
+    await expect(operation.prepare(person, snapshot, groups, owner)).rejects.toMatchObject({ code: "forbidden" });
+    expect(operation.discard(attempt)).toBe(true);
+    expect(await operation.pendingAttempt()).toBeUndefined();
+    await expect(operation.send(attempt, groups, true, signal, true)).rejects.toMatchObject({ code: "forbidden" });
+    const next = await operation.prepare(person, snapshot, groups, owner);
+    expect(next.receipt?.key).not.toBe(attempt.receipt?.key);
+    await operation.send(next, groups, true, signal);
+    expect(writes).toHaveBeenCalledTimes(2);
+  });
+
+  it("excludes an inherited person grant from the expected direct role", () => {
+    expect(expectedDirectRole({ kind: "person", id: "viewer", role: "editor" }, shareList)).toBeNull();
   });
 
   it("refuses a generation reset during preparation and a generation change before dispatch", async () => {

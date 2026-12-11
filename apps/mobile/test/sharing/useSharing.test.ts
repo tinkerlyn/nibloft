@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { apiError } from "../../src/connection/errors";
 import type { SharingCache } from "../../src/sharing/cache";
 import type { SharingClient } from "../../src/sharing/client";
 import type { ShareAttempt } from "../../src/sharing/operation";
@@ -15,9 +16,11 @@ const hook = vi.hoisted(() => ({
   refresh: vi.fn(),
   prepare: vi.fn(),
   send: vi.fn(),
+  discard: vi.fn(),
 }));
-vi.mock("../../src/sharing/operation", () => ({
-  createSharingOperation: () => ({ refresh: hook.refresh, prepare: hook.prepare, send: hook.send, pendingAttempt: hook.pendingAttempt }),
+vi.mock("../../src/sharing/operation", async (original) => ({
+  ...(await original<typeof import("../../src/sharing/operation")>()),
+  createSharingOperation: () => ({ refresh: hook.refresh, prepare: hook.prepare, send: hook.send, pendingAttempt: hook.pendingAttempt, discard: hook.discard }),
 }));
 vi.mock("react", () => ({
   useMemo: (make: () => unknown) => make(),
@@ -99,4 +102,48 @@ it("restores the original attempt on mount and retries it even if a fresh list c
   await expect(reopened.retry(attempt.failure)).resolves.toBe(true);
   expect(hook.send).toHaveBeenCalledExactlyOnceWith(attempt, [], true, expect.any(AbortSignal), true);
   expect(hook.prepare).not.toHaveBeenCalled();
+});
+
+it("blocks a different change until a waiting receipt is discarded and the list is read", async () => {
+  const snapshot = { list: shareList, readAt: 123 };
+  hook.initialRead = { snapshot, live: true };
+  const change = { kind: "removePerson", id: "editor" } as const;
+  const attempt = {
+    change,
+    receipt: { key: "original-key", generation: "original-generation" },
+    dispatched: true,
+    failure: { message: "mobileSharing.writeUncertain", retry: "write" },
+  } satisfies Partial<ShareAttempt>;
+  hook.initialWrite = { attempt, failure: attempt.failure };
+  hook.pendingAttempt.mockResolvedValue(attempt);
+  hook.refresh.mockResolvedValue(snapshot);
+  hook.discard.mockReturnValue(true);
+  const cache = { context: async () => undefined, subscribe: () => () => {} } as unknown as SharingCache;
+  const client = { groups: async () => [] } as unknown as SharingClient;
+  const sheet = useSharing(client, cache, pageId, { role: "full", guest: false, online: true }, vi.fn());
+  expect(sheet.waiting).toBe(attempt);
+  await expect(sheet.send({ kind: "removeGroup", id: "study" })).resolves.toBe(false);
+  expect(hook.prepare).not.toHaveBeenCalled();
+  await sheet.discard();
+  expect(hook.discard).toHaveBeenCalledExactlyOnceWith(attempt);
+  expect(hook.refresh).toHaveBeenCalledTimes(2);
+  expect(hook.send).not.toHaveBeenCalled();
+});
+
+it("refreshes the grants after a role conflict", async () => {
+  const snapshot = { list: shareList, readAt: 123 };
+  hook.initialRead = { snapshot, live: true };
+  hook.pendingAttempt.mockResolvedValue(undefined);
+  hook.refresh.mockResolvedValue(snapshot);
+  hook.prepare.mockResolvedValue({});
+  hook.send.mockRejectedValue(apiError(409, { error: "sharing_role_conflict", message: "Role changed", currentRole: "viewer" }));
+  const cache = { subscribe: () => () => {} } as unknown as SharingCache;
+  const client = { groups: async () => [] } as unknown as SharingClient;
+  const sheet = useSharing(client, cache, pageId, { role: "full", guest: false, online: true }, vi.fn());
+  await expect(sheet.send({ kind: "person", id: "editor", role: "full" })).resolves.toBe(false);
+  expect(hook.setWrite).toHaveBeenLastCalledWith({
+    failure: { message: "mobileSharing.changedMeanwhile", currentRole: "viewer", retry: false },
+    attempt: undefined,
+  });
+  expect(hook.refresh).toHaveBeenCalledTimes(2);
 });

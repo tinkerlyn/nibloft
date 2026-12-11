@@ -10,6 +10,7 @@ import { preferenceCommandId } from "../../src/account/preferences/sync";
 import { ConnectionError } from "../../src/connection/errors";
 import { ConnectionClient } from "../../src/connection/client";
 import { MOBILE_COMMAND_RETENTION_MS } from "../../src/reuse/contracts";
+import { SharingCache } from "../../src/sharing/cache";
 import { sharingClient, sharingClientForSession } from "../../src/sharing/client";
 import { allowsChange, sharingModel } from "../../src/sharing/model";
 import { createSharingOperation, sharingOptions } from "../../src/sharing/operation";
@@ -140,7 +141,7 @@ async function fixture({ legacy = false } = {}) {
       randomBytes,
       pin: async (session, signal) => sharingClientForSession((await client.pinAccount(identity)).request, session, signal),
     });
-    const open = () => createSharingOperation(api, engine.sharing, page, role === "guest", options);
+    const open = (cache = engine.sharing) => createSharingOperation(api, cache, page, role === "guest", options);
     return { replica, engine, api, open, operation: open() };
   }
   const browser = async () => ok(await owner.get(path + "/shares"));
@@ -526,6 +527,92 @@ it("uses scoped lookup to share with a verified account when guest invitations a
   expect(f.control.writes[0]).toMatchObject({ path: f.path + "/shares", method: "PUT" });
   const missing = await observed(owner, { ...change, email: "missing@example.test" }, groups);
   await expect(owner.operation.send(missing, groups, true, signal)).rejects.toMatchObject({ details: { serverCode: "guests_off" } });
+  expect(f.control.writes).toHaveLength(1);
+  expect((await f.browser()).pendingGuests).toEqual([]);
+});
+
+it("requires confirmation to replace a pending invitation after a lost reply and relaunch", async () => {
+  const f = await fixture();
+  const owner = await f.device("owner");
+  vi.spyOn(f.app.mailer, "enabled").mockReturnValue(true);
+  const mail = vi.spyOn(f.app.mailer, "send").mockResolvedValue(undefined);
+  const groups = await owner.api.groups();
+  const change = { kind: "invite", email: "lost@example.test", role: "viewer" };
+  const attempt = await observed(owner, change, groups);
+  let link;
+  f.control.afterWrite = (response) => {
+    link = JSON.parse(response.body).url;
+  };
+  f.control.dropReply = true;
+  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
+  f.control.afterWrite = undefined;
+  const reopened = owner.open(new SharingCache(owner.replica));
+  expect(await reopened.pendingAttempt()).toBeUndefined();
+  const list = await reopened.refresh();
+  const [first] = list.list.pendingGuests;
+  expect(first).toMatchObject({ email: change.email });
+  await expect(reopened.prepare(change, list, groups, full)).rejects.toMatchObject({ details: { serverCode: "shares_changed" } });
+  // Declining the confirmation leaves the previous invitation and delivery untouched.
+  expect(f.control.writes).toHaveLength(1);
+  expect(mail).toHaveBeenCalledOnce();
+  expect((await f.browser()).pendingGuests).toEqual([first]);
+  expect(ok(await f.owner.get("/api/invitations/" + link.split("/invite/")[1]))).toMatchObject({ guest: true });
+
+  const replacement = await reopened.prepare({ ...change, replaceInvitationId: first.id }, list, groups, full);
+  const { result } = await reopened.send(replacement, groups, true, signal);
+  expect(result).toMatchObject({ shared: false, emailed: true });
+  expect(result.invitation.id).not.toBe(first.id);
+  expect(mail).toHaveBeenCalledTimes(2);
+});
+
+it("blocks an invitation sent elsewhere after the sheet was opened", async () => {
+  const f = await fixture();
+  const owner = await f.device("owner");
+  const groups = await owner.api.groups();
+  const change = { kind: "invite", email: "another-device@example.test", role: "viewer" };
+  const attempt = await observed(owner, change, groups);
+  const first = ok(await f.owner.post(f.path + "/guests", { email: change.email, role: change.role }));
+  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ details: { serverCode: "shares_changed" } });
+  expect(f.control.writes).toEqual([]);
+  expect((await f.browser()).pendingGuests).toEqual([first.invitation]);
+});
+
+it("keeps a manager's own Full access when sharing by their email", async () => {
+  const f = await fixture();
+  const manager = await f.device("manager");
+  const groups = await manager.api.groups();
+  const id = await f.accounts.manager.id();
+  const { email } = (await f.browser()).shares.find(({ userId }) => userId === id);
+  const attempt = await observed(manager, { kind: "invite", email, role: "viewer" }, groups);
+  await expect(manager.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ details: { serverCode: "already_shared" } });
+  expect(f.control.writes).toEqual([]);
+  expect((await f.browser()).shares).toContainEqual(expect.objectContaining({ userId: id, role: "full" }));
+});
+
+it("replays a removal without removing access another device added after the lost reply", async () => {
+  const f = await fixture();
+  const owner = await f.device("owner");
+  const groups = await owner.api.groups();
+  const id = await f.accounts.editor.id();
+  const attempt = await observed(owner, { kind: "removePerson", id }, groups);
+  f.control.dropReply = true;
+  await expect(owner.operation.send(attempt, groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
+  ok(await f.owner.put(f.path + "/shares", { userId: id, role: "commenter" }));
+  await owner.operation.send(attempt, groups, true, signal, true);
+  expect((await f.browser()).shares).toContainEqual(expect.objectContaining({ userId: id, role: "commenter" }));
+});
+
+it("shares with a looked-up member as Full and explains Full for an unknown address", async () => {
+  const f = await fixture();
+  const owner = await f.device("owner");
+  const groups = await owner.api.groups();
+  const change = { kind: "invite", email: "target@example.com", role: "full" };
+  const member = await observed(owner, change, groups);
+  expect(await owner.operation.send(member, groups, true, signal)).toEqual({ result: { shared: true } });
+  expect((await f.browser()).shares).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "full" }));
+  const guest = await observed(owner, { ...change, email: "missing@example.test" }, groups);
+  await expect(owner.operation.send(guest, groups, true, signal)).rejects.toMatchObject({ details: { serverCode: "guest_role" } });
+  expect(guest.failure).toMatchObject({ message: "error.guestRole" });
   expect(f.control.writes).toHaveLength(1);
   expect((await f.browser()).pendingGuests).toEqual([]);
 });

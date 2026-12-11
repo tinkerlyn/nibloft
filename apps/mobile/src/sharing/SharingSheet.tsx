@@ -8,22 +8,23 @@ import { SettingsButton, SettingsInput, SettingsText, styles as controlStyles } 
 import { connection } from "../connection";
 import { colors, hitTarget, layout, lockBadge, optionChip, radius, space, typography } from "../design/tokens";
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
-import { inviteGuestInput, type GuestPageRole, type PageRole } from "../reuse/sharing";
+import type { PageRole } from "../reuse/sharing";
 import type { SharingCache } from "./cache";
 import { sharingClientForSession, type SharingClient } from "./client";
 import {
   changesOwnShare,
-  guestRoleForMenu,
-  guestRoles,
+  emailAddress,
+  emailRoles,
   needsShareConfirmation,
   pageRoles,
+  pendingInvitationForEmail,
   roleLabel,
   sharingModel,
   type ShareChange,
   type SharingPermission,
 } from "./model";
 import { SharingHost, SharingMenu, SharingTitleBar, type SharingMenuHandle } from "./native";
-import { sharingOptions, type SharingFailure } from "./operation";
+import { sharingOptions, type ShareAttempt, type SharingFailure } from "./operation";
 import { useSharing } from "./useSharing";
 
 type Props = {
@@ -49,12 +50,38 @@ type Recipient = {
   select?: (id: string) => void;
 };
 
-function Failure({ failure, online, retry, email }: { failure: SharingFailure; online: boolean; retry: () => void; email?: string }) {
+function Failure({
+  failure,
+  online,
+  retry,
+  email,
+  waiting,
+  discard,
+}: {
+  failure: SharingFailure;
+  online: boolean;
+  retry: () => void;
+  email?: string;
+  waiting?: ShareAttempt;
+  discard?: () => void;
+}) {
   const { t } = useAccountPresentation();
   const [clock, updateClock] = useState(0);
   const { currentRole, retryAfter } = failure;
+  const change = waiting && (waiting.wireChange ?? waiting.change);
+  const description =
+    waiting &&
+    change &&
+    (change.kind === "person" || change.kind === "group"
+      ? t("mobileSharing.waitingGrant", { name: waiting.recipientName, role: t(roleLabel[change.role]) })
+      : change.kind === "invite"
+        ? t("mobileSharing.waitingInvite", { email: change.email })
+        : change.kind === "withdraw"
+          ? t("mobileSharing.waitingWithdrawal", { email: waiting.recipientName })
+          : t("mobileSharing.waitingRemoval", { name: waiting.recipientName }));
   const message = [
-    t(failure.message, email === undefined ? undefined : { email }),
+    description,
+    (!description || failure.message !== "mobileSharing.writeUncertain") && t(failure.message, email === undefined ? undefined : { email }),
     currentRole === null ? t("mobileSharing.noDirectRole") : currentRole && t("mobileSharing.currentRole", { role: t(roleLabel[currentRole]) }),
   ]
     .filter(Boolean)
@@ -72,6 +99,7 @@ function Failure({ failure, online, retry, email }: { failure: SharingFailure; o
     <View style={styles.section}>
       <SettingsText>{message}</SettingsText>
       {!!failure.retry && <SettingsButton label={t("mobileAuth.tryAgain")} disabled={!online || (failure.retryAfter ?? 0) > Date.now()} onPress={retry} />}
+      {discard && <SettingsButton label={t("mobileSharing.discardWaiting")} accessibilityLabel={t("mobileSharing.discardWaiting")} onPress={discard} />}
     </View>
   );
 }
@@ -145,7 +173,7 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
   const [inviteOpen, setInviteOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [emailTouched, setEmailTouched] = useState(false);
-  const [guestRole, setGuestRole] = useState<GuestPageRole>("viewer");
+  const [emailRole, setEmailRole] = useState<PageRole>("viewer");
   const [copied, setCopied] = useState(false);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const offsets = useRef(new Map<string, number>());
@@ -163,10 +191,11 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
       options.emailLookup,
     );
   const showActions = !!model?.writable && sharing.live;
-  const disabled = !showActions || sharing.busy || !!sharing.write.attempt?.receipt;
+  const disabled = !showActions || sharing.busy || !!sharing.waiting;
   const shareByEmail = options.emailLookup ? "mobileSharing.shareByEmail" : "guest.invite";
   const selectedGroup = model?.candidates.find(({ id }) => id === groupId);
-  const invitation = inviteGuestInput.safeParse({ email, role: guestRole });
+  const invitation = emailAddress.safeParse(email);
+  const invitationRoles = emailRoles(options.emailLookup);
   const invalidEmail = emailTouched && !invitation.success;
   const result = sharing.write.result;
   const date = (value: string | number) =>
@@ -222,11 +251,20 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
 
   function sendInvitation() {
     setEmailTouched(true);
-    if (disabled || !invitation.success) return;
-    setCopied(false);
-    void sharing.send({ kind: "invite", ...invitation.data }).then((sent) => {
-      if (sent) clearEmail();
-    });
+    if (disabled || !snapshot || !invitation.success) return;
+    const address = invitation.data;
+    const pending = pendingInvitationForEmail(snapshot.list, address);
+    const apply = () => {
+      setCopied(false);
+      void sharing.send({ kind: "invite", email: address, role: emailRole, replaceInvitationId: pending?.id }).then((sent) => {
+        if (sent) clearEmail();
+      });
+    };
+    if (!pending) return apply();
+    Alert.alert(t("mobileSharing.replaceInvite"), t("mobileSharing.replaceInviteDetail"), [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("guest.send"), style: "destructive", onPress: apply },
+    ]);
   }
 
   function clearEmail() {
@@ -311,6 +349,8 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
                   email={sharing.write.person?.email}
                   online={online && !sharing.busy}
                   retry={() => retryWrite(sharing.write.failure!)}
+                  waiting={sharing.waiting}
+                  discard={sharing.waiting && !sharing.busy && !sharing.waiting.sending ? () => void sharing.discard() : undefined}
                 />
               )}
               {sharing.write.notice && <SettingsText>{t(sharing.write.notice)}</SettingsText>}
@@ -350,13 +390,13 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
                         {invalidEmail && <SettingsText>{t("mobileSharing.invalidEmail")}</SettingsText>}
                         <View style={controlStyles.actions}>
                           <Menu
-                            title={t(roleLabel[guestRole])}
+                            title={t(roleLabel[emailRole])}
                             label={t("share.access")}
-                            options={roleOptions(guestRoles, guestRole)}
+                            options={roleOptions(invitationRoles, emailRole)}
                             disabled={disabled}
                             select={(id) => {
-                              const role = guestRoleForMenu(id);
-                              if (role) setGuestRole(role);
+                              const role = invitationRoles.find((role) => role === id);
+                              if (role) setEmailRole(role);
                             }}
                           />
                           <SettingsButton label={t(options.emailLookup ? "share.button" : "guest.send")} disabled={disabled} onPress={sendInvitation} />
