@@ -2801,6 +2801,7 @@ export const it: Catalogue = {
   "mobileTasks.intendedDue": "Scadenza al momento della modifica · {date}",
   "mobileTasks.currentDue": "Scadenza attuale · {date}",
   "mobileTasks.connect": "Connettiti al server una volta per caricare le attività.",
+  "mobileHome.connectToLoad": "Connettiti al server per caricare questo widget.",
   "mobileTasks.readFailed": "Impossibile caricare le attività.",
   "mobileTasks.lastUpdated": "Ultimo aggiornamento {when}",
   "mobileTasks.signIn": "Accedi di nuovo per vedere le tue attività.",

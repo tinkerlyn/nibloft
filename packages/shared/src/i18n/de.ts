@@ -2807,6 +2807,7 @@ export const de: Catalogue = {
   "mobileTasks.intendedDue": "Fälligkeit zum Zeitpunkt deiner Änderung · {date}",
   "mobileTasks.currentDue": "Aktuelle Fälligkeit · {date}",
   "mobileTasks.connect": "Verbinde dich einmal mit dem Server, um Aufgaben zu laden.",
+  "mobileHome.connectToLoad": "Verbinde dich mit dem Server, um dieses Widget zu laden.",
   "mobileTasks.readFailed": "Aufgaben konnten nicht geladen werden.",
   "mobileTasks.lastUpdated": "Zuletzt aktualisiert {when}",
   "mobileTasks.signIn": "Melde dich erneut an, um deine Aufgaben zu sehen.",

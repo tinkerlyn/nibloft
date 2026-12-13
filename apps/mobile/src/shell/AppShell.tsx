@@ -70,6 +70,7 @@ import { presentationTarget } from "../notifications/delivery";
 import { openNotificationTarget, useNotificationTarget } from "../notifications/navigation";
 import { formatMentionDate } from "../reuse/tasks";
 import { TasksView } from "../tasks/TasksView";
+import { HomeView } from "../home/HomeView";
 import { ReminderInbox } from "../reminders/ReminderInbox";
 import { connection, partitionId } from "../connection/runtime";
 import { accountKey, type AccountConnection, type ServerProfile } from "../connection/types";
@@ -1290,14 +1291,28 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   );
 
   function body(target: Target) {
-    if (target.type === "destination" && target.id === "home" && !guest) {
-      if (replica.error) return <Text style={foreground}>{t("mobileSidebar.loadFailed")}</Text>;
-      if (!replica.tree.sidebar) return <Text style={foreground}>{t("common.loading")}</Text>;
-      const homePage = replica.tree.sidebar.homePageId && catalog.pages.get(replica.tree.sidebar.homePageId);
-      return homePage ? (
-        <Text style={[styles.pageTitle, foreground]}>{pageTitle(homePage, t)}</Text>
-      ) : (
-        <Text style={[styles.pageTitle, foreground]}>{t("home.title")}</Text>
+    if (target.type === "destination" && target.id === "home") {
+      const homeId = replica.tree.sidebar?.homePageId;
+      return (
+        <HomeView
+          identity={account.identity}
+          engine={replica.engine}
+          tree={replica.tree}
+          guest={guest}
+          name={replica.profile?.name ?? account.displayName ?? ""}
+          offline={replica.offline}
+          online={replica.canPrefetch}
+          tasks={{
+            supported: tasksSupported,
+            available: ["online", "offline", "connecting"].includes(account.state) && !account.recoveryPending && !account.deletionIntent,
+          }}
+          loadFailed={replica.error}
+          catalogReady={replica.catalogReady}
+          cover={homeId && replica.engine && operations?.catalog?.coverRevisions && (
+            <CoverPreview key={homeId} engine={replica.engine} pageId={homeId} online={!replica.offline} scheme={scheme} t={t} />
+          )}
+          send={replica.send}
+        />
       );
     }
     if (target.type === "destination" && target.id === "status") {

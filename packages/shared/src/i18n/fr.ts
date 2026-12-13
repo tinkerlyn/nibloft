@@ -2805,6 +2805,7 @@ export const fr: Messages = {
   "mobileTasks.intendedDue": "Échéance au moment de votre modification · {date}",
   "mobileTasks.currentDue": "Échéance actuelle · {date}",
   "mobileTasks.connect": "Connectez-vous une fois au serveur pour charger les tâches.",
+  "mobileHome.connectToLoad": "Connectez-vous au serveur pour charger ce widget.",
   "mobileTasks.readFailed": "Impossible de charger les tâches.",
   "mobileTasks.lastUpdated": "Dernière mise à jour {when}",
   "mobileTasks.signIn": "Reconnectez-vous pour voir vos tâches.",

@@ -2777,6 +2777,7 @@ export const en = {
   "mobileTasks.intendedDue": "Due date when you tapped · {date}",
   "mobileTasks.currentDue": "Current due date · {date}",
   "mobileTasks.connect": "Connect to the server once to load Tasks.",
+  "mobileHome.connectToLoad": "Connect to the server to load this widget.",
   "mobileTasks.readFailed": "Couldn’t load Tasks.",
   "mobileTasks.lastUpdated": "Last updated {when}",
   "mobileTasks.signIn": "Sign in again to see your tasks.",

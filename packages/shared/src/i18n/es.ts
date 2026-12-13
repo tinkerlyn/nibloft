@@ -2802,6 +2802,7 @@ export const es: Catalogue = {
   "mobileTasks.intendedDue": "Fecha al tocar la tarea · {date}",
   "mobileTasks.currentDue": "Fecha de vencimiento actual · {date}",
   "mobileTasks.connect": "Conéctate al servidor una vez para cargar las tareas.",
+  "mobileHome.connectToLoad": "Conéctate al servidor para cargar este widget.",
   "mobileTasks.readFailed": "No se pudieron cargar las tareas.",
   "mobileTasks.lastUpdated": "Última actualización {when}",
   "mobileTasks.signIn": "Vuelve a iniciar sesión para ver tus tareas.",

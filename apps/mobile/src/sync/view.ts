@@ -12,6 +12,8 @@ export type PageTree = {
   shared: PageNode[];
   favorites: PageFrame[];
   recents: PageFrame[];
+  /** When each recent page was last visited (ISO), by page ID. */
+  recentVisits?: Record<string, string>;
   trashScope?: string;
   catalogStamp?: string;
   pendingRowCopies?: { id: string; databaseId: string; title: string }[];
@@ -184,6 +186,9 @@ function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, comma
       .filter((entry): entry is Extract<MobileCatalogEntry, { type: "favorite" | "recent" }> => entry.type === type)
       .sort((a, b) => a.order - b.order)
       .flatMap(({ pageId }) => pages.get(pageId) ?? []);
+  const recentVisits = Object.fromEntries(
+    frames.flatMap((entry) => (entry.type === "recent" ? [[entry.pageId, entry.visitedAt] as const] : [])),
+  );
   const unlisted = [...pages.values()].filter((page) => !page.tree);
   return {
     ...(unlisted.length && { unlisted }),
@@ -196,6 +201,7 @@ function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, comma
     ...(lifecycle.deleted.length && { deletedTrash: lifecycle.deleted }),
     ...(lifecycle.pendingTrash.length && { pendingTrash: lifecycle.pendingTrash }),
     recents: orderedReferences("recent"),
+    ...(Object.keys(recentVisits).length && { recentVisits }),
     sidebar: lifecycle.sidebar,
   };
 }
