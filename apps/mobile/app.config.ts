@@ -34,13 +34,14 @@ if (relayOrigin || topic || environment) {
 export default {
   name: "Nibloft",
   slug: "nibloft",
+  owner: "bpari-dev",
   version: "0.1.0",
   platforms: ["ios"],
   scheme: "nibloft",
   orientation: "default",
   userInterfaceStyle: "automatic",
   locales: usageStrings,
-  extra: { appSource: buildSource(process.env), ...(push && { push }) },
+  extra: { appSource: buildSource(process.env), ...(push && { push }), eas: { projectId: "24abf76e-158a-41bd-b253-bb47f3bdfabc" } },
   ios: {
     bundleIdentifier,
     ...(push && { entitlements: { "aps-environment": environment === "sandbox" ? "development" : "production" } }),

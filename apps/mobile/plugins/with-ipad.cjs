@@ -5,6 +5,8 @@ module.exports = function withIpad(config) {
   config = withInfoPlist(config, (config) => {
     const manifest = config.modResults.UIApplicationSceneManifest;
     if (!manifest?.UISceneConfigurations?.UIWindowSceneSessionRoleApplication?.length) {
+      // EAS CLI reads entitlements through an introspection pass without Expo's Info.plist template.
+      if (config.modRequest.introspect) return config;
       throw new Error("Expected the SDK 58 Expo scene configuration.");
     }
     manifest.UIApplicationSupportsMultipleScenes = true;

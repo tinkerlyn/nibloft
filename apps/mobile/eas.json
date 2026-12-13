@@ -1,0 +1,26 @@
+{
+  "cli": {
+    "version": ">= 28.0.0",
+    "appVersionSource": "local"
+  },
+  "build": {
+    "testflight": {
+      "distribution": "store",
+      "env": {
+        "NIBLOFT_IOS_BUNDLE_ID": "com.nibloft.app",
+        "NIBLOFT_APPLE_TEAM_ID": "9S24SW2P8H",
+        "NIBLOFT_IOS_ASSOCIATED_DOMAINS": "nibloft.com",
+        "EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME": "false",
+        "NIBLOFT_IOS_BUILD_NUMBER": "1"
+      }
+    }
+  },
+  "submit": {
+    "testflight": {
+      "ios": {
+        "appleTeamId": "9S24SW2P8H",
+        "ascAppId": "6846831630"
+      }
+    }
+  }
+}

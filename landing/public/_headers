@@ -4,3 +4,15 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), interest-cohort=()
   Strict-Transport-Security: max-age=31536000
+
+# Nibloft for iPad: the association file Apple fetches for the sign-in callback, and the callback's fallback page
+# (apps/mobile/callback-site/README.md).
+/.well-known/apple-app-site-association
+  Content-Type: application/json
+
+/ipad/callback
+  ! Content-Type
+  Content-Type: text/html; charset=utf-8
+  ! Referrer-Policy
+  Referrer-Policy: no-referrer
+  Cache-Control: no-store
