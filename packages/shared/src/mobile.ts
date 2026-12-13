@@ -8,7 +8,7 @@ const flag = z.boolean().optional();
 export const mobileIssuerSchema = httpUrl.refine((value) => value === value.trim() && /^https?:\/\/[^\s/?#@\\]+$/i.test(value), "Expected an HTTP(S) origin");
 
 export const mobileOperationsSchema = z.object({
-  sessions: z.object({ signIn: flag, refresh: flag, revoke: flag }).optional(),
+  sessions: z.object({ signIn: flag, refresh: flag, revoke: flag, password: flag }).optional(),
   access: z.object({ scopedRequests: flag }).optional(),
   library: z.object({ pageLinks: flag }).optional(),
   catalog: z.object({ snapshot: flag, libraryMetadata: flag, sidebarVersion: z.literal(1).optional(), sidebarExtras: flag, trash: flag, lifecycleRevisions: flag, coverRevisions: flag }).optional(),

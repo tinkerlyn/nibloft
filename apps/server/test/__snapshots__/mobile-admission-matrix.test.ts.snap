@@ -402,6 +402,8 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/invitations/:token/accept",
     "POST /api/mobile/v1/account/step-up/browser",
     "POST /api/mobile/v1/sessions/authorize",
+    "POST /api/mobile/v1/sessions/password",
+    "POST /api/mobile/v1/sessions/password/two-factor",
     "POST /api/oauth/authorize",
     "POST /api/oauth/register",
     "POST /api/oauth/revoke",
@@ -3266,6 +3268,12 @@ exports[`snapshots device admission and every registered declaration > declared 
   "POST /api/mobile/v1/sessions/authorize": {
     "credentials": "legacy",
   },
+  "POST /api/mobile/v1/sessions/password": {
+    "credentials": "legacy",
+  },
+  "POST /api/mobile/v1/sessions/password/two-factor": {
+    "credentials": "legacy",
+  },
   "POST /api/mobile/v1/surfaces/:id/ops": {
     "credentials": "device",
     "guests": {
@@ -3980,6 +3988,8 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/invitations/:token/accept",
     "POST /api/mobile/v1/account/step-up/browser",
     "POST /api/mobile/v1/sessions/authorize",
+    "POST /api/mobile/v1/sessions/password",
+    "POST /api/mobile/v1/sessions/password/two-factor",
     "POST /api/oauth/register",
     "POST /api/oauth/revoke",
     "POST /api/oauth/token",

@@ -10,6 +10,8 @@ import { ownedDevice, recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
 import { droppedMobileRedirects, mobileClient } from "./client.js";
 import { authorizeDevice } from "./grants.js";
+import { passwordSignIn, passwordSignInAvailable, passwordSignInCode } from "./password.js";
+import { passwordAllowed } from "../../routes/sso.js";
 import { deviceSessions } from "./schema.js";
 import { describeDevice, deviceRevocationRecorded, listDeviceActivity, listDevices, revokeDevices } from "./store.js";
 
@@ -25,9 +27,11 @@ export const mobileArea: MobileArea = {
   describe: (app) => {
     const client = mobileClient(app.config);
     const signIn = client.redirectUris.length > 0;
+    // Where only single sign-on is allowed for members, the app goes straight to the browser.
+    const password = signIn && passwordSignInAvailable(app.config) && passwordAllowed(app, "member");
     return {
       oauthClient: signIn ? client : undefined,
-      operations: { sessions: { signIn, refresh: true, revoke: true } },
+      operations: { sessions: { signIn, refresh: true, revoke: true, ...(password && { password }) } },
     };
   },
   routes: async (app) => {
@@ -53,6 +57,17 @@ export const mobileArea: MobileArea = {
         return authorizeDevice(req);
       },
     );
+
+    // Password sign-in without a browser. The per-IP limits are the browser login's own stores, shared with it, besides
+    // the shared account budgets.
+    app.post(PATH + "/password", { preHandler: app.passwordLoginLimit }, async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return passwordSignIn(req);
+    });
+    app.post(PATH + "/password/two-factor", { preHandler: app.twoFactorLoginLimit }, async (req, reply) => {
+      reply.header("cache-control", "no-store");
+      return passwordSignInCode(req);
+    });
 
     app.get(PATH, async (req, reply) => {
       reply.header("cache-control", "no-store");

@@ -51,6 +51,8 @@ const browserRoles = new Map([
   ["POST /mcp", "Agent token"],
   ["DELETE /mcp", "None"],
   ["POST /api/mobile/v1/sessions/authorize", "Browser cookie"],
+  ["POST /api/mobile/v1/sessions/password", "Password"],
+  ["POST /api/mobile/v1/sessions/password/two-factor", "Password challenge and code"],
   ["POST /api/mobile/v1/account/step-up/browser", "Browser flow and fresh cookie for approval"],
   ["GET /api/inbox/target", "Member or administrator"],
   ["PUT /api/inbox/target", "Member or administrator"],

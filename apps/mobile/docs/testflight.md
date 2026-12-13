@@ -10,7 +10,8 @@ Every step that reads the Expo config needs these variables, `eas submit` includ
 
 ```sh
 export NIBLOFT_IOS_BUNDLE_ID=com.nibloft.app NIBLOFT_APPLE_TEAM_ID=9S24SW2P8H \
-  NIBLOFT_IOS_ASSOCIATED_DOMAINS=nibloft.com EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=false \
+  NIBLOFT_IOS_ASSOCIATED_DOMAINS=nibloft.com NIBLOFT_IOS_WEBCREDENTIALS_DOMAINS=app.nibloft.com \
+  EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME=false \
   NIBLOFT_IOS_BUILD_NUMBER=<next build number>
 ```
 

@@ -43,6 +43,7 @@ import {
 } from "./http";
 import {
   accountKey,
+  MOBILE_CLIENT_ID,
   profileKey,
   validUserId,
   type AccountIdentity,
@@ -103,6 +104,23 @@ export type DeviceSetupAttempt = {
 };
 
 export type { AccountRecoveryReason } from "./types";
+
+declare const passwordChallenge: unique symbol;
+export type PasswordChallenge = { readonly [passwordChallenge]: true };
+export type PasswordSignInInput = { email: string; password: string; appVersion?: string; expectedAccount?: AccountIdentity };
+export type PasswordSignInResult = { kind: "signedIn"; account: AccountIdentity } | { kind: "twoFactor"; challenge: PasswordChallenge };
+type PendingPasswordChallenge = {
+  profile: ServerProfile;
+  metadata: AuthorizationMetadata;
+  challenge: string;
+  device: { deviceName: string; platform?: string; appVersion?: string };
+  expectedAccount?: AccountIdentity;
+};
+
+function passwordDevice(appVersion?: string) {
+  const version = boundedText(appVersion, 40);
+  return { deviceName: "iPad", platform: "iPadOS", ...(version && { appVersion: version }) };
+}
 type BeforeAccountEnds = (identity: AccountIdentity, reason: AccountRecoveryReason) => Promise<void>;
 
 export type ConnectionDependencies = {
@@ -125,6 +143,7 @@ export class ConnectionClient {
   private readonly listeners = new Set<() => void>();
   private readonly authorizationListeners = new Set<(identity: AccountIdentity) => void>();
   private readonly checks = new Map<string, Promise<ServerProfile>>();
+  private readonly passwordChallenges = new WeakMap<PasswordChallenge, PendingPasswordChallenge>();
   private readonly cachedProfiles = new Map<string, { profile: ServerProfile; checkedAt: number }>();
   private readonly probeAfter = new Map<string, number>();
   private readonly freshRejections = new Map<string, number>();
@@ -291,6 +310,73 @@ export class ConnectionClient {
       code_verifier: flow.verifier,
     });
     return this.adoptSession(profile, flow.metadata, tokens, issued, { expectedAccount: flow.expectedAccount });
+  }
+
+  /** True when the server takes the iPad's password sign-in, so the app can show its own form. */
+  supportsPasswordSignIn(profile: ServerProfile) {
+    return profile.descriptor.operations.sessions?.password === true;
+  }
+
+  /**
+   * Sign in with an email and password in the app's own form. The server answers with the same device session the
+   * browser exchange produces, or asks for the authenticator code first. The password is never stored.
+   */
+  async passwordSignIn(profile: ServerProfile, input: PasswordSignInInput, signal?: AbortSignal): Promise<PasswordSignInResult> {
+    const email = emailSchema.safeParse(input.email);
+    const device = mobileDeviceDetailsInput.safeParse(passwordDevice(input.appVersion));
+    if (!email.success || !input.password || input.password.length > 256 || !device.success) throw new ConnectionError("invalid_request");
+    await this.initialize();
+    const fresh = await this.probeProfile(profile, signal);
+    if (!this.supportsPasswordSignIn(fresh)) throw new ConnectionError("mobile_sign_in_unavailable");
+    requireMobileSignIn(fresh);
+    const metadata = await oauthMetadata(this.deps.transport, fresh, this.allowLoopbackHttp, signal);
+    const issued = this.deps.clock().elapsedMs;
+    const result = await this.postPassword(fresh, "/sessions/password", { email: email.data, password: input.password, device: device.data }, signal);
+    if (record(result).twoFactorRequired === true) {
+      const { challenge } = record(result);
+      if (typeof challenge !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) throw new ConnectionError("malformed");
+      const handle = Object.freeze({}) as PasswordChallenge;
+      this.passwordChallenges.set(handle, { profile: fresh, metadata, challenge, device: device.data, expectedAccount: input.expectedAccount });
+      return { kind: "twoFactor", challenge: handle };
+    }
+    const account = await this.adoptSession(fresh, metadata, parseTokenPair(result), issued, { expectedAccount: input.expectedAccount, signal });
+    return { kind: "signedIn", account };
+  }
+
+  /** Send the authenticator or recovery code. A wrong code keeps the challenge; an expired one ends it. */
+  async passwordSignInCode(handle: PasswordChallenge, code: string, signal?: AbortSignal): Promise<AccountIdentity> {
+    const pending = this.passwordChallenges.get(handle);
+    const typed = code.trim();
+    if (!pending) throw new ConnectionError("api_error", { status: 401, serverCode: "challenge_expired" });
+    if (!typed || typed.length > 32) throw new ConnectionError("invalid_request");
+    const issued = this.deps.clock().elapsedMs;
+    let result: unknown;
+    try {
+      result = await this.postPassword(pending.profile, "/sessions/password/two-factor", { challenge: pending.challenge, code: typed, device: pending.device }, signal);
+    } catch (error) {
+      if (!(error instanceof ConnectionError && error.details.serverCode === "bad_code")) this.passwordChallenges.delete(handle);
+      throw error;
+    }
+    this.passwordChallenges.delete(handle);
+    return this.adoptSession(pending.profile, pending.metadata, parseTokenPair(result), issued, { expectedAccount: pending.expectedAccount, signal });
+  }
+
+  private async postPassword(profile: ServerProfile, path: string, body: Record<string, unknown>, signal?: AbortSignal) {
+    // Like first-run setup, a password only travels over HTTPS, even in development builds.
+    const url = requestAddress(profile.issuer, mobileApiPrefix + path, false);
+    this.assertUsable(profile);
+    this.assertScope(profile.issuer, url);
+    const response = await exchangeHttp(this.deps.transport, {
+      url: url.href,
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({ clientId: MOBILE_CLIENT_ID, ...body }),
+      timeoutMs: defaultTimeoutMs,
+      maxResponseBytes: controlResponseLimit,
+      signal,
+    });
+    if (!successful(response.status)) throw responseError(response);
+    return json(response);
   }
 
   async deviceSetupStatus(profile: ServerProfile, signal: AbortSignal) {

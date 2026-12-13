@@ -110,7 +110,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           expectedRoles: true,
         },
         sharing: { grants: true, publicLinks: true, forms: true, writeReceipts: true, expectedRoles: true, emailLookup: true },
-        sessions: { signIn: true, refresh: true, revoke: true },
+        sessions: { signIn: true, refresh: true, revoke: true, password: true },
         library: { pageLinks: true },
         catalog: { snapshot: true, sidebarVersion: 1, sidebarExtras: true, trash: true, lifecycleRevisions: true, coverRevisions: true, libraryMetadata: true },
         changes: { deltas: true },

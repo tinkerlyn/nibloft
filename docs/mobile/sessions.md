@@ -42,6 +42,54 @@ Choose a callback the installed build handles and the server advertises. Match i
 
    The response carries `access_token`, `token_type: "Bearer"`, `expires_in` (seconds) and `refresh_token`. The code is valid for five minutes and tied to the exact callback, PKCE verifier and still-live approving browser session at the time of exchange. Reusing an exchanged code with the correct callback and verifier revokes the family it issued. If the exchange response is lost, start a new browser authorization.
 
+## Password sign-in
+
+The app can also sign in with its own form, without a browser, where discovery advertises `operations.sessions.password: true`. It issues the same device session as the browser exchange: same client ID, lifetimes, refresh, revocation, terminal lookups, audit events and e-mail notice. Approval policy is the local one (30-day idle, 90-day absolute limit).
+
+```http
+POST /api/mobile/v1/sessions/password
+Content-Type: application/json
+
+{ "clientId": "nibloft-ipad", "email": "alice@example.com", "password": "…",
+  "device": { "deviceName": "iPad", "platform": "iPadOS", "appVersion": "1.0.0" } }
+```
+
+Without two-factor, the response is the [token response](#sign-in) (`access_token`, `token_type`, `expires_in`, `refresh_token`). With two-factor, it is `{ "twoFactorRequired": true, "challenge": "<43 characters>", "expiresIn": 600 }`. Send the authenticator or recovery code with the same device details:
+
+```http
+POST /api/mobile/v1/sessions/password/two-factor
+Content-Type: application/json
+
+{ "clientId": "nibloft-ipad", "challenge": "<challenge>", "code": "123456", "device": { … } }
+```
+
+| Response | Meaning |
+| --- | --- |
+| `200` tokens | Signed in. |
+| `200` `twoFactorRequired` | Ask for the code. Nothing is issued yet. |
+| `401 bad_credentials` | Wrong email or password. An unknown address gets the same answer, after a throwaway password check. |
+| `403 disabled`, `403 sso_only`, `403 guests_off` | Only after the right password, as in the browser. |
+| `401 bad_code` | Wrong code. The challenge stays. |
+| `401 challenge_expired` | The challenge is unknown, used, older than ten minutes, ended after five wrong codes, or ended by a password change, reset or sign-out everywhere. Ask for the password again. |
+| `429 too_many_requests` | A limit below was reached, including too many wrong codes for the account. |
+| `415`, `400` | Not JSON, another client ID, or malformed fields. |
+| `403 bad_origin` | The request carried an `Origin` header. |
+| `404` | The operator turned password sign-in off. |
+
+Security decisions:
+
+- **Same checks, same order.** The handler reuses the browser login's steps: the account lookup, the shared attempt budget, a throwaway Argon2 check for unknown addresses, the password check, then disabled, SSO-only and guest checks. Errors and messages are the browser's. A refusal after the right password is only shown to someone who knows the password.
+- **One attempt budget.** The browser login and the iPad draw from one per-server password budget: 20 attempts per account and per address and IP in 15 minutes, and 20 per unknown address. Per IP, the browser login and the iPad's password endpoint share one limit of 10 requests a minute, and the two two-factor endpoints share another. A second endpoint never doubles the guesses allowed against an account or from an address.
+- **Wrong codes per account.** Besides the five tries per challenge, the browser and the iPad share a budget of 10 wrong two-factor codes per account in 15 minutes. After that both refuse every code, even a right one, with `429 too_many_requests` until the window passes. Knowing the password gives new challenges, so without this budget the code could be guessed challenge after challenge.
+- **Targeted lockout.** The browser's remembered-device cookie lets a known browser sign in while the account budget is spent. The iPad has no such token: it always draws on the account budget, and its private browser session never carries Safari's cookie. Anyone who knows an address can therefore keep password sign-in on the iPad refused, in the form and in the browser, for as long as they keep failing. Passkeys and single sign-on under **Other sign-in options** are not limited by it. Issuing the remembered-device token to the iPad would need a new Keychain item that outlives sign-out, so this release leaves it out.
+- **No new authority.** Anyone with the password can already get a browser session from `POST /api/auth/login` and approve a device. The endpoint mints the device session directly from the same proof.
+- **Native only.** Requests must be `application/json` and must not carry an `Origin` header. Browsers send `Origin` on every POST, and the server sends no CORS headers here. A device bearer is refused, and a browser cookie is ignored.
+- **Separate two-factor challenges.** Challenges share the browser's table, attempt counter, ten-minute lifetime and five-attempt limit. A password change or reset, signing out everywhere, disabling and deleting the account end the account's pending challenges with its sessions, in the browser and on the iPad. The iPad's challenge is stored under the SHA-256 of an HMAC of its token, keyed from `APP_SECRET`, and the browser's under the SHA-256 of its cookie. Neither flow can complete the other's challenge. A code is used up as in the browser, so a seen code cannot be replayed.
+- **Re-read before issuing.** The session is issued in one immediate transaction that re-reads the account. If the password changed or two-factor was turned on during the password check, the attempt fails with `bad_credentials`. A change after a challenge was issued has already deleted it, so the code step answers `challenge_expired`. A disabled, SSO-only or guest-blocked account is refused at that point too. The challenge is deleted in the same transaction, so it completes once.
+- **Audit.** `auth.login_failed` (with `reason` and `client: "nibloft-ipad"`), `auth.login` (with `method: "password"` or `"password_2fa"` and the client) and `account.device_session_created` are written as for the browser flow.
+- **Operator switch.** `MOBILE_PASSWORD_SIGN_IN=false` removes the routes and the discovery flag. The flag is also absent where SSO is configured with passwords turned off for members. Administrators keep their password on the endpoint, as in the browser.
+- **No secrets at rest.** The password is never stored or logged by the server or the app. Responses carry `Cache-Control: no-store`.
+
 ## Credentials and refresh recovery
 
 The 12-minute access lifetime limits the usefulness of a leaked access token while leaving room for routine requests between refreshes. An issued device session expires after 30 days without a successful rotation and at most 90 days after sign-in. Rotation slides the 30-day deadline up to the 90-day limit and replaces both tokens. Access expiry is capped at session expiry. Every authenticated request checks the live device session and current account status. The server stops accepting the previous access token as soon as the refresh commits.

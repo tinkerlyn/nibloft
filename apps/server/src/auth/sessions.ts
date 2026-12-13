@@ -1,7 +1,7 @@
 import type { FastifyRequest } from "fastify";
 import { and, eq, gt, lt } from "drizzle-orm";
 import type { Db, DbLike } from "../db/index.js";
-import { sessions, users } from "../db/schema.js";
+import { loginChallenges, sessions, users } from "../db/schema.js";
 import { purgeDeviceSessions, revokeDevices } from "../mobile/sessions/store.js";
 import type { DeviceRevokeReason } from "../mobile/sessions/schema.js";
 import { hashToken, newToken } from "./tokens.js";
@@ -44,9 +44,13 @@ export function deleteSession(db: Db, token: string): void {
     .run();
 }
 
-/** Use the same transaction as the account change that ends these sessions. */
+/**
+ * Use the same transaction as the account change that ends these sessions. Pending two-factor challenges end too, in the
+ * browser and on the iPad, so a password checked before a change or reset cannot complete afterwards.
+ */
 export function deleteUserSessions(db: DbLike, userId: string, req: FastifyRequest | null, reason: DeviceRevokeReason): void {
   db.delete(sessions).where(eq(sessions.userId, userId)).run();
+  db.delete(loginChallenges).where(eq(loginChallenges.userId, userId)).run();
   revokeDevices(db, req, { userId }, reason);
 }
 

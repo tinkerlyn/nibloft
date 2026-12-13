@@ -1,10 +1,13 @@
 import type { AccountIdentity, PendingAuthorization, ServerProfile } from "../connection";
-import type { ConnectionClient } from "../connection/client";
+import type { ConnectionClient, PasswordChallenge } from "../connection/client";
 import { ConnectionError } from "../connection/errors";
 import { DEFAULT_REDIRECT_URI as SCHEME_CALLBACK } from "../connection/types";
 import { pinnedUrl } from "../connection/urls";
 
-export type AuthConnection = Pick<ConnectionClient, "connectServer" | "beginAuthorization" | "completeAuthorization">;
+export type AuthConnection = Pick<
+  ConnectionClient,
+  "connectServer" | "beginAuthorization" | "completeAuthorization" | "supportsPasswordSignIn" | "passwordSignIn" | "passwordSignInCode"
+>;
 type AccountDisplay = NonNullable<ConnectionError["details"]["account"]>;
 type PendingSignIn = { handle: PendingAuthorization; profile: ServerProfile; expectedAccount?: AccountIdentity };
 
@@ -28,14 +31,23 @@ export type AuthResult =
   | { kind: "error"; code: string }
   | { kind: "cancelled" };
 
+/** The app's own form for a server that takes password sign-in. The password itself never enters the flow's state. */
+export type CredentialsState = { kind: "credentials"; profile: ServerProfile; expectedAccount?: AccountIdentity; error?: string };
+export type CodeState = { kind: "code"; profile: ServerProfile; challenge: PasswordChallenge; expectedAccount?: AccountIdentity; error?: string };
+export type BusyPhase = "connecting" | "signingIn" | "browser" | "finishing";
+
 export type AuthState =
   | AuthResult
+  | CredentialsState
+  | CodeState
   | { kind: "idle" }
-  | { kind: "busy"; phase: "connecting" | "browser" | "finishing" }
-  | { kind: "ready"; issuer: string }
+  | { kind: "busy"; phase: BusyPhase }
   | { kind: "otherWindow"; cancellable: boolean };
 
 export type SignInSource = { address: string } | { profile: ServerProfile; expectedAccount?: AccountIdentity; privateSession?: boolean };
+
+// Recoverable answers from password sign-in: the form stays, with this message.
+const passwordErrors = new Set(["bad_credentials", "disabled", "sso_only", "guests_off", "throttled", "challenge_expired", "invalid_request"]);
 export type SignInWindow = symbol;
 
 interface StartSignIn {
@@ -43,6 +55,8 @@ interface StartSignIn {
   source: SignInSource;
   accounts: readonly AccountIdentity[];
   anchorTag: number;
+  /** Skip the app's own form and sign in through the server's web pages (single sign-on, passkeys, older servers). */
+  browser?: boolean;
 }
 
 interface AuthorizationBuild {
@@ -75,6 +89,14 @@ function field(object: unknown, key: string): unknown {
 export function codeFor(error: unknown): string {
   const code = field(error, "code");
   return typeof code === "string" ? code : "unknown";
+}
+
+/** The server's own code for a refused password or code, where it is one the form can explain. */
+function passwordCode(error: unknown): string {
+  const code = codeFor(error);
+  if (code === "throttled" || code === "invalid_request") return code;
+  const server = field(field(error, "details"), "serverCode");
+  return typeof server === "string" && (code === "unauthorized" || code === "forbidden" || code === "api_error") ? server : code;
 }
 
 function resultFor(error: unknown, reauth?: { profile: ServerProfile; expected?: AccountIdentity }): AuthResult {
@@ -122,8 +144,7 @@ interface Request {
   owner: SignInWindow | null;
   controller: AbortController;
   id?: string;
-  phase: "connecting" | "ready" | "browser" | "finishing";
-  confirm?: (confirmed: boolean) => void;
+  phase: BusyPhase;
   callback?: { redirect: string; state: string; deliver: (url: string | null) => void };
 }
 
@@ -180,10 +201,6 @@ export class AuthorizationFlow {
     this.states.delete(owner);
   }
 
-  confirm(owner: SignInWindow): void {
-    if (this.request?.owner === owner) this.request.confirm?.(true);
-  }
-
   async cancel(): Promise<void> {
     const request = this.request;
     if (request?.phase === "finishing") return;
@@ -199,7 +216,7 @@ export class AuthorizationFlow {
     return id ? this.browser.bringForward(id) : false;
   }
 
-  chooseMismatch(owner: SignInWindow, choice: "retry" | "add", anchorTag: number, accounts: readonly AccountIdentity[]): Promise<AuthResult> | undefined {
+  chooseMismatch(owner: SignInWindow, choice: "retry" | "add", anchorTag: number, accounts: readonly AccountIdentity[]): Promise<AuthResult | undefined> | undefined {
     const decision = this.getState(owner);
     if (decision.kind !== "identityMismatch") return;
     return this.start({
@@ -216,18 +233,130 @@ export class AuthorizationFlow {
     return this.signIn({ owner, anchorTag, accounts, source: { address: decision.issuer } }, decision.instanceId);
   }
 
-  start(input: StartSignIn): Promise<AuthResult> {
-    return this.signIn(input);
+  /**
+   * Connect to the server, then show the app's own sign-in form where the server takes it. Otherwise, or when asked
+   * for, go straight to the browser: there is no confirmation step in between.
+   */
+  async start(input: StartSignIn): Promise<AuthResult | undefined> {
+    if (input.browser) return this.signIn(input);
+    if (this.request || this.activity.id) return browserBusy;
+    const { owner, source } = input;
+    const request: Request = { owner, controller: new AbortController(), phase: "connecting" };
+    this.request = request;
+    this.phase(request, "connecting");
+    const expectedAccount = "profile" in source ? source.expectedAccount : undefined;
+    const serverChanged = { kind: "error", code: "reauth_server_changed" } as const;
+    let profile: ServerProfile | undefined;
+    let failure: AuthResult | undefined;
+    if ("profile" in source && expectedAccount && !sameServer(expectedAccount, source.profile)) failure = serverChanged;
+    else {
+      try {
+        profile = await this.connection.connectServer("profile" in source ? source.profile.issuer : source.address, { signal: request.controller.signal });
+        if ("profile" in source && source.profile.instanceId !== profile.instanceId) failure = serverChanged;
+      } catch (error) {
+        failure = resultFor(error);
+      }
+    }
+    this.request = undefined;
+    if (request.controller.signal.aborted) failure = cancelled;
+    if (failure || !profile) {
+      this.setState(request.owner, failure ?? cancelled);
+      return failure ?? cancelled;
+    }
+    if (!this.connection.supportsPasswordSignIn(profile)) {
+      if (request.owner === null) return cancelled;
+      return this.signIn({ ...input, owner: request.owner, source: { profile, expectedAccount, privateSession: true } }, undefined, profile);
+    }
+    this.setState(request.owner, { kind: "credentials", profile, ...(expectedAccount && { expectedAccount }) });
+    return undefined;
   }
 
-  private signIn({ owner, source, accounts, anchorTag }: StartSignIn, acceptReplacement?: string): Promise<AuthResult> {
+  /** "Other sign-in options": the server's web pages, for the server already chosen in the form. */
+  useBrowser(owner: SignInWindow, anchorTag: number, accounts: readonly AccountIdentity[]): Promise<AuthResult> | undefined {
+    const form = this.getState(owner);
+    if (form.kind !== "credentials" && form.kind !== "code") return;
+    const source = { profile: form.profile, expectedAccount: form.expectedAccount, privateSession: true };
+    return this.signIn({ owner, anchorTag, accounts, source, browser: true });
+  }
+
+  /** Back from the code to the email and password, for the same server. */
+  backToCredentials(owner: SignInWindow): void {
+    const form = this.getState(owner);
+    if (form.kind === "code") this.setState(owner, { kind: "credentials", profile: form.profile, ...(form.expectedAccount && { expectedAccount: form.expectedAccount }) });
+  }
+
+  submitPassword(owner: SignInWindow, email: string, password: string): Promise<AuthState> | undefined {
+    const form = this.getState(owner);
+    if (form.kind !== "credentials") return;
+    const { profile, expectedAccount } = form;
+    const again = (error: string): CredentialsState => ({ kind: "credentials", profile, ...(expectedAccount && { expectedAccount }), error });
+    return this.runPassword(owner, again, async (signal) => {
+      const result = await this.connection.passwordSignIn(profile, { email, password, appVersion: this.build.appVersion, expectedAccount }, signal);
+      if (result.kind === "signedIn") return { kind: "signedIn", account: result.account };
+      return { kind: "code", profile, challenge: result.challenge, ...(expectedAccount && { expectedAccount }) };
+    }, { profile, expected: expectedAccount });
+  }
+
+  submitCode(owner: SignInWindow, code: string): Promise<AuthState> | undefined {
+    const form = this.getState(owner);
+    if (form.kind !== "code") return;
+    const { profile, challenge, expectedAccount } = form;
+    const again = (error: string): AuthState =>
+      error === "bad_code" || error === "invalid_request" || error === "throttled"
+        ? { ...form, error }
+        : { kind: "credentials", profile, ...(expectedAccount && { expectedAccount }), error };
+    return this.runPassword(owner, again, async (signal) => ({
+      kind: "signedIn",
+      account: await this.connection.passwordSignInCode(challenge, code, signal),
+    }), { profile, expected: expectedAccount });
+  }
+
+  private async runPassword(
+    owner: SignInWindow,
+    again: (error: string) => AuthState,
+    work: (signal: AbortSignal) => Promise<AuthState>,
+    reauth: { profile: ServerProfile; expected?: AccountIdentity },
+  ): Promise<AuthState> {
+    if (this.request || this.activity.id) {
+      const busy = again("browser_busy");
+      this.setState(owner, busy);
+      return busy;
+    }
+    const request: Request = { owner, controller: new AbortController(), phase: "signingIn" };
+    this.request = request;
+    this.phase(request, "signingIn");
+    let outcome: AuthState;
+    try {
+      outcome = await work(request.controller.signal);
+      if (request.controller.signal.aborted) outcome = again("cancelled");
+    } catch (error) {
+      const code = passwordCode(error);
+      if (request.controller.signal.aborted || code === "cancelled") outcome = again("cancelled");
+      else if (passwordErrors.has(code) || code === "bad_code" || code === "offline" || code === "timeout") outcome = again(code);
+      else {
+        const result = resultFor(error, reauth);
+        outcome = result.kind === "error" ? again(result.code) : result;
+      }
+    } finally {
+      this.request = undefined;
+    }
+    // A cancelled attempt returns to the form without a message.
+    if ((outcome.kind === "credentials" || outcome.kind === "code") && outcome.error === "cancelled") outcome = { ...outcome, error: undefined };
+    this.setState(request.owner, outcome);
+    return outcome;
+  }
+
+  private signIn({ owner, source, anchorTag }: StartSignIn, acceptReplacement?: string, connected?: ServerProfile): Promise<AuthResult> {
     return this.run(owner, anchorTag, async (request, id) => {
       const expected = "profile" in source ? source.expectedAccount : undefined;
       if ("profile" in source && expected && !sameServer(expected, source.profile)) return { kind: "error", code: "reauth_server_changed" };
-      const profile = await this.connection.connectServer("profile" in source ? source.profile.issuer : source.address, {
-        signal: request.controller.signal,
-        ...(acceptReplacement ? { acceptReplacement } : {}),
-      });
+      // A profile start() connected to a moment ago is not probed twice.
+      const profile =
+        connected ??
+        (await this.connection.connectServer("profile" in source ? source.profile.issuer : source.address, {
+          signal: request.controller.signal,
+          ...(acceptReplacement ? { acceptReplacement } : {}),
+        }));
       if (request.controller.signal.aborted) return cancelled;
       if (acceptReplacement && profile.instanceId !== acceptReplacement) return { kind: "error", code: "server_identity_changed" };
       if ("profile" in source && source.profile.instanceId !== profile.instanceId) return { kind: "error", code: "reauth_server_changed" };
@@ -237,15 +366,6 @@ export class AuthorizationFlow {
         return { kind: "error", code: this.build.allowCustomScheme ? "custom_scheme_unavailable" : "unsupported_callback" };
       }
 
-      request.phase = "ready";
-      const confirmed = await new Promise<boolean>((resolve) => {
-        request.confirm = resolve;
-        this.setState(request.owner, { kind: "ready", issuer: profile.issuer });
-      });
-      request.confirm = undefined;
-      if (!confirmed || request.controller.signal.aborted) return cancelled;
-
-      this.phase(request, "connecting");
       const { authorizeUrl, handle } = await this.connection.beginAuthorization(profile, {
         redirectUri: redirect,
         appVersion: this.build.appVersion,
@@ -259,8 +379,9 @@ export class AuthorizationFlow {
           await this.discard(handle);
           return { kind: "error", code: "authorize_configuration" };
         }
-        const ephemeral = ("profile" in source && source.privateSession) || (!expected && accounts.some((account) => sameServer(account, profile)));
-        callback = await this.awaitCallback(request, id, authorizeUrl, redirect, state, ephemeral);
+        // Always a private browser session: iOS then asks no "wants to use … to sign in" question, and an earlier
+        // browser sign-in can never approve this iPad on its own.
+        callback = await this.awaitCallback(request, id, authorizeUrl, redirect, state, true);
       } catch (error) {
         await this.discard(handle);
         throw error;
@@ -359,11 +480,10 @@ export class AuthorizationFlow {
 
   private stop(request: Request): void {
     request.controller.abort();
-    request.confirm?.(false);
     request.callback?.deliver(null);
   }
 
-  private phase(request: Request, phase: "connecting" | "browser" | "finishing"): void {
+  private phase(request: Request, phase: BusyPhase): void {
     request.phase = phase;
     this.setState(request.owner, { kind: "busy", phase });
   }

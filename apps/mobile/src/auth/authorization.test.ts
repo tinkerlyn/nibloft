@@ -6,7 +6,7 @@ import { ConnectionError, type ConnectionErrorCode } from "../connection/errors"
 import type { WireResponse, WireTransport } from "../connection/http";
 import { accountKey, DEFAULT_REDIRECT_URI as SCHEME_CALLBACK, HOSTED_ISSUER, type ServerProfile } from "../connection/types";
 import { CATALOGUES, LOCALES } from "../reuse/i18n";
-import { allowsCustomScheme, AuthorizationFlow, type AuthBrowser, type SignInWindow } from "./authorization";
+import { allowsCustomScheme, AuthorizationFlow, type AuthBrowser } from "./authorization";
 import { authErrorMessage } from "./messages";
 
 const httpsCallback = "https://nibloft.com/ipad/callback";
@@ -92,6 +92,8 @@ function setup(claimed: string | null = null, debug = false, profiles = [selecte
   let currentUser = { id: person.userId, name: "Member", email: "member@example.test" };
   let beforeGrant: (() => Promise<void>) | undefined;
   let grants = 0;
+  const passwordAnswers: WireResponse[] = [];
+  const passwordRequests: { path: string; body: Record<string, unknown> }[] = [];
   const revoked: string[] = [];
   const transport = vi.fn<WireTransport>(async (request) => {
     const server = profiles.find(({ issuer }) => request.url.startsWith(issuer + "/"));
@@ -111,6 +113,14 @@ function setup(claimed: string | null = null, debug = false, profiles = [selecte
         const challenge = createHash("sha256").update(form.get("code_verifier")!).digest("base64url");
         if (form.get("code") !== challenge) return reply(400, { error: "invalid_grant" });
         await beforeGrant?.();
+        grants++;
+        return reply(200, { access_token: "access-" + grants, refresh_token: "refresh-" + grants, token_type: "Bearer", expires_in: 60 });
+      }
+      case "/api/mobile/v1/sessions/password":
+      case "/api/mobile/v1/sessions/password/two-factor": {
+        passwordRequests.push({ path: request.url.slice(server.issuer.length), body: JSON.parse(request.body!) });
+        const answer = passwordAnswers.shift();
+        if (answer) return answer;
         grants++;
         return reply(200, { access_token: "access-" + grants, refresh_token: "refresh-" + grants, token_type: "Bearer", expires_in: 60 });
       }
@@ -157,6 +167,8 @@ function setup(claimed: string | null = null, debug = false, profiles = [selecte
     credentials,
     revoked,
     transport,
+    passwordAnswers,
+    passwordRequests,
     useWrongUser() {
       currentUser = { id: wrongPerson.userId, ...display };
     },
@@ -178,29 +190,11 @@ function setup(claimed: string | null = null, debug = false, profiles = [selecte
   };
 }
 
-function whenReady(flow: AuthorizationFlow, window: SignInWindow = owner): Promise<void> {
-  const ready = Promise.withResolvers<void>();
-  if (flow.getState(window).kind === "ready") {
-    ready.resolve();
-  } else {
-    const unsubscribe = flow.subscribe(() => {
-      if (flow.getState(window).kind !== "ready") return;
-      unsubscribe();
-      ready.resolve();
-    });
-  }
-  return ready.promise;
-}
-
+// There is no confirmation step any more: a server without password sign-in goes straight to the browser.
 async function startConfirmed(flow: AuthorizationFlow, input: Parameters<AuthorizationFlow["start"]>[0] = start) {
-  const unsubscribe = flow.subscribe(() => {
-    if (flow.getState(input.owner).kind === "ready") flow.confirm(input.owner);
-  });
-  try {
-    return await flow.start(input);
-  } finally {
-    unsubscribe();
-  }
+  const result = await flow.start(input);
+  if (!result) throw new Error("Expected the browser flow, not the app's own form");
+  return result;
 }
 
 async function differentIdentity() {
@@ -221,15 +215,12 @@ async function differentIdentity() {
 }
 
 describe("browser sign-in", () => {
-  it("shows the canonical issuer before preparing the browser and grants a real C01 session", async () => {
+  it("goes straight to a private browser session for a server without password sign-in and grants a real C01 session", async () => {
     const { flow, begin, browser, connection, credentials } = setup();
     const result = flow.start({ ...start, source: { address: " HTTPS://APP.NIBLOFT.COM/ " } });
-    await whenReady(flow);
-    expect(flow.getState(owner)).toEqual({ kind: "ready", issuer: selected.issuer });
-    expect(begin).not.toHaveBeenCalled();
-    expect(browser.start).not.toHaveBeenCalled();
-    flow.confirm(owner);
     expect(await result).toEqual({ kind: "signedIn", account: person });
+    expect(begin).toHaveBeenCalledOnce();
+    expect(browser.start).toHaveBeenCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, true);
     expect(connection.getSnapshot().accounts).toEqual([{ identity: person, state: "online", displayName: "Member" }]);
     expect(credentials.get(accountKey(person))).toMatchObject({ refreshToken: "refresh-1" });
   });
@@ -315,20 +306,19 @@ describe("browser sign-in", () => {
     const { flow, browser, begin } = setup(httpsCallback);
     await startConfirmed(flow);
     expect(begin).toHaveBeenLastCalledWith(selected, { redirectUri: httpsCallback, appVersion: "0.1.0" });
-    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), httpsCallback, false);
+    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), httpsCallback, true);
     await startConfirmed(flow, { ...start, source: { address: alternate.issuer } });
-    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, false);
+    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, true);
   });
 
-  it.each([
-    [{ ...person, issuer: alternate.issuer }, false],
-    [{ ...person, instanceId: alternate.instanceId }, false],
-    [person, true],
-  ])("uses a private browser only for an existing account on the same issuer and instance", async (account, expected) => {
-    const { flow, browser } = setup();
-    await startConfirmed(flow, { ...start, accounts: [account] });
-    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, expected);
-  });
+  it.each([[{ ...person, issuer: alternate.issuer }], [{ ...person, instanceId: alternate.instanceId }], [person], [undefined]])(
+    "always uses a private browser session, so iOS asks no sign-in question and no earlier browser sign-in approves the iPad (%#)",
+    async (account) => {
+      const { flow, browser } = setup();
+      await startConfirmed(flow, { ...start, accounts: account ? [account] : [] });
+      expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, true);
+    },
+  );
 
   it("probes only the explicitly confirmed redirect target", async () => {
     const { flow, connect, browser, transport } = setup();
@@ -359,11 +349,9 @@ describe("browser sign-in", () => {
 
     expect(await flow.start(start)).toEqual(expected);
     const attempt = flow.chooseReplacement(owner, 20, [person]);
-    await whenReady(flow);
-    expect(connect).toHaveBeenLastCalledWith(selected.issuer, { signal: expect.any(AbortSignal), acceptReplacement: replacement.instanceId });
-    expect(browser.start).toHaveBeenCalledTimes(1);
-    flow.confirm(owner);
     expect(await attempt).toEqual({ kind: "signedIn", account: newPerson });
+    expect(connect).toHaveBeenLastCalledWith(selected.issuer, { signal: expect.any(AbortSignal), acceptReplacement: replacement.instanceId });
+    expect(browser.start).toHaveBeenCalledTimes(2);
     expect(begin).toHaveBeenLastCalledWith(replacement, { redirectUri: SCHEME_CALLBACK, appVersion: "0.1.0" });
     expect(connection.getSnapshot().accounts).toEqual(
       expect.arrayContaining([
@@ -408,6 +396,133 @@ describe("browser sign-in", () => {
   });
 });
 
+const passwordServer: ServerProfile = (() => {
+  const base = profile("https://notes.example", "e".repeat(32));
+  return { ...base, descriptor: { ...base.descriptor, operations: { sessions: { signIn: true, refresh: true, revoke: true, password: true } } } };
+})();
+const notesPerson = { issuer: passwordServer.issuer, instanceId: passwordServer.instanceId, userId: person.userId };
+const notesStart = { ...start, source: { address: passwordServer.issuer } };
+
+describe("password sign-in in the app's own form", () => {
+  it("shows the form without opening the browser, then signs in with one request", async () => {
+    const { flow, browser, connection, credentials, passwordRequests } = setup(null, false, [passwordServer]);
+    expect(await flow.start(notesStart)).toBeUndefined();
+    expect(flow.getState(owner)).toEqual({ kind: "credentials", profile: expect.objectContaining({ issuer: passwordServer.issuer }) });
+    expect(browser.acquire).not.toHaveBeenCalled();
+
+    const done = await flow.submitPassword(owner, " Member@Example.test ", "secret password");
+    expect(done).toEqual({ kind: "signedIn", account: notesPerson });
+    expect(flow.getState(owner)).toEqual({ kind: "signedIn", account: notesPerson });
+    expect(passwordRequests).toEqual([
+      {
+        path: "/api/mobile/v1/sessions/password",
+        body: {
+          clientId: "nibloft-ipad",
+          email: "member@example.test",
+          password: "secret password",
+          device: { deviceName: "iPad", platform: "iPadOS", appVersion: "0.1.0" },
+        },
+      },
+    ]);
+    expect(browser.acquire).not.toHaveBeenCalled();
+    expect(connection.getSnapshot().accounts).toEqual([{ identity: notesPerson, state: "online", displayName: "Member" }]);
+    expect(credentials.get(accountKey(notesPerson))).toMatchObject({ refreshToken: "refresh-1", tokenUrl: passwordServer.issuer + "/api/oauth/token" });
+  });
+
+  it.each([
+    [reply(401, { error: "bad_credentials" }), "bad_credentials"],
+    [reply(403, { error: "disabled" }), "disabled"],
+    [reply(403, { error: "sso_only" }), "sso_only"],
+    [reply(403, { error: "guests_off" }), "guests_off"],
+    [reply(429, { error: "too_many_requests" }), "throttled"],
+  ])("keeps the form with a clear message for %#", async (answer, code) => {
+    const { flow, credentials, passwordAnswers } = setup(null, false, [passwordServer]);
+    await flow.start(notesStart);
+    passwordAnswers.push(answer);
+    expect(await flow.submitPassword(owner, "member@example.test", "wrong")).toMatchObject({ kind: "credentials", error: code });
+    expect(authErrorMessage(code)).not.toBe(authErrorMessage("unknown"));
+    expect(credentials.size).toBe(0);
+  });
+
+  it("refuses an empty or malformed email before sending anything", async () => {
+    const { flow, passwordRequests } = setup(null, false, [passwordServer]);
+    await flow.start(notesStart);
+    expect(await flow.submitPassword(owner, "not an email", "secret")).toMatchObject({ kind: "credentials", error: "invalid_request" });
+    expect(passwordRequests).toEqual([]);
+  });
+
+  it("asks for the authenticator code, keeps the challenge after a wrong one and signs in", async () => {
+    const { flow, passwordAnswers, passwordRequests, credentials } = setup(null, false, [passwordServer]);
+    await flow.start(notesStart);
+    const challenge = "c".repeat(43);
+    passwordAnswers.push(reply(200, { twoFactorRequired: true, challenge, expiresIn: 600 }), reply(401, { error: "bad_code" }));
+    expect(await flow.submitPassword(owner, "member@example.test", "secret")).toMatchObject({ kind: "code" });
+    expect(await flow.submitCode(owner, "000000")).toMatchObject({ kind: "code", error: "bad_code" });
+    expect(await flow.submitCode(owner, " 123456 ")).toEqual({ kind: "signedIn", account: notesPerson });
+    expect(passwordRequests.slice(1).map(({ path, body }) => [path, body.challenge, body.code])).toEqual([
+      ["/api/mobile/v1/sessions/password/two-factor", challenge, "000000"],
+      ["/api/mobile/v1/sessions/password/two-factor", challenge, "123456"],
+    ]);
+    expect(credentials.has(accountKey(notesPerson))).toBe(true);
+  });
+
+  it("goes back to the password when the challenge expires, and on request", async () => {
+    const { flow, passwordAnswers } = setup(null, false, [passwordServer]);
+    await flow.start(notesStart);
+    passwordAnswers.push(reply(200, { twoFactorRequired: true, challenge: "c".repeat(43) }), reply(401, { error: "challenge_expired" }));
+    await flow.submitPassword(owner, "member@example.test", "secret");
+    expect(await flow.submitCode(owner, "123456")).toMatchObject({ kind: "credentials", error: "challenge_expired" });
+    passwordAnswers.push(reply(200, { twoFactorRequired: true, challenge: "d".repeat(43) }));
+    await flow.submitPassword(owner, "member@example.test", "secret");
+    flow.backToCredentials(owner);
+    expect(flow.getState(owner)).toMatchObject({ kind: "credentials" });
+    expect(flow.getState(owner)).not.toHaveProperty("error");
+  });
+
+  it("offers the browser as another option, always in a private session", async () => {
+    const { flow, browser, begin } = setup(null, false, [passwordServer]);
+    await flow.start(notesStart);
+    expect(await flow.useBrowser(owner, 20, [])).toEqual({ kind: "signedIn", account: notesPerson });
+    expect(begin).toHaveBeenCalledOnce();
+    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, true);
+  });
+
+  it("stores nothing and revokes the new session when reauthentication signs in to another account", async () => {
+    const fixture = setup(null, false, [passwordServer]);
+    await fixture.flow.start(notesStart);
+    await fixture.flow.submitPassword(owner, "member@example.test", "secret");
+    const previous = fixture.credentials.get(accountKey(notesPerson));
+    fixture.useWrongUser();
+    await fixture.flow.start({ ...start, source: { profile: passwordServer, expectedAccount: notesPerson }, accounts: [notesPerson] });
+    expect(fixture.flow.getState(owner)).toMatchObject({ kind: "credentials", expectedAccount: notesPerson });
+    expect(await fixture.flow.submitPassword(owner, "other@example.test", "secret")).toMatchObject({
+      kind: "identityMismatch",
+      expected: notesPerson,
+      received: display,
+    });
+    expect(fixture.credentials.get(accountKey(notesPerson))).toEqual(previous);
+    expect(fixture.credentials.has(accountKey({ ...notesPerson, userId: wrongPerson.userId }))).toBe(false);
+    expect(fixture.revoked).toContain("refresh-2");
+  });
+
+  it("returns a cancelled attempt to the form without a message", async () => {
+    const { flow, transport } = setup(null, false, [passwordServer]);
+    await flow.start(notesStart);
+    const sending = Promise.withResolvers<void>();
+    transport.mockImplementationOnce(async (request) => {
+      if (!request.url.endsWith("/api/mobile/discovery")) throw new Error("Expected the discovery revalidation first");
+      sending.resolve();
+      return new Promise((_resolve, reject) => request.signal!.addEventListener("abort", () => reject(new ConnectionError("cancelled")), { once: true }));
+    });
+    const attempt = flow.submitPassword(owner, "member@example.test", "secret");
+    await sending.promise;
+    expect(flow.getState(owner)).toEqual({ kind: "busy", phase: "signingIn" });
+    expect(flow.getState(otherWindow)).toEqual({ kind: "otherWindow", cancellable: true });
+    await flow.cancel();
+    expect(await attempt).toEqual({ kind: "credentials", profile: expect.anything(), error: undefined });
+  });
+});
+
 describe("sign-in callback configuration", () => {
   afterEach(() => vi.unstubAllEnvs());
 
@@ -417,7 +532,7 @@ describe("sign-in callback configuration", () => {
     expect(allowed).toBe(false);
     const { flow, begin, browser } = setup(httpsCallback, false, [selected, alternate], allowed);
     expect((await startConfirmed(flow)).kind).toBe("signedIn");
-    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), httpsCallback, false);
+    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), httpsCallback, true);
     expect(await flow.start({ ...start, source: { address: alternate.issuer } })).toEqual({ kind: "error", code: "unsupported_callback" });
     expect(begin).toHaveBeenCalledTimes(1);
     expect(browser.start).toHaveBeenCalledTimes(1);
@@ -433,7 +548,7 @@ describe("sign-in callback configuration", () => {
     vi.stubEnv("EXPO_PUBLIC_NIBLOFT_ALLOW_CUSTOM_SCHEME", setting);
     const { flow, browser } = setup(null, development, [selected], allowsCustomScheme(development));
     expect((await startConfirmed(flow)).kind).toBe("signedIn");
-    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, false);
+    expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, true);
   });
 
   it("shows a clear error before opening the browser when the server turns the custom scheme off", async () => {
@@ -455,8 +570,6 @@ describe("reauthentication", () => {
     const { flow, browser, begin, credentials, useExpectedUser } = await differentIdentity();
     useExpectedUser();
     const attempt = flow.chooseMismatch(owner, "retry", 20, [person]);
-    await whenReady(flow);
-    flow.confirm(owner);
     expect(await attempt).toEqual({ kind: "signedIn", account: person });
     expect(begin).toHaveBeenLastCalledWith(selected, expect.objectContaining({ expectedAccount: person }));
     expect(browser.start).toHaveBeenLastCalledWith("reservation", expect.any(String), SCHEME_CALLBACK, true);
@@ -465,12 +578,10 @@ describe("reauthentication", () => {
 
   it("requires a fresh ordinary sign-in before storing the different account", async () => {
     const { flow, browser, begin, credentials } = await differentIdentity();
-    const attempt = flow.chooseMismatch(owner, "add", 20, [person]);
-    await whenReady(flow);
     expect(credentials.has(accountKey(wrongPerson))).toBe(false);
-    expect(browser.start).toHaveBeenCalledTimes(2);
-    flow.confirm(owner);
+    const attempt = flow.chooseMismatch(owner, "add", 20, [person]);
     expect(await attempt).toEqual({ kind: "signedIn", account: wrongPerson });
+    expect(browser.start).toHaveBeenCalledTimes(3);
     expect(begin.mock.lastCall?.[1]).not.toHaveProperty("expectedAccount");
     expect([...credentials.keys()]).toEqual([accountKey(person), accountKey(wrongPerson)]);
   });
@@ -585,8 +696,9 @@ describe("callback links", () => {
 describe("window coordination", () => {
   it("offers a second window a way to bring forward or cancel the live sign-in", async () => {
     const { flow, begin, browser } = setup();
+    browser.start.mockImplementationOnce(() => new Promise<string>(() => {}));
     const first = flow.start(start);
-    await whenReady(flow);
+    await vi.waitFor(() => expect(browser.start).toHaveBeenCalled());
     expect(flow.getState(otherWindow)).toEqual({ kind: "otherWindow", cancellable: true });
     expect(await flow.start({ ...start, owner: otherWindow })).toEqual({ kind: "error", code: "browser_busy" });
     expect(await flow.bringForward()).toBe(true);
@@ -594,7 +706,7 @@ describe("window coordination", () => {
     await flow.cancel();
     expect(await first).toEqual({ kind: "cancelled" });
     expect(browser.cancel).toHaveBeenCalledWith("reservation");
-    expect(begin).not.toHaveBeenCalled();
+    expect(begin).toHaveBeenCalledOnce();
     expect(flow.getState(otherWindow)).toEqual({ kind: "idle" });
     expect(await startConfirmed(flow)).toEqual({ kind: "signedIn", account: person });
     expect(flow.getState(otherWindow)).toEqual({ kind: "idle" });

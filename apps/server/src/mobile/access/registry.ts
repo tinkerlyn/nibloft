@@ -89,6 +89,9 @@ const compatibility = new Map<string, RegisteredMobileScope>([
   [`HEAD ${sessions}`, { credentials: "legacy" }],
   [`HEAD ${sessions}/current`, { credentials: "legacy" }],
   [`POST ${sessions}/authorize`, { credentials: "legacy" }],
+  // Password sign-in authenticates by its body only. Its handler ignores cookies and refuses any Origin.
+  [`POST ${sessions}/password`, { credentials: "legacy" }],
+  [`POST ${sessions}/password/two-factor`, { credentials: "legacy" }],
   [
     `DELETE ${sessions}/:id`,
     {

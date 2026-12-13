@@ -47,15 +47,33 @@ export function authErrorMessage(code: string): string {
     case "reauth_server_changed":
     case "server_identity_changed":
       return t("mobileAuth.serverChanged");
+    case "bad_credentials":
+      return t("error.badCredentials");
+    case "disabled":
+      return t("error.accountDisabled");
+    case "sso_only":
+      return t("sso.passwordOff");
+    case "guests_off":
+      return t("error.guestsOff");
+    case "throttled":
+      return t("error.tooManyRequests");
+    case "bad_code":
+      return t("twoFactor.badCode");
+    case "challenge_expired":
+      return t("twoFactor.expired");
+    case "invalid_request":
+      return t("mobileAuth.checkFields");
     default:
       return t("mobileAuth.signInFailed");
   }
 }
 
-export function authProgressMessage(phase: "connecting" | "browser" | "finishing"): string {
+export function authProgressMessage(phase: "connecting" | "signingIn" | "browser" | "finishing"): string {
   switch (phase) {
     case "connecting":
       return t("mobileAuth.opening");
+    case "signingIn":
+      return t("mobileAuth.signingIn");
     case "browser":
       return t("mobileAuth.browser");
     case "finishing":

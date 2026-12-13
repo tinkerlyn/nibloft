@@ -15,7 +15,7 @@ export type {
   PendingAuthorization,
   ServerProfile,
 } from "./types";
-export type { RequestOptions, RequestResult } from "./client";
+export type { PasswordChallenge, PasswordSignInInput, PasswordSignInResult, RequestOptions, RequestResult } from "./client";
 export { connection };
 export { partitionId } from "./runtime";
 export const forgetServer = connection.forgetServer.bind(connection);
@@ -34,6 +34,10 @@ export function beginAuthorization(profile: ServerProfile, options?: Authorizati
 export function completeAuthorization(handle: PendingAuthorization, callbackUrl: string | null): Promise<AccountIdentity> {
   return connection.completeAuthorization(handle, callbackUrl);
 }
+
+export const supportsPasswordSignIn = connection.supportsPasswordSignIn.bind(connection);
+export const passwordSignIn = connection.passwordSignIn.bind(connection);
+export const passwordSignInCode = connection.passwordSignInCode.bind(connection);
 
 export function useConnectionSnapshot() {
   const snapshot = useSyncExternalStore(connection.subscribe, connection.getSnapshot);

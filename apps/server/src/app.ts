@@ -106,6 +106,8 @@ import { filePageRoutes } from "./routes/file-pages.js";
 declare module "fastify" {
   interface FastifyInstance {
     personLookupLimit: ReturnType<FastifyInstance["rateLimit"]>;
+    passwordLoginLimit: ReturnType<FastifyInstance["rateLimit"]>;
+    twoFactorLoginLimit: ReturnType<FastifyInstance["rateLimit"]>;
     db: Db;
     config: Config;
     collab: Collab;
@@ -348,6 +350,10 @@ export async function buildApp(opts: {
   await app.register(rateLimit, { global: false });
   // Reuse the handler so both exact-email routes use the same local rate-limit store.
   app.decorate("personLookupLimit", app.rateLimit(sharingLookupAndInviteLimit));
+  // One per-IP store for password sign-in in the browser and on the iPad, and one for their two-factor steps, so a second
+  // endpoint never doubles the requests an address may send.
+  app.decorate("passwordLoginLimit", app.rateLimit({ max: 10, timeWindow: "1 minute" }));
+  app.decorate("twoFactorLoginLimit", app.rateLimit({ max: 10, timeWindow: "1 minute" }));
   await app.register(multipart, { limits: { fileSize: opts.config.maxUploadMb * 1024 * 1024, files: 1 } });
   await app.register(websocket, { options: { maxPayload: 10 * 1024 * 1024 } });
 

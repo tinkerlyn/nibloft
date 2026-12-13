@@ -95,7 +95,7 @@ describe("first-party approval and exchange", () => {
     const discovery = (await anon.get("/api/mobile/discovery")).json();
     const metadata = (await anon.get("/.well-known/oauth-authorization-server")).json();
     expect(discovery.oauthClient).toEqual({ clientId: MOBILE_CLIENT_ID, redirectUris: [REDIRECT] });
-    expect(discovery.operations.sessions).toEqual({ signIn: true, refresh: true, revoke: true });
+    expect(discovery.operations.sessions).toEqual({ signIn: true, refresh: true, revoke: true, password: true });
     const callback = await authorize();
     expect(callback.protocol).toBe("https:");
     expect(callback.searchParams.get("state")).toBe(approval.state);

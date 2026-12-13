@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ComponentRef, type ComponentType } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentRef, type ComponentType, type ReactNode } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
   findNodeHandle,
+  Image,
   Keyboard,
   Pressable,
   ScrollView,
@@ -17,10 +18,11 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, hitTarget, layout, radius, space, themed, typography, type Scheme } from "../design/tokens";
 import { t } from "../reuse/i18n";
 import { accountKey, HOSTED_ISSUER, type AccountIdentity, type ConnectionErrorCode, type ServerProfile } from "../connection";
-import type { AuthorizationFlow, SignInSource } from "./authorization";
+import type { AuthorizationFlow, AuthState, CodeState, CredentialsState, SignInSource } from "./authorization";
 import { BrowserSetupAssistant } from "../setup/BrowserSetup";
 import { SetupEntry } from "../setup/SetupEntry";
 import { firstSignInTour } from "../setup/browser";
+import { nibloftLogo } from "./logo";
 import { authErrorMessage, authProgressMessage } from "./messages";
 
 type Reauthentication = { profile: ServerProfile; account: AccountIdentity };
@@ -62,6 +64,7 @@ export function SignInScreen({
   const scheme: Scheme = useColorScheme() === "dark" ? "dark" : "light";
   const { width } = useWindowDimensions();
   const anchor = useRef<ComponentRef<typeof View>>(null);
+  const passwordField = useRef<ComponentRef<typeof TextInput>>(null);
   const [owner] = useState(() => Symbol("sign-in window"));
   const state = useSyncExternalStore(flow.subscribe, () => flow.getState(owner));
   const incoming = useSyncExternalStore(flow.subscribe, flow.getIncoming);
@@ -73,13 +76,22 @@ export function SignInScreen({
   const [setupAccount, setSetupAccount] = useState<AccountIdentity>();
   const [selectedReconnect, setSelectedReconnect] = useState<Reauthentication>();
   const knownAccounts = useRef(accounts);
-  const busy = state.kind === "busy" || state.kind === "ready" || state.kind === "otherWindow";
+  // Uncontrolled fields: the app never writes text back into them, so AutoFill and password managers fill cleanly.
+  const email = useRef("");
+  const password = useRef("");
+  const code = useRef("");
+  const lastForm = useRef<CredentialsState | CodeState | undefined>(undefined);
+  if (state.kind === "credentials" || state.kind === "code") lastForm.current = state;
+  else if (state.kind !== "busy") lastForm.current = undefined;
+  // While the password or code is checked, the form stays on screen (and keeps its text) with a busy button.
+  const form = state.kind === "credentials" || state.kind === "code" ? state : state.kind === "busy" && state.phase === "signingIn" ? lastForm.current : undefined;
+  const busy = state.kind === "busy" || state.kind === "otherWindow";
   const signedIn = state.kind === "signedIn" ? state.account : setupAccount;
   const signedInElsewhere = expiredAccount && signedIn && accountKey(signedIn) !== accountKey(expiredAccount.identity);
   const target = adding && !signedInElsewhere ? undefined : (reauthenticate ?? selectedReconnect);
   const account = signedInElsewhere ? undefined : signedIn;
-  const error = localError ?? (state.kind === "error" ? authErrorMessage(state.code) : undefined);
-  const serverLabel = state.kind === "ready" ? t("mobileAuth.serverReady", { server: state.issuer }) : undefined;
+  const stateError = state.kind === "error" ? state.code : state.kind === "credentials" || state.kind === "code" ? state.error : undefined;
+  const error = localError ?? (stateError ? authErrorMessage(stateError) : undefined);
   const replacementNotice = state.kind === "confirmReplacement" ? t("mobileAuth.confirmReplacement", { server: state.issuer }) : undefined;
   const notice =
     state.kind === "identityMismatch" || signedInElsewhere
@@ -97,9 +109,9 @@ export function SignInScreen({
   }, [flow, focused, incoming, owner]);
 
   useEffect(() => {
-    const announcement = startupError ?? error ?? replacementNotice ?? notice ?? serverLabel;
+    const announcement = startupError ?? error ?? replacementNotice ?? notice;
     if (announcement) AccessibilityInfo.announceForAccessibility(announcement);
-  }, [error, notice, replacementNotice, serverLabel, startupError]);
+  }, [error, notice, replacementNotice, startupError]);
 
   function withAnchor(action: (tag: number) => void) {
     const tag = findNodeHandle(anchor.current);
@@ -116,6 +128,35 @@ export function SignInScreen({
     knownAccounts.current = accounts;
     withAnchor((anchorTag) => {
       void flow.start({ owner, source, accounts, anchorTag });
+    });
+  }
+
+  function submitPassword() {
+    Keyboard.dismiss();
+    setLocalError(undefined);
+    if (!email.current.trim() || !password.current) {
+      setLocalError(authErrorMessage("invalid_request"));
+      return;
+    }
+    void flow.submitPassword(owner, email.current, password.current)?.then((next: AuthState) => {
+      // The password is only kept while the form shows it: never once the code step or the app takes over.
+      if (next.kind !== "credentials") password.current = "";
+    });
+  }
+
+  function submitCode() {
+    Keyboard.dismiss();
+    setLocalError(undefined);
+    if (!code.current.trim()) return;
+    void flow.submitCode(owner, code.current)?.then(() => {
+      code.current = "";
+    });
+  }
+
+  function otherOptions() {
+    withAnchor((tag) => {
+      password.current = "";
+      void flow.useBrowser(owner, tag, accounts);
     });
   }
 
@@ -158,28 +199,67 @@ export function SignInScreen({
     setCustom(false);
     setSetupActive(false);
     setLocalError(undefined);
+    password.current = "";
+    code.current = "";
     flow.clear(owner);
   }
 
   const title = target || (expiredAccount && !adding) ? t("mobileAuth.reauth") : adding ? t("mobileAuth.addAccount") : t("mobileAuth.signIn");
-  const heading = account ? t("mobileAuth.signedIn", { server: account.issuer }) : title;
+  const heading = account
+    ? t("mobileAuth.signedIn", { server: account.issuer })
+    : form?.kind === "code"
+      ? t("twoFactor.title")
+      : title;
+  const subtitle = !account && form ? displayHost(form.profile.issuer) : undefined;
+  const welcome = !account && !form && !custom && !target && !expiredAccount && state.kind === "idle" && !(startup && !startup.ready);
+  const fieldStyle = [
+    styles.field,
+    {
+      color: themed(colors.labelPrimary, scheme),
+      borderColor: themed(colors.separatorStrong, scheme),
+      backgroundColor: themed(colors.background, scheme),
+    },
+  ];
+  const signingIn = state.kind === "busy" && state.phase === "signingIn";
 
   return (
-    <SafeAreaView style={[styles.safeArea, { backgroundColor: themed(colors.background, scheme) }]}>
+    // The web sign-in page: a white card on neutral-50 (neutral-900 on neutral-950 in dark), the sidebar's colours here.
+    <SafeAreaView style={[styles.safeArea, { backgroundColor: themed(colors.sidebarBackground, scheme) }]}>
       <ScrollView
         contentContainerStyle={[styles.scroll, { paddingHorizontal: width < layout.contentMin ? layout.document.marginCompact : layout.document.margin }]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
       >
-        <View ref={anchor} collapsable={false} style={styles.form}>
-          {onClose && (!custom || account) && <AuthButton title={t("common.back")} scheme={scheme} disabled={busy} onPress={onClose} />}
-          <Text
-            accessibilityRole="header"
-            dynamicTypeRamp={typography.stateTitle.textStyle}
-            style={[styles.title, { color: themed(colors.labelPrimary, scheme) }]}
-          >
-            {heading}
-          </Text>
+        {onClose && (!custom || account) && !form && (
+          <View style={styles.closeRow}>
+            <AuthLink title={t("common.back")} scheme={scheme} disabled={busy} onPress={onClose} />
+          </View>
+        )}
+        <View
+          ref={anchor}
+          collapsable={false}
+          style={[styles.form, styles.card, { backgroundColor: themed(colors.background, scheme), borderColor: themed(colors.separator, scheme) }]}
+        >
+          <View style={styles.header}>
+            <Image accessibilityIgnoresInvertColors source={nibloftLogo} style={styles.logo} />
+            <Text
+              accessibilityRole="header"
+              dynamicTypeRamp={typography.stateTitle.textStyle}
+              style={[styles.title, { color: themed(colors.labelPrimary, scheme) }]}
+            >
+              {heading}
+            </Text>
+            {subtitle && (
+              <Text dynamicTypeRamp={typography.stateMessage.textStyle} style={[styles.subtitle, { color: themed(colors.labelSecondary, scheme) }]}>
+                {subtitle}
+              </Text>
+            )}
+            {welcome && (
+              <Text dynamicTypeRamp={typography.stateMessage.textStyle} style={[styles.subtitle, { color: themed(colors.labelSecondary, scheme) }]}>
+                {t("mobileAuth.welcome")}
+              </Text>
+            )}
+          </View>
           {error && (
             <AuthMessage scheme={scheme} danger>
               {error}
@@ -210,11 +290,87 @@ export function SignInScreen({
               <AuthButton title={t("mobileAuth.bringForward")} scheme={scheme} primary onPress={bringForward} />
               <AuthButton title={t("mobileAuth.cancelSignIn")} scheme={scheme} disabled={!state.cancellable} onPress={cancel} />
             </>
-          ) : state.kind === "ready" ? (
+          ) : form?.kind === "credentials" ? (
             <>
-              {serverLabel && <AuthMessage scheme={scheme}>{serverLabel}</AuthMessage>}
-              <AuthButton title={t("mobileAuth.continue")} scheme={scheme} primary onPress={() => flow.confirm(owner)} />
-              <AuthButton title={t("mobileAuth.cancelSignIn")} scheme={scheme} onPress={cancel} />
+              <Field label={t("auth.email")} scheme={scheme}>
+                <TextInput
+                  accessibilityLabel={t("auth.email")}
+                  autoCapitalize="none"
+                  autoComplete="username"
+                  autoCorrect={false}
+                  autoFocus
+                  defaultValue={email.current}
+                  editable={!signingIn}
+                  keyboardType="email-address"
+                  onChangeText={(text) => {
+                    email.current = text;
+                    if (localError) setLocalError(undefined);
+                  }}
+                  onSubmitEditing={() => passwordField.current?.focus()}
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  textContentType="username"
+                  style={fieldStyle}
+                />
+              </Field>
+              <Field label={t("auth.password")} scheme={scheme}>
+                <TextInput
+                  ref={passwordField}
+                  accessibilityLabel={t("auth.password")}
+                  autoCapitalize="none"
+                  autoComplete="current-password"
+                  autoCorrect={false}
+                  editable={!signingIn}
+                  onChangeText={(text) => {
+                    password.current = text;
+                    if (localError) setLocalError(undefined);
+                  }}
+                  onSubmitEditing={submitPassword}
+                  returnKeyType="go"
+                  secureTextEntry
+                  textContentType="password"
+                  style={fieldStyle}
+                />
+              </Field>
+              <AuthButton title={signingIn ? t("mobileAuth.signingIn") : t("login.submit")} scheme={scheme} primary busy={signingIn} disabled={signingIn} onPress={submitPassword} />
+              {signingIn ? (
+                <AuthLink title={t("common.cancel")} scheme={scheme} onPress={cancel} />
+              ) : (
+                <>
+                  <AuthLink title={t("mobileAuth.otherOptions")} scheme={scheme} onPress={otherOptions} />
+                  {!target && !expiredAccount && <AuthLink title={t("common.back")} scheme={scheme} onPress={backToServers} />}
+                </>
+              )}
+            </>
+          ) : form?.kind === "code" ? (
+            <>
+              <AuthMessage scheme={scheme}>{t("mobileAuth.codeHelp")}</AuthMessage>
+              <Field label={t("twoFactor.code")} scheme={scheme}>
+                <TextInput
+                  accessibilityLabel={t("twoFactor.code")}
+                  autoCapitalize="characters"
+                  autoComplete="one-time-code"
+                  autoCorrect={false}
+                  autoFocus
+                  editable={!signingIn}
+                  maxLength={32}
+                  onChangeText={(text) => {
+                    code.current = text;
+                    if (localError) setLocalError(undefined);
+                  }}
+                  onSubmitEditing={submitCode}
+                  returnKeyType="go"
+                  spellCheck={false}
+                  textContentType="oneTimeCode"
+                  style={fieldStyle}
+                />
+              </Field>
+              <AuthButton title={signingIn ? t("mobileAuth.signingIn") : t("login.submit")} scheme={scheme} primary busy={signingIn} disabled={signingIn} onPress={submitCode} />
+              {signingIn ? (
+                <AuthLink title={t("common.cancel")} scheme={scheme} onPress={cancel} />
+              ) : (
+                <AuthLink title={t("twoFactor.loginOther")} scheme={scheme} onPress={() => flow.backToCredentials(owner)} />
+              )}
             </>
           ) : state.kind === "busy" ? (
             <>
@@ -287,14 +443,7 @@ export function SignInScreen({
                 onSubmitEditing={() => {
                   if (address.trim() && !setupActive) enter({ address });
                 }}
-                style={[
-                  styles.field,
-                  {
-                    color: themed(colors.labelPrimary, scheme),
-                    borderColor: themed(colors.separatorStrong, scheme),
-                    backgroundColor: themed(colors.fillSecondary, scheme),
-                  },
-                ]}
+                style={fieldStyle}
               />
               {!setupActive && (
                 <AuthButton title={t("mobileAuth.continue")} scheme={scheme} primary disabled={!address.trim()} onPress={() => enter({ address })} />
@@ -312,7 +461,7 @@ export function SignInScreen({
                   setSetupAccount(identity);
                 }}
               />
-              <AuthButton title={t("common.back")} scheme={scheme} onPress={backToServers} />
+              <AuthLink title={t("common.back")} scheme={scheme} onPress={backToServers} />
             </>
           ) : (
             <>
@@ -328,9 +477,9 @@ export function SignInScreen({
                   }}
                 />
               ))}
-              <AuthButton title={t("mobileAuth.hosted")} scheme={scheme} primary onPress={() => enter({ address: HOSTED_ISSUER })} />
+              <AuthButton title={t("mobileAuth.hostedSignIn")} scheme={scheme} primary onPress={() => enter({ address: HOSTED_ISSUER })} />
               <AuthButton
-                title={t("mobileAuth.anotherServer")}
+                title={t("mobileAuth.customServer")}
                 scheme={scheme}
                 onPress={() => {
                   setCustom(true);
@@ -354,6 +503,51 @@ export function SignInScreen({
   );
 }
 
+/** The server's host, as the web sign-in shows its address: "app.nibloft.com". */
+function displayHost(issuer: string) {
+  try {
+    return new URL(issuer).host;
+  } catch {
+    return issuer;
+  }
+}
+
+function Field({ label, scheme, children }: { label: string; scheme: Scheme; children: ReactNode }) {
+  return (
+    <View style={styles.fieldGroup}>
+      <Text
+        accessible={false}
+        dynamicTypeRamp={typography.stateMessage.textStyle}
+        style={[styles.fieldLabel, { color: themed(colors.labelPrimary, scheme) }]}
+      >
+        {label}
+      </Text>
+      {children}
+    </View>
+  );
+}
+
+/** A plain text button, for the secondary ways out of a form. */
+function AuthLink({ title, scheme, onPress, disabled }: { title: string; scheme: Scheme; onPress: () => void; disabled?: boolean }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      hitSlop={space[1]}
+      style={({ pressed }) => [styles.link, { opacity: pressed ? 0.6 : 1 }]}
+    >
+      <Text
+        dynamicTypeRamp={typography.stateMessage.textStyle}
+        style={[styles.linkText, { color: themed(disabled ? colors.labelTertiary : colors.tint, scheme) }]}
+      >
+        {title}
+      </Text>
+    </Pressable>
+  );
+}
+
 function AuthMessage({ children, scheme, danger }: { children: string; scheme: Scheme; danger?: boolean }) {
   return (
     <Text
@@ -371,6 +565,7 @@ export function AuthButton({
   onPress,
   primary,
   disabled,
+  busy,
   accessibilityLabel,
 }: {
   title: string;
@@ -378,29 +573,34 @@ export function AuthButton({
   onPress: () => void;
   primary?: boolean;
   disabled?: boolean;
+  busy?: boolean;
   accessibilityLabel?: string;
 }) {
+  const filled = primary && (!disabled || busy);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled }}
+      accessibilityState={{ disabled, busy }}
       disabled={disabled}
       onPress={onPress}
       style={({ pressed }) => [
         styles.button,
         {
-          backgroundColor: themed(primary && !disabled ? colors.tint : pressed ? colors.fillPressed : colors.fillSecondary, scheme),
-          opacity: primary && pressed ? 0.8 : 1,
+          backgroundColor: themed(filled ? colors.tint : pressed ? colors.fillPressed : colors.fillSecondary, scheme),
+          opacity: (primary && pressed) || busy ? 0.8 : 1,
         },
       ]}
     >
-      <Text
-        dynamicTypeRamp={typography.button.textStyle}
-        style={[styles.buttonText, { color: themed(disabled ? colors.labelTertiary : primary ? colors.onTint : colors.labelPrimary, scheme) }]}
-      >
-        {title}
-      </Text>
+      <View style={styles.buttonContent}>
+        {busy && <ActivityIndicator accessible={false} color={themed(colors.onTint, scheme)} />}
+        <Text
+          dynamicTypeRamp={typography.button.textStyle}
+          style={[styles.buttonText, { color: themed(filled ? colors.onTint : disabled ? colors.labelTertiary : colors.labelPrimary, scheme) }]}
+        >
+          {title}
+        </Text>
+      </View>
     </Pressable>
   );
 }
@@ -409,12 +609,22 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1 },
   scroll: { flexGrow: 1, justifyContent: "center", alignItems: "center", paddingVertical: space[8] },
   form: { width: "100%", maxWidth: 420, gap: space[3] }, // components.md: EmptyState message width.
-  title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight },
+  // Web: apps/web/src/components/ui.tsx AuthCard (max-w-sm, rounded-xl, border, p-6, logo h-10 above a centred title).
+  card: { borderRadius: radius.card, borderWidth: StyleSheet.hairlineWidth, padding: space[6] },
+  closeRow: { width: "100%", maxWidth: 420, alignItems: "flex-start", marginBottom: space[2] },
+  header: { alignItems: "center", gap: space[1], marginBottom: space[3] },
+  logo: { width: 48, height: 48, borderRadius: radius.card, marginBottom: space[2] },
+  title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, textAlign: "center" },
+  subtitle: { fontSize: typography.stateMessage.size, textAlign: "center" },
+  fieldGroup: { gap: space[1.5] },
+  link: { minHeight: hitTarget.min, justifyContent: "center", alignItems: "center" },
+  linkText: { fontSize: typography.stateMessage.size, fontWeight: "500", textAlign: "center" },
+  buttonContent: { flexDirection: "row", alignItems: "center", gap: space[2] },
   message: { flexShrink: 1, fontSize: typography.stateMessage.size },
   progress: { flexDirection: "row", alignItems: "center", gap: space[2] },
   button: { minHeight: hitTarget.min, justifyContent: "center", alignItems: "center", padding: space[3], borderRadius: radius.control },
   buttonText: { fontSize: typography.button.size, fontWeight: typography.button.weight, textAlign: "center" },
-  fieldLabel: { fontSize: typography.button.size, fontWeight: typography.button.weight },
+  fieldLabel: { fontSize: typography.stateMessage.size, fontWeight: "500" },
   field: {
     minHeight: hitTarget.min,
     borderRadius: radius.control,

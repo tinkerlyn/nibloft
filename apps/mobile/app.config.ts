@@ -12,6 +12,22 @@ if (associatedDomain && associatedDomain !== "nibloft.com") {
   throw new Error("NIBLOFT_IOS_ASSOCIATED_DOMAINS must be nibloft.com for the installed iPad callback.");
 }
 
+// Extra password AutoFill domains, such as app.nibloft.com for the hosted sign-in form. None unless listed: a build may
+// only claim domains whose apple-app-site-association names it.
+const webCredentialList: string = process.env.NIBLOFT_IOS_WEBCREDENTIALS_DOMAINS ?? "";
+const webCredentialDomains = webCredentialList
+  .split(",")
+  .map((domain) => domain.trim().toLowerCase())
+  .filter(Boolean);
+for (const domain of webCredentialDomains) {
+  if (!/^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain)) {
+    throw new Error(`NIBLOFT_IOS_WEBCREDENTIALS_DOMAINS lists an invalid host name: ${domain}`);
+  }
+}
+const associatedDomains: string[] = [
+  ...(associatedDomain ? [`webcredentials:${associatedDomain}`, `applinks:${associatedDomain}`] : []),
+  ...webCredentialDomains.filter((domain) => domain !== associatedDomain).map((domain) => `webcredentials:${domain}`),
+];
 const bundleIdentifier = process.env.NIBLOFT_IOS_BUNDLE_ID || "dev.nibloft.ipad";
 const relayOrigin = process.env.NIBLOFT_PUSH_RELAY_ORIGIN?.trim();
 const topic = process.env.NIBLOFT_PUSH_APNS_TOPIC?.trim();
@@ -57,7 +73,7 @@ export default {
     supportsTablet: true,
     isTabletOnly: true,
     requireFullScreen: false,
-    ...(associatedDomain ? { associatedDomains: [`webcredentials:${associatedDomain}`, `applinks:${associatedDomain}`] } : {}),
+    ...(associatedDomains.length ? { associatedDomains } : {}),
   },
   plugins: [["expo-build-properties", { ios: { deploymentTarget: "26.0" } }], ["expo-sqlite", { enableFTS: true }], "./plugins/with-ipad.cjs"],
 } satisfies ExpoConfig;

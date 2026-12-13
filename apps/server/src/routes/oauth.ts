@@ -48,6 +48,15 @@ export const oauthDiscoveryRoutes: FastifyPluginAsync = async (app) => {
     app.get(path, async (_req, reply) => cors(reply).send(server()));
   }
   app.options("/.well-known/*", async (_req, reply) => cors(reply).status(204).send());
+
+  // Lets the listed iOS apps offer this site's saved passwords in their own sign-in form. Only password AutoFill:
+  // no universal links, so addresses on this site keep opening in the browser.
+  const apps = app.config.appleWebCredentialApps;
+  if (apps) {
+    app.get("/.well-known/apple-app-site-association", async (_req, reply) =>
+      reply.header("cache-control", "public, max-age=3600").type("application/json").send({ webcredentials: { apps } }),
+    );
+  }
 };
 
 const registerInput = z.object({

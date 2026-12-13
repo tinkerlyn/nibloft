@@ -15,7 +15,7 @@ authorization-server metadata keeps its standard `/.well-known/` location.
   "version": "0.1.0-dev",
   "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",
   "branding": { "name": "Nibloft", "logoUrl": null },
-  "operations": { "sessions": { "signIn": true, "refresh": true, "revoke": true } },
+  "operations": { "sessions": { "signIn": true, "refresh": true, "revoke": true, "password": true } },
   "pageTypes": {
     "supported": ["document", "file", "notebook", "whiteboard"],
     "creatable": ["document"]
@@ -45,6 +45,10 @@ always `/api/mobile/v1`, independent of the negotiated contract.
 `operations.personal.timerSync` enables Timer replication, preference writes, and pause and resume.
 Check it independently of `operations.personal.timer`, which also appears on servers that offer the
 original Timer state, start, stop, and log routes.
+
+`operations.sessions.password` means the server takes [password sign-in](sessions.md#password-sign-in) in the
+app's own form. Without it, which is the case on older servers, where an operator turned it off, and where SSO is
+required for members, the app goes straight to the browser.
 
 Quick capture uses `operations.commands.inboxCapture`. Show the offline capture queue only when this flag
 is true. The flag is optional within contract 2.

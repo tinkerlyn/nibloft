@@ -6,7 +6,7 @@ import { AVATAR_MAX_BYTES, confirmEmailInput, deleteMeInput, loginInput, sidebar
 import { and, eq, gt } from "drizzle-orm";
 import { loginDevice, rememberLoginDevice } from "../auth/login-device.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../auth/password.js";
-import { passwordAttemptLimiter } from "../auth/password-attempts.js";
+import { sharedPasswordAttempts } from "../auth/password-attempts.js";
 import { deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { emailChanges, users } from "../db/schema.js";
@@ -26,9 +26,9 @@ import { audit } from "../audit.js";
 const EMAIL_CHANGE_TTL_MS = 60 * 60_000;
 
 export const authRoutes: FastifyPluginAsync = async (app) => {
-  const startAttempt = passwordAttemptLimiter();
+  const startAttempt = sharedPasswordAttempts(app.db);
 
-  app.post("/login", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+  app.post("/login", { preHandler: app.passwordLoginLimit }, async (req, reply) => {
     const authenticationStartedAt = Date.now();
     const input = parseBody(loginInput, req.body);
     const user = app.db.select().from(users).where(eq(users.email, input.email)).get();

@@ -5,6 +5,7 @@ import { appName, t, twoFactorCodeInput, twoFactorPasswordInput, type TwoFactorS
 import { and, eq, gt, lt } from "drizzle-orm";
 import { rememberLoginDevice } from "../auth/login-device.js";
 import { verifyPassword } from "../auth/password.js";
+import { sharedTwoFactorAttempts } from "../auth/password-attempts.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { checkTotp, hashRecoveryCode, newRecoveryCodes, newTotpSecret, otpauthUrl } from "../auth/totp.js";
 import type { DbLike } from "../db/index.js";
@@ -17,8 +18,8 @@ import { deviceActionBody } from "../mobile/parity/account-admin/inputs.js";
 import { startSession } from "./session-cookie.js";
 
 export const CHALLENGE_COOKIE = "nibloft_2fa";
-const CHALLENGE_MS = 10 * 60_000;
-const CHALLENGE_ATTEMPTS = 5;
+export const CHALLENGE_MS = 10 * 60_000;
+export const CHALLENGE_ATTEMPTS = 5;
 
 const totpKey = (app: FastifyInstance) => secretKey(app.config.appSecret, "nibloft-totp");
 
@@ -38,7 +39,7 @@ export function startTwoFactorChallenge(app: FastifyInstance, reply: FastifyRepl
 }
 
 /** Checks an authenticator code or a recovery code, and uses it up. */
-function useCode(app: FastifyInstance, user: UserRow, code: string): boolean {
+export function useCode(app: FastifyInstance, user: UserRow, code: string): boolean {
   const secret = user.totpSecret ? decryptSecret(totpKey(app), user.totpSecret) : null;
   if (secret) {
     const step = checkTotp(secret, code, user.totpLastStep);
@@ -74,7 +75,7 @@ export const twoFactorRoutes: FastifyPluginAsync = async (app) => {
   }
 
   // Second step of signing in.
-  app.post("/login/2fa", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+  app.post("/login/2fa", { preHandler: app.twoFactorLoginLimit }, async (req, reply) => {
     const input = parseBody(twoFactorCodeInput, req.body);
     const token = req.cookies[CHALLENGE_COOKIE];
     const challenge = token
@@ -90,6 +91,9 @@ export const twoFactorRoutes: FastifyPluginAsync = async (app) => {
       db.delete(loginChallenges).where(eq(loginChallenges.tokenHash, challenge.tokenHash)).run();
       throw new HttpError(403, "disabled", t("error.accountDisabled"));
     }
+    // One budget of wrong codes per account, shared with the iPad's two-factor step.
+    const releaseCode = user.totpSecret ? sharedTwoFactorAttempts(db)(user.id) : undefined;
+    if (user.totpSecret && !releaseCode) throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
     // Turned off meanwhile (by an administrator): the password was enough.
     if (user.totpSecret && !useCode(app, user, input.code)) {
       const attempts = challenge.attempts + 1;
@@ -102,6 +106,7 @@ export const twoFactorRoutes: FastifyPluginAsync = async (app) => {
       audit(db, req, { action: "auth.login_failed", actor: user, details: { email: user.email, reason: "bad_code" } });
       throw new HttpError(401, "bad_code", t("twoFactor.badCode"));
     }
+    releaseCode?.();
     db.delete(loginChallenges).where(eq(loginChallenges.tokenHash, challenge.tokenHash)).run();
     reply.clearCookie(CHALLENGE_COOKIE, { path: "/api/auth" });
     startSession(app, reply, user.id, undefined, "local", challenge.createdAt.getTime());

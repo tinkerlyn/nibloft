@@ -1,14 +1,50 @@
 # Sign in on iPad
 
-Choose Nibloft's hosted service or enter a self-hosted server address. The connection layer probes that server and chooses a compatible mobile contract. The confirmation screen shows the resolved canonical issuer before the app opens `ASWebAuthenticationSession` with the server's own sign-in and consent screens. The selected server handles passwords, TOTP, passkeys and SSO. The app checks that the authorization URL stays within that issuer and its path prefix and carries exactly the selected redirect. C01 owns PKCE, state, issuer checks, code exchange and session storage.
+The first screen offers **Sign in with nibloft.com** and **Connect custom server**. Both connect to the server first. The connection layer probes it and chooses a compatible mobile contract. If the server advertises `operations.sessions.password`, the app shows its own sign-in form, in the style of the web sign-in card: the server's host, **Email**, **Password**, **Sign in**, **Other sign-in options** and **Back**. Otherwise the app goes straight to the browser. There is no confirmation step.
 
-If a known address reports a different installation, the app shows that address and asks whether to use the replacement. **Cancel** returns to the form. **Use this server** probes for the same replacement identity again, then shows the usual sign-in confirmation. The old profile is retired. Its accounts, credentials and offline data stay on the iPad, and a sign-in to the new installation uses a separate account partition.
+| | Taps from the first screen into the app |
+| --- | --- |
+| Before (TestFlight build 2) | 5 and typing: **Continue with Nibloft**, **Continue** on the confirmation, **Continue** in the iOS "wants to use … to sign in" alert, **Sign in** on the web form, **Allow** |
+| Now, password | 2 and typing: **Sign in with nibloft.com**, **Sign in**. AutoFill can fill both fields. Two-factor adds the code and one tap. |
+| Now, browser (SSO, passkeys, older servers) | 4 and the web form: **Sign in with nibloft.com**, **Other sign-in options**, **Sign in** on the web form, **Allow**. No iOS alert. A server without password sign-in opens the browser from its own button, one tap fewer. |
 
-First sign-in and ordinary reauthentication use the shared browser session. Adding another account on a server that already has an account requests a private session. The app compares both the canonical issuer and the server instance ID across the account list. Reauthentication pins the same identity and passes it to C01. If the browser returns a different account, C01 requests revocation of the newly issued session and keeps its credentials out of storage even if the server is unreachable. The user can retry in a private session or start a fresh, separate sign-in. Declining consent and closing the browser both return to the form silently.
+## The app's own form
 
-The expired-account lock screen opens a private sign-in on the account’s saved server. A different user is stored as a separate account. The lock screen still identifies the account that needs to sign in again. Sync unlocks that replica only after the issuer, instance and user match and the new session supplies an authorized snapshot.
+The email field uses `textContentType="username"` and `autoComplete="username"`. The password field uses `textContentType="password"`, `autoComplete="current-password"` and `secureTextEntry`. The code field uses `oneTimeCode`. The fields are uncontrolled: the app reads what is typed and never writes text back into them, so iOS AutoFill and credential providers such as Dashlane can fill them. The app keeps the password only while the form shows it.
 
-Only one window can start sign-in at a time. Other windows can show the initiating window or cancel its sign-in. Cancel is available during discovery, confirmation and the browser. The app holds the reservation during the connection layer's atomic exchange and store. The native session uses the initiating window as its presentation anchor. If that scene disconnects during browser sign-in, or its JavaScript context reloads, the module releases the session and lets a later sign-in start.
+**Sign in** sends one request to `POST /api/mobile/v1/sessions/password` over HTTPS, also in development builds. The server answers with the same device session the browser exchange produces, or with a two-factor challenge. The app then shows the code step and sends the code to `POST /api/mobile/v1/sessions/password/two-factor`. A wrong code keeps the step. An expired challenge, or five wrong codes, return to the password with a message. **Sign in with another account** also returns to the password. See [password sign-in](../../../docs/mobile/sessions.md#password-sign-in).
+
+The token response goes through the same identity check, Keychain write and catalog commit as the browser exchange. Reauthentication passes the expected account. If the form signs in to a different account, the app revokes the new session, keeps its credentials out of storage and shows the usual mismatch choices.
+
+The server's refusals keep the form, with the web sign-in's own messages: wrong email or password (the same answer for an unknown address), disabled account, single sign-on required, guests turned off, and too many attempts.
+
+The iPad has no remembered-device token, so it always shares the account's attempt budget with everyone else. Someone who knows the address can keep password sign-in refused on the iPad, in the form and in the private browser session, while they keep failing. Passkeys and single sign-on under **Other sign-in options** still work. A password change or reset ends a pending code step, and ten wrong codes for an account in 15 minutes pause the code step in the browser and on the iPad. See [password sign-in](../../../docs/mobile/sessions.md#password-sign-in).
+
+### AutoFill
+
+Password AutoFill offers saved credentials for the app's associated domains. Release builds claim `webcredentials:nibloft.com`, plus each host listed in `NIBLOFT_IOS_WEBCREDENTIALS_DOMAINS` (comma-separated, none by default). The TestFlight profile lists `app.nibloft.com`, so credentials saved in Safari or a password manager for app.nibloft.com match. A self-hosted build lists only domains whose `apple-app-site-association` names it. The hosted server publishes `/.well-known/apple-app-site-association` for it when `APPLE_WEBCREDENTIALS_APP_IDS` is set (see [Deployment](../../../docs/DEPLOYMENT.md#environment-variables)). That file lists only `webcredentials`, so app.nibloft.com addresses keep opening in the browser. A self-hosted server's domain cannot be associated with the published app. On those servers iOS still offers the password list and third-party providers, without a domain match.
+
+Simulator builds are unsigned for associated domains, so the domain match itself needs a signed device. Dashlane can only be checked on the owner's iPad.
+
+### Passkeys
+
+Native passkey sign-in is not offered. `ASAuthorizationPlatformPublicKeyCredentialProvider` requires the relying party ID's domain in the app's `webcredentials` entitlement. Nibloft uses the server's own host as the relying party, so only app.nibloft.com could ever qualify, and every self-hosted server would need its own entitlement in the published app. Passkeys stay available through **Other sign-in options**.
+
+## Other sign-in options
+
+**Other sign-in options** opens `ASWebAuthenticationSession` with the server's own sign-in and consent pages, for single sign-on, passkeys, and servers without password sign-in. The app checks that the authorization URL stays within the issuer and its path prefix and carries exactly the selected redirect. C01 owns PKCE, state, issuer checks, code exchange and session storage.
+
+The browser session is always private (`prefersEphemeralWebBrowserSession`). iOS then shows no "wants to use … to sign in" alert, and a sign-in left over in Safari can never approve the iPad. Each browser sign-in starts signed out, including at the identity provider.
+
+After the web sign-in, the approval page names the app, account and device and always asks for **Allow**. See [sessions](../../../docs/mobile/sessions.md#sign-in).
+
+If a known address reports a different installation, the app shows that address and asks whether to use the replacement. **Cancel** returns to the form. **Use this server** probes for the same replacement identity again, then continues the sign-in. The old profile is retired. Its accounts, credentials and offline data stay on the iPad, and a sign-in to the new installation uses a separate account partition.
+
+The app compares both the canonical issuer and the server instance ID across the account list. Reauthentication pins the same identity and passes it to C01. If the browser or the form returns a different account, C01 requests revocation of the newly issued session and keeps its credentials out of storage even if the server is unreachable. The user can retry or start a fresh, separate sign-in. Declining consent and closing the browser both return to the form silently.
+
+The expired-account lock screen offers **Sign in again**, which opens the same form for the account's saved server. A different user is stored as a separate account. The lock screen still identifies the account that needs to sign in again. Sync unlocks that replica only after the issuer, instance and user match and the new session supplies an authorized snapshot.
+
+Only one window can sign in at a time. Other windows can show the initiating window or cancel its sign-in. Cancel is available while connecting, while the password is checked and in the browser. The app holds the reservation during the connection layer's atomic exchange and store. The native session uses the initiating window as its presentation anchor. If that scene disconnects during browser sign-in, or its JavaScript context reloads, the module releases the session and lets a later sign-in start.
 
 The shared link dispatcher sends a callback to the connection layer only when its state and redirect identify the live authorization. An unsolicited callback is dropped while the app is running. On a cold start triggered by an unmatched callback, the app shows that sign-in was interrupted. The app keeps callback URLs and their parameters out of logs.
 
@@ -78,9 +114,9 @@ await web.listen();
 
 The same origin must serve `/.well-known/oauth-authorization-server`. If using Vite, proxy that path to the API as well. A Release build requires a trusted HTTPS origin.
 
-1. Create a test account on that instance. Open the app and tap **Sign in**, then **Another server**.
-2. Enter the local issuer and tap **Continue**. Check the resolved server on the confirmation screen and tap **Continue** to open the browser.
-3. Enter the test password and approve the device. Confirm that the app reports success for the local server and that the account survives relaunch.
+1. Create a test account on that instance. Open the app and tap **Sign in**, then **Connect custom server**.
+2. Enter the local issuer and tap **Continue**. A server with password sign-in shows the app's own form. Tap **Other sign-in options** to use the browser.
+3. Enter the test password (and approve the device in the browser, for a custom-scheme build). Confirm that the app reports success for the local server and that the account survives relaunch.
 4. For a cold-start link check, quit the app and open `nibloft://oauth/callback?code=example&state=unused`. The app should show **Sign-in was interrupted. Try again.** Deliver the same link while the app is open to check that the current screen is preserved.
 
 The iPad Air 13-inch (M4) check on iPadOS 26.5 exercised real discovery, browser consent, custom-scheme delivery, PKCE exchange and Keychain storage against the local server. The server recorded one active iPad session. The Debug **Connections** screen restored the account and credentials after relaunch. The unit tests run the same connection client with a fake browser, fake HTTP transport and in-memory vault.

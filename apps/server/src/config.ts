@@ -52,6 +52,8 @@ export interface Config {
   mobileOAuthRedirectUris?: string[];
   mobileOAuthAllowCustomScheme?: boolean;
   mobileBootstrap?: boolean;
+  mobilePasswordSignIn?: boolean;
+  appleWebCredentialApps?: string[];
   mobilePushRelayOrigin?: string;
 }
 
@@ -114,6 +116,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     mobileOAuthRedirectUris: env.MOBILE_OAUTH_REDIRECT_URIS === undefined ? undefined : mobileRedirectsFromEnv(env.MOBILE_OAUTH_REDIRECT_URIS),
     mobileOAuthAllowCustomScheme: env.MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME === "true",
     mobileBootstrap: env.MOBILE_BOOTSTRAP !== "false",
+    mobilePasswordSignIn: env.MOBILE_PASSWORD_SIGN_IN !== "false",
+    appleWebCredentialApps: appleAppIds(env.APPLE_WEBCREDENTIALS_APP_IDS),
     mobilePushRelayOrigin: pushRelayOrigin(env.MOBILE_PUSH_RELAY_ORIGIN),
     sessionHintCookieDomain: sessionHintCookieDomain(env.SESSION_HINT_COOKIE_DOMAIN, appUrl),
   };
@@ -159,4 +163,13 @@ function pushRelayOrigin(value: string | undefined) {
     }
   }
   throw new Error("MOBILE_PUSH_RELAY_ORIGIN must be an HTTPS origin without a path, credentials, query or fragment.");
+}
+
+/** Apps (TEAMID.bundle.id) whose AutoFill may offer this site's saved passwords. Unset: no association file. */
+function appleAppIds(value: string | undefined): string[] | undefined {
+  const ids = value?.split(",").map((id) => id.trim()).filter(Boolean);
+  if (!ids?.length) return undefined;
+  if (ids.length > 10 || ids.some((id) => !/^[A-Z0-9]{10}\.[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(id)))
+    throw new Error("APPLE_WEBCREDENTIALS_APP_IDS must list up to 10 comma-separated app IDs such as ABCDE12345.com.example.app.");
+  return [...new Set(ids)];
 }

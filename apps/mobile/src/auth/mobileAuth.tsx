@@ -7,7 +7,10 @@ import {
   beginAuthorization,
   completeAuthorization,
   connectServer,
+  passwordSignIn,
+  passwordSignInCode,
   profileKey,
+  supportsPasswordSignIn,
   retryConnectionInitialization,
   useConnectionSnapshot,
   type AccountIdentity,
@@ -22,7 +25,8 @@ const scheme = "nibloft://";
 const signInUrl = scheme + "sign-in";
 const claimedRedirect = browserAuth.claimedRedirectUri();
 export const authSimulatorMode = browserAuth.simulatorMode();
-const flow = new AuthorizationFlow({ beginAuthorization, completeAuthorization, connectServer }, browserAuth, claimedRedirect, {
+const connection = { beginAuthorization, completeAuthorization, connectServer, supportsPasswordSignIn, passwordSignIn, passwordSignInCode };
+const flow = new AuthorizationFlow(connection, browserAuth, claimedRedirect, {
   appVersion: browserAuth.appVersion() ?? undefined,
   allowLoopbackHttp: __DEV__,
   allowCustomScheme: allowsCustomScheme(__DEV__),

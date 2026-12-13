@@ -1,5 +1,6 @@
 const ACCOUNT_ATTEMPTS = 20;
 const DEVICE_ATTEMPTS = 10;
+const CODE_ATTEMPTS = 10;
 const WINDOW_MS = 15 * 60_000;
 const UNKNOWN_EMAIL_CAPACITY = 5_000;
 
@@ -55,4 +56,28 @@ export function passwordAttemptLimiter() {
       releaseAddress();
     };
   };
+}
+
+const shared = new WeakMap<object, ReturnType<typeof passwordAttemptLimiter>>();
+const sharedCodes = new WeakMap<object, (userId: string) => (() => void) | undefined>();
+
+/**
+ * One budget per server, keyed by its database handle. The browser login and the iPad's password sign-in draw from
+ * it together, so a second endpoint never doubles the guesses allowed against an account.
+ */
+export function sharedPasswordAttempts(owner: object) {
+  let limiter = shared.get(owner);
+  if (!limiter) shared.set(owner, (limiter = passwordAttemptLimiter()));
+  return limiter;
+}
+
+/**
+ * Wrong two-factor codes per account, across the browser and the iPad: 10 in 15 minutes, then both refuse further codes
+ * until the window passes. A challenge allows five tries, and knowing the password gives new challenges, so without this
+ * the code could be guessed one challenge after another. Reserve before checking the code; release when it is right.
+ */
+export function sharedTwoFactorAttempts(owner: object) {
+  let limiter = sharedCodes.get(owner);
+  if (!limiter) sharedCodes.set(owner, (limiter = attemptBudget(CODE_ATTEMPTS)));
+  return limiter;
 }
