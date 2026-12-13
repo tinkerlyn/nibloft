@@ -103,7 +103,7 @@ import { useWeekStart } from "../database/useWeekStart";
 import { DatabaseRowPage } from "../database/DatabaseRowPage";
 import { collectDatabaseFailures, isRowFailure, relatedRowDiscardMessage, type DatabaseFailure } from "../database/notSent";
 import { canEditCatalogRow } from "../database/writes";
-import { DownloadedPluginDocument } from "../plugins/fallback/PluginDocument";
+import { DocumentReader } from "../document/read/DocumentReader";
 import { PluginPage } from "../plugins/fallback/PluginPage";
 import { fallbackPageType } from "../plugins/fallback/page";
 import {
@@ -1591,7 +1591,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           ) : frame && target.locator?.block && hasDocumentBody(frame) ? (
             <SearchPassage key={JSON.stringify(target.locator)} engine={replica.engine} locator={target.locator} />
           ) : frame && hasDocumentBody(frame) ? (
-            <DownloadedPluginDocument key={frame.id} pageId={frame.id} otherwise={unavailable} />
+            <DocumentReader key={`body:${frame.id}`} pageId={frame.id} otherwise={unavailable} />
           ) : (
             unavailable
           )}

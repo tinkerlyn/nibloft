@@ -4050,4 +4050,13 @@ export const en = {
   "mobileOperator.used": "This approval has already been used.",
   "mobileOperator.willReset": "The saved value will be reset to the default.",
   "mobileOperator.wrongAccount": "Confirmation did not return to this account and server. Check which account is signed in to the browser.",
+  "documentReader.empty": "This page is empty.",
+  "documentReader.notDownloaded": "This page isn't on this iPad yet. Keep it offline to read it here.",
+  "documentReader.keepOffline": "Keep offline",
+  "documentReader.imageMissing": "Image not downloaded yet",
+  "documentReader.linkedDatabase": "Linked database",
+  "documentReader.widget": "Widget",
+  "documentReader.file": "File",
+  "documentReader.unknownBlock": "Block not shown on iPad",
+  "documentReader.plainText": "Plain text",
 } as const;

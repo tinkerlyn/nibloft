@@ -4091,4 +4091,13 @@ export const de: Catalogue = {
   "mobileOperator.used": "Diese Freigabe wurde bereits verwendet.",
   "mobileOperator.willReset": "Der gespeicherte Wert wird auf den Standard zurückgesetzt.",
   "mobileOperator.wrongAccount": "Die Bestätigung wurde nicht an dieses Konto und diesen Server zurückgegeben. Prüfe, welches Konto im Browser angemeldet ist.",
+  "documentReader.empty": "Diese Seite ist leer.",
+  "documentReader.notDownloaded": "Diese Seite ist noch nicht auf diesem iPad. Behalte sie offline, um sie hier zu lesen.",
+  "documentReader.keepOffline": "Offline behalten",
+  "documentReader.imageMissing": "Bild noch nicht geladen",
+  "documentReader.linkedDatabase": "Verknüpfte Datenbank",
+  "documentReader.widget": "Widget",
+  "documentReader.file": "Datei",
+  "documentReader.unknownBlock": "Block wird auf dem iPad nicht angezeigt",
+  "documentReader.plainText": "Nur Text",
 };

@@ -4092,4 +4092,13 @@ export const fr: Messages = {
   "mobileOperator.used": "Cette approbation a déjà été utilisée.",
   "mobileOperator.willReset": "La valeur enregistrée sera réinitialisée à la valeur par défaut.",
   "mobileOperator.wrongAccount": "La confirmation n’est pas revenue à ce compte et à ce serveur. Vérifiez quel compte est connecté dans le navigateur.",
+  "documentReader.empty": "Cette page est vide.",
+  "documentReader.notDownloaded": "Cette page n’est pas encore sur cet iPad. Gardez-la hors ligne pour la lire ici.",
+  "documentReader.keepOffline": "Garder hors ligne",
+  "documentReader.imageMissing": "Image pas encore téléchargée",
+  "documentReader.linkedDatabase": "Base de données liée",
+  "documentReader.widget": "Widget",
+  "documentReader.file": "Fichier",
+  "documentReader.unknownBlock": "Bloc non affiché sur iPad",
+  "documentReader.plainText": "Texte brut",
 };

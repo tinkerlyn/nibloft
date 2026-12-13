@@ -1,0 +1,151 @@
+{
+  "type": "doc",
+  "content": [
+    { "type": "heading", "attrs": { "level": 1, "blockId": "h-intro" }, "content": [{ "type": "text", "text": "Field notes" }] },
+    {
+      "type": "paragraph",
+      "content": [
+        { "type": "text", "text": "Plain, " },
+        { "type": "text", "text": "bold", "marks": [{ "type": "bold" }] },
+        { "type": "text", "text": ", " },
+        { "type": "text", "text": "italic", "marks": [{ "type": "italic" }] },
+        { "type": "text", "text": ", " },
+        { "type": "text", "text": "underlined", "marks": [{ "type": "underline" }] },
+        { "type": "text", "text": ", " },
+        { "type": "text", "text": "struck", "marks": [{ "type": "strike" }] },
+        { "type": "text", "text": ", " },
+        { "type": "text", "text": "inline code", "marks": [{ "type": "code" }] },
+        { "type": "text", "text": ", a " },
+        { "type": "text", "text": "web link", "marks": [{ "type": "link", "attrs": { "href": "https://example.com/notes" } }] },
+        { "type": "text", "text": ", " },
+        { "type": "text", "text": "red text", "marks": [{ "type": "textColor", "attrs": { "color": "red" } }] },
+        { "type": "text", "text": " and a " },
+        { "type": "text", "text": "yellow highlight", "marks": [{ "type": "highlight", "attrs": { "color": "yellow" } }] },
+        { "type": "text", "text": "." }
+      ]
+    },
+    {
+      "type": "paragraph",
+      "content": [
+        { "type": "text", "text": "See " },
+        { "type": "pageLink", "attrs": { "pageId": "PAGE_LINK_ID", "title": "Reading list" } },
+        { "type": "text", "text": ", ask " },
+        { "type": "userMention", "attrs": { "id": "m1", "userId": "u1", "name": "Ada" } },
+        { "type": "text", "text": " by " },
+        { "type": "dateMention", "attrs": { "id": "d1", "date": "2026-12-24" } },
+        { "type": "hardBreak" },
+        { "type": "text", "text": "Second line after a break." }
+      ]
+    },
+    { "type": "heading", "attrs": { "level": 2 }, "content": [{ "type": "text", "text": "Lists" }] },
+    {
+      "type": "bulletList",
+      "content": [
+        { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "First bullet" }] }] },
+        {
+          "type": "listItem",
+          "content": [
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Second bullet" }] },
+            {
+              "type": "bulletList",
+              "content": [{ "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Nested bullet" }] }] }]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "orderedList",
+      "attrs": { "start": 3 },
+      "content": [
+        { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Third step" }] }] },
+        { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Fourth step" }] }] }
+      ]
+    },
+    {
+      "type": "taskList",
+      "content": [
+        { "type": "taskItem", "attrs": { "checked": true }, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Done to-do" }] }] },
+        {
+          "type": "taskItem",
+          "attrs": { "checked": false },
+          "content": [
+            { "type": "paragraph", "content": [{ "type": "text", "text": "Open to-do" }] },
+            {
+              "type": "taskList",
+              "content": [
+                {
+                  "type": "taskItem",
+                  "attrs": { "checked": false },
+                  "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Nested to-do" }] }]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    { "type": "heading", "attrs": { "level": 3 }, "content": [{ "type": "text", "text": "Quotes and callouts" }] },
+    { "type": "blockquote", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "A quoted passage." }] }] },
+    {
+      "type": "callout",
+      "attrs": { "emoji": "🧭" },
+      "content": [
+        { "type": "paragraph", "content": [{ "type": "text", "text": "A callout with two paragraphs." }] },
+        { "type": "paragraph", "content": [{ "type": "text", "text": "Its second paragraph." }] }
+      ]
+    },
+    {
+      "type": "codeBlock",
+      "attrs": { "language": "typescript" },
+      "content": [{ "type": "text", "text": "const greeting = \"hello\";\nconsole.log(greeting);" }]
+    },
+    { "type": "horizontalRule" },
+    { "type": "image", "attrs": { "src": "/api/attachments/ATTACHMENT_ID", "alt": "A mountain lake", "caption": "The lake at dawn", "width": 480 } },
+    {
+      "type": "table",
+      "content": [
+        {
+          "type": "tableRow",
+          "content": [
+            {
+              "type": "tableHeader",
+              "attrs": { "colspan": 1, "rowspan": 1, "colwidth": [180] },
+              "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Name" }] }]
+            },
+            {
+              "type": "tableHeader",
+              "attrs": { "colspan": 1, "rowspan": 1, "colwidth": null },
+              "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Status" }] }]
+            }
+          ]
+        },
+        {
+          "type": "tableRow",
+          "content": [
+            {
+              "type": "tableCell",
+              "attrs": { "colspan": 1, "rowspan": 1, "colwidth": [180] },
+              "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Lake" }] }]
+            },
+            {
+              "type": "tableCell",
+              "attrs": { "colspan": 1, "rowspan": 1, "colwidth": null },
+              "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Visited" }] }]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "details",
+      "content": [
+        { "type": "detailsSummary", "content": [{ "type": "text", "text": "Toggle summary" }] },
+        { "type": "detailsContent", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Hidden until opened." }] }] }
+      ]
+    },
+    { "type": "databaseBlock", "attrs": { "pageId": "DATABASE_ID", "linked": true } },
+    { "type": "calendarBlock", "attrs": { "id": "cal1" } },
+    { "type": "paragraph" }
+  ]
+}

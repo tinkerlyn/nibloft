@@ -4082,4 +4082,13 @@ export const it: Catalogue = {
   "mobileOperator.used": "Questa approvazione è già stata usata.",
   "mobileOperator.willReset": "Il valore salvato verrà riportato al valore predefinito.",
   "mobileOperator.wrongAccount": "La conferma non è tornata a questo account e server. Controlla quale account ha effettuato l’accesso nel browser.",
+  "documentReader.empty": "Questa pagina è vuota.",
+  "documentReader.notDownloaded": "Questa pagina non è ancora su questo iPad. Tienila offline per leggerla qui.",
+  "documentReader.keepOffline": "Tieni offline",
+  "documentReader.imageMissing": "Immagine non ancora scaricata",
+  "documentReader.linkedDatabase": "Database collegato",
+  "documentReader.widget": "Widget",
+  "documentReader.file": "File",
+  "documentReader.unknownBlock": "Blocco non mostrato su iPad",
+  "documentReader.plainText": "Testo semplice",
 };
