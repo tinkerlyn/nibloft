@@ -18,6 +18,62 @@ body {
   @apply bg-white text-neutral-900 antialiased dark:bg-neutral-900 dark:text-neutral-100;
 }
 
+/* Each group can disappear through Appearance settings or plugin visibility. */
+.nt-sidebar-toolbar {
+  @apply flex gap-3 border-b border-neutral-200 px-2 pt-2.5 pb-[9px] text-neutral-600 dark:border-neutral-800 dark:text-neutral-400;
+}
+.nt-sidebar-toolbar:not(:has(.nt-sidebar-group > *)),
+.nt-sidebar-group:empty {
+  display: none;
+}
+.nt-sidebar-group {
+  @apply relative grid min-w-0 flex-1 gap-0.5;
+  grid-template-columns: repeat(auto-fit, minmax(1.625rem, 1fr));
+}
+:where(.nt-sidebar-group:not(:empty) + .nt-sidebar-group:not(:empty))::before {
+  content: "";
+  @apply absolute top-1/4 bottom-1/4 -left-1.5 border-l border-neutral-300 dark:border-neutral-700;
+}
+.nt-sidebar-group > :is(a, button) {
+  @apply relative flex min-h-9 min-w-0 flex-col items-center justify-center gap-1 rounded-lg text-center text-xs hover:bg-neutral-200/50 focus-visible:outline-2 focus-visible:-outline-offset-2 dark:hover:bg-neutral-800/60;
+}
+.nt-sidebar-group > a[aria-current="page"] {
+  @apply bg-neutral-200/70 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100;
+}
+/* Full plugin badges (including the running clock) appear on hover or focus, with a dot at rest. */
+.nt-sidebar-badge:not(:empty) {
+  @apply absolute top-0 right-0 size-2 overflow-hidden rounded-full bg-blue-500 text-white;
+}
+.nt-sidebar-group > button:not(:hover, :focus-visible) .nt-sidebar-badge > * {
+  visibility: hidden;
+}
+.nt-sidebar-group > button:is(:hover, :focus-visible) .nt-sidebar-badge:not(:empty) {
+  @apply z-10 h-auto w-max max-w-32 rounded-md bg-neutral-800 px-1.5 py-0.5 text-[11px] dark:bg-neutral-700;
+  top: auto;
+  bottom: -0.5rem;
+}
+/* Extra destinations and plugins get a full row per group. */
+.nt-sidebar-toolbar:has(.nt-sidebar-group > :nth-child(4)) {
+  @apply flex-col gap-1;
+}
+.nt-sidebar-toolbar:has(.nt-sidebar-group > :nth-child(4)) .nt-sidebar-group::before {
+  display: none;
+}
+@media (hover: none) and (pointer: coarse) {
+  .nt-sidebar-toolbar {
+    @apply flex-col gap-1;
+  }
+  .nt-sidebar-group {
+    grid-template-columns: repeat(auto-fit, minmax(min(calc((100% - 0.25rem) / 3), 4.5rem), 1fr));
+  }
+  .nt-sidebar-group::before {
+    display: none;
+  }
+  .nt-sidebar-group > :is(a, button) {
+    @apply min-h-12 py-1 text-[11px] leading-tight wrap-anywhere;
+  }
+}
+
 /* ---------- Motion ----------
    Short, quiet animations: overlays fade, dialogs rise a little, menus pop, lists unfold.
    One set of durations and curves for the whole interface, so that everything moves the same way:

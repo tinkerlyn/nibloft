@@ -1,24 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  Plus,
-  Settings,
-  Share2,
-  Users,
-  User,
-  Download,
-  Search,
-  Star,
-  X,
-  Home,
-  Bell,
-  Inbox,
-  Library,
-  ListChecks,
-  Waypoints,
-  FileUp,
-} from "lucide-react";
+import { Plus, Settings, Share2, Users, User, Download, Search, Star, X, FileUp } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
 import { Toasts } from "./Toasts";
@@ -39,15 +22,15 @@ import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from 
 import { SidebarFooter } from "./SidebarFooter";
 import { Button, CancelButton, ErrorText, Field, Modal } from "./ui";
 import { usePlugins } from "../plugins/registry";
-import { PluginAppWidgets, PluginSidebarItems } from "../plugins/AppContributions";
+import { PluginAppWidgets } from "../plugins/AppContributions";
 import { usePluginPageCache } from "../plugins/currentPage";
 import { SearchDialog, useSearchShortcut } from "./SearchDialog";
 import { useAppActions } from "./appActions";
 import { NewPageControl } from "./TypedCreation";
-import { captureShortcutLabel, QuickCaptureDialog, useCaptureShortcut } from "./QuickCapture";
+import { QuickCaptureDialog, useCaptureShortcut } from "./QuickCapture";
 import { MobileBar, SidebarLayout } from "./SidebarLayout";
 import { SplitView } from "./SplitView";
-import { useIsTouch } from "../lib/mobile";
+import { SidebarToolbar } from "./SidebarToolbar";
 import { SyncStatus } from "./SyncStatus";
 import { useLiveEvents } from "../lib/live";
 import { PageGlyph, pageIcon } from "../lib/icons";
@@ -71,7 +54,6 @@ export function AppShell() {
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [searching, setSearching] = useState(false);
   const [capturing, setCapturing] = useState(false);
-  const touch = useIsTouch();
   // Pages have their own header, with the menu button.
   // Pages (and the home page) have their own header with the menu button.
   const onPageRoute = useMatch("/page/:id");
@@ -95,12 +77,11 @@ export function AppShell() {
   const syncLinks = useDesktopSync().data;
   const creationDialog = useAppActions({ capture: () => setCapturing(true), newSpace: () => setCreatingWorkspace(true), hasSync: !!syncLinks });
 
-  // Leave room for the collapse button beside the first visible shortcut or custom brand.
   const shortcuts = (
-    <div className="flex shrink-0 flex-col pt-2 md:[&>:first-child]:mr-9">
+    <>
       {/* The instance's own name and logo, once administrators set them ("Administration › Branding"). */}
       {(branding.customName || branding.logoUrl) && (
-        <Link to="/" className="mx-2 mb-2 flex items-center gap-2 rounded-md px-2 py-1" data-sidebar-brand>
+        <Link to="/" className="mx-2 mt-2 flex items-center gap-2 rounded-md px-2 py-1" data-sidebar-brand>
           <BrandLogo className="h-7 w-7 shrink-0 rounded" />
           <span className="min-w-0 leading-tight">
             <span className="block truncate text-[15px] font-bold tracking-tight">{branding.name}</span>
@@ -111,109 +92,33 @@ export function AppShell() {
           </span>
         </Link>
       )}
-      <SyncStatus className="mx-3 mb-2 w-fit" />
-      {shown("search") && (
-        <button
-          onClick={() => setSearching(true)}
-          className="mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
-        >
-          <Search size={16} /> {t("search.button")}
-          {!touch && (
-            <kbd className="ml-auto rounded border border-neutral-300 px-1 font-sans text-[10px] text-neutral-400 dark:border-neutral-700">
-              {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K"}
-            </kbd>
-          )}
-        </button>
-      )}
-      {!guest && shown("capture") && (
-        <button
-          onClick={() => setCapturing(true)}
-          className="mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
-          data-quick-capture-button
-        >
-          <Inbox size={16} /> {t("inbox.capture")}
-          {!touch && (
-            <kbd className="ml-auto rounded border border-neutral-300 px-1 font-sans text-[10px] text-neutral-400 dark:border-neutral-700">
-              {captureShortcutLabel()}
-            </kbd>
-          )}
-        </button>
-      )}
-      {shown("home") && (
-        <NavLink
-          to="/"
-          end
-          className={({ isActive }) =>
-            `mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
-          }
-        >
-          {guest ? <Share2 size={16} /> : <Home size={16} />} {guest ? t("sidebar.shared") : t("home.title")}
-        </NavLink>
-      )}
-      {shown("reminders") && (
-        <NavLink
-          to="/reminders"
-          className={({ isActive }) =>
-            `mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
-          }
-        >
-          <Bell size={16} /> {t("reminders.title")}
-          {due > 0 && (
-            <span className="ml-auto rounded-full bg-red-600 px-1.5 text-[11px] font-semibold leading-[18px] text-white" data-reminders-due>
-              {due}
-            </span>
-          )}
-        </NavLink>
-      )}
-      {!guest &&
-        (
-          [
-            ["tasks", "/tasks", <ListChecks size={16} key="i" />, t("tasks.title")],
-            ["library", "/pages", <Library size={16} key="i" />, t("library.title")],
-            ["graph", "/graph", <Waypoints size={16} key="i" />, t("graph.title")],
-          ] as const
-        )
-          .filter(([item]) => shown(item))
-          .map(([, to, icon, label]) => (
-            <NavLink
-              key={to}
-              to={to}
-              className={({ isActive }) =>
-                `mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
-              }
-            >
-              {icon} {label}
-            </NavLink>
-          ))}
-      {user && <PluginSidebarItems hidden={hidden} />}
-    </div>
+      <SyncStatus className="mx-3 mt-2 w-fit" />
+      <SidebarToolbar guest={guest} hidden={hidden} due={due} search={() => setSearching(true)} capture={() => setCapturing(true)} />
+    </>
   );
 
   const sidebar = (
     <>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        {shortcuts}
-        <nav className="flex-1 space-y-6 px-2 py-3 md:min-h-24 md:overflow-y-auto">
-          {shown("favorites") && <FavoritesSection />}
-          <SpaceList spaces={workspaces.data ?? []} />
-          {shown("shared") && <SharedSection />}
-          {!guest && shown("newSpace") && (
-            <button
-              onClick={() => setCreatingWorkspace(true)}
-              className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-500 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
-            >
-              <Plus size={16} /> {t("workspace.new")}
-            </button>
-          )}
-        </nav>
-      </div>
+      <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-2 py-3">
+        {shown("favorites") && <FavoritesSection />}
+        <SpaceList spaces={workspaces.data ?? []} />
+        {shown("shared") && <SharedSection />}
+        {!guest && shown("newSpace") && (
+          <button
+            onClick={() => setCreatingWorkspace(true)}
+            className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-500 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
+          >
+            <Plus size={16} /> {t("workspace.new")}
+          </button>
+        )}
+      </nav>
       {user && <SidebarFooter user={user} showTrash={!guest && shown("trash")} syncLinks={syncLinks} />}
     </>
   );
 
   return (
     <>
-      <SidebarLayout sidebar={sidebar} top={<TabBar />}>
+      <SidebarLayout shortcuts={shortcuts} sidebar={sidebar} top={<TabBar />}>
         <SplitView>
           {!onPage && (
             <MobileBar>

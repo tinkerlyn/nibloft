@@ -1,3 +1,4 @@
+import { Timer } from "lucide-react";
 import { memo, type ComponentType } from "react";
 import type { SidebarItem } from "@nibloft/shared";
 import { useCloseSidebar } from "../components/SidebarLayout";
@@ -45,18 +46,23 @@ function PluginSidebarButton({ id, item }: { id: string; item: PluginSidebarItem
     <button
       type="button"
       data-plugin-sidebar-item={id}
-      className="mx-2 mb-1 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
+      title={item.label}
+      aria-label={item.label}
       onClick={() => {
         close();
         item.onClick();
       }}
     >
-      <span className="w-4 shrink-0 text-center" aria-hidden>
-        {item.icon}
-      </span>
-      <span className="truncate">{item.label}</span>
+      {id === "timer" ? (
+        <Timer size={18} />
+      ) : (
+        <span aria-hidden className="text-base leading-none">
+          {item.icon}
+        </span>
+      )}
+      <span className="hidden touch:block">{item.label}</span>
       {Badge && (
-        <span className="ml-auto shrink-0">
+        <span className="nt-sidebar-badge">
           <PluginBoundary resetOn={Badge}>
             <Badge />
           </PluginBoundary>

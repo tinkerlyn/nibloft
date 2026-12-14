@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
-import { ChevronsLeft, ChevronsRight, Menu } from "lucide-react";
+import { ChevronLeft, ChevronRight, Menu } from "lucide-react";
 import { isMac } from "./QuickCapture";
 import { t } from "@nibloft/shared";
+import { useIsMobile } from "../lib/mobile";
 import { usePane } from "../lib/panes";
 
 import { SurfaceFocusContext } from "../page-types/focus";
@@ -52,14 +53,17 @@ function readCollapsed() {
  */
 export function SidebarLayout({
   sidebar,
+  shortcuts,
   top,
   children,
 }: {
   sidebar: ReactNode;
+  shortcuts?: ReactNode;
   /** Over the content, outside its scrolling (the tab bar). */
   top?: ReactNode;
   children: ReactNode;
 }) {
+  const mobile = useIsMobile();
   const [open, setOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const surfaceFocus = useMemo(() => ({ focused, setFocused }), [focused]);
@@ -186,6 +190,9 @@ export function SidebarLayout({
   // On phones the drawer fits above the browser toolbars and keeps the footer clear of the safe area.
   // On wide screens it is always fixed, and a spacer beside the content takes its width: putting it away, the spacer
   // narrows while the sidebar slides out, so the content glides over instead of jumping.
+  const sidebarHidden = mobile ? !open : collapsed && !peeking;
+  const dock = !mobile && collapsed;
+  const toggleLabel = dock ? t("sidebar.dock") : t("sidebar.collapse");
   const desktop = collapsed
     ? `${floating ? "md:top-12 md:bottom-3 md:rounded-r-xl md:border md:border-l-0 md:shadow-2xl" : "md:bottom-0"} ${peeking ? "md:translate-x-0" : "md:-translate-x-full"}`
     : "md:bottom-0 md:z-30 md:translate-x-0";
@@ -204,21 +211,29 @@ export function SidebarLayout({
         <aside
           style={focused ? { display: "none" } : undefined}
           aria-label={t("sidebar.label")}
-          inert={collapsed && !peeking && !open ? true : undefined}
+          inert={sidebarHidden}
           onMouseEnter={collapsed ? () => peek(true) : undefined}
           onMouseLeave={collapsed ? () => peek(false) : undefined}
           onTransitionEnd={(e) => collapsed && e.target === e.currentTarget && e.propertyName === "transform" && setFloating(true)}
-          className={`print:hidden group/sidebar fixed top-0 left-0 z-50 flex h-dvh w-72 max-w-[85vw] shrink-0 flex-col overflow-y-auto border-r pb-[env(safe-area-inset-bottom)] md:h-auto md:overflow-visible md:pb-0 border-neutral-200 bg-neutral-50 transition-transform duration-(--nt-dur-slow) ease-(--nt-ease-in-out) md:w-(--sidebar-w) dark:border-neutral-800 dark:bg-neutral-950 ${open ? "translate-x-0 shadow-2xl" : "-translate-x-full"} ${desktop}`}
+          className={`print:hidden group/sidebar fixed top-0 left-0 z-50 flex h-dvh w-72 max-w-[85vw] shrink-0 flex-col border-r pb-[env(safe-area-inset-bottom)] md:h-auto md:pb-0 border-neutral-200 bg-neutral-50 transition-transform duration-(--nt-dur-slow) ease-(--nt-ease-in-out) md:w-(--sidebar-w) dark:border-neutral-800 dark:bg-neutral-950 ${open ? "translate-x-0 shadow-2xl" : "-translate-x-full"} ${desktop}`}
         >
-          <button
-            onClick={toggle}
-            title={`${collapsed ? t("sidebar.dock") : t("sidebar.collapse")} (${isMac() ? "⌘" : "Ctrl+"}\\)`}
-            aria-label={collapsed ? t("sidebar.dock") : t("sidebar.collapse")}
-            data-sidebar-toggle
-            className="absolute top-3 right-2 z-10 hidden rounded-md bg-neutral-50 p-1 text-neutral-500 opacity-0 transition-opacity group-hover/sidebar:opacity-100 hover:bg-neutral-200 focus-visible:opacity-100 md:block dark:bg-neutral-950 dark:hover:bg-neutral-800"
-          >
-            {collapsed ? <ChevronsRight size={18} /> : <ChevronsLeft size={18} />}
-          </button>
+          <div className={shortcuts ? "relative min-h-8 shrink-0" : "relative"}>
+            {shortcuts && <div className="max-h-[45dvh] overflow-y-auto">{shortcuts}</div>}
+            {/* Outside the scrolling area and above the resize handle, centered on the toolbar rule. */}
+            <button
+              type="button"
+              onClick={mobile ? () => setOpen(false) : toggle}
+              title={mobile ? toggleLabel : `${toggleLabel} (${isMac() ? "⌘" : "Ctrl+"}\\)`}
+              aria-label={toggleLabel}
+              data-sidebar-toggle
+              hidden={sidebarHidden}
+              className={`absolute -right-4 z-30 grid size-8 place-items-center rounded-full opacity-0 transition-opacity group-hover/sidebar:opacity-100 focus-visible:opacity-100 touch:opacity-100 ${shortcuts ? "bottom-0 translate-y-1/2" : "top-2"}`}
+            >
+              <span className="grid size-6 place-items-center rounded-full border border-neutral-300 bg-white text-neutral-600 shadow-sm hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800">
+                {dock ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+              </span>
+            </button>
+          </div>
           {sidebar}
           {/* The edge, to resize or put away (wide screens). */}
           <div
