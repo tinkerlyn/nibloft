@@ -74,6 +74,7 @@ vi.mock("../../src/account/preferences/AccountProvider", async () => {
   return { useAccountPresentation: () => ({ t }) };
 });
 vi.mock("../../src/account/preferences/SettingsUI", () => ({ SettingsButton: "SettingsButton", SettingsGroup: "SettingsGroup", styles: {} }));
+vi.mock("../../src/design/SettingsList", () => ({ SettingsRow: "SettingsRow", SettingsSection: "SettingsSection" }));
 vi.mock("../../src/account/profile/api", () => ({ profileApi: () => ({ read: state.profile }) }));
 vi.mock("../../src/connection", async () => ({
   ...(await import("../../src/connection/types")),

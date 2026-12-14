@@ -72,17 +72,6 @@ public final class NibloftShellModule: Module {
       }.runOnQueue(.main)
     }
 
-    View(SharingSheetHost.self) {
-      Events("onClose")
-      Prop("formHeight") { (view: SharingSheetHost, value: Double) in view.formHeight = CGFloat(value) }
-    }
-
-    View(SharingTitleBar.self) {
-      Events("onClose")
-      Prop("title") { (view: SharingTitleBar, value: String) in view.configure(title: value, close: nil) }
-      Prop("closeLabel") { (view: SharingTitleBar, value: String) in view.configure(title: nil, close: value) }
-    }
-
     View(SharingMenuButton.self) {
       Events("onPick")
       Prop("configuration") { (view: SharingMenuButton, value: String) in view.configure(value) }
@@ -118,6 +107,8 @@ public final class NibloftShellModule: Module {
       Events("onSheetCommand")
       Prop("prefersLargeDetent") { (view: SheetContentView, value: Bool) in view.prefersLargeDetent = value }
       Prop("acceptsSubmit") { (view: SheetContentView, value: Bool) in view.acceptsSubmit = value }
+      Prop("detents") { (view: SheetContentView, value: String?) in view.detents = value ?? "mediumLarge" }
+      Prop("modalInPresentation") { (view: SheetContentView, value: Bool) in view.modalInPresentation = value }
     }
     View(SheetBarView.self) {
       Events("onSheetCommand")
@@ -125,6 +116,7 @@ public final class NibloftShellModule: Module {
       Prop("cancel") { (view: SheetBarView, value: String) in view.setCancel(value) }
       Prop("primary") { (view: SheetBarView, value: String) in view.setPrimary(value) }
       Prop("canSubmit") { (view: SheetBarView, value: Bool) in view.setCanSubmit(value) }
+      Prop("leading") { (view: SheetBarView, value: String?) in view.setLeading(value ?? "cancel") }
     }
 
     View(ReplyKeysView.self) {

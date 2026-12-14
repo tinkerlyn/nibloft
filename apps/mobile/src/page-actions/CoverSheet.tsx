@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Image, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { SearchField, SegmentedControl } from "../../modules/controls";
 import { COVER_GRADIENTS, COVER_SOURCE_NAMES, type CoverSource } from "../reuse/covers";
-
-import { colors, hitTarget, radius, space, typography, type Scheme } from "../design/tokens";
+import { Sheet } from "../design/Sheet";
+import { SettingsRow, SettingsSection } from "../design/SettingsList";
+import { colors, radius, space, typography, type Scheme } from "../design/tokens";
 import type { Translate } from "../sidebar/model";
 import type { LifecycleResult } from "./edits";
 import { coverFailure, type coverGallery } from "./covers";
@@ -100,10 +101,17 @@ export function CoverSheet({ t, scheme, online, canUpload, gallery, setCover, ch
     }
   }
 
-  function button(label: string, run: () => void, id?: string, disabled = busy) {
+  function capsule(label: string, run: () => void, id?: string, disabled = busy) {
     return (
-      <Pressable key={id} accessibilityRole="button" disabled={disabled} accessibilityState={{ disabled }} onPress={run} style={styles.button}>
-        <Text style={{ color: colors.tint[scheme], fontSize: typography.button.size }}>{label}</Text>
+      <Pressable
+        key={id}
+        accessibilityRole="button"
+        disabled={disabled}
+        accessibilityState={{ disabled }}
+        onPress={run}
+        style={({ pressed }) => [styles.capsule, { backgroundColor: colors.fillSecondary[scheme], opacity: disabled ? 0.5 : pressed ? 0.7 : 1 }]}
+      >
+        <Text style={[styles.capsuleLabel, { color: colors.tint[scheme] }]}>{label}</Text>
       </Pressable>
     );
   }
@@ -113,108 +121,122 @@ export function CoverSheet({ t, scheme, online, canUpload, gallery, setCover, ch
     if (next.page === 1) setPhotos([]);
     setSearch(next);
   }
-  const foreground = { color: colors.labelPrimary[scheme] };
+  function chooseSource(item: CoverSource) {
+    setSource(item);
+    setSearch(undefined);
+    setPhotos([]);
+    setMore(false);
+    setMessage(undefined);
+  }
+  const header = [styles.header, { color: colors.labelSecondary[scheme] }];
+  const secondary = { color: colors.labelSecondary[scheme] };
   return (
-    <Modal
-      visible
-      presentationStyle="formSheet"
-      animationType="none"
-      onRequestClose={() => {
+    <Sheet
+      scheme={scheme}
+      title={t("cover.change")}
+      cancelLabel={t("common.cancel")}
+      onCancel={() => {
         if (!editing.current) close();
       }}
+      dirty={busy}
+      detents="large"
+      grouped
+      contentStyle={styles.content}
     >
-      <SafeAreaView style={[styles.sheet, { backgroundColor: colors.background[scheme] }]}>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-          <Text accessibilityRole="header" dynamicTypeRamp="title2" style={[styles.title, foreground]}>
-            {t("cover.change")}
+      <SettingsSection scheme={scheme}>
+        {canUpload && (
+          <SettingsRow
+            scheme={scheme}
+            label={t("cover.upload")}
+            symbol="photo.on.rectangle"
+            disabled={busy}
+            onPress={() => void save(pickUpload)}
+            chevron={false}
+            tinted
+          />
+        )}
+        <SettingsRow
+          scheme={scheme}
+          label={t("cover.remove")}
+          symbol="trash"
+          disabled={busy}
+          onPress={() => void save(() => setCover(null))}
+          chevron={false}
+          destructive
+        />
+      </SettingsSection>
+      {gallery && (
+        <View style={styles.group}>
+          <Text accessibilityRole="header" style={header}>
+            {t("cover.gradients").toLocaleUpperCase()}
           </Text>
-          {canUpload && button(t("cover.upload"), () => void save(pickUpload))}
-          {button(t("cover.remove"), () => void save(() => setCover(null)))}
-          {gallery && (
-            <>
-              <Text accessibilityRole="header" dynamicTypeRamp="headline" style={foreground}>
-                {t("cover.gradients")}
-              </Text>
-              <View style={styles.options}>
-                {COVER_GRADIENTS.map((name) => button(t(`cover.gradient.${name}`), () => void save(() => setCover("gradient:" + name)), name))}
-              </View>
-            </>
-          )}
-          {online && source && (
-            <>
-              <Text accessibilityRole="header" dynamicTypeRamp="headline" style={foreground}>
-                {t("cover.gallery")}
-              </Text>
-              <View style={styles.options}>
-                {sources.map((item) => (
-                  <Pressable
-                    key={item}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: item === source, disabled: busy }}
-                    disabled={busy}
-                    onPress={() => {
-                      setSource(item);
-                      setSearch(undefined);
-                      setPhotos([]);
-                      setMore(false);
-                      setMessage(undefined);
-                    }}
-                    style={[styles.button, item === source && { backgroundColor: colors.fillSelected[scheme] }]}
-                  >
-                    <Text style={foreground}>{COVER_SOURCE_NAMES[item]}</Text>
-                  </Pressable>
-                ))}
-              </View>
-              <TextInput
-                accessibilityLabel={t("cover.searchPlaceholder", { source: COVER_SOURCE_NAMES[source] })}
-                placeholder={t("cover.searchPlaceholder", { source: COVER_SOURCE_NAMES[source] })}
-                placeholderTextColor={colors.labelSecondary[scheme]}
-                style={[styles.input, foreground, { borderColor: colors.separator[scheme] }]}
-                value={query}
-                onChangeText={setQuery}
-                maxLength={200}
-                returnKeyType="search"
-                onSubmitEditing={() => {
-                  if (query.trim()) searchPage({ source, query: query.trim(), page: 1 });
-                }}
-              />
-              {button(t("search.title"), () => searchPage({ source, query: query.trim(), page: 1 }), undefined, busy || !query.trim())}
-            </>
-          )}
-          {photos.map((photo) => (
-            <Pressable
-              key={photo.source + ":" + photo.id}
-              accessibilityRole="button"
+          <View style={styles.options}>
+            {COVER_GRADIENTS.map((name) => capsule(t(`cover.gradient.${name}`), () => void save(() => setCover("gradient:" + name)), name))}
+          </View>
+        </View>
+      )}
+      {online && source && (
+        <View style={styles.group}>
+          <Text accessibilityRole="header" style={header}>
+            {t("cover.gallery").toLocaleUpperCase()}
+          </Text>
+          {sources.length > 1 && (
+            <SegmentedControl
+              label={t("cover.gallery")}
+              choices={sources.map((item) => ({ label: COVER_SOURCE_NAMES[item], value: item }))}
+              value={source}
+              onChange={chooseSource}
               disabled={busy}
-              accessibilityLabel={photo.alt ? `${photo.alt}, ${photo.credit.author}` : photo.credit.author}
-              onPress={() => void save(() => choosePhoto(photo.source, photo.id, photo.thumb))}
-              style={styles.photo}
-            >
-              <Image accessible={false} source={{ uri: photo.thumb }} style={styles.thumbnail} />
-              <Text style={foreground}>{photo.alt || photo.credit.author}</Text>
-              {!!photo.alt && <Text style={{ color: colors.labelSecondary[scheme] }}>{photo.credit.author}</Text>}
-            </Pressable>
-          ))}
-          {online && more && search && button(t("cover.more"), () => searchPage({ ...search, page: search.page + 1 }), undefined, busy || search.page >= 50)}
-          {!!message && (
-            <Text accessibilityRole="alert" style={foreground}>
-              {t(message)}
-            </Text>
+              style={styles.segments}
+            />
           )}
-          {button(t("common.cancel"), close)}
-        </ScrollView>
-      </SafeAreaView>
-    </Modal>
+          <SearchField
+            placeholder={t("cover.searchPlaceholder", { source: COVER_SOURCE_NAMES[source] })}
+            value={query}
+            onChangeText={setQuery}
+            onSubmit={(text) => {
+              if (text.trim()) searchPage({ source, query: text.trim(), page: 1 });
+            }}
+          />
+          <View style={styles.photos}>
+            {photos.map((photo) => (
+              <Pressable
+                key={photo.source + ":" + photo.id}
+                accessibilityRole="button"
+                disabled={busy}
+                accessibilityLabel={photo.alt ? `${photo.alt}, ${photo.credit.author}` : photo.credit.author}
+                onPress={() => void save(() => choosePhoto(photo.source, photo.id, photo.thumb))}
+                style={({ pressed }) => [styles.photo, pressed && { opacity: 0.7 }]}
+              >
+                <Image accessible={false} source={{ uri: photo.thumb }} style={[styles.thumbnail, { backgroundColor: colors.fillSecondary[scheme] }]} />
+                <Text numberOfLines={1} style={[styles.credit, secondary]}>
+                  {photo.credit.author}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {more && search && capsule(t("cover.more"), () => searchPage({ ...search, page: search.page + 1 }), undefined, busy || search.page >= 50)}
+        </View>
+      )}
+      {!!message && (
+        <Text accessibilityRole="alert" style={[styles.credit, secondary]}>
+          {t(message)}
+        </Text>
+      )}
+    </Sheet>
   );
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1 },
-  content: { padding: space[5], gap: space[3] },
-  title: { fontSize: typography.heading2.size, fontWeight: typography.heading2.weight },
+  content: { padding: space[5], gap: space[6] },
+  group: { gap: space[3] },
+  header: { fontSize: typography.sidebarSection.size, lineHeight: typography.sidebarSection.lineHeight, paddingHorizontal: space[4] },
   options: { flexDirection: "row", flexWrap: "wrap", gap: space[2] },
-  button: { minHeight: hitTarget.min, padding: space[2], justifyContent: "center", borderRadius: radius.control },
-  input: { minHeight: hitTarget.min, padding: space[2], borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.control, fontSize: typography.button.size },
-  photo: { alignItems: "flex-start", gap: space[2], paddingVertical: space[2] },
-  thumbnail: { width: 144, height: 88, borderRadius: radius.control },
+  capsule: { minHeight: 36, paddingHorizontal: space[4], justifyContent: "center", alignSelf: "flex-start", borderRadius: radius.capsule },
+  capsuleLabel: { fontSize: 15, fontWeight: "600" },
+  segments: { alignSelf: "flex-start" },
+  photos: { flexDirection: "row", flexWrap: "wrap", gap: space[3] },
+  photo: { width: 168, gap: space[1] },
+  thumbnail: { width: 168, height: 104, borderRadius: radius.card },
+  credit: { fontSize: typography.toolbarSubtitle.size, lineHeight: typography.toolbarSubtitle.lineHeight },
 });

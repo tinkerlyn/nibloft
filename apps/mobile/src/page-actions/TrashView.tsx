@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { NativeShellSymbol } from "../../modules/shell";
 import { ConnectionError } from "../connection/errors";
+import { EmptyState } from "../design/feedback";
 import { colors, hitTarget, space, typography, type Scheme } from "../design/tokens";
 import type { MobileCatalogTrashPage, MobileCatalogTrashedPage } from "../reuse/contracts";
 import type { Translate } from "../sidebar/model";
@@ -110,7 +112,13 @@ export function TrashView({
       <Text accessibilityRole="header" dynamicTypeRamp="title2" style={[styles.heading, { color: primary }]}>
         {t("trash.title")}
       </Text>
-      {!pages.length && !pendingRows.length && !moreAvailable && <Text style={{ color: secondary }}>{t("trash.empty")}</Text>}
+      {!pages.length && !pendingRows.length && !moreAvailable && (
+        <EmptyState
+          scheme={scheme}
+          glyph={<NativeShellSymbol name="trash" color={colors.labelTertiary[scheme]} style={{ width: 44, height: 44 }} />}
+          title={t("trash.empty")}
+        />
+      )}
       {pendingRows.map((page) => (
         <View key={page.id} style={[styles.row, { borderColor: colors.separator[scheme] }]}>
           <Text dynamicTypeRamp="headline" style={[styles.title, { color: primary }]}>

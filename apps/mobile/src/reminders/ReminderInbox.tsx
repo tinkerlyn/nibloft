@@ -6,6 +6,8 @@ import { SettingsButton, SettingsText } from "../account/preferences/SettingsUI"
 import { connection } from "../connection/runtime";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import { reminderAccountAvailable } from "../notifications/reminder-source";
+import { NativeShellSymbol } from "../../modules/shell";
+import { EmptyState } from "../design/feedback";
 import { colors, hitTarget, radius, space, typography } from "../design/tokens";
 import { openAccountSync } from "../sync/native";
 import { useScrollPosition } from "../tabs/useScrollPosition";
@@ -26,6 +28,8 @@ type InboxProps = {
   accessibilityLabel?: string;
   initialOffset?: number;
   saveOffset?(offset: number): void;
+  /** The in-page title; off where a navigation bar already shows it. */
+  heading?: boolean;
 };
 
 export function ReminderInbox(props: InboxProps) {
@@ -34,7 +38,7 @@ export function ReminderInbox(props: InboxProps) {
   return focused ? <AccountReminderInbox key={accountKey(props.account)} {...props} /> : null;
 }
 
-function AccountReminderInbox({ account, open, contentStyle, accessibilityLabel, initialOffset = 0, saveOffset }: InboxProps) {
+function AccountReminderInbox({ account, open, contentStyle, accessibilityLabel, initialOffset = 0, saveOffset, heading = true }: InboxProps) {
   const { t, scheme, locale, dateOrder } = useAccountPresentation();
   const list = useRef<SectionList<InboxFrame, InboxSection>>(null);
   const position = useScrollPosition(initialOffset, (y) => list.current?.getScrollResponder()?.scrollTo({ y, animated: false }), saveOffset);
@@ -164,17 +168,31 @@ function AccountReminderInbox({ account, open, contentStyle, accessibilityLabel,
       keyExtractor={({ kind, id }) => kind + ":" + id}
       stickySectionHeadersEnabled={false}
       ListHeaderComponent={
-        failureText || snapshot?.limited ? (
+        heading || failureText || snapshot?.limited ? (
           <View style={styles.messages}>
+            {heading && <SettingsText kind="title">{t("reminders.title")}</SettingsText>}
             {failureText && <SettingsText kind="detail">{failureText}</SettingsText>}
             {snapshot?.limited && <SettingsText kind="detail">{t("mobileReminders.limited")}</SettingsText>}
           </View>
         ) : undefined
       }
-      ListFooterComponent={!sections.due.length && !sections.upcoming.length ? <SettingsText kind="detail">{t("reminders.empty")}</SettingsText> : undefined}
+      ListEmptyComponent={
+        <EmptyState
+          scheme={scheme}
+          glyph={<NativeShellSymbol name="bell" color={colors.labelTertiary[scheme]} style={styles.emptyGlyph} />}
+          title={t("mobileReminders.emptyTitle")}
+          message={t("mobileReminders.emptyMessage")}
+        />
+      }
       renderSectionHeader={({ section }) => (
         <View style={styles.sectionHeader}>
-          <SettingsText kind="header">{t(section.title)}</SettingsText>
+          <Text
+            accessibilityRole="header"
+            dynamicTypeRamp={typography.sidebarSection.textStyle}
+            style={[styles.sectionTitle, { color: colors.labelSecondary[scheme] }]}
+          >
+            {t(section.title)}
+          </Text>
         </View>
       )}
       renderItem={({ item }) => {
@@ -235,7 +253,15 @@ function AccountReminderInbox({ account, open, contentStyle, accessibilityLabel,
 const styles = StyleSheet.create({
   list: { flex: 1 },
   messages: { gap: space[2] },
-  sectionHeader: { paddingTop: space[4], paddingBottom: space[2] },
+  sectionHeader: { paddingTop: space[5], paddingBottom: space[1.5] },
+  sectionTitle: {
+    fontSize: typography.sidebarSection.size,
+    lineHeight: typography.sidebarSection.lineHeight,
+    fontWeight: typography.sidebarSection.weight,
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  emptyGlyph: { width: 44, height: 44 },
   row: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: space[2], alignItems: "flex-start", gap: space[2] },
   link: { width: "100%", minHeight: hitTarget.min, padding: space[2], gap: space[1], borderRadius: radius.control },
 });

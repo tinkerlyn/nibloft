@@ -1,11 +1,13 @@
 import { getRandomValues } from "expo-crypto";
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { AccessibilityInfo, Alert, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { AccessibilityInfo, Alert, ScrollView, Share, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { nibloftCore } from "../../modules/nibloft-core";
+import { copyShellLink } from "../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton, SettingsInput, SettingsText, styles as controlStyles } from "../account/preferences/SettingsUI";
 import { connection } from "../connection";
+import { Sheet } from "../design/Sheet";
+import { SettingsCell, SettingsRow, SettingsSection } from "../design/SettingsList";
 import { colors, hitTarget, layout, lockBadge, optionChip, radius, space, typography } from "../design/tokens";
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
 import type { PageRole } from "../reuse/sharing";
@@ -23,7 +25,7 @@ import {
   type ShareChange,
   type SharingPermission,
 } from "./model";
-import { SharingHost, SharingMenu, SharingTitleBar, type SharingMenuHandle } from "./native";
+import { SharingMenu, type SharingMenuHandle } from "./native";
 import { sharingOptions, type ShareAttempt, type SharingFailure } from "./operation";
 import { useSharing } from "./useSharing";
 
@@ -175,9 +177,11 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
   const [emailTouched, setEmailTouched] = useState(false);
   const [emailRole, setEmailRole] = useState<PageRole>("viewer");
   const [copied, setCopied] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const offsets = useRef(new Map<string, number>());
   const menus = useRef(new Map<string, SharingMenuHandle>());
+  const rowKeys = useRef<string[]>([]);
   const snapshot = sharing.snapshot;
   const model =
     snapshot &&
@@ -205,7 +209,9 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
     const person = sharing.write.person;
     if (!person) return;
     const id = "person:" + person.userId;
-    scroll.current?.scrollTo({ y: offsets.current.get(id) ?? 0, animated: false });
+    // Rows sit in the members section: its offset, the header, then rows of about `rowHeight` each.
+    const index = Math.max(0, rowKeys.current.indexOf(id));
+    scroll.current?.scrollTo({ y: (offsets.current.get("members") ?? 0) + index * rowHeight, animated: false });
     // Let the row settle before moving accessibility and keyboard focus.
     const timer = requestAnimationFrame(() => {
       void menus.current
@@ -326,213 +332,286 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
     })),
   ];
 
+  rowKeys.current = rows.map(({ key }) => key);
+  const link = identity ? identity.issuer + "/page/" + encodeURIComponent(pageId) : undefined;
+  const secondary = { color: colors.labelSecondary[scheme] };
+
   return (
-    <Modal animationType="slide" presentationStyle="formSheet" allowSwipeDismissal={!email.trim() && !sharing.busy} onRequestClose={dismiss}>
-      <SharingHost formHeight={layout.sheet.formHeight} accessibilityViewIsModal onAccessibilityEscape={dismiss} onClose={dismiss} style={styles.sheet}>
-        <SafeAreaView style={[styles.sheet, { backgroundColor: colors.background[scheme] }]}>
-          <SharingTitleBar title={t("share.title")} closeLabel={t("common.close")} onClose={dismiss} style={styles.titleBar} />
-          <KeyboardAvoidingView behavior="padding" style={styles.sheet}>
-            <ScrollView ref={scroll} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.body}>
-              <SettingsText kind="header">{title}</SettingsText>
-              {!online && (
-                <View style={[styles.banner, { backgroundColor: colors.fillSecondary[scheme] }]}>
-                  <SettingsText>{t("mobileSharing.offline")}</SettingsText>
-                  <SettingsText kind="detail">
-                    {snapshot ? t("mobileSharing.asOf", { date: date(snapshot.readAt) }) : t("mobileSharing.noSavedList")}
-                  </SettingsText>
+    <Sheet
+      scheme={scheme}
+      title={t("share.title")}
+      cancelLabel={t("common.close")}
+      leading="close"
+      onCancel={dismiss}
+      dirty={!!email.trim() || sharing.busy}
+      grouped
+      scrollRef={scroll}
+      contentStyle={styles.body}
+    >
+      <Text numberOfLines={2} dynamicTypeRamp={typography.inspectorSection.textStyle} style={[styles.pageTitle, { color: colors.labelPrimary[scheme] }]}>
+        {title}
+      </Text>
+      {!online && (
+        <View style={[styles.banner, { backgroundColor: colors.fillSecondary[scheme] }]}>
+          <SettingsText>{t("mobileSharing.offline")}</SettingsText>
+          <SettingsText kind="detail">{snapshot ? t("mobileSharing.asOf", { date: date(snapshot.readAt) }) : t("mobileSharing.noSavedList")}</SettingsText>
+        </View>
+      )}
+      {online && sharing.readFailure && <Failure failure={sharing.readFailure} online={online} retry={() => sharing.retry(sharing.readFailure!)} />}
+      {sharing.write.failure && (
+        <Failure
+          failure={sharing.write.failure}
+          email={sharing.write.person?.email}
+          online={online && !sharing.busy}
+          retry={() => retryWrite(sharing.write.failure!)}
+          waiting={sharing.waiting}
+          discard={sharing.waiting && !sharing.busy && !sharing.waiting.sending ? () => void sharing.discard() : undefined}
+        />
+      )}
+      {sharing.write.notice && <SettingsText>{t(sharing.write.notice)}</SettingsText>}
+      {online && !model && !sharing.readFailure && !sharing.write.failure && (
+        <View accessible accessibilityLabel={t("common.loading")} style={[styles.skeletons, { backgroundColor: colors.background[scheme] }]}>
+          {[0, 1, 2].map((row) => (
+            <View key={row} style={[styles.skeleton, { backgroundColor: colors.skeleton[scheme] }]} />
+          ))}
+        </View>
+      )}
+      {showActions &&
+        model &&
+        (model.invite ? (
+          !inviteOpen ? (
+            <SettingsSection scheme={scheme}>
+              <SettingsRow
+                scheme={scheme}
+                label={t(shareByEmail)}
+                symbol="envelope"
+                tinted
+                chevron={false}
+                disabled={disabled}
+                onPress={() => setInviteOpen(true)}
+              />
+            </SettingsSection>
+          ) : (
+            <SettingsSection
+              scheme={scheme}
+              header={t(shareByEmail)}
+              footer={!options.emailLookup || snapshot?.list.guestsAllowed ? t("guest.inviteHelp") : undefined}
+            >
+              <SettingsCell style={styles.invite}>
+                <View style={styles.field}>
+                  <SettingsInput
+                    label={t("auth.email")}
+                    value={email}
+                    onChangeText={setEmail}
+                    onBlur={() => setEmailTouched(!!email)}
+                    placeholder={t("guest.emailPlaceholder")}
+                    keyboardType="email-address"
+                    returnKeyType="send"
+                    onSubmitEditing={sendInvitation}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="email"
+                    editable={!disabled}
+                    maxLength={254}
+                  />
                 </View>
-              )}
-              {online && sharing.readFailure && <Failure failure={sharing.readFailure} online={online} retry={() => sharing.retry(sharing.readFailure!)} />}
-              {sharing.write.failure && (
-                <Failure
-                  failure={sharing.write.failure}
-                  email={sharing.write.person?.email}
-                  online={online && !sharing.busy}
-                  retry={() => retryWrite(sharing.write.failure!)}
-                  waiting={sharing.waiting}
-                  discard={sharing.waiting && !sharing.busy && !sharing.waiting.sending ? () => void sharing.discard() : undefined}
-                />
-              )}
-              {sharing.write.notice && <SettingsText>{t(sharing.write.notice)}</SettingsText>}
-              {online && !model && !sharing.readFailure && !sharing.write.failure && (
-                <View accessible accessibilityLabel={t("common.loading")} style={styles.section}>
-                  {[0, 1, 2].map((row) => (
-                    <View key={row} style={[styles.skeleton, { backgroundColor: colors.skeleton[scheme] }]} />
-                  ))}
+                {invalidEmail && (
+                  <Text accessibilityRole="alert" style={[styles.detail, { color: colors.danger[scheme] }]}>
+                    {t("mobileSharing.invalidEmail")}
+                  </Text>
+                )}
+                <View style={controlStyles.actions}>
+                  <Menu
+                    title={t(roleLabel[emailRole])}
+                    label={t("share.access")}
+                    options={roleOptions(invitationRoles, emailRole)}
+                    disabled={disabled}
+                    select={(id) => {
+                      const role = invitationRoles.find((role) => role === id);
+                      if (role) setEmailRole(role);
+                    }}
+                  />
+                  <SettingsButton label={t(options.emailLookup ? "share.button" : "guest.send")} disabled={disabled} onPress={sendInvitation} />
                 </View>
-              )}
-              {showActions && model && (
-                <View style={styles.section}>
-                  {model.invite ? (
-                    !inviteOpen ? (
-                      <SettingsButton label={t(shareByEmail)} disabled={disabled} onPress={() => setInviteOpen(true)} />
-                    ) : (
-                      <>
-                        <SettingsText kind="header">{t(shareByEmail)}</SettingsText>
-                        {(!options.emailLookup || snapshot?.list.guestsAllowed) && <SettingsText kind="detail">{t("guest.inviteHelp")}</SettingsText>}
-                        <View style={styles.field}>
-                          <SettingsInput
-                            label={t("auth.email")}
-                            value={email}
-                            onChangeText={setEmail}
-                            onBlur={() => setEmailTouched(!!email)}
-                            placeholder={t("guest.emailPlaceholder")}
-                            keyboardType="email-address"
-                            returnKeyType="send"
-                            onSubmitEditing={sendInvitation}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            autoComplete="email"
-                            editable={!disabled}
-                            maxLength={254}
-                          />
-                        </View>
-                        {invalidEmail && <SettingsText>{t("mobileSharing.invalidEmail")}</SettingsText>}
-                        <View style={controlStyles.actions}>
-                          <Menu
-                            title={t(roleLabel[emailRole])}
-                            label={t("share.access")}
-                            options={roleOptions(invitationRoles, emailRole)}
-                            disabled={disabled}
-                            select={(id) => {
-                              const role = invitationRoles.find((role) => role === id);
-                              if (role) setEmailRole(role);
-                            }}
-                          />
-                          <SettingsButton label={t(options.emailLookup ? "share.button" : "guest.send")} disabled={disabled} onPress={sendInvitation} />
-                        </View>
-                      </>
-                    )
-                  ) : (
-                    <SettingsText kind="detail">{t("mobileSharing.guestsUnavailable")}</SettingsText>
-                  )}
-                  {result && !result.shared && (
-                    <View style={styles.section}>
-                      <SettingsText>{result.emailed ? t("guest.emailed", { email: result.invitation.email }) : t("guest.linkReady")}</SettingsText>
-                      <Text
-                        selectable
-                        dynamicTypeRamp={typography.propertyValue.textStyle}
-                        style={{ color: colors.labelSecondary[scheme], fontSize: typography.propertyValue.size }}
-                      >
-                        {result.url}
-                      </Text>
-                      <SettingsButton
-                        label={t(copied ? "common.copied" : "common.copy")}
-                        onPress={() => {
-                          void nibloftCore.copyAccountSecret(result.url).then(
-                            () => {
-                              setCopied(true);
-                              AccessibilityInfo.announceForAccessibility(t("common.copied"));
-                            },
-                            () => AccessibilityInfo.announceForAccessibility(t("mobileSecurity.copyFailed")),
-                          );
-                        }}
-                      />
-                    </View>
-                  )}
-                  {sharing.groupChoices.failure ? (
-                    <Failure failure={sharing.groupChoices.failure} online={online} retry={sharing.reloadGroups} />
-                  ) : model.candidates.length > 0 ? (
-                    <View style={controlStyles.actions}>
-                      <Menu
-                        title={selectedGroup?.name ?? t("mobileSharing.addGroup")}
-                        label={t("mobileSharing.addGroup")}
-                        disabled={disabled}
-                        options={model.candidates.map(({ id, name }) => ({ id, label: name, selected: id === groupId }))}
-                        select={setGroupId}
-                      />
-                      {selectedGroup && (
-                        <>
-                          <Menu
-                            title={t(roleLabel[groupRole])}
-                            label={t("share.access")}
-                            disabled={disabled}
-                            options={roleOptions(pageRoles, groupRole)}
-                            select={(id) => {
-                              const role = pageRoles.find((choice) => choice === id);
-                              if (role) setGroupRole(role);
-                            }}
-                          />
-                          <SettingsButton
-                            label={t("common.add")}
-                            disabled={disabled}
-                            onPress={() => {
-                              void sharing.send({ kind: "group", id: selectedGroup.id, role: groupRole }).then((sent) => {
-                                if (sent) {
-                                  setGroupId(undefined);
-                                  setGroupRole("viewer");
-                                }
-                              });
-                            }}
-                          />
-                        </>
-                      )}
-                    </View>
-                  ) : (
-                    sharing.groupChoices.groups && <SettingsText kind="detail">{t("mobileSharing.noGroups")}</SettingsText>
-                  )}
-                </View>
-              )}
-              {rows.map((row) => {
-                const role = t(roleLabel[row.role]);
-                const badge = row.badge && t(row.badge === "group" ? "group.badge" : "guest.badge");
-                const options = showActions && row.options;
-                const pending = row.key.startsWith("pending:");
-                return (
-                  <View
-                    key={row.key}
-                    onLayout={({ nativeEvent }) => offsets.current.set(row.key, nativeEvent.layout.y)}
-                    style={[styles.row, stackRole && styles.stackedRow, { borderColor: colors.separator[scheme] }]}
-                  >
-                    <View accessible accessibilityLabel={[row.name, badge, row.detail, role].filter(Boolean).join(", ")} style={styles.recipient}>
-                      <View style={[styles.name, pending && styles.pending]}>
-                        <SettingsText>{row.name}</SettingsText>
-                        {row.badge && <Badge type={row.badge} />}
-                        {pending && <SettingsText kind="detail">{row.shortDetail}</SettingsText>}
-                      </View>
-                      {!pending && <SettingsText kind="detail">{row.detail}</SettingsText>}
-                    </View>
-                    {options && row.select ? (
-                      <Menu
-                        title={role}
-                        label={t(row.badge === "group" ? "share.groupAccessOf" : "share.accessOf", { name: row.name })}
-                        options={options}
-                        disabled={disabled}
-                        select={row.select}
-                        menuRef={(ref) => {
-                          if (ref) menus.current.set(row.key, ref);
-                          else menus.current.delete(row.key);
-                        }}
-                      />
-                    ) : (
-                      <View accessibilityElementsHidden>
-                        <SettingsText kind="detail">{role}</SettingsText>
-                      </View>
-                    )}
-                  </View>
+              </SettingsCell>
+            </SettingsSection>
+          )
+        ) : (
+          <SettingsText kind="detail">{t("mobileSharing.guestsUnavailable")}</SettingsText>
+        ))}
+      {showActions && result && !result.shared && (
+        <SettingsSection scheme={scheme} footer={result.emailed ? t("guest.emailed", { email: result.invitation.email }) : t("guest.linkReady")}>
+          <SettingsCell style={styles.invite}>
+            <Text selectable dynamicTypeRamp={typography.propertyValue.textStyle} style={[styles.detail, secondary]}>
+              {result.url}
+            </Text>
+            <SettingsButton
+              label={t(copied ? "common.copied" : "common.copy")}
+              onPress={() => {
+                void nibloftCore.copyAccountSecret(result.url).then(
+                  () => {
+                    setCopied(true);
+                    AccessibilityInfo.announceForAccessibility(t("common.copied"));
+                  },
+                  () => AccessibilityInfo.announceForAccessibility(t("mobileSecurity.copyFailed")),
                 );
-              })}
-              {model && !rows.length && <SettingsText kind="detail">{t("share.nobody")}</SettingsText>}
-            </ScrollView>
-          </KeyboardAvoidingView>
-        </SafeAreaView>
-      </SharingHost>
-    </Modal>
+              }}
+            />
+          </SettingsCell>
+        </SettingsSection>
+      )}
+      {showActions &&
+        model &&
+        (sharing.groupChoices.failure ? (
+          <Failure failure={sharing.groupChoices.failure} online={online} retry={sharing.reloadGroups} />
+        ) : model.candidates.length > 0 ? (
+          <View style={controlStyles.actions}>
+            <Menu
+              title={selectedGroup?.name ?? t("mobileSharing.addGroup")}
+              label={t("mobileSharing.addGroup")}
+              disabled={disabled}
+              options={model.candidates.map(({ id, name }) => ({ id, label: name, selected: id === groupId }))}
+              select={setGroupId}
+            />
+            {selectedGroup && (
+              <>
+                <Menu
+                  title={t(roleLabel[groupRole])}
+                  label={t("share.access")}
+                  disabled={disabled}
+                  options={roleOptions(pageRoles, groupRole)}
+                  select={(id) => {
+                    const role = pageRoles.find((choice) => choice === id);
+                    if (role) setGroupRole(role);
+                  }}
+                />
+                <SettingsButton
+                  label={t("common.add")}
+                  disabled={disabled}
+                  onPress={() => {
+                    void sharing.send({ kind: "group", id: selectedGroup.id, role: groupRole }).then((sent) => {
+                      if (sent) {
+                        setGroupId(undefined);
+                        setGroupRole("viewer");
+                      }
+                    });
+                  }}
+                />
+              </>
+            )}
+          </View>
+        ) : (
+          sharing.groupChoices.groups && <SettingsText kind="detail">{t("mobileSharing.noGroups")}</SettingsText>
+        ))}
+      {model && (
+        <View onLayout={({ nativeEvent }) => offsets.current.set("members", nativeEvent.layout.y)}>
+          <SettingsSection scheme={scheme} header={t("mobileSharing.peopleWithAccess")} footer={rows.length ? undefined : t("share.nobody")}>
+            {rows.map((row) => {
+              const role = t(roleLabel[row.role]);
+              const badge = row.badge && t(row.badge === "group" ? "group.badge" : "guest.badge");
+              const options = showActions && row.options;
+              const pending = row.key.startsWith("pending:");
+              return (
+                <View key={row.key} style={[styles.row, stackRole && styles.stackedRow]}>
+                  <View accessible accessibilityLabel={[row.name, badge, row.detail, role].filter(Boolean).join(", ")} style={styles.recipient}>
+                    <View style={[styles.avatar, { backgroundColor: colors.fillSecondary[scheme] }]}>
+                      <Text style={[styles.initial, secondary]}>{initial(row.name)}</Text>
+                    </View>
+                    <View style={styles.identity}>
+                      <View style={styles.name}>
+                        <Text numberOfLines={1} style={[styles.label, { color: colors.labelPrimary[scheme] }]}>
+                          {row.name}
+                        </Text>
+                        {row.badge && <Badge type={row.badge} />}
+                      </View>
+                      <Text numberOfLines={2} style={[styles.detail, secondary]}>
+                        {pending ? row.shortDetail : row.detail}
+                      </Text>
+                    </View>
+                  </View>
+                  {options && row.select ? (
+                    <Menu
+                      title={role}
+                      label={t(row.badge === "group" ? "share.groupAccessOf" : "share.accessOf", { name: row.name })}
+                      options={options}
+                      disabled={disabled}
+                      select={row.select}
+                      menuRef={(ref) => {
+                        if (ref) menus.current.set(row.key, ref);
+                        else menus.current.delete(row.key);
+                      }}
+                    />
+                  ) : (
+                    <Text accessibilityElementsHidden style={[styles.label, secondary]}>
+                      {role}
+                    </Text>
+                  )}
+                </View>
+              );
+            })}
+          </SettingsSection>
+        </View>
+      )}
+      {link && (
+        <SettingsSection scheme={scheme} header={t("mobileSharing.pageLink")} footer={t("mobileSharing.linkHelp")}>
+          <SettingsRow
+            scheme={scheme}
+            label={t(linkCopied ? "common.copied" : "page.copyLink")}
+            symbol="link"
+            tinted
+            chevron={false}
+            onPress={() => {
+              void copyShellLink(link).then(
+                () => {
+                  setLinkCopied(true);
+                  AccessibilityInfo.announceForAccessibility(t("common.copied"));
+                },
+                () => undefined,
+              );
+            }}
+          />
+          <SettingsRow
+            scheme={scheme}
+            label={t("mobileSharing.shareLink")}
+            symbol="square.and.arrow.up"
+            tinted
+            chevron={false}
+            onPress={() => void Share.share({ url: link, title }).catch(() => undefined)}
+          />
+        </SettingsSection>
+      )}
+    </Sheet>
   );
 }
 
+const rowHeight = 56;
+
+function initial(name: string) {
+  return (name.trim().match(/\p{L}|\p{N}/u)?.[0] ?? "?").toLocaleUpperCase();
+}
+
 const styles = StyleSheet.create({
-  sheet: { flex: 1 },
-  titleBar: { height: layout.toolbar.groupHeight },
-  body: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[3], padding: space[5] },
-  banner: { gap: space[1], padding: space[3] },
+  body: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[5], padding: space[5] },
+  pageTitle: {
+    fontSize: typography.inspectorSection.size,
+    lineHeight: typography.inspectorSection.lineHeight,
+    fontWeight: typography.inspectorSection.weight,
+    paddingHorizontal: space[4],
+  },
+  banner: { gap: space[1], padding: space[3], borderRadius: radius.card },
   section: { gap: space[2], alignItems: "flex-start", maxWidth: "100%" },
+  invite: { gap: space[3], alignItems: "flex-start" },
   field: { width: "100%" },
-  row: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[3], paddingVertical: space[2], borderTopWidth: StyleSheet.hairlineWidth },
-  stackedRow: { flexDirection: "column", flexWrap: "nowrap", alignItems: "flex-start" },
-  recipient: { flexGrow: 1, flexShrink: 1, gap: space[1], maxWidth: "100%" },
-  name: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space[1.5] },
-  pending: { gap: space[1.5] },
-  badge: { borderRadius: radius.capsule, paddingVertical: space[1], paddingHorizontal: space[2] },
-  skeleton: { height: hitTarget.min, width: "100%", borderRadius: radius.control },
+  row: { minHeight: rowHeight, flexDirection: "row", alignItems: "center", gap: space[3], paddingHorizontal: space[4], paddingVertical: space[2] },
+  stackedRow: { flexDirection: "column", alignItems: "flex-start" },
+  recipient: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[3], minWidth: 0 },
+  avatar: { width: 32, height: 32, borderRadius: 16, alignItems: "center", justifyContent: "center" },
+  initial: { fontSize: 15, fontWeight: "600" },
+  identity: { flex: 1, minWidth: 0, gap: 2 },
+  name: { flexDirection: "row", alignItems: "center", gap: space[1.5] },
+  label: { flexShrink: 1, fontSize: typography.propertyValue.size, lineHeight: typography.propertyValue.lineHeight },
+  detail: { fontSize: typography.toolbarSubtitle.size, lineHeight: typography.toolbarSubtitle.lineHeight },
+  badge: { borderRadius: radius.capsule, paddingVertical: 2, paddingHorizontal: space[2] },
+  skeletons: { gap: space[2], padding: space[4], borderRadius: radius.card },
+  skeleton: { height: 32, width: "100%", borderRadius: radius.control },
 });

@@ -25,7 +25,7 @@ vi.mock("../preferences/SettingsUI", () => ({
   SettingsGroup: () => null,
   styles: {},
 }));
-vi.mock("react-native", () => ({ Image: "Image", View: "View", StyleSheet: { create: (styles: unknown) => styles } }));
+vi.mock("react-native", () => ({ Image: "Image", Text: "Text", View: "View", StyleSheet: { create: (styles: unknown) => styles } }));
 vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useEffect: () => {},

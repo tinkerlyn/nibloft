@@ -951,6 +951,18 @@
     },
     {
       "kind": "pod",
+      "name": "NibloftControls",
+      "version": "0.1.0",
+      "licence": "AGPL-3.0-only",
+      "source": "https://github.com/tinkerlyn/nibloft",
+      "origin": "apps/mobile/modules/controls/ios in the app source build.",
+      "copyright": "Modifications for Nibloft: Copyright (C) 2026 the Nibloft authors.",
+      "modified": false,
+      "modifiedDate": null,
+      "noticeFiles": ["../../../LICENSE", "../../../NOTICE.md"]
+    },
+    {
+      "kind": "pod",
       "name": "NibloftCore",
       "version": "0.1.0",
       "licence": "AGPL-3.0-only",

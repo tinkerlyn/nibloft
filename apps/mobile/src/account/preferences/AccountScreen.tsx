@@ -15,6 +15,7 @@ import { colors, layout, space } from "../../design/tokens";
 import { AccountImport } from "../../import/AccountImport";
 import { AccountSecurity } from "../../security/AccountSecurity";
 import { supportsSecurity } from "../../security/api";
+import { SettingsRow, SettingsSection } from "../../design/SettingsList";
 import { SpaceSettingsSheet } from "../../spaces/SpaceSettingsSheet";
 import { showAccountSpaces } from "../../spaces/presentation";
 import { AccountDeletionRow } from "../deletion/AccountDeletionRow";
@@ -97,9 +98,9 @@ export function AccountScreen() {
           )}
           {account ? (
             <>
-              <View style={controlStyles.actions}>
-                <SettingsButton label={t("mobileDownloads.title")} onPress={() => setOffline(true)} />
-              </View>
+              <SettingsSection scheme={scheme}>
+                <SettingsRow scheme={scheme} symbol="arrow.down.circle" label={t("mobileDownloads.title")} onPress={() => setOffline(true)} />
+              </SettingsSection>
               <SignedInSettings
                 key={accountKey(account.identity)}
                 identity={account.identity}
@@ -110,10 +111,9 @@ export function AccountScreen() {
           ) : (
             (ready || startupError) && (
               <>
-                {deviceSignedOut && <SettingsText>{t("mobileSecurity.signedOut")}</SettingsText>}
-                <View style={controlStyles.actions}>
-                  <SettingsButton label={t("mobileAuth.signIn")} onPress={() => go("/sign-in")} />
-                </View>
+                <SettingsSection scheme={scheme} footer={deviceSignedOut ? t("mobileSecurity.signedOut") : undefined}>
+                  <SettingsRow scheme={scheme} tinted chevron={false} label={t("mobileAuth.signIn")} onPress={() => go("/sign-in")} />
+                </SettingsSection>
               </>
             )
           )}
@@ -126,7 +126,7 @@ export function AccountScreen() {
 }
 
 function SignedInSettings({ identity, online, onSignedOut }: { identity: AccountIdentity; online: boolean; onSignedOut: () => void }) {
-  const { t } = useAccountPresentation();
+  const { t, scheme } = useAccountPresentation();
   const {
     view: { preferences, store, error, updateNeeded },
     session,
@@ -225,9 +225,9 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
       {discovered && <AdministrationEntry key={authorization} identity={identity} profile={discovered.profile} online={online} />}
       {showAccountSpaces(account) && (
         <>
-          <View style={controlStyles.actions}>
-            <SettingsButton label={t("workspace.settings")} onPress={() => setShowSpaces(true)} />
-          </View>
+          <SettingsSection scheme={scheme}>
+            <SettingsRow scheme={scheme} symbol="square.stack" label={t("workspace.settings")} onPress={() => setShowSpaces(true)} />
+          </SettingsSection>
           {showSpaces && (
             <SpaceSettingsSheet
               account={account}
@@ -351,6 +351,6 @@ function Compatibility() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[4], padding: space[5] },
+  content: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[6], padding: space[5], paddingBottom: space[16] },
   status: { gap: space[2] },
 });

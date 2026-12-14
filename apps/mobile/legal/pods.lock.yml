@@ -18,6 +18,7 @@ PODS:
   - ExpoSQLite (58.0.18)
   - FBLazyVector (0.88.2)
   - NibloftAbout (0.1.0)
+  - NibloftControls (0.1.0)
   - NibloftCore (0.1.0)
   - NibloftNotifications (0.1.0)
   - NibloftShell (0.1.0)

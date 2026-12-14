@@ -622,7 +622,7 @@ const styles = StyleSheet.create({
   buttonContent: { flexDirection: "row", alignItems: "center", gap: space[2] },
   message: { flexShrink: 1, fontSize: typography.stateMessage.size },
   progress: { flexDirection: "row", alignItems: "center", gap: space[2] },
-  button: { minHeight: hitTarget.min, justifyContent: "center", alignItems: "center", padding: space[3], borderRadius: radius.control },
+  button: { minHeight: hitTarget.min, justifyContent: "center", alignItems: "center", padding: space[3], borderRadius: radius.capsule },
   buttonText: { fontSize: typography.button.size, fontWeight: typography.button.weight, textAlign: "center" },
   fieldLabel: { fontSize: typography.stateMessage.size, fontWeight: "500" },
   field: {

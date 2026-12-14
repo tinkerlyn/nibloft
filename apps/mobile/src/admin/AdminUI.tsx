@@ -18,6 +18,8 @@ const refusalReasons: Record<string, MessageKey> = {
   invalid_input: "error.invalidInput",
   mobile_route_not_allowed: "mobileAdmin.unavailable",
   step_up_required: "mobileSecurity.timedOut",
+  too_many_requests: "error.tooManyRequests",
+  rate_limited: "error.tooManyRequests",
 };
 
 const notices = {
@@ -32,8 +34,10 @@ export function adminError(error: unknown, t: ReturnType<typeof useAccountPresen
   if (!(error instanceof ConnectionError)) return t("mobileSecurity.failed");
   const { status, serverCode } = error.details;
   if (status && (status < 200 || status >= 300)) {
-    const message = serverCode && Object.hasOwn(refusalReasons, serverCode) ? refusalReasons[serverCode] : undefined;
-    const reason = message ? t(message) : serverCode ? `${error.message} (${serverCode})` : error.message;
+    const known = serverCode && Object.hasOwn(refusalReasons, serverCode) ? refusalReasons[serverCode] : undefined;
+    const message = known ?? (status === 429 ? "error.tooManyRequests" : undefined);
+    // A sentence, never a bare code: the server's own message when it has one, or the generic failure.
+    const reason = message ? t(message) : error.message && !/^[a-z_]+$/.test(error.message) ? error.message : t("mobileSecurity.failed");
     return t("mobileAdmin.refused", { reason });
   }
   switch (error.code) {

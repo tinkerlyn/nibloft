@@ -286,7 +286,7 @@ it("keeps a capture queued when capability discovery advertises capture but the 
     () => true,
     () => 10_000,
   );
-  const adapter = captureSender({ commands: { capture: true } });
+  const adapter = captureSender({ commands: { inboxCapture: true } });
   await queue.confirm({ text: "Keep locally" }, "one");
   expect(adapter.supported).toBe(false);
   await queue.drain(adapter);

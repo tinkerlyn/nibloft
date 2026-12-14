@@ -174,11 +174,17 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
       onRequestClose={finishDismissal}
       onDismiss={finishDismissal}
       allowSwipeDismissal
-      presentationStyle="formSheet"
+      presentationStyle="pageSheet"
       animationType="slide"
     >
       <SafeAreaView style={[styles.container, { backgroundColor: colors.background[scheme] }]}>
-        <NativeSheetContent style={styles.sheet} prefersLargeDetent={fontScale >= 1.8} onAccessibilityEscape={() => dismiss()} onSheetCommand={() => dismiss()}>
+        <NativeSheetContent
+          style={styles.sheet}
+          prefersLargeDetent={fontScale >= 1.8}
+          detents="large"
+          onAccessibilityEscape={() => dismiss()}
+          onSheetCommand={() => dismiss()}
+        >
           <View style={[styles.controls, large && styles.largeControls]}>
             <NativeSearchField
               style={[styles.field, large && styles.largeField, { minHeight: Math.max(hitTarget.min, 28 * fontScale) }]}
@@ -222,7 +228,7 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
               )}
               {!!hits.length && (
                 <Text accessibilityRole="header" style={[styles.group, secondary]}>
-                  {t("palette.pages")}
+                  {t("palette.pages").toLocaleUpperCase()}
                 </Text>
               )}
               {hits.map((hit) => {
@@ -241,7 +247,16 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
                     style={[styles.row, selected === row && { backgroundColor: colors.fillSelected[scheme] }]}
                     onPress={() => choose(row)}
                   >
-                    <NativeSearchGlyph symbol={symbol} style={[styles.glyph, { width: 21 * fontScale, height: 21 * fontScale }]} />
+                    {hit.icon ? (
+                      <Text
+                        accessible={false}
+                        style={[styles.glyph, styles.emoji, { width: 21 * fontScale, fontSize: 17 * fontScale, lineHeight: 21 * fontScale }]}
+                      >
+                        {hit.icon}
+                      </Text>
+                    ) : (
+                      <NativeSearchGlyph symbol={symbol} style={[styles.glyph, { width: 21 * fontScale, height: 21 * fontScale }]} />
+                    )}
                     <View style={styles.details}>
                       <Text style={[styles.title, foreground]}>
                         <Highlight text={title} ranges={hit.titleMatches} />
@@ -258,7 +273,7 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
               })}
               {!!matches.length && (
                 <Text accessibilityRole="header" style={[styles.group, secondary]}>
-                  {t("palette.actions")}
+                  {t("palette.actions").toLocaleUpperCase()}
                 </Text>
               )}
               {matches.map((action) => {
@@ -300,10 +315,11 @@ const styles = StyleSheet.create({
   largeControls: { flexDirection: "column", alignItems: "stretch" },
   field: { flex: 1, minWidth: 0 },
   largeField: { flex: 0, width: "100%" },
-  group: { margin: space[2], fontSize: typography.sidebarSection.size, fontWeight: "600" },
+  group: { marginHorizontal: space[2], marginTop: space[4], marginBottom: space[1], fontSize: typography.sidebarSection.size, fontWeight: "600" },
   row: { minHeight: hitTarget.min, flexDirection: "row", gap: space[2], padding: space[2], borderRadius: radius.row },
   details: { flex: 1, gap: space[1] },
   glyph: { marginTop: 2 },
+  emoji: { textAlign: "center" },
   title: { fontSize: typography.sidebarRow.size },
   detail: { fontSize: typography.stateMessage.size },
   match: { fontWeight: "700" },

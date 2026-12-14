@@ -5,6 +5,7 @@ import { browserAuth } from "../../modules/browser-auth";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton, SettingsGroup, styles } from "../account/preferences/SettingsUI";
+import { SettingsRow, SettingsSection } from "../design/SettingsList";
 import { profileApi } from "../account/profile/api";
 import { allowsCustomScheme, browserRedirect } from "../auth/authorization";
 import { accountKey, connection, profileKey, type AccountIdentity, type ServerProfile } from "../connection";
@@ -33,7 +34,7 @@ export function AdministrationEntry(props: EntryProps) {
 }
 
 function AccountAdministration({ identity, profile, online }: EntryProps) {
-  const { t } = useAccountPresentation();
+  const { t, scheme } = useAccountPresentation();
   const focused = useIsFocused();
   const [open, setOpen] = useState(false);
   const [memory] = useState(() => new AdminMemory());
@@ -160,9 +161,9 @@ function AccountAdministration({ identity, profile, online }: EntryProps) {
   return (
     <>
       {administrator && (
-        <View style={styles.actions}>
-          <SettingsButton label={t("admin.title")} disabled={checking} onPress={enter} />
-        </View>
+        <SettingsSection scheme={scheme}>
+          <SettingsRow scheme={scheme} symbol="gearshape.2" label={t("admin.title")} disabled={checking} onPress={enter} />
+        </SettingsSection>
       )}
       <AdminFeedback message={notice} />
       {open && focused && active && administrator && (
@@ -199,7 +200,7 @@ function AdministrationSheet({
   close: () => void;
   revoke: (refused: boolean) => void;
 }) {
-  const { t } = useAccountPresentation();
+  const { t, scheme } = useAccountPresentation();
   const [selected, setSelected] = useState<string>();
   const [hasNetwork, setNetwork] = useState(true);
   const network = useRef(true);
@@ -370,11 +371,11 @@ function AdministrationSheet({
             />
           </>
         ) : (
-          <SettingsGroup title={t("admin.nav.label")}>
+          <SettingsSection scheme={scheme} header={t("admin.nav.label")}>
             {adminSections.map(({ id, titleKey }) => (
-              <SettingsButton key={id} label={t(titleKey)} fullWidth onPress={() => setSelected(id)} />
+              <SettingsRow key={id} scheme={scheme} label={t(titleKey)} onPress={() => setSelected(id)} />
             ))}
-          </SettingsGroup>
+          </SettingsSection>
         )}
       </View>
     </SecuritySheet>

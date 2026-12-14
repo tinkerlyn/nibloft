@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
-import { PlatformColor, Pressable, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions, type TextInputProps } from "react-native";
+import { Pressable, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions, type TextInputProps } from "react-native";
+import { PopUpButton, SegmentedControl } from "../../../modules/controls";
+import { SettingsCell, SettingsSection, rowKey, rows } from "../../design/SettingsList";
 import { colors, hitTarget, radius, space, typography } from "../../design/tokens";
 import { useAccountPresentation } from "./AccountProvider";
 
@@ -20,16 +22,19 @@ export function SettingsText({ children, kind = "body" }: { children: ReactNode;
   );
 }
 
-export function SettingsGroup({ title, children }: { title: string; children: ReactNode }) {
+/** A titled section of an inset-grouped list; each child is one row. */
+export function SettingsGroup({ title, footer, children }: { title: string; footer?: string; children: ReactNode }) {
   const { scheme } = useAccountPresentation();
   return (
-    <View style={[styles.group, { borderColor: colors.separator[scheme], backgroundColor: colors.background[scheme] }]}>
-      <SettingsText kind="header">{title}</SettingsText>
-      {children}
-    </View>
+    <SettingsSection scheme={scheme} header={title} footer={footer}>
+      {rows(children).map((child, index) => (
+        <SettingsCell key={rowKey(child, index)}>{child}</SettingsCell>
+      ))}
+    </SettingsSection>
   );
 }
 
+/** A secondary action: the iPadOS gray button (UIButton.Configuration.gray), or red text when destructive. */
 export function SettingsButton({
   label,
   accessibilityLabel,
@@ -64,6 +69,7 @@ export function SettingsButton({
       accessibilityRole={checked === undefined ? "button" : "radio"}
       accessibilityState={{ disabled, checked }}
       disabled={disabled}
+      hitSlop={4}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       onHoverIn={() => setHovered(true)}
@@ -72,25 +78,32 @@ export function SettingsButton({
       style={({ pressed }) => [
         styles.button,
         fullWidth && styles.fullWidth,
+        focused && { borderColor: colors.focusRing[scheme] },
         {
-          borderColor: (focused || checked ? colors.focusRing : colors.separator)[scheme],
-          backgroundColor: (pressed ? colors.fillPressed : hovered ? colors.fillHover : checked ? colors.fillSelected : colors.background)[scheme],
+          backgroundColor: (pressed ? colors.fillPressed : hovered ? colors.fillHover : checked ? colors.selectionFill : colors.fillSecondary)[scheme],
+          opacity: disabled ? 0.5 : 1,
         },
       ]}
     >
       <Text
         allowFontScaling={textScale === undefined}
-        dynamicTypeRamp={typography.button.textStyle}
+        dynamicTypeRamp={typography.cardBody.textStyle}
         style={{
-          fontSize: typography.button.size * (textScale ?? 1),
-          fontWeight: checked ? typography.button.weight : typography.sidebarRow.weight,
-          color: disabled ? colors.labelSecondary[scheme] : destructive ? PlatformColor("systemRed") : colors.tint[scheme],
+          fontSize: typography.cardBody.size * (textScale ?? 1),
+          fontWeight: "600",
+          textAlign: fullWidth ? "center" : undefined,
+          color: disabled ? colors.labelSecondary[scheme] : destructive ? colors.danger[scheme] : colors.tint[scheme],
         }}
       >
         {label}
       </Text>
     </Pressable>
   );
+}
+
+/** Up to three short choices: a segmented control. More, or longer: a pop-up button (Language, Date order). */
+export function prefersSegments(labels: readonly string[]) {
+  return labels.length <= 3 && labels.every((label) => label.length <= 14);
 }
 
 export function Choices<T>({
@@ -108,22 +121,38 @@ export function Choices<T>({
   onChange: (value: T) => void;
   disabled?: boolean;
 }) {
+  const labels = choices.map((choice) => choice.label);
+  const index = choices.findIndex((choice) => choice.value === value);
+  const control = prefersSegments(labels) ? (
+    <SegmentedControl
+      label={label}
+      choices={choices.map((choice, position) => ({ label: choice.label, value: position }))}
+      value={index}
+      disabled={disabled}
+      onChange={(position) => {
+        const choice = choices[position];
+        if (choice) onChange(choice.value);
+      }}
+    />
+  ) : (
+    <PopUpButton
+      label={label}
+      options={choices.map((choice, position) => ({ value: String(position), label: choice.label }))}
+      value={String(index)}
+      disabled={disabled}
+      onChange={(position) => {
+        const choice = choices[Number(position)];
+        if (choice) onChange(choice.value);
+      }}
+    />
+  );
+  if (hideLabel) return <View style={styles.choiceAlone}>{control}</View>;
   return (
-    <View style={styles.field}>
-      {!hideLabel && <SettingsText>{label}</SettingsText>}
-      <View accessibilityRole="radiogroup" accessibilityLabel={label} style={styles.actions}>
-        {choices.map((choice) => (
-          <SettingsButton
-            key={String(choice.value)}
-            label={choice.label}
-            checked={value === choice.value}
-            onPress={() => {
-              if (value !== choice.value) onChange(choice.value);
-            }}
-            disabled={disabled}
-          />
-        ))}
+    <View style={styles.toggle}>
+      <View style={styles.toggleLabel} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        <SettingsText>{label}</SettingsText>
       </View>
+      {control}
     </View>
   );
 }
@@ -139,10 +168,9 @@ export function SettingsSwitch({
   onChange: (value: boolean) => void;
   disabled?: boolean;
 }) {
-  const { scheme } = useAccountPresentation();
   return (
     <View style={styles.toggle}>
-      <View style={styles.toggleLabel} accessible={false} accessibilityElementsHidden>
+      <View style={styles.toggleLabel} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
         <SettingsText>{label}</SettingsText>
       </View>
       <Switch
@@ -153,7 +181,6 @@ export function SettingsSwitch({
         value={value}
         onValueChange={onChange}
         disabled={disabled}
-        trackColor={{ true: colors.tint[scheme] }}
       />
     </View>
   );
@@ -176,29 +203,38 @@ export function SettingsInput({ label, ...props }: TextInputProps & { label: str
           props.onBlur?.(event);
         }}
         placeholderTextColor={colors.labelSecondary[scheme]}
-        style={[styles.input, { minHeight, color: colors.labelPrimary[scheme], borderColor: (focused ? colors.focusRing : colors.separatorStrong)[scheme] }]}
+        style={[
+          styles.input,
+          {
+            minHeight,
+            color: colors.labelPrimary[scheme],
+            backgroundColor: colors.fillSecondary[scheme],
+            borderColor: focused ? colors.focusRing[scheme] : "transparent",
+          },
+        ]}
       />
     </View>
   );
 }
 
 export const styles = StyleSheet.create({
-  group: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.card, padding: space[4], gap: space[3] },
   actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: space[2] },
   field: { gap: space[1.5] },
   button: {
-    minHeight: hitTarget.min,
+    minHeight: 36,
     minWidth: hitTarget.min,
     maxWidth: "100%",
     justifyContent: "center",
-    alignItems: "flex-start",
-    paddingVertical: space[2],
-    paddingHorizontal: space[3],
-    borderRadius: radius.control,
-    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    paddingVertical: space[1.5],
+    paddingHorizontal: space[4],
+    borderRadius: radius.capsule,
+    borderWidth: 1,
+    borderColor: "transparent",
   },
   fullWidth: { width: "100%", alignItems: "center" },
-  input: { borderWidth: 1, borderRadius: radius.control, padding: space[2], fontSize: typography.sidebarRow.size },
+  input: { borderWidth: 1, borderRadius: radius.row, paddingHorizontal: space[3], paddingVertical: space[2], fontSize: typography.sidebarRow.size },
+  choiceAlone: { alignItems: "flex-start" },
   toggle: { minHeight: hitTarget.min, flexDirection: "row", alignItems: "center", gap: space[3] },
   toggleLabel: { flex: 1 },
 });

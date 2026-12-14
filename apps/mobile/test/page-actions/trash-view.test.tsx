@@ -28,6 +28,8 @@ vi.mock("react-native", () => ({
   View: "View",
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
 }));
+vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol" }));
+vi.mock("../../src/design/feedback", () => ({ EmptyState: "EmptyState" }));
 
 const t: Translate = (key, vars) => tIn("en", key, vars);
 const trashed = (id: string, title: string): MobileCatalogTrashedPage => ({

@@ -73,10 +73,24 @@ export const NativeSearchGlyph = requireNativeView<ViewProps & { symbol: string 
 
 type SheetEvent = { nativeEvent: { command: "close" | "submit" } };
 export const NativeSheetContent = requireNativeView<
-  ViewProps & { children?: ReactNode; prefersLargeDetent: boolean; acceptsSubmit?: boolean; onSheetCommand(event: SheetEvent): void }
+  ViewProps & {
+    children?: ReactNode;
+    prefersLargeDetent: boolean;
+    acceptsSubmit?: boolean;
+    detents?: "mediumLarge" | "large" | "form";
+    modalInPresentation?: boolean;
+    onSheetCommand(event: SheetEvent): void;
+  }
 >("NibloftShell", "SheetContentView");
 export const NativeSheetBar = requireNativeView<
-  ViewProps & { title: string; cancel: string; primary: string; canSubmit: boolean; onSheetCommand(event: SheetEvent): void }
+  ViewProps & {
+    title: string;
+    cancel: string;
+    primary: string;
+    canSubmit: boolean;
+    leading?: "cancel" | "close" | "back";
+    onSheetCommand(event: SheetEvent): void;
+  }
 >("NibloftShell", "SheetBarView");
 
 export const NativeReplyKeys = requireNativeView<

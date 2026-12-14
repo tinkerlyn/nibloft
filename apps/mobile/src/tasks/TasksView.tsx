@@ -1,11 +1,13 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useIsFocused } from "@react-navigation/native";
-import { AccessibilityInfo, AppState, FlatList, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
+import { AccessibilityInfo, AppState, FlatList, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { MenuButton, SearchField, SegmentedControl, type MenuItem } from "../../modules/controls";
 import { NativeShellSymbol, NativeTaskKeys } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { subscribeEmpty } from "../account/preferences/runtime";
-import { Choices, SettingsButton, SettingsText } from "../account/preferences/SettingsUI";
-import { colors, hitTarget, radius, space, typography } from "../design/tokens";
+import { SettingsText } from "../account/preferences/SettingsUI";
+import { EmptyState } from "../design/feedback";
+import { colors, hitTarget, layout, radius, space, typography } from "../design/tokens";
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
 import { formatMentionDate, taskRepeatLabel, parseTaskRepeat } from "../reuse/tasks";
 import type { SearchLocator } from "../search/query";
@@ -25,8 +27,8 @@ type Props = {
 };
 
 type Line =
-  | { kind: "task"; id: string; row: TaskRow; showPage: boolean }
-  | { kind: "group"; id: string; title: string; count: number; pageId?: string }
+  | { kind: "task"; id: string; row: TaskRow; showPage: boolean; position: RowPosition }
+  | { kind: "group"; id: string; title: string; icon?: string | null; count: number; pageId?: string }
   | { kind: "done"; id: string; count: number };
 
 const noRows: TaskRow[] = [];
@@ -63,7 +65,6 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
   const [mine, setMine] = useState(false);
   const [dated, setDated] = useState(false);
   const [workspaceId, setWorkspaceId] = useState("");
-  const [chooseSpace, setChooseSpace] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
   const [activeId, setActiveId] = useState<string>();
   const list = useRef<FlatList<Line>>(null);
@@ -124,14 +125,26 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
     for (const group of result.groups) {
       list.push(
         group.kind === "page"
-          ? { kind: "group", id: "page:" + group.id, title: group.page.pageTitle || t("common.untitled"), count: group.data.length, pageId: group.id }
+          ? {
+              kind: "group",
+              id: "page:" + group.id,
+              title: group.page.pageTitle || t("common.untitled"),
+              icon: group.page.pageIcon,
+              count: group.data.length,
+              pageId: group.id,
+            }
           : { kind: "group", id: "date:" + group.id, title: t(`tasks.group.${group.id}`), count: group.data.length },
       );
-      for (const row of group.data) list.push({ kind: "task", id: row.id, row, showPage: group.kind === "date" });
+      group.data.forEach((row, index) =>
+        list.push({ kind: "task", id: row.id, row, showPage: group.kind === "date", position: rowPosition(index, group.data.length) }),
+      );
     }
     if (result.done.length) {
       list.push({ kind: "done", id: "done", count: result.done.length });
-      if (doneOpen) for (const row of result.done) list.push({ kind: "task", id: row.id, row, showPage: true });
+      if (doneOpen)
+        result.done.forEach((row, index) =>
+          list.push({ kind: "task", id: row.id, row, showPage: true, position: rowPosition(index, result.done.length) }),
+        );
     }
     return list;
   }, [result, doneOpen, t]);
@@ -177,6 +190,21 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
   const selectedSpace = spaces.find(({ id }) => id === workspaceId);
   const freshAt = visible?.fetchedAt;
   const stale = freshAt !== undefined && (offline || syncUnavailable || now - freshAt >= 5 * 60_000);
+  const filter = taskFilterMenu({ mine, dated, workspaceId, spaces: spaces.length > 1 ? spaces : [], titleOfSpace, t });
+  function pickFilter(id: string) {
+    if (id === "mine") setMine(!mine);
+    else if (id === "dated") setDated(!dated);
+    else if (id === "clear") {
+      setMine(false);
+      setDated(false);
+      setWorkspaceId("");
+    } else if (id.startsWith("space:")) setWorkspaceId(id.slice("space:".length));
+  }
+  const notes = [
+    failed && t("tasks.changed"),
+    visible?.truncated && t("tasks.truncated", { count: taskOpenLimit }),
+    visible?.limited && t("mobileTasks.limited"),
+  ].filter((note): note is string => !!note);
   const header = (
     <View style={styles.header}>
       <SettingsText kind="title">{t("tasks.title")}</SettingsText>
@@ -184,64 +212,70 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
         <SettingsText kind="detail">{t("mobileTasks.unavailable")}</SettingsText>
       ) : (
         <>
-          <SettingsText kind="detail">
+          <Text dynamicTypeRamp={typography.cardMeta.textStyle} style={[styles.count, { color: colors.labelSecondary[scheme] }]}>
             {visible?.context
               ? t("tasks.count", { count: result.count })
               : t(readFailed ? "mobileTasks.readFailed" : offline ? "mobileTasks.connect" : syncUnavailable ? "mobileTasks.readFailed" : "common.loading")}
-          </SettingsText>
-          {stale && (
-            <SettingsText kind="detail">
-              {t("mobileTasks.lastUpdated", {
-                when: dateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, intlLocale(locale, dateOrder)).format(new Date(freshAt)),
-              })}
-            </SettingsText>
-          )}
-          <TextInput
-            accessibilityLabel={t("mobileTasks.search")}
-            placeholder={t("mobileTasks.search")}
-            placeholderTextColor={colors.labelSecondary[scheme]}
-            value={query}
-            onChangeText={setQuery}
-            returnKeyType="search"
-            onSubmitEditing={() => {
-              void keys.current?.focus();
-              keyboard("next");
-            }}
-            clearButtonMode="while-editing"
-            style={[styles.search, { color: colors.labelPrimary[scheme], borderColor: colors.separator[scheme] }]}
-          />
-          <View style={styles.filters}>
-            <Choices
+            {stale &&
+              " · " +
+                t("mobileTasks.lastUpdated", {
+                  when: dateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, intlLocale(locale, dateOrder)).format(new Date(freshAt)),
+                })}
+          </Text>
+          <View style={styles.controls}>
+            <SegmentedControl
               label={t("tasks.title")}
-              hideLabel
               choices={[
-                { label: t("tasks.byPage"), value: "page" },
-                { label: t("tasks.byDate"), value: "date" },
+                { label: t("tasks.byPage"), value: "page" as const },
+                { label: t("tasks.byDate"), value: "date" as const },
               ]}
               value={groupBy}
               onChange={setGroupBy}
             />
-            <Filter label={t("tasks.mine")} selected={mine} onPress={() => setMine(!mine)} />
-            <Filter label={t("tasks.dated")} selected={dated} onPress={() => setDated(!dated)} />
-            {spaces.length > 1 && (
-              <SettingsButton label={selectedSpace ? titleOfSpace(selectedSpace) : t("tasks.allSpaces")} onPress={() => setChooseSpace(!chooseSpace)} />
-            )}
-          </View>
-          {chooseSpace && spaces.length > 1 && (
-            <Choices
-              label={t("library.space")}
-              choices={[{ value: "", label: t("tasks.allSpaces") }, ...spaces.map((item) => ({ value: item.id, label: titleOfSpace(item) }))]}
-              value={workspaceId}
-              onChange={(id) => {
-                setWorkspaceId(id);
-                setChooseSpace(false);
+            <MenuButton
+              title={filter.title}
+              symbol="line.3.horizontal.decrease"
+              accessibilityLabel={filter.label}
+              variant={filter.active ? "tinted" : "gray"}
+              items={filter.items}
+              onPick={pickFilter}
+            />
+            <SearchField
+              style={styles.search}
+              placeholder={t("mobileTasks.search")}
+              value={query}
+              onChangeText={setQuery}
+              onSubmit={() => {
+                void keys.current?.focus();
+                keyboard("next");
+              }}
+              onKeyCommand={(command) => {
+                if (command === "close") setQuery("");
+                else {
+                  void keys.current?.focus();
+                  keyboard(command);
+                }
               }}
             />
+          </View>
+          {selectedSpace && (
+            <Text dynamicTypeRamp={typography.cardMeta.textStyle} style={[styles.count, { color: colors.labelSecondary[scheme] }]}>
+              {t("library.space")}: {titleOfSpace(selectedSpace)}
+            </Text>
           )}
-          {failed && <SettingsText kind="detail">{t("tasks.changed")}</SettingsText>}
-          {visible?.truncated && <SettingsText kind="detail">{t("tasks.truncated", { count: taskOpenLimit })}</SettingsText>}
-          {visible?.limited && <SettingsText kind="detail">{t("mobileTasks.limited")}</SettingsText>}
-          {visible?.context && !result.count && <SettingsText kind="detail">{t(filtered ? "tasks.emptyFiltered" : "tasks.empty")}</SettingsText>}
+          {notes.map((note) => (
+            <Text key={note} dynamicTypeRamp={typography.cardMeta.textStyle} style={[styles.note, { color: colors.labelSecondary[scheme] }]}>
+              {note}
+            </Text>
+          ))}
+          {visible?.context && !result.count && (
+            <EmptyState
+              scheme={scheme}
+              glyph={<NativeShellSymbol name={filtered ? "line.3.horizontal.decrease" : "checklist"} color={colors.labelTertiary[scheme]} style={styles.emptyGlyph} />}
+              title={t(filtered ? "tasks.emptyFiltered" : "widget.tasksEmpty")}
+              message={filtered ? undefined : emptyMessage(t("tasks.empty"), t("widget.tasksEmpty"))}
+            />
+          )}
         </>
       )}
     </View>
@@ -264,42 +298,38 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
         contentContainerStyle={[contentStyle, styles.content]}
         ListHeaderComponent={header}
         keyboardShouldPersistTaps="handled"
-        initialNumToRender={12}
-        windowSize={7}
+        keyboardDismissMode="on-drag"
+        initialNumToRender={20}
+        windowSize={9}
         onScrollToIndexFailed={({ index, averageItemLength }) => {
           list.current?.scrollToOffset({ offset: Math.max(0, index * averageItemLength), animated: false });
         }}
         renderItem={({ item }) => {
           if (item.kind === "done")
             return (
-              <View style={styles.section}>
-                <Pressable accessibilityRole="button" accessibilityState={{ expanded: doneOpen }} onPress={() => setDoneOpen(!doneOpen)} style={styles.group}>
-                  <NativeShellSymbol name={doneOpen ? "chevron.down" : "chevron.right"} color={colors.labelSecondary[scheme]} style={styles.indicator} />
-                  <SettingsText kind="header">{t("tasks.done")}</SettingsText>
-                  <SettingsText kind="detail">{item.count}</SettingsText>
-                </Pressable>
-                {doneOpen && <SettingsText kind="detail">{t("tasks.doneHelp")}</SettingsText>}
-              </View>
-            );
-          if (item.kind === "group")
-            return (
-              <View style={styles.section}>
+              <View style={styles.doneSection}>
                 <Pressable
-                  accessibilityRole={item.pageId ? "link" : "header"}
-                  disabled={!item.pageId}
-                  onPress={() => item.pageId && open(item.pageId)}
-                  style={styles.group}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: doneOpen }}
+                  onPress={() => setDoneOpen(!doneOpen)}
+                  style={styles.groupHeader}
                 >
-                  <Text
-                    dynamicTypeRamp="subheadline"
-                    style={{ flexShrink: 1, fontWeight: "600", color: item.id === "date:overdue" ? colors.danger[scheme] : colors.labelPrimary[scheme] }}
-                  >
-                    {item.title}
+                  <NativeShellSymbol name={doneOpen ? "chevron.down" : "chevron.right"} color={colors.labelSecondary[scheme]} style={styles.indicator} />
+                  <Text dynamicTypeRamp={typography.sidebarSection.textStyle} style={[styles.dateHeading, { color: colors.labelSecondary[scheme] }]}>
+                    {t("tasks.done")}
                   </Text>
-                  <SettingsText kind="detail">{item.count}</SettingsText>
+                  <Text dynamicTypeRamp={typography.cardMeta.textStyle} style={[styles.groupCount, { color: colors.labelTertiary[scheme] }]}>
+                    {item.count}
+                  </Text>
                 </Pressable>
+                {doneOpen && (
+                  <Text dynamicTypeRamp={typography.cardMeta.textStyle} style={[styles.note, styles.doneHelp, { color: colors.labelSecondary[scheme] }]}>
+                    {t("tasks.doneHelp")}
+                  </Text>
+                )}
               </View>
             );
+          if (item.kind === "group") return <TaskGroupHeader {...item} open={open} />;
           const { row } = item;
           const timestamp = row.value.date;
           const date = timestamp && formatMentionDate(timestamp, new Date(now), locale, dateOrder);
@@ -309,6 +339,7 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
               date={date || undefined}
               overdue={!row.value.checked && !!timestamp && timestamp.slice(0, 10) < today}
               showPage={item.showPage}
+              position={item.position}
               selected={activeId === row.id}
               open={() => open(row.pageId, taskLocator(row))}
               toggle={() => {
@@ -324,18 +355,108 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
   );
 }
 
-function Filter({ label, selected, onPress }: { label: string; selected: boolean; onPress(): void }) {
+/** The empty list's message without the sentence its title already says. */
+export function emptyMessage(message: string, title: string) {
+  return message.startsWith(title) ? message.slice(title.length).trim() || message : message;
+}
+
+type TFunction = ReturnType<typeof useAccountPresentation>["t"];
+
+/** The one Filter pull-down: two toggles, the space (a submenu) and Clear filters, as the web's filter chips. */
+export function taskFilterMenu({
+  mine,
+  dated,
+  workspaceId,
+  spaces,
+  titleOfSpace,
+  t,
+}: {
+  mine: boolean;
+  dated: boolean;
+  workspaceId: string;
+  spaces: Props["spaces"];
+  titleOfSpace(space: Props["spaces"][number]): string;
+  t: TFunction;
+}): { title: string; label: string; active: boolean; items: MenuItem[] } {
+  const space = spaces.find(({ id }) => id === workspaceId);
+  const active = [mine && t("tasks.mine"), dated && t("tasks.dated"), space && titleOfSpace(space)].filter((value): value is string => !!value);
+  const items: MenuItem[] = [
+    {
+      type: "menu",
+      title: "",
+      inline: true,
+      children: [
+        { id: "mine", title: t("tasks.mine"), symbol: "at", checked: mine },
+        { id: "dated", title: t("tasks.dated"), symbol: "calendar", checked: dated },
+      ],
+    },
+  ];
+  if (spaces.length)
+    items.push({
+      type: "menu",
+      title: t("library.space"),
+      subtitle: space ? titleOfSpace(space) : t("tasks.allSpaces"),
+      symbol: "square.stack",
+      single: true,
+      children: [
+        { id: "space:", title: t("tasks.allSpaces"), checked: !space },
+        ...spaces.map((item) => ({ id: "space:" + item.id, title: titleOfSpace(item), checked: item.id === workspaceId })),
+      ],
+    });
+  if (active.length) items.push({ type: "menu", title: "", inline: true, children: [{ id: "clear", title: t("search.clearFilters"), symbol: "xmark.circle" }] });
+  const name = t("filter.addFilter");
+  return {
+    title: active.length === 1 ? active[0]! : active.length ? `${name} · ${active.length}` : name,
+    label: active.length ? `${name}: ${active.join(", ")}` : name,
+    active: active.length > 0,
+    items,
+  };
+}
+
+function TaskGroupHeader({ id, title, icon, count, pageId, open }: Extract<Line, { kind: "group" }> & { open(pageId: string): void }) {
   const { scheme } = useAccountPresentation();
+  const byDate = !pageId;
   return (
     <Pressable
-      accessibilityRole="togglebutton"
-      accessibilityState={{ checked: selected }}
-      onPress={onPress}
-      style={[styles.filter, { borderColor: colors.separator[scheme], backgroundColor: (selected ? colors.fillSelected : colors.background)[scheme] }]}
+      accessibilityRole={pageId ? "link" : "header"}
+      accessibilityLabel={`${title}, ${count}`}
+      disabled={!pageId}
+      onPress={() => pageId && open(pageId)}
+      style={({ pressed }) => [styles.groupHeader, styles.groupGap, pressed && { opacity: 0.6 }]}
     >
-      <SettingsText>{label}</SettingsText>
+      {pageId && (
+        <View style={styles.groupIcon}>
+          {icon ? (
+            <Text style={styles.groupEmoji}>{icon}</Text>
+          ) : (
+            <NativeShellSymbol name="doc.text" color={colors.labelTertiary[scheme]} style={styles.groupSymbol} />
+          )}
+        </View>
+      )}
+      <Text
+        numberOfLines={1}
+        dynamicTypeRamp={byDate ? typography.sidebarSection.textStyle : typography.inspectorSection.textStyle}
+        style={[
+          byDate ? styles.dateHeading : styles.pageHeading,
+          { color: id === "date:overdue" ? colors.danger[scheme] : byDate ? colors.labelSecondary[scheme] : colors.labelPrimary[scheme] },
+        ]}
+      >
+        {title}
+      </Text>
+      <Text dynamicTypeRamp={typography.cardMeta.textStyle} style={[styles.groupCount, { color: colors.labelTertiary[scheme] }]}>
+        {count}
+      </Text>
     </Pressable>
   );
+}
+
+/** Where a row sits in its section: the section is one bordered box, its rows divided by hairlines. */
+export type RowPosition = "only" | "first" | "middle" | "last";
+
+export function rowPosition(index: number, count: number): RowPosition {
+  if (count <= 1) return "only";
+  if (index === 0) return "first";
+  return index === count - 1 ? "last" : "middle";
 }
 
 export function TaskLine({
@@ -344,6 +465,7 @@ export function TaskLine({
   overdue,
   showPage,
   selected,
+  position = "only",
   open,
   toggle,
 }: {
@@ -352,6 +474,7 @@ export function TaskLine({
   overdue: boolean;
   showPage: boolean;
   selected: boolean;
+  position?: RowPosition;
   open(): void;
   toggle(): void;
 }) {
@@ -364,16 +487,27 @@ export function TaskLine({
   const readOnly = row.readOnly && t(row.readOnly === "locked" ? "error.pageLocked" : "tasks.readOnly");
   const repeat = parseTaskRepeat(row.value.repeat);
   const repetition = repeat && taskRepeatLabel(repeat, locale);
+  const top = position === "only" || position === "first";
+  const bottom = position === "only" || position === "last";
+  const secondary: string = colors.labelSecondary[scheme];
+  type Meta = { key: string; text: string; color: string };
+  const meta = ([
+    date && { key: "date", text: date, color: overdue ? colors.danger[scheme] : secondary },
+    repetition && { key: "repeat", text: "↻ " + repetition, color: secondary },
+    mentionsMe && { key: "mine", text: "@ " + t("tasks.mine"), color: colors.tint[scheme] },
+    showPage && { key: "page", text: (pageIcon ? pageIcon + " " : "") + page, color: secondary },
+    readOnly && { key: "readOnly", text: readOnly, color: secondary },
+  ] as (Meta | false | "" | null | undefined)[]).filter((item): item is Meta => !!item);
   return (
     <View
       style={[
         styles.row,
-        {
-          borderColor: (selected ? colors.focusRing : colors.separator)[scheme],
-          backgroundColor: (selected ? colors.fillSelected : colors.background)[scheme],
-        },
+        top && styles.rowTop,
+        bottom && styles.rowBottom,
+        { borderColor: colors.separatorStrong[scheme], backgroundColor: (selected ? colors.fillSelected : colors.background)[scheme] },
       ]}
     >
+      {!top && <View style={[styles.divider, { backgroundColor: colors.separator[scheme] }]} />}
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${action}. ${title}`}
@@ -386,7 +520,7 @@ export function TaskLine({
       >
         <NativeShellSymbol
           name={checked ? "checkmark.square.fill" : "square"}
-          color={(readOnly ? colors.labelSecondary : colors.tint)[scheme]}
+          color={(readOnly ? colors.labelTertiary : colors.tint)[scheme]}
           style={styles.symbol}
         />
       </Pressable>
@@ -395,67 +529,70 @@ export function TaskLine({
         accessibilityLabel={[title, state, date ?? t("tasks.group.none"), page, readOnly].filter(Boolean).join(". ")}
         accessibilityHint={t("tasks.open")}
         onPress={open}
-        style={styles.link}
+        style={({ pressed }) => [styles.link, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
       >
         <Text
-          dynamicTypeRamp={typography.sidebarRow.textStyle}
-          style={{
-            color: (checked ? colors.labelSecondary : colors.labelPrimary)[scheme],
-            fontSize: typography.sidebarRow.size,
-            textDecorationLine: checked ? "line-through" : "none",
-          }}
+          numberOfLines={2}
+          dynamicTypeRamp={typography.cardBody.textStyle}
+          style={[
+            styles.title,
+            { color: (checked ? colors.labelDone : colors.labelPrimary)[scheme], textDecorationLine: checked ? "line-through" : "none" },
+          ]}
         >
           {title}
         </Text>
-        <View style={styles.metadata}>
-          {date && (
-            <Text dynamicTypeRamp="footnote" style={{ color: (overdue ? colors.danger : colors.labelSecondary)[scheme] }}>
-              {date}
-            </Text>
-          )}
-          {repetition && <SettingsText kind="detail">{repetition}</SettingsText>}
-          {mentionsMe && <SettingsText kind="detail">{t("tasks.mine")}</SettingsText>}
-          {showPage && (
-            <SettingsText kind="detail">
-              {pageIcon ? pageIcon + " " : ""}
-              {page}
-            </SettingsText>
-          )}
-          {readOnly && <SettingsText kind="detail">{readOnly}</SettingsText>}
-        </View>
+        {meta.length > 0 && (
+          <View style={styles.metadata}>
+            {meta.map((item) => (
+              <Text key={item.key} numberOfLines={1} dynamicTypeRamp={typography.cardMeta.textStyle} style={[styles.meta, { color: item.color }]}>
+                {item.text}
+              </Text>
+            ))}
+          </View>
+        )}
       </Pressable>
     </View>
   );
 }
 
+const rowRadius = radius.row;
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   keys: { height: 1, width: 1, position: "absolute" },
-  content: { width: "100%", maxWidth: 768, alignSelf: "center" },
-  header: { gap: space[2], marginBottom: space[2] },
-  filters: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[2] },
-  filter: {
-    minHeight: hitTarget.min,
-    paddingHorizontal: space[3],
-    paddingVertical: space[2],
-    justifyContent: "center",
-    borderWidth: 1,
-    borderRadius: radius.control,
+  content: { width: "100%", maxWidth: layout.document.maxWidth + 2 * layout.document.marginCompact, alignSelf: "center", paddingBottom: space[16] },
+  header: { gap: space[2], marginBottom: space[1] },
+  count: { fontSize: typography.cardMeta.size, lineHeight: typography.cardMeta.lineHeight },
+  note: { fontSize: typography.cardMeta.size, lineHeight: typography.cardMeta.lineHeight },
+  controls: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[2], marginTop: space[2] },
+  search: { flexGrow: 1, flexBasis: 240, alignSelf: "center" },
+  emptyGlyph: { width: 44, height: 44 },
+  groupHeader: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: space[2], paddingBottom: space[1] },
+  groupGap: { marginTop: space[5] },
+  groupIcon: { width: 20, alignItems: "center" },
+  groupEmoji: { fontSize: typography.inspectorSection.size },
+  groupSymbol: { width: 16, height: 16 },
+  pageHeading: { flexShrink: 1, fontSize: typography.inspectorSection.size, lineHeight: typography.inspectorSection.lineHeight, fontWeight: "600" },
+  dateHeading: {
+    flexShrink: 1,
+    fontSize: typography.sidebarSection.size,
+    lineHeight: typography.sidebarSection.lineHeight,
+    fontWeight: typography.sidebarSection.weight,
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
   },
-  search: {
-    fontSize: typography.sidebarRow.size,
-    minHeight: hitTarget.min,
-    borderRadius: radius.control,
-    borderWidth: 1,
-    paddingHorizontal: space[3],
-    paddingVertical: space[2],
-  },
-  section: { paddingTop: space[4], paddingBottom: space[2] },
-  group: { minHeight: hitTarget.min, flexDirection: "row", alignItems: "center", gap: space[2] },
-  row: { flexDirection: "row", borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.control, marginBottom: space[1] },
-  check: { width: hitTarget.min, height: hitTarget.min, alignItems: "center", justifyContent: "center" },
-  symbol: { width: 23, height: 23 },
-  indicator: { width: 16, height: 16 },
-  link: { flex: 1, minHeight: hitTarget.min, justifyContent: "center", paddingVertical: space[2], paddingRight: space[3], gap: space[1] },
-  metadata: { flexDirection: "row", flexWrap: "wrap", gap: space[2] },
+  groupCount: { fontSize: typography.cardMeta.size },
+  doneSection: { marginTop: space[8] },
+  doneHelp: { paddingBottom: space[2] },
+  indicator: { width: 14, height: 14 },
+  row: { flexDirection: "row", borderLeftWidth: StyleSheet.hairlineWidth, borderRightWidth: StyleSheet.hairlineWidth, overflow: "hidden" },
+  rowTop: { borderTopWidth: StyleSheet.hairlineWidth, borderTopLeftRadius: rowRadius, borderTopRightRadius: rowRadius },
+  rowBottom: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomLeftRadius: rowRadius, borderBottomRightRadius: rowRadius },
+  divider: { position: "absolute", top: 0, left: hitTarget.min, right: 0, height: StyleSheet.hairlineWidth },
+  check: { width: hitTarget.min, minHeight: hitTarget.min, alignItems: "center", justifyContent: "center", alignSelf: "flex-start" },
+  symbol: { width: 20, height: 20 },
+  link: { flex: 1, minHeight: hitTarget.min, justifyContent: "center", paddingVertical: space[2] + 2, paddingRight: space[3], gap: space[0.5] },
+  title: { fontSize: typography.cardBody.size, lineHeight: typography.cardBody.lineHeight },
+  metadata: { flexDirection: "row", flexWrap: "wrap", columnGap: space[3], rowGap: space[0.5] },
+  meta: { fontSize: typography.cardMeta.size, lineHeight: typography.cardMeta.lineHeight, flexShrink: 1 },
 });

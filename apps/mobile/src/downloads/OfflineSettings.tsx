@@ -4,6 +4,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsHeader } from "../account/preferences/SettingsHeader";
 import { SettingsButton, SettingsGroup, SettingsInput, SettingsSwitch, SettingsText, styles as controlStyles } from "../account/preferences/SettingsUI";
+import { PopUpButton } from "../../modules/controls";
+import { SettingsRow, SettingsSection } from "../design/SettingsList";
 import { colors, layout, space } from "../design/tokens";
 import { useDownloadQueue, useDownloadView } from "./context";
 import { emptyTotals, notDownloaded, type Pause, type Readiness, type Reason, type Selection } from "./model";
@@ -11,6 +13,12 @@ import { DownloadFailure } from "./wire";
 import type { DownloadQueue } from "./queue";
 
 const mib = 1024 * 1024;
+/** The storage limits offered: automatic, then common sizes, plus the current one if it is a custom size. */
+export function budgetOptions(current: number | null): (number | null)[] {
+  const sizes = [256, 512, 1024, 2048, 5120, 10240, 20480].map((size) => size * mib);
+  if (current !== null && !sizes.includes(current)) sizes.push(current);
+  return [null, ...sizes.sort((a, b) => a - b)];
+}
 const reasons = {
   storage: "mobileDownloads.storageFull",
   free_space: "mobileDownloads.freeSpace",
@@ -37,7 +45,6 @@ export function OfflineSettings({ goBack, controller }: { goBack: () => void; co
   const queue = controller ?? accountQueue;
   const view = useDownloadView(queue);
   const { t, scheme, locale } = useAccountPresentation();
-  const [budgetInput, setBudgetInput] = useState<string>();
   const [query, setQuery] = useState("");
   const [picking, setPicking] = useState(false);
   const [showCount, setShowCount] = useState(20);
@@ -133,35 +140,38 @@ export function OfflineSettings({ goBack, controller }: { goBack: () => void; co
     <SafeAreaView style={[styles.screen, { backgroundColor: colors.sidebarBackground[scheme] }]}>
       <SettingsHeader title={t("mobileDownloads.title")} goBack={goBack} />
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <SettingsGroup title={t("mobileDownloads.storage")}>
-          <SettingsText>{t("mobileDownloads.usage", { used: format(view.account.used), budget: format(view.budget) })}</SettingsText>
-          <SettingsInput
+        <SettingsSection
+          scheme={scheme}
+          header={t("mobileDownloads.storage")}
+          footer={
+            [
+              view.pinnedBytes > 0 && t("mobileDownloads.pinnedNeeds", { size: format(view.pinnedBytes) }),
+              view.paused && t(pauses[view.paused]),
+              view.error && t(reasons[view.error]),
+              error && t(error === "unsent" ? "mobileDownloads.unsent" : "mobileDownloads.saveError"),
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
+        >
+          <SettingsRow scheme={scheme} label={t("mobileDownloads.usage", { used: format(view.account.used), budget: format(view.budget) })} />
+          <SettingsRow
+            scheme={scheme}
             label={t("mobileDownloads.budget")}
-            value={budgetInput ?? String(Math.floor(view.budget / mib))}
-            keyboardType="number-pad"
-            editable={allowed}
-            onChangeText={setBudgetInput}
+            accessory={
+              <PopUpButton
+                label={t("mobileDownloads.budget")}
+                disabled={!allowed}
+                value={view.settings.budget === null ? "auto" : String(view.settings.budget)}
+                options={budgetOptions(view.settings.budget).map((bytes) => ({
+                  value: bytes === null ? "auto" : String(bytes),
+                  label: bytes === null ? t("mobileDownloads.automaticBudget") : format(bytes),
+                }))}
+                onChange={(value) => save(queue?.settings({ ...view.settings, budget: value === "auto" ? null : Number(value) }))}
+              />
+            }
           />
-          <View style={controlStyles.actions}>
-            <SettingsButton
-              label={t("common.save")}
-              disabled={!allowed || budgetInput === undefined || !/^\d{1,9}$/.test(budgetInput)}
-              onPress={() => {
-                save(queue?.settings({ ...view.settings, budget: Number(budgetInput) * mib }));
-                setBudgetInput(undefined);
-              }}
-            />
-            <SettingsButton
-              label={t("mobileDownloads.automaticBudget")}
-              disabled={!allowed || view.settings.budget === null}
-              onPress={() => save(queue?.settings({ ...view.settings, budget: null }))}
-            />
-          </View>
-          {view.pinnedBytes > 0 && <SettingsText kind="detail">{t("mobileDownloads.pinnedNeeds", { size: format(view.pinnedBytes) })}</SettingsText>}
-          {view.paused && <SettingsText kind="detail">{t(pauses[view.paused])}</SettingsText>}
-          {view.error && <SettingsText kind="detail">{t(reasons[view.error])}</SettingsText>}
-          {error && <SettingsText kind="detail">{t(error === "unsent" ? "mobileDownloads.unsent" : "mobileDownloads.saveError")}</SettingsText>}
-        </SettingsGroup>
+        </SettingsSection>
         <SettingsGroup title={t("mobileDownloads.preferences")}>
           <SettingsSwitch
             label={t("mobileDownloads.automatic")}
@@ -243,6 +253,6 @@ export function OfflineSettings({ goBack, controller }: { goBack: () => void; co
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[4], padding: space[5] },
+  content: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[6], padding: space[5], paddingBottom: space[16] },
   item: { gap: space[2] },
 });

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Image, StyleSheet, View } from "react-native";
+import { Image, StyleSheet, Text, View } from "react-native";
 import { nameSchema } from "../../reuse/account";
 import { connection, ConnectionError, type AccountIdentity } from "../../connection";
-import { colors, radius, space } from "../../design/tokens";
+import { colors, radius, space, typography } from "../../design/tokens";
 import { useAccountPresentation } from "../preferences/AccountProvider";
 import { SettingsButton, SettingsGroup, SettingsInput, SettingsText, styles as controlStyles } from "../preferences/SettingsUI";
 import { pickAvatar, profileApi, type Profile } from "./api";
@@ -97,19 +97,27 @@ export function ProfileSection({ identity, online, onProfile }: { identity: Acco
                 </View>
               )}
             </View>
-            <View style={controlStyles.actions}>
-              <SettingsButton
-                label={profile.avatarUrl ? t("account.changePhoto") : t("account.addPhoto")}
-                disabled={!canEdit}
-                onPress={() =>
-                  void mutate(async (signal) => {
-                    const file = await pickAvatar();
-                    return file && !signal.aborted ? api.uploadAvatar(file, signal) : undefined;
-                  })
-                }
-              />
-              {profile.avatarUrl && <SettingsButton label={t("common.remove")} disabled={!canEdit} onPress={() => void mutate(api.removeAvatar)} />}
+            <View style={styles.identity}>
+              <Text dynamicTypeRamp={typography.heading3.textStyle} style={[styles.name, { color: colors.labelPrimary[scheme] }]}>
+                {profile.name}
+              </Text>
+              <Text dynamicTypeRamp={typography.cardBody.textStyle} style={[styles.email, { color: colors.labelSecondary[scheme] }]}>
+                {profile.email}
+              </Text>
             </View>
+          </View>
+          <View style={controlStyles.actions}>
+            <SettingsButton
+              label={profile.avatarUrl ? t("account.changePhoto") : t("account.addPhoto")}
+              disabled={!canEdit}
+              onPress={() =>
+                void mutate(async (signal) => {
+                  const file = await pickAvatar();
+                  return file && !signal.aborted ? api.uploadAvatar(file, signal) : undefined;
+                })
+              }
+            />
+            {profile.avatarUrl && <SettingsButton label={t("common.remove")} disabled={!canEdit} onPress={() => void mutate(api.removeAvatar)} />}
           </View>
           <SettingsInput
             label={t("account.displayName")}
@@ -129,8 +137,6 @@ export function ProfileSection({ identity, online, onProfile }: { identity: Acco
               onPress={() => void mutate((signal) => api.saveName(name, signal))}
             />
           </View>
-          <SettingsText>{t("account.emailAddress")}</SettingsText>
-          <SettingsText kind="detail">{profile.email}</SettingsText>
         </>
       )}
       <SettingsText kind="detail">{t("mobileAccount.securitySettings")}</SettingsText>
@@ -152,4 +158,7 @@ const styles = StyleSheet.create({
   profileRow: { flexDirection: "row", flexWrap: "wrap", gap: space[3], alignItems: "center" },
   avatar: { width: space[16], height: space[16], borderRadius: radius.capsule, overflow: "hidden", alignItems: "center", justifyContent: "center" },
   image: { width: "100%", height: "100%" },
+  identity: { flex: 1, minWidth: 160, gap: space[0.5] },
+  name: { fontSize: typography.heading3.size, fontWeight: typography.heading3.weight },
+  email: { fontSize: typography.cardBody.size },
 });

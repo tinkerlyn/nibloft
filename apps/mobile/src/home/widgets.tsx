@@ -12,7 +12,7 @@ import { useShell } from "../shell/context";
 import { pageTitle } from "../sidebar/model";
 import type { SyncEngine } from "../sync";
 import type { PageFrame } from "../sync/types";
-import { TaskLine, taskLocator } from "../tasks/TasksView";
+import { TaskLine, rowPosition, taskLocator } from "../tasks/TasksView";
 import type { TaskRow } from "../tasks/model";
 import { taskToday } from "../tasks/replica";
 import { homeTasks, today as localToday, upcomingEvents, type UpcomingSource } from "./model";
@@ -199,10 +199,11 @@ export function TasksWidget({ engine, available, supported, offline, limit }: Ta
         <EmptyNote>{t("widget.tasksEmpty")}</EmptyNote>
       ) : (
         <View>
-          {shown.map((row) => (
+          {shown.map((row, index) => (
             <TaskLine
               key={row.id}
               row={row}
+              position={rowPosition(index, shown.length)}
               date={row.value.date ? formatMentionDate(row.value.date, now, locale, dateOrder) || undefined : undefined}
               overdue={!!row.value.date && row.value.date.slice(0, 10) < today}
               showPage

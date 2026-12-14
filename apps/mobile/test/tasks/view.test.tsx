@@ -1,6 +1,6 @@
 import { Children, isValidElement, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
-import { TaskLine, TasksView, taskLocator } from "../../src/tasks/TasksView";
+import { TaskLine, TasksView, emptyMessage, rowPosition, taskFilterMenu, taskLocator } from "../../src/tasks/TasksView";
 import { orderTaskRows, taskLists, type TaskRow } from "../../src/tasks/model";
 import { tIn } from "../../src/reuse/i18n";
 
@@ -15,11 +15,13 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol", NativeTaskKeys: "TaskKeys" }));
+vi.mock("../../modules/controls", () => ({ MenuButton: "MenuButton", SearchField: "SearchField", SegmentedControl: "SegmentedControl" }));
+vi.mock("../../src/design/feedback", () => ({ EmptyState: "EmptyState" }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPresentation: () => ({ scheme: "dark", locale: "en", t: (key: Parameters<typeof tIn>[1]) => tIn("en", key) }),
 }));
 vi.mock("../../src/account/preferences/runtime", () => ({ subscribeEmpty: () => () => undefined }));
-vi.mock("../../src/account/preferences/SettingsUI", () => ({ SettingsText: "SettingsText", SettingsButton: "SettingsButton", Choices: "Choices" }));
+vi.mock("../../src/account/preferences/SettingsUI", () => ({ SettingsText: "SettingsText" }));
 
 function row(index = 1): TaskRow {
   return {
@@ -104,4 +106,67 @@ it("uses page update time and task position without disturbing equally recent co
   const b = withOrder(101, 20, 1);
   const done = [row(3), row(2)].map((item) => ({ ...item, value: { ...item.value, checked: true } }));
   expect(orderTaskRows([a, c, b, ...done])).toEqual([b, c, a, ...done]);
+});
+
+const t = (key: Parameters<typeof tIn>[1], vars?: Parameters<typeof tIn>[2]) => tIn("en", key, vars);
+const spaces = [
+  { id: "personal", name: "", kind: "personal" },
+  { id: "bio", name: "Biology BSc", kind: "shared" },
+];
+const titleOfSpace = (space: (typeof spaces)[number]) => (space.kind === "personal" ? "Personal" : space.name);
+
+it("puts the web's filter chips into one Filter menu: two toggles, a space submenu and Clear filters", () => {
+  const idle = taskFilterMenu({ mine: false, dated: false, workspaceId: "", spaces, titleOfSpace, t });
+  expect(idle).toMatchObject({ title: "Filter", label: "Filter", active: false });
+  expect(idle.items).toEqual([
+    {
+      type: "menu",
+      title: "",
+      inline: true,
+      children: [
+        { id: "mine", title: "Mentioning me", symbol: "at", checked: false },
+        { id: "dated", title: "With a date", symbol: "calendar", checked: false },
+      ],
+    },
+    {
+      type: "menu",
+      title: "Space",
+      subtitle: "All spaces",
+      symbol: "square.stack",
+      single: true,
+      children: [
+        { id: "space:", title: "All spaces", checked: true },
+        { id: "space:personal", title: "Personal", checked: false },
+        { id: "space:bio", title: "Biology BSc", checked: false },
+      ],
+    },
+  ]);
+  const one = taskFilterMenu({ mine: true, dated: false, workspaceId: "", spaces, titleOfSpace, t });
+  expect(one).toMatchObject({ title: "Mentioning me", label: "Filter: Mentioning me", active: true });
+  expect(one.items.at(-1)).toEqual({ type: "menu", title: "", inline: true, children: [{ id: "clear", title: "Clear filters", symbol: "xmark.circle" }] });
+  const many = taskFilterMenu({ mine: true, dated: true, workspaceId: "bio", spaces, titleOfSpace, t });
+  expect(many).toMatchObject({ title: "Filter · 3", label: "Filter: Mentioning me, With a date, Biology BSc" });
+  expect(taskFilterMenu({ mine: false, dated: false, workspaceId: "", spaces: [], titleOfSpace, t }).items).toHaveLength(1);
+});
+
+it("draws each section as one box: rounded ends, hairlines between rows", () => {
+  expect([0].map((i) => rowPosition(i, 1))).toEqual(["only"]);
+  expect([0, 1, 2].map((i) => rowPosition(i, 3))).toEqual(["first", "middle", "last"]);
+  const styleOf = (position: "only" | "first" | "middle" | "last") => {
+    const element = TaskLine({ row: row(), overdue: false, showPage: false, selected: false, position, toggle: vi.fn(), open: vi.fn() });
+    const divider = Children.toArray((element.props as { children: ReactNode }).children).filter(
+      (child) => isValidElement(child) && child.type === "View",
+    );
+    return { style: Object.assign({}, ...(element.props as { style: object[] }).style.filter(Boolean)), dividers: divider.length };
+  };
+  expect(styleOf("only").style).toMatchObject({ borderTopWidth: 1, borderBottomWidth: 1, borderTopLeftRadius: 10, borderBottomLeftRadius: 10 });
+  expect(styleOf("only").dividers).toBe(0);
+  expect(styleOf("middle").style).not.toHaveProperty("borderTopWidth");
+  expect(styleOf("middle").dividers).toBe(1);
+  expect(styleOf("last").style).toMatchObject({ borderBottomWidth: 1 });
+});
+
+it("keeps the empty state's message from repeating its title", () => {
+  expect(emptyMessage(t("tasks.empty"), t("widget.tasksEmpty"))).toBe("The to-dos you write in your pages (type [] or /to-do) all show up here.");
+  expect(emptyMessage("Rien à faire.", "Nothing left to do.")).toBe("Rien à faire.");
 });

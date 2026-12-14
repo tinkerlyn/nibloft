@@ -12,6 +12,7 @@ const ui = vi.hoisted(() => ({
   discard: vi.fn(),
   retry: vi.fn(),
   mockSharing: vi.fn(),
+  share: vi.fn(),
   lookup: true,
   email: " GUEST@Example.TEST ",
   state: 0,
@@ -35,18 +36,22 @@ vi.mock("expo-crypto", () => ({ getRandomValues: vi.fn() }));
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: ui.announce },
   Alert: { alert: ui.alert },
-  KeyboardAvoidingView: "KeyboardAvoidingView",
-  Modal: "Modal",
   ScrollView: "ScrollView",
+  Share: { share: ui.share },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   Text: "Text",
   View: "View",
   useWindowDimensions: () => ({ fontScale: 1 }),
 }));
-vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView" }));
 vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: {} }));
+vi.mock("../../modules/shell", () => ({ copyShellLink: vi.fn() }));
+vi.mock("../../src/design/Sheet", () => ({ Sheet: "Sheet" }));
+vi.mock("../../src/design/SettingsList", () => ({ SettingsCell: "SettingsCell", SettingsRow: "SettingsRow", SettingsSection: "SettingsSection" }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
-  useAccountPreferences: () => ({ profile: { profile: { descriptor: { operations: { sharing: { emailLookup: ui.lookup } } } } } }),
+  useAccountPreferences: () => ({
+    account: { identity: { issuer: "https://notes.example.test" } },
+    profile: { profile: { descriptor: { operations: { sharing: { emailLookup: ui.lookup } } } } },
+  }),
   useAccountPresentation: () => ({ scheme: "light", locale: "en", dateOrder: null, t: tIn.bind(null, "en") }),
 }));
 vi.mock("../../src/account/preferences/SettingsUI", () => ({
@@ -56,11 +61,7 @@ vi.mock("../../src/account/preferences/SettingsUI", () => ({
   styles: {},
 }));
 vi.mock("../../src/connection", () => ({ connection: {} }));
-vi.mock("../../src/sharing/native", () => ({
-  SharingHost: "SharingHost",
-  SharingMenu: "SharingMenu",
-  SharingTitleBar: "SharingTitleBar",
-}));
+vi.mock("../../src/sharing/native", () => ({ SharingMenu: "SharingMenu" }));
 vi.mock("../../src/sharing/useSharing", () => ({ useSharing: ui.mockSharing }));
 
 type ElementProps = {
@@ -117,6 +118,9 @@ function render({ waiting, busy = false, lookup = true }: { waiting?: Partial<Sh
   return {
     button(label: string) {
       return result.find(({ type, props }) => type === "SettingsButton" && props.label === label)?.props;
+    },
+    row(label: string) {
+      return result.find(({ type, props }) => type === "SettingsRow" && props.label === label)?.props;
     },
     emailMenu() {
       const menu = result.find(({ type, props }) => type === "SharingMenu" && JSON.parse(props.configuration!).label === "Access");
@@ -200,4 +204,12 @@ it("offers the existing member roles for scoped email sharing and guest roles fo
       .emailMenu()
       .options.map(({ id }: { id: string }) => id),
   ).toEqual(["editor", "commenter", "viewer"]);
+});
+
+it("offers the page's link to copy or hand to the system share sheet", () => {
+  ui.share.mockResolvedValue({});
+  const view = render();
+  expect(view.row("Copy link")).toBeDefined();
+  view.row("Share…")?.onPress?.();
+  expect(ui.share).toHaveBeenCalledExactlyOnceWith({ url: `https://notes.example.test/page/${encodeURIComponent(pageId)}`, title: "Test page" });
 });

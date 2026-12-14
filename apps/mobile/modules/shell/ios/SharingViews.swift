@@ -1,88 +1,6 @@
 import ExpoModulesCore
 import UIKit
 
-final class SharingSheetHost: ExpoView {
-  let onClose = EventDispatcher()
-  var formHeight: CGFloat = 560 {
-    didSet { updateDetent() }
-  }
-
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: SharingSheetHost, _) in
-      view.updateDetent()
-    }
-  }
-
-  override var canBecomeFirstResponder: Bool { true }
-  override var keyCommands: [UIKeyCommand]? {
-    [
-      UIKeyCommand(input: ".", modifierFlags: .command, action: #selector(closeSheet)),
-      UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(closeSheet)),
-    ]
-  }
-
-  @objc private func closeSheet() { onClose([:]) }
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    guard window != nil else { return }
-    DispatchQueue.main.async { [weak self] in
-      guard let self, self.window != nil else { return }
-      self.becomeFirstResponder()
-      self.updateDetent()
-    }
-  }
-
-  private func updateDetent() {
-    var responder: UIResponder? = next
-    while let current = responder {
-      if let controller = current as? UIViewController, let sheet = controller.sheetPresentationController {
-        if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
-          sheet.detents = [.large()]
-          sheet.selectedDetentIdentifier = .large
-          sheet.prefersGrabberVisible = false
-        } else {
-          let form = UISheetPresentationController.Detent.Identifier("nibloftShare")
-          let height = formHeight
-          sheet.detents = [.custom(identifier: form) { min(height, $0.maximumDetentValue) }, .large()]
-          sheet.selectedDetentIdentifier = form
-          sheet.prefersGrabberVisible = true
-        }
-        return
-      }
-      responder = current.next
-    }
-  }
-}
-
-final class SharingTitleBar: ExpoView {
-  let onClose = EventDispatcher()
-  private let bar = UINavigationBar()
-  private let item = UINavigationItem()
-
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
-    item.largeTitleDisplayMode = .never
-    bar.setItems([item], animated: false)
-    addSubview(bar)
-  }
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    bar.frame = bounds
-  }
-
-  func configure(title: String?, close: String?) {
-    if let title { item.title = title }
-    if let close {
-      let button = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.onClose([:]) })
-      button.accessibilityLabel = close
-      item.rightBarButtonItem = button
-    }
-  }
-}
-
 private struct SharingMenuConfiguration: Decodable {
   struct Option: Decodable {
     let id: String
@@ -124,10 +42,11 @@ final class SharingMenuButton: ExpoView {
 
   func configure(_ json: String) {
     guard let c = try? JSONDecoder().decode(SharingMenuConfiguration.self, from: Data(json.utf8)) else { return }
-    var configuration = UIButton.Configuration.bordered()
+    // A pop-up button as Settings draws one: tinted text and the up-and-down chevron, no fill.
+    var configuration = UIButton.Configuration.plain()
     configuration.title = c.title
-    configuration.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1))
-    configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+    configuration.image = UIImage(systemName: "chevron.up.chevron.down", withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .small))
+    configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 4)
     configuration.imagePlacement = .trailing
     configuration.imagePadding = 6
     configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
@@ -138,11 +57,14 @@ final class SharingMenuButton: ExpoView {
     button.configuration = configuration
     button.accessibilityLabel = c.label
     button.isEnabled = !c.disabled
-    let options = c.options.map { option in
+    let action = { (option: SharingMenuConfiguration.Option) in
       UIAction(title: option.label, attributes: option.destructive == true ? .destructive : [], state: option.selected == true ? .on : .off) { [weak self] _ in
         self?.onPick(["id": option.id])
       }
     }
-    button.menu = UIMenu(children: options)
+    // Roles first; Remove access and Cancel invitation in their own section below a separator.
+    let choices = c.options.filter { $0.destructive != true }.map(action)
+    let destructive = c.options.filter { $0.destructive == true }.map(action)
+    button.menu = UIMenu(children: destructive.isEmpty ? choices : choices + [UIMenu(options: .displayInline, children: destructive)])
   }
 }

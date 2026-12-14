@@ -39,6 +39,7 @@ export function NotificationInbox() {
       {showInbox && identity && (
         <ReminderInbox
           account={identity}
+          heading={false}
           contentStyle={styles.content}
           open={(pageId) => {
             const destination = { pageId };
