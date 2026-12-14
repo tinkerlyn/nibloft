@@ -161,9 +161,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     more.addAction(UIAction { [weak self] _ in self?.callback?("prepare", nil) }, for: .menuActionTriggered)
     add.isPointerInteractionEnabled = true
     add.setImage(UIImage(systemName: "plus"), for: .normal)
-    add.addAction(UIAction { [weak self] _ in
-      self?.callback?(self?.row?.kind == "section" ? "spaceNew" : "new", nil)
-    }, for: .primaryActionTriggered)
+    add.showsMenuAsPrimaryAction = true
     editor.borderStyle = .none
     editor.returnKeyType = .done
     editor.delegate = self
@@ -276,7 +274,14 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     more.menu = commands.isEmpty ? nil : makeMenu(commands) { callback($0, nil) }
     more.accessibilityLabel = config.labels["options"].map { "\($0), \(row.title)" }
     more.accessibilityIdentifier = row.id + ":options"
-    add.accessibilityLabel = row.actions.first(where: { $0.id == "new" || $0.id == "spaceNew" })?.title
+    let create = row.actions.first { ($0.id == "new" || $0.id == "spaceNew") && $0.reason == nil }
+    add.accessibilityLabel = create?.title
+    add.menu = create.map { command in
+      UIMenu(children: config.createTypes.map { type in
+        let image = config.labels["symbol:" + type].flatMap { UIImage(systemName: $0) }
+        return UIAction(title: config.labels[type] ?? type, image: image) { _ in callback(command.id, type) }
+      })
+    }
     var voiceActions = row.actions.filter { $0.reason == nil && $0.id != "open" }
     if row.hasChildren, let label = config.labels[row.expanded ? "collapse" : "expand"] {
       voiceActions.insert(ShellAction(id: "toggle", title: label), at: 0)
@@ -392,7 +397,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
   var config: ShellConfiguration? {
     didSet {
       guard let config, isViewLoaded else { return }
-      if oldValue?.scheme != config.scheme || oldValue?.labels != config.labels || oldValue?.metrics != config.metrics || oldValue?.colors != config.colors {
+      if oldValue?.createTypes != config.createTypes || oldValue?.scheme != config.scheme || oldValue?.labels != config.labels || oldValue?.metrics != config.metrics || oldValue?.colors != config.colors {
         reconfigureVisible()
         if oldValue?.metrics != config.metrics { pinMeasurement = nil }
         view.setNeedsLayout()

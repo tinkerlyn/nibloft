@@ -4,7 +4,7 @@ import { AppState, findNodeHandle, View } from "react-native";
 import { browserAuth } from "../../modules/browser-auth";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { SettingsButton, SettingsGroup, styles } from "../account/preferences/SettingsUI";
+import { SettingsButton, styles } from "../account/preferences/SettingsUI";
 import { SettingsRow, SettingsSection } from "../design/SettingsList";
 import { profileApi } from "../account/profile/api";
 import { allowsCustomScheme, browserRedirect } from "../auth/authorization";

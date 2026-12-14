@@ -51,7 +51,7 @@ import { canReadShares, pageShareDestination, supportsSharing } from "../sharing
 import { SharingSheet } from "../sharing/SharingSheet";
 import { SpaceSettingsSheet } from "../spaces/SpaceSettingsSheet";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AccessibilityInfo, Alert, FlatList, Modal, Share, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { AccessibilityInfo, ActionSheetIOS, Alert, FlatList, Modal, Share, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -208,7 +208,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [sharingId, setSharingId] = useState<string>();
   const [spaceSettings, setSpaceSettings] = useState<{ id?: string }>();
   const [move, setMove] = useState<PageFrame>();
-  const [newPageAt, setNewPageAt] = useState<Placement>();
   const [query, setQuery] = useState("");
   const [scrollVersion, setScrollVersion] = useState<Record<PaneId, number>>({ main: 0, side: 0 });
   const [renameId, setRenameId] = useState<string>();
@@ -368,6 +367,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     () => (server?.descriptor.pageTypes.creatable ?? []).filter((id) => id === "document" || id === "notebook" || id === "whiteboard" || id === "file"),
     [server],
   );
+  // The files importer treats standalone PDFs as attachments.
+  const createTypes = types.filter((type) => type !== "file");
   function openSharing(frame: PageFrame) {
     const destination = pageShareDestination(frame.role, guest, sharing);
     if (destination === "private") setSharingId(frame.id);
@@ -832,7 +833,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     void replica.edits
       ?.create({ id, workspaceId: placement.workspaceId, parentId: placement.parentId, title: "", pageType: type, linkInParent: true })
       .then(() => {
-        setNewPageAt(undefined);
         ensureExpanded("space:" + placement.workspaceId);
         if (placement.parentId) ensureExpanded("page:" + placement.parentId);
         setPendingPage({ id, pane: focusedPane });
@@ -841,10 +841,27 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       .catch(editError);
   }
 
-  function beginCreate(placement?: Placement) {
-    if (!placement || !commands || guest || types.length === 0) return;
-    if (types.length === 1 && types[0] === "document") create(placement, "document");
-    else setNewPageAt(placement);
+  function beginCreate(placement: Placement, selection?: string) {
+    if (!commands || guest || !createTypes.length) return;
+    if (selection !== undefined) {
+      const type = createTypes.find((type) => type === selection);
+      if (type) create(placement, type);
+      return;
+    }
+    // Keyboard commands and accessibility actions have no button to anchor a menu to.
+    if (createTypes.length === 1) return create(placement, createTypes[0]!);
+    ActionSheetIOS.showActionSheetWithOptions(
+      {
+        title: t("page.new"),
+        options: [...createTypes.map((type) => config.labels[type]), t("common.cancel")],
+        cancelButtonIndex: createTypes.length,
+        userInterfaceStyle: scheme,
+      },
+      (index) => {
+        const type = createTypes[index];
+        if (type) create(placement, type);
+      },
+    );
   }
 
   function newCurrent() {
@@ -945,7 +962,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         return openImport(action, parent?.workspaceId ?? row.workspaceId, parent?.id);
       }
       if (action === "spaceSettings" && row.workspaceId) return setSpaceSettings({ id: row.workspaceId });
-      if (action === "spaceNew" && row.workspaceId) return beginCreate({ workspaceId: row.workspaceId, parentId: null });
+      if (action === "spaceNew" && row.workspaceId) return beginCreate({ workspaceId: row.workspaceId, parentId: null }, event.text);
       const source = row.target?.type === "page" ? catalog.pages.get(row.target.id) : undefined;
       if (!source) {
         if (action === "drop") Alert.alert(t("mobileSidebar.moveFailed"));
@@ -972,7 +989,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       } else if (action === "copy") {
         void copyShellLink(account.identity.issuer + "/page/" + encodeURIComponent(source.id));
       } else if (action === "new") {
-        beginCreate({ workspaceId: source.workspaceId, parentId: source.id });
+        beginCreate({ workspaceId: source.workspaceId, parentId: source.id }, event.text);
       } else if (action === "move") {
         setQuery("");
         setMove(source);
@@ -1189,6 +1206,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     layoutClass,
     sceneKey,
     workspaceCommands: nativeCommands(palette),
+    createTypes,
     title: targetTitle(selected),
     subtitle,
     symbol: pageRow?.pageType ? (pageTypeGlyph[pageRow.pageType as keyof typeof pageTypeGlyph]?.sfSymbol ?? pageTypeGlyph.unknown.sfSymbol) : "",
@@ -1612,7 +1630,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           ) : frame && target.locator?.block && hasDocumentBody(frame) ? (
             <SearchPassage key={JSON.stringify(target.locator)} engine={replica.engine} locator={target.locator} />
           ) : frame && hasDocumentBody(frame) ? (
-            <DocumentReader key={`body:${frame.id}`} pageId={frame.id} otherwise={unavailable} />
+            <DocumentReader key={`body:${frame.id}`} pageId={frame.id} pages={catalog.pages} otherwise={unavailable} />
           ) : (
             unavailable
           )}
@@ -1699,7 +1717,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.pageTitle, styles.inkTitle, { color: colors.labelPrimary[scheme] }]}>
           {targetTitle(target)}
         </Text>
-        {type === "file" ? <FileInkPage {...props} /> : <SurfaceInkPage board={type === "whiteboard"} {...props} />}
+        {type === "file" ? (
+          <FileInkPage {...props} />
+        ) : replica.pending.some((command) => command.type === "page.create" && command.target === frame.id) ? (
+          // The server assigns the first sheet or board when the queued creation is applied.
+          <Text style={[styles.message, foreground]}>
+            {t(replica.offline ? "notebook.offline" : type === "whiteboard" ? "whiteboard.loading" : "notebook.loading")}
+          </Text>
+        ) : (
+          <SurfaceInkPage board={type === "whiteboard"} {...props} />
+        )}
       </View>
     );
   }
@@ -1966,26 +1993,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             ListEmptyComponent={<Text style={foreground}>{t("page.moveNone")}</Text>}
           />
           {button(t("common.cancel"), () => setMove(undefined))}
-        </SafeAreaView>
-      </Modal>
-      <Modal visible={!!newPageAt} onRequestClose={() => setNewPageAt(undefined)} presentationStyle="formSheet" animationType="none">
-        <SafeAreaView style={[styles.dialog, { backgroundColor: colors.background[scheme] }]}>
-          <Text accessibilityRole="header" style={[styles.title, foreground]}>
-            {t("page.new")}
-          </Text>
-          {types.map((type) => (
-            <View key={type}>
-              {button(
-                config.labels[type],
-                () => {
-                  if (newPageAt && (type === "document" || type === "notebook" || type === "whiteboard")) create(newPageAt, type);
-                },
-                type === "file",
-              )}
-              {type === "file" && <Text style={foreground}>{t("mobileSidebar.commandUnavailable")}</Text>}
-            </View>
-          ))}
-          {button(t("common.cancel"), () => setNewPageAt(undefined))}
         </SafeAreaView>
       </Modal>
     </ShellContext.Provider>

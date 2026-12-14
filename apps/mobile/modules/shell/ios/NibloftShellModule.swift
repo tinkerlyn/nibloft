@@ -173,6 +173,7 @@ struct ShellConfiguration: Decodable, Equatable {
   let layoutClass: String
   let sceneKey: String
   let workspaceCommands: [WorkspaceCommand]
+  let createTypes: [String]
   let toolbarGroups: [ShellToolbarGroup]
   let title: String
   let subtitle: String

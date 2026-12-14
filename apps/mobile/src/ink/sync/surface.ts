@@ -160,15 +160,18 @@ export class SurfaceInkSync {
     private readonly now: () => number = Date.now,
   ) {}
 
-  subscribe(listener: () => void) {
+  subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
-  }
+  };
 
   getSnapshot = () => this.snapshot;
 
   load() {
-    this.loading ??= this.readLocal();
+    this.loading ??= this.readLocal().catch((error: unknown) => {
+      this.loading = undefined;
+      throw error;
+    });
     return this.loading;
   }
 

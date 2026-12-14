@@ -198,10 +198,10 @@ struct InkPaletteState: Codable, Equatable {
     }
     let fitting = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
     if edge == .bottom {
-      let width = min(container.width - 2 * Self.inset - 44, fitting.width + 28)
+      let width = min(max(0, container.width - 2 * Self.inset - 44), fitting.width + 28)
       return CGRect(x: container.midX - width / 2, y: container.maxY - Self.inset - Self.thickness, width: width, height: Self.thickness)
     }
-    let height = min(container.height - 2 * Self.inset - 44, fitting.height + 28)
+    let height = min(max(0, container.height - 2 * Self.inset - 44), fitting.height + 28)
     let x = edge == .leading ? container.minX + Self.inset : container.maxX - Self.inset - Self.thickness
     return CGRect(x: x, y: container.midY - height / 2, width: Self.thickness, height: height)
   }

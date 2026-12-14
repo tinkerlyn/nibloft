@@ -17,6 +17,8 @@ export type Reader = {
   locale: Parameters<typeof formatMentionDate>[2];
   dateOrder?: Parameters<typeof formatMentionDate>[3];
   pageId: string;
+  /** Current account catalog. The downloaded document can predate a rename. */
+  pages?: ReadonlyMap<string, { title: string }>;
   /** Opens another page of this account, in the same pane. Absent where no shell can navigate. */
   openPage?: (pageId: string) => void;
   /** File paths of the downloaded images of this page, by attachment ID; null when known missing. */
@@ -101,7 +103,7 @@ function spanText(span: Span, reader: Reader, key: number, inherited: Inherited)
           onPress={pageId && reader.openPage ? () => reader.openPage!(pageId) : undefined}
           style={[styles.page, { textDecorationColor: colors.separatorStrong[scheme] }]}
         >
-          {span.title || reader.t("common.untitled")}
+          {(pageId && reader.pages?.get(pageId)?.title.trim()) || span.title.trim() || reader.t("common.untitled")}
         </Text>
       );
     }

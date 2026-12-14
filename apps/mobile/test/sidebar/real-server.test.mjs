@@ -430,3 +430,38 @@ it("keeps a moved subtree together while a cross-space command is offline", asyn
   expect(await engine.sync()).toEqual({ phase: "idle" });
   check(await engine.readPageTree());
 }, 20_000);
+
+it("creates linked ink subpages offline and gets their empty scopes after replay", async () => {
+  const { owner, open } = await fixture();
+  ok(await owner.put("/api/admin/settings", { pageTypes: { notebook: true, whiteboard: true } }));
+  const workspaceId = await owner.personalWorkspace();
+  const parentId = await owner.createPage(workspaceId, "Contents");
+  const { engine, disconnect, reconnect } = await open(owner);
+  const edits = new SidebarEdits(engine);
+  const pages = [
+    { id: randomUUID(), pageType: "notebook", kind: "sheet" },
+    { id: randomUUID(), pageType: "whiteboard", kind: "board" },
+  ];
+  disconnect();
+  for (const { id, pageType } of pages) {
+    await edits.create({ id, workspaceId, parentId, title: "", pageType, linkInParent: true });
+  }
+  const catalog = indexCatalog(await engine.readPageTree());
+  const pending = await engine.readPendingPageCommands();
+  for (const { id, pageType } of pages) {
+    expect(catalog.pages.get(id)).toMatchObject({ pageType, parentId, title: "" });
+    expect(pending).toContainEqual(expect.objectContaining({ type: "page.create", target: id }));
+    expect((await owner.get(`/api/pages/${id}/surface`)).statusCode).toBe(404);
+  }
+
+  reconnect();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await engine.readPendingPageCommands()).toEqual([]);
+  const parent = ok(await owner.get(`/api/pages/${parentId}/content`));
+  for (const { id, kind } of pages) {
+    expect(ok(await owner.get(`/api/pages/${id}/surface`)).scopes).toMatchObject([{ kind, itemCount: 0 }]);
+    expect(parent.content.content.flatMap((block) => block.content ?? [])).toContainEqual(
+      expect.objectContaining({ type: "pageLink", attrs: expect.objectContaining({ pageId: id, title: "" }) }),
+    );
+  }
+}, 30_000);

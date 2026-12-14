@@ -170,3 +170,22 @@ it("draws colours from the tokens in light and dark", () => {
   expect(colourOf("light")).toBe("#d44c47");
   expect(colourOf("dark")).toBe("#df5452");
 });
+
+it("resolves subpage links against the live catalog even when the downloaded blocks stay cached", () => {
+  const blocks = readBlocks({
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: ids.page, title: "" } }] },
+      { type: "paragraph", content: [{ type: "pageMention", attrs: { pageId: ids.page, title: "Stored" } }] },
+    ],
+  });
+  const links = (title?: string) => {
+    const pages = title === undefined ? new Map() : new Map([[ids.page, { title }]]);
+    const { tree } = render(blocks, { pages });
+    return all(tree, (host) => host.props.accessibilityRole === "link").map((link) => text([link]));
+  };
+  expect(links("[HU] Digitális kalauz")).toEqual(["[HU] Digitális kalauz", "[HU] Digitális kalauz"]);
+  expect(links("Renamed")).toEqual(["Renamed", "Renamed"]);
+  expect(links(" ")).toEqual(["Untitled", "Stored"]);
+  expect(links()).toEqual(["Untitled", "Stored"]);
+});

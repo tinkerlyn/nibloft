@@ -15,7 +15,7 @@ import { readerState } from "./state";
 export const FIRST_BATCH = 40;
 export const NEXT_BATCH = 80;
 
-type Props = { pageId: string; otherwise: ReactNode };
+type Props = { pageId: string; pages: Reader["pages"]; otherwise: ReactNode };
 
 /**
  * The body of a Document page, read-only, from this iPad's downloaded copy.
@@ -24,7 +24,7 @@ type Props = { pageId: string; otherwise: ReactNode };
  * downloads are on. While the first copy downloads the reader shows progress; with no copy it shows `otherwise`, the
  * shell's "not downloaded" or "not available" message.
  */
-export function DocumentReader({ pageId, otherwise }: Props) {
+export function DocumentReader({ pageId, pages, otherwise }: Props) {
   const queue = useDownloadQueue();
   const view = useDownloadView(queue);
   const readiness = usePageReadiness(pageId);
@@ -72,11 +72,12 @@ export function DocumentReader({ pageId, otherwise }: Props) {
       locale: presentation.locale,
       dateOrder: presentation.dateOrder,
       pageId,
+      pages,
       openPage: shell ? (id: string) => shell.open({ type: "page", id }) : undefined,
       images: images?.pageId === pageId ? images.paths : new Map(),
       plugins,
     }),
-    [presentation, pageId, shell, images, plugins],
+    [presentation, pageId, pages, shell, images, plugins],
   );
 
   const state = readerState({ queue: !!queue, document, readiness, automatic: view.settings.automatic });

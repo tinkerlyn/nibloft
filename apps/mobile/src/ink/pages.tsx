@@ -144,10 +144,6 @@ function SurfaceBody({ engine, board, scheme, t }: PageProps & { engine: Surface
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const sync = useCallback(() => engine.sync(), [engine]);
   const [state, syncNow] = useSyncLoop(sync);
-  const [loaded, setLoaded] = useState(false);
-  useEffect(() => {
-    void engine.load().then(() => setLoaded(true));
-  }, [engine]);
   const scopes = useMemo(() => snapshot.scopes.filter((scope) => scope.kind === (board ? "board" : "sheet")), [snapshot.scopes, board]);
   const [sheetId, setSheetId] = useState<string>();
   const index = Math.max(
@@ -173,7 +169,7 @@ function SurfaceBody({ engine, board, scheme, t }: PageProps & { engine: Surface
   );
 
   if (!scope) {
-    if (!loaded || (!snapshot.manifest && !state.offline && !state.error))
+    if (!snapshot.manifest && !state.offline && !state.error)
       return <Centered scheme={scheme}>{t(board ? "whiteboard.loading" : "notebook.loading")}</Centered>;
     return <Centered scheme={scheme}>{state.error ?? t(board ? "whiteboard.missing" : "notebook.offline")}</Centered>;
   }
