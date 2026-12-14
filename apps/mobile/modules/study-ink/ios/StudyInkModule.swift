@@ -26,9 +26,9 @@ public final class StudyInkModule: Module {
       #endif
     }
 
-    AsyncFunction("runNativeChecks") { () -> String in
-      try MainActor.assumeIsolated { try StudyInkChecks.run() }
-    }.runOnQueue(.main)
+    AsyncFunction("runNativeChecks") { () async throws -> String in
+      try await StudyInkChecks.run()
+    }
 
     AsyncFunction("writeCheckResult") { (json: String) in
       let url = FileManager.default.temporaryDirectory.appendingPathComponent("nibloft-ink-check.json")
@@ -50,6 +50,8 @@ public final class StudyInkModule: Module {
       Prop("page", 0) { (view: StudyPDFView, value: Int) in view.select(value) }
       Prop("navigating", false) { (view: StudyPDFView, value: Bool) in view.navigating = value }
       Prop("scriptIndex") { (view: StudyPDFView, value: Int?) in view.setScript(value) }
+      Prop("palette") { (view: StudyPDFView, value: String?) in view.setPalette(value) }
+      Prop("dark", false) { (view: StudyPDFView, value: Bool) in view.dark = value }
     }
 
     View(StudySurfaceView.self) {
@@ -60,6 +62,9 @@ public final class StudyInkModule: Module {
       Prop("board", false) { (view: StudySurfaceView, value: Bool) in view.isBoard = value }
       Prop("navigating", false) { (view: StudySurfaceView, value: Bool) in view.navigating = value }
       Prop("scriptIndex") { (view: StudySurfaceView, value: Int?) in view.setScript(value) }
+      Prop("palette") { (view: StudySurfaceView, value: String?) in view.setPalette(value) }
+      Prop("dark", false) { (view: StudySurfaceView, value: Bool) in view.dark = value }
+      Prop("sheet") { (view: StudySurfaceView, value: String?) in view.setSheet(value) }
     }
   }
 }

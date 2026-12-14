@@ -16,20 +16,77 @@ import PencilKit
   private var ready = false
   private var scriptIndex: Int?
   private var submittedIndex: Int?
+  let palette = InkPaletteView()
+  private(set) var paletteConfig: InkPaletteConfig?
+  /// Inverse edits of this view's own gestures, newest last. Undo replays one as a new commit.
+  private var undoStack = [[InkEdit]]()
+  private var redoStack = [[InkEdit]]()
 
   var canvases: [InkCanvas] { [] }
   var scriptCanvas: InkCanvas? { canvases.first }
   var toolState = InkToolState() {
-    didSet { for canvas in canvases { canvas.currentTool = toolState } }
+    didSet { for canvas in canvases { canvas.currentTool = toolState }; toolChanged() }
   }
   var navigating = false {
-    didSet { for canvas in canvases { canvas.isDrawingEnabled = !navigating } }
+    didSet { updateDrawing() }
+  }
+  var readOnly = false {
+    didSet { updateDrawing() }
+  }
+  /// The app's appearance (it can differ from the system's).
+  var dark = false {
+    didSet { if oldValue != dark { palette.dark = dark; appearanceChanged() } }
   }
 
+  func paletteConfigured() {}
+  func updateDrawing() { for canvas in canvases { canvas.isDrawingEnabled = !navigating && !readOnly } }
+  func toolChanged() {}
+  func appearanceChanged() {}
+
   func setTool(_ json: String?) {
+    guard paletteConfig == nil else { return }
     guard let json else { toolState = InkToolState(); return }
     do { toolState = try JSONDecoder().decode(InkToolState.self, from: Data(json.utf8)) }
     catch { report(error) }
+  }
+
+  func setPalette(_ json: String?) {
+    guard let json else {
+      paletteConfig = nil
+      palette.removeFromSuperview()
+      return
+    }
+    do {
+      let config = try JSONDecoder().decode(InkPaletteConfig.self, from: Data(json.utf8))
+      guard config != paletteConfig else { return }
+      paletteConfig = config
+      if palette.superview == nil {
+        addSubview(palette)
+        palette.onChange = { [weak self] state in
+          guard let self, let config = self.paletteConfig else { return }
+          self.toolState = state.tool(file: config.isFile)
+        }
+        palette.onUndo = { [weak self] in self?.undo() }
+        palette.onRedo = { [weak self] in self?.redo() }
+        palette.onLayoutChange = { [weak self] in self?.layoutPalette() }
+      }
+      palette.dark = dark
+      palette.configure(config)
+      paletteConfigured()
+      readOnly = !config.editable
+      layoutPalette()
+    } catch { report(error) }
+  }
+
+  func layoutPalette() {
+    guard palette.superview === self else { return }
+    palette.frame = palette.preferredFrame(in: bounds.inset(by: safeAreaInsets))
+    bringSubviewToFront(palette)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    layoutPalette()
   }
 
   func setUpdate(_ json: String?) {
@@ -65,7 +122,7 @@ import PencilKit
 
   func bind(_ canvas: InkCanvas) {
     canvas.currentTool = toolState
-    canvas.isDrawingEnabled = !navigating
+    canvas.isDrawingEnabled = !navigating && !readOnly
     canvas.onError = { [weak self] in self?.report($0) }
     canvas.onIdle = { [weak self] in self?.applyPending() }
     canvas.onEdit = { [weak self] commit in
@@ -76,12 +133,61 @@ import PencilKit
           edit.replace.map(changedIDs.contains) == true || edit.items.contains { changedIDs.contains($0.id) }
         }
       }) { throw InkFailure("Ink changed while erasing. Retry on the latest drawing.") }
-      let next = try applyInkEdits(commit.edits, to: self.items)
-      let encoded = try JSONEncoder().encode(commit)
-      self.items = next
-      self.events?.onCommit(["json": String(decoding: encoded, as: UTF8.self)])
+      try self.emit(commit, record: { self.undoStack.append($0); self.redoStack.removeAll() })
       self.didCommit()
     }
+  }
+
+  /// Applies a commit to the view's items, reports it to JavaScript and records its inverse.
+  private func emit(_ commit: InkCommit, record: ([InkEdit]) -> Void) throws {
+    let before = items
+    let next = try applyInkEdits(commit.edits, to: items)
+    let encoded = try JSONEncoder().encode(commit)
+    items = next
+    events?.onCommit(["json": String(decoding: encoded, as: UTF8.self)])
+    record(Self.inverse(commit.edits, before: before))
+    palette.canUndo = !undoStack.isEmpty
+    palette.canRedo = !redoStack.isEmpty
+  }
+
+  /// Edits that take `edits` back. A removed stroke comes back under a new ID (a surface item ID is never reused),
+  /// except a File annotation that an edit changed in place, which keeps its ID.
+  static func inverse(_ edits: [InkEdit], before: [InkItem]) -> [InkEdit] {
+    let originals = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var groups = [[InkEdit]]()
+    for edit in edits {
+      guard let replaced = edit.replace, var original = originals[replaced] else {
+        groups.append(edit.items.map { InkEdit(replace: $0.id, items: []) })
+        continue
+      }
+      if !edit.items.contains(where: { $0.id == replaced }) { original.id = InkItem.newID() }
+      if let first = edit.items.first {
+        groups.append([InkEdit(replace: first.id, items: [original])] + edit.items.dropFirst().map { InkEdit(replace: $0.id, items: []) })
+      } else {
+        groups.append([InkEdit(items: [original])])
+      }
+    }
+    return groups.reversed().flatMap { $0 }
+  }
+
+  func undo() { step(back: true) }
+  func redo() { step(back: false) }
+
+  private func step(back: Bool) {
+    guard !canvases.contains(where: \.busy), !readOnly, let edits = (back ? undoStack : redoStack).last else { return }
+    if back { undoStack.removeLast() } else { redoStack.removeLast() }
+    let present = Set(items.map(\.id))
+    guard edits.allSatisfy({ $0.replace.map(present.contains) ?? true }) else {
+      palette.canUndo = !undoStack.isEmpty
+      palette.canRedo = !redoStack.isEmpty
+      report(InkFailure(palette.label("undoDropped")))
+      return
+    }
+    do {
+      let commit = InkCommit(endedAtMs: InkCanvas.clockMs(), kind: .undo, edits: edits)
+      try emit(commit, record: { inverse in if back { redoStack.append(inverse) } else { undoStack.append(inverse) } })
+      refresh()
+    } catch { report(error) }
   }
 
   func refresh() {}
@@ -176,8 +282,10 @@ import PencilKit
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    pdfView.backgroundColor = dark ? UIColor(white: 0.16, alpha: 1) : UIColor(white: 0.88, alpha: 1)
     let changed = pdfView.bounds.size != bounds.size
     pdfView.frame = bounds
+    layoutPalette()
     if pdfView.document == nil { setPDF(nil) }
     if (changed || needsFit), !bounds.isEmpty {
       pdfView.layoutIfNeeded()
@@ -197,6 +305,7 @@ import PencilKit
     let overlay = PDFInkOverlay(page: page)
     active[page] = overlay
     bind(overlay.canvas)
+    overlay.canvas.currentTool = toolState
     overlay.canvas.onLayout = { [weak self, weak page] in if let page { self?.sync(page, force: false) } }
     return overlay
   }
@@ -211,6 +320,20 @@ import PencilKit
   }
 
   override func refresh() { for page in active.keys { sync(page, force: true) } }
+
+  override func appearanceChanged() { setNeedsLayout() }
+
+  /// A File page scrolls through its pages; the prototype shows one page at a time.
+  override func paletteConfigured() {
+    guard pdfView.displayMode != .singlePageContinuous else { return }
+    pdfView.displayMode = .singlePageContinuous
+    pdfView.displayDirection = .vertical
+    needsFit = true
+    setNeedsLayout()
+  }
+
+  /// PDFKit scrolls with fingers whenever a finger does not draw.
+  override func toolChanged() { layoutPalette() }
 
   override func didCommit() {
     guard let document = pdfView.document else { return }
@@ -231,6 +354,7 @@ import PencilKit
     do {
       let pageItems = itemsOnPage(index)
       overlay.projectFile(pageItems, space: space)
+      overlay.canvas.toolScale = space.pageWidth / max(1, page.bounds(for: .cropBox).width)
       try overlay.canvas.project(pageItems, space: .pdf(page: index, space: space))
       spaces[page] = space
       if index == selectedPage { markReady() }
@@ -307,6 +431,50 @@ import PencilKit
   }
 }
 
+
+/// A Notebook sheet's paper (docs/SURFACE_SYNC.md "Scopes"), as apps/web/src/surface/notebook/paper.ts draws it.
+struct SheetPaper: Decodable, Equatable {
+  var kind = "ruled"
+  var spacing: Double?
+  var margin: Double?
+  var color: String?
+  var height: Double = 1414.2
+
+  private enum CodingKeys: String, CodingKey { case kind, spacing, margin, color, height }
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? "blank"
+    spacing = try? container.decodeIfPresent(Double.self, forKey: .spacing)
+    margin = try? container.decodeIfPresent(Double.self, forKey: .margin)
+    color = try? container.decodeIfPresent(String.self, forKey: .color)
+    height = (try? container.decodeIfPresent(Double.self, forKey: .height)) ?? 1414.2
+  }
+
+  static let defaultSpacing = ["ruled": 33.33, "grid": 23.81, "dotted": 23.81]
+
+  /// `paperGeometry` of the web: rows and columns in sheet units, whether they are dots, and a ruled margin.
+  func geometry(width: Double = 1000) -> (rows: [Double], columns: [Double], dots: Bool, margin: Double?) {
+    guard let fallback = Self.defaultSpacing[kind] else { return ([], [], false, nil) }
+    let gap = min(500, max(5, spacing.flatMap { $0.isFinite ? $0 : nil } ?? fallback))
+    if kind == "ruled" {
+      let rows = Array(stride(from: gap * 3, through: height - gap + 1e-6, by: gap))
+      let rule = margin.flatMap { $0 > 0 && $0 < width ? $0 : nil }
+      return (rows, [], false, rule)
+    }
+    func along(_ length: Double) -> [Double] {
+      let remainder = length.truncatingRemainder(dividingBy: gap) / 2
+      let start = remainder == 0 ? gap : remainder
+      return Array(stride(from: start, to: length - 1e-6, by: gap)).filter { $0 > 1e-6 }
+    }
+    return (along(height), along(width), kind == "dotted", nil)
+  }
+}
+
+/// Notebook (one sheet, fitted to the width) and Whiteboard (an endless board). Fingers move and zoom: one finger
+/// when fingers do not draw, two when they do; pinch always.
 @MainActor final class StudySurfaceView: StudyInkView, UIGestureRecognizerDelegate, StudyInkEvents {
   let onCommit = EventDispatcher()
   let onInkError = EventDispatcher()
@@ -316,56 +484,118 @@ import PencilKit
   private var lastBounds = CGRect.zero
   private var zoom: CGFloat = 1
   private var pan = CGPoint.zero
+  private var gestureStart: (zoom: CGFloat, pan: CGPoint, focus: CGPoint)?
+  private var portableVisible = true
+  private let panRecognizer = UIPanGestureRecognizer()
+  private let pinchRecognizer = UIPinchGestureRecognizer()
+  private var scale: CGFloat = 1
+  private var origin = CGPoint.zero
   var isBoard = false {
-    didSet { if oldValue != isBoard { setNeedsLayout(); lastBounds = .zero } }
+    didSet { if oldValue != isBoard { zoom = 1; pan = .zero; lastBounds = .zero; setNeedsLayout() } }
+  }
+  var sheet = SheetPaper() {
+    didSet { if oldValue != sheet { lastBounds = .zero; setNeedsLayout() } }
   }
   override var canvases: [InkCanvas] { [canvas] }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
-    backgroundColor = UIColor(white: 0.9, alpha: 1)
+    backgroundColor = .clear
     clipsToBounds = true
     addSubview(paper)
     addSubview(canvas)
     canvas.rendersPortableInk = true
     canvas.onPortableVisibility = { [weak self] visible in
-      self?.paper.showsInk = visible
-      self?.paper.setNeedsDisplay()
+      guard let self else { return }
+      self.portableVisible = visible
+      self.paper.showsInk = visible || self.gestureStart != nil
+      self.paper.setNeedsDisplay()
     }
     bind(canvas)
-    let pan = UIPanGestureRecognizer(target: self, action: #selector(panCamera(_:)))
-    pan.delegate = self
-    addGestureRecognizer(pan)
-    let pinch = UIPinchGestureRecognizer(target: self, action: #selector(magnify(_:)))
-    pinch.delegate = self
-    addGestureRecognizer(pinch)
+    for recognizer in [panRecognizer as UIGestureRecognizer, pinchRecognizer] {
+      recognizer.delegate = self
+      recognizer.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
+      addGestureRecognizer(recognizer)
+    }
+    panRecognizer.addTarget(self, action: #selector(moved(_:)))
+    pinchRecognizer.addTarget(self, action: #selector(moved(_:)))
+    panRecognizer.maximumNumberOfTouches = 2
+    toolChanged()
+  }
+
+  func setSheet(_ json: String?) {
+    guard let json, let data = json.data(using: .utf8) else { return }
+    do { sheet = try JSONDecoder().decode(SheetPaper.self, from: data) } catch { report(error) }
+  }
+
+  override func toolChanged() {
+    panRecognizer.minimumNumberOfTouches = navigating || !canvas.fingerDraws ? 1 : 2
+  }
+
+  override var navigating: Bool {
+    didSet { toolChanged() }
+  }
+
+  override func appearanceChanged() {
+    canvas.dark = isBoard && dark
+    paper.dark = dark
+    paper.board = isBoard
+    refresh()
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     guard bounds != lastBounds, !bounds.isEmpty, !canvas.busy else { return }
     lastBounds = bounds
-    if isBoard { canvas.frame = bounds }
-    else {
-      let width = min(bounds.width, bounds.height * 1000 / 1414.2)
-      let height = width * 1414.2 / 1000
-      canvas.frame = CGRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
-    }
-    paper.frame = canvas.frame
+    place()
     refresh()
     markReady()
   }
 
+  private var fit: CGFloat { max(min(bounds.width - 32, 960), 100) / 1000 }
+
+  /// Keeps the camera in range: a sheet stays on screen, a board within the web's zoom range (0.1–8).
+  private func clamp() {
+    if isBoard {
+      zoom = min(8, max(0.1, zoom))
+      return
+    }
+    zoom = min(4, max(1, zoom))
+    let width = 1000 * fit * zoom, height = sheet.height * fit * zoom
+    let spareX = max(0, width - (bounds.width - 32)) / 2
+    pan.x = min(spareX, max(-spareX, pan.x))
+    pan.y = min(0, max(min(0, bounds.height - 32 - height), pan.y))
+  }
+
+  /// Lays out the camera: screen = world × scale + origin, in canvas coordinates.
+  private func place() {
+    clamp()
+    if isBoard {
+      scale = zoom
+      canvas.frame = bounds
+      origin = CGPoint(x: bounds.midX + pan.x, y: bounds.midY + pan.y)
+      paper.frame = bounds
+    } else {
+      scale = fit * zoom
+      let width = 1000 * scale, height = sheet.height * scale
+      canvas.frame = CGRect(x: bounds.midX - width / 2 + pan.x, y: 16 + pan.y, width: width, height: height)
+      origin = .zero
+      paper.frame = canvas.frame
+    }
+    paper.board = isBoard
+    paper.sheet = sheet
+    paper.origin = origin
+    paper.worldScale = scale
+    paper.setNeedsDisplay()
+    canvas.toolScale = scale
+  }
+
   override func refresh() {
     guard !canvas.bounds.isEmpty else { return }
-    let scale = isBoard ? 0.6 * zoom : canvas.bounds.width / 1000
-    let origin = isBoard ? CGPoint(x: canvas.bounds.midX + pan.x, y: canvas.bounds.midY + pan.y) : .zero
-    paper.isBoard = isBoard
-    paper.origin = origin
-    paper.spacing = isBoard ? 50 * scale : 33.33 * scale
-    paper.worldScale = scale
+    canvas.dark = isBoard && dark
+    paper.dark = dark
     updatePaper()
-    do { try canvas.project(items, space: .surface(scale: scale, origin: origin)) }
+    do { try canvas.project(items, space: .surface(scale: scale, origin: origin, dark: isBoard && dark)) }
     catch { report(error) }
   }
 
@@ -377,75 +607,141 @@ import PencilKit
   }
 
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-    isBoard && navigating && !canvas.busy
+    guard gestureRecognizer === panRecognizer || gestureRecognizer === pinchRecognizer else { return true }
+    // A second finger turns a finger stroke that just started into a move: drop the stroke.
+    if canvas.busy {
+      guard canvas.fingerDraws, gestureRecognizer.numberOfTouches >= 2 else { return false }
+      canvas.drawingGestureRecognizer.isEnabled = false
+      canvas.drawingGestureRecognizer.isEnabled = true
+    }
+    return true
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-    navigating && other.view === self
+    (gestureRecognizer === panRecognizer && other === pinchRecognizer) || (gestureRecognizer === pinchRecognizer && other === panRecognizer)
   }
 
-  @objc private func panCamera(_ recognizer: UIPanGestureRecognizer) {
-    let delta = recognizer.translation(in: self)
-    pan.x += delta.x; pan.y += delta.y
-    recognizer.setTranslation(.zero, in: self)
-    refresh()
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    !(touch.view?.isDescendant(of: palette) ?? false)
   }
 
-  @objc private func magnify(_ recognizer: UIPinchGestureRecognizer) {
-    let next = min(4, max(0.25, zoom * recognizer.scale))
-    let ratio = next / zoom
-    let focus = recognizer.location(in: canvas)
-    pan.x = focus.x - canvas.bounds.midX + (canvas.bounds.midX + pan.x - focus.x) * ratio
-    pan.y = focus.y - canvas.bounds.midY + (canvas.bounds.midY + pan.y - focus.y) * ratio
-    zoom = next
-    recognizer.scale = 1
-    refresh()
+  @objc private func moved(_ recognizer: UIGestureRecognizer) {
+    switch recognizer.state {
+    case .began:
+      if gestureStart == nil {
+        gestureStart = (zoom, pan, recognizer.location(in: self))
+        panRecognizer.setTranslation(.zero, in: self)
+        pinchRecognizer.scale = 1
+        // Committed ink is drawn by the paper while moving; the canvas catches up when the fingers lift.
+        canvas.isHidden = true
+        paper.showsInk = true
+      }
+    case .changed:
+      guard let start = gestureStart else { return }
+      let translation = panRecognizer.translation(in: self)
+      let factor = pinchRecognizer.state == .changed || pinchRecognizer.state == .began ? pinchRecognizer.scale : 1
+      // Keep the world point under the gesture's first focus under the fingers.
+      let nextZoom = start.zoom * factor
+      let ratio = nextZoom / start.zoom
+      if isBoard {
+        let anchor = CGPoint(x: start.focus.x - bounds.midX, y: start.focus.y - bounds.midY)
+        pan = CGPoint(x: anchor.x - (anchor.x - start.pan.x) * ratio + translation.x,
+                      y: anchor.y - (anchor.y - start.pan.y) * ratio + translation.y)
+      } else {
+        let anchor = CGPoint(x: start.focus.x - bounds.midX, y: start.focus.y - 16)
+        pan = CGPoint(x: anchor.x - (anchor.x - start.pan.x) * ratio + translation.x,
+                      y: anchor.y - (anchor.y - start.pan.y) * ratio + translation.y)
+      }
+      zoom = nextZoom
+      place()
+    case .ended, .cancelled, .failed:
+      let other = recognizer === panRecognizer ? pinchRecognizer as UIGestureRecognizer : panRecognizer
+      guard ![.began, .changed].contains(other.state), gestureStart != nil else { return }
+      gestureStart = nil
+      canvas.isHidden = false
+      paper.showsInk = portableVisible
+      place()
+      refresh()
+    default: break
+    }
   }
 }
 
 @MainActor private final class InkPaperView: UIView {
-  var spacing: CGFloat = 20
+  var board = false
+  var sheet = SheetPaper()
+  var dark = false
   var origin = CGPoint.zero
-  var isBoard = false
   var showsInk = true
   var worldScale: CGFloat = 1
-  private var ink: [(path: CGPath, color: CGColor, transform: CGAffineTransform, mode: CGBlendMode)] = []
+  private var ink: [(path: CGPath, color: String, transform: CGAffineTransform, mode: CGBlendMode)] = []
   private var payloads = [InkItem.Payload]()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isOpaque = false
+    contentMode = .redraw
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func setInk(_ next: [InkItem.Payload]) throws {
     if next != payloads {
       ink = try next.map { payload in
         let stroke = try InkCodec.decodeBase64(payload.data)
-        return (SurfaceOutline.path(stroke), PencilInk.color(stroke.color).cgColor, payload.matrix,
-                stroke.blend == .multiply ? .multiply : .normal)
+        return (SurfaceOutline.path(stroke), stroke.color, payload.matrix, stroke.blend == .multiply ? .multiply : .normal)
       }
       payloads = next
     }
     setNeedsDisplay()
   }
 
+  private static func rgba(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat) -> CGColor {
+    UIColor(red: r / 255, green: g / 255, blue: b / 255, alpha: a).cgColor
+  }
+
   override func draw(_ rect: CGRect) {
-    guard let context = UIGraphicsGetCurrentContext(), spacing >= 2 else { return }
-    context.setFillColor(UIColor(white: 0.995, alpha: 1).cgColor)
-    context.fill(bounds)
-    let stroke = UIColor(red: 0.82, green: 0.86, blue: 0.91, alpha: 1).cgColor
-    if isBoard {
-      context.setFillColor(stroke)
-      let x = origin.x - floor(origin.x / spacing) * spacing
-      let y = origin.y - floor(origin.y / spacing) * spacing
-      for row in stride(from: y, to: bounds.height, by: spacing) {
-        for column in stride(from: x, to: bounds.width, by: spacing) {
-          context.fillEllipse(in: CGRect(x: column - 0.7, y: row - 0.7, width: 1.4, height: 1.4))
+    guard let context = UIGraphicsGetCurrentContext() else { return }
+    // Notebook paper stays light, as the web's does unless dark paper is asked for (paper.ts `paperColors`).
+    let inkDark = board && dark
+    if board {
+      context.setFillColor(dark ? Self.rgba(24, 24, 27, 1) : UIColor.white.cgColor)
+      context.fill(bounds)
+      // tiles.ts `dotSpacing`: 20 units, doubled or halved to stay 14–28 points apart.
+      var spacing: CGFloat = 20
+      while spacing * worldScale < 14 { spacing *= 2 }
+      while spacing * worldScale >= 28 { spacing /= 2 }
+      let step = spacing * worldScale
+      context.setFillColor(dark ? Self.rgba(255, 255, 255, 0.14) : Self.rgba(24, 24, 27, 0.16))
+      let x0 = origin.x - floor(origin.x / step) * step, y0 = origin.y - floor(origin.y / step) * step
+      for y in stride(from: y0, to: bounds.height + 1, by: step) {
+        for x in stride(from: x0, to: bounds.width + 1, by: step) {
+          context.fill(CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8))
         }
       }
     } else {
-      context.setStrokeColor(stroke)
-      context.setLineWidth(0.5)
-      for row in stride(from: spacing, to: bounds.height, by: spacing) {
-        context.move(to: CGPoint(x: 0, y: row))
-        context.addLine(to: CGPoint(x: bounds.width, y: row))
+      context.setFillColor(UIColor.white.cgColor)
+      context.fill(bounds)
+      let geometry = sheet.geometry()
+      let custom = sheet.color.map { PencilInk.color($0).cgColor }
+      let line = max(1 / max(1, contentScaleFactor), 0.6 * worldScale)
+      if geometry.dots {
+        context.setFillColor(custom ?? Self.rgba(90, 100, 120, 0.45))
+        let radius = max(0.9, 1.1 * worldScale)
+        for y in geometry.rows {
+          for x in geometry.columns {
+            context.fillEllipse(in: CGRect(x: x * worldScale - radius, y: y * worldScale - radius, width: 2 * radius, height: 2 * radius))
+          }
+        }
+      } else {
+        context.setFillColor(custom ?? Self.rgba(96, 130, 180, 0.30))
+        for y in geometry.rows { context.fill(CGRect(x: 0, y: y * worldScale - line / 2, width: bounds.width, height: line)) }
+        for x in geometry.columns { context.fill(CGRect(x: x * worldScale - line / 2, y: 0, width: line, height: bounds.height)) }
+        if let margin = geometry.margin {
+          context.setFillColor(Self.rgba(214, 90, 90, 0.40))
+          context.fill(CGRect(x: margin * worldScale - line / 2, y: 0, width: line, height: bounds.height))
+        }
       }
-      context.strokePath()
     }
     if showsInk {
       context.translateBy(x: origin.x, y: origin.y)
@@ -454,7 +750,7 @@ import PencilKit
         context.saveGState()
         context.concatenate(item.transform)
         context.addPath(item.path)
-        context.setFillColor(item.color)
+        context.setFillColor(PencilInk.color(item.color, dark: inkDark).cgColor)
         context.setBlendMode(item.mode)
         context.fillPath()
         context.restoreGState()

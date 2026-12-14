@@ -36,6 +36,6 @@ export function PDFInkView({ localFile, page, ...props }: InkProps & { localFile
   return <NativePDFInk {...nativeProps(props)} localFile={localFile} page={page} />;
 }
 
-export function SurfaceInkView({ board, ...props }: InkProps & { board: boolean }) {
-  return <NativeSurfaceInk {...nativeProps(props)} board={board} />;
+export function SurfaceInkView({ board, sheet, ...props }: InkProps & { board: boolean; sheet?: string }) {
+  return <NativeSurfaceInk {...nativeProps(props)} board={board} sheet={sheet} />;
 }

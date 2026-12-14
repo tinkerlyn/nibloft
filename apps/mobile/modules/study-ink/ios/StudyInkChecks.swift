@@ -19,7 +19,7 @@ import PencilKit
     let visual: Visual
   }
 
-  static func run() throws -> String {
+  static func run() async throws -> String {
     guard let url = StudyInkResources.url("InkChecks", extension: "json") else { throw InkFailure("Missing ink check fixtures") }
     let fixture = try JSONDecoder().decode(Fixtures.self, from: Data(contentsOf: url))
     let codecs = try checkCodecs(fixture)
@@ -29,8 +29,9 @@ import PencilKit
     let canvas = InkCanvas(frame: .zero)
     try require(canvas.delegate != nil && (canvas.delegate as AnyObject?) !== canvas, "Separate PencilKit input delegate")
     let coverage = try checkCoverage(fixture.visual)
+    let fidelity = try await checkFidelity()
     let report: [String: Any] = ["codecs": codecs, "pdf": pdf, "conversion": conversion, "erasure": erase, "coverage": coverage,
-                                "drawingDelegateSeparate": true]
+                                "fidelity": fidelity, "drawingDelegateSeparate": true]
     let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
     return String(decoding: data, as: UTF8.self)
   }
@@ -243,6 +244,60 @@ import PencilKit
                 "Portable/web coverage: IoU \(portableIoU), bounds difference \(portableDifference)")
     return ["pencilKitIntersectionOverUnion": iou, "pencilKitMaxBoundsDifferenceInkUnits": disagreement,
             "pencilKitRoundTripIntersectionOverUnion": replayIoU, "portableIntersectionOverUnion": portableIoU, "portableMaxBoundsDifferenceInkUnits": portableDifference]
+  }
+
+  /// Live versus committed thickness. PencilKit paints the stroke while the Pencil is down (measured on screen);
+  /// afterwards the page fills the portable outline built from the captured widths. For each ink and a grid of
+  /// stored point sizes, forces and altitudes, both are rasterized at the same scale and their thickness compared.
+  private static func checkFidelity() async throws -> [String: Any] {
+    let inks: [(String, PKInk.InkType)] = [("pen", .pen), ("monoline", .monoline), ("fountain", .fountainPen), ("marker", .marker), ("pencil", .pencil)]
+    var rows = [[String: Any]]()
+    var worst = 0.0
+    for (name, ink) in inks {
+      for size in [2.0, 4.0, 8.0, 16.0] {
+        for force in [0.25, 1.0, 3.0] {
+          for altitude in [Double.pi / 2, Double.pi / 5] {
+            let native = straight(ink: ink, size: size, force: force, altitude: altitude)
+            let live = InkFidelity.thickness(try await InkFidelity.liveImage([native]), from: 80, to: 160)
+            let captured = try PencilInk.capturePacked(native, scale: 1)
+            let outline = CGMutablePath()
+            for stroke in captured { outline.addPath(SurfaceOutline.path(stroke)) }
+            let committed = InkFidelity.thickness(InkFidelity.pathImage(outline), from: 80, to: 160)
+            let ratio = committed / max(0.01, live)
+            // Compare what is visibly painted. A fountain nib is wider along its azimuth than across it, which no
+            // round outline keeps: it is measured and reported, not offered in the palette, and not asserted.
+            if live >= 0.6 && ink != .fountainPen { worst = max(worst, abs(ratio - 1)) }
+            rows.append(["ink": name, "size": size, "force": force, "altitude": (altitude * 1000).rounded() / 1000,
+                         "live": (live * 1000).rounded() / 1000, "committed": (committed * 1000).rounded() / 1000,
+                         "ratio": (ratio * 1000).rounded() / 1000])
+          }
+        }
+      }
+    }
+    // The palette's widths: the nib PencilKit is given must paint the width the web stores, at full force.
+    var tools = [[String: Any]]()
+    for (name, highlighter) in [("pen", false), ("monoline", false), ("highlighter", true)] {
+      for width in [1.5, 2.5, 5.0, 10.0, 24.0] {
+        var tool = InkToolState()
+        tool.mode = highlighter ? .highlighter : .pen
+        tool.ink = highlighter ? "pen" : name
+        tool.color = "#000000"
+        tool.width = width
+        guard let nib = tool.pencilTool as? PKInkingTool else { continue }
+        let native = straight(ink: tool.inkType, size: nib.width, force: 1, altitude: .pi / 2)
+        let live = InkFidelity.thickness(try await InkFidelity.liveImage([native]), from: 80, to: 160)
+        tools.append(["ink": name, "width": width, "nib": (Double(nib.width) * 1000).rounded() / 1000, "live": (live * 1000).rounded() / 1000])
+      }
+    }
+    return ["liveVersusCommitted": rows, "worstRatioError": (worst * 1000).rounded() / 1000, "toolWidths": tools]
+  }
+
+  private static func straight(ink: PKInk.InkType, size: Double, force: Double, altitude: Double) -> PKStroke {
+    let points = (0..<41).map { index in
+      PKStrokePoint(location: CGPoint(x: 20 + Double(index) * 5, y: 60), timeOffset: Double(index) / 120,
+                    size: CGSize(width: size, height: size), opacity: 1, force: force, azimuth: 0, altitude: altitude)
+    }
+    return PKStroke(ink: PKInk(ink, color: .black), path: PKStrokePath(controlPoints: points, creationDate: Date()))
   }
 
   private static func nativeLine(_ locations: [CGPoint]) -> PKStroke {

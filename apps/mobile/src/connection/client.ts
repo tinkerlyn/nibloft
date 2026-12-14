@@ -83,6 +83,8 @@ export type RequestOptions = {
   ifNoneMatch?: string;
   idempotencyKey?: string;
   generation?: string;
+  /** Surface writes and offline creates name the account and sync incarnation they act for (docs/SURFACE_SYNC.md). */
+  surfaceAccount?: { accountId: string; incarnation?: string };
   contentWrite?: { generation: string; id: string };
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -956,6 +958,10 @@ export class ConnectionClient {
     const push = path.startsWith(mobileApiPrefix + "/push/") ? options.pushWire : undefined;
     if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
     if (options.generation !== undefined) headers["x-nibloft-generation"] = options.generation;
+    if (options.surfaceAccount) {
+      headers["x-nibloft-account-id"] = options.surfaceAccount.accountId;
+      if (options.surfaceAccount.incarnation !== undefined) headers["x-nibloft-sync-incarnation"] = options.surfaceAccount.incarnation;
+    }
     if (options.contentWrite) {
       headers["x-nibloft-generation"] = options.contentWrite.generation;
       headers["idempotency-key"] = options.contentWrite.id;

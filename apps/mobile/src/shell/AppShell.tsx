@@ -99,6 +99,8 @@ import { canEditPageTitle, canMovePage, hasDocumentBody, iconSchema } from "../r
 import type { PageFrame } from "../sync/types";
 import { nativePageId, openAccountDatabaseModel } from "../sync/native";
 import { DatabasePage } from "../database/DatabasePage";
+import { FileInkPage, SurfaceInkPage } from "../ink/pages";
+import { drainInk } from "../ink/sync/runtime";
 import { useSavedViews } from "../database/savedViews";
 import { useWeekStart } from "../database/useWeekStart";
 import { DatabaseRowPage } from "../database/DatabaseRowPage";
@@ -158,6 +160,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const replica = useReplicaSidebar(account);
   const downloads = useDownloadStatuses();
   const { captures, supported: captureSupported } = useCaptures(replica.engine, server?.descriptor.operations, replica.offline);
+  // Ink journalled for pages that are not open (after a relaunch or reconnecting) is sent once the account is online.
+  useEffect(() => {
+    if (replica.engine && !replica.offline) void drainInk(account.identity).catch(() => undefined);
+  }, [replica.engine, replica.offline, account.identity]);
   const [search, setSearch] = useState(false);
   const [capture, setCapture] = useState<true | Capture>();
   const imports = useImports(account, server, replica);
@@ -1681,6 +1687,23 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
   }
 
+  /** Notebook, Whiteboard and File pages: the native ink views, outside the pane's scroll view. */
+  function surfaceBody(target: Target) {
+    if (target.type !== "page") return;
+    const frame = catalog.pages.get(target.id);
+    const type = frame && frame.kind !== "database" ? frame.pageType : undefined;
+    if (!frame || (type !== "notebook" && type !== "whiteboard" && type !== "file")) return;
+    const props = { identity: account.identity, pageId: frame.id, scheme, t };
+    return (
+      <View key={`ink:${frame.id}`} style={{ flex: 1 }}>
+        <Text accessibilityRole="header" numberOfLines={1} style={[styles.pageTitle, styles.inkTitle, { color: colors.labelPrimary[scheme] }]}>
+          {targetTitle(target)}
+        </Text>
+        {type === "file" ? <FileInkPage {...props} /> : <SurfaceInkPage board={type === "whiteboard"} {...props} />}
+      </View>
+    );
+  }
+
   function paneContent(paneId: PaneId, pane: Pane) {
     const tab = shownTab(pane);
     const { target, offset } = shownEntry(pane);
@@ -1722,6 +1745,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       );
     }
     return (
+      surfaceBody(target) ??
       databaseBody(target) ?? (
         <PaneScroll key={key} label={label} initialOffset={offset} saveOffset={saveScroll} contentStyle={styles.content}>
           {body(target)}
@@ -1976,6 +2000,7 @@ const styles = StyleSheet.create({
   slot: { position: "absolute", top: 0, left: 0 },
   content: { padding: layout.document.marginCompact, gap: space[2] },
   pageTitle: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },
+  inkTitle: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8 },
   title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, flexShrink: 1 },
   message: { fontSize: typography.stateMessage.size },
   button: { minHeight: hitTarget.min, padding: space[2], justifyContent: "center" },

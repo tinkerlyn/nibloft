@@ -17,7 +17,21 @@ import UIKit
   var rendersPortableInk = false
   private var showsNativeProjection = true
   var currentTool = InkToolState() {
-    didSet { if gesture == nil { configureTool() } }
+    didSet { if gesture == nil { configureTool() }; updateDrawingPolicy() }
+  }
+  /// Screen points per content unit. The view sets it whenever its camera or PDF zoom changes.
+  var toolScale: Double = 1 {
+    didSet { if oldValue != toolScale, gesture == nil { configureTool() } }
+  }
+  var dark = false {
+    didSet { if oldValue != dark, gesture == nil { configureTool() } }
+  }
+  /// The tool as drawn now: the selected tool at the current zoom and appearance.
+  var effectiveTool: InkToolState {
+    var tool = currentTool
+    tool.scale = toolScale
+    tool.dark = dark
+    return tool
   }
   var busy: Bool { gesture != nil }
   private var gesture: Gesture?
@@ -43,6 +57,8 @@ import UIKit
     isScrollEnabled = false
     isOpaque = false
     backgroundColor = .clear
+    // PencilKit would otherwise invert ink in dark mode. Colours are resolved by us, the same as the portable outline.
+    overrideUserInterfaceStyle = .light
     tool = currentTool.pencilTool
     drawingGestureRecognizer.addTarget(self, action: #selector(inputStarted))
     updateDrawingPolicy()
@@ -68,7 +84,13 @@ import UIKit
     updateDrawingPolicy()
   }
 
-  private func updateDrawingPolicy() { drawingPolicy = UIPencilInteraction.prefersPencilOnlyDrawing ? .pencilOnly : .anyInput }
+  /// A finger draws when the palette says so; otherwise the system's "Only Draw with Apple Pencil" decides.
+  var fingerDraws: Bool { currentTool.fingerDrawing ?? !UIPencilInteraction.prefersPencilOnlyDrawing }
+
+  private func updateDrawingPolicy() {
+    let policy: PKCanvasViewDrawingPolicy = fingerDraws ? .anyInput : .pencilOnly
+    if drawingPolicy != policy { drawingPolicy = policy }
+  }
 
   @objc private func inputStarted(_ recognizer: UIGestureRecognizer) {
     if recognizer.state == .cancelled || recognizer.state == .failed { settleCancelledGesture() }
@@ -94,7 +116,7 @@ import UIKit
   }
 
   private func configureTool() {
-    tool = currentTool.pencilTool
+    tool = effectiveTool.pencilTool
     let showNative = !rendersPortableInk || currentTool.isErasing
     if showNative != showsNativeProjection {
       showsNativeProjection = showNative
@@ -113,7 +135,7 @@ import UIKit
   fileprivate func beginUsingTool() {
     if gesture?.endedAt != nil { settleCancelledGesture() }
     cancelWatchdog?.cancel()
-    gesture = Gesture(tool: currentTool)
+    gesture = Gesture(tool: effectiveTool)
   }
 
   fileprivate func drawingDidChange() {
@@ -152,7 +174,9 @@ import UIKit
   func submitScripted(_ stroke: PKStroke, tool: InkToolState) throws {
     guard !busy, projectedSpace != nil else { throw InkFailure("Ink canvas is not ready") }
     scriptedResult = (showsNativeProjection ? projection.flatMap { $0 } : []) + [stroke]
-    gesture = Gesture(tool: tool, changed: true)
+    var scaled = tool
+    scaled.scale = toolScale
+    gesture = Gesture(tool: scaled, changed: true)
     endUsingTool()
   }
 

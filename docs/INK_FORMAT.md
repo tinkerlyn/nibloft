@@ -185,8 +185,12 @@ instead, apply the transform to locations, directions and widths before encoding
 absent. A scalar diameter approximates a nonuniform nib or a nonuniformly scaled nib.
 
 Pass samples shaped as `{ x, y, width, force?, altitude?, azimuth?, timeOffset? }` to `samplesToPoints`. Use the
-observed diameter from the point's size for `width`, for example the geometric mean of the width and height of a
-noncircular nib. Use a single bridge convention for this conversion. Keep the selected tool's nominal width
+observed diameter for `width`: the width PencilKit paints for the point, not the point's stored size. Take the
+geometric mean of the width and height of a noncircular nib as its size first. PencilKit on iPadOS 26 paints a pen
+or monoline point 2 × size − 4 points wide from a size of about 2.5 up (tapering to nothing near 1.6), a marker
+about half its size and a pencil about 1.7 × its size; force and altitude do not change the painted width. The iPad
+bridge keeps this mapping in `apps/mobile/modules/study-ink/ios/InkNib.swift`, and `pnpm ios:ink-check` measures
+it again on screen. Use a single bridge convention for this conversion. Keep the selected tool's nominal width
 separately, using the same conversion. When importing a stroke without its tool width, choose a representative
 observed width for the nominal field and keep each sample's own diameter.
 
@@ -214,7 +218,8 @@ always returns offsets. Position and width quantisation happen during encoding.
 Map PencilKit's `.pen`, `.monoline`, `.fountainPen`, `.pencil` and `.marker` to `pen`, `monoline`, `fountain`,
 `pencil` and `marker` respectively. Use `highlighter` with `multiply` for the bridge's explicit highlight tool.
 On rebuild use the corresponding native ink where supported, falling back to pen for unsupported or unknown inks
-and to a translucent marker for highlighter. Preserve unknown ink names and the canonical blend mode with the source
+and to a translucent pen for highlighter. (A PencilKit marker has a chisel nib that follows the Pencil's azimuth,
+which the round canonical outline cannot keep.) Preserve unknown ink names and the canonical blend mode with the source
 data. Use the canonical outline and multiply compositing when the highlighter needs to match other clients.
 
 Convert the authored light colour to unpremultiplied sRGB plus alpha, scaling and rounding each component to a
@@ -222,8 +227,8 @@ byte. Use a palette token only when the tool selected that token. Keep a custom 
 it matches a palette swatch. On rebuild resolve tokens using the light or dark column above for display, while
 preserving the token for a later write. Resolve dynamic native colours in the light appearance when capturing.
 
-To build a `PKStrokePoint`, use the reconstructed location, offset and a square size whose sides are the
-reconstructed observed diameter. Supply the recovered force, azimuth and altitude. If these channels are absent,
+To build a `PKStrokePoint`, use the reconstructed location, offset and a square size that PencilKit paints at the
+reconstructed observed diameter (the inverse of the mapping above). Supply the recovered force, azimuth and altitude. If these channels are absent,
 use bridge display defaults such as force 1, azimuth 0 and altitude π/2. Keep the original channel presence when
 exporting again. Use full point opacity and carry authored alpha in the ink colour. Build a `PKStrokePath` from
 the points and the reconstructed creation date, then a `PKStroke` with the mapped ink and transform. Carry a

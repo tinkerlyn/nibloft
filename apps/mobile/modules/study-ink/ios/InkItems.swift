@@ -34,7 +34,7 @@ struct InkEdit: Codable {
 }
 
 struct InkCommit: Codable {
-  enum Kind: String, Codable { case stroke, erase }
+  enum Kind: String, Codable { case stroke, erase, undo }
   var id = InkItem.newID()
   var endedAtMs: Double
   var kind: Kind
@@ -50,7 +50,7 @@ struct InkUpdate: Codable {
 
 enum InkSpace {
   case pdf(page: Int, space: PDFInkSpace)
-  case surface(scale: CGFloat, origin: CGPoint)
+  case surface(scale: CGFloat, origin: CGPoint, dark: Bool = false)
 
   func project(_ item: InkItem) throws -> [PKStroke] {
     switch self {
@@ -59,13 +59,13 @@ enum InkSpace {
       return anchor.strokes.enumerated().map { index, stroke in
         PencilInk.rebuildFile(stroke, space: space, seed: Self.projectionSeed(item.id, index: index))
       }
-    case .surface(let scale, let origin):
+    case .surface(let scale, let origin, let dark):
       guard let payload = item.payload else { return [] }
       let decoded = try InkCodec.decodeBase64(payload.data)
       var transform = payload.matrix
       transform.tx = transform.tx * scale + origin.x
       transform.ty = transform.ty * scale + origin.y
-      return [PencilInk.rebuildPacked(decoded, scale: scale, transform: transform, fallbackSeed: Self.projectionSeed(item.id, index: 0))]
+      return [PencilInk.rebuildPacked(decoded, scale: scale, transform: transform, fallbackSeed: Self.projectionSeed(item.id, index: 0), dark: dark)]
     }
   }
 
@@ -77,7 +77,7 @@ enum InkSpace {
       let anchor = FileInkAnchor(pages: [.init(page: page)], strokes: paths)
       try anchor.validate()
       return [InkItem(id: InkItem.newID(), anchor: anchor, color: tool.annotationColor)]
-    case .surface(let scale, let origin):
+    case .surface(let scale, let origin, _):
       let m = stroke.transform
       // New PencilKit strokes normally start with the identity transform. Put
       // those points directly in board coordinates, including negative values.

@@ -35,7 +35,7 @@ mkdirSync(buildDir, { recursive: true });
 rmSync(result, { force: true });
 rmSync(report, { force: true });
 simctl("launch", "--terminate-running-process", device.udid, bundleId, "--nibloft-ink-check");
-for (let attempt = 0; attempt < 120 && !existsSync(result); attempt++) await setTimeout(500);
+for (let attempt = 0; attempt < 400 && !existsSync(result); attempt++) await setTimeout(500);
 assert(existsSync(result), `Timed out waiting for ${result}`);
 const output = JSON.parse(readFileSync(result, "utf8"));
 const details = { simulator: { name: device.name, runtime: device.runtime, udid: device.udid }, ...output };
@@ -45,6 +45,10 @@ assert(!output.error, output.error);
 assert.equal(output.native.codecs.golden, 7);
 assert.deepEqual(output.native.pdf.rotations, [0, 90, 180, 270]);
 assert.equal(output.native.erasure.partialFragments, 2);
+// Live PencilKit ink and the committed outline (the web's shape) must paint the same thickness.
+const fidelity = output.native.fidelity;
+assert(fidelity.liveVersusCommitted.length >= 100, "Expected the live-versus-committed grid");
+assert(fidelity.worstRatioError <= 0.12, `Committed ink differs from live ink by up to ${Math.round(fidelity.worstRatioError * 100)} %`);
 for (const kind of ["pdf", "sheet", "board"]) {
   const sample = output.timings[kind];
   assert.equal(sample.count, 24);

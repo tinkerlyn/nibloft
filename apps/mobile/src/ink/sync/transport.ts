@@ -1,0 +1,90 @@
+import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
+import { ConnectionError, canRetry } from "../../connection/errors";
+import type { AccountIdentity } from "../../connection/types";
+import type { SurfaceItemsPage, SurfaceManifest, SurfaceOpResult, SurfaceOpsResponse } from "../../reuse/surface";
+import type { AnnotationOutcome, AnnotationReadPage, AnnotationTransport } from "./annotations";
+import { ResyncRequired, SurfaceUnavailable, type SurfaceTransport } from "./surface";
+
+type Pinned = Awaited<ReturnType<ConnectionClient["pinAccount"]>>;
+
+function surfaceError(error: unknown): never {
+  if (error instanceof ConnectionError) {
+    if (error.code === "gone" && error.details.serverCode === "resync_required") throw new ResyncRequired("resync_required");
+    if (error.code === "forbidden" || error.code === "locked") throw new SurfaceUnavailable("read_only");
+    if (error.code === "throttled") throw new SurfaceUnavailable("throttled", error.details.retryAfterMs);
+    if (canRetry(error)) throw new SurfaceUnavailable("offline", error.details.retryAfterMs);
+    if (error.details.status === 400) throw new SurfaceUnavailable("rejected");
+  }
+  throw error;
+}
+
+/** Device-session requests for the mobile surface and annotation routes. */
+export function inkTransports(connection: ConnectionClient, identity: AccountIdentity, incarnation: () => Promise<string | undefined>) {
+  let pin: Promise<Pinned> | undefined;
+  const account = () =>
+    (pin ??= connection.pinAccount(identity).catch((error: unknown) => {
+      pin = undefined;
+      throw error;
+    }));
+  async function request<T>(path: string, options: RequestOptions = {}) {
+    try {
+      return await (await account()).request<T>(mobileApiPrefix + path, { maxResponseBytes: 8 * 1024 * 1024, ...options });
+    } catch (error) {
+      surfaceError(error);
+    }
+  }
+  const page = (id: string) => `/surfaces/${encodeURIComponent(id)}`;
+
+  const surfaces: SurfaceTransport = {
+    async manifest(pageId, etag) {
+      const response = await request<SurfaceManifest>(`${page(pageId)}/manifest`, etag ? { ifNoneMatch: etag } : {});
+      if (response.notModified) return { notModified: true };
+      if (!response.data) throw new ConnectionError("malformed");
+      return { notModified: false, manifest: response.data, etag: response.etag ?? null };
+    },
+    async items(pageId, scopeId, query) {
+      const params = new URLSearchParams();
+      if (query.next) params.set("next", query.next);
+      else if (query.since !== undefined && query.epoch) {
+        params.set("since", String(query.since));
+        params.set("epoch", `${query.epoch.incarnation}.${query.epoch.generation}`);
+      }
+      const suffix = params.size ? `?${params}` : "";
+      const response = await request<SurfaceItemsPage>(`${page(pageId)}/scopes/${encodeURIComponent(scopeId)}/items${suffix}`);
+      if (response.notModified || !response.data) throw new ConnectionError("malformed");
+      return response.data;
+    },
+    async ops(pageId, operations): Promise<SurfaceOpResult[]> {
+      const response = await request<SurfaceOpsResponse>(`${page(pageId)}/ops`, {
+        method: "POST",
+        body: { operations },
+        surfaceAccount: { accountId: identity.userId },
+        timeoutMs: 30_000,
+      });
+      if (response.notModified || !response.data) throw new ConnectionError("malformed");
+      return response.data.results;
+    },
+  };
+
+  const annotations: AnnotationTransport = {
+    incarnation,
+    async read(pageId, current, query) {
+      const params = new URLSearchParams({ pageId, incarnation: current });
+      if (query.next) params.set("next", query.next);
+      else if (query.since) params.set("since", query.since);
+      const response = await request<AnnotationReadPage>(`/annotations?${params}`);
+      if (response.notModified || !response.data) throw new ConnectionError("malformed");
+      return response.data;
+    },
+    async write(pageId, current, file, commands): Promise<AnnotationOutcome[]> {
+      const response = await request<{ incarnation: string; outcomes: AnnotationOutcome[] }>("/annotations/batch", {
+        method: "POST",
+        body: { pageId, incarnation: current, file, commands },
+        timeoutMs: 30_000,
+      });
+      if (response.notModified || !response.data) throw new ConnectionError("malformed");
+      return response.data.outcomes;
+    },
+  };
+  return { surfaces, annotations };
+}

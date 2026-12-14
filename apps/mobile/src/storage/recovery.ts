@@ -195,15 +195,20 @@ export async function readReplicaImage<T>(
   }
 }
 
-export async function hasPendingRows(db: SqlConnection, checks: readonly UnsentWorkRegistration[]): Promise<boolean> {
+export async function hasPendingRows(db: SqlConnection, checks: readonly UnsentWorkRegistration[], olderReplica = false): Promise<boolean> {
   const queries = [
     "SELECT 1 FROM document_updates WHERE origin = 'local' AND acknowledged = 0 LIMIT 1",
     "SELECT 1 FROM replica_blob_holds WHERE reason = 'pending_upload' LIMIT 1",
     ...checks.map(({ query }) => query),
   ];
-  for (const query of queries) {
+  for (const [index, query] of queries.entries()) {
     checkReadStatement(query);
-    if ((await db.all(query)).length) return true;
+    try {
+      if ((await db.all(query)).length) return true;
+    } catch (error) {
+      // A replica from an earlier release has no table for a feature added since, so it holds none of its work.
+      if (!olderReplica || index < 2 || !/no such table/i.test(String(error))) throw error;
+    }
   }
   return false;
 }

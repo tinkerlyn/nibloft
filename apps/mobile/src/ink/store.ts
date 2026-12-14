@@ -10,7 +10,7 @@ export type SurfaceInkItem = { id: string; payload: StrokePayload };
 export type InkItem = FileInkItem | SurfaceInkItem;
 export type InkEdit = { replace?: string; items: readonly InkItem[] };
 export type InkUpdate = { id: string; clear?: boolean; edits: readonly InkEdit[] };
-export type InkCommit = { id: string; endedAtMs: number; kind: "stroke" | "erase"; edits: readonly InkEdit[]; scripted: boolean };
+export type InkCommit = { id: string; endedAtMs: number; kind: "stroke" | "erase" | "undo"; edits: readonly InkEdit[]; scripted: boolean };
 export type InkTiming = { jsMs: number; persistenceMs: number };
 
 type LogEntry = { target: InkTarget; update: InkUpdate; origin: "gesture" | "remote" | "undo" };

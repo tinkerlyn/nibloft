@@ -530,13 +530,15 @@ export class ReplicaManager {
     const pending = () => new ReplicaError("pending-work", "Export unsent work or explicitly discard it before deleting this replica.");
     try {
       for await (const _stage of authoredStages(this.files, layout)) throw pending();
-      if (!db && (await this.files.exists(layout.database)) && (await this.driver.version(layout.directory)) > this.migrations.length) throw pending();
+      const version = !db && (await this.files.exists(layout.database)) ? await this.driver.version(layout.directory) : undefined;
+      if (version !== undefined && version > this.migrations.length) throw pending();
       const checks = [...this.#work.values()];
+      const older = version !== undefined && version < this.migrations.length;
       if (
         db
           ? await hasPendingRows(db, checks)
           : (await this.files.exists(layout.database)) &&
-            (await readReplicaImage(this.files, this.driver, layout.directory, roots.probes, (image) => hasPendingRows(image, checks)))
+            (await readReplicaImage(this.files, this.driver, layout.directory, roots.probes, (image) => hasPendingRows(image, checks, older)))
       ) {
         throw pending();
       }

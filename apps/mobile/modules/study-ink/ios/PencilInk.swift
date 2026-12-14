@@ -1,37 +1,94 @@
 import PencilKit
 import UIKit
 
-struct InkToolState: Codable, Equatable {
+struct InkToolState: Equatable {
   enum Mode: String, Codable { case pen, highlighter, eraser, pixelEraser }
   var mode: Mode = .pen
+  /// The PencilKit ink of the pen tool: pen or monoline (the inks whose painted width a round outline keeps).
+  var ink = "pen"
+  /// A palette token (`default`, `red`, `blue`, `green`, `yellow`) or `#rrggbb[aa]`. File highlighters use a study colour name.
   var color = "#2563eb"
   var annotationColor = "blue"
+  /// Nominal width in content units: sheet units on a Notebook or Whiteboard, PDF points at 100 % on a File.
   var width: Double = 5
+  /// Whether a finger draws. `nil` follows the system's "Only Draw with Apple Pencil".
+  var fingerDrawing: Bool? = nil
+  /// File ink: the reader's palette names instead of packed tokens. Set by the view, not by JSON.
+  var fileColors = false
+  /// Screen points per content unit when the gesture began. Set by the canvas, not by JSON.
+  var scale: Double = 1
+  /// Dark appearance resolves palette tokens to their dark variants. Set by the view, not by JSON.
+  var dark = false
 
   var isErasing: Bool { mode == .eraser || mode == .pixelEraser }
+  var inkType: PKInk.InkType { mode == .highlighter ? .pen : PencilInk.nativeInk(ink) }
+  /// Width on screen of the nib PencilKit is asked for, in points.
+  var screenWidth: Double { width * scale }
+
+  /// Stored colour of a new stroke: the token itself when the tool selected a token (INK_FORMAT.md).
+  var storedColor: String {
+    if fileColors { return mode == .highlighter ? annotationColor : color }
+    return PencilInk.isToken(color) ? color : PencilInk.rgba(PencilInk.color(color))
+  }
+
+  var displayColor: UIColor {
+    if fileColors {
+      let base = PencilInk.color(FileInkStroke.palette[storedColor] ?? storedColor)
+      return mode == .highlighter ? base.withAlphaComponent(base.cgColor.alpha * 0.4) : base
+    }
+    return PencilInk.color(color, dark: dark)
+  }
 
   var pencilTool: any PKTool {
     if mode == .eraser { return PKEraserTool(.vector) }
     if mode == .pixelEraser {
       let type = PKEraserTool.EraserType.fixedWidthBitmap
-      return PKEraserTool(type, width: min(type.validWidthRange.upperBound, max(type.validWidthRange.lowerBound, width)))
+      return PKEraserTool(type, width: min(type.validWidthRange.upperBound, max(type.validWidthRange.lowerBound, screenWidth)))
     }
-    let inkType: PKInkingTool.InkType = mode == .highlighter ? .marker : .pen
-    let limitedWidth = min(inkType.validWidthRange.upperBound, max(inkType.validWidthRange.lowerBound, width))
-    return PKInkingTool(inkType, color: PencilInk.color(color), width: limitedWidth)
+    let type = inkType
+    let nib = InkNib.nativeWidth(rendered: screenWidth, ink: type)
+    let limitedWidth = min(type.validWidthRange.upperBound, max(type.validWidthRange.lowerBound, nib))
+    return PKInkingTool(type, color: displayColor, width: limitedWidth)
+  }
+}
+
+extension InkToolState: Codable {
+  private enum CodingKeys: String, CodingKey { case mode, ink, color, annotationColor, width, fingerDrawing }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init()
+    mode = try container.decodeIfPresent(Mode.self, forKey: .mode) ?? mode
+    ink = try container.decodeIfPresent(String.self, forKey: .ink) ?? ink
+    color = try container.decodeIfPresent(String.self, forKey: .color) ?? color
+    annotationColor = try container.decodeIfPresent(String.self, forKey: .annotationColor) ?? annotationColor
+    width = try container.decodeIfPresent(Double.self, forKey: .width) ?? width
+    fingerDrawing = try container.decodeIfPresent(Bool.self, forKey: .fingerDrawing)
   }
 
-  var actualWidth: Double { (pencilTool as? PKInkingTool).map { Double($0.width) } ?? width }
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(mode, forKey: .mode)
+    try container.encode(ink, forKey: .ink)
+    try container.encode(color, forKey: .color)
+    try container.encode(annotationColor, forKey: .annotationColor)
+    try container.encode(width, forKey: .width)
+    try container.encodeIfPresent(fingerDrawing, forKey: .fingerDrawing)
+  }
 }
 
 enum PencilInk {
   static let halfPi = Double.pi / 2
   static let turn = 2 * Double.pi
-  private static let packedColors = ["default": "#202124ff", "red": "#b42318ff", "blue": "#175cd3ff",
-                                     "green": "#067647ff", "yellow": "#facc1566"]
+  /// packages/surface/src/model.ts `PALETTE`, [light, dark].
+  private static let packedColors = ["default": ("#202124ff", "#eceef2ff"), "red": ("#b42318ff", "#ff8a80ff"),
+                                     "blue": ("#175cd3ff", "#84adffff"), "green": ("#067647ff", "#75e0a7ff"),
+                                     "yellow": ("#facc1566", "#facc1566")]
 
-  static func color(_ raw: String) -> UIColor {
-    let hex = packedColors[raw] ?? raw
+  static func isToken(_ raw: String) -> Bool { packedColors[raw] != nil }
+
+  static func color(_ raw: String, dark: Bool = false) -> UIColor {
+    let hex = packedColors[raw].map { dark ? $0.1 : $0.0 } ?? raw
     guard hex.first == "#", hex.count == 7 || hex.count == 9, let rgba = UInt32(hex.dropFirst(), radix: 16) else { return .black }
     let value = hex.count == 7 ? rgba << 8 | 255 : rgba
     return UIColor(red: Double(value >> 24) / 255, green: Double((value >> 16) & 255) / 255,
@@ -53,7 +110,9 @@ enum PencilInk {
     case "monoline": .monoline
     case "fountain": .fountainPen
     case "pencil": .pencil
-    case "marker", "highlighter": .marker
+    case "marker": .marker
+    // The marker's chisel nib follows the Pencil's azimuth, which a round canonical outline cannot keep, so the
+    // highlighter paints with the round pen nib and a translucent colour, live and when reopened.
     default: .pen
     }
   }
@@ -91,11 +150,11 @@ enum PencilInk {
   static func capturePacked(_ stroke: PKStroke, scale: CGFloat, origin: CGPoint = .zero,
                             tool: InkToolState? = nil) throws -> [InkStroke] {
     let kind = tool?.mode == .highlighter ? "highlighter" : packedInk(stroke.ink.inkType)
-    let authored = tool.map { rgba(color($0.color)) } ?? rgba(stroke.ink.color)
+    let authored = tool?.storedColor ?? rgba(stroke.ink.color)
     let date = (stroke.path.creationDate.timeIntervalSince1970 * 1000).rounded(.toNearestOrAwayFromZero)
     guard date.isFinite, (0...Double(InkCodec.maxTimestamp)).contains(date) else { throw InkFailure("PencilKit timestamp out of range") }
     return try visiblePoints(stroke).map { samples in
-      let nominal = (tool?.actualWidth ?? diameter(samples[samples.count / 2])) / scale
+      let nominal = tool.map { $0.width } ?? InkNib.renderedDiameter(samples[samples.count / 2], ink: stroke.ink.inkType) / scale
       var previousTime = 0.0
       var points = try samples.map { sample -> InkPoint in
         let offset = sample.timeOffset
@@ -111,7 +170,7 @@ enum PencilInk {
         let wrapped = azimuth < 0 ? azimuth + turn : azimuth
         let direction = UInt8(Int((wrapped / turn * 256).rounded(.toNearestOrAwayFromZero)) % 256)
         return InkPoint(x: (sample.location.x - origin.x) / scale, y: (sample.location.y - origin.y) / scale,
-                        w: diameter(sample) / scale, dt: Int(dt),
+                        w: InkNib.renderedDiameter(sample, ink: stroke.ink.inkType) / scale, dt: Int(dt),
                         force: channel(sample.force), altitude: channel(sample.altitude / halfPi), azimuth: direction)
       }
       // Keep all ordinary captures, including straight stretches with varying
@@ -124,32 +183,37 @@ enum PencilInk {
     }
   }
 
-  static func rebuildPacked(_ stroke: InkStroke, scale: CGFloat, transform: CGAffineTransform, fallbackSeed: UInt32 = 0) -> PKStroke {
+  static func rebuildPacked(_ stroke: InkStroke, scale: CGFloat, transform: CGAffineTransform, fallbackSeed: UInt32 = 0,
+                            dark: Bool = false) -> PKStroke {
+    let inkType = nativeInk(stroke.ink)
     let points = stroke.points.map { point in
-      PKStrokePoint(location: CGPoint(x: point.x * scale, y: point.y * scale), timeOffset: Double(point.dt) / 1000,
-                    size: CGSize(width: point.w * scale, height: point.w * scale), opacity: 1,
-                    force: point.force.map { Double($0) / 255 } ?? 1,
-                    azimuth: point.azimuth.map { Double($0) / 256 * turn } ?? 0,
-                    altitude: point.altitude.map { Double($0) / 255 * halfPi } ?? halfPi)
+      let force = point.force.map { Double($0) / 255 } ?? 1
+      let altitude = point.altitude.map { Double($0) / 255 * halfPi } ?? halfPi
+      let size = InkNib.nativeSize(rendered: point.w * scale, ink: inkType, force: force, altitude: altitude)
+      return PKStrokePoint(location: CGPoint(x: point.x * scale, y: point.y * scale), timeOffset: Double(point.dt) / 1000,
+                           size: CGSize(width: size, height: size), opacity: 1, force: force,
+                           azimuth: point.azimuth.map { Double($0) / 256 * turn } ?? 0, altitude: altitude)
     }
     let path = PKStrokePath(controlPoints: points, creationDate: Date(timeIntervalSince1970: Double(stroke.t0) / 1000))
-    let ink = PKInk(nativeInk(stroke.ink), color: color(stroke.color))
+    let ink = PKInk(inkType, color: color(stroke.color, dark: dark))
     return PKStroke(ink: ink, path: path, transform: transform, randomSeed: stroke.seed ?? fallbackSeed)
   }
 
   static func captureFile(_ stroke: PKStroke, space: PDFInkSpace, tool: InkToolState? = nil) throws -> [FileInkStroke] {
     let kind: FileInkStroke.Tool = tool?.mode == .highlighter ? .highlighter : .pen
-    let authored = (kind == .highlighter ? tool?.annotationColor : tool?.color) ?? rgba(stroke.ink.color)
+    let authored = tool.map { $0.fileColors ? $0.storedColor : (kind == .highlighter ? $0.annotationColor : $0.color) } ?? rgba(stroke.ink.color)
+    let inkType = stroke.ink.inkType
     let matrix = stroke.transform
     let scale = sqrt(abs(matrix.a * matrix.d - matrix.b * matrix.c))
     let toStored = matrix.concatenating(space.canvasToNormalized)
     return try visiblePoints(stroke).flatMap { samples in
-      let nativeWidth = tool?.actualWidth ?? diameter(samples[samples.count / 2]) * scale
+      let nativeWidth = tool.map { $0.screenWidth } ?? InkNib.renderedDiameter(samples[samples.count / 2], ink: inkType) * scale
       let width = min(0.2, max(0.0001, nativeWidth / space.pageWidth))
       let start = samples[0].timeOffset
       let points = samples.map { sample in
         let location = sample.location.applying(toStored)
-        let pressure = kind == .pen ? clamp(diameter(sample) * scale / (width * space.pageWidth) - 0.5) : clamp(sample.force)
+        let rendered = InkNib.renderedDiameter(sample, ink: inkType) * scale
+        let pressure = kind == .pen ? clamp(rendered / (width * space.pageWidth) - 0.5) : clamp(sample.force)
         return FileSample(x: location.x, y: location.y, pressure: pressure, time: max(0, (sample.timeOffset - start) * 1000))
       }
       // PDFKit clips the visible overlay. Store no points beyond the page box;
@@ -168,10 +232,12 @@ enum PencilInk {
     let width = stroke.width * space.pageWidth
     let pressures = stroke.points.compactMap { $0.count > 2 ? $0[2] : nil }
     let variableWidth = stroke.tool != .highlighter && (pressures.max() ?? 0) - (pressures.min() ?? 0) > 0.05
+    let inkType = nativeInk(stroke.tool.rawValue)
     let points = stroke.points.map { sample in
       let location = CGPoint(x: sample[0], y: sample[1]).applying(space.normalizedToCanvas)
       let pressure = sample.count > 2 ? sample[2] : 0.5
-      let diameter = variableWidth ? width * (0.5 + pressure) : width
+      let rendered = variableWidth ? width * (0.5 + pressure) : width
+      let diameter = InkNib.nativeSize(rendered: rendered, ink: inkType, force: pressure, altitude: halfPi)
       return PKStrokePoint(location: location, timeOffset: sample.count > 3 ? sample[3] / 1000 : 0,
                            size: CGSize(width: diameter, height: diameter), opacity: 1,
                            force: pressure, azimuth: 0, altitude: halfPi)
@@ -182,7 +248,7 @@ enum PencilInk {
     return PKStroke(ink: PKInk(nativeInk(stroke.tool.rawValue), color: inkColor), path: path, randomSeed: seed)
   }
 
-  private static func diameter(_ point: PKStrokePoint) -> Double { sqrt(point.size.width * point.size.height) }
+  static func diameter(_ point: PKStrokePoint) -> Double { sqrt(point.size.width * point.size.height) }
 
   private struct FileSample: Equatable {
     var x: Double

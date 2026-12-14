@@ -15,6 +15,7 @@ import { spaceAdminMigration, spaceReplayMigration } from "../spaces/store";
 import { sidebarRevisionMigration } from "../sidebar/migration";
 import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration, syncRowReceiptMigration } from "../sync/migrations";
 import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
+import { fileInkMigration, surfaceInkMigration } from "../ink/sync/migration";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
 
@@ -71,6 +72,8 @@ export const replicaMigrations: readonly Migration[] = [
   syncRowReceiptMigration,
   libraryDeviceMigration,
   coverDraftMigration,
+  surfaceInkMigration,
+  fileInkMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {
