@@ -84,9 +84,46 @@ describe("sidebar model", () => {
   it("keeps the fixed navigation, scrolling tree and fixed footer in the web's order", () => {
     const input = tree([node("first", null)]);
     const model = buildSidebar({ ...options(input), hidden: ["capture", "trash"], status: "Offline" });
-    expect(model.rows.slice(0, model.bodyStart).map(({ id }) => id)).toEqual(["profile", "status", "search", "home", "reminders", "tasks", "library", "graph"]);
-    expect(model.rows.slice(model.bodyStart, model.footerStart).map(({ id }) => id)).toEqual(["space:s", "page:first", "newSpace"]);
-    expect(model.rows.slice(model.footerStart).map(({ id }) => id)).toEqual(["offline", "account", "logout"]);
+    expect(model.rows.slice(0, model.bodyStart).map(({ id }) => id)).toEqual(["status", "home", "tasks", "reminders", "library", "graph", "search"]);
+    expect(model.rows.slice(model.bodyStart, model.footerStart).map(({ id }) => id)).toEqual(["space:s", "page:first"]);
+    expect(model.rows.slice(model.footerStart).map(({ id }) => id)).toEqual(["profile"]);
+    expect(model.rows.at(-1)?.actions.map(({ id }) => id)).toEqual(["account", "offline", "newSpace", "logout"]);
+  });
+
+  it("groups visible destinations and tools and hides plugin tools for guests", () => {
+    const shortcuts = (overrides: Partial<SidebarOptions>) => {
+      const model = buildSidebar({ ...options(tree([])), timer: true, ...overrides });
+      return model.rows.slice(0, model.bodyStart);
+    };
+    const destinations = ["home", "tasks", "reminders", "library", "graph"];
+    const member = shortcuts({});
+    expect(member.filter(({ kind }) => kind === "destination").map(({ id }) => id)).toEqual(destinations);
+    expect(member.filter(({ kind }) => kind === "tool").map(({ id }) => id)).toEqual(["search", "capture", "timer"]);
+    const guest = shortcuts({ guest: true });
+    expect(guest.map(({ id }) => id)).toEqual(["home", "reminders", "search"]);
+    expect(guest[0]?.title).toBe(t("sidebar.shared"));
+    const tools = ["search", "capture", "plugin:timer"];
+    expect(shortcuts({ hidden: tools }).map(({ id }) => id)).toEqual(destinations);
+    expect(shortcuts({ hidden: destinations }).map(({ id }) => id)).toEqual(["search", "capture", "timer"]);
+    expect(shortcuts({ hidden: [...destinations, ...tools] })).toEqual([]);
+  });
+
+  it("pins the profile and optional Trash shortcut independently of shortcuts and tree height", () => {
+    const input = options(tree([]));
+    const admin = buildSidebar({ ...input, timer: true, admin: true, avatar: "https://example.test/me" });
+    expect(admin.rows[admin.bodyStart - 1]?.id).toBe("timer");
+    expect(admin.rows.slice(admin.footerStart).map(({ id }) => id)).toEqual(["profile", "trash"]);
+    const profile = admin.rows[admin.footerStart]!;
+    expect(profile).toMatchObject({ title: "Pat", icon: "https://example.test/me" });
+    expect(profile.actions.map(({ id }) => id)).toEqual(["account", "offline", "admin", "newSpace", "logout"]);
+    for (const overrides of [{ guest: true }, { hidden: ["newSpace"], trash: false }]) {
+      const restricted = buildSidebar({ ...input, ...overrides });
+      expect(restricted.rows.slice(restricted.footerStart).map(({ id }) => id)).toEqual(["profile"]);
+      expect(restricted.rows[restricted.footerStart]?.actions.map(({ id }) => id)).toEqual(["account", "offline", "logout"]);
+    }
+    const hidden = buildSidebar({ ...input, timer: true, admin: true, avatar: profile.icon!, hidden: ["newSpace"] });
+    expect(sidebarUpdate(admin, hidden)).toMatchObject({ rows: [{ id: "profile" }] });
+    expect(sidebarUpdate(admin, hidden)?.order).toBeUndefined();
   });
 
   it("shows space settings in the personal space menu", () => {
@@ -173,6 +210,6 @@ describe("sidebar model", () => {
     expect(update?.rows.map(({ id, title }) => [id, title])).toEqual([["page:a", "Renamed"]]);
     expect(update?.rows[0]).not.toHaveProperty("selected");
     const withStatus = buildSidebar({ ...options(tree([changed, node("b", null)])), status: "1 unsent" });
-    expect(sidebarUpdate(first, withStatus)?.order).toMatchObject({ ids: ["status"], start: 1, remove: 0 });
+    expect(sidebarUpdate(first, withStatus)?.order).toMatchObject({ ids: ["status"], start: 0, remove: 0 });
   });
 });

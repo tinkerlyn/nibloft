@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { act, type ReactElement, type ReactNode } from "react";
+import { act, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import type { AccountIdentity } from "../../src/connection/types";
@@ -17,7 +17,7 @@ import { device, fakeProjection, follow as download, property, row, selection } 
 
 const { openModel } = vi.hoisted(() => ({ openModel: vi.fn<() => Promise<DatabaseModel>>() }));
 vi.mock("../../src/sync/native", () => ({ openAccountDatabaseModel: openModel }));
-vi.mock("../../modules/shell", () => ({ NativeTabControl: "TabControl" }));
+vi.mock("../../modules/shell", () => ({ NativeTabStrip: "TabStrip" }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light" }) }));
 vi.mock("react-native", () => ({
   ScrollView: "ScrollView",
@@ -87,10 +87,10 @@ function titleUI() {
     const title = (target: Target) => (target.type === "page" ? (rowTitle(target) ?? "common.untitled") : target.id);
     const pane = navigation[navigation.focused] ?? navigation.main;
     const bar = TabBar({ pane, title, change: vi.fn(), create: vi.fn() });
-    const tabs: ReactElement<{ children: ReactElement<{ configuration: string }>[] }>[] = bar.props.children[0].props.children;
+    const tabs = bar ? JSON.parse(bar.props.children.props.configuration) : [];
     visible = {
       toolbar: title(shownEntry(pane).target),
-      tab: JSON.parse(tabs[pane.tabs.findIndex(({ id }) => id === pane.active)]!.props.children[0]!.props.configuration),
+      tab: tabs.find(({ selected }: { selected: boolean }) => selected),
       back: historyEntries(shownTab(pane), "back").map(({ target }) => title(target)),
       forward: historyEntries(shownTab(pane), "forward").map(({ target }) => title(target)),
     };

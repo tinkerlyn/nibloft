@@ -1,6 +1,6 @@
 import { useIsFocused } from "@react-navigation/native";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from "react";
-import { AppState, findNodeHandle, View } from "react-native";
+import { Alert, AppState, findNodeHandle, View } from "react-native";
 import { browserAuth } from "../../modules/browser-auth";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
@@ -27,13 +27,13 @@ import { AdminMemory, AdminSession, mayOpenAdministration } from "./session";
 
 const roleProbeIntervalMs = 10_000;
 
-type EntryProps = { identity: AccountIdentity; profile: ServerProfile; online: boolean };
+type EntryProps = { identity: AccountIdentity; profile: ServerProfile; online: boolean; onDismiss?: () => void };
 
 export function AdministrationEntry(props: EntryProps) {
   return <AccountAdministration key={accountKey(props.identity)} {...props} />;
 }
 
-function AccountAdministration({ identity, profile, online }: EntryProps) {
+function AccountAdministration({ identity, profile, online, onDismiss }: EntryProps) {
   const { t, scheme } = useAccountPresentation();
   const focused = useIsFocused();
   const [open, setOpen] = useState(false);
@@ -48,7 +48,10 @@ function AccountAdministration({ identity, profile, online }: EntryProps) {
   const ownProfile = useMemo(() => profileApi(connection.forAccount(identity), identity), [key]);
   const serverMatches = mayOpenAdministration("admin", identity, profile);
 
-  const close = useCallback(() => setOpen(false), []);
+  const close = useCallback(() => {
+    setOpen(false);
+    onDismiss?.();
+  }, [onDismiss]);
   const abortCheck = useCallback(() => {
     check.current?.abort();
     check.current = null;
@@ -110,12 +113,16 @@ function AccountAdministration({ identity, profile, online }: EntryProps) {
             setOpen(true);
           }
         } else if (memory.hasReads() || enter) {
+          if (onDismiss) Alert.alert(t("admin.title"), t("mobileAdmin.accessEnded"));
           memory.clear();
           setNotice(t("mobileAdmin.accessEnded"));
         }
       } catch (error) {
         if (!controller.signal.aborted && enter) {
-          if (error instanceof ConnectionError && ["offline", "timeout", "tls"].includes(error.code)) {
+          if (onDismiss) {
+            Alert.alert(t("admin.title"), adminError(error, t));
+            onDismiss();
+          } else if (error instanceof ConnectionError && ["offline", "timeout", "tls"].includes(error.code)) {
             memory.retainReads();
             setOpen(true);
           } else setNotice(adminError(error, t));
@@ -125,14 +132,15 @@ function AccountAdministration({ identity, profile, online }: EntryProps) {
         if (!controller.signal.aborted) setChecking(false);
       }
     },
-    [active, focused, online, ownProfile, serverMatches, memory, t],
+    [active, focused, online, ownProfile, serverMatches, memory, t, onDismiss],
   );
 
   const verifyRef = useRef(verify);
   useLayoutEffect(() => {
     verifyRef.current = verify;
     // Let connection snapshots prompt a check even while iPadOS is delaying timers.
-    void verify();
+    // A profile-menu selection requests entry directly, through the same fresh role check.
+    void verify(!!onDismiss && !open);
   });
 
   useLayoutEffect(() => {
@@ -160,7 +168,7 @@ function AccountAdministration({ identity, profile, online }: EntryProps) {
 
   return (
     <>
-      {administrator && (
+      {!onDismiss && administrator && (
         <SettingsSection scheme={scheme}>
           <SettingsRow scheme={scheme} symbol="gearshape.2" label={t("admin.title")} disabled={checking} onPress={enter} />
         </SettingsSection>

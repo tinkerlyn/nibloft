@@ -54,6 +54,7 @@ vi.mock("react", async (original) => {
 
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => state.focus }));
 vi.mock("react-native", () => ({
+  Alert: { alert: vi.fn() },
   AppState: {
     get currentState() {
       return state.foreground;
@@ -238,4 +239,26 @@ it("rechecks the role on a connection render after the probe interval", async ()
   visible.render({ identity: account, profile: { ...profile }, online: true });
   await Promise.resolve();
   expect(visible.render().sheet).toBeUndefined();
+});
+
+it("opens the profile menu's Administration sheet after verifying the role, without a second settings row", async () => {
+  const onDismiss = vi.fn();
+  state.profile.mockResolvedValue({ role: "admin" });
+  const visible = entry({ identity: account, profile, online: true, onDismiss });
+  expect(visible.render().sheet).toBeUndefined();
+  await Promise.resolve();
+  const result = visible.render();
+  expect(result.button).toBeFalsy();
+  expect(result.sheet).toBeDefined();
+  for (const handler of state.handlers) handler("background");
+  expect(onDismiss).toHaveBeenCalledOnce();
+});
+
+it("dismisses a stale profile menu request if the administrator role was revoked", async () => {
+  const onDismiss = vi.fn();
+  state.profile.mockResolvedValue({ role: "member" });
+  const visible = entry({ identity: account, profile, online: true, onDismiss });
+  expect(visible.render().sheet).toBeUndefined();
+  await Promise.resolve();
+  expect(onDismiss).toHaveBeenCalledOnce();
 });

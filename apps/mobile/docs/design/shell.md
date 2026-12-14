@@ -12,7 +12,7 @@ layout or behaviour isn't answered here, ask in the issue rather than guess, and
 
 Settled by the owner and not reopened here: direction A of the mockups (persistent sidebar, toolbar, inspector) is the
 shell; File, Notebook and Whiteboard pages use direction C's focus mode with a floating Pencil palette; direction B's
-"open beside" is one feature, not the navigation model, and there is no tab strip; the sidebar matches the web (all
+"open beside" gives each pane its own tabs. The sidebar matches the web (all
 spaces, same order and hierarchy); everything is native (no web views); PencilKit draws ink.
 
 Contents: [1 Principles](#1-principles) · [2 Window sizes](#2-window-sizes) · [3 The shell](#3-the-shell) ·
@@ -130,42 +130,43 @@ honouring the person's hidden items (`user.sidebarHidden`, My account › Appear
 ┌──────────────────────────────┐
 │ [logo] Instance name         │  1  only when Administration › Branding sets a name or logo
 │        Powered by Nibloft    │
-│ (●) Amara Osei               │  2  account row → Account
-│ ( ⚠ Offline, 2 changes … )   │  3  sync status pill, only when something is unsent or failed
-│ ⌕  Search               ⌘K   │  4
-│ ⇩  Capture             ⌥⌘N   │  5  not for guests
-│ ⌂  Home                      │  6  guests: "Shared"
-│ 🔔 Reminders              3   │  7  badge = reminders due + unread mentions/replies
-│ ☑  Tasks                     │  8  not for guests
-│ ▤  Library                   │  9  not for guests
-│ ⋰  Graph                     │ 10  not for guests
-│ ⏱  Timer          (plugins)  │ 11  plugin items, in the web's order
+│ ( ⚠ Offline, 2 changes … )   │  2  sync status pill, only when something is unsent or failed
+│    ⌂         ☑        🔔 3   │
+│   Home      Tasks  Reminders │  3  guests see Shared and Reminders
+│    ▤         ⋰               │
+│  Library    Graph            │
+│    ⌕         ⇩        ⏱ •    │
+│  Search    Capture   Timer   │  4  guests see Search only
 │ ───────── scrolls ────────── │
-│ ★ Favorites                  │ 12  only when there are favorites
+│ ★ Favorites                  │  5  only when there are favorites
 │   📅 Exam plan — January     │
-│ 👤 Personal            ⋯  +  │ 13  one section per space, in the person's order
+│ 👤 Personal               ⌄  │  6  one section per space, in the person's order
 │   ▸ 📚 Courses               │
 │     ▾ 🧫 Cell Biology        │
 │         ▦ Lectures           │      databases are tree nodes; their rows are not listed
 │         ▢ Reading notes      │
-│ 👥 Biology BSc         ⋯  +  │
+│ 👥 Biology BSc            ⌄  │
 │   …                          │
-│ ⇄ Shared                     │ 14  only when pages are shared with the person
-│ +  New space                 │ 15  not for guests
-│ ─────── pinned footer ─────── │
-│ 🗑  Trash                     │ 16  not for guests
-│ ⇣  Offline              ⚠   │ 17  iPad: replaces the web's desktop-only "Sync" (see below)
-│ 👤 Account                   │ 18
-│ ⚙  Administration       ⚠   │ 19  admins only; ⚠ when an update is available
-│ ⎋  Log out          v1.42.0  │ 20
+│ ⇄ Shared                     │  7  only when pages are shared with the person
+│ ─────── pinned footer ────── │
+│ (AO) Amara Osei        ⌃⌄  🗑 │
 └──────────────────────────────┘
 ```
 
-**Deviation** from mockup A: no space switcher and no four-icon grid. The web lists every space as a section, and the
-owner asked for the web's structure. **Deviation** from mockup A: database rows are not in the tree; the web's tree
-leaves them out (`inTree` in apps/server/src/pages.ts), so they appear only inside their database. **Deviation** from
-the web: item 17 is "Offline" (downloads, storage, Wi-Fi only; work item R04), in the slot the desktop app uses for its
-Sync item, since both are about the local copy.
+The toolbar has up to three tiles per row. Each tile is at least 48 pt tall, with an 18 pt symbol above a
+Dynamic Type caption. Only destinations stay selected. Hidden shortcuts leave no gaps or empty groups.
+The Reminders badge counts due reminders and unread activity from the local inbox. It displays up to 99+
+and exposes the full count to VoiceOver. A running Timer shows a dot. Tap the tile for the sheet or hold
+for available controls. The system sidebar button and leading-edge gesture handle collapse and reveal.
+
+The profile button shows an avatar or initials and opens My account, Offline, Administration (admins only),
+New shared space (members only) and Sign out. The adjacent Trash shortcut respects server support, guest access
+and the person's sidebar preferences.
+
+**Deviation** from mockup A. The sidebar lists all spaces as sections. Database rows appear inside the database.
+
+**Deviation** from the web. Offline covers downloads, storage and Wi-Fi preferences in place of desktop Sync.
+New shared space lives in the menu to keep the tree clear on smaller iPad windows.
 
 ### Row anatomy
 
@@ -188,11 +189,9 @@ Sync item, since both are about the local copy.
 | Accessories | In this order, each only when true: lock (locked page), offline glyph `⇣` (kept offline by the person or inside a space kept offline), unsent dot (●, `tint`, the page has changes not yet sent). With a pointer hovering: `⋯` (page menu) and `+` (new subpage) at 28 × 28, as on the web. Touch has no hover buttons: use swipe and the context menu. |
 | Unavailable offline | When offline, a page that isn't downloaded shows its title in `labelQuaternary` with a cloud-slash glyph; tapping opens the "not downloaded" state (section 11). |
 
-**Section headers** (Favorites, each space, Shared): `typography.sidebarSection`, `labelTertiary`, the system sidebar
-header style. The space header shows the space's icon, its name, and on hover or always on touch: `⋯` (Space settings
-for shared spaces) and `+` (new page at the space's top level; opens New page,
-section 10.6). **Deviation**: headers are in sentence case as iPadOS draws them, not the web's uppercase (see open
-questions). Tapping a space header collapses or expands the section.
+**Section headers** use sentence case, `typography.sidebarSection` and the secondary label colour.
+Tap a space name or its trailing disclosure to expand or collapse. Long press, secondary click or swipe for
+settings, imports and New page where available. Hovering with a pointer reveals a quiet + for New page.
 
 **Interactions**
 
@@ -207,8 +206,9 @@ questions). Tapping a space header collapses or expands the section.
 | Rename | Inline text field in the row; Return saves, Esc cancels (web). |
 | Keyboard | ↑ ↓ move, → expands / goes to the first child, ← collapses / goes to the parent, Return opens, Space opens without moving focus out of the sidebar. Esc cancels rename, closes an overlay or inspector, then exits focus mode. |
 
-Scrolling: the destinations (items 1–11) and footer (16–20) pin when their measured height leaves at least half the
-column for the tree. Otherwise the entire column scrolls. Selection and unsent badges update the visible cells by ID.
+The profile footer stays above the bottom safe area. A hairline separates the shortcuts from the tree. In short windows
+the header scrolls independently within 45% of the safe height.
+Selection and unsent badges update the visible cells by ID.
 Page edits and changes to tree order apply as row patches and collection view diffs. The app observes edit revisions on
 page selection, menu open, or drag start and keeps them in the account replica for offline use.
 
@@ -473,7 +473,10 @@ A second page next to the current one in the same window: a PDF beside its notes
 
 **Relation to iPadOS windows:** open beside is inside one window. "Open in New Window" (context menus, ⇧⌘N for a blank
 window) creates a separate scene the system can tile next to this one. Both are offered; neither replaces the other.
-The web's tabs map to windows on iPad: there is no tab strip.
+Each pane has independent tab history. The toolbar + opens a tab in the focused pane. A single tab uses no
+extra row and keeps Pin, Duplicate and Close in the title menu. With two or more tabs, the toolbar background
+continues into a 44 pt strip above a hairline. Equal-width tabs scroll horizontally once they reach 144 pt.
+The active tab and hovered tabs show a close button. Long press a title for pinning, moving and bulk closing.
 
 ## 10. The seven screens
 

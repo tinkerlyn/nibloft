@@ -9,7 +9,6 @@ export type ShellEvent = {
   zone?: string;
   text?: string;
   width?: number;
-  sidebarWidth?: number;
   height?: number;
   inspectorWidth?: number;
   inspectorHeight?: number;
@@ -20,6 +19,7 @@ export type ShellEvent = {
 };
 
 export interface NativeShellHandle {
+  updateTimer(json: string): Promise<void>;
   applySidebar(json: string): Promise<void>;
 }
 
@@ -31,7 +31,7 @@ export const NativeShell = requireNativeView<
     sceneState: string | null;
     selection: string;
     badges: string;
-    timerHeight: number;
+    reminderCount: number;
     onShellEvent: (event: { nativeEvent: ShellEvent }) => void;
   }
 >("NibloftShell", "ShellView");
@@ -108,3 +108,10 @@ export const NativeTabControl = requireNativeView<
     onTabAction(event: { nativeEvent: { id: string } }): void;
   }
 >("NibloftShell", "TabControl");
+
+export const NativeTabStrip = requireNativeView<
+  ViewProps & {
+    configuration: string;
+    onTabAction(event: { nativeEvent: { tab: string; id: string } }): void;
+  }
+>("NibloftShell", "TabStrip");

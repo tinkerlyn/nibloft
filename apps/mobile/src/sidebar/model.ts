@@ -3,13 +3,13 @@ import type { SearchLocator } from "../search/query";
 import { canReadShares } from "../sharing/model";
 import { MOBILE_COMMAND_REORDER_IDS_MAX } from "../reuse/contracts";
 import type { MessageKey } from "../reuse/i18n";
-import { SIDEBAR_ITEMS, canOrganise, hasDocumentBody, resolvePageType, type SidebarItem } from "../reuse/sidebar";
+import { canOrganise, hasDocumentBody, resolvePageType, type SidebarItem } from "../reuse/sidebar";
 import type { PageNode, PageTree } from "../sync";
 import type { PageFrame } from "../sync/types";
 
 export type Translate = (key: MessageKey, variables?: Record<string, string | number>) => string;
 export type Target = { type: "page"; id: string; locator?: SearchLocator; databaseId?: string } | { type: "destination"; id: string };
-export type RowKind = "destination" | "page" | "favorite" | "section" | "action" | "account" | "brand" | "status" | "empty";
+export type RowKind = "destination" | "tool" | "page" | "favorite" | "section" | "action" | "account" | "brand" | "status" | "empty";
 export type RowAction = { id: string; title: string; reason?: string; destructive?: boolean; group?: number };
 export type SidebarRow = {
   id: string;
@@ -151,8 +151,8 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
       ...row,
     });
 
-  function destination(id: string, title: string, symbol: string, kind: RowKind = "destination", note?: string) {
-    append({ id, title, symbol, kind, note, target: { type: "destination", id } });
+  function destination(id: string, title: string, symbol: string, kind: RowKind = "destination") {
+    append({ id, title, symbol, kind, target: { type: "destination", id } });
   }
   function section(id: string, title: string, symbol: string, options: Partial<SidebarRow> = {}) {
     const expanded = !closed.has(id);
@@ -246,27 +246,14 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
       target: { type: "destination", id: "home" },
     });
   }
-  append({
-    id: "profile",
-    kind: "account",
-    title: options.account,
-    icon: options.avatar,
-    symbol: "person.crop.circle",
-    target: { type: "destination", id: "account" },
-  });
   if (options.status) destination("status", options.status, "arrow.trianglehead.clockwise", "status");
-  for (const id of SIDEBAR_ITEMS) {
-    if (!(id in navigation) || hidden.has(id) || (guest && guestHidden.has(id))) continue;
-    const [label, symbol] = navigation[id as keyof typeof navigation];
-    destination(
-      id,
-      t(guest && id === "home" ? "sidebar.shared" : label),
-      guest && id === "home" ? "person.2" : symbol,
-      "destination",
-      id === "search" ? "⌘K" : id === "capture" ? "⌥⌘N" : undefined,
-    );
+  for (const id of ["home", "tasks", "reminders", "library", "graph", "search", "capture"] as const) {
+    if (hidden.has(id) || (guest && guestHidden.has(id))) continue;
+    const [label, symbol] = navigation[id];
+    const shared = guest && id === "home";
+    destination(id, t(shared ? "sidebar.shared" : label), shared ? "person.2" : symbol, id === "search" || id === "capture" ? "tool" : "destination");
   }
-  if (options.timer) destination("timer", t("mobileTimer.timer"), "timer");
+  if (options.timer && !guest && !hidden.has("plugin:timer")) destination("timer", t("mobileTimer.timer"), "timer", "tool");
   const bodyStart = rows.length;
   if (tree.favorites.length && !hidden.has("favorites") && section("favorites", t("favorites.title"), "star")) {
     for (const [index, page] of tree.favorites.entries()) {
@@ -289,13 +276,23 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     else append({ id: id + ":empty", kind: "empty", title: t("tree.empty"), parentRow: id });
   }
   if (tree.shared.length && !hidden.has("shared") && section("shared", t("sidebar.shared"), "person.2")) forest(tree.shared, "shared", "shared", false);
-  if (!guest && !hidden.has("newSpace")) destination("newSpace", t("workspace.new"), "plus", "action");
   const footerStart = rows.length;
+  const actions: RowAction[] = [
+    { id: "account", title: t("account.title") },
+    { id: "offline", title: t("offline.label") },
+  ];
+  if (options.admin) actions.push({ id: "admin", title: t("admin.title") });
+  if (!guest && !hidden.has("newSpace")) actions.push({ id: "newSpace", title: t("workspace.new"), group: 1 });
+  actions.push({ id: "logout", title: t("auth.logout"), group: 2, destructive: true });
+  append({
+    id: "profile",
+    kind: "account",
+    title: options.account,
+    icon: options.avatar,
+    note: options.version ? "v" + options.version : undefined,
+    actions,
+  });
   if (!guest && options.trash !== false && !hidden.has("trash")) destination("trash", t("trash.title"), "trash");
-  destination("offline", t("offline.label"), "arrow.down.to.line");
-  destination("account", t("account.title"), "person");
-  if (options.admin) destination("admin", t("admin.title"), "gearshape");
-  destination("logout", t("auth.logout"), "rectangle.portrait.and.arrow.right", "action", options.version ? "v" + options.version : undefined);
   return { rows, bodyStart, footerStart };
 }
 

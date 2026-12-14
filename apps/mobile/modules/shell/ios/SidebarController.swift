@@ -20,6 +20,14 @@ struct SidebarUpdate: Decodable {
   let order: SidebarOrderPatch?
 }
 
+struct SidebarTimer: Decodable {
+  let time: String
+  let spoken: String
+  let hint: String?
+  let paused: Bool
+  let actions: [ShellAction]
+}
+
 struct SidebarRow: Decodable {
   let id: String
   let kind: String
@@ -47,7 +55,7 @@ struct SidebarRow: Decodable {
 }
 
 @MainActor
-private final class SidebarIconCache {
+final class SidebarIconCache {
   static let shared = SidebarIconCache()
   private let images = NSCache<NSURL, UIImage>()
   private var pending: [URL: Task<UIImage?, Never>] = [:]
@@ -100,26 +108,6 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
   private var dropZone: String?
   private var iconTask: Task<Void, Never>?
   private var dimensions: [NSLayoutConstraint] = []
-  private weak var embeddedWidget: UIView?
-  private var widgetHeight: NSLayoutConstraint?
-
-  func showTimerWidget(_ widget: UIView?, height: CGFloat) {
-    if embeddedWidget !== widget || widget?.superview !== self {
-      if embeddedWidget?.superview === self { embeddedWidget?.removeFromSuperview() }
-      embeddedWidget = widget
-      if let widget { addSubview(widget) }
-    }
-    body.isHidden = widget != nil
-    widgetHeight?.isActive = false
-    if height > 0 {
-      widgetHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: height)
-      widgetHeight?.isActive = true
-    } else {
-      widgetHeight = nil
-    }
-    setNeedsLayout()
-  }
-
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -172,13 +160,6 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
   }
   required init?(coder: NSCoder) { nil }
 
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    if let widget = embeddedWidget, widget.superview === self {
-      widget.frame.origin = CGPoint(x: layoutMargins.left, y: max(0, (bounds.height - widget.bounds.height) / 2))
-    }
-  }
-
   @objc private func hover(_ recognizer: UIHoverGestureRecognizer) {
     hovered = recognizer.state == .began || recognizer.state == .changed
     updateActions()
@@ -187,8 +168,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
 
   private func updateActions() {
     guard let row else { return }
-    let visible = editor.isHidden && (row.kind == "section" || hovered)
-    more.isHidden = !visible || row.actions.allSatisfy { $0.id == "spaceNew" }
+    // A long press or swipe opens the full space menu on touch.
+    let visible = editor.isHidden && hovered
+    more.isHidden = !visible || row.kind == "section" || row.actions.isEmpty
     add.isHidden = !visible || !row.actions.contains { ($0.id == "new" || $0.id == "spaceNew") && $0.reason == nil }
   }
 
@@ -249,6 +231,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     fill.layer.cornerRadius = m[row.kind == "status" ? "pillRadius" : "radius"] ?? 0
     let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0)
     let actionSize = m["hoverActionSize"] ?? 0
+    more.tintColor = .secondaryLabel
+    add.tintColor = .secondaryLabel
+    add.setPreferredSymbolConfiguration(.init(textStyle: .footnote), forImageIn: .normal)
     NSLayoutConstraint.deactivate(dimensions)
     dimensions = [
       main.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
@@ -263,13 +248,15 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     NSLayoutConstraint.activate(dimensions)
     title.text = row.title
     title.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
-    title.textColor = row.kind == "status" ? config.color("statusText", fallback: .secondaryLabel) :
-      row.untitled == true || row.kind == "section" || row.kind == "empty" ? config.color("tertiary", fallback: .tertiaryLabel) :
+    title.textColor = row.kind == "section" ? .secondaryLabel : row.kind == "status" ? config.color("statusText", fallback: .secondaryLabel) :
+      row.untitled == true || row.kind == "empty" ? config.color("tertiary", fallback: .tertiaryLabel) :
       config.color("label", fallback: .label)
     detail.font = .preferredFont(forTextStyle: .caption1)
     detail.numberOfLines = row.kind == "brand" ? 0 : 1
     main.accessibilityIdentifier = row.id
     main.accessibilityValue = row.hasChildren ? config.labels[row.expanded ? "expanded" : "collapsed"] : nil
+    // Give the title itself a secondary menu as well as the surrounding collection cell.
+    main.menu = row.kind == "section" && !row.actions.isEmpty ? makeMenu(row.actions) { callback($0, nil) } : nil
     let commands = row.actions.filter { $0.id != "spaceNew" }
     more.menu = commands.isEmpty ? nil : makeMenu(commands) { callback($0, nil) }
     more.accessibilityLabel = config.labels["options"].map { "\($0), \(row.title)" }
@@ -373,18 +360,18 @@ private final class SidebarCell: UICollectionViewListCell {
 
 final class SidebarController: UIViewController, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate, UIEditMenuInteractionDelegate {
   private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
+  private let headerScroll = UIScrollView()
   private let header = UIStackView()
-  private let footer = UIStackView()
-  private weak var timerWidget: UIView?
-  private var timerHeight: CGFloat = 0
+  private let notices = UIStackView()
+  private let toolbar = SidebarToolbar()
+  private let rule = UIView()
+  private let footer = SidebarFooter()
   private let stack = UIStackView()
   private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
   private var rows: [String: SidebarRow] = [:]
   private var order = SidebarOrder(ids: [], bodyStart: 0, footerStart: 0)
   private var selection = ""
   private var badges: [String: String] = [:]
-  private var pinned = false
-  private var pinMeasurement: (width: CGFloat, category: UIContentSizeCategory, fixed: CGFloat)?
   private var listWidth: CGFloat = 0
   private var editingRow: String?
   private var keyboardRow: String?
@@ -399,7 +386,6 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
       guard let config, isViewLoaded else { return }
       if oldValue?.createTypes != config.createTypes || oldValue?.scheme != config.scheme || oldValue?.labels != config.labels || oldValue?.metrics != config.metrics || oldValue?.colors != config.colors {
         reconfigureVisible()
-        if oldValue?.metrics != config.metrics { pinMeasurement = nil }
         view.setNeedsLayout()
       }
     }
@@ -407,11 +393,33 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    [stack, header, footer].forEach { $0.axis = .vertical }
+    [stack, header, notices].forEach { $0.axis = .vertical }
+    toolbar.send = { [weak self] action, id in self?.handle(action, id: id) }
+    headerScroll.contentInsetAdjustmentBehavior = .never
+    headerScroll.scrollsToTop = false
+    headerScroll.addSubview(header)
+    header.translatesAutoresizingMaskIntoConstraints = false
+    header.addArrangedSubview(notices)
+    rule.backgroundColor = .separator
+    footer.open = { [weak self] id in
+      self?.handle(id == "trash" ? "open" : id, id: id == "trash" ? "trash" : "profile")
+    }
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
-    [header, collection, footer].forEach { stack.addArrangedSubview($0) }
+    [headerScroll, rule, collection, footer].forEach { stack.addArrangedSubview($0) }
+    // Fit the natural grid height until a short window requires separate shortcut scrolling.
+    let fit = headerScroll.heightAnchor.constraint(equalTo: header.heightAnchor)
+    fit.priority = UILayoutPriority(249)
+    let hairline = rule.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale))
+    hairline.priority = .defaultHigh
     NSLayoutConstraint.activate([
+      header.leadingAnchor.constraint(equalTo: headerScroll.contentLayoutGuide.leadingAnchor),
+      header.trailingAnchor.constraint(equalTo: headerScroll.contentLayoutGuide.trailingAnchor),
+      header.topAnchor.constraint(equalTo: headerScroll.contentLayoutGuide.topAnchor),
+      header.bottomAnchor.constraint(equalTo: headerScroll.contentLayoutGuide.bottomAnchor),
+      header.widthAnchor.constraint(equalTo: headerScroll.frameLayoutGuide.widthAnchor),
+      headerScroll.heightAnchor.constraint(lessThanOrEqualTo: stack.heightAnchor, multiplier: 0.45),
+      fit, hairline,
       stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -429,7 +437,6 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     collection.contentInsetAdjustmentBehavior = .never
     collection.addInteraction(swipeMenu)
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: SidebarController, _) in
-      controller.pinMeasurement = nil
       controller.reconfigureVisible()
       controller.view.setNeedsLayout()
     }
@@ -457,50 +464,46 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    guard config != nil, !dragActive, let bounds = view?.safeAreaLayoutGuide.layoutFrame, bounds.height > 0 else { return }
-    // Navigation and account rows only. Measure their actual Dynamic Type heights.
-    let category = traitCollection.preferredContentSizeCategory
-    if pinMeasurement?.width != bounds.width || pinMeasurement?.category != category {
-      let fixed = pinnedIDs().reduce(CGFloat.zero) { total, id in
-        guard let item = pinnedView(id, measure: true) else { return total }
-        let fitting = CGSize(width: bounds.width, height: UIView.layoutFittingCompressedSize.height)
-        return total + item.systemLayoutSizeFitting(fitting, withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
-      }
-      pinMeasurement = (bounds.width, category, fixed)
-    }
-    let shouldPin = (pinMeasurement?.fixed ?? 0) <= bounds.height / 2
-    if shouldPin != pinned {
-      pinned = shouldPin
-      showRows()
-    }
+    guard config != nil, !dragActive else { return }
     if collection.bounds.width != listWidth {
       listWidth = collection.bounds.width
       reconfigureVisible()
     }
   }
 
-  private func pinnedIDs() -> [String] {
-    Array(order.ids.prefix(order.bodyStart)) + Array(order.ids.dropFirst(order.footerStart))
-  }
-
-  private func pinnedView(_ id: String, measure: Bool = false) -> SidebarRowView? {
-    guard let row = rows[id], config != nil else { return nil }
-    if !measure, let existing = (header.arrangedSubviews + footer.arrangedSubviews).first(where: { $0.accessibilityIdentifier == id }) as? SidebarRowView {
-      return existing
+  private func updateHeader(changed: Set<String>) {
+    let shortcuts = order.ids.prefix(order.bodyStart).compactMap { rows[$0] }
+    let messages = shortcuts.filter { $0.kind == "brand" || $0.kind == "status" }
+    if notices.arrangedSubviews.compactMap(\.accessibilityIdentifier) != messages.map(\.id) {
+      notices.arrangedSubviews.forEach { $0.removeFromSuperview() }
+      for row in messages {
+        let item = SidebarRowView()
+        item.accessibilityIdentifier = row.id
+        populate(item, row: row)
+        notices.addArrangedSubview(item)
+      }
+    } else {
+      for case let item as SidebarRowView in notices.arrangedSubviews {
+        if let id = item.accessibilityIdentifier, changed.contains(id), let row = rows[id] { populate(item, row: row) }
+      }
     }
-    let item = SidebarRowView()
-    item.accessibilityIdentifier = id
-    populate(item, row: row, measuring: measure)
-    return item
+    notices.isHidden = messages.isEmpty
+    let tiles = shortcuts.filter { $0.kind == "destination" || $0.kind == "tool" }
+    toolbar.configure(tiles, changed: changed)
+    if tiles.isEmpty { toolbar.removeFromSuperview() }
+    else if toolbar.superview == nil { header.addArrangedSubview(toolbar) }
+    toolbar.highlight(selection: selection, keyboard: keyboardRow)
+    headerScroll.isHidden = shortcuts.isEmpty
+    rule.isHidden = tiles.isEmpty
   }
 
-  func setTimerWidget(_ widget: UIView?, height: CGFloat) {
-    guard widget !== timerWidget || height != timerHeight else { return }
-    timerWidget = widget
-    timerHeight = height
-    guard isViewLoaded else { return }
-    reconfigure(["timer"])
-    collection.collectionViewLayout.invalidateLayout()
+  func updateTimer(_ value: SidebarTimer?) { toolbar.updateTimer(value) }
+  func updateReminders(_ count: Int) { toolbar.updateReminders(count) }
+
+  private func updateFooter() {
+    guard let profile = rows["profile"] else { return }
+    footer.configure(profile, trashRow: rows["trash"])
+    footer.highlight(selection: selection, keyboard: keyboardRow)
   }
 
   func apply(_ update: SidebarUpdate) {
@@ -510,7 +513,6 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
       var ids = patch.reset ? [] : order.ids
       ids.replaceSubrange(patch.start..<(patch.start + patch.remove), with: patch.ids)
       order = SidebarOrder(ids: ids, bodyStart: patch.bodyStart, footerStart: patch.footerStart)
-      pinMeasurement = nil
       let current = Set(order.ids)
       rows = rows.filter { current.contains($0.key) }
       if let editingRow, rows[editingRow] == nil { self.editingRow = nil }
@@ -518,13 +520,15 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
       if isViewLoaded { showRows(changed: update.rows.map(\.id)); view.setNeedsLayout() }
     } else if isViewLoaded {
       reconfigure(update.rows.map(\.id))
-      let fixed = Set(pinnedIDs())
-      if update.rows.contains(where: { fixed.contains($0.id) }) { pinMeasurement = nil; view.setNeedsLayout() }
+      if update.rows.contains(where: { $0.id == "profile" || $0.id == "trash" }) { updateFooter() }
+      if !Set(update.rows.map(\.id)).isDisjoint(with: order.ids.prefix(order.bodyStart)) {
+        updateHeader(changed: Set(update.rows.map(\.id)))
+      }
     }
   }
 
   private func showRows(changed: [String] = []) {
-    let ids = pinned ? Array(order.ids[order.bodyStart..<order.footerStart]) : order.ids
+    let ids = Array(order.ids[order.bodyStart..<order.footerStart])
     let before = dataSource.snapshot()
     var next = NSDiffableDataSourceSnapshot<Int, String>()
     next.appendSections([0])
@@ -537,20 +541,8 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     } else {
       reconfigure(changed)
     }
-    updatePinned(header, ids: pinned ? Array(order.ids.prefix(order.bodyStart)) : [], changed: Set(changed))
-    updatePinned(footer, ids: pinned ? Array(order.ids.dropFirst(order.footerStart)) : [], changed: Set(changed))
-  }
-
-  private func updatePinned(_ stack: UIStackView, ids: [String], changed: Set<String>) {
-    if stack.arrangedSubviews.compactMap(\.accessibilityIdentifier) != ids {
-      let views = ids.compactMap { pinnedView($0) }
-      stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-      views.forEach { stack.addArrangedSubview($0) }
-    }
-    for case let item as SidebarRowView in stack.arrangedSubviews {
-      if let id = item.accessibilityIdentifier, changed.contains(id), let row = rows[id] { populate(item, row: row) }
-    }
-    stack.isHidden = ids.isEmpty
+    updateHeader(changed: Set(changed))
+    updateFooter()
   }
 
   private func reconfigure(_ ids: [String]) {
@@ -560,18 +552,16 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     for case let cell as SidebarCell in collection.visibleCells {
       if let id = cell.rowView.accessibilityIdentifier, changes.contains(id) { configure(cell, id: id) }
     }
-    for case let item as SidebarRowView in header.arrangedSubviews + footer.arrangedSubviews {
-      if let id = item.accessibilityIdentifier, changes.contains(id), let row = rows[id] { populate(item, row: row) }
-    }
   }
 
   private func visibleRows() -> [SidebarRowView] {
     collection.visibleCells.compactMap { ($0 as? SidebarCell)?.rowView } +
-      (header.arrangedSubviews + footer.arrangedSubviews).compactMap { $0 as? SidebarRowView }
+      notices.arrangedSubviews.compactMap { $0 as? SidebarRowView }
   }
 
   private func reconfigureVisible() {
     reconfigure(visibleRows().compactMap(\.accessibilityIdentifier))
+    updateHeader(changed: Set(order.ids.prefix(order.bodyStart)))
   }
 
   func select(_ id: String) {
@@ -593,6 +583,8 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
   }
 
   private func repaint(_ matches: (SidebarRow) -> Bool) {
+    toolbar.highlight(selection: selection, keyboard: keyboardRow)
+    footer.highlight(selection: selection, keyboard: keyboardRow)
     for item in visibleRows() {
       guard let id = item.accessibilityIdentifier, let row = rows[id], matches(row) else { continue }
       item.present(selected: isSelected(row, selection: selection), keyboard: row.id == keyboardRow, badge: row.pageID.flatMap { badges[$0] })
@@ -618,13 +610,12 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     populate(cell.rowView, row: row)
   }
 
-  private func populate(_ item: SidebarRowView, row: SidebarRow, measuring: Bool = false) {
+  private func populate(_ item: SidebarRowView, row: SidebarRow) {
     guard let config else { return }
     item.configure(row, config: config, editing: editingRow == row.id, selected: isSelected(row, selection: selection),
                    keyboard: row.id == keyboardRow, badge: row.pageID.flatMap { badges[$0] }) { [weak self] action, text in
       self?.handle(action, id: row.id, text: text)
     }
-    item.showTimerWidget(row.id == "timer" && !measuring && timerHeight > 0 ? timerWidget : nil, height: row.id == "timer" ? timerHeight : 0)
   }
 
   private func handle(_ action: String, id: String, text: String? = nil, keepFocus: Bool = false) {
@@ -682,6 +673,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
       if row.hasChildren && !row.expanded { handle("toggle", id: row.id); return }
       if index + 1 < visible.count && visible[index + 1].parentRow == row.id { next = index + 1 }
     case " ", "\r":
+      if row.id == "profile" { footer.showMenu(); return }
       handle(row.kind == "section" ? "toggle" : "open", id: row.id, keepFocus: command.input == " ")
       return
     default: return
@@ -689,6 +681,9 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     let old = keyboardRow
     keyboardRow = visible[next].id
     repaint { $0.id == old || $0.id == self.keyboardRow }
+    if let id = keyboardRow, let item = toolbar.tile(id) ?? notices.arrangedSubviews.first(where: { $0.accessibilityIdentifier == id }) {
+      headerScroll.scrollRectToVisible(item.convert(item.bounds, to: headerScroll), animated: false)
+    }
     if let id = keyboardRow, let path = dataSource.indexPath(for: id), collection.cellForItem(at: path) == nil {
       collection.scrollToItem(at: path, at: .centeredVertically, animated: false)
     }

@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { act, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { TimerSheet } from "../../src/plugins/timer/core/TimerPanel";
+import { SidebarTimer, TimerSheet } from "../../src/plugins/timer/core/TimerPanel";
 import { emptyTimer } from "../../src/plugins/timer/core/store";
 import type { useTimer } from "../../src/plugins/timer/core/TimerProvider";
 import type { HeldTimerLog } from "../../src/plugins/timer/tracking/TimerReview";
@@ -74,7 +74,7 @@ function draft(id: string, trashed = false): HeldTimerLog {
     } } },
   };
 }
-function mount(initial = [draft("log")]) {
+function mountRoot() {
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
@@ -83,6 +83,11 @@ function mount(initial = [draft("log")]) {
     nodeType: 1, tagName: "DIV", nodeName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
     ownerDocument: document, addEventListener() {}, textContent: "",
   });
+  return root;
+}
+
+function mount(initial = [draft("log")]) {
+  const root = mountRoot();
   const openRow = vi.fn();
   let records: HeldTimerLog[] = [];
   function UI() {
@@ -183,5 +188,34 @@ it("copies the reviewed values when the saved entry is in the Trash", async () =
     expect(ui.records).toHaveLength(1);
   } finally {
     await ui.close();
+  }
+});
+
+it("sends the native sidebar the current clock and only the permitted timer commands", async () => {
+  const root = mountRoot();
+  const updateTimer = vi.fn(async (_value: string) => {});
+  const shell = { current: { updateTimer, applySidebar: async () => {} } };
+  async function show(status: "running" | "paused" | "idle", trackerId: string | null = null) {
+    native.timer = {
+      foreground: true,
+      snapshot: { ...emptyTimer, enabled: true, state: { ...emptyTimer.state, status, trackerId } },
+    };
+    await act(async () => root.render(<SidebarTimer shell={shell} />));
+    return JSON.parse(updateTimer.mock.lastCall![0]);
+  }
+  try {
+    expect(await show("running")).toMatchObject({
+      time: "00:00",
+      paused: false,
+      actions: [{ id: "timerToggle", title: tIn("en", "mobileTimer.pause") }, { id: "timerStop" }],
+    });
+    expect(await show("paused")).toMatchObject({
+      paused: true,
+      actions: [{ id: "timerToggle", title: tIn("en", "mobileTimer.resume") }, { id: "timerStop" }],
+    });
+    expect(await show("running", "restricted")).toMatchObject({ actions: [], hint: tIn("en", "mobileTimer.tracked") });
+    expect(await show("idle")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
   }
 });

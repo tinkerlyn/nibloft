@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { alertId, presentPending, scheduleReminders, matchesPushHandle, type AlertCenter, type DeliveryAccount } from "../../src/notifications/delivery";
 import { readRemoteAlert } from "../../src/notifications/delivery";
-import { inboxSections, localReminders, reminderTimes, visitedUnread, type ActivityFrame, type ReminderFrame } from "../../src/reminders/model";
+import { inboxSections, localReminders, reminderBadge, reminderTimes, visitedUnread, type ActivityFrame, type ReminderFrame } from "../../src/reminders/model";
 import { emptyInbox, queueInboxAction } from "../../src/reminders/replica";
 import { intlLocale, tIn } from "../../src/reuse/i18n";
 import { describeNotSent } from "../../src/sidebar/notSent";
@@ -49,6 +49,17 @@ const activity = (id: string, pageId: string, at: number, read = false): Activit
   },
   target: { id, revision: "target", fields: { read: { value: read, revision: revision(read ? 2 : 1) } } },
 });
+it("counts due reminders and all unread activity and identifies the next offline badge change", () => {
+  const inbox = {
+    limited: false,
+    reminders: [reminder("later", "download", now + 120000), reminder("due", "download", now), reminder("next", "download", now + 60000)],
+    activity: [...Array.from({ length: 100 }, (_, i) => activity(String(i), "download", now)), activity("read", "download", now, true)],
+  };
+  expect(reminderBadge(inbox, now)).toEqual({ count: 101, next: now + 60000 });
+  expect(reminderBadge(inbox, now + 120000)).toEqual({ count: 103, next: undefined });
+  expect(reminderBadge({ ...inbox, activity: [] }, now - 1)).toEqual({ count: 0, next: now });
+});
+
 const state = (position: string, session = "session") => ({
   session,
   cursor: { stream: "personal" as const, generation, position },

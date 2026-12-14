@@ -69,7 +69,6 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
   private lazy var forward = button("forward", symbol: "chevron.right", label: "forward")
   private var config: ShellConfiguration?
   private var reactChildren: [UIView] = []
-  private var timerHeight: CGFloat = 0
   private var lastBounds: [CGFloat] = []
   private var pendingBounds = false
   private var applying = false
@@ -173,14 +172,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
       let slot = index == 0 ? page.slot : inspector.slot
       if child.superview !== slot { slot.addSubview(child) }
     }
-    sidebar.setTimerWidget(reactChildren.count > 2 ? reactChildren[2] : nil, height: timerHeight)
     reportBounds()
-  }
-
-  func setTimerHeight(_ height: CGFloat) {
-    guard timerHeight != height else { return }
-    timerHeight = height
-    sidebar.setTimerWidget(reactChildren.count > 2 ? reactChildren[2] : nil, height: height)
   }
 
   func configure(_ next: ShellConfiguration) {
@@ -195,7 +187,9 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
     }
     split.overrideUserInterfaceStyle = next.scheme == "dark" ? .dark : .light
     split.view.tintColor = next.color("tint", fallback: .tintColor)
-    page.view.backgroundColor = next.color("background", fallback: .systemBackground)
+    // Continue the toolbar backdrop to the pane strips. Keep the page itself on its reading surface.
+    page.view.backgroundColor = next.color("chrome", fallback: .systemBackground)
+    page.slot.backgroundColor = next.color("background", fallback: .systemBackground)
     inspector.view.backgroundColor = .clear
     if next.metrics != previous?.metrics {
       let m = next.metrics
@@ -310,10 +304,10 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
     if !config.focus {
       leading += [back, forward]
     }
-    let trailing = config.focus ? [] : [
+    let trailing = (config.focus ? [] : [
       button("inspector", symbol: "sidebar.right", config: config),
       button("search", symbol: "magnifyingglass", config: config)
-    ]
+    ]) + [button("command:tab:new", symbol: "plus", config: config)]
     let groups = config.focus ? [] : config.toolbarGroups
     item.leadingItemGroups = (leading.isEmpty ? [] : [UIBarButtonItemGroup(barButtonItems: leading, representativeItem: nil)]) +
       groups.filter { $0.placement == "leading" }.map(makeToolbarGroup)
@@ -403,11 +397,10 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate {
       let page = self.page.slot.bounds
       let inspector = self.inspector.slot.bounds
       let compact = self.split.isCollapsed || self.split.traitCollection.horizontalSizeClass == .compact
-      let sidebarWidth = self.sidebar.view.bounds.width
-      let values = [window.bounds.width, page.width, page.height, inspector.width, inspector.height, sidebarWidth, compact ? 1 : 0]
+      let values = [window.bounds.width, page.width, page.height, inspector.width, inspector.height, compact ? 1 : 0]
       guard values != self.lastBounds else { return }
       self.lastBounds = values
-      self.onShellEvent(["action": "bounds", "width": window.bounds.width, "height": page.height, "text": String(Double(page.width)), "inspectorWidth": inspector.width, "inspectorHeight": inspector.height, "sidebarWidth": sidebarWidth, "compact": compact])
+      self.onShellEvent(["action": "bounds", "width": window.bounds.width, "height": page.height, "text": String(Double(page.width)), "inspectorWidth": inspector.width, "inspectorHeight": inspector.height, "compact": compact])
     }
   }
 

@@ -21,7 +21,7 @@ import { availableCommands, nativeCommands, paletteSupport, visiblePageAction } 
 import { useCommandRunner } from "../commands/useCommandRunner";
 import { canRestoreScene } from "../scenes/policy";
 import { catalogNavigation, prepareSceneRestore, sceneActivity } from "../scenes/state";
-import { TabBar } from "../tabs/TabBar";
+import { runTabAction, TabBar, tabActions } from "../tabs/TabBar";
 import { PaneScroll } from "../tabs/PaneScroll";
 import {
   canFollow,
@@ -44,7 +44,10 @@ import {
 } from "../tabs/model";
 import { SearchSheet } from "../search/SearchSheet";
 import { SearchPassage } from "../search/SearchPassage";
-import { confirmDismissTimerNotice, TimerFeedback, TimerSheet, TimerWidget } from "../plugins/timer/core/TimerPanel";
+import { confirmDismissTimerNotice, SidebarTimer, TimerFeedback, TimerSheet } from "../plugins/timer/core/TimerPanel";
+import { canToggleTimer, trackedTimer } from "../plugins/timer/core/controller";
+import { hasTimerTracking } from "../plugins/timer/tracking/remote";
+import { AdministrationEntry } from "../admin/AdministrationEntry";
 import { useTimer } from "../plugins/timer/core/TimerProvider";
 import { sharingClient } from "../sharing/client";
 import { canReadShares, pageShareDestination, supportsSharing } from "../sharing/model";
@@ -71,6 +74,8 @@ import { openNotificationTarget, useNotificationTarget } from "../notifications/
 import { formatMentionDate } from "../reuse/tasks";
 import { TasksView } from "../tasks/TasksView";
 import { HomeView } from "../home/HomeView";
+import { reminderAccountAvailable } from "../notifications/reminder-source";
+import { useReminderCount } from "../sidebar/useReminderCount";
 import { ReminderInbox } from "../reminders/ReminderInbox";
 import { connection, partitionId } from "../connection/runtime";
 import { accountKey, type AccountConnection, type ServerProfile } from "../connection/types";
@@ -171,14 +176,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const importMenus = useMemo(() => importActions(imports.files, imports.csv, !imports.online, t), [imports.files, imports.csv, imports.online, t]);
   const { snapshot: timer, controller: timerController, selectReview: selectTimerReview, tracking: timerTracking } = useTimer();
   const [timerOpen, setTimerOpen] = useState(false);
-  const [timerHeight, setTimerHeight] = useState(0);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const dismissAdmin = useCallback(() => setAdminOpen(false), []);
   const [size, setSize] = useState({
     width: 0,
     pageWidth: 0,
     pageHeight: 0,
     inspectorWidth: 0,
     inspectorHeight: 0,
-    sidebarWidth: 0,
     compact: undefined as boolean | undefined,
   });
   const inferred = measureClass(size.width || windowSize.width);
@@ -416,7 +421,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         sidebarCommands,
         trash: trashSupported,
         creatable: types,
-        hidden: allowDiscovery ? hidden : [...(hidden ?? []), "library", "graph"],
+        hidden: allowDiscovery ? hidden : [...(hidden ?? replica.tree.sidebar?.hidden ?? []), "library", "graph"],
       }),
     [
       replica.tree,
@@ -440,6 +445,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     ],
   );
   const rows = useMemo(() => new Map(model.rows.map((row) => [row.id, row])), [model]);
+  const reminderCount = useReminderCount(rows.has("reminders") && reminderAccountAvailable(account.identity) ? replica.engine : undefined);
   useEffect(() => {
     const view = nativeShell.current;
     if (!view) return;
@@ -483,6 +489,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         return;
       }
       if (target.id === "account") return openAccount();
+      if (target.id === "admin" && replica.profile?.role === "admin") {
+        if (!server || account.state !== "online") return Alert.alert(t("admin.title"), t("mobileAdmin.offline"));
+        setAdminOpen(true);
+        return;
+      }
       if (target.id === "newSpace") return setSpaceSettings({});
       if (target.id === "offline") return openOffline();
       if (target.id === "logout") {
@@ -890,7 +901,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         pageHeight: event.height ?? 0,
         inspectorWidth: event.inspectorWidth ?? 0,
         inspectorHeight: event.inspectorHeight ?? 0,
-        sidebarWidth: event.sidebarWidth ?? 0,
         compact: event.compact,
       });
       return;
@@ -922,6 +932,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
     if (action.startsWith("breadcrumb:")) return go({ type: "page", id: action.slice(11) });
     if (action.startsWith("command:")) return runCommand(action.slice(8));
+    if (action.startsWith("singleTab:")) {
+      if (currentPane.tabs.length !== 1) return;
+      return runTabAction(
+        { pane: currentPane, change: (update) => changePane(focusedPane, update), create: (target, after) => newTab(focusedPane, target, after) },
+        currentPane.active,
+        action.slice("singleTab:".length),
+      );
+    }
     if (action.startsWith("title:")) {
       const id = action.slice(6);
       if (!page || !offersPageAction(titleMenu, id)) return;
@@ -944,11 +962,20 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       }
       return runPageAction(id, page);
     }
-    if (action === "timerToggle") {
-      void timerController?.command("toggle").catch(() => undefined);
+    if (action === "timerToggle" || action === "timerStop") {
+      const current = timerController?.getSnapshot();
+      if (!current?.enabled || (event.row === "timer" && current.state.status === "idle")) return;
+      const tracking = hasTimerTracking(server);
+      if (action === "timerToggle" ? !canToggleTimer(current, tracking) : trackedTimer(current) && !tracking) return;
+      void timerController?.command(action === "timerStop" ? "stop" : "toggle").catch(() => undefined);
       return;
     }
     const row = event.row ? rows.get(event.row) : undefined;
+    if (row?.id === "profile" && row.actions.some(({ id }) => id === action)) {
+      setOverlay(false);
+      return go({ type: "destination", id: action });
+    }
+    if (action === "open" && row?.kind === "tool") setOverlay(false);
     if (action === "open" && row?.id === "timer") {
       setTimerOpen(true);
       return;
@@ -1226,6 +1253,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     titleActions: [
       ...(crumbs?.ancestors.map(({ id, title }) => ({ id: "breadcrumb:" + id, title })) ?? []),
       ...titleMenu.map((item) => ({ ...item, group: (item.group ?? 0) + 1, id: "title:" + item.id })),
+      ...(navigation.visible && currentPane.tabs.length === 1
+        ? tabActions(currentPane, 0, t).map(({ id, title }) => ({ id: "singleTab:" + id, title, group: 100 }))
+        : []),
     ],
     backHistory: historyEntries(history, "back").map(({ id, target }) => ({ id, title: targetTitle(target) })),
     forwardHistory: historyEntries(history, "forward").map(({ id, target }) => ({ id, title: targetTitle(target) })),
@@ -1237,6 +1267,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       forward: t("mobileSidebar.forward"),
       search: t("mobileCommands.title"),
       newWindow: t("mobileCommands.newWindow"),
+      "command:tab:new": t("tabs.new"),
       "menu:go": t("mobileCommands.goMenu"),
       "menu:page": t("mobileCommands.pageMenu"),
       capture: t("inbox.capture"),
@@ -1262,6 +1293,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       ...Object.fromEntries(Object.entries(pageTypeGlyph).map(([type, glyph]) => ["symbol:" + type, glyph.sfSymbol])),
     },
     colors: {
+      chrome: side || (navigation.visible && currentPane.tabs.length > 1) ? colors.fillSecondary[scheme] : colors.background[scheme],
       background: colors.background[scheme],
       tint: colors.tint[scheme],
       label: colors.labelPrimary[scheme],
@@ -1795,7 +1827,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         sceneState={savedActivity}
         selection={selected.type === "page" ? "page:" + selected.id : selected.id}
         badges={badges}
-        timerHeight={timer.enabled ? timerHeight : 0}
+        reminderCount={reminderCount}
         onShellEvent={({ nativeEvent }) => navigateEvent(nativeEvent)}
       >
         <View
@@ -1812,6 +1844,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 <View
                   style={[
                     styles.paneHeader,
+                    { backgroundColor: colors.fillSecondary[scheme] },
                     showingBoth && focusedPane === id && { borderTopWidth: layout.panes.focusLineHeight, borderTopColor: colors.tint[scheme] },
                   ]}
                 >
@@ -1891,14 +1924,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             </>
           )}
         </View>
-        <View
-          collapsable={false}
-          style={{ width: Math.max(0, (size.sidebarWidth || layout.sidebar.width) - layout.sidebarRow.horizontalInset * 2) }}
-          onLayout={({ nativeEvent }) => setTimerHeight(nativeEvent.layout.height)}
-        >
-          <TimerWidget onOpen={() => setTimerOpen(true)} />
-        </View>
       </NativeShell>
+      <SidebarTimer shell={nativeShell} />
+      {adminOpen && server && replica.profile?.role === "admin" && (
+        <AdministrationEntry identity={account.identity} profile={server} online={account.state === "online"} onDismiss={dismissAdmin} />
+      )}
       {spaceSettings && (
         <SpaceSettingsSheet
           account={account}

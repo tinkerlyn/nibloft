@@ -19,6 +19,18 @@ export type Inbox = {
   context?: CommandContext;
 };
 
+/** Count all unread activity, including items beyond the inbox preview. */
+export function reminderBadge(inbox: Inbox, now: number) {
+  let count = inbox.activity.filter(({ value }) => !value.read).length;
+  let next: number | undefined;
+  for (const { value } of inbox.reminders) {
+    const due = Date.parse(value.remindAt);
+    if (due <= now) count++;
+    else if (due > now && (next === undefined || due < next)) next = due;
+  }
+  return { count, next };
+}
+
 export function inboxSections(inbox: Inbox, now: number) {
   const reminders = [...inbox.reminders].sort((a, b) => Date.parse(a.value.remindAt) - Date.parse(b.value.remindAt) || (a.tieOrder ?? 0) - (b.tieOrder ?? 0));
   return {

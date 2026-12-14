@@ -44,7 +44,10 @@ public final class NibloftShellModule: Module {
     View(ShellView.self) {
       Prop("sceneState") { (view: ShellView, value: String?) in view.storeSceneState(value) }
 
-      Prop("timerHeight") { (view: ShellView, height: Double) in view.setTimerHeight(CGFloat(height)) }
+      Prop("reminderCount") { (view: ShellView, count: Int) in view.sidebar.updateReminders(count) }
+      AsyncFunction("updateTimer") { (view: ShellView, value: String) in
+        view.sidebar.updateTimer(try JSONDecoder().decode(SidebarTimer?.self, from: Data(value.utf8)))
+      }.runOnQueue(.main)
       Events("onShellEvent")
       Prop("configuration") { (view: ShellView, value: String) in
         if let config = try? JSONDecoder().decode(ShellConfiguration.self, from: Data(value.utf8)) {
@@ -58,6 +61,10 @@ public final class NibloftShellModule: Module {
       AsyncFunction("applySidebar") { (view: ShellView, value: String) in
         view.sidebar.apply(try JSONDecoder().decode(SidebarUpdate.self, from: Data(value.utf8)))
       }.runOnQueue(.main)
+    }
+    View(TabStrip.self) {
+      Events("onTabAction")
+      Prop("configuration") { (view: TabStrip, value: String) in view.configure(value) }
     }
     View(TabControl.self) {
       Events("onTabAction")

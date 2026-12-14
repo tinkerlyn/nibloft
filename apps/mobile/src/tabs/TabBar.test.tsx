@@ -1,30 +1,65 @@
-import type { ReactElement } from "react";
 import { expect, it, vi } from "vitest";
-import { makePane, maxTabs, openTab } from "./model";
-import { TabBar } from "./TabBar";
+import { makePane, maxTabs, openTab, togglePin, type Pane } from "./model";
+import { runTabAction, TabBar, tabActions } from "./TabBar";
 
-vi.mock("react-native", () => ({
-  ScrollView: "ScrollView",
-  StyleSheet: { create: (styles: object) => styles, hairlineWidth: 1 },
-  useWindowDimensions: () => ({ fontScale: 1 }),
-  View: "View",
-}));
-vi.mock("../../modules/shell", () => ({ NativeTabControl: "TabControl" }));
+vi.mock("react-native", () => ({ StyleSheet: { hairlineWidth: 1 }, View: "View" }));
+vi.mock("../../modules/shell", () => ({ NativeTabStrip: "TabStrip" }));
 vi.mock("../account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light" }) }));
 
-it("keeps the plus button and Duplicate Tab operable at the cap", () => {
+function controls(initial: Pane) {
+  let pane = initial;
+  const create = vi.fn();
+  const props = () => ({
+    pane,
+    title: ({ id }: { id: string }) => id,
+    create,
+    change: (update: (state: Pane) => Pane) => { pane = update(pane); },
+  });
+  const bar = () => TabBar(props())?.props.children;
+  return {
+    bar,
+    create,
+    current: () => pane,
+    press: (tab: string, id: string) => bar().props.onTabAction({ nativeEvent: { tab, id } }),
+    titleAction: (id: string) => runTabAction(props(), pane.active, id),
+  };
+}
+
+it("hides one tab and keeps pin, duplicate and close in the title menu", () => {
+  const pane = makePane({ type: "page", id: "guide" });
+  const ui = controls(pane);
+  expect(ui.bar()).toBeUndefined();
+  expect(tabActions(pane, 0, (key) => key).map(({ id }) => id)).toEqual(["pin", "duplicate", "close"]);
+  ui.titleAction("pin");
+  expect(ui.current().tabs[0]?.pinned).toBe(true);
+  ui.titleAction("duplicate");
+  expect(ui.create).toHaveBeenCalledWith({ type: "page", id: "guide" }, pane.active);
+  ui.titleAction("close");
+  expect(ui.current().active).not.toBe(pane.active);
+});
+
+it("selects, moves and closes tabs by ID and excludes pinned tabs from bulk closes", () => {
+  const first = makePane();
+  const second = openTab(togglePin(first, first.active));
+  const third = openTab(second);
+  const ui = controls(third);
+  ui.press(second.active, "activate");
+  ui.press(second.active, "later");
+  expect(ui.current().active).toBe(second.active);
+  expect(ui.current().tabs.map(({ id }) => id)).toEqual([first.active, third.active, second.active]);
+  ui.press(second.active, "others");
+  expect(ui.current().tabs.map(({ id }) => id)).toEqual([first.active, second.active]);
+  ui.press(second.active, "close");
+  expect(ui.bar()).toBeUndefined();
+  expect(ui.current().active).toBe(first.active);
+});
+
+it("keeps Duplicate Tab operable at the cap so the shell can announce the limit", () => {
   let pane = makePane();
   for (let i = 1; i < maxTabs; i++) pane = openTab(pane, { type: "page", id: `page-${i}` });
-  const create = vi.fn();
-  const bar = TabBar({ pane, title: ({ id }) => id, create, change: vi.fn() });
-  const [list, plus] = bar.props.children;
-  expect(JSON.parse(plus.props.configuration)).toMatchObject({ label: "tabs.new" });
-  plus.props.onTabAction();
-  expect(create).toHaveBeenLastCalledWith();
-
-  const tabs = list.props.children as ReactElement<{ children: ReactElement<{ configuration: string; onTabAction(event: object): void }>[] }>[];
-  const menu = tabs.at(-1)!.props.children[1]!;
-  expect(JSON.parse(menu.props.configuration).menu).toContainEqual(expect.objectContaining({ id: "duplicate" }));
-  menu.props.onTabAction({ nativeEvent: { id: "duplicate" } });
-  expect(create).toHaveBeenLastCalledWith({ type: "page", id: `page-${maxTabs - 1}` }, pane.active);
+  const ui = controls(pane);
+  const tabs = JSON.parse(ui.bar().props.configuration);
+  expect(tabs.at(-1).menu).toContainEqual(expect.objectContaining({ id: "duplicate" }));
+  ui.press(pane.active, "duplicate");
+  expect(ui.create).toHaveBeenLastCalledWith({ type: "page", id: `page-${maxTabs - 1}` }, pane.active);
 });

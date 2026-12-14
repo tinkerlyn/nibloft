@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, Alert, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { copyShellText } from "../../../../modules/shell";
+import { copyShellText, type NativeShellHandle } from "../../../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { EmptyState, Skeleton, StatusPill, Toast } from "../../../design/feedback";
 import { breakpoints, colors, hitTarget, radius, space, typeScale, typography } from "../../../design/tokens";
@@ -13,7 +13,6 @@ import type { Translate } from "../../../sidebar/model";
 import { savedTimerEntry, timerLogIsExpired } from "../tracking/journal";
 import { TrackingPanel } from "../tracking/TrackingPanel";
 import { hasTimerTracking } from "../tracking/remote";
-import { badgeCount } from "./alerts";
 import { durationLimits, MINUTE, modes, type Durations, type TimerState } from "./clock";
 import { canToggleTimer, trackedTimer, type TimerController } from "./controller";
 import { durationKey, modeKey, phaseKey, timerCaption } from "./labels";
@@ -82,82 +81,61 @@ function spokenTime(time: string, units: Intl.NumberFormat[]) {
     .join(" ");
 }
 
-function TimerClock({ controller, state, compact = false }: { controller?: TimerController; state: TimerState; compact?: boolean }) {
-  const { scheme, t, locale } = useAccountPresentation();
+function useClockLabel(controller: TimerController | undefined, state: TimerState) {
+  const { t, locale } = useAccountPresentation();
   const time = useTimerClock(controller);
   const unitFormats = useMemo(() => timeUnits.map((unit) => new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "long" })), [locale]);
   const spoken = spokenTime(time, unitFormats);
   const phase = state.mode === "pomodoro" && state.status !== "idle" ? phaseKey[state.phase] : timerCaption(state);
   const duration = state.mode === "stopwatch" ? spoken : t("mobileTimer.remaining", { time: spoken });
+  return { time, spoken: t("mobileTimer.clockLabel", { time: duration, phase: t(phase) }) };
+}
+
+function TimerClock({ controller, state }: { controller?: TimerController; state: TimerState }) {
+  const { scheme } = useAccountPresentation();
+  const { time, spoken } = useClockLabel(controller, state);
   return (
     <Text
-      accessibilityLabel={t("mobileTimer.clockLabel", { time: duration, phase: t(phase) })}
+      accessibilityLabel={spoken}
       accessibilityLiveRegion="none"
       maxFontSizeMultiplier={typography.timerClock.maxScale}
       numberOfLines={1}
       adjustsFontSizeToFit
       minimumFontScale={0.65}
-      style={[compact ? styles.widgetClock : styles.clock, { color: (state.status === "paused" ? colors.labelSecondary : colors.labelPrimary)[scheme] }]}
+      style={[styles.clock, { color: (state.status === "paused" ? colors.labelSecondary : colors.labelPrimary)[scheme] }]}
     >
       {time}
     </Text>
   );
 }
 
-export function TimerWidget({ onOpen }: { onOpen: () => void }) {
+/** Subscribe here so clock ticks never re-render the workspace or rebuild the page tree. */
+export function SidebarTimer({ shell }: { shell: RefObject<NativeShellHandle | null> }) {
   const { snapshot, controller } = useTimer();
-  const { scheme, t } = useAccountPresentation();
+  const { state, enabled } = snapshot;
+  const { t } = useAccountPresentation();
   const { profile } = useAccountPreferences();
-  const [hovered, setHovered] = useState(false);
-  if (!snapshot.enabled) return null;
-  const { state } = snapshot;
-  const idle = state.status === "idle";
-  const tracked = trackedTimer(snapshot) && !hasTimerTracking(profile?.profile);
-  const canToggle = canToggleTimer(snapshot, hasTimerTracking(profile?.profile));
-  const toggle = t(toggleKey[state.status]);
-  const stop = t("mobileTimer.stop");
-  const caption = t(timerCaption(state));
-  return (
-    <View>
-      <View style={[styles.widget, { backgroundColor: colors.fillSecondary[scheme] }]}>
-        <Pressable
-          onPress={onOpen}
-          onHoverIn={() => setHovered(true)}
-          onHoverOut={() => setHovered(false)}
-          accessibilityRole="button"
-          accessibilityLabel={idle ? t("mobileTimer.openTimer") : caption}
-          accessibilityHint={tracked ? t("mobileTimer.tracked") : undefined}
-          accessibilityActions={
-            idle ? undefined : [...(canToggle ? [{ name: "toggleTimer", label: toggle }] : []), ...(!tracked ? [{ name: "stopTimer", label: stop }] : [])]
-          }
-          onAccessibilityAction={({ nativeEvent }) => {
-            if (idle) return;
-            if (canToggle && nativeEvent.actionName === "toggleTimer") run(controller, "toggle");
-            if (!tracked && nativeEvent.actionName === "stopTimer") run(controller, "stop");
-          }}
-          style={({ pressed }) => [
-            styles.widgetMain,
-            { backgroundColor: (pressed ? colors.fillPressed : hovered ? colors.fillHover : colors.fillSecondary)[scheme] },
-          ]}
-        >
-          {badgeCount(state, snapshot.enabled) > 0 && <View accessibilityElementsHidden style={[styles.dot, { backgroundColor: colors.tint[scheme] }]} />}
-          {idle ? (
-            <Text style={{ color: colors.labelPrimary[scheme], fontSize: typography.sidebarRow.size }}>{t("mobileTimer.timer")}</Text>
-          ) : (
-            <View style={styles.widgetReadout}>
-              <TimerClock controller={controller} state={state} compact />
-              <Text style={{ color: colors.labelSecondary[scheme], fontSize: typography.cardMeta.size }}>{caption}</Text>
-            </View>
-          )}
-        </Pressable>
-        {!idle && canToggle && (
-          <TimerButton title={toggle} symbol={state.status === "running" ? "pause.fill" : "play.fill"} onPress={() => run(controller, "toggle")} />
-        )}
-        {!idle && !tracked && <TimerButton title={stop} symbol="stop.fill" onPress={() => run(controller, "stop")} />}
-      </View>
-      {tracked && <Text style={[styles.widgetExplanation, { color: colors.labelSecondary[scheme] }]}>{t("mobileTimer.tracked")}</Text>}
-    </View>
+  const tracking = hasTimerTracking(profile?.profile);
+  const { time, spoken } = useClockLabel(controller, state);
+  const restricted = trackedTimer(snapshot) && !tracking;
+  const value = JSON.stringify(
+    !enabled || state.status === "idle"
+      ? null
+      : {
+          time,
+          spoken,
+          hint: restricted ? t("mobileTimer.tracked") : undefined,
+          paused: state.status === "paused",
+          actions: [
+            ...(canToggleTimer(snapshot, tracking) ? [{ id: "timerToggle", title: t(toggleKey[state.status]) }] : []),
+            ...(!restricted ? [{ id: "timerStop", title: t("mobileTimer.stop") }] : []),
+          ],
+        },
   );
+  useEffect(() => {
+    void shell.current?.updateTimer(value).catch(() => undefined);
+  }, [shell, value]);
+  return null;
 }
 
 export function TimerFeedback() {
@@ -447,9 +425,12 @@ export function TimerSheet({ open, onClose, openSavedEntry }: {
 /** Keeps a trial entry available in the pre-shell Debug route. */
 export function TimerTrial() {
   const [open, setOpen] = useState(false);
+  const { t } = useAccountPresentation();
+  const { snapshot } = useTimer();
+  if (!snapshot.enabled) return null;
   return (
     <>
-      <TimerWidget onOpen={() => setOpen(true)} />
+      <TimerButton title={t("mobileTimer.openTimer")} onPress={() => setOpen(true)} />
       <TimerSheet open={open} onClose={() => setOpen(false)} />
     </>
   );
@@ -477,27 +458,6 @@ const styles = StyleSheet.create({
   emptyGlyph: { width: hitTarget.min, height: hitTarget.min },
   dots: { flexDirection: "row", flexWrap: "wrap", gap: space[2] },
   dot: { width: space[2], height: space[2], borderRadius: radius.capsule },
-  widget: {
-    minHeight: hitTarget.min,
-    borderRadius: radius.capsule,
-    flexDirection: "row",
-    alignItems: "center",
-    alignSelf: "flex-start",
-    maxWidth: "100%",
-    paddingHorizontal: space[1],
-  },
-  widgetMain: {
-    minHeight: hitTarget.min,
-    paddingHorizontal: space[2],
-    borderRadius: radius.capsule,
-    flexShrink: 1,
-    flexDirection: "row",
-    gap: space[2],
-    alignItems: "center",
-  },
-  widgetReadout: { flexShrink: 1, paddingVertical: space[1] },
-  widgetClock: { fontSize: typography.contentBody.size, fontWeight: typography.timerClock.weight, fontVariant: ["tabular-nums"] },
-  widgetExplanation: { fontSize: typography.cardMeta.size, padding: space[1] },
   settings: { borderRadius: radius.card, paddingHorizontal: space[3], paddingVertical: space[2], gap: space[1] },
   tightSettings: { paddingHorizontal: space[2] },
   setting: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: space[2], minHeight: hitTarget.min },

@@ -1,112 +1,90 @@
-import { ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
-import { NativeTabControl } from "../../modules/shell";
+import { StyleSheet, View } from "react-native";
+import { NativeTabStrip } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { colors, hitTarget, layout, space, typography } from "../design/tokens";
-import type { Target } from "../sidebar/model";
+import { colors, layout } from "../design/tokens";
+import type { Target, Translate } from "../sidebar/model";
 import { activate, closeTabs, moveTab, togglePin, type Pane } from "./model";
 
 type Props = {
   pane: Pane;
   title(target: Target): string;
   change(update: (pane: Pane) => Pane): void;
-  create(target?: Target, after?: string): void;
+  create(target: Target, after: string): void;
 };
 
-export function TabBar({ pane, title, change, create }: Props) {
+// The focused tab's actions also live in the toolbar title menu when there is no strip.
+export function tabActions(pane: Pane, index: number, t: Translate) {
+  const tab = pane.tabs[index]!;
+  const others = pane.tabs.filter(({ id, pinned }) => id !== tab.id && !pinned);
+  return [
+    { id: "pin", title: t(tab.pinned ? "tabs.unpin" : "tabs.pin") },
+    ...(index > 0 ? [{ id: "earlier", title: t("mobileSidebar.moveEarlier") }] : []),
+    ...(pane.tabs[index + 1] ? [{ id: "later", title: t("mobileSidebar.moveLater") }] : []),
+    { id: "duplicate", title: t("tabs.duplicate"), group: 1 },
+    ...(others.length ? [{ id: "others", title: t("tabs.closeOthers"), group: 1 }] : []),
+    ...(pane.tabs.slice(index + 1).some(({ pinned }) => !pinned) ? [{ id: "right", title: t("tabs.closeRight"), group: 1 }] : []),
+    { id: "close", title: t("tabs.close"), group: 1 },
+  ];
+}
+
+export function runTabAction({ pane, change, create }: Omit<Props, "title">, tabId: string, action: string) {
+  const index = pane.tabs.findIndex(({ id }) => id === tabId);
+  const tab = pane.tabs[index];
+  if (!tab) return;
+  if (action === "duplicate") return create(tab.entries[tab.current]!.target, tabId);
+  change((state) => {
+    const position = state.tabs.findIndex(({ id }) => id === tabId);
+    if (position < 0) return state;
+    switch (action) {
+      case "activate":
+        return activate(state, tabId);
+      case "pin":
+        return togglePin(state, tabId);
+      case "earlier":
+      case "later": {
+        const neighbor = state.tabs[position + (action === "later" ? 1 : -1)];
+        return neighbor ? moveTab(state, tabId, neighbor.id, action === "later") : state;
+      }
+      case "others":
+      case "right":
+        return closeTabs(
+          state,
+          state.tabs.filter(({ id, pinned }, i) => !pinned && id !== tabId && (action === "others" || i > position)).map(({ id }) => id),
+        );
+      case "close":
+        return closeTabs(state, [tabId]);
+      default:
+        return state;
+    }
+  });
+}
+
+export function TabBar(props: Props) {
+  const { pane, title } = props;
   const { t, scheme } = useAccountPresentation();
-  const { fontScale } = useWindowDimensions();
-  const height = Math.max(hitTarget.min, typography.sidebarRow.size * fontScale + space[2]);
+  if (pane.tabs.length < 2) return null;
+  const tabs = pane.tabs.map((tab, index) => {
+    const label = title(tab.entries[tab.current]!.target);
+    return {
+      id: tab.id,
+      title: label,
+      label: tab.pinned ? t("mobileCommands.pinnedTab", { title: label }) : label,
+      pinned: tab.pinned,
+      position: t("mobileCommands.tabPosition", { index: index + 1, total: pane.tabs.length }),
+      selected: tab.id === pane.active,
+      menu: tabActions(pane, index, t),
+    };
+  });
   return (
-    <View style={[styles.bar, { borderBottomColor: colors.separator[scheme], height }]}>
-      <ScrollView
-        horizontal
-        keyboardShouldPersistTaps="handled"
-        showsHorizontalScrollIndicator={false}
-        accessibilityRole="tabbar"
+    <View style={{ backgroundColor: colors.fillSecondary[scheme], borderBottomColor: colors.separator[scheme], borderBottomWidth: StyleSheet.hairlineWidth }}>
+      <NativeTabStrip
+        style={{ height: layout.toolbar.itemSize }}
         accessible={false}
+        accessibilityRole="tabbar"
         accessibilityLabel={t("tabs.label")}
-      >
-        {pane.tabs.map((tab, index) => {
-          const label = title(tab.entries[tab.current]!.target);
-          const selected = tab.id === pane.active;
-          const previous = pane.tabs[index - 1];
-          const next = pane.tabs[index + 1];
-          const others = pane.tabs.filter(({ id, pinned }) => id !== tab.id && !pinned);
-          const right = pane.tabs.slice(index + 1).filter(({ pinned }) => !pinned);
-          const menu = [
-            { id: "pin", title: t(tab.pinned ? "tabs.unpin" : "tabs.pin") },
-            ...(previous ? [{ id: "earlier", title: t("mobileSidebar.moveEarlier") }] : []),
-            ...(next ? [{ id: "later", title: t("mobileSidebar.moveLater") }] : []),
-            { id: "duplicate", title: t("tabs.duplicate"), group: 1 },
-            ...(others.length ? [{ id: "others", title: t("tabs.closeOthers"), group: 1 }] : []),
-            ...(right.length ? [{ id: "right", title: t("tabs.closeRight"), group: 1 }] : []),
-            { id: "close", title: t("tabs.close"), group: 1 },
-          ];
-          const run = {
-            pin: () => change((state) => togglePin(state, tab.id)),
-            earlier: () => previous && change((state) => moveTab(state, tab.id, previous.id, false)),
-            later: () => next && change((state) => moveTab(state, tab.id, next.id, true)),
-            duplicate: () => create(tab.entries[tab.current]!.target, tab.id),
-            others: () =>
-              change((state) =>
-                closeTabs(
-                  state,
-                  others.map(({ id }) => id),
-                ),
-              ),
-            right: () =>
-              change((state) =>
-                closeTabs(
-                  state,
-                  right.map(({ id }) => id),
-                ),
-              ),
-            close: () => change((state) => closeTabs(state, [tab.id])),
-          };
-          return (
-            <View
-              key={tab.id}
-              style={[
-                styles.tab,
-                { height },
-                previous?.pinned && !tab.pinned && { borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: colors.separator[scheme] },
-              ]}
-            >
-              <NativeTabControl
-                style={{ width: tab.pinned ? hitTarget.min : layout.sidebarRow.minTitleWidth * Math.min(fontScale, 2), height }}
-                configuration={JSON.stringify({
-                  title: tab.pinned ? "" : label,
-                  ...(tab.pinned && { symbol: "pin.fill" }),
-                  label: tab.pinned ? t("mobileCommands.pinnedTab", { title: label }) : label,
-                  position: t("mobileCommands.tabPosition", { index: index + 1, total: pane.tabs.length }),
-                  selected,
-                })}
-                onTabAction={() => change((state) => activate(state, tab.id))}
-              />
-              <NativeTabControl
-                style={{ width: hitTarget.min, height }}
-                configuration={JSON.stringify({
-                  title: "",
-                  symbol: "ellipsis",
-                  label: t("mobileCommands.tabOptions", { title: label }),
-                  menu,
-                })}
-                onTabAction={({ nativeEvent: { id } }) => run[id as keyof typeof run]?.()}
-              />
-            </View>
-          );
-        })}
-      </ScrollView>
-      <NativeTabControl
-        style={{ width: hitTarget.min, height }}
-        configuration={JSON.stringify({ title: "", symbol: "plus", label: t("tabs.new") })}
-        onTabAction={() => create()}
+        configuration={JSON.stringify(tabs)}
+        onTabAction={({ nativeEvent: { tab, id } }) => runTabAction(props, tab, id)}
       />
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  bar: { flexDirection: "row", borderBottomWidth: StyleSheet.hairlineWidth },
-  tab: { flexDirection: "row", paddingHorizontal: space[1] },
-});
