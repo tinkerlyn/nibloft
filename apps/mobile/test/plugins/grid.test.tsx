@@ -39,6 +39,9 @@ vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPresentation: () => ({ scheme: "light", locale: "en", t: (key: Parameters<typeof tIn>[1]) => tIn("en", key) }),
 }));
 vi.mock("../../src/database/table/DatabaseKeys", () => ({ DatabaseKeys: "DatabaseKeys" }));
+vi.mock("../../modules/popover", () => ({ NativeCheckbox: "Checkbox", NativePopoverAnchor: "PopoverAnchor", NativeMenuButton: "MenuButton" }));
+vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol" }));
+vi.mock("../../src/sync/native", () => ({ nativePageId: () => "page-id" }));
 vi.mock("../../src/database/table/RecyclingRows", () => ({ RecyclingRows: "RecyclingRows" }));
 vi.mock("../../src/database/cells", () => ({ Cell: "Cell", CellEditor: "CellEditor" }));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: plugins }));

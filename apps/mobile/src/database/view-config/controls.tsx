@@ -1,5 +1,6 @@
-import { createContext, useContext, useEffect, useId, useState } from "react";
+import { createContext, useContext, useEffect, useId, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
+import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, radius, space } from "../../design/tokens";
 
@@ -24,6 +25,71 @@ export function Action({ label, press, disabled, selected }: { label: string; pr
       ]}
     >
       <Text style={{ color: disabled ? colors.labelSecondary[scheme] : colors.tint[scheme], flexShrink: 1 }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+/** An inset-grouped section, as in Settings. Until the shared settings list (WP3) lands. */
+export function SettingsGroup({ title, children }: { title?: string; children: ReactNode }) {
+  const { scheme } = useAccountPresentation();
+  return (
+    <View style={styles.groupBlock}>
+      {title && (
+        <Text accessibilityRole="header" style={[styles.groupTitle, { color: colors.labelSecondary[scheme] }]}>
+          {title}
+        </Text>
+      )}
+      <View style={[styles.group, { backgroundColor: colors.fillSecondary[scheme] }]}>{children}</View>
+    </View>
+  );
+}
+
+/** A settings row: label, current value and a chevron when it opens more settings. */
+export function SettingsRow({
+  label,
+  value,
+  press,
+  disabled,
+  destructive,
+  chevron = !!press,
+  last,
+}: {
+  label: string;
+  value?: string;
+  press?: () => void;
+  disabled?: boolean;
+  destructive?: boolean;
+  chevron?: boolean;
+  last?: boolean;
+}) {
+  const { scheme } = useAccountPresentation();
+  const tone = disabled
+    ? colors.labelSecondary[scheme]
+    : destructive
+      ? colors.danger[scheme]
+      : press && !chevron
+        ? colors.tint[scheme]
+        : colors.labelPrimary[scheme];
+  return (
+    <Pressable
+      accessibilityRole={press ? "button" : "text"}
+      accessibilityLabel={value ? label + ", " + value : label}
+      accessibilityState={press ? { disabled } : undefined}
+      disabled={disabled || !press}
+      onPress={press}
+      style={({ pressed }) => [
+        styles.settingsRow,
+        pressed && { backgroundColor: colors.fillPressed[scheme] },
+        !last && { borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.separator[scheme] },
+      ]}
+    >
+      <Text style={[styles.settingsLabel, { color: tone }]}>{label}</Text>
+      {!!value && (
+        <Text numberOfLines={1} style={[styles.settingsValue, { color: colors.labelSecondary[scheme] }]}>
+          {value}
+        </Text>
+      )}
+      {chevron && !disabled && <NativeShellSymbol name="chevron.right" color={colors.labelTertiary[scheme]} style={styles.chevron} />}
     </Pressable>
   );
 }
@@ -137,4 +203,11 @@ export const styles = StyleSheet.create({
   row: { flexDirection: "row", flexWrap: "wrap", gap: space[2] },
   field: { gap: space[1] },
   control: { minHeight: hitTarget.min, paddingHorizontal: space[3], paddingVertical: space[2], borderRadius: radius.control, justifyContent: "center" },
+  groupBlock: { gap: space[1.5] },
+  groupTitle: { paddingHorizontal: space[3], fontSize: 13 },
+  group: { borderRadius: radius.row, overflow: "hidden" },
+  settingsRow: { minHeight: hitTarget.min, flexDirection: "row", alignItems: "center", gap: space[2], paddingHorizontal: space[3], paddingVertical: space[2] },
+  settingsLabel: { flexShrink: 1, flexGrow: 1 },
+  settingsValue: { flexShrink: 1, maxWidth: "55%", textAlign: "right" },
+  chevron: { width: 10, height: 16 },
 });

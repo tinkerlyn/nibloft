@@ -6,7 +6,7 @@ import { act, createRef, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { AdvancedCellContext } from "../../src/database/cells/advanced/context";
-import { CellEditor, type CellEditorHandle } from "../../src/database/cells";
+import { CellEditor, DraftCellEditor, type CellEditorHandle } from "../../src/database/cells";
 import { decodeCellDraft, type CellDraft, type CellDraftSlot } from "../../src/database/cells/core/drafts";
 import { cellFormat } from "../../src/database/cells/core/value";
 import { PropertySettings } from "../../src/database/schema/PropertySettings";
@@ -456,7 +456,7 @@ it.each(
     await act(async () =>
       root.render(
         <AdvancedCellContext.Provider value={{ model, selection, online: false, weekStartsOn: 1 }}>
-          <CellEditor
+          <DraftCellEditor
             prop={prop}
             value={initial}
             rowId="row-0"
@@ -603,7 +603,7 @@ async function reviewCell(prop: DatabaseProperty, initial: CellValue = null) {
   const temp = makeTestTempDir("nibloft-review-cell-");
   const slot = slotAt(join(temp, "checkpoint"));
   const format = cellFormat("en", "mdy", { people: {}, related: {}, rollupTargets: {} });
-  const commit = vi.fn<Parameters<typeof CellEditor>[0]["commit"]>(async (value, rows) => {
+  const commit = vi.fn<Parameters<typeof DraftCellEditor>[0]["commit"]>(async (value, rows) => {
     await commitDatabaseCell(local.model, selection, info, true, "row-0", prop, value, initial, undefined, rows);
   });
   const cancel = vi.fn();
@@ -611,7 +611,7 @@ async function reviewCell(prop: DatabaseProperty, initial: CellValue = null) {
     act(async () => {
       root.render(
         <AdvancedCellContext.Provider value={{ model: local.model, selection, online: false, weekStartsOn: 1 }}>
-          <CellEditor
+          <DraftCellEditor
             key={key}
             prop={prop}
             value={value}

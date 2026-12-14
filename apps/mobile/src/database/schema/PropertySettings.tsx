@@ -10,6 +10,7 @@ import { ChoiceRow, EditorButton, EditorInput, EditorText } from "../cells/advan
 import { DraftRefusal, useCellDraftEditor } from "../cells/core/useCellDraftEditor";
 import type { DatabaseModel, DatabaseSelection, ViewInfo } from "../model";
 import { DatabaseKeys, type GridKeysHandle } from "../table/DatabaseKeys";
+import { SettingsGroup, SettingsRow } from "../view-config/controls";
 import { parsePropertyInput, rollupFunctions, schemaTypes, type SchemaChoices, type SchemaType } from "./definition";
 
 const formatLabel = { number: "type.number", currency: "type.currency", percent: "type.percent" } as const;
@@ -25,9 +26,20 @@ type Props = {
 
 type Edit = { id: string; type: SchemaType; name: string; existing?: DatabaseProperty; base?: RevisionObservation };
 
-export function PropertySettings({ model, selection, info, online, send }: Props) {
+/** Whether this placement can edit the database's properties from the device. */
+export function canEditProperties(model: DatabaseModel, selection: DatabaseSelection, info: ViewInfo) {
+  return model.supportsPropertyCommands() && !selection.rowId && !selection.owner && info.canEditCells && !info.schema.database?.locked;
+}
+
+/** The Properties sheet. With `onClose`, the parent opens it (from the database's "⋯" menu) and no button shows. */
+export function PropertySettings({ model, selection, info, online, send, open, onClose }: Props & { open?: boolean; onClose?: () => void }) {
   const { t, scheme } = useAccountPresentation();
-  const [shown, show] = useState(false);
+  const [own, setOwn] = useState(false);
+  const shown = onClose ? !!open : own;
+  const show = (next: boolean) => {
+    if (!onClose) setOwn(next);
+    else if (!next) onClose();
+  };
   const [choices, setChoices] = useState<SchemaChoices>();
   const [edit, setEdit] = useState<Edit>();
   const active = useRef(false);
@@ -74,10 +86,10 @@ export function PropertySettings({ model, selection, info, online, send }: Props
   }
 
   const live = info.schema.properties.find((property) => property.id === edit?.id);
-  if (!model.supportsPropertyCommands() || selection.rowId || selection.owner || !info.canEditCells || info.schema.database?.locked) return null;
+  if (!canEditProperties(model, selection, info)) return null;
   return (
     <>
-      <EditorButton label={t("row.properties")} onPress={() => show(true)} />
+      {!onClose && <EditorButton label={t("row.properties")} onPress={() => show(true)} />}
       {shown && (
         <Modal visible presentationStyle="formSheet" onRequestClose={() => show(false)}>
           <SafeAreaView
@@ -91,19 +103,28 @@ export function PropertySettings({ model, selection, info, online, send }: Props
               <>
                 <ScrollView contentContainerStyle={styles.content}>
                   <EditorText>{t("row.properties")}</EditorText>
-                  {choices && schemaTypes.map((type) => <EditorButton key={type} label={t(typeLabel[type])} onPress={() => begin(type)} />)}
-                  {choices &&
-                    info.schema.properties.map(
-                      (property) =>
-                        schemaTypes.find((type) => type === property.type) && (
-                          <EditorButton
-                            key={property.id}
-                            label={property.name}
-                            detail={t(typeLabel[property.type as SchemaType])}
-                            onPress={() => begin(property.type as SchemaType, property)}
-                          />
-                        ),
-                    )}
+                  {/* Every property, as on the web. Formula, relation and rollup settings can be edited here. */}
+                  <SettingsGroup>
+                    {info.schema.properties.map((property, index, all) => {
+                      const type = schemaTypes.find((entry) => entry === property.type);
+                      return (
+                        <SettingsRow
+                          key={property.id}
+                          label={property.name || t("common.untitled")}
+                          value={t(`type.${property.type}` as MessageKey)}
+                          press={type && choices ? () => begin(type, property) : undefined}
+                          last={index === all.length - 1}
+                        />
+                      );
+                    })}
+                  </SettingsGroup>
+                  {choices && (
+                    <SettingsGroup title={t("table.addProperty")}>
+                      {schemaTypes.map((type, index) => (
+                        <SettingsRow key={type} label={t(typeLabel[type])} press={() => begin(type)} last={index === schemaTypes.length - 1} />
+                      ))}
+                    </SettingsGroup>
+                  )}
                 </ScrollView>
                 <EditorButton label={t("common.close")} onPress={() => show(false)} />
               </>

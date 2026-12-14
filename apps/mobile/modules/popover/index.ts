@@ -1,0 +1,124 @@
+import { requireNativeView } from "expo";
+import type { ViewProps } from "react-native";
+
+/** Native popover contents. The popover is a UIKit `UIPopoverPresentationController` anchored to the wrapped view. */
+export type DateDraftPayload = { start: string; startTime: string; end: string; endTime: string; hasEnd: boolean; withTime: boolean };
+
+export type PopoverListItem = {
+  id: string;
+  title: string;
+  selected: boolean;
+  /** Chip fill and label colours (`#rrggbb`), for select options. */
+  fill?: string;
+  label?: string;
+  /** A person's initials, drawn in a circle. */
+  initials?: string;
+  /** An SF Symbol shown before the title. */
+  symbol?: string;
+  disabled?: boolean;
+  hint?: string;
+};
+
+export type PopoverConfiguration = {
+  scheme: "light" | "dark";
+  /** Title and Done label used when a compact width turns the popover into a sheet. */
+  title: string;
+  done: string;
+} & (
+  | {
+      kind: "date";
+      date: {
+        draft: DateDraftPayload;
+        language: string;
+        mondayFirst: boolean;
+        labels: {
+          date: string;
+          start: string;
+          end: string;
+          endDate: string;
+          includeTime: string;
+          time: string;
+          startTime: string;
+          endTime: string;
+          clear: string;
+          today: string;
+        };
+      };
+    }
+  | {
+      kind: "list";
+      list: {
+        multiple: boolean;
+        searchable: boolean;
+        searchPrompt: string;
+        filtersLocally: boolean;
+        sections: { title?: string; items: PopoverListItem[] }[];
+        /** A label with one `%@` for the typed text. */
+        create?: string;
+        createSymbol?: string;
+        message?: string;
+        footer?: string;
+        more?: string;
+        previous?: string;
+      };
+    }
+);
+
+export type PopoverEvent =
+  | ({ type: "date" } & DateDraftPayload)
+  | { type: "select"; id: string; selected: boolean }
+  | { type: "query"; text: string }
+  | { type: "create"; text: string }
+  | { type: "more" }
+  | { type: "previous" };
+
+export type NativeMenuItem = {
+  id: string;
+  title: string;
+  symbol?: string;
+  subtitle?: string;
+  disabled?: boolean;
+  destructive?: boolean;
+  /** Items with the same group share an inline menu section. */
+  group?: string;
+};
+
+export const NativePopoverAnchor = requireNativeView<
+  ViewProps & {
+    /** JSON of `PopoverConfiguration`. */
+    configuration?: string;
+    open: boolean;
+    /** JSON of `NativeMenuItem[]`, shown as a context menu on long press or secondary click. */
+    menu?: string;
+    onPopoverEvent?: (event: { nativeEvent: PopoverEvent }) => void;
+    onDismiss?: () => void;
+    onMenuAction?: (event: { nativeEvent: { id: string } }) => void;
+  }
+>("NibloftPopover", "Anchor");
+
+/** A plain UIButton that shows its UIMenu as the primary action. */
+export const NativeMenuButton = requireNativeView<
+  ViewProps & {
+    /** JSON of `NativeMenuItem[]`. */
+    menu: string;
+    symbol: string;
+    label: string;
+    color: string;
+    /** A visible title, followed by the symbol, as in a pull-down button. */
+    title?: string;
+    onMenuAction: (event: { nativeEvent: { id: string } }) => void;
+  }
+>("NibloftPopover", "MenuButton");
+
+/** A UISegmentedControl. `items` is JSON of `{ id, title }[]`; `onContentWidth` reports its natural width. */
+export const NativeSegmented = requireNativeView<
+  ViewProps & {
+    items: string;
+    selected: string;
+    onSelect: (event: { nativeEvent: { id: string } }) => void;
+    onContentWidth: (event: { nativeEvent: { width: number } }) => void;
+  }
+>("NibloftPopover", "Segmented");
+
+/** An SF Symbol checkbox: `square` or `checkmark.square.fill`. */
+export const NativeCheckbox = requireNativeView<ViewProps & { checked: boolean; color: string; uncheckedColor: string }>("NibloftPopover", "Checkbox");

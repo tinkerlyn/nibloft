@@ -1,7 +1,7 @@
 import { FormControls } from "../forms/admin/FormControls";
 import { canConfigureForms } from "../forms/admin/projection";
 import { ViewControls } from "./view-config/ViewControls";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import type { DatabaseRow, DatabaseViewInfo } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
@@ -11,14 +11,19 @@ import { colors, hitTarget, radius, space, typography } from "../design/tokens";
 import { nativePageId } from "../sync/native";
 import { AdvancedCellContext } from "./cells/advanced/context";
 import { createReason } from "./cells/core/value";
-import { commitDatabaseCell, createDatabaseRow } from "./writes";
+import { commitDatabaseCell, createDatabaseRow, optionCreator } from "./writes";
 import { ListView } from "./list/ListView";
 import type { DatabaseModel, DatabaseSelection } from "./model";
-import { PropertySettings } from "./schema/PropertySettings";
+import { canEditProperties, PropertySettings } from "./schema/PropertySettings";
+import { NativeMenuButton, NativeSegmented, type NativeMenuItem } from "../../modules/popover";
 import type { RowActions } from "./rowActions";
 import { TableView } from "./table/TableView";
 import { useDatabase, useViewport } from "./useDatabase";
 import type { Range } from "./table/window";
+
+type Panel = "settings" | "create" | "properties" | "forms";
+/** Menu id for "Add a view" in the views pull-down; view ids are UUIDs. */
+const addViewItem = "add-view";
 
 export type DatabasePageProps = {
   identity: AccountIdentity;
@@ -81,7 +86,12 @@ function DatabaseView({
   const secondary = { color: colors.labelSecondary[scheme] };
   const accent = { color: colors.tint[scheme] };
   const largeText = fontScale >= 1.6;
+  const [panel, setPanel] = useState<Panel>();
+  const [segmentWidth, setSegmentWidth] = useState(240);
+  const closePanel = useCallback(() => setPanel(undefined), []);
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
+  const latestInfo = useRef(info);
+  latestInfo.current = info;
 
   const groupedViewId = info?.view?.id;
   const groupProperty = info?.view?.config.groupBy;
@@ -123,6 +133,7 @@ function DatabaseView({
     duplicate: duplicateRow,
     retainDraft,
     draft: (rowId, propertyId) => model?.cellDraft(selection, rowId, propertyId),
+    createOption: optionCreator(model, selection, info, () => latestInfo.current, nativePageId, send),
     async create(after, group) {
       if (!model) return;
       const id = await createDatabaseRow(model, selection, info!, identity.userId, weekStartsOn, nativePageId, after, group, plugins);
@@ -155,6 +166,27 @@ function DatabaseView({
     viewport?.setRange(next, anchorIndex);
   }
 
+  const canChangeViews = !!(viewCommands && info.canConfigureViews && model);
+  const canEditForms = !!(model?.supportsPropertyCommands() && canConfigureForms(selection, info.schema));
+  const moreMenu = JSON.stringify(
+    [
+      canChangeViews && info.view && { id: "settings", title: t("mobileView.settings"), symbol: "slider.horizontal.3", group: "view" },
+      canChangeViews && { id: "create", title: t("view.add"), symbol: "plus.rectangle.on.rectangle", group: "view", disabled: info.views.length >= 64 },
+      model &&
+        canEditProperties(model, selection, info) && { id: "properties", title: t("row.properties"), symbol: "list.bullet.rectangle", group: "database" },
+      canEditForms && { id: "forms", title: t("mobileForm.title"), symbol: "doc.text", group: "database" },
+    ].filter(Boolean) satisfies (NativeMenuItem | false | undefined | null)[],
+  );
+  const viewsMenu = JSON.stringify([
+    ...info.views.map((view): NativeMenuItem => ({
+      id: view.id,
+      title: view.name || t(viewLabel(view.type)),
+      symbol: view.id === info.view?.id ? "checkmark" : undefined,
+      group: "views",
+    })),
+    ...(canChangeViews ? [{ id: addViewItem, title: t("view.add"), symbol: "plus", group: "add", disabled: info.views.length >= 64 }] : []),
+  ]);
+
   return (
     <View style={[styles.page, { backgroundColor: colors.background[scheme] }]}>
       <Text
@@ -167,40 +199,46 @@ function DatabaseView({
         {info.schema.database?.title || title}
       </Text>
       <View style={[styles.controls, largeText && styles.stackedControls, { borderColor: colors.separator[scheme] }]}>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          style={largeText ? styles.stackedTabs : styles.tabs}
-          accessibilityLabel={t("view.tabs")}
-          contentContainerStyle={styles.tabContent}
-        >
-          {info.views.map((view) => {
-            const active = view.id === info.view?.id;
-            return (
-              <Pressable
-                accessibilityRole="tab"
-                accessibilityState={{ selected: active }}
-                key={view.id}
-                onPress={() => {
-                  if (!active) selectView(view.id);
-                }}
-                style={[styles.button, active && { backgroundColor: colors.fillSelected[scheme] }]}
-              >
-                <Text numberOfLines={1} style={active ? foreground : secondary}>
-                  {view.name || t(viewLabel(view.type))}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-        {model && <PropertySettings {...{ model, selection, info, online, send }} />}
-        {viewCommands && info.canConfigureViews && model && (
+        {/* Views: a segmented control for a few, a pull-down otherwise (DB-6). */}
+        {info.views.length <= 4 && !largeText ? (
+          <View style={styles.tabs}>
+            <NativeSegmented
+              accessibilityLabel={t("view.tabs")}
+              items={JSON.stringify(info.views.map((view) => ({ id: view.id, title: view.name || t(viewLabel(view.type)) })))}
+              selected={info.view?.id ?? ""}
+              onSelect={({ nativeEvent }) => {
+                if (nativeEvent.id !== info.view?.id) selectView(nativeEvent.id);
+              }}
+              onContentWidth={({ nativeEvent }) => setSegmentWidth(nativeEvent.width)}
+              style={{ height: 32, width: segmentWidth, maxWidth: "100%" }}
+            />
+          </View>
+        ) : (
+          <View style={largeText ? styles.stackedTabs : styles.tabs}>
+            <NativeMenuButton
+              accessibilityLabel={t("view.tabs")}
+              label={t("view.tabs")}
+              title={info.view ? info.view.name || t(viewLabel(info.view.type)) : t("view.tabs")}
+              symbol="chevron.down"
+              color={colors.labelPrimary[scheme]}
+              menu={viewsMenu}
+              onMenuAction={({ nativeEvent }) => {
+                if (nativeEvent.id === addViewItem) setPanel("create");
+                else if (nativeEvent.id !== info.view?.id) selectView(nativeEvent.id);
+              }}
+              style={styles.viewsButton}
+            />
+          </View>
+        )}
+        {model && <PropertySettings {...{ model, selection, info, online, send }} open={panel === "properties"} onClose={closePanel} />}
+        {canChangeViews && model && (
           <ViewControls
             info={info}
             creatable={creatable}
             newId={nativePageId}
             editorOptions={editorOptions}
+            open={panel === "settings" ? "menu" : panel === "create" ? "create" : undefined}
+            onClose={closePanel}
             submit={async (action) => {
               const selected = await model.changeView(selection, action);
               if (action.kind === "delete") selectView(undefined);
@@ -209,8 +247,8 @@ function DatabaseView({
             }}
           />
         )}
-        {model?.supportsPropertyCommands() && canConfigureForms(selection, info.schema) && (
-          <FormControls model={model} selection={selection} newId={nativePageId} send={send} />
+        {canEditForms && model && (
+          <FormControls model={model} selection={selection} newId={nativePageId} send={send} open={panel === "forms"} onClose={closePanel} />
         )}
         <Pressable
           accessibilityRole="button"
@@ -218,13 +256,25 @@ function DatabaseView({
           accessibilityState={{ disabled: !!createDisabled }}
           accessibilityHint={createDisabled && t(createDisabled)}
           accessibilityLabel={t("table.newRow")}
-          style={[styles.button, !createDisabled && { backgroundColor: colors.fillSecondary[scheme] }]}
+          style={styles.button}
           onPress={() => {
             void actions.create().catch(() => Alert.alert(t("mobileSidebar.editFailed")));
           }}
         >
           <Text style={createDisabled ? secondary : accent}>{"+ " + t("table.newRow")}</Text>
         </Pressable>
+        {/* View settings, Add a view, Properties and Forms share one menu (DB-6). */}
+        {moreMenu !== "[]" && (
+          <NativeMenuButton
+            accessibilityLabel={t("mobileSidebar.more")}
+            label={t("mobileSidebar.more")}
+            symbol="ellipsis.circle"
+            color={colors.tint[scheme]}
+            menu={moreMenu}
+            onMenuAction={({ nativeEvent }) => setPanel(nativeEvent.id as Panel)}
+            style={styles.more}
+          />
+        )}
       </View>
       {createDisabled && <Text style={[styles.note, secondary]}>{t(createDisabled)}</Text>}
       {!available && (
@@ -279,7 +329,9 @@ const styles = StyleSheet.create({
     paddingVertical: space[1],
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  tabs: { flex: 1, minWidth: 96 },
+  tabs: { flex: 1, minWidth: 96, flexDirection: "row", alignItems: "center" },
+  viewsButton: { height: hitTarget.min, minWidth: 120, maxWidth: 320 },
+  more: { width: hitTarget.min, height: hitTarget.min },
   stackedControls: { flexDirection: "column", alignItems: "stretch" },
   stackedTabs: { width: "100%" },
   tabContent: { alignItems: "center", gap: space[1] },

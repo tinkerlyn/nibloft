@@ -12,7 +12,8 @@ import { DownloadedPluginDocument } from "../plugins/fallback/PluginDocument";
 import { PluginPage } from "../plugins/fallback/PluginPage";
 import { fallbackPageType } from "../plugins/fallback/page";
 import { hasDocumentBody } from "../reuse/sidebar";
-import { commitDatabaseCell } from "./writes";
+import { commitDatabaseCell, optionCreator } from "./writes";
+import { nativePageId } from "../sync/native";
 import type { RelatedRowDraft } from "./model";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
 
@@ -37,6 +38,8 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
   const editor = useRef<CellEditorHandle>(null);
   const window = state?.window;
+  const latestInfo = useRef(window?.info);
+  latestInfo.current = window?.info;
   const row = window?.rows[0];
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
@@ -50,6 +53,7 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
   const typedRow = { kind: "row", pageType: row.row.pageType };
   const pluginType = fallbackPageType(typedRow);
   const format = cellFormat(locale, dateOrder, { people: window.people, related: window.related, rollupTargets });
+  const createOption = optionCreator(model, selection, window.info, () => latestInfo.current, nativePageId, send);
   return (
     <ScrollView style={styles.flex} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>
@@ -71,6 +75,27 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
           await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop), expected, relatedRows);
           send();
         };
+        const cell = (
+          <Cell
+            rowId={rowId}
+            prop={prop}
+            value={value}
+            format={format}
+            mark={mark}
+            reason={reason}
+            writeReason={writeReason(window.info, canEdit)}
+            commit={commit}
+            rowTitle={row.row.title}
+            onEdit={
+              reason
+                ? undefined
+                : () => {
+                    if (prop.type === "checkbox") void commit(value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+                    else setEditing({ propertyId: prop.id });
+                  }
+            }
+          />
+        );
         return (
           <View key={prop.id} style={[styles.property, { borderColor: colors.separator[scheme] }]}>
             <Text style={[styles.label, secondary]}>{prop.name}</Text>
@@ -93,28 +118,12 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
                         if (ok) setEditing(undefined);
                       });
                     }}
+                    createOption={scoped ? undefined : createOption(prop)}
+                    display={cell}
                   />
                 </AdvancedCellContext.Provider>
               ) : (
-                <Cell
-                  rowId={rowId}
-                  prop={prop}
-                  value={value}
-                  format={format}
-                  mark={mark}
-                  reason={reason}
-                  writeReason={writeReason(window.info, canEdit)}
-                  commit={commit}
-                  rowTitle={row.row.title}
-                  onEdit={
-                    reason
-                      ? undefined
-                      : () => {
-                          if (prop.type === "checkbox") void commit(value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-                          else setEditing({ propertyId: prop.id });
-                        }
-                  }
-                />
+                cell
               )}
             </View>
           </View>

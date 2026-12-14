@@ -1,5 +1,7 @@
 import { memo } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from "react-native";
+import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type ViewStyle } from "react-native";
+import { NativeCheckbox } from "../../../../modules/popover";
+import { NativeShellSymbol } from "../../../../modules/shell";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { type CellValue, type DatabaseProperty, type MessageKey } from "../../../reuse/database";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
@@ -23,6 +25,8 @@ type CellProps = {
   onMenu?: () => void;
   style?: ViewStyle;
   lines?: 1 | 2;
+  /** A tap opens the row instead of editing (the title in a table). */
+  opens?: boolean;
 };
 
 export const Cell = memo(function Cell({
@@ -39,6 +43,7 @@ export const Cell = memo(function Cell({
   onMenu,
   style,
   lines = 1,
+  opens,
 }: CellProps) {
   const { scheme, t } = useAccountPresentation();
   const { account } = useAccountPreferences();
@@ -55,7 +60,7 @@ export const Cell = memo(function Cell({
       accessibilityRole={checked ? "checkbox" : onEdit ? "button" : "text"}
       accessibilityState={{ selected, checked: checked ? value === true : undefined, disabled: !!reason }}
       accessibilityLabel={[prop.name, rowTitle || t("common.untitled"), spoken, markText].filter(Boolean).join(", ")}
-      accessibilityHint={reason ? t(reason) : undefined}
+      accessibilityHint={opens ? t("common.open") : reason ? t(reason) : undefined}
       accessibilityActions={rowActions?.map(({ label }, index) => ({ name: String(index), label }))}
       onAccessibilityAction={rowActions && (({ nativeEvent }) => rowActions[Number(nativeEvent.actionName)]?.run())}
       onLongPress={onMenu}
@@ -66,6 +71,16 @@ export const Cell = memo(function Cell({
           {mark.source === "missing" ? "◌" : mark.stale ? "◷" : "≈"}
         </Text>
       )}
+      {prop.type === "checkbox" ? (
+        <NativeCheckbox
+          checked={value === true}
+          color={colors.tint[scheme]}
+          uncheckedColor={colors.labelSecondary[scheme]}
+          style={styles.checkbox}
+          accessibilityElementsHidden
+          importantForAccessibility="no"
+        />
+      ) : (
       <Text
         numberOfLines={lines}
         style={[
@@ -77,12 +92,23 @@ export const Cell = memo(function Cell({
             paddingHorizontal: space[1],
             borderRadius: radius.chip,
           },
-          prop.type === "title" && styles.title,
           ["number", "currency", "percent"].includes(prop.type) && styles.number,
         ]}
       >
         {text || (mark ? "—" : "")}
       </Text>
+      )}
+      {prop.type === "url" && typeof value === "string" && /^https?:\/\//i.test(value) && (
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={t("common.open") + ", " + value}
+          hitSlop={space[1]}
+          onPress={() => void Linking.openURL(value).catch(() => undefined)}
+          style={styles.link}
+        >
+          <NativeShellSymbol name="arrow.up.right" color={colors.tint[scheme]} style={styles.linkGlyph} />
+        </Pressable>
+      )}
     </Pressable>
   );
 });
@@ -194,7 +220,17 @@ export function CoreCellEditor({
         onChangeText={change}
         autoCapitalize={prop.type === "title" || prop.type === "text" ? "sentences" : "none"}
         autoCorrect={prop.type === "title" || prop.type === "text"}
-        inputMode={prop.type === "email" ? "email" : prop.type === "phone" ? "tel" : prop.type === "url" ? "url" : "text"}
+        inputMode={
+          prop.type === "email"
+            ? "email"
+            : prop.type === "phone"
+              ? "tel"
+              : prop.type === "url"
+                ? "url"
+                : prop.type === "number" || prop.type === "currency" || prop.type === "percent"
+                  ? "decimal"
+                  : "text"
+        }
         returnKeyType="done"
         submitBehavior="submit"
         onSubmitEditing={returnKey}
@@ -224,6 +260,9 @@ const styles = StyleSheet.create({
   value: { flexShrink: 1, fontSize: typography.contentBody.size },
   title: { fontWeight: "600" },
   number: { fontVariant: ["tabular-nums"], textAlign: "right", flex: 1 },
+  checkbox: { width: 22, height: 22 },
+  link: { marginLeft: "auto", minWidth: 28, minHeight: hitTarget.min, alignItems: "center", justifyContent: "center" },
+  linkGlyph: { width: 16, height: 16 },
   editor: { flex: 1, borderWidth: 1, flexDirection: "row", alignItems: "center", overflow: "hidden" },
   input: { flex: 1, paddingHorizontal: space[2], minWidth: 0 },
   cancel: { paddingHorizontal: space[2], justifyContent: "center", minHeight: hitTarget.min },

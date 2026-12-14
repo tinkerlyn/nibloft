@@ -1,0 +1,136 @@
+import UIKit
+
+struct PopoverConfiguration: Decodable {
+  let kind: String
+  let scheme: String?
+  let title: String?
+  let done: String?
+  let date: DateConfiguration?
+  let list: ListConfiguration?
+
+  var interfaceStyle: UIUserInterfaceStyle {
+    scheme == "dark" ? .dark : scheme == "light" ? .light : .unspecified
+  }
+}
+
+struct DateDraftValue: Codable, Equatable {
+  var start: String
+  var startTime: String
+  var end: String
+  var endTime: String
+  var hasEnd: Bool
+  var withTime: Bool
+}
+
+struct DateLabels: Decodable {
+  let date: String
+  let start: String
+  let end: String
+  let endDate: String
+  let includeTime: String
+  let time: String
+  let startTime: String
+  let endTime: String
+  let clear: String
+  let today: String
+}
+
+struct DateConfiguration: Decodable {
+  let draft: DateDraftValue
+  let language: String
+  let mondayFirst: Bool
+  let labels: DateLabels
+}
+
+struct ListItem: Decodable, Equatable {
+  let id: String
+  let title: String
+  var selected: Bool
+  let fill: String?
+  let label: String?
+  let initials: String?
+  let symbol: String?
+  let disabled: Bool?
+  let hint: String?
+  let openable: Bool?
+}
+
+struct ListSection: Decodable, Equatable {
+  let title: String?
+  let items: [ListItem]
+}
+
+struct ListConfiguration: Decodable {
+  let multiple: Bool
+  let searchable: Bool
+  let searchPrompt: String
+  /// Native filters option lists. Entity lists are filtered by JavaScript from `query` events.
+  let filtersLocally: Bool
+  let sections: [ListSection]
+  /// A format with one `%@` for the search text, shown as the last row while the search text is new.
+  let create: String?
+  let createSymbol: String?
+  let message: String?
+  let footer: String?
+  let more: String?
+  let previous: String?
+  let openLabel: String?
+}
+
+struct MenuItemConfiguration: Decodable {
+  let id: String
+  let title: String
+  let symbol: String?
+  let subtitle: String?
+  let disabled: Bool?
+  let destructive: Bool?
+  let group: String?
+}
+
+enum PopoverColor {
+  static func parse(_ hex: String?) -> UIColor? {
+    guard var text = hex?.trimmingCharacters(in: .whitespaces), text.hasPrefix("#") else { return nil }
+    text.removeFirst()
+    guard text.count == 6 || text.count == 8, let value = UInt64(text, radix: 16) else { return nil }
+    let hasAlpha = text.count == 8
+    let r = CGFloat((value >> (hasAlpha ? 24 : 16)) & 0xff) / 255
+    let g = CGFloat((value >> (hasAlpha ? 16 : 8)) & 0xff) / 255
+    let b = CGFloat((value >> (hasAlpha ? 8 : 0)) & 0xff) / 255
+    let a = hasAlpha ? CGFloat(value & 0xff) / 255 : 1
+    return UIColor(red: r, green: g, blue: b, alpha: a)
+  }
+}
+
+enum PopoverMenu {
+  static func decode(_ json: String?) -> [MenuItemConfiguration] {
+    guard let json, let items = try? JSONDecoder().decode([MenuItemConfiguration].self, from: Data(json.utf8)) else { return [] }
+    return items
+  }
+
+  /// Items sharing a `group` form one inline section, in order of first appearance.
+  static func build(_ items: [MenuItemConfiguration], title: String = "", pick: @escaping (String) -> Void) -> UIMenu {
+    var order: [String] = []
+    var groups: [String: [UIMenuElement]] = [:]
+    for item in items {
+      var attributes: UIMenuElement.Attributes = []
+      if item.disabled == true { attributes.insert(.disabled) }
+      if item.destructive == true { attributes.insert(.destructive) }
+      let action = UIAction(
+        title: item.title,
+        subtitle: item.subtitle,
+        image: item.symbol.flatMap { UIImage(systemName: $0) },
+        attributes: attributes
+      ) { _ in pick(item.id) }
+      let key = item.group ?? ""
+      if groups[key] == nil { order.append(key) }
+      groups[key, default: []].append(action)
+    }
+    let sections = order.map { UIMenu(options: .displayInline, children: groups[$0] ?? []) }
+    return UIMenu(title: title, children: sections.count == 1 ? sections[0].children : sections)
+  }
+}
+
+/// Folds case and diacritics, as the web option search does.
+func popoverNormalized(_ text: String) -> String {
+  text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil).trimmingCharacters(in: .whitespacesAndNewlines)
+}

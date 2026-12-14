@@ -17,13 +17,15 @@ type Props = {
   send: () => void;
 };
 
-export function FormControls({ model, selection, newId, send }: Props) {
+/** Forms. With `onClose`, the parent opens the sheet (from the database's "⋯" menu) and no button shows. */
+export function FormControls({ model, selection, newId, send, open: shown, onClose }: Props & { open?: boolean; onClose?: () => void }) {
   const { t } = useAccountPresentation();
-  const [open, setOpen] = useState(false);
+  const [own, setOwn] = useState(false);
+  const open = onClose ? !!shown : own;
   return (
     <>
-      <Action label={t("mobileForm.title")} press={() => setOpen(true)} />
-      {open && <FormSheet model={model} selection={selection} newId={newId} send={send} close={() => setOpen(false)} />}
+      {!onClose && <Action label={t("mobileForm.title")} press={() => setOwn(true)} />}
+      {open && <FormSheet model={model} selection={selection} newId={newId} send={send} close={onClose ?? (() => setOwn(false))} />}
     </>
   );
 }

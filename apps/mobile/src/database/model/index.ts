@@ -3,6 +3,8 @@ import { canConfigureForms } from "../../forms/admin/projection";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
 import { COMPUTED_TYPES, valueSchema, type DatabaseProperty } from "../../reuse/database";
+
+const optionColors = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
 import type { Replica, Task, WriteTransaction } from "../../storage";
 import type { SyncEngine } from "../../sync/engine";
 import { equalValue, type FieldValue } from "../../sync/editValues";
@@ -17,6 +19,7 @@ import {
   propertyDefinition,
   schemaTypes,
   type EditablePropertyType,
+  optionPropertyTypes,
 } from "../schema/definition";
 import { projectProperties, propertyEntries } from "../schema/projection";
 import type { CellDraftSlot } from "../cells/core/drafts";
@@ -36,7 +39,9 @@ export type { ViewOptions, ViewWork } from "./view";
 type Dependencies = {
   accountId: string;
   sync: Pick<SyncEngine, "enqueue" | "readNotSent"> &
-    Partial<Pick<SyncEngine, "supportsPropertyCommands" | "propertyRevision" | "propertyRevisionReader" | "enqueueViews" | "discardNotSent" | "enqueueRelatedRows">>;
+    Partial<
+      Pick<SyncEngine, "supportsPropertyCommands" | "propertyRevision" | "propertyRevisionReader" | "enqueueViews" | "discardNotSent" | "enqueueRelatedRows">
+    >;
   transport: DatabaseTransport;
   now?: () => number;
   canRead?: () => boolean;
@@ -298,7 +303,9 @@ export class DatabaseModel {
 
   subscribeForms(listener: () => void) {
     return this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table }) => ["database_frames", "database_selections", "sync_catalog", "sync_frames", "sync_recovery", "sync_outbox"].includes(table)))
+      if (
+        changes.some(({ table }) => ["database_frames", "database_selections", "sync_catalog", "sync_frames", "sync_recovery", "sync_outbox"].includes(table))
+      )
         listener();
     });
   }
@@ -406,6 +413,14 @@ export class DatabaseModel {
           if (typeof base !== "string") throw new PropertyEditError("base", "The property edit has no matching base.");
           draft.base.property = base;
         }
+        // The server treats any options list as able to rewrite cells, so it also wants the cells' revision.
+        if (draft.type === "property.update" && draft.payload.config?.options && optionPropertyTypes.some((entry) => entry === current.type)) {
+          const cells = proof?.target.fields.cells?.revision;
+          if (typeof cells !== "string" || typeof draft.base.property !== "string") {
+            throw new PropertyEditError("base", "The property edit has no matching base.");
+          }
+          draft.base.cells = cells;
+        }
       }
       if ((type === "relation" || type === "rollup") && !propertyChoicesPermit(value, yield* readPropertyChoices(tx, state, stored), existing)) {
         throw new Error("The related database or property is unavailable.");
@@ -442,6 +457,35 @@ export class DatabaseModel {
       },
       supersedes,
     );
+  }
+
+  /**
+   * Adds an option typed into a select, status or multi-select cell. Like the web, the option is new to the
+   * property's settings; the cell takes it once the server has applied that change.
+   */
+  async addOption(selection: DatabaseSelection, property: DatabaseProperty, name: string, makeId: () => string): Promise<string> {
+    const type = optionPropertyTypes.find((entry) => entry === property.type);
+    const title = name.trim().slice(0, 100);
+    if (!type || !title) throw new PropertyEditError("unavailable", "This property has no options.");
+    const options = property.config.options ?? [];
+    const same = options.find((option) => option.name.trim().toLocaleLowerCase() === title.toLocaleLowerCase());
+    if (same) return same.id;
+    const option = {
+      id: makeId().replace(/-/g, "").slice(0, 8),
+      name: title,
+      color: optionColors[(options.length + 1) % optionColors.length]!,
+      ...(type === "status" ? { group: "todo" as const } : {}),
+    };
+    const proof = await this.schemaRevision(selection, property).catch(() => undefined);
+    await this.saveProperty(
+      selection,
+      property.id,
+      type,
+      { type, name: property.name, config: { ...property.config, options: [...options, option] } },
+      property,
+      proof,
+    );
+    return option.id;
   }
 
   async replacePropertyFailure(record: NotSent) {
@@ -681,8 +725,7 @@ export class DatabaseModel {
       return prerequisites;
     };
     if (additions.length) for (const id of await this.replica.readSnapshot(verifyChoices)) dependsOn.add(id);
-    const effect: LocalEffect =
-      frame && Object.keys(originals).length ? { rowBase: { createdAt: Date.parse(frame.row.createdAt), values: originals } } : {};
+    const effect: LocalEffect = frame && Object.keys(originals).length ? { rowBase: { createdAt: Date.parse(frame.row.createdAt), values: originals } } : {};
     const draft: RowCommandWrite<"row.setCells">["draft"] = {
       type: "row.setCells",
       payload: { id: rowId, databaseId: selection.databaseId, values },

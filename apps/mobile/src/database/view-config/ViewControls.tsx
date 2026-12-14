@@ -17,7 +17,7 @@ import {
 import { equalValue } from "../../sync/editValues";
 import type { ViewEditorOptions, ViewInfo } from "../model/types";
 import { viewField, type ViewPatch } from "./command";
-import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, styles, type Choice, type OpenPicker } from "./controls";
+import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, SettingsGroup, SettingsRow, styles, type Choice, type OpenPicker } from "./controls";
 import { editorToday, Filters } from "./Filters";
 import type { ViewAction } from "./writes";
 
@@ -38,16 +38,21 @@ function moveItem<T>(list: readonly T[], index: number, step: -1 | 1) {
   return next;
 }
 
-export function ViewControls(props: Props) {
+/**
+ * View settings and Add a view. With `onClose`, the parent opens the sheet (from its "⋯" menu) and no buttons show.
+ */
+export function ViewControls({ open: shown, onClose, ...props }: Props & { open?: "menu" | "create"; onClose?: () => void }) {
   const { t } = useAccountPresentation();
-  const [open, setOpen] = useState<"menu" | "create">();
+  const [own, setOwn] = useState<"menu" | "create">();
   const viewId = props.info.view?.id;
-  useEffect(() => setOpen(undefined), [viewId]);
+  useEffect(() => setOwn(undefined), [viewId]);
+  const controlled = !!onClose;
+  const open = controlled ? shown : own;
   return (
     <>
-      {props.info.view && <Action label={t("mobileView.settings")} press={() => setOpen("menu")} />}
-      <Action label={t("view.add")} press={() => setOpen("create")} disabled={props.info.views.length >= 64} />
-      {open && <ViewSheet {...props} initial={open} close={() => setOpen(undefined)} />}
+      {!controlled && props.info.view && <Action label={t("mobileView.settings")} press={() => setOwn("menu")} />}
+      {!controlled && <Action label={t("view.add")} press={() => setOwn("create")} disabled={props.info.views.length >= 64} />}
+      {open && <ViewSheet {...props} initial={open} close={onClose ?? (() => setOwn(undefined))} />}
     </>
   );
 }
@@ -173,6 +178,34 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const columns = orderedColumns(props, config.columns).map(({ col }) => col);
   const setSort = (index: number, sort: ViewSort) => update({ sorts: sorts.map((item, i) => (i === index ? sort : item)) });
   const separator = { borderColor: colors.separator[scheme] };
+  const propertyName = (id: string | null | undefined) => props.find((prop) => prop.id === id)?.name;
+  /** The current value shown on each settings row, as in Settings. */
+  function sectionValue(section: "filter" | "sort" | "group" | "columns" | "calculations") {
+    const none = t("calc.none");
+    switch (section) {
+      case "filter": {
+        const count = (initialConfig.filters?.length ?? 0) + (initialConfig.simpleFilters?.length ?? 0);
+        return count ? String(count) : none;
+      }
+      case "sort":
+        return (
+          (initialConfig.sorts ?? [])
+            .map(({ propertyId }) => propertyName(propertyId))
+            .filter(Boolean)
+            .join(", ") || none
+        );
+      case "group":
+        return propertyName(initialConfig.groupBy) ?? none;
+      case "columns": {
+        const all = orderedColumns(props, initialConfig.columns);
+        return all.filter(({ col }) => !col.hidden).length + " / " + all.length;
+      }
+      case "calculations": {
+        const count = Object.values(initialConfig.calculations ?? {}).filter(Boolean).length;
+        return count ? String(count) : none;
+      }
+    }
+  }
 
   return (
     <Modal visible animationType="slide" presentationStyle="formSheet" onRequestClose={dismiss}>
@@ -223,46 +256,65 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
               {mode === "menu" && base && (
                 <>
                   <Heading>{base.name}</Heading>
-                  {supported &&
-                    (["filter", "sort", "group", "columns", "calculations"] as const).map((section) => (
-                      <Action key={section} label={t(labels[section])} press={() => changeMode(section)} disabled={busy} />
-                    ))}
-                  <Action label={t("common.rename")} press={() => changeMode("rename")} disabled={busy} />
-                  <Action
-                    label={t("view.duplicate")}
-                    disabled={busy || info.views.length >= 64}
-                    press={() =>
-                      void run({
-                        kind: "create",
-                        id: newId(),
-                        type: base.type,
-                        duplicateOf: base.id,
-                        name: t("view.copyName", { name: base.name.slice(0, 80) }).slice(0, 100),
-                      })
-                    }
-                  />
-                  <View style={styles.row}>
-                    <Action
+                  {supported && (
+                    <SettingsGroup>
+                      {(["filter", "sort", "group", "columns", "calculations"] as const).map((section, index, all) => (
+                        <SettingsRow
+                          key={section}
+                          label={t(labels[section])}
+                          value={sectionValue(section)}
+                          press={() => changeMode(section)}
+                          disabled={busy}
+                          last={index === all.length - 1}
+                        />
+                      ))}
+                    </SettingsGroup>
+                  )}
+                  <SettingsGroup>
+                    <SettingsRow label={t("common.rename")} value={base.name} press={() => changeMode("rename")} disabled={busy} />
+                    <SettingsRow
+                      label={t("view.duplicate")}
+                      chevron={false}
+                      disabled={busy || info.views.length >= 64}
+                      press={() =>
+                        void run({
+                          kind: "create",
+                          id: newId(),
+                          type: base.type,
+                          duplicateOf: base.id,
+                          name: t("view.copyName", { name: base.name.slice(0, 80) }).slice(0, 100),
+                        })
+                      }
+                    />
+                    <SettingsRow
                       label={t("mobileSidebar.moveEarlier")}
+                      chevron={false}
                       disabled={busy || viewIndex <= 0}
                       press={() => void run({ kind: "move", id: base.id, direction: -1 })}
                     />
-                    <Action
+                    <SettingsRow
                       label={t("mobileSidebar.moveLater")}
+                      chevron={false}
                       disabled={busy || viewIndex < 0 || viewIndex >= info.views.length - 1}
                       press={() => void run({ kind: "move", id: base.id, direction: 1 })}
+                      last
                     />
-                  </View>
-                  <Action
-                    label={t("view.delete")}
-                    disabled={busy || info.views.length <= 1}
-                    press={() =>
-                      Alert.alert(t("view.delete"), t("view.confirmDelete", { name: base.name }), [
-                        { text: t("common.cancel"), style: "cancel" },
-                        { text: t("common.delete"), style: "destructive", onPress: () => void run({ kind: "delete", id: base.id }) },
-                      ])
-                    }
-                  />
+                  </SettingsGroup>
+                  <SettingsGroup>
+                    <SettingsRow
+                      label={t("view.delete")}
+                      chevron={false}
+                      destructive
+                      disabled={busy || info.views.length <= 1}
+                      press={() =>
+                        Alert.alert(t("view.delete"), t("view.confirmDelete", { name: base.name }), [
+                          { text: t("common.cancel"), style: "cancel" },
+                          { text: t("common.delete"), style: "destructive", onPress: () => void run({ kind: "delete", id: base.id }) },
+                        ])
+                      }
+                      last
+                    />
+                  </SettingsGroup>
                 </>
               )}
               {mode === "create" && (

@@ -5,6 +5,7 @@ import { rowDefaults } from "./defaults";
 import type { DatabaseModel, DatabaseSelection, RelatedRowDraft, ViewInfo } from "./model";
 import type { PageFrame } from "../sync/types";
 import type { PluginCatalog } from "../plugins/fallback/catalog";
+import { canConfigureProperties } from "./schema/choices";
 
 export function canEditCatalogRow(frame: Pick<PageFrame, "locked" | "role"> | undefined) {
   return !frame?.locked && (!frame || frame.role === "full" || frame.role === "editor");
@@ -55,4 +56,33 @@ export async function createDatabaseRow(
   const id = makeId();
   await model.createRow(selection, { id, ...rowDefaults(info, accountId, weekStartsOn, group, plugins), after });
   return id;
+}
+
+/** Resolves once the property, as the replica shows it, holds the option; the server must apply it first. */
+export async function waitForOption(read: () => DatabaseProperty | undefined, optionId: string, timeout = 20_000, step = 200) {
+  for (let waited = 0; ; waited += step) {
+    if (read()?.config.options?.some((option) => option.id === optionId)) return;
+    if (waited >= timeout) throw new Error("The new option has not arrived from the server.");
+    await new Promise((resolve) => setTimeout(resolve, step));
+  }
+}
+
+export function optionCreator(
+  model: Pick<DatabaseModel, "addOption" | "supportsPropertyCommands"> | undefined,
+  selection: DatabaseSelection,
+  info: ViewInfo,
+  latest: () => ViewInfo | undefined,
+  makeId: () => string,
+  send: () => void,
+) {
+  return (prop: DatabaseProperty) => {
+    if (!model?.supportsPropertyCommands() || !canConfigureProperties(selection, info.schema)) return;
+    if (prop.type !== "select" && prop.type !== "multi_select" && prop.type !== "status") return;
+    return async (name: string) => {
+      const id = await model.addOption(selection, prop, name, makeId);
+      send();
+      await waitForOption(() => latest()?.schema.properties.find((entry) => entry.id === prop.id), id);
+      return id;
+    };
+  };
 }

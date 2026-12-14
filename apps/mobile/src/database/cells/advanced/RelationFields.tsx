@@ -11,14 +11,15 @@ import type { RelatedRowDraft } from "../../model";
 
 const noRows: string[] = [];
 
-function useRelationChoices(propertyId: string, query: RelationQuery) {
+/** Reads relation choices for a property. Without a property, reads nothing. */
+export function useRelationChoices(propertyId: string | undefined, query: RelationQuery) {
   const context = useContext(AdvancedCellContext);
   const model = context?.model;
   const selection = context?.selection;
   const key = useMemo(() => ({ model, selection, propertyId, query }), [model, selection, propertyId, query]);
   const [snapshot, setSnapshot] = useState<{ key: typeof key; choices?: RelationChoices }>();
   useEffect(() => {
-    if (!model || !selection) return;
+    if (!model || !selection || !propertyId) return;
     let active = true;
     let epoch = 0;
     const load = () => {

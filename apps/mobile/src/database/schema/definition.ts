@@ -2,7 +2,10 @@ import { calcFunctionsFor, createPropertyInput, preservingButtonUpdateInput, typ
 
 export const schemaTypes = ["formula", "relation", "rollup"] as const;
 export type SchemaType = (typeof schemaTypes)[number];
-export type EditablePropertyType = SchemaType | "button";
+export type EditablePropertyType = SchemaType | "button" | OptionPropertyType;
+/** Option properties change on iPad only by gaining an option typed into a cell, as on the web. */
+export const optionPropertyTypes = ["select", "multi_select", "status"] as const;
+export type OptionPropertyType = (typeof optionPropertyTypes)[number];
 export const maxProperties = 128;
 export const propertyCommandSql = "json_extract(command, '$.type') IN ('property.create', 'property.update')";
 export class PropertyEditError extends Error {

@@ -7,6 +7,8 @@ vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => c
 vi.mock("../../src/database/cells/core/Cell", () => ({ Cell: "CoreCell" }));
 vi.mock("../../src/database/cells/advanced/AdvancedCellEditor", () => ({ AdvancedCellEditor: "AdvancedCellEditor" }));
 vi.mock("../../src/database/cells/core/useCellDraftEditor", () => ({ useCellDraftEditor: vi.fn() }));
+vi.mock("../../src/database/cells/popover/PopoverCellEditor", () => ({ PopoverCellEditor: "PopoverCellEditor" }));
+vi.mock("../../modules/popover", () => ({ NativeCheckbox: "Checkbox", NativePopoverAnchor: "PopoverAnchor", NativeMenuButton: "MenuButton" }));
 vi.mock("../../src/plugins/rating/RatingCell", () => ({ RatingCell: "RatingCell" }));
 vi.mock("../../src/plugins/fallback/PluginCell", () => ({ PluginCell: "PluginCell" }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({

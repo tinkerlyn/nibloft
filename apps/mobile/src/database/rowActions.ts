@@ -1,6 +1,7 @@
-import { ActionSheetIOS, Alert } from "react-native";
+import { Alert } from "react-native";
 import type { CellValue, DatabaseProperty, DatabaseRow } from "../reuse/database";
 import type { useAccountPresentation } from "../account/preferences/AccountProvider";
+import type { NativeMenuItem } from "../../modules/popover";
 import { createReason, reorderReason } from "./cells/core/value";
 import type { RelatedRowDraft, ViewInfo, ViewRow } from "./model";
 import type { CellDraftSlot } from "./cells/core/drafts";
@@ -14,11 +15,17 @@ export type RowActions = {
   duplicate?: (row: DatabaseRow) => (() => void) | undefined;
   retainDraft?: () => () => void;
   draft?: (rowId: string, propertyId: string) => CellDraftSlot | undefined;
+  /** Adds an option to a select, status or multi-select property and returns its id. */
+  createOption?: (prop: DatabaseProperty) => ((name: string) => Promise<string | undefined>) | undefined;
 };
 
 type MenuAction = { label: string; run: () => void };
-type MenuItem = { label: string; run?: () => void; disabled?: boolean };
+type Item = NativeMenuItem & { run?: () => void };
 
+/**
+ * The row's actions as a native UIMenu: anchored to the row's "⋯" button and shown as its context menu.
+ * Unavailable actions stay in the menu, disabled, with the reason as their subtitle.
+ */
 export function rowMenu(
   t: ReturnType<typeof useAccountPresentation>["t"],
   info: ViewInfo,
@@ -31,39 +38,40 @@ export function rowMenu(
   const duplicate = actions.duplicate?.(row.row);
   const createDisabled = createReason(info);
   const reorderDisabled = reorderReason(info);
-  const items: MenuItem[] = [
-    { label: t("database.openFull"), run: () => actions.open(id) },
-    { label: t("mobileDatabase.openInspector"), run: () => actions.inspect(id) },
-    ...(editTitle ? [editTitle] : []),
-    ...(duplicate ? [{ label: t("page.duplicate"), run: duplicate }] : []),
+  const items: Item[] = [
+    { id: "open", title: t("database.openFull"), symbol: "arrow.up.left.and.arrow.down.right", group: "open", run: () => actions.open(id) },
+    { id: "inspect", title: t("mobileDatabase.openInspector"), symbol: "sidebar.trailing", group: "open", run: () => actions.inspect(id) },
+    ...(editTitle ? [{ id: "rename", title: editTitle.label, symbol: "pencil", group: "edit", run: editTitle.run }] : []),
+    ...(duplicate ? [{ id: "duplicate", title: t("page.duplicate"), symbol: "plus.square.on.square", group: "edit", run: duplicate }] : []),
     {
-      label: t("table.addRowBelow"),
+      id: "below",
+      title: t("table.addRowBelow"),
+      symbol: "text.insert",
+      group: "edit",
       disabled: !!createDisabled,
+      subtitle: createDisabled && t(createDisabled),
       run: () => {
         void actions.create(id, group).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
       },
     },
-    { label: t("mobileDatabase.reorder"), disabled: !!reorderDisabled },
-    { label: t("common.cancel") },
+    {
+      id: "reorder",
+      title: t("mobileDatabase.reorder"),
+      symbol: "arrow.up.arrow.down",
+      group: "edit",
+      disabled: !!reorderDisabled,
+      subtitle: reorderDisabled && t(reorderDisabled),
+    },
   ];
+  const enabled = items.filter((item) => item.run && !item.disabled);
   return {
-    actions: items.flatMap(({ label, run, disabled }) => (run && !disabled ? [{ label, run }] : [])),
-    show: () =>
-      ActionSheetIOS.showActionSheetWithOptions(
-        {
-          options: items.map(({ label }) => label),
-          title: row.row.title || t("common.untitled"),
-          message: [...new Set([createDisabled, reorderDisabled])]
-            .filter((key) => key !== undefined)
-            .map((key) => t(key))
-            .join("\n"),
-          cancelButtonIndex: items.length - 1,
-          disabledButtonIndices: items.flatMap(({ disabled }, index) => (disabled ? [index] : [])),
-        },
-        (index) => {
-          const item = items[index];
-          if (!item?.disabled) item?.run?.();
-        },
-      ),
+    /** Accessibility custom actions. */
+    actions: enabled.map(({ title, run }) => ({ label: title, run: run! })),
+    /** JSON for a native menu. */
+    menu: JSON.stringify(items.map(({ run: _run, ...item }) => item)),
+    run(itemId: string) {
+      const item = enabled.find((entry) => entry.id === itemId);
+      item?.run?.();
+    },
   };
 }

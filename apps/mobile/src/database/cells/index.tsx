@@ -1,4 +1,4 @@
-import { useContext, useImperativeHandle, type ComponentProps, type Ref } from "react";
+import { useContext, useImperativeHandle, useState, type ComponentProps, type ReactNode, type Ref } from "react";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { PluginCell } from "../../plugins/fallback/PluginCell";
 import { RatingCell } from "../../plugins/rating/RatingCell";
@@ -10,6 +10,8 @@ import { AdvancedCellEditor } from "./advanced/AdvancedCellEditor";
 import { AdvancedCellContext } from "./advanced/context";
 import { encodeAdvancedDraft, parseAdvancedDraft, readDateDraft, readRelationDraft } from "./advanced/draft";
 import { advancedCells } from "./advanced/registry";
+import { popoverCells } from "./popover/content";
+import { PopoverCellEditor } from "./popover/PopoverCellEditor";
 import { Cell as CoreCell, CoreCellEditor } from "./core/Cell";
 import type { CellDraftSlot } from "./core/drafts";
 import { DraftRefusal, useCellDraftEditor } from "./core/useCellDraftEditor";
@@ -74,9 +76,35 @@ type EditorProps = {
   returnKey: () => void;
   retainDraft?: () => () => void;
   draftSlot?: CellDraftSlot;
+  /** Adds a select option and returns its id; absent where the schema can't change. */
+  createOption?: (name: string) => Promise<string | undefined>;
+  /** The cell as displayed. A popover editor keeps it in place and anchors to it. */
+  display?: ReactNode;
 };
 
-export function CellEditor({ prop, value, format, editorRef, rowId, rowTitle, commit, cancel, returnKey, tabKey, retainDraft, draftSlot }: EditorProps) {
+/**
+ * Date, option, person and relation cells edit in an anchored native popover that writes every change.
+ * Text cells edit inline, and files keep their sheet. A draft left by an earlier version of the sheet
+ * editors reopens in that sheet, so it can still be saved or copied.
+ */
+export function CellEditor(props: EditorProps) {
+  const [recovering] = useState(() => {
+    if (!popoverCells.has(props.prop.type)) return false;
+    try {
+      return !!props.draftSlot?.read();
+    } catch {
+      return true;
+    }
+  });
+  if (popoverCells.has(props.prop.type) && !recovering) {
+    const { prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption, display } = props;
+    return <PopoverCellEditor {...{ prop, value, format, rowTitle, editorRef, commit, cancel, retainDraft, createOption }}>{display}</PopoverCellEditor>;
+  }
+  return <DraftCellEditor {...props} />;
+}
+
+/** The sheet editor: text-like cells, files, settings, and a recovered draft of a popover cell. */
+export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitle, commit, cancel, returnKey, tabKey, retainDraft, draftSlot }: EditorProps) {
   const { t, dateOrder } = useAccountPresentation();
   const kind = editKind(prop, value);
   const advanced = advancedCells.has(prop.type);

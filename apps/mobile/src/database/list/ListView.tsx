@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type ComponentProps } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { formatCalc } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
+import { NativeMenuButton, NativePopoverAnchor } from "../../../modules/popover";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
@@ -119,19 +120,20 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                   done={() => setEditing((current) => (current === editing ? undefined : current))}
                 />
               ) : (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("table.openRow", { title })}
-                  accessibilityActions={menu.actions.map(({ label }, index) => ({ name: String(index), label }))}
-                  onAccessibilityAction={({ nativeEvent }) => menu.actions[Number(nativeEvent.actionName)]?.run()}
-                  onPress={() => rowActions.open(id)}
-                  onLongPress={menu.show}
-                  style={styles.title}
-                >
-                  <Text numberOfLines={scale >= 1.6 ? 2 : 1} style={[styles.caption, ink]}>
-                    {title}
-                  </Text>
-                </Pressable>
+                <NativePopoverAnchor style={styles.title} open={false} menu={menu.menu} onMenuAction={({ nativeEvent }) => menu.run(nativeEvent.id)}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("table.openRow", { title })}
+                    accessibilityActions={menu.actions.map(({ label }, index) => ({ name: String(index), label }))}
+                    onAccessibilityAction={({ nativeEvent }) => menu.actions[Number(nativeEvent.actionName)]?.run()}
+                    onPress={() => rowActions.open(id)}
+                    style={styles.titleButton}
+                  >
+                    <Text numberOfLines={scale >= 1.6 ? 2 : 1} style={[styles.caption, ink]}>
+                      {title}
+                    </Text>
+                  </Pressable>
+                </NativePopoverAnchor>
               )}
               <ScrollView horizontal keyboardShouldPersistTaps="handled" style={styles.properties} showsHorizontalScrollIndicator={false}>
                 {properties
@@ -145,6 +147,29 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                     const value = cellValue(row, prop);
                     const mark = row.marks[prop.id];
                     const reason = cellWriteReason(info, canEdit, prop, value, mark);
+                    const cell = (
+                      <Cell
+                        rowId={id}
+                        lines={scale >= 1.6 ? 2 : 1}
+                        prop={prop}
+                        value={value}
+                        format={format}
+                        mark={mark}
+                        reason={reason}
+                        writeReason={writeReason(info, canEdit)}
+                        commit={(next, expected) => rowActions.commit(id, prop, next, expected)}
+                        rowTitle={row.row.title}
+                        onEdit={
+                          reason
+                            ? undefined
+                            : () => {
+                                if (prop.type === "checkbox")
+                                  void rowActions.commit(id, prop, value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+                                else setEditing({ rowId: id, propertyId: prop.id });
+                              }
+                        }
+                      />
+                    );
                     return (
                       <View key={prop.id} style={[styles.property, { minWidth: Math.min(width * 0.38, 108 * scale), maxWidth: width * 0.55 }]}>
                         {editing?.rowId === id && editing.propertyId === prop.id && !reason ? (
@@ -158,41 +183,26 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                             commit={(next, relatedRows) => rowActions.commit(id, prop, next, undefined, relatedRows)}
                             retainDraft={rowActions.retainDraft}
                             draftSlot={rowActions.draft?.(id, prop.id)}
+                            createOption={rowActions.createOption?.(prop)}
+                            display={cell}
                             done={() => setEditing((current) => (current === editing ? undefined : current))}
                           />
                         ) : (
-                          <Cell
-                            rowId={id}
-                            lines={scale >= 1.6 ? 2 : 1}
-                            prop={prop}
-                            value={value}
-                            format={format}
-                            mark={mark}
-                            reason={reason}
-                            writeReason={writeReason(info, canEdit)}
-                            commit={(next, expected) => rowActions.commit(id, prop, next, expected)}
-                            rowTitle={row.row.title}
-                            onMenu={menu.show}
-                            onEdit={
-                              reason
-                                ? undefined
-                                : () => {
-                                    if (prop.type === "checkbox")
-                                      void rowActions.commit(id, prop, value !== true).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-                                    else setEditing({ rowId: id, propertyId: prop.id });
-                                  }
-                            }
-                          />
+                          cell
                         )}
                       </View>
                     );
                   })}
               </ScrollView>
-              <Pressable accessibilityRole="button" accessibilityLabel={t("mobileDatabase.rowActions")} style={styles.action} onPress={menu.show}>
-                <Text allowFontScaling={false} style={secondary}>
-                  ⋯
-                </Text>
-              </Pressable>
+              {/* DB-8: the long-press menu on the title also works. Pointer hover events are off in React Native on iOS, so the button always shows. */}
+              <NativeMenuButton
+                menu={menu.menu}
+                symbol="ellipsis"
+                label={t("mobileDatabase.rowActions")}
+                color={colors.labelSecondary[scheme]}
+                onMenuAction={({ nativeEvent }) => menu.run(nativeEvent.id)}
+                style={styles.action}
+              />
             </View>
           );
         }}
@@ -221,8 +231,9 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   row: { flex: 1, flexDirection: "row", alignItems: "stretch", borderBottomWidth: StyleSheet.hairlineWidth },
   group: { alignItems: "center", paddingHorizontal: space[3] },
-  title: { flex: 1, justifyContent: "center", minWidth: 80 },
-  caption: { fontSize: typography.contentBody.size, fontWeight: "600" },
+  title: { flex: 1, minWidth: 80 },
+  titleButton: { flex: 1, justifyContent: "center" },
+  caption: { fontSize: typography.contentBody.size },
   properties: { flex: 1 },
   property: { minHeight: "100%" },
   action: { width: 36, alignItems: "center", justifyContent: "center" },

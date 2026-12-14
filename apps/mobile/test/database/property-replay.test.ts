@@ -338,3 +338,33 @@ it("refuses to queue an edit from a receipt belonging to an earlier creation of 
   await expect(model.setCells(selection, "source-row", { value: "Second" })).rejects.toThrow("The row changed");
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id: first }]);
 });
+
+it("sends the cells revision with an added option, which the server needs for any options change", async () => {
+  const course = property("course", "select", "Course", { options: [{ id: "bio", name: "Biology", color: "green" }] });
+  const projection = fakeProjection([{ type: "schema", ...selection, properties: [course], role: "full" }, row("source-row", null, {})]);
+  const { model, replica, close } = await device(projection.transport, undefined, { catalog: [page(selection.databaseId)], propertyCommands: true });
+  cleanup.push(close);
+  await follow(model);
+  const cells = [at, at, "c".repeat(64), "d".repeat(64)].join(".");
+  const proof = (withCells: boolean): RevisionObservation => ({
+    ...context,
+    target: {
+      id: course.id,
+      fields: { property: { revision, value: propertyDefinition(course) }, ...(withCells && { cells: { revision: cells, value: [0, 0] } }) },
+    },
+  });
+  const revisionSpy = vi.spyOn(model, "schemaRevision").mockResolvedValueOnce(proof(false));
+  await expect(model.addOption(selection, course, "Astronomy", () => "abcdef12-3456")).rejects.toThrow("no matching base");
+  expect(await replica.readSnapshot((tx) => readOutbox(tx))).toEqual([]);
+
+  revisionSpy.mockResolvedValueOnce(proof(true));
+  await expect(model.addOption(selection, course, "Astronomy", () => "abcdef12-3456")).resolves.toBe("abcdef12");
+  const [queued] = await replica.readSnapshot((tx) => readOutbox(tx));
+  expect(queued?.command).toMatchObject({
+    type: "property.update",
+    base: { property: revision, cells },
+    payload: { id: course.id, config: { options: [{ id: "bio" }, { id: "abcdef12", name: "Astronomy" }] } },
+  });
+  // An option with the same name is reused, not added again.
+  await expect(model.addOption(selection, course, " biology ", () => "unused")).resolves.toBe("bio");
+});

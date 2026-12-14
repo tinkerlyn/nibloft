@@ -2,7 +2,9 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type Com
 import { AccessibilityInfo, Alert, Animated, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { formatCalc } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
-import { colors, hitTarget, space, typography } from "../../design/tokens";
+import { NativeMenuButton, NativePopoverAnchor } from "../../../modules/popover";
+import { NativeShellSymbol } from "../../../modules/shell";
+import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellValue, cellWriteReason, writeReason, type CellFormat } from "../cells/core/value";
 import { propertyPlugin } from "../../plugins/registry";
@@ -42,9 +44,13 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
   const [height, setHeight] = useState(0);
   const [horizontalBand, setHorizontalBand] = useState(0);
   const [focus, setFocus] = useState<Focus>();
+  // Touch acts on the first tap. The selected-cell highlight belongs to hardware keyboard navigation only.
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
   const [editing, setEditing] = useState<Editing>();
   const [adjusting, setAdjusting] = useState<Editing & { edit: ReturnType<typeof ratingEdits> }>();
   const [horizontal] = useState(() => new Animated.Value(0));
+  const [scrolledX, setScrolledX] = useState(false);
+  const [atEnd, setAtEnd] = useState(false);
   const offsetX = useRef(0);
   const offsetY = useRef(0);
   const horizontalScroll = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -56,6 +62,7 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
     () => tableColumns(info.schema.properties, info.view?.config.columns, width, scale),
     [info.schema.properties, info.view?.config.columns, width, scale],
   );
+  const groupBy = info.schema.properties.find((prop) => prop.id === info.view?.config.groupBy);
   const last = columns.at(-1);
   const tableWidth = Math.max(width, last ? last.x + last.width : 0);
   const pinnedWidth = columns[0]?.pinned ? columns[0].width : 0;
@@ -88,6 +95,8 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
     listener: (event: { nativeEvent: { contentOffset: { x: number } } }) => {
       offsetX.current = Math.max(0, event.nativeEvent.contentOffset.x);
       setHorizontalBand(Math.floor(offsetX.current / 96));
+      setScrolledX(offsetX.current > 0);
+      setAtEnd(offsetX.current + width >= tableWidth - 1);
     },
   });
 
@@ -113,7 +122,9 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
     setEditing({ rowId: row.row.id, propertyId: column.prop.id });
   }
 
+  /** Moves the focus to a cell and scrolls it into view. Returns whether the table scrolled sideways. */
   function select(position: GridPosition) {
+    let scrolled = false;
     setAdjusting(undefined);
     const rowId = rows.get(position.slot)?.row.row.id;
     setFocus({ ...position, rowId });
@@ -126,13 +137,17 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
           : column.x + column.width > currentX + width
             ? Math.min(column.x - pinnedWidth, column.x + column.width - width)
             : currentX;
-      if (x !== currentX) horizontalScroll.current?.scrollTo({ x, animated: false });
+      if (x !== currentX) {
+        horizontalScroll.current?.scrollTo({ x, animated: false });
+        scrolled = true;
+      }
     }
     const currentY = offsetY.current;
     const top = position.slot * rowHeight;
     if (top < currentY || top + rowHeight > currentY + height) {
       verticalScroll.current?.scrollTo({ y: Math.max(0, top < currentY ? top : top + rowHeight - height), animated: false });
     }
+    return scrolled;
   }
 
   function stopEditing() {
@@ -151,6 +166,7 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
   }, [editing]);
 
   function onKey(key: GridKey) {
+    setKeyboardFocus(true);
     if (key === "escape") {
       if (adjusting) {
         setAdjusting(undefined);
@@ -213,16 +229,18 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
     handleCell.current(index, item, column, editable);
   }, []);
   useLayoutEffect(() => {
-    handleCell.current = (index, item, column, editable) => {
+    handleCell.current = (index, item, column, _editable) => {
       const position = { slot: index, column: column.index };
-      const selected = focus?.column === column.index && (focus.rowId === undefined ? focus.slot === index : focus.rowId === item.row.row.id);
-      if (editable && selected && column.prop.type !== "checkbox") {
-        begin(position, item, column);
+      setKeyboardFocus(false);
+      const scrolled = select(position);
+      // A tap acts, as in iPadOS lists and on the web: the title opens the row, any other cell edits.
+      if (column.prop.type === "title") {
+        rowActions.open(item.row.row.id);
         return;
       }
-      select(position);
-      void keys.current?.activateGrid().catch(() => undefined);
-      if (editable && column.prop.type === "checkbox") begin(position, item, column);
+      // The editing row mounts afresh; let the sticky title column take the new scroll offset first.
+      if (scrolled) requestAnimationFrame(() => begin(position, item, column));
+      else begin(position, item, column);
     };
   });
 
@@ -231,7 +249,16 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
   function renderRow(index: number, item: WindowRow, group?: string) {
     const row = item.row;
     const id = row.row.id;
-    const menu = rowMenu(t, info, row, rowActions, group);
+    const titleProp = info.schema.properties.find((prop) => prop.type === "title");
+    const titleEditable = !!titleProp && !cellWriteReason(info, rowActions.canEdit(id), titleProp, row.row.title, row.marks[titleProp.id]);
+    const menu = rowMenu(
+      t,
+      info,
+      row,
+      rowActions,
+      group,
+      titleEditable && titleProp ? { label: t("common.rename"), run: () => setEditing({ rowId: id, propertyId: titleProp.id }) } : undefined,
+    );
     let format = formats.get(item);
     if (!format) {
       format = cellFormat(locale, dateOrder, { people: item.people, related: item.related, rollupTargets: info.rollupTargets });
@@ -242,8 +269,23 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
       const mark = row.marks[prop.id];
       const value = cellValue(row, prop);
       const reason = cellWriteReason(info, rowActions.canEdit(id), prop, value, mark);
-      const selected = focus?.column === column.index && (focus.rowId === undefined ? focus.slot === index : focus.rowId === id);
+      const selected = keyboardFocus && focus?.column === column.index && (focus.rowId === undefined ? focus.slot === index : focus.rowId === id);
       const isEditing = !reason && editing?.rowId === id && editing.propertyId === prop.id;
+      const cell = (
+        <TableCell
+          index={index}
+          item={item}
+          column={column}
+          selected={selected && !isEditing}
+          reason={reason}
+          format={format!}
+          lines={scale >= 1.6 ? 2 : 1}
+          info={info}
+          rowActions={rowActions}
+          group={group}
+          activate={activateCell}
+        />
+      );
       return (
         <View style={[styles.rowContent, column.pinned && { paddingLeft: Math.min(row.depth, 3) * space[2] }]}>
           {column.pinned && row.childCount > 0 && (
@@ -274,28 +316,26 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
               cancel={() => setEditing((current) => (current === editing ? undefined : current))}
               returnKey={() => onKey("return")}
               tabKey={onKey}
+              createOption={rowActions.createOption?.(prop)}
+              display={cell}
             />
+          ) : column.pinned ? (
+            <NativePopoverAnchor style={styles.anchor} open={false} menu={menu.menu} onMenuAction={({ nativeEvent }) => menu.run(nativeEvent.id)}>
+              {cell}
+            </NativePopoverAnchor>
           ) : (
-            <TableCell
-              index={index}
-              item={item}
-              column={column}
-              selected={selected}
-              reason={reason}
-              format={format!}
-              lines={scale >= 1.6 ? 2 : 1}
-              info={info}
-              rowActions={rowActions}
-              group={group}
-              activate={activateCell}
-            />
+            cell
           )}
+          {/* DB-8: the long-press menu also works. Pointer hover events are off in React Native on iOS, so the button always shows. */}
           {column.pinned && !isEditing && (
-            <Pressable accessibilityRole="button" accessibilityLabel={t("mobileDatabase.rowActions")} onPress={menu.show} style={styles.disclosure}>
-              <Text allowFontScaling={false} style={{ color: colors.labelSecondary[scheme] }}>
-                ⋯
-              </Text>
-            </Pressable>
+            <NativeMenuButton
+              menu={menu.menu}
+              symbol="ellipsis"
+              label={t("mobileDatabase.rowActions")}
+              color={colors.labelSecondary[scheme]}
+              onMenuAction={({ nativeEvent }) => menu.run(nativeEvent.id)}
+              style={styles.more}
+            />
           )}
         </View>
       );
@@ -347,22 +387,41 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
               offsetY.current = y;
             }}
             render={(index, slot, item) => {
-              if (slot.kind === "group")
+              if (slot.kind === "group") {
+                // The header must have its own height. As a flex: 1 child of this auto-height row it measured 0 pt,
+                // which left a blank row with no accessibility element.
+                const option = groupBy?.config.options?.find(({ id }) => id === slot.group.key);
+                const chip = option && optionChip[option.color ?? "gray"];
                 return (
-                  <Animated.View style={{ width, transform: [{ translateX: horizontal }], backgroundColor: colors.fillSecondary[scheme] }}>
+                  <Animated.View
+                    style={[
+                      styles.group,
+                      { width, height: rowHeight, transform: [{ translateX: horizontal }], backgroundColor: colors.background[scheme], borderColor },
+                    ]}
+                  >
                     <Pressable
                       accessibilityRole="button"
                       accessibilityState={{ expanded: !slot.folded }}
-                      accessibilityLabel={t("table.group", { name: slot.group.label })}
+                      accessibilityLabel={t("table.group", { name: slot.group.label }) + ", " + slot.group.count}
                       onPress={() => groupFold(slot.group.key, !slot.folded)}
-                      style={[styles.rowContent, { height: rowHeight, paddingHorizontal: space[2] }]}
+                      style={styles.groupButton}
                     >
-                      <Text numberOfLines={1} style={{ color: colors.labelPrimary[scheme] }}>
-                        {slot.folded ? "▸" : "▾"} {slot.group.label} · {slot.group.count}
+                      <NativeShellSymbol name={slot.folded ? "chevron.right" : "chevron.down"} color={colors.labelSecondary[scheme]} style={styles.chevron} />
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.groupLabel,
+                          { color: colors.labelPrimary[scheme] },
+                          chip && { color: chip.label[scheme], backgroundColor: chip.fill[scheme], paddingHorizontal: space[1], borderRadius: radius.chip },
+                        ]}
+                      >
+                        {slot.group.label}
                       </Text>
+                      <Text style={[styles.groupCount, { color: colors.labelSecondary[scheme] }]}>{slot.group.count}</Text>
                     </Pressable>
                   </Animated.View>
                 );
+              }
               if (slot.kind === "summary") {
                 const format = cellFormat(locale, dateOrder, { people: {}, related: {}, rollupTargets: info.rollupTargets });
                 return renderColumns(({ prop, pinned }) => {
@@ -387,6 +446,19 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
           />
         </View>
       </Animated.ScrollView>
+      {/* DB-9: a shadow beside the sticky titles once the table scrolls, and a fade where more columns wait. */}
+      {pinnedWidth > 0 && scrolledX && (
+        <View
+          pointerEvents="none"
+          style={[styles.edge, { left: pinnedWidth, experimental_backgroundImage: `linear-gradient(to right, ${colors.scrim[scheme]}, transparent)` }]}
+        />
+      )}
+      {tableWidth > width + 1 && !atEnd && (
+        <View
+          pointerEvents="none"
+          style={[styles.edge, styles.fade, { right: 0, experimental_backgroundImage: `linear-gradient(to right, transparent, ${background})` }]}
+        />
+      )}
     </DatabaseKeys>
   );
 }
@@ -421,6 +493,7 @@ const TableCell = memo(function TableCell({
   const { row } = item;
   const menu = rowMenu(t, info, row, rowActions, group);
   const press = () => activate(index, item, column, !reason);
+  const opens = prop.type === "title";
   return (
     <Cell
       rowId={row.row.id}
@@ -435,14 +508,16 @@ const TableCell = memo(function TableCell({
       commit={(next, expected) => rowActions.commit(row.row.id, prop, next, expected)}
       lines={lines}
       onFocus={press}
-      onEdit={reason ? undefined : press}
+      onEdit={reason && !opens ? undefined : press}
+      opens={opens}
       rowActions={menu.actions}
-      onMenu={menu.show}
     />
   );
 });
 
 const styles = StyleSheet.create({
+  edge: { position: "absolute", top: 0, bottom: 0, width: 6 },
+  fade: { width: 28 },
   flex: { flex: 1 },
   column: {
     position: "absolute",
@@ -455,4 +530,11 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: space[2], fontSize: typography.contentBody.size, fontWeight: "600" },
   rowContent: { flex: 1, flexDirection: "row", alignItems: "stretch" },
   disclosure: { width: 28, alignItems: "center", justifyContent: "center" },
+  anchor: { flex: 1, flexDirection: "row", alignItems: "stretch", minWidth: 0 },
+  more: { width: 32 },
+  group: { flexDirection: "row", alignItems: "stretch", borderBottomWidth: StyleSheet.hairlineWidth },
+  groupButton: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[2], paddingHorizontal: space[2] },
+  chevron: { width: 14, height: 14 },
+  groupLabel: { flexShrink: 1, fontSize: typography.contentBody.size, fontWeight: "600" },
+  groupCount: { fontSize: typography.contentBody.size, fontVariant: ["tabular-nums"] },
 });
