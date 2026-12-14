@@ -2,12 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle,
-  LogOut,
   Plus,
   Settings,
   Share2,
-  Trash2,
   Users,
   User,
   Download,
@@ -20,7 +17,6 @@ import {
   Library,
   ListChecks,
   Waypoints,
-  RefreshCw,
   FileUp,
 } from "lucide-react";
 import { createPortal } from "react-dom";
@@ -34,14 +30,13 @@ import { api } from "../lib/api";
 import { keys, useFavorites, useRefreshPages, useSharedPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { BrandLogo, useBranding } from "../lib/branding";
-import { useUpdateStatus, useVersion } from "./UpdateNotice";
 import { WhatsNewDialog } from "./WhatsNew";
 import { OnboardingTour } from "./OnboardingTour";
 import { buildTree, pageTitle } from "../lib/tree";
 import { DRAG_TYPE, FAVORITE_TYPE, PageTree } from "./PageTree";
 import { TabBar, useTabsSync } from "./TabBar";
 import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
-import { Avatar } from "./Avatar";
+import { SidebarFooter } from "./SidebarFooter";
 import { Button, CancelButton, ErrorText, Field, Modal } from "./ui";
 import { usePlugins } from "../plugins/registry";
 import { PluginAppWidgets, PluginSidebarItems } from "../plugins/AppContributions";
@@ -53,12 +48,11 @@ import { captureShortcutLabel, QuickCaptureDialog, useCaptureShortcut } from "./
 import { MobileBar, SidebarLayout } from "./SidebarLayout";
 import { SplitView } from "./SplitView";
 import { useIsTouch } from "../lib/mobile";
-import { signOut } from "../lib/session-actions";
 import { SyncStatus } from "./SyncStatus";
 import { useLiveEvents } from "../lib/live";
 import { PageGlyph, pageIcon } from "../lib/icons";
 import { IconPanel, remember } from "./IconPicker";
-import { syncErrorText, useDesktopSync } from "../pages/SyncPage";
+import { useDesktopSync } from "../pages/SyncPage";
 
 export function AppShell() {
   const { user } = useSession();
@@ -67,11 +61,7 @@ export function AppShell() {
   // Items the person hid from their sidebar (My account › Appearance); their shortcuts and pages still work.
   const hidden = new Set(user?.sidebarHidden ?? []);
   const shown = (item: SidebarItem) => !hidden.has(item);
-  const version = useVersion();
   const branding = useBranding();
-  const update = useUpdateStatus(user?.role === "admin").data;
-  const updateWarning = !!update?.available && !update.dismissed;
-  const navigate = useNavigate();
   const workspaces = useWorkspaces();
   // Loaded ahead: page editors wait for the plugins' blocks before opening.
   usePlugins();
@@ -102,22 +92,15 @@ export function AppShell() {
   // Reminders due and unread mentions or replies.
   const due = (useReminders().data?.filter((r) => r.due).length ?? 0) + (useCommentNotifications().data?.filter((n) => !n.read).length ?? 0);
 
-  async function logout() {
-    if (await signOut()) navigate("/login", { replace: true });
-  }
-
   const syncLinks = useDesktopSync().data;
-  const syncError = syncLinks?.find((l) => l.lastError)?.lastError;
   const creationDialog = useAppActions({ capture: () => setCapturing(true), newSpace: () => setCreatingWorkspace(true), hasSync: !!syncLinks });
 
-  const linkClass = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm ${isActive ? "bg-neutral-200/70 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`;
-
-  const sidebar = (
-    <>
+  // Leave room for the collapse button beside the first visible shortcut or custom brand.
+  const shortcuts = (
+    <div className="flex shrink-0 flex-col pt-2 md:[&>:first-child]:mr-9">
       {/* The instance's own name and logo, once administrators set them ("Administration › Branding"). */}
       {(branding.customName || branding.logoUrl) && (
-        <Link to="/" className="mx-2 mt-3 flex items-center gap-2 rounded-md px-2 py-1" data-sidebar-brand>
+        <Link to="/" className="mx-2 mb-2 flex items-center gap-2 rounded-md px-2 py-1" data-sidebar-brand>
           <BrandLogo className="h-7 w-7 shrink-0 rounded" />
           <span className="min-w-0 leading-tight">
             <span className="block truncate text-[15px] font-bold tracking-tight">{branding.name}</span>
@@ -128,14 +111,6 @@ export function AppShell() {
           </span>
         </Link>
       )}
-      <Link
-        to="/account"
-        title={t("account.title")}
-        className="m-2 flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
-      >
-        <Avatar name={user?.name ?? ""} url={user?.avatarUrl} size={26} />
-        <span className="truncate text-sm font-semibold">{user?.name}</span>
-      </Link>
       <SyncStatus className="mx-3 mb-2 w-fit" />
       {shown("search") && (
         <button
@@ -211,71 +186,28 @@ export function AppShell() {
             </NavLink>
           ))}
       {user && <PluginSidebarItems hidden={hidden} />}
-      <nav className="flex-1 space-y-6 px-2 py-3 md:overflow-y-auto">
-        {shown("favorites") && <FavoritesSection />}
-        <SpaceList spaces={workspaces.data ?? []} />
-        {shown("shared") && <SharedSection />}
-        {!guest && shown("newSpace") && (
-          <button
-            onClick={() => setCreatingWorkspace(true)}
-            className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-500 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
-          >
-            <Plus size={16} /> {t("workspace.new")}
-          </button>
-        )}
-      </nav>
-      <div className="space-y-1 border-t border-neutral-200 p-2 dark:border-neutral-800">
-        {!guest && shown("trash") && (
-          <NavLink to="/trash" className={linkClass}>
-            <Trash2 size={16} /> {t("trash.title")}
-          </NavLink>
-        )}
-        {syncLinks && (
-          <NavLink to="/sync" className={linkClass}>
-            <RefreshCw size={16} /> {t("sync.title")}
-            {syncError && (
-              <span className="ml-auto text-amber-500" title={syncErrorText(syncError)} data-sync-warning>
-                <AlertTriangle size={14} aria-label={syncErrorText(syncError)} />
-              </span>
-            )}
-          </NavLink>
-        )}
-        <NavLink to="/account" className={linkClass}>
-          <User size={16} /> {t("account.title")}
-        </NavLink>
-        {user?.role === "admin" && (
-          <NavLink to="/admin" className={linkClass}>
-            <Settings size={16} /> {t("admin.title")}
-            {updateWarning && (
-              <span
-                className="ml-auto text-amber-500"
-                title={t("update.available", {
-                  version: update!.latest!.version,
-                })}
-                data-update-warning
-              >
-                <AlertTriangle
-                  size={14}
-                  aria-label={t("update.available", {
-                    version: update!.latest!.version,
-                  })}
-                />
-              </span>
-            )}
-          </NavLink>
-        )}
-        <button
-          onClick={logout}
-          className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
-        >
-          <LogOut size={16} /> {t("auth.logout")}
-          {version && (
-            <span className="ml-auto text-xs text-neutral-400" title={t("admin.version", { version })} data-version>
-              v{version}
-            </span>
+    </div>
+  );
+
+  const sidebar = (
+    <>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {shortcuts}
+        <nav className="flex-1 space-y-6 px-2 py-3 md:min-h-24 md:overflow-y-auto">
+          {shown("favorites") && <FavoritesSection />}
+          <SpaceList spaces={workspaces.data ?? []} />
+          {shown("shared") && <SharedSection />}
+          {!guest && shown("newSpace") && (
+            <button
+              onClick={() => setCreatingWorkspace(true)}
+              className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-500 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
+            >
+              <Plus size={16} /> {t("workspace.new")}
+            </button>
           )}
-        </button>
+        </nav>
       </div>
+      {user && <SidebarFooter user={user} showTrash={!guest && shown("trash")} syncLinks={syncLinks} />}
     </>
   );
 

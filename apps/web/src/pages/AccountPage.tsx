@@ -36,6 +36,7 @@ import { clearOfflineData } from "../lib/offline";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { Credits } from "../components/Credits";
+import { useVersion } from "../components/UpdateNotice";
 import { SettingsLayout, useSettingsSection, type SettingsSection } from "../components/SettingsLayout";
 import { ReadingSettings } from "../components/ReadingSettings";
 import { CaptureSettings } from "../components/CaptureSettings";
@@ -47,6 +48,7 @@ const OLD_IDS: Record<string, string> = { "two-factor": "security", passkeys: "s
 
 export function AccountPage() {
   const { user } = useSession();
+  const version = useVersion();
   const services = useConnectedServices();
   const plugins = usePlugins();
   useAppPluginsVersion();
@@ -97,7 +99,8 @@ export function AccountPage() {
       current={current}
       navLabel={t("account.nav.label")}
       footer={
-        <footer className="text-xs text-neutral-500">
+        <footer className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-500">
+          {version && <span data-version>{t("admin.version", { version })}</span>}
           <Credits />
         </footer>
       }

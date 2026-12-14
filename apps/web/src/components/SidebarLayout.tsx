@@ -183,8 +183,7 @@ export function SidebarLayout({
 
   const state = useMemo(() => ({ open: () => setOpen(true), close: () => setOpen(false), collapsed, toggle, peek }), [collapsed, toggle, peek]);
 
-  // On phones it takes the visible height (above the browser's toolbars) and scrolls as a whole, so that its
-  // footer (account, administration) can always be reached; on wide screens only its page list scrolls.
+  // On phones the drawer fits above the browser toolbars and keeps the footer clear of the safe area.
   // On wide screens it is always fixed, and a spacer beside the content takes its width: putting it away, the spacer
   // narrows while the sidebar slides out, so the content glides over instead of jumping.
   const desktop = collapsed
