@@ -61,12 +61,12 @@ sidebar toggle) uses SF Symbols.
 
 ### SidebarList, SidebarRow, SidebarSectionHeader
 
-- **Anatomy (row):** inset 8 · padding 10 · indent 20 × depth · disclosure 28 · icon 20 · gap 10 · title · accessories
-  (lock, offline, unsent dot) · hover buttons (⋯, +). Full spec: shell.md § 4.
+- **Row anatomy** follows shell.md § 4. Indent pages 20 pt per level under the space. Place a 44 pt disclosure
+  before the icon and title. Space actions (⋯, +) stay visible. Page actions appear on selection, focus or hover.
 - **Row kinds:** destination (Search, Capture, Home, Reminders, Tasks, Library, Graph, plugin items, footer items),
   page (tree node), favorite, section header (Favorites, space, Shared), action (New space), account row, brand row,
   status (sync pill), and an empty space row.
-- **States:** rest, hover (`fillHover`), pressed (`fillPressed`), selected (`fillSelected` + `sidebarRowSelected`),
+- **States:** rest, hover (`fillHover`), pressed (`fillPressed`), selected (`fillSelected` + regular `treeTitle`),
   keyboard focused (focus ring), dragging (lifted), drop before/after (`dropLine`), drop inside (`dropInside`), renaming
   (inline field), unavailable offline (`labelQuaternary` + cloud-slash), disabled (guest).
 - **Data in:** flat row records and ordered IDs from the catalog, with independent selection and unsent badges. Later

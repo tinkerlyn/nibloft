@@ -37,6 +37,14 @@ public final class NibloftShellModule: Module {
       MainActor.assumeIsolated { WorkspaceSceneState.openWindow(account: account) }
     }.runOnQueue(.main)
 
+    Function("collapsedSpaces") { (account: String) -> [String] in
+      SidebarPreferences().collapsed(account)
+    }
+
+    Function("setSpaceCollapsed") { (account: String, space: String, collapsed: Bool) in
+      SidebarPreferences().setCollapsed(collapsed, space: space, account: account)
+    }
+
     AsyncFunction("retainSceneAccounts") { (accounts: [String]) in
       MainActor.assumeIsolated { WorkspaceSceneState.retain(accounts) }
     }.runOnQueue(.main)
@@ -201,14 +209,6 @@ struct ShellConfiguration: Decodable, Equatable {
   let labels: [String: String]
   let colors: [String: String]
   let metrics: [String: Double]
-}
-
-struct ShellAction: Decodable, Equatable {
-  let id: String
-  let title: String
-  var reason: String? = nil
-  var destructive: Bool? = nil
-  var group: Int? = nil
 }
 
 struct ShellToolbarGroup: Decodable, Equatable {

@@ -98,7 +98,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
   private let add = UIButton(type: .system)
   private let editor = UITextField()
   private let fill = UIView()
-  private let underline = UIView()
+  private let indent = UIView()
+  private let disclosure = UIButton(type: .system)
+  private var directCreate: String?
   private let line = UIView()
   private let icon = UIImageView()
   private var row: SidebarRow?
@@ -115,16 +117,13 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     super.init(frame: frame)
     body.axis = .horizontal
     body.alignment = .center
-    [fill, body, underline, line].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
+    [fill, body, line].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
     body.directionalLayoutMargins = .zero
-    [icon, emoji, main, editor, detail, more, add].forEach { body.addArrangedSubview($0) }
+    [indent, disclosure, icon, emoji, main, editor, detail, more, add].forEach { body.addArrangedSubview($0) }
     main.addSubview(title)
     title.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
-      underline.leadingAnchor.constraint(equalTo: body.leadingAnchor),
-      underline.trailingAnchor.constraint(equalTo: body.trailingAnchor),
-      underline.bottomAnchor.constraint(equalTo: body.bottomAnchor),
-      underline.heightAnchor.constraint(equalToConstant: 1),
+      indent.heightAnchor.constraint(equalToConstant: 0),
       body.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
       body.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
       body.topAnchor.constraint(equalTo: topAnchor), body.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -143,8 +142,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     emoji.accessibilityElementsHidden = true
     title.lineBreakMode = .byTruncatingTail
     title.isUserInteractionEnabled = false
-    underline.backgroundColor = .separator
-    underline.isUserInteractionEnabled = false
+    indent.isUserInteractionEnabled = false
+    disclosure.isPointerInteractionEnabled = true
+    disclosure.addAction(UIAction { [weak self] _ in self?.callback?("toggle", nil) }, for: .primaryActionTriggered)
     fill.isUserInteractionEnabled = false
     line.isUserInteractionEnabled = false
     line.translatesAutoresizingMaskIntoConstraints = true
@@ -157,7 +157,10 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     more.addAction(UIAction { [weak self] _ in self?.callback?("prepare", nil) }, for: .menuActionTriggered)
     add.isPointerInteractionEnabled = true
     add.setImage(UIImage(systemName: "plus"), for: .normal)
-    add.showsMenuAsPrimaryAction = true
+    add.addAction(UIAction { [weak self] _ in
+      guard let self, let command = self.directCreate else { return }
+      self.callback?(command, "document")
+    }, for: .primaryActionTriggered)
     editor.borderStyle = .none
     editor.returnKeyType = .done
     editor.delegate = self
@@ -176,9 +179,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
 
   private func updateActions() {
     guard let row else { return }
-    let hoverActions = editor.isHidden && hovered && row.pageID != nil
-    more.isHidden = !hoverActions || row.actions.isEmpty
-    add.isHidden = !(row.kind == "section" || hoverActions) || add.menu == nil
+    let visible = editor.isHidden && (row.kind == "section" || (row.pageID != nil && (selected || keyboard || hovered)))
+    more.isHidden = !visible || more.menu == nil
+    add.isHidden = !visible || (add.menu == nil && directCreate == nil)
   }
 
   private func paint() {
@@ -210,7 +213,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     let section = row.kind == "section"
     let style: UIFont.TextStyle = section ? .headline : .subheadline
     let size = config.metrics[section ? "sectionFont" : "rowFont"] ?? UIFont.preferredFont(forTextStyle: style).pointSize
-    title.font = UIFontMetrics(forTextStyle: style).scaledFont(for: .systemFont(ofSize: size, weight: section || selected ? .semibold : .regular))
+    title.font = UIFontMetrics(forTextStyle: style).scaledFont(for: .systemFont(ofSize: size, weight: section ? .semibold : .regular))
     editor.font = title.font
     detail.text = badge == nil ? row.note : "●"
     detail.textColor = badge == nil ? config.color("secondary", fallback: .secondaryLabel) : config.color("tint", fallback: .tintColor)
@@ -218,7 +221,61 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     main.accessibilityTraits = row.kind == "empty" ? [.staticText] : (row.kind == "section" ? [.button, .header] : [.button])
     if selected { main.accessibilityTraits.insert(.selected) }
     main.accessibilityLabel = ([row.title, row.pageType.flatMap { config.labels[$0] }, badge]).compactMap { $0 }.joined(separator: ", ")
+    updateActions()
     paint()
+  }
+
+  private func configureLayout(_ row: SidebarRow, config: ShellConfiguration, editing: Bool) {
+    let m = config.metrics
+    let minimum = m["rowHeight"] ?? 44
+    let section = row.kind == "section"
+    let page = row.kind == "page" || row.kind == "favorite" || row.kind == "empty"
+    let inset = section || page ? 0 : m["inset"] ?? 0
+    directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset)
+    body.spacing = m[row.kind == "brand" ? "padding" : "gap"] ?? 0
+    for view in [indent, disclosure, more] { body.setCustomSpacing(0, after: view) }
+    body.setCustomSpacing(section || page ? 0 : UIStackView.spacingUseDefault, after: main)
+    fill.layer.cornerRadius = m[row.kind == "status" ? "pillRadius" : "radius"] ?? 0
+    let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0)
+    disclosure.isHidden = !(section || page)
+    // Keep a blank slot on leaves so sibling glyphs line up. Let touches through to the cell.
+    disclosure.isUserInteractionEnabled = row.hasChildren
+    disclosure.isAccessibilityElement = row.hasChildren
+    disclosure.accessibilityIdentifier = row.id + ":toggle"
+    disclosure.accessibilityLabel = config.labels[row.expanded ? "collapse" : "expand"].map { "\($0), \(row.title)" }
+    disclosure.tintColor = section ? .secondaryLabel : .tertiaryLabel
+    let chevron = UIImage(systemName: row.expanded ? "chevron.down" : "chevron.right",
+                          withConfiguration: UIImage.SymbolConfiguration(textStyle: section ? .subheadline : .caption1, scale: .small))
+    disclosure.setImage(row.hasChildren ? chevron : nil, for: .normal)
+    more.tintColor = .secondaryLabel
+    add.tintColor = .secondaryLabel
+    add.setPreferredSymbolConfiguration(.init(textStyle: .footnote), forImageIn: .normal)
+    NSLayoutConstraint.deactivate(dimensions)
+    dimensions = [
+      main.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
+      main.widthAnchor.constraint(greaterThanOrEqualToConstant: minimum),
+      editor.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
+      icon.widthAnchor.constraint(equalToConstant: iconSize), icon.heightAnchor.constraint(equalToConstant: iconSize),
+      emoji.widthAnchor.constraint(equalToConstant: iconSize)
+    ]
+    // Hidden stack views temporarily get zero size. Protect the buttons before the icon or indent.
+    dimensions.forEach { $0.priority = UILayoutPriority(900) }
+    for button in [disclosure, more, add] {
+      let size = [button.widthAnchor.constraint(equalToConstant: minimum), button.heightAnchor.constraint(equalToConstant: minimum)]
+      size.forEach { $0.priority = UILayoutPriority(999) }
+      dimensions += size
+    }
+    let step = page ? m["indent"] ?? 0 : 0
+    let first = indent.widthAnchor.constraint(greaterThanOrEqualToConstant: step)
+    first.priority = UILayoutPriority(800)
+    let depth = indent.widthAnchor.constraint(equalToConstant: step * CGFloat(1 + row.depth))
+    depth.priority = .defaultHigh
+    // Reserve the title and action area together so hovering doesn't flatten the tree.
+    let label: UIView = editing ? editor : main
+    let readable = body.trailingAnchor.constraint(greaterThanOrEqualTo: label.leadingAnchor, constant: m["minTitleWidth"] ?? 0)
+    readable.priority = UILayoutPriority(760)
+    dimensions += [first, depth, readable]
+    NSLayoutConstraint.activate(dimensions)
   }
 
   func configure(
@@ -229,32 +286,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     self.row = row
     self.config = config
     self.callback = callback
-    let m = config.metrics
-    let minimum = m["rowHeight"] ?? 0
-    let padding = m["padding"] ?? 0
-    let inset = m["inset"] ?? 0
-    directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset)
-    body.spacing = m["gap"] ?? 0
-    fill.layer.cornerRadius = m[row.kind == "status" ? "pillRadius" : "radius"] ?? 0
-    let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0)
-    let actionSize = m["hoverActionSize"] ?? 0
-    underline.isHidden = row.kind != "section"
-    let addSize = row.kind == "section" ? minimum : actionSize
-    more.tintColor = .secondaryLabel
-    add.tintColor = .secondaryLabel
-    add.setPreferredSymbolConfiguration(.init(textStyle: .footnote), forImageIn: .normal)
-    NSLayoutConstraint.deactivate(dimensions)
-    dimensions = [
-      main.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
-      editor.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
-      more.widthAnchor.constraint(equalToConstant: actionSize), more.heightAnchor.constraint(equalToConstant: actionSize),
-      add.widthAnchor.constraint(equalToConstant: addSize), add.heightAnchor.constraint(equalToConstant: addSize),
-      icon.widthAnchor.constraint(equalToConstant: iconSize), icon.heightAnchor.constraint(equalToConstant: iconSize),
-      emoji.widthAnchor.constraint(equalToConstant: iconSize)
-    ]
-    // Hidden stack views can temporarily get a zero size.
-    dimensions.forEach { $0.priority = .defaultHigh }
-    NSLayoutConstraint.activate(dimensions)
+    configureLayout(row, config: config, editing: editing)
     title.text = row.title
     title.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
     title.textColor = row.kind == "status" ? config.color("statusText", fallback: .secondaryLabel) :
@@ -266,20 +298,22 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     main.accessibilityValue = row.hasChildren ? config.labels[row.expanded ? "expanded" : "collapsed"] : nil
     // Give the title itself a secondary menu as well as the surrounding collection cell.
     main.menu = row.kind == "section" && !row.actions.isEmpty ? makeMenu(row.actions) { callback($0, nil) } : nil
-    let commands = row.actions.filter { $0.id != "spaceNew" }
-    more.menu = commands.isEmpty ? nil : makeMenu(commands) { callback($0, nil) }
-    more.accessibilityLabel = config.labels["options"].map { "\($0), \(row.title)" }
+    let actions = SidebarActions(row.actions, types: row.pageType == "database" ? config.rowTypes : config.createTypes)
+    more.menu = actions.more.isEmpty ? nil : makeMenu(actions.more) { callback($0, nil) }
+    more.accessibilityLabel = config.labels[row.kind == "section" ? "more" : "options"].map { "\($0), \(row.title)" }
     more.accessibilityIdentifier = row.id + ":options"
-    let create = row.actions.first { ($0.id == "new" || $0.id == "spaceNew") && $0.reason == nil }
     add.accessibilityIdentifier = row.id + ":new"
-    add.accessibilityLabel = create.map { "\($0.title), \(row.title)" }
-    let types = row.pageType == "database" ? config.rowTypes : config.createTypes
-    add.menu = types.isEmpty ? nil : create.map { command in
-      UIMenu(children: types.map { type in
+    add.accessibilityLabel = actions.command.map { "\($0.title), \(row.title)" }
+    directCreate = actions.creation == .document ? actions.command?.id : nil
+    if case let .menu(types) = actions.creation, let command = actions.command {
+      add.menu = UIMenu(children: types.map { type in
         let image = config.labels["symbol:" + type].flatMap { UIImage(systemName: $0) }
         return UIAction(title: config.labels[type] ?? type, image: image) { _ in callback(command.id, type) }
       })
+    } else {
+      add.menu = nil
     }
+    add.showsMenuAsPrimaryAction = add.menu != nil
     var voiceActions = row.actions.filter { $0.reason == nil && $0.id != "open" }
     if row.hasChildren, let label = config.labels[row.expanded ? "collapse" : "expand"] {
       voiceActions.insert(ShellAction(id: "toggle", title: label), at: 0)
@@ -303,9 +337,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     } else if !editing && editor.isFirstResponder {
       editor.resignFirstResponder()
     }
-    if row.kind == "brand" { body.spacing = padding }
     setIcon(row, config: config)
-    updateActions()
     showDrop(nil)
     present(selected: selected, keyboard: keyboard, badge: badge)
   }
@@ -344,15 +376,6 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
 
 private final class SidebarCell: UICollectionViewListCell {
   let rowView = SidebarRowView()
-  var expanded = false {
-    didSet { if oldValue != expanded { setNeedsUpdateConfiguration() } }
-  }
-
-  override var configurationState: UICellConfigurationState {
-    var state = super.configurationState
-    state.isExpanded = expanded
-    return state
-  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -383,7 +406,6 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   private var order = SidebarOrder(ids: [], bodyStart: 0, footerStart: 0)
   private var selection = ""
   private var badges: [String: String] = [:]
-  private var listWidth: CGFloat = 0
   private var editingRow: String?
   private var keyboardRow: String?
   private var addressedMenu: String?
@@ -480,15 +502,6 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
       let section = NSCollectionLayoutSection.list(using: list, layoutEnvironment: environment)
       if index > 0 { section.contentInsets.top += self?.config?.metrics["sectionGap"] ?? 0 }
       return section
-    }
-  }
-
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    guard config != nil, !dragActive else { return }
-    if collection.bounds.width != listWidth {
-      listWidth = collection.bounds.width
-      reconfigureVisible()
     }
   }
 
@@ -626,20 +639,7 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   }
 
   private func configure(_ cell: SidebarCell, id: String) {
-    guard let row = rows[id], let config else { return }
-    let m = config.metrics
-    let indent = m["indent"] ?? 0
-    let base = (m["inset"] ?? 0) * 2 + (m["disclosure"] ?? 0) + (m["iconSize"] ?? 0) + (m["gap"] ?? 0) * 2
-    let maxIndent = max(0, collection.bounds.width - base - (m["minTitleWidth"] ?? 0))
-    cell.indentationWidth = indent
-    cell.indentationLevel = indent > 0 ? min(row.depth, Int(maxIndent / indent)) : 0
-    cell.expanded = row.expanded
-    cell.accessories = row.hasChildren ? [
-      .outlineDisclosure(options: .init(style: .header, reservedLayoutWidth: .custom(m["disclosure"] ?? 0),
-                                       tintColor: row.kind == "section" ? .secondaryLabel : .tertiaryLabel)) { [weak self] in
-        self?.handle("toggle", id: id)
-      }
-    ] : []
+    guard let row = rows[id] else { return }
     cell.rowView.accessibilityIdentifier = id
     populate(cell.rowView, row: row)
   }

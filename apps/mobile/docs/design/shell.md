@@ -137,16 +137,15 @@ honouring the person's hidden items (`user.sidebarHidden`, My account › Sideba
 │    ⌕         ⇩        ⏱ •    │
 │  Search    Capture   Timer   │  4  guests see Search only
 │ ───────── scrolls ────────── │
-│ ★ Favorites                  │  5  only when there are favorites
+│ ▾ ★ Favorites                │  5  only when there are favorites
 │   📅 Exam plan — January     │
-│ 👤 Personal            +  ⌄  │  6  one section per space, in the person's order
+│ ▾ 👤 Personal         ⋯   +  │  6  one section per space, in the person's order
 │   ▸ 📚 Courses               │
 │     ▾ 🧫 Cell Biology        │
 │         ▦ Lectures           │      databases are tree nodes; their rows are not listed
 │         ▢ Reading notes      │
-│ 👥 Biology BSc         +  ⌄  │
-│   …                          │
-│ ⇄ Shared                     │  7  only when pages are shared with the person
+│ ▸ 👥 Biology BSc      ⋯   +  │
+│ ▾ ⇄ Shared                   │  7  only when pages are shared with the person
 │ ─────── pinned footer ────── │
 │ (AO) Amara Osei        ⌃⌄  🗑 │
 └──────────────────────────────┘
@@ -175,28 +174,38 @@ New shared space lives in the menu to keep the tree clear on smaller iPad window
 ### Row anatomy
 
 ```
- ◀ 8 ▶◀10▶◀ 20 × depth ▶◀ 28 ▶◀ 20 ▶◀10▶                                   ◀ accessories ▶◀10▶
-┌──────────────────────────────────────────────────────────────────────────────────────────────┐
-│       ░░░░░░░░░░░░░░░░░░░  ⌄    🧫    Cell Biology                        ⇣  ●   [⋯] [+]   │ 44 pt min
-└──────────────────────────────────────────────────────────────────────────────────────────────┘
-   inset   padding   indent  disclosure icon  title (15 pt, one line,       offline  unsent  pointer
-                                                 two lines at AX sizes)      glyph   dot     hover only
+▾  👤  Personal space                       ⋯   +
+    ▾  📚  Courses
+        ▸  🧫  Cell Biology                 ⋯   +
+           📄  Reading notes
+▸  👥  Learning Hub                         ⋯   +
 ```
+
+**Space headers** keep the exact case of the space name. Use a semibold 17 pt Dynamic Type headline
+(`typography.treeHeader`), no resting fill or underline, and 20 pt between groups. Tap the leading chevron
+or name to fold or unfold the space. The chevron points down when open and right when closed. The iPad
+remembers closed spaces locally for each server, instance and account, even after the window is discarded.
+Creating a page in a closed space reopens it. Signing out clears that account's choices. Favorites, Shared
+and individual page branches still restore with the window.
 
 | Part | Spec |
 | --- | --- |
-| Height | 44 pt minimum at every text size (`layout.sidebarRow.minHeight`). At accessibility text sizes the title wraps to two lines and the row grows. |
-| Indent | 20 pt per tree level (`indent`). Stop increasing the indent when the title area would fall below 120 pt (`minTitleWidth`). **Deviation**: the web uses 12; iPad rows have larger text. |
-| Disclosure | Chevron 14 pt in a 28 × 44 hit area, pointing right; rotates 90° when expanded (`motion.base`). Shown only for nodes with children, in tertiary label colour for page rows and secondary label colour for sections. **Deviation**: the web shows a dimmed chevron on leaves. Expansion state is per person, synced like the web's. |
-| Icon | 20 pt. The page's own icon (emoji or image); otherwise its type glyph (`pageTypeGlyph`, tinted `labelTertiary`) for File, Notebook, Whiteboard, database; a Document without an icon shows the document glyph. A typed page with its own icon shows the icon with a small type glyph after it, as on the web (`RowGlyph`). |
-| Title | 15 pt Dynamic Type subheadline (`typography.treeTitle`), semibold when selected on `fillSelected`, radius `radius.row`. Untitled pages read "Untitled" in `labelTertiary`. |
-| Accessories | In this order, each only when true: lock (locked page), offline glyph `⇣` (kept offline by the person or inside a space kept offline), unsent dot (●, `tint`, the page has changes not yet sent). With a pointer hovering: `⋯` (page menu) and `+` (new subpage) at 28 × 28, as on the web. Touch has no hover buttons: use swipe and the context menu. |
-| Unavailable offline | When offline, a page that isn't downloaded shows its title in `labelQuaternary` with a cloud-slash glyph; tapping opens the "not downloaded" state (section 11). |
+| Height | At least 44 pt at every text size (`layout.sidebarRow.minHeight`). At accessibility sizes the title wraps to two lines and the row grows. |
+| Indent | Root pages sit 20 pt inside the header. Each further level adds 20 pt until the title and actions need the remaining width. |
+| Disclosure | A 44 × 44 pt leading button in secondary label colour for sections and tertiary for pages. Leaves reserve the same space with no button. |
+| Icon | The space or page icon, or a 20 pt symbol for the space or page type. |
+| Title | Regular 15 pt Dynamic Type subheadline (`typography.treeTitle`), including when selected. Selection uses `fillSelected` and `radius.row`. Untitled pages use `labelTertiary`. |
+| Actions | After the unsent dot, show ⋯ then +, each 44 × 44 pt. Space actions stay visible. Pages reveal actions on selection, keyboard focus or pointer hover. Hide them while renaming. |
 
-**Section headers** use sentence case, a semibold 17 pt Dynamic Type headline (`typography.treeHeader`) and a
-1 pt separator underneath. Groups have 20 pt of space between them. Tap a space name or its trailing disclosure
-to expand or collapse. Where creation is available, a quiet + has a 44 pt target and opens the page-type menu
-anchored to that button. Long press, secondary click or swipe for settings, imports and New page where available.
+**Creation** uses one + with no adjacent arrow. If Document is the only type, tapping + creates it immediately.
+Otherwise a native menu lists only the types enabled by server discovery, in order of Document, File (PDF)…,
+Notebook and Whiteboard. On writable pages it adds a subpage. On databases it adds a row using the available
+row types. The mobile contract treats a database as a structure and has no create-database command. Hide +
+when no creation command or type is available, including on read-only spaces and leaf page types.
+
+**Options** opens a native menu. Spaces offer settings and supported imports. Pages keep navigation, favorites,
+copy link, duplicate, rename, move, import, trash and sharing as allowed by permissions and server support.
+Long press and swipe retain the full menu, including creation where available.
 
 **Interactions**
 
@@ -204,7 +213,7 @@ anchored to that button. Long press, secondary click or swipe for settings, impo
 | --- | --- |
 | Tap a row | Opens the page in the focused pane. In overlay mode the sidebar closes. |
 | Tap the disclosure | Expands or collapses without opening. |
-| Long press / secondary click | Open · Open in New Tab · Open on the Side │ Copy link · Rename · Move to… · Add subpage. A destructive group follows when commands exist for it. The web’s editing order is Copy link · Duplicate · Rename · Move to…. |
+| Long press / secondary click | Show the full menu, including Open in New Tab and Open on the Side on readable pages. |
 | Swipe left (trailing) | More opens the same menu. |
 | Swipe right (leading) | Reserved for Favorite once the mobile command is available. |
 | Drag to the content area | Open on the highlighted half (section 9). Read-only items support this too. |
@@ -220,9 +229,8 @@ page selection, menu open, or drag start and keeps them in the account replica f
 
 R03 keeps the sidebar in `modules/shell` so the collection view and its split-column controller share the same native
 module. Compared with the web, Favorites can collapse, sign-out asks for confirmation, and shortcut labels remain
-visible on touch layouts. UIKit places its outline disclosure at the trailing edge in sidebar lists.
-Favorite, Duplicate, Trash, Import, Export, reorder spaces, and Open in New Window are
-omitted until the iPad supports them (#219). The device move command requires full page access as well as an editable
+visible on touch layouts. The row supplies its own leading disclosure button. Space export remains unavailable.
+The device move command requires full page access as well as an editable
 space, so iPad disables Move for editors with narrower page access.
 
 ## 5. Toolbar

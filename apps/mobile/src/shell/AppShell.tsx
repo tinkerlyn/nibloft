@@ -62,6 +62,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import {
   NativeShell,
   NativeTabControl,
+  collapsedSpaces,
+  setSpaceCollapsed,
   copyShellLink,
   copyShellText,
   openShellWindow,
@@ -102,7 +104,7 @@ import { ImportSheet, type ImportEntry } from "../import/ImportSheet";
 import { countUnfinishedImports } from "../import/native";
 import { importActions } from "../import/entries";
 import { useImports } from "../import/useImports";
-import { canEditPageTitle, canMovePage, hasDocumentBody, iconSchema } from "../reuse/sidebar";
+import { canEditPageTitle, canMovePage, hasDocumentBody, iconSchema, PAGE_TYPES } from "../reuse/sidebar";
 import type { PageFrame } from "../sync/types";
 import { nativePageId, openAccountDatabaseModel } from "../sync/native";
 import { createSidebarRow } from "../database/writes";
@@ -214,7 +216,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [pendingRestore, setPendingRestore] = useState<{ snapshot?: string }>();
   const [notice, setNotice] = useState(0);
   const [pendingPage, setPendingPage] = useState<{ id: string; pane: PaneId }>();
-  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
+  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set(collapsedSpaces(sceneKey)));
   const [sharingId, setSharingId] = useState<string>();
   const [spaceSettings, setSpaceSettings] = useState<{ id?: string }>();
   const [move, setMove] = useState<PageFrame>();
@@ -264,7 +266,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           inspector,
           inspectorTabs,
           expanded: [...opened],
-          collapsed: [...closed],
+          collapsed: [...closed].filter((id) => !id.startsWith("space:")),
           compactPage: compact.page,
           focus,
         },
@@ -283,7 +285,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       setInspector(state.inspector);
       setInspectorTabs(state.inspectorTabs);
       setOpened(new Set(state.expanded));
-      setClosed(new Set(state.collapsed));
+      // An older window snapshot must not override a more recent account preference.
+      setClosed((current) => new Set([...current, ...state.collapsed.filter((id) => !id.startsWith("space:"))]));
       setFocus(state.focus);
       setCompact(({ version }) => ({ page: state.compactPage, version: version + 1 }));
       if (saved.removed) setNotice((count) => count + 1);
@@ -374,10 +377,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const syncSharing = useCallback(async () => {
     await replica.engine?.sync();
   }, [replica.engine]);
-  const types = useMemo(
-    () => (server?.descriptor.pageTypes.creatable ?? []).filter((id) => id === "document" || id === "notebook" || id === "whiteboard" || id === "file"),
-    [server],
-  );
+  const types = useMemo(() => PAGE_TYPES.filter((type) => server?.descriptor.pageTypes.creatable.includes(type)), [server]);
   const rowTypes = useMemo(() => types.filter((type) => type === "file" || operations?.commands?.rows), [types, operations]);
   const plugins = usePluginCatalog();
   const filePages = useFilePages(replica.engine, replica.tree.fileCreates, replica.offline, t, focusedPane, ensureExpanded, setPendingPage);
@@ -699,6 +699,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   );
 
   function toggle(row: SidebarRow) {
+    if (row.kind === "section" && row.workspaceId) return changeSpace(row.id, row.expanded);
     const update = (current: ReadonlySet<string>) => {
       const next = new Set(current);
       if (next.has(row.id)) next.delete(row.id);
@@ -708,16 +709,20 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     (row.kind === "section" ? setClosed : setOpened)(update);
   }
 
+  function changeSpace(id: string, collapsed: boolean) {
+    setSpaceCollapsed(sceneKey, id, collapsed);
+    setClosed((previous) => {
+      if (previous.has(id) === collapsed) return previous;
+      const next = new Set(previous);
+      if (collapsed) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
   function ensureExpanded(id: string) {
-    if (id.startsWith("space:")) {
-      setClosed((previous) => {
-        const next = new Set(previous);
-        next.delete(id);
-        return next;
-      });
-    } else {
-      setOpened((previous) => new Set(previous).add(id));
-    }
+    if (id.startsWith("space:")) return changeSpace(id, false);
+    setOpened((previous) => new Set(previous).add(id));
   }
 
   function editError() {
@@ -1017,6 +1022,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       return;
     }
     if (action === "drop" && !row) return Alert.alert(t("mobileSidebar.moveFailed"));
+    // A row menu can outlive a permission change or a collapse. Never redirect a stale + to ⌘N.
+    if (event.row && (action === "spaceNew" || action === "new") && !row?.actions.some((item) => item.id === action && !item.reason)) return;
     if (row) {
       if (action === "toggle") return toggle(row);
       if (action === "open" && row.id.startsWith("file:")) {
@@ -1361,12 +1368,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       rowHeight: layout.sidebarRow.minHeight,
       indent: layout.sidebarRow.indent,
       minTitleWidth: layout.sidebarRow.minTitleWidth,
-      hoverActionSize: layout.sidebarRow.hoverActionSize,
       inset: layout.sidebarRow.horizontalInset,
       gap: layout.sidebarRow.iconGap,
       padding: layout.sidebarRow.horizontalPadding,
       iconSize: layout.sidebarRow.iconSize,
-      disclosure: layout.sidebarRow.disclosureWidth,
       radius: radius.row,
       pillRadius: radius.capsule,
       focusLine: layout.panes.focusLineHeight,

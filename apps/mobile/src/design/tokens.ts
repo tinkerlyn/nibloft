@@ -650,15 +650,13 @@ export const layout = {
   panes: { minWidth: 320, minHeight: 320, defaultRatio: 0.5, dividerHitWidth: 24, dividerVisibleWidth: 1, headerHeight: 44, focusLineHeight: 2 },
   /** Sidebar rows. iPad: 44 pt minimum at every text size; rows grow and wrap to two lines at accessibility sizes. */
   sidebarRow: {
+    /** Also the width and height of disclosure, options and creation buttons. */
     minHeight: 44,
     /** Indent per tree level. Web: apps/web/src/components/PageTree.tsx `paddingLeft: depth * 12`; iPad aligns nested levels with the icon width. */
     indent: 20,
-    /** Stop indenting when the title would fall below this width. */
+    /** Reserve this width for the title and any visible actions before increasing the indent. */
     minTitleWidth: 120,
-    hoverActionSize: 28,
     sectionGap: space[5],
-    /** Disclosure button: visible 14 pt chevron in a 28 × 44 hit area. Web: PageTree.tsx `h-7 w-7` button, `ChevronRight size={14}`. */
-    disclosureWidth: 28,
     iconSize: 20,
     iconGap: 10,
     horizontalInset: 8,

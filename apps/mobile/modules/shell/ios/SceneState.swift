@@ -11,6 +11,7 @@ enum WorkspaceSceneState {
   private static var retainedAccounts: Set<String>?
 
   static func retain(_ accounts: [String]) {
+    if retainedAccounts != Set(accounts) { SidebarPreferences().retain(accounts) }
     retainedAccounts = Set(accounts)
     removeLegacyDefaults()
     for session in UIApplication.shared.openSessions {

@@ -60,6 +60,52 @@ describe("sidebar model", () => {
     expect(destinations([])).toEqual([]);
   });
 
+  it("keeps navigation and separates writable and read-only space and page menus", () => {
+    const navigation = ["open", "newTab", "side", "favorite.add", "copy"];
+    for (const role of ["owner", "editor", "commenter", "viewer"] as const) {
+      const writable = role === "owner" || role === "editor";
+      const roots = [node("full", null), node("editor", null), node("viewer", null)];
+      roots[1]!.page.role = "editor";
+      roots[2]!.page.role = "viewer";
+      const input = { ...tree([]), spaces: [{ space: { ...space, role }, roots }] };
+      const { rows } = buildSidebar({ ...options(input), sidebarCommands: true });
+      const ids = (id: string) => rows.find((row) => row.id === id)!.actions.map((action) => action.id);
+      expect(ids("space:s")).toEqual(writable ? ["spaceSettings", "spaceNew"] : ["spaceSettings"]);
+      expect(ids("page:full")).toEqual([
+        ...navigation,
+        ...(writable ? ["page.duplicate", "rename", "move", "page.trash"] : []),
+        "share",
+        ...(writable ? ["new"] : []),
+      ]);
+      expect(ids("page:editor")).toEqual([...navigation, ...(writable ? ["page.duplicate", "rename"] : []), "share", ...(writable ? ["new"] : [])]);
+      expect(ids("page:viewer")).toEqual([...navigation, ...(writable ? ["page.duplicate"] : []), "share"]);
+    }
+  });
+
+  it("hides creation for guests, shared and favorite rows and unavailable commands", () => {
+    const input = { ...tree([node("doc", null)]), favorites: [node("doc", null).page], shared: [node("shared", null)] };
+    const enabled = (overrides: Partial<SidebarOptions>) =>
+      buildSidebar({ ...options(input), sidebarCommands: true, ...overrides })
+        .rows.filter((row) => row.actions.some(({ id, reason }) => !reason && (id === "new" || id === "spaceNew")))
+        .map((row) => row.id);
+    expect(enabled({})).toEqual(["space:s", "page:doc"]);
+    expect(enabled({ guest: true })).toEqual([]);
+    expect(enabled({ commands: false })).toEqual([]);
+    expect(enabled({ creatable: [] })).toEqual([]);
+  });
+
+  it("collapses a space without forgetting expanded descendants or affecting other spaces", () => {
+    const input = tree([node("parent", null, [node("child", "parent")])]);
+    input.spaces.push({ space: { ...space, id: "next" }, roots: [] });
+    const base = options(input, new Set(["page:parent"]));
+    const expanded = buildSidebar(base);
+    const folded = buildSidebar({ ...base, closed: new Set(["space:s"]) });
+    expect(folded.rows.find((row) => row.id === "space:s")).toMatchObject({ title: "Study", expanded: false });
+    expect(folded.rows.find((row) => row.id === "space:next")?.expanded).toBe(true);
+    expect(sidebarUpdate(expanded, folded)?.order).toMatchObject({ remove: 2, ids: [] });
+    expect(sidebarUpdate(folded, buildSidebar(base))?.order?.ids).toEqual(["page:parent", "page:child"]);
+  });
+
   it("flattens 5,000 expanded pages without recursion and preserves row order and ancestry", () => {
     const total = 5_000;
     const open = new Set<string>();

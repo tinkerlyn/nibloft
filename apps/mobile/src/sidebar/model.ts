@@ -72,13 +72,14 @@ export function pageActions(options: {
   t: Translate;
   commands: boolean;
   creatable: readonly string[];
+  guest?: boolean;
   imports?: readonly RowAction[];
   sidebarCommands?: boolean;
   starred?: boolean;
   home?: boolean;
 }): RowAction[] {
   const { page, variant, editable, t } = options;
-  const canCreate = writableParent(page) && options.creatable.length > 0;
+  const canCreate = !options.guest && writableParent(page) && options.creatable.length > 0;
   const createTitle = t(page.kind === "database" ? "table.newRow" : "tree.addSubpage");
   if (options.sidebarCommands !== undefined) {
     const canEditTree = variant === "space" && editable;
@@ -188,6 +189,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
         imports,
         page,
         variant,
+        guest,
         editable,
         t,
         commands: options.commands,
@@ -287,7 +289,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     const editable = canOrganize(space);
     const actions: RowAction[] = [];
     actions.push({ id: "spaceSettings", title: t("workspace.settings") });
-    if (editable && options.creatable.length)
+    if (!guest && editable && options.creatable.length)
       actions.push({ id: "spaceNew", title: t("page.new"), reason: options.commands ? undefined : t("mobileSidebar.commandUnavailable") });
     actions.push(...(options.importActions?.spaces.get(space.id) ?? []));
     if (!section(id, space.name, "person.2", { icon: space.icon, actions, workspaceId: space.id, drop: editable })) continue;

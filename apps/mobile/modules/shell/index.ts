@@ -38,6 +38,8 @@ export const NativeShell = requireNativeView<
 
 const shell = requireNativeModule<{
   openWindow(account: string): Promise<void>;
+  collapsedSpaces(account: string): string[];
+  setSpaceCollapsed(account: string, space: string, collapsed: boolean): void;
   retainSceneAccounts(accounts: string[]): Promise<void>;
   copyLink(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
@@ -46,6 +48,8 @@ const shell = requireNativeModule<{
 }>("NibloftShell");
 
 export const openShellWindow = shell.openWindow;
+export const collapsedSpaces = shell.collapsedSpaces;
+export const setSpaceCollapsed = shell.setSpaceCollapsed;
 export const retainSceneAccounts = shell.retainSceneAccounts;
 export const copyShellLink = shell.copyLink;
 export const copyShellText = shell.copyText;
