@@ -22,6 +22,7 @@ let local: FastifyInstance;
 let onServer: Client;
 let onLocal: Client;
 let oldSyncResponse: boolean;
+let beforePush: (() => Promise<void>) | undefined;
 
 beforeEach(async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "nibloft-sync-server-"));
@@ -32,6 +33,13 @@ beforeEach(async () => {
     config: loadConfig({ APP_SECRET: "server-secret-0123456789", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false", APP_URL: "http://127.0.0.1:1" }),
   });
   oldSyncResponse = false;
+  beforePush = undefined;
+  server.addHook("preHandler", async (req) => {
+    if (req.routeOptions.url !== "/api/sync/:workspaceId/push" || !beforePush) return;
+    const run = beforePush;
+    beforePush = undefined;
+    await run();
+  });
   server.addHook("preSerialization", async (req, _reply, payload) => {
     if (!oldSyncResponse || req.routeOptions.url !== "/api/sync/:workspaceId/changes") return payload;
     const result = payload as ReturnType<typeof changesSince>;
@@ -214,18 +222,68 @@ describe("desktop app: linking a space of a server", () => {
     expect(isRetired(local, id)).toBe(false);
   });
 
-  it("S5 keeps a server-deleted page absent after real pulls despite offline desktop edits", async () => {
+  it.each(["before pull", "before push", "during mixed push"])("recovers an offline desktop page privately when deleted %s", async (when) => {
     const ws = (await onServer.post("/api/workspaces", { name: "Delete on server" })).json().workspace.id as string;
     const id = await onServer.createPage(ws, "Original");
     await link(ws);
     expect((await onLocal.patch(`/api/pages/${id}`, { title: "Offline edit" })).statusCode).toBe(200);
-    expect((await onServer.delete(`/api/pages/${id}`)).statusCode).toBe(200);
-    expect((await onServer.delete(`/api/pages/${id}/permanent`)).statusCode).toBe(200);
+    const file = when === "before pull" ? await upload(onLocal, id, "Offline attachment") : null;
+    if (file) {
+      await onLocal.put(`/api/pages/${id}/content`, { markdown: "Offline body" });
+      await onLocal.post(`/api/pages/${id}/comments`, { body: "Offline comment" });
+    }
+    const other = when === "during mixed push" ? await onLocal.createPage(ws, "Should still sync") : null;
+    const remove = async () => {
+      expect((await onServer.delete(`/api/pages/${id}`)).statusCode).toBe(200);
+      expect((await onServer.delete(`/api/pages/${id}/permanent`)).statusCode).toBe(200);
+    };
+    if (when !== "before pull") beforePush = remove;
+    else await remove();
     await syncNow(ws);
     await syncNow(ws);
     await expectPage(onLocal, ws, id, "absent");
     await expectPage(onServer, ws, id, "absent");
     expect(isRetired(local, id)).toBe(true);
+    expect(isRetired(server, id)).toBe(true);
+    const copies = local.db.select().from(pages).where(eq(pages.title, "Offline edit")).all();
+    expect(copies).toHaveLength(1);
+    expect(copies[0].id).not.toBe(id);
+    await expectPage(onLocal, await onLocal.personalWorkspace(), copies[0].id, "live");
+    if (file) {
+      expect((await onLocal.get(`/api/attachments/${file}?download=1`)).body).toBe("Offline attachment");
+      expect(copies[0].contentText).toContain("Offline body");
+      expect((await threads(onLocal, copies[0].id))[0].comments[0].body).toBe("Offline comment");
+    }
+    if (other) await expectPage(onServer, ws, other, "live");
+    expect(server.db.select().from(pages).where(eq(pages.id, copies[0].id)).get()).toBeUndefined();
+  });
+
+  it("does not copy a page whose last edit was already pushed", async () => {
+    const ws = (await onServer.post("/api/workspaces", { name: "No unsent edits" })).json().workspace.id as string;
+    const id = await onServer.createPage(ws, "Original");
+    await link(ws);
+    expect((await onLocal.patch(`/api/pages/${id}`, { title: "Sent" })).statusCode).toBe(200);
+    await syncNow(ws);
+    expect((await onServer.get(`/api/pages/${id}`)).json().page.title).toBe("Sent");
+    expect((await onServer.delete(`/api/pages/${id}`)).statusCode).toBe(200);
+    expect((await onServer.delete(`/api/pages/${id}/permanent`)).statusCode).toBe(200);
+    await syncNow(ws);
+    expect(local.db.select().from(pages).where(eq(pages.title, "Sent")).all()).toEqual([]);
+  });
+
+  it("keeps the original and reports how to recover when no private destination is available", async () => {
+    const ws = (await onServer.post("/api/workspaces", { name: "Old link" })).json().workspace.id as string;
+    const id = await onServer.createPage(ws, "Original");
+    await link(ws);
+    local.db.update(syncLinks).set({ userId: null }).where(eq(syncLinks.workspaceId, ws)).run();
+    expect((await onLocal.patch(`/api/pages/${id}`, { title: "My offline title" })).statusCode).toBe(200);
+    expect((await onServer.delete(`/api/pages/${id}`)).statusCode).toBe(200);
+    expect((await onServer.delete(`/api/pages/${id}/permanent`)).statusCode).toBe(200);
+    const status = (await onLocal.post(`/api/desktop/sync/${ws}/now`)).json().links[0];
+    expect(status.lastError).toContain("My offline title");
+    expect(status.lastError).toContain("Save your offline edits");
+    expect(status.pending).toBeGreaterThan(0);
+    expect((await onLocal.get(`/api/pages/${id}`)).json().page.title).toBe("My offline title");
     expect(isRetired(server, id)).toBe(true);
   });
 
@@ -237,6 +295,7 @@ describe("desktop app: linking a space of a server", () => {
     expect((await onLocal.delete(`/api/pages/${id}`)).statusCode).toBe(200);
     expect((await onLocal.delete(`/api/pages/${id}/permanent`)).statusCode).toBe(200);
     expect(await applyChanges(local.db, local.collab, ws, "test-peer", stale)).toBe(0);
+    expect(await applyChanges(local.db, local.collab, ws, "test-peer", stale, { followMoves: true })).toBe(0);
     expect(await applyChanges(local.db, local.collab, ws, "test-peer", stale, { followMoves: true, pusher: await onLocal.id() })).toBe(0);
     expect(isRetired(local, id)).toBe(true);
     await expectPage(onLocal, ws, id, "absent");

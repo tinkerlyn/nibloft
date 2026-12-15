@@ -16,7 +16,7 @@ import { catalogCursors } from "./cursor.js";
 import { catalogClockQuery, observeMobileWatermark, type CatalogClock } from "./generation.js";
 import { catalogRelevance } from "./relevance.js";
 import { catalogWatermarks } from "./watermark.js";
-import { catalogChangesPageBytes, compareCatalogFrames, createCatalogReconciler, decodeBaseline } from "./reconcile.js";
+import { catalogChangesPageBytes, compareCatalogFrames, createCatalogReconciler, decodeBaseline, maxCachedProjectionBytes } from "./reconcile.js";
 import { catalogProjection, catalogProjectionSecrets, libraryMetadataCheckpoints } from "../library/metadata.js";
 import { catalogRevisionReader } from "../catalog/revisions.js";
 import { catalogSidebarExtras } from "../catalog/extras.js";
@@ -29,6 +29,7 @@ export { CATALOG_DIGEST_INTERVAL_MS } from "./writes.js";
 const batchTtl = 5 * 60_000;
 const maxBatches = 16;
 const maxAccountBatches = 2;
+const maxFrameAccounts = 16;
 
 interface Batch {
   id: string;
@@ -42,6 +43,12 @@ interface Batch {
   projection: number;
 }
 
+export interface DeferredRead {
+  waitFor: number;
+  resumeAt: number;
+  ownWriteThrough?: string;
+}
+
 type Result =
   | MobileCatalogChanges
   | { reset: MobileCatalogChangesReset["reason"]; generation: string }
@@ -49,7 +56,7 @@ type Result =
   | { snapshotOnly: "catalog_too_large" | "projection_budget"; generation: string }
   | { invalid: true }
   | { retryAfter: number }
-  | { waitFor: number; resumeAt: number };
+  | DeferredRead;
 
 export function createCatalogChangesStore(db: Db, secret: string) {
   const sqlite = db.$client;
@@ -71,8 +78,21 @@ export function createCatalogChangesStore(db: Db, secret: string) {
   const comparisons = new Map<string, { until: number; count: number }>();
 
   const writes = catalogCommandWrites(db);
-  const evaluations = new Map<string, { until: number; usedExtra: boolean }>();
-  let cached: { key: string; digest: string; frames: string[]; expiresAt: number } | undefined;
+  const evaluations = new Map<string, { until: number; usedExtra: boolean; unchangedGrant: boolean }>();
+  const framesByAccount = new Map<string, { key: string; digest: string; frames: string[]; expiresAt: number; bytes: number }>();
+
+  function cacheFrames(userId: string, key: string, digest: string, frames: string[] | undefined, bytes: number, now: number) {
+    framesByAccount.delete(userId);
+    if (!frames) return;
+    let total = bytes;
+    for (const entry of framesByAccount.values()) total += entry.bytes;
+    for (const [id, entry] of framesByAccount) {
+      if (total <= maxCachedProjectionBytes && framesByAccount.size < maxFrameAccounts) break;
+      framesByAccount.delete(id);
+      total -= entry.bytes;
+    }
+    framesByAccount.set(userId, { key, digest, frames, bytes, expiresAt: now + 60_000 });
+  }
 
   function comparisonDelay(userId: string, now: number) {
     const budget = comparisons.get(userId);
@@ -124,7 +144,7 @@ export function createCatalogChangesStore(db: Db, secret: string) {
     for (const [id, budget] of comparisons) if (budget.until <= now) comparisons.delete(id);
     for (const [key, window] of evaluations) if (window.until <= now) evaluations.delete(key);
     writes.expire(now);
-    if (cached && cached.expiresAt <= now) cached = undefined;
+    for (const [id, entry] of framesByAccount) if (entry.expiresAt <= now) framesByAccount.delete(id);
   }
 
   function retain(batch: Batch, now: number): number | undefined {
@@ -137,7 +157,7 @@ export function createCatalogChangesStore(db: Db, secret: string) {
     batches.set(batch.id, batch);
   }
 
-  function read(authorize: (tx: DbLike) => MobilePrincipal, input: MobileCatalogChangesInput, resumedAt = 0): Result {
+  function read(authorize: (tx: DbLike) => MobilePrincipal, input: MobileCatalogChangesInput, deferred?: DeferredRead): Result {
     return db.transaction(
       (tx): Result => {
         const principal = authorize(tx);
@@ -212,27 +232,35 @@ export function createCatalogChangesStore(db: Db, secret: string) {
           return { retry: "batch_changed" };
         }
 
+        const grantsChanged = BigInt(access) > BigInt(head.through);
         const metadataSeq = metadata ? authors.sequence() : undefined;
         const proof = head.authorProof;
         const metadataSince = proof && metadataSeq !== proof.metadataSeq ? proof.metadataSeq : undefined;
         const key = JSON.stringify(scope);
         const accountWindow = JSON.stringify([user.id, incarnation]);
-        const digestNow = Math.max(now, resumedAt);
+        const digestNow = Math.max(now, deferred?.resumeAt ?? 0);
         const window = evaluations.get(accountWindow);
-        const ownWrite = writes.pending(user.id, incarnation, head.through, now);
+        // The global marker may expire while this request waits behind another projection.
+        // Carry only the unchecked journal position and retire it once this projection catches up.
+        const through = writes.pending(user.id, incarnation, head.through, now) ?? deferred?.ownWriteThrough;
+        const ownWrite = through && BigInt(through) > BigInt(head.through) ? through : undefined;
         const targetMark = () => marks.issue(user.id, { incarnation, seq: head.seq, metadataRevision: head.authorProof?.metadataRevision }, head.count);
-        const quiet = () => result(principal, saved?.digest === head.digest ? targetMark() : base, [], projection);
         const wait = () => (window && !(ownWrite && !window.usedExtra) ? Math.max(0, window.until - digestNow) : 0);
-        const defer = (waitFor: number) => ({ waitFor, resumeAt: digestNow + waitFor });
+        const defer = (waitFor: number) => ({ waitFor, resumeAt: digestNow + waitFor, ownWriteThrough: ownWrite });
         const evaluate = (baseline?: Map<string, number>) => {
-          if (window && window.until > digestNow) window.usedExtra = true;
-          else evaluations.set(accountWindow, { until: digestNow + CATALOG_DIGEST_INTERVAL_MS, usedExtra: false });
+          const active = window && window.until > digestNow ? window : undefined;
+          const budget = active ?? { until: digestNow + CATALOG_DIGEST_INTERVAL_MS, usedExtra: false, unchangedGrant: false };
+          if (active) budget.usedExtra = true;
+          else evaluations.set(accountWindow, budget);
           const projected = reconcile(user, baseline, sidebar, sidebar === 2 ? JSON.stringify(extras(principal)) : undefined, metadata, extended);
           if (typeof projected === "string") return projected;
           const recorded = positions.record(scope, head, projected, seq);
           if (recorded.changed) observeMobileWatermark(db, current);
+          // A redundant grant still costs an evaluation. Wait for the next slot
+          // instead of hiding a subsequent visible edit until the next sync.
+          else if (grantsChanged) budget.unchangedGrant = true;
           head = recorded;
-          cached = projected.frames && { key, digest: head.digest, frames: projected.frames, expiresAt: now + 60_000 };
+          cacheFrames(user.id, key, head.digest, projected.frames, projected.bytes, now);
           return projected.comparison;
         };
         const snapshotOnly = (reason: "catalog_too_large" | "projection_budget"): Result =>
@@ -264,9 +292,12 @@ export function createCatalogChangesStore(db: Db, secret: string) {
           (proof && (head.through !== seq || metadataSince !== undefined) && authors.possible(user, head.through, proof));
         if (possible || (metadata && !baseAuthorProof && saved?.digest === head.digest)) {
           const delay = wait();
-          // Wait outside SQLite for a frozen page or the caller's own write. Other
-          // applied polls keep their prior watermark until a later check.
-          if (delay) return pending || ownWrite ? defer(delay) : quiet();
+          // A grant change may have removed access. A sync before opening a reminder
+          // needs to observe it, even when another device used the allowance.
+          if (delay) {
+            const mustRefresh = pending || ownWrite || grantsChanged || window?.unchangedGrant || saved?.digest !== head.digest;
+            return mustRefresh ? defer(delay) : result(principal, targetMark(), [], projection);
+          }
           if (budgetDelay === undefined) baseline = readBaseline();
           const evaluated = evaluate(baseline ?? undefined);
           if (typeof evaluated === "string") return snapshotOnly(evaluated);
@@ -297,6 +328,7 @@ export function createCatalogChangesStore(db: Db, secret: string) {
         const retry = replay(target);
         if (retry) return page(principal, retry, 0, input.limit, projection);
         if (budgetDelay !== undefined) return { retryAfter: budgetDelay };
+        const cached = framesByAccount.get(user.id);
         if (!compared && cached?.key === key && cached.digest === head.digest && cached.expiresAt > now) {
           compared = compareCatalogFrames(cached.frames, baseline, sidebar, extended);
         }

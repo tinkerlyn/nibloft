@@ -18,7 +18,7 @@ import { canonicalPayloadHash } from "../../page-creation.js";
 import { newerSyncClock } from "../../sync.js";
 
 export type Actor = { userId: string; sessionId: string; incarnation: string };
-type Write = Pick<MobileStructuredCommand, "id" | "base"> & { payload: { id: string } };
+type Write = Pick<MobileStructuredCommand, "id" | "base"> & { type: string; payload: { id: string } };
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
 type FieldState = MobileCommandTarget["fields"][string];
 type ReadDependency = (id: string) => Applied | undefined;
@@ -312,7 +312,9 @@ export function createRevisions(actor: Actor, secret: string) {
       const current =
         field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, workspaceMoveClock ?? 0) : cell.clock;
       const incoming = fresh ? Math.max(editedAt, current + 1) : editedAt;
-      const needsExactBase = exactDependencies && typeof command.base[field] === "object";
+      // A signed page edit can also be an uncertain retry whose first POST never arrived.
+      // Its UUID time says nothing about whether it observed a later browser change.
+      const needsExactBase = command.type === "page.rename" || command.type === "page.move" || (exactDependencies && typeof command.base[field] === "object");
       if ((!fresh && needsExactBase) || !newerSyncClock(incoming, current)) lost.push(field);
       else changed.set(field, incoming);
     }

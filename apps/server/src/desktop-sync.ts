@@ -145,33 +145,38 @@ export function createDesktopSync(opts: { db: Db; collab: Collab; config: Config
     return { link: r.link, body: await r.res.json() };
   }
 
+  async function pull(link: typeof syncLinks.$inferSelect) {
+    const { workspaceId } = link;
+    for (;;) {
+      const r = await api(link, `/api/sync/${workspaceId}/changes?since=${link.pulledSeq}&peer=${encodeURIComponent(link.peerId)}`);
+      link = r.link;
+      const body = r.body as { seq: number; more: boolean; changes: SyncChange[]; users?: SyncUser[] };
+      // The account the space was linked with is this computer's account.
+      const me = link.remoteUserId && link.userId ? [link.remoteUserId, link.userId] : null;
+      const changes = me ? renameUser(body.changes, me[0], me[1]) : body.changes;
+      await applyChanges(db, collab, workspaceId, SERVER, changes, {
+        users: (body.users ?? []).filter((u) => u.id !== me?.[0]),
+        dataDir: config.dataDir,
+        followMoves: true,
+        fetchFile: async (id) => {
+          const f = await request(link, `/api/attachments/${id}?download=1`);
+          link = f.link;
+          return f.res.ok ? Buffer.from(await f.res.arrayBuffer()) : null;
+        },
+      });
+      db.update(syncLinks).set({ pulledSeq: body.seq }).where(eq(syncLinks.workspaceId, workspaceId)).run();
+      link = { ...link, pulledSeq: body.seq };
+      if (!body.more) return link;
+    }
+  }
+
   /** One round for a space: pull, then push. */
   async function syncSpace(workspaceId: string): Promise<void> {
     let link = db.select().from(syncLinks).where(eq(syncLinks.workspaceId, workspaceId)).get();
     if (!link) return;
     try {
       assertLegacySyncSpace(db, workspaceId);
-      for (;;) {
-        const r = await api(link, `/api/sync/${workspaceId}/changes?since=${link.pulledSeq}&peer=${encodeURIComponent(link.peerId)}`);
-        link = r.link;
-        const body = r.body as { seq: number; more: boolean; changes: SyncChange[]; users?: SyncUser[] };
-        // The account the space was linked with is this computer's account.
-        const me = link.remoteUserId && link.userId ? [link.remoteUserId, link.userId] : null;
-        const changes = me ? renameUser(body.changes, me[0], me[1]) : body.changes;
-        await applyChanges(db, collab, workspaceId, SERVER, changes, {
-          users: (body.users ?? []).filter((u) => u.id !== me?.[0]),
-          dataDir: config.dataDir,
-          followMoves: true,
-          fetchFile: async (id) => {
-            const f = await request(link!, `/api/attachments/${id}?download=1`);
-            link = f.link;
-            return f.res.ok ? Buffer.from(await f.res.arrayBuffer()) : null;
-          },
-        });
-        db.update(syncLinks).set({ pulledSeq: body.seq }).where(eq(syncLinks.workspaceId, workspaceId)).run();
-        link = { ...link, pulledSeq: body.seq };
-        if (!body.more) break;
-      }
+      link = await pull(link);
       for (;;) {
         const mine = changesSince(db, workspaceId, link.pushedSeq, SERVER, 100);
         const changes = link.remoteUserId && link.userId ? renameUser(mine.changes, link.userId, link.remoteUserId) : mine.changes;
@@ -190,6 +195,9 @@ export function createDesktopSync(opts: { db: Db; collab: Collab; config: Config
         if (changes.length) {
           const r = await api(link, `/api/sync/${workspaceId}/push`, { method: "POST", body: JSON.stringify({ peer: link.peerId, changes }) });
           link = r.link;
+          // A skipped change can be an ordinary no-op or a deletion between pull and push.
+          // Pull again while the journal still identifies unsent edits, including on older servers.
+          if ((r.body as { applied: number }).applied < changes.length) link = await pull(link);
         }
         db.update(syncLinks).set({ pushedSeq: mine.seq }).where(eq(syncLinks.workspaceId, workspaceId)).run();
         link = { ...link, pushedSeq: mine.seq };

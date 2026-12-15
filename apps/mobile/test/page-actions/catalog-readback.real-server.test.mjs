@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { CATALOG_DIGEST_INTERVAL_MS } from "../../../server/src/mobile/changes/writes.ts";
@@ -5,6 +6,8 @@ import { catalogMember, catalogSpace, ok } from "../../../server/test/fixtures/m
 import { SidebarEdits } from "../../src/sidebar/edits";
 import { indexCatalog } from "../../src/sidebar/model";
 import { fixture } from "./real-server-fixture.mjs";
+
+vi.mock("node:timers/promises", { spy: true });
 
 const api = (id) => "/api/pages/" + id;
 afterEach(() => {
@@ -78,11 +81,14 @@ it("keeps four iPad renames visible when each is synced inside one window", asyn
   const client = await open();
   vi.spyOn(Date, "now").mockReturnValue(Date.now());
   const edits = new SidebarEdits(client.engine);
+  delay.mockClear();
   for (const [n, id] of ids.entries()) {
     const page = indexCatalog(await client.engine.readPageTree()).pages.get(id);
     expect(await edits.rename(page, "Renamed " + n, true)).toBe("queued");
     expect(await client.engine.sync()).toEqual({ phase: "idle" });
     expect(await title(client.engine, id)).toBe("Renamed " + n);
+    // One ordinary evaluation, one extra, then the third readback waits.
+    expect(delay.mock.calls.filter(([ms]) => ms === CATALOG_DIGEST_INTERVAL_MS)).toHaveLength(n < 2 ? 0 : 1);
   }
 }, 60_000);
 
@@ -98,7 +104,8 @@ it("keeps an iPad rename visible when another account is evaluated before the ba
   const transport = mine.engine.services.transport;
   const changes = transport.changes;
   let interpose = true;
-  // The other account's evaluation replaces the server's cached frames between the two catch-up requests.
+  // An unrelated evaluation between the two requests should leave our frames available.
+  delay.mockClear();
   transport.changes = async (body, session) => {
     if (body.baseline && interpose) {
       interpose = false;
@@ -112,7 +119,51 @@ it("keeps an iPad rename visible when another account is evaluated before the ba
   expect(await new SidebarEdits(mine.engine).rename(page, "Mine", true)).toBe("queued");
   expect(await mine.engine.sync()).toEqual({ phase: "idle" });
   expect(interpose).toBe(false);
+  expect(delay.mock.calls.some(([ms]) => ms === CATALOG_DIGEST_INTERVAL_MS)).toBe(false);
   expect(ok(await owner.get(api(id))).page.title).toBe("Mine");
   expect(await mine.engine.readNotSent()).toEqual([]);
   expect(await title(mine.engine, id)).toBe("Mine");
 }, 60_000);
+
+it.each(["rename", "move"])("keeps the iPad %s draft for review after a lost reply and a browser edit", async (action) => {
+  const { owner, space, open } = await fixture();
+  const id = await owner.createPage(space, "Original");
+  const first = await owner.createPage(space, "First destination");
+  const last = await owner.createPage(space, "Last destination");
+  const client = await open();
+  client.advance(120_000);
+  const edit = async (title, parentId) => {
+    const page = indexCatalog(await client.engine.readPageTree()).pages.get(id);
+    const edits = new SidebarEdits(client.engine);
+    expect(await (action === "rename" ? edits.rename(page, title, false) : edits.move(page, { workspaceId: space, parentId }, false))).toBe("queued");
+  };
+  await edit("First", first);
+  client.loseNextReply();
+  expect(await client.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  await edit("Draft", last);
+  if (action === "rename") ok(await owner.patch(api(id), { title: "Browser" }));
+  else ok(await owner.post(api(id) + "/move", { parentId: null }));
+  await client.reopen();
+  client.reconnect();
+  expect(await client.engine.sync()).toEqual({ phase: "idle" });
+  expect(ok(await owner.get(api(id))).page).toMatchObject(action === "rename" ? { title: "Browser" } : { parentId: null });
+  expect(await client.engine.readNotSent()).toMatchObject([
+    { reason: "conflicted", command: { type: "page." + action, payload: action === "rename" ? { title: "Draft" } : { parentId: last } } },
+  ]);
+});
+
+it("removes a revoked page on the first sync inside the window before a reminder read", async () => {
+  const { app, owner, space, open } = await fixture();
+  const id = await owner.createPage(space, "Shared");
+  const reader = await catalogMember(app, owner, "Reader");
+  const userId = await reader.id();
+  ok(await owner.put(api(id) + "/shares", { userId, role: "viewer" }));
+  const client = await open(reader);
+  vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  ok(await owner.patch(api(id), { title: "Window open" }));
+  expect(await client.engine.sync()).toEqual({ phase: "idle" });
+  expect(await title(client.engine, id)).toBe("Window open");
+  ok(await owner.delete(api(id) + "/shares/" + userId));
+  expect(await client.engine.sync()).toEqual({ phase: "idle" });
+  expect(await title(client.engine, id)).toBeUndefined();
+}, 30_000);

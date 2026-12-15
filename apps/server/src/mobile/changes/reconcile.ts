@@ -17,9 +17,8 @@ import type { MobilePrincipal } from "../sessions/store.js";
 const maxCandidateVisits = 160_000;
 const maxAncestorVisits = 1_000_000;
 export const catalogChangesPageBytes = 512 * 1024;
-// Only the latest evaluated projection is cached by the store. A larger honest
-// baseline can still be reconciled in one streaming pass.
-const maxCachedProjectionBytes = 32 * 1024 * 1024;
+// The store shares this byte budget across accounts. Larger projections still stream.
+export const maxCachedProjectionBytes = 32 * 1024 * 1024;
 const maxUpserts = 10_000;
 const maxUpsertBytes = 4 * 1024 * 1024;
 // At most five field tokens of 163 bytes each, with their JSON keys.
@@ -139,7 +138,7 @@ export function createCatalogReconciler(db: Db) {
           else frames.push(payload);
         }
       }
-      return { comparison: comparison?.finish(count), frames, ...projectionDigest.finish(), authorProof };
+      return { comparison: comparison?.finish(count), frames, bytes, ...projectionDigest.finish(), authorProof };
     } catch (error) {
       if (error === budgetExceeded) return "projection_budget" as const;
       throw error;

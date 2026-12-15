@@ -254,7 +254,12 @@ it("uses the web field clock after a web rename supersedes a fast iPad's order e
   expect(JSON.parse(q("SELECT field_clock FROM pages WHERE id = ?", id) as string).title).toBe(wallTime);
   wallTime += 1000;
   const later = make("page.rename", { id, title: "Second iPad" }, { title: stale }, [], uuidAt(wallTime));
-  expect(await outcomes([later], second)).toMatchObject([{ outcome: "applied" }]);
+  expect(await outcomes([later], second)).toMatchObject([{ outcome: "conflicted" }]);
+  expect(q("SELECT title FROM pages WHERE id = ?", id)).toBe("Browser");
+  const current = (await revise(id, second)).fields.title!.revision;
+  const reviewed = make("page.rename", later.payload, { title: current }, [], uuidAt(wallTime + 1));
+  expect(await outcomes([reviewed], second)).toMatchObject([{ outcome: "applied" }]);
+  expect(q("SELECT clock FROM mobile_command_field_order WHERE page_id = ? AND field = 'title'", id)).toBe(wallTime + 1);
   expect(q("SELECT title FROM pages WHERE id = ?", id)).toBe("Second iPad");
 });
 

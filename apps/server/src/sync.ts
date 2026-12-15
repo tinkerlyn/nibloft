@@ -38,6 +38,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { getChain, getPageRole, isTrashed } from "./permissions.js";
 import { atLeast } from "@nibloft/shared";
 import { listDescendants } from "./pages.js";
+import { recoverDesktopPages } from "./desktop-recovery.js";
 import { reservedPageId } from "./page-ids.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
 import {
@@ -704,6 +705,9 @@ export async function applyChanges(
     asPeer(db, peer, () =>
       catalogReorder(db, (tx) => {
         assertBatchSupported(tx);
+        if (pullingFromServer) {
+          recoverDesktopPages(tx, workspaceId, deletions.flatMap((c) => c.entity === "page" && c.deleted && !c.removedFromSpace ? [c.id] : []));
+        }
         for (const person of newcomers) tx.insert(users).values(person).onConflictDoNothing().run();
         for (const c of upserts) {
           if (c.deleted) continue;
@@ -796,7 +800,7 @@ export async function applyChanges(
             if (!row) {
               if (!placeable(tx, workspaceId, p.id, p.parentId, p.kind)) continue;
               if (reservedPageId(tx, p.id)) {
-                if (!pullingFromServer) continue;
+                if (!pullingFromServer || !tx.select({ id: syncLinks.workspaceId }).from(syncLinks).where(eq(syncLinks.workspaceId, workspaceId)).get()) continue;
                 // Only the linked server can bring back an ID retired by a desktop replica.
                 // The insert and its journal entry commit with this removal.
                 tx.delete(retiredPageIds).where(eq(retiredPageIds.id, p.id)).run();

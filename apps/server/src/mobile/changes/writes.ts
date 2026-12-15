@@ -23,7 +23,7 @@ function trackWrites(db: Db) {
 
   function pending(userId: string, incarnation: string, through: string, now: number) {
     const write = writes.get(userId);
-    return !!write && write.expiresAt > now && write.incarnation === incarnation && BigInt(write.seq) > BigInt(through);
+    return write && write.expiresAt > now && write.incarnation === incarnation && BigInt(write.seq) > BigInt(through) ? write.seq : undefined;
   }
 
   function expire(now: number) {

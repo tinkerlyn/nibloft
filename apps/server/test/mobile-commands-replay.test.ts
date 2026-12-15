@@ -427,3 +427,53 @@ it("returns the ordinary unavailable-ID refusal for a trashed page the account c
   expect(refused).not.toHaveProperty("current");
   expect(q("SELECT count(*) FROM pages WHERE id = ? AND deleted_at IS NOT NULL", create.payload.id)).toBe(1);
 });
+
+describe.each(["title", "location"] as const)("page %s replay", (field) => {
+  async function edits() {
+    const id = await admin.createPage(workspaceId, "Original");
+    const parentId = await admin.createPage(workspaceId, "Destination");
+    const browserParent = await admin.createPage(workspaceId, "Browser parent");
+    const revision = (await revise(id)).fields[field]!.revision;
+    const ahead = Date.now() + 120_000;
+    const edit = (prior?: string) => {
+      const base = { [field]: prior ? { commandId: prior } : revision };
+      const dependencies = prior ? [prior] : [];
+      const commandId = uuidAt(ahead + Number(!!prior));
+      return field === "title"
+        ? make("page.rename", { id, title: prior ? "Draft" : "First" }, base, dependencies, commandId)
+        : make("page.move", { id, parentId: prior ? null : parentId }, base, dependencies, commandId);
+    };
+    const first = edit();
+    const browser = async () => {
+      if (field === "title") ok(await admin.patch(`/api/pages/${id}`, { title: "Browser" }));
+      else ok(await admin.post(`/api/pages/${id}/move`, { parentId: browserParent }));
+      return (await revise(id)).fields[field]!;
+    };
+    return { id, first, second: edit(first.id), browser };
+  }
+
+  it("accepts a fresh dependency in the same request and replays both receipts", async () => {
+    const { first, second } = await edits();
+    const results = await outcomes([first, second]);
+    expect(results).toMatchObject([{ outcome: "applied" }, { outcome: "applied" }]);
+    expect(await outcomes([first, second])).toEqual(results);
+  });
+
+  it("keeps a browser change after the first reply was lost", async () => {
+    const { id, first, second, browser } = await edits();
+    const [receipt] = await outcomes([first]);
+    expect(receipt).toMatchObject({ outcome: "applied" });
+    const current = await browser();
+    const retry = await outcomes([first, second]);
+    expect(retry).toMatchObject([receipt, { outcome: "conflicted", current: { fields: { [field]: current } } }]);
+    expect(await outcomes([first, second])).toEqual(retry);
+    expect((await revise(id)).fields[field]).toEqual(current);
+  });
+
+  it("keeps a browser change when a fast device's original signed command never arrived", async () => {
+    const { id, first, browser } = await edits();
+    const current = await browser();
+    expect(await outcomes([first])).toMatchObject([{ outcome: "conflicted", current: { fields: { [field]: current } } }]);
+    expect((await revise(id)).fields[field]).toEqual(current);
+  });
+});

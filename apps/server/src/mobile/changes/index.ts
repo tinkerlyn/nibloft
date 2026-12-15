@@ -11,9 +11,11 @@ import { recheckMobileAccess } from "../access.js";
 import type { MobileArea } from "../index.js";
 import { libraryMetadataPublisher } from "../library/metadata.js";
 import { catalogPublicationError } from "./publication.js";
-import { createCatalogChangesStore } from "./store.js";
+import { createCatalogChangesStore, type DeferredRead } from "./store.js";
 
 export { assertMobileGeneration } from "./assert-generation.js";
+
+const maxWaitingPerAccount = 4;
 
 const retryMessages: Record<MobileCatalogChangesRetry["reason"], string> = {
   baseline_required: "Send the fingerprints of the last applied catalog.",
@@ -26,6 +28,12 @@ export const mobileArea: MobileArea = {
   routes: async (app) => {
     const flushMetadata = libraryMetadataPublisher(app.db);
     const store = createCatalogChangesStore(app.db, app.config.appSecret);
+    const waiting = new Map<string, Set<AbortController>>();
+    let closing = false;
+    app.addHook("preClose", async () => {
+      closing = true;
+      for (const requests of waiting.values()) for (const request of requests) request.abort();
+    });
     const cleanup = setInterval(store.expire, 60_000).unref();
     app.addHook("onClose", async () => clearInterval(cleanup));
     app.post(
@@ -59,19 +67,45 @@ export const mobileArea: MobileArea = {
         let result;
         try {
           if (input.libraryMetadata) flushMetadata();
-          const read = (resumedAt?: number) =>
+          const read = (deferred?: DeferredRead) =>
             store.read(
               (tx) => {
                 recheckMobileAccess(tx, req);
                 return req.mobilePrincipal!;
               },
               input,
-              resumedAt,
+              deferred,
             );
           result = read();
-          while ("waitFor" in result) {
-            await delay(result.waitFor);
-            result = read(result.resumeAt);
+          if ("waitFor" in result) {
+            const id = req.mobilePrincipal!.user.id;
+            const requests = waiting.get(id) ?? new Set<AbortController>();
+            if (requests.size >= maxWaitingPerAccount) {
+              result = { retryAfter: Math.ceil(result.waitFor / 1000) };
+            } else {
+              const controller = new AbortController();
+              const cancel = () => controller.abort();
+              requests.add(controller);
+              waiting.set(id, requests);
+              // The incoming body may already be fully read. The response closes
+              // when the client goes away while waiting for the server to reply.
+              reply.raw.once("close", cancel);
+              try {
+                while ("waitFor" in result && !closing && !reply.raw.destroyed) {
+                  await delay(result.waitFor, undefined, { signal: controller.signal });
+                  if (controller.signal.aborted) break;
+                  result = read(result);
+                }
+              } catch (error) {
+                if (!controller.signal.aborted) throw error;
+              } finally {
+                reply.raw.off("close", cancel);
+                requests.delete(controller);
+                if (!requests.size) waiting.delete(id);
+              }
+              if (reply.raw.destroyed) return;
+              if ("waitFor" in result) return reply.code(503).header("retry-after", "2").send({ error: "server_closing" });
+            }
           }
         } catch (error) {
           return catalogPublicationError(reply, error);
