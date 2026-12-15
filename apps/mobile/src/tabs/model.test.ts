@@ -96,6 +96,32 @@ describe("workspace tabs", () => {
     expect(closeBeside(window).focused).toBe("main");
   });
 
+  it("opens on either half and keeps the opposite pane intact across subsequent drops", () => {
+    const original = updatePane(makeWindow(), "main", (pane) => openTab(pane, page("a")));
+    const left = openBeside(original, page("left"), "main");
+    expect(left.focused).toBe("main");
+    expect(left.side).toBe(original.main);
+    expect(current(left.main)).toBe("left");
+    const right = openBeside(left, page("right"), "side");
+    expect(right.focused).toBe("side");
+    expect(right.main).toBe(left.main);
+    expect(current(right.side!)).toBe("right");
+    expect(current(stepHistory(right.side!, -1))).toBe("a");
+    const replaceLeft = openBeside(right, page("again"), "main");
+    expect(replaceLeft.side).toBe(right.side);
+    expect(current(replaceLeft.main)).toBe("again");
+    expect(current(stepHistory(replaceLeft.main, -1))).toBe("left");
+  });
+
+  it("respects the chosen pane's pinned tab limit", () => {
+    let full = makePane();
+    for (let i = 1; i < maxTabs; i++) full = openTab(full, page(String(i)));
+    full = { ...full, tabs: full.tabs.map((tab) => ({ ...tab, pinned: true })) };
+    const window = openBeside({ ...makeWindow(), main: full }, page("right"));
+    expect(openBeside(window, page("new"), "main")).toBe(window);
+    expect(current(openBeside(window, page("new"), "side").side!)).toBe("new");
+  });
+
   it("drops access-lost entries from all tabs and both panes", () => {
     let state = updatePane(makeWindow(), "main", (pane) => follow(follow(pane, page("gone")), page("safe")));
     state = updatePane(state, "main", (pane) => openTab(pane, page("gone")));

@@ -62,7 +62,7 @@ sidebar toggle) uses SF Symbols.
 
 ### SidebarList, SidebarRow, SidebarSectionHeader
 
-- **Anatomy (row):** inset 8 · padding 10 · indent 16 × depth · disclosure 28 · icon 20 · gap 10 · title · accessories
+- **Anatomy (row):** inset 8 · padding 10 · indent 20 × depth · disclosure 28 · icon 20 · gap 10 · title · accessories
   (lock, offline, unsent dot) · hover buttons (⋯, +). Full spec: shell.md § 4.
 - **Row kinds:** destination (Search, Capture, Home, Reminders, Tasks, Library, Graph, plugin items, footer items),
   page (tree node), favorite, section header (Favorites, space, Shared), action (New space), account row, brand row,
@@ -76,7 +76,7 @@ sidebar toggle) uses SF Symbols.
 - **R03 location and differences:** the Swift sidebar shares `modules/shell` with its parent split controller.
   Favorites can collapse, sign-out confirms, and shortcut labels are visible on touch. Commands awaiting iPad support
   are omitted from menus (#219).
-- **Tokens:** `layout.sidebarRow`, `typography.sidebarRow*`, `typography.sidebarSection`, `colors.fill*`,
+- **Tokens:** `layout.sidebarRow`, `typography.treeTitle`, `typography.treeHeader`, `colors.fill*`,
   `colors.label*`, `colors.drop*`, `colors.badge`, `pageTypeGlyph`.
 
 ### ToolbarGroup, ToolbarButton, TitleBlock

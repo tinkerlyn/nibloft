@@ -472,6 +472,9 @@ export const typography = {
   toolbarTitle: { size: 17, lineHeight: 22, weight: "600", textStyle: "headline" },
   /** Toolbar subtitle (breadcrumb, page indicator, sync state). iPadOS navigation item subtitle. */
   toolbarSubtitle: { size: 13, lineHeight: 16, weight: "400", textStyle: "footnote" },
+  /** iPad tree only. Keep the shared body and caption styles used in settings and other screens independent. */
+  treeTitle: { size: 15, lineHeight: 20, weight: "400", textStyle: "subheadline" },
+  treeHeader: { size: 17, lineHeight: 22, weight: "600", textStyle: "headline" },
   /** Sidebar rows and destinations. iPadOS sidebar list (body). The web's text-sm (14) is scaled to the iPad body. */
   sidebarRow: { size: 17, lineHeight: 22, weight: "400", textStyle: "body" },
   /** Sidebar row, selected. Web: apps/web/src/components/PageTree.tsx selected `font-medium`; iPadOS sidebars use semibold. */
@@ -648,11 +651,13 @@ export const layout = {
   /** Sidebar rows. iPad: 44 pt minimum at every text size; rows grow and wrap to two lines at accessibility sizes. */
   sidebarRow: {
     minHeight: 44,
-    /** Indent per tree level. Web: apps/web/src/components/PageTree.tsx `paddingLeft: depth * 12`; iPad uses 16 for its larger rows. */
-    indent: 16,
+    /** Indent per tree level. Web: apps/web/src/components/PageTree.tsx `paddingLeft: depth * 12`; iPad aligns nested levels with the icon width. */
+    indent: 20,
     /** Stop indenting when the title would fall below this width. */
     minTitleWidth: 120,
     hoverActionSize: 28,
+    /** Web SidebarLayout edge toggle, with a larger iPad hit target. */
+    edgeDiameter: 28,
     /** Disclosure button: visible 14 pt chevron in a 28 × 44 hit area. Web: PageTree.tsx `h-7 w-7` button, `ChevronRight size={14}`. */
     disclosureWidth: 28,
     iconSize: 20,

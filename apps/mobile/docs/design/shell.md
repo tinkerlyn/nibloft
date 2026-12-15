@@ -82,7 +82,7 @@ window restores the inspector if it was open.
 ```
  regular / wide                                                    medium (portrait 11″)
 ┌────────────┬───────────────────────────────────┬────────────┐   ┌──────────────────────────────┐
-│  SIDEBAR   │ ◧ ‹ ›  Title          [⌕ ⚑][◨ …] │ INSPECTOR  │   │ ◧ ‹ ›  Title    [💬 ⇪][◨ …]  │
+│  SIDEBAR   │ ◧ ‹ ›  Title          [  ⚑][◨ …] │ INSPECTOR  │   │ ◧ ‹ ›  Title    [💬 ⇪][◨ …]  │
 │ (glass,    │  Breadcrumb · status              │ (glass,    │   │                              │
 │  docked)   │───────────────────────────────────│  docked)   │   │          PAGE                │
 │            │                                   │            │   │                              │
@@ -99,8 +99,8 @@ window restores the inspector if it was open.
   (components.md, AppShell). Never imitate the split view with React Native views.
 - The sidebar and the inspector are Liquid Glass columns floating over the page (system appearance). The page scrolls
   under the toolbar with the system's scroll-edge effect.
-- **Sidebar visibility** is per window and remembered in the window's scene state: the sidebar toggle (◧) in the
-  toolbar, ⌘\ (web shortcut) or ⌃⌘S (iPadOS standard), or a swipe from the leading edge in overlay mode. An overlaid
+- **Sidebar visibility** is per window and remembered in the window's scene state: the sidebar toggle in its
+  chosen position (section 4), ⌘\ (web shortcut) or ⌃⌘S (iPadOS standard), or a swipe from the leading edge in overlay mode. An overlaid
   sidebar closes when a page is chosen, on a tap outside it, or Esc.
 - **Inspector visibility** is per window: the inspector toggle (◨), ⌥⌘I, or the comments button (opens it on Comments).
   It stays open while moving between pages of the same type; it opens on the tab last used for that type.
@@ -124,7 +124,7 @@ Both registrations return a cleanup function for the feature to call on unmount.
 ## 4. Sidebar
 
 The iPad sidebar shows the same items as the web sidebar (apps/web/src/components/AppShell.tsx), in the same order,
-honouring the person's hidden items (`user.sidebarHidden`, My account › Appearance) and the guest variant.
+honouring the person's hidden items (`user.sidebarHidden`, My account › Sidebar) and the guest variant.
 
 ```
 ┌──────────────────────────────┐
@@ -140,12 +140,12 @@ honouring the person's hidden items (`user.sidebarHidden`, My account › Appear
 │ ───────── scrolls ────────── │
 │ ★ Favorites                  │  5  only when there are favorites
 │   📅 Exam plan — January     │
-│ 👤 Personal               ⌄  │  6  one section per space, in the person's order
+│ 👤 Personal            +  ⌄  │  6  one section per space, in the person's order
 │   ▸ 📚 Courses               │
 │     ▾ 🧫 Cell Biology        │
 │         ▦ Lectures           │      databases are tree nodes; their rows are not listed
 │         ▢ Reading notes      │
-│ 👥 Biology BSc            ⌄  │
+│ 👥 Biology BSc         +  ⌄  │
 │   …                          │
 │ ⇄ Shared                     │  7  only when pages are shared with the person
 │ ─────── pinned footer ────── │
@@ -157,7 +157,13 @@ The toolbar has up to three tiles per row. Each tile is at least 48 pt tall, wit
 Dynamic Type caption. Only destinations stay selected. Hidden shortcuts leave no gaps or empty groups.
 The Reminders badge counts due reminders and unread activity from the local inbox. It displays up to 99+
 and exposes the full count to VoiceOver. A running Timer shows a dot. Tap the tile for the sheet or hold
-for available controls. The system sidebar button and leading-edge gesture handle collapse and reveal.
+for available controls. Shortcuts start at the window-control-aware safe area. There is no navigation bar or
+New Window button above them.
+
+**My account › Sidebar › Sidebar button** is a local iPad preference. **Edge** (default) places a small glass chevron
+at the end of the shortcut separator, with a 44 pt hit target. When hidden, the sidebar can be reopened from the
+leading edge of the page. **Toolbar** puts the toggle next to Back instead. The leading-edge swipe and keyboard
+commands work in both settings. In compact windows, choosing a page pushes it over the sidebar root.
 
 The profile button shows an avatar or initials and opens My account, Offline, Administration (admins only),
 New shared space (members only) and Sign out. The adjacent Trash shortcut respects server support, guest access
@@ -171,27 +177,28 @@ New shared space lives in the menu to keep the tree clear on smaller iPad window
 ### Row anatomy
 
 ```
- ◀ 8 ▶◀10▶◀ 16 × depth ▶◀ 28 ▶◀ 20 ▶◀10▶                                   ◀ accessories ▶◀10▶
+ ◀ 8 ▶◀10▶◀ 20 × depth ▶◀ 28 ▶◀ 20 ▶◀10▶                                   ◀ accessories ▶◀10▶
 ┌──────────────────────────────────────────────────────────────────────────────────────────────┐
 │       ░░░░░░░░░░░░░░░░░░░  ⌄    🧫    Cell Biology                        ⇣  ●   [⋯] [+]   │ 44 pt min
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
-   inset   padding   indent  disclosure icon  title (body 17, one line;     offline  unsent  pointer
+   inset   padding   indent  disclosure icon  title (15 pt, one line,       offline  unsent  pointer
                                                  two lines at AX sizes)      glyph   dot     hover only
 ```
 
 | Part | Spec |
 | --- | --- |
 | Height | 44 pt minimum at every text size (`layout.sidebarRow.minHeight`). At accessibility text sizes the title wraps to two lines and the row grows. |
-| Indent | 16 pt per tree level (`indent`). Stop increasing the indent when the title area would fall below 120 pt (`minTitleWidth`). **Deviation**: the web uses 12; iPad rows have larger text. |
-| Disclosure | Chevron 14 pt in a 28 × 44 hit area, pointing right; rotates 90° when expanded (`motion.base`). Shown only for nodes with children (system outline behaviour). **Deviation**: the web shows a dimmed chevron on leaves. Expansion state is per person, synced like the web's. |
+| Indent | 20 pt per tree level (`indent`). Stop increasing the indent when the title area would fall below 120 pt (`minTitleWidth`). **Deviation**: the web uses 12; iPad rows have larger text. |
+| Disclosure | Chevron 14 pt in a 28 × 44 hit area, pointing right; rotates 90° when expanded (`motion.base`). Shown only for nodes with children, in tertiary label colour for page rows and secondary label colour for sections. **Deviation**: the web shows a dimmed chevron on leaves. Expansion state is per person, synced like the web's. |
 | Icon | 20 pt. The page's own icon (emoji or image); otherwise its type glyph (`pageTypeGlyph`, tinted `labelTertiary`) for File, Notebook, Whiteboard, database; a Document without an icon shows the document glyph. A typed page with its own icon shows the icon with a small type glyph after it, as on the web (`RowGlyph`). |
-| Title | `typography.sidebarRow`; selected row `sidebarRowSelected` on `fillSelected`, radius `radius.row`. Untitled pages read "Untitled" in `labelTertiary`. |
+| Title | 15 pt Dynamic Type subheadline (`typography.treeTitle`), semibold when selected on `fillSelected`, radius `radius.row`. Untitled pages read "Untitled" in `labelTertiary`. |
 | Accessories | In this order, each only when true: lock (locked page), offline glyph `⇣` (kept offline by the person or inside a space kept offline), unsent dot (●, `tint`, the page has changes not yet sent). With a pointer hovering: `⋯` (page menu) and `+` (new subpage) at 28 × 28, as on the web. Touch has no hover buttons: use swipe and the context menu. |
 | Unavailable offline | When offline, a page that isn't downloaded shows its title in `labelQuaternary` with a cloud-slash glyph; tapping opens the "not downloaded" state (section 11). |
 
-**Section headers** use sentence case, `typography.sidebarSection` and the secondary label colour.
-Tap a space name or its trailing disclosure to expand or collapse. Long press, secondary click or swipe for
-settings, imports and New page where available. Hovering with a pointer reveals a quiet + for New page.
+**Section headers** use sentence case, a semibold 17 pt Dynamic Type headline (`typography.treeHeader`) and a
+rounded tertiary system fill. Tap a space name or its trailing disclosure to expand or collapse. Where creation
+is available, a quiet + has a 44 pt target and opens the page-type menu anchored to that button. Long press,
+secondary click or swipe for settings, imports and New page where available.
 
 **Interactions**
 
@@ -199,14 +206,15 @@ settings, imports and New page where available. Hovering with a pointer reveals 
 | --- | --- |
 | Tap a row | Opens the page in the focused pane. In overlay mode the sidebar closes. |
 | Tap the disclosure | Expands or collapses without opening. |
-| Long press / secondary click | Open · Open to the Side │ Copy link · Rename · Move to… · Add subpage. A destructive group follows when commands exist for it. The web’s editing order is Copy link · Duplicate · Rename · Move to…. |
+| Long press / secondary click | Open · Open in New Tab · Open on the Side │ Copy link · Rename · Move to… · Add subpage. A destructive group follows when commands exist for it. The web’s editing order is Copy link · Duplicate · Rename · Move to…. |
 | Swipe left (trailing) | More opens the same menu. |
 | Swipe right (leading) | Reserved for Favorite once the mobile command is available. |
-| Drag a row | Drop before or after a row (`dropLine`), onto a page to nest (`dropInside`), or onto a space header to make it a root page. Cross-space moves ask for confirmation. VoiceOver offers move up and down on sibling rows. |
+| Drag to the content area | Open on the highlighted half (section 9). Read-only items support this too. |
+| Drag within the tree | Drop before or after a row (`dropLine`), onto a page to nest (`dropInside`), or onto a space header to make it a root page. Cross-space moves ask for confirmation. VoiceOver offers move up and down on sibling rows. |
 | Rename | Inline text field in the row; Return saves, Esc cancels (web). |
 | Keyboard | ↑ ↓ move, → expands / goes to the first child, ← collapses / goes to the parent, Return opens, Space opens without moving focus out of the sidebar. Esc cancels rename, closes an overlay or inspector, then exits focus mode. |
 
-The profile footer stays above the bottom safe area. A hairline separates the shortcuts from the tree. In short windows
+The pinned profile bar and page content end at the system bottom safe area with no extra shell inset. A hairline separates the shortcuts from the tree. In short windows
 the header scrolls independently within 45% of the safe height.
 Selection and unsent badges update the visible cells by ID.
 Page edits and changes to tree order apply as row patches and collection view diffs. The app observes edit revisions on
@@ -229,8 +237,9 @@ automatically). Leading to trailing:
            Cell Biology › Lectures
 ```
 
-- **Leading:** sidebar toggle ◧ (only when the sidebar isn't visible; when docked, its own header has the toggle) ·
-  back/forward group ‹ › (long press: history menu).
+- **Leading** includes the sidebar toggle ◧ only in Toolbar mode, then Back and Forward ‹ › with history on long press.
+- **Trailing** retains Inspector ◨. Global Search lives in the sidebar. Open in New Tab lives in the sidebar
+  context menu, with no global + in the page toolbar.
 - **Title block:** type glyph or page icon, the title (`toolbarTitle`) and a subtitle (`toolbarSubtitle`). The title is
   a button: tap opens the title menu (Rename, Change icon, Copy link, Move to…, the breadcrumb ancestors to jump to).
   The subtitle shows the breadcrumb (`Space › Parent`) by default; File pages show "PDF · page 43 of 58"; Notebook
@@ -247,7 +256,7 @@ automatically). Leading to trailing:
 | File (PDF), not in focus | [Find] [Comments · Share] [Focus ⤢ · Inspector · More] | Share, Find, Comments |
 | Notebook, not in focus | [Comments · Share] [Focus · Inspector · More] | Share, Comments |
 | Whiteboard, not in focus | [Comments · Share] [Focus · Inspector · More] | Share, Comments |
-| Home, Library, Tasks, Reminders, Graph, Trash | [Search] [More] where the web has actions | — |
+| Home, Library, Tasks, Reminders, Graph, Trash | [More] where the web has actions | — |
 
   More (⋯) is a menu: the page's commands in the web's page-menu order, the items that didn't fit, and (ink types)
   Enter Focus Mode. **Deviation** from the system: our own More menu, never the automatic overflow, so items keep their
@@ -416,16 +425,19 @@ order):
 ## 9. Open beside
 
 A second page next to the current one in the same window: a PDF beside its notes is the main case. It is the web's
-"Open to the side" (apps/web/src/components/SplitView.tsx) with the same words and shortcuts.
+"Open to the side" (apps/web/src/components/SplitView.tsx), labelled "Open on the Side" in the iPad sidebar.
 
 **Invoking**
 
-- Context menu of a page row, link, mention, page card or database row: **Open to the Side**.
+- Long press a sidebar destination, page, database, row, favorite or shared item and choose **Open on the Side**.
+  Sheet tools such as Search, Capture and Timer keep their own controls.
 - ⌘⇧\ (web): opens the page shown to the side, or closes the side pane if one is open. In the page's More menu:
   "Open Current Page to the Side".
 - With a pointer or keyboard, ⌥-click on a link (web's Alt+click).
-- Drag a row or a link onto the trailing half of the page area: a drop zone (`dropInside` tint, "Open to the Side")
-  appears over that half.
+- Drag a sidebar item onto the left or right half of the visible content area. A tinted, outlined half shows
+  where it will open. Left targets main (top when stacked), right targets side (bottom when stacked).
+  On the first left drop, the original pane moves to the right with its tabs and history. Later drops navigate
+  only the chosen pane. This gesture never moves a page in the tree.
 - On a File page, a quote's source link and "Open notes beside" (Details) open the linked Document to the side.
 
 **Layout**
@@ -449,11 +461,9 @@ A second page next to the current one in the same window: a PDF beside its notes
 - `paneArrangement()` decides: side by side when the area is landscape and at least 640 wide; stacked (main on top) in a
   portrait area narrower than 900 with room for two 320 pt panes (mockup B's portrait); otherwise side by side if it
   fits, else stacked if it fits.
-- Opening beside collapses a docked sidebar and closes the inspector first if that is what makes room. If two panes
-  still don't fit (a `compact` window too short to stack), the page opens in a **new window** instead and a toast says
-  "Opened in a new window".
-- When the window later shrinks below what two panes need, the side pane closes and its page is kept as the window's
-  "forward" history entry; a toast offers "Open in New Window".
+- Opening beside closes the inspector and dismisses the sidebar overlay. When both panes are visible, the sidebar
+  can reopen as an overlay. If two panes do not fit, the focused pane fills the area and Focus Other Pane switches
+  between them. Both panes retain their tabs when the window resizes.
 
 **Panes and focus**
 
@@ -471,9 +481,8 @@ A second page next to the current one in the same window: a PDF beside its notes
 - Dragging a highlight, an annotation card or a text selection from the PDF pane into a Document pane inserts a linked
   quote (web's fileQuote) at the drop point.
 
-**Relation to iPadOS windows:** open beside is inside one window. "Open in New Window" (context menus, ⇧⌘N for a blank
-window) creates a separate scene the system can tile next to this one. Both are offered; neither replaces the other.
-Each pane has independent tab history. The toolbar + opens a tab in the focused pane. A single tab uses no
+**Open on the Side** stays inside the current iPadOS window.
+Each pane has independent tab history. Open in New Tab opens the selected item in the focused pane. A single tab uses no
 extra row and keeps Pin, Duplicate and Close in the title menu. With two or more tabs, the toolbar background
 continues into a 44 pt strip above a hairline. Equal-width tabs scroll horizontally once they reach 144 pt.
 The active tab and hovered tabs show a close button. Long press a title for pinning, moving and bulk closing.

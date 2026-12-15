@@ -175,5 +175,5 @@ final class SidebarToolbar: UIStackView {
     for tile in tiles.values { tile.highlight(selection: selection, keyboard: keyboard) }
   }
 
-  func tile(_ id: String) -> UIView? { tiles[id] }
+  func tile(_ id: String) -> UIButton? { tiles[id] }
 }

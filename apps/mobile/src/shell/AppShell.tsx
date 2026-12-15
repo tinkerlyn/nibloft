@@ -129,6 +129,7 @@ import {
   type SidebarRow,
   type Target,
 } from "../sidebar/model";
+import { useSidebarButton } from "../sidebar/buttonPosition";
 import { sidebarUpdate } from "../sidebar/updates";
 import { describeNotSent } from "../sidebar/notSent";
 import { isCommentWrite } from "../sync/personal/commands";
@@ -160,6 +161,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const presentation = useAccountPresentation();
   const { scheme, t, locale } = presentation;
   const preferences = useAccountPreferences();
+  const sidebarButton = useSidebarButton();
   const sceneKey = accountKey(account.identity);
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
@@ -461,7 +463,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       }
     });
   }, [model]);
-  const modes = columnModes(layoutClass, docked, overlay, inspector, focus || (showingBoth && !overlay && !inspector));
+  const immersive = focus || (showingBoth && !inspector);
+  const modes = columnModes(layoutClass, docked, overlay, inspector, immersive);
   useEffect(() => {
     replica.edits?.forgetMissing(catalog.pages);
   }, [replica.edits, catalog]);
@@ -562,6 +565,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function setSidebar(visible: boolean) {
+    if (immersive && layoutClass !== "compact") return setOverlay(visible);
     const change = sidebarToggle(layoutClass, visible);
     if (change.page !== undefined) compactPage(change.page);
     if (change.overlay !== undefined) setOverlay(change.overlay);
@@ -569,11 +573,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (change.inspector !== undefined) setInspector(change.inspector);
   }
 
-  function openBeside(target: Target) {
+  function openBeside(target: Target, pane: PaneId = "side") {
     if (!canOpenTarget(target, allowDiscovery)) return;
-    if (navigation.side && !canFollow(navigation.side, target)) return announceTabLimit();
+    if (navigation.side && !canFollow(navigation[pane]!, target)) return announceTabLimit();
     prime(target);
-    setWindowTabs((state) => openInSide(state, target));
+    setWindowTabs((state) => openInSide(state, target, pane));
     setOverlay(false);
     setInspector(false);
     compactPage(true);
@@ -907,8 +911,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
     if (action === "restoreWorkspace") return setPendingRestore({ snapshot: event.text });
     if (action === "sidebarVisibility") {
-      if (event.sidebar === sidebarVisible || focus) return;
-      if (layoutClass === "medium") setOverlay(event.sidebar === true);
+      if (event.sidebar === sidebarVisible) return;
+      if (layoutClass !== "compact" && (layoutClass === "medium" || immersive)) setOverlay(event.sidebar === true);
       else if (layoutClass === "compact") compactPage(event.sidebar !== true);
       else setDocked(event.sidebar === true);
       return;
@@ -984,6 +988,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (row) {
       if (action === "toggle") return toggle(row);
       if (action === "open" && row.target) return go(row.target, event.keepFocus);
+      if (row.target && row.actions.some((item) => item.id === "side") && canOpenTarget(row.target, allowDiscovery)) {
+        if (action === "newTab") return newTab(focusedPane, row.target);
+        if (action === "side") return shell.panes.openBeside(row.target);
+        if (action === "paneDrop") return openBeside(row.target, event.zone === "left" ? "main" : "side");
+      }
       if (action === "importFiles" || action === "importCsv") {
         const parent = row.target?.type === "page" ? catalog.pages.get(row.target.id) : undefined;
         return openImport(action, parent?.workspaceId ?? row.workspaceId, parent?.id);
@@ -1007,10 +1016,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       } else if (action === "renameCommit") {
         setRenameId(undefined);
         rename(source, event.text ?? "");
-      } else if (action === "newTab" && row.target) {
-        newTab(focusedPane, row.target);
-      } else if (action === "side" && row.target) {
-        shell.panes.openBeside(row.target);
       } else if (action === "share" && canReadShares(source.role)) {
         openSharing(source);
       } else if (action === "copy") {
@@ -1230,6 +1235,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   const config = {
     ...modes,
+    sidebarButton,
     layoutClass,
     sceneKey,
     workspaceCommands: nativeCommands(palette),
@@ -1261,19 +1267,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     forwardHistory: historyEntries(history, "forward").map(({ id, target }) => ({ id, title: targetTitle(target) })),
     labels: {
       ...(timer.enabled && { timerToggle: t("mobileTimer.toggleTimer") }),
-      sidebar: t(modes.sidebar === "docked" || modes.sidebar === "overlay" ? "sidebar.collapse" : "sidebar.open"),
+      sidebar: t(sidebarVisible ? "sidebar.collapse" : "sidebar.open"),
       inspector: t("mobileSidebar.inspector"),
       back: t("common.back"),
       forward: t("mobileSidebar.forward"),
-      search: t("mobileCommands.title"),
-      newWindow: t("mobileCommands.newWindow"),
-      "command:tab:new": t("tabs.new"),
       "menu:go": t("mobileCommands.goMenu"),
       "menu:page": t("mobileCommands.pageMenu"),
       capture: t("inbox.capture"),
       new: t("page.new"),
       focus: t(focus ? "pageType.exitFocus" : "pageType.enterFocus"),
-      side: t("split.openToSide"),
+      side: t("mobileSidebar.side"),
       otherPane: t("split.focusOther"),
       options: t("page.options"),
       more: t("mobileSidebar.more"),
@@ -1330,8 +1333,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       radius: radius.row,
       pillRadius: radius.capsule,
       focusLine: layout.panes.focusLineHeight,
-      rowFont: typography.sidebarRow.size,
-      sectionFont: typography.sidebarSection.size,
+      rowFont: typography.treeTitle.size,
+      sectionFont: typography.treeHeader.size,
+      edgeDiameter: layout.sidebarRow.edgeDiameter,
     },
   };
 
@@ -2042,7 +2046,7 @@ const styles = StyleSheet.create({
   paneTitle: { flex: 1 },
   notice: { padding: space[2], fontSize: typography.stateMessage.size },
   slot: { position: "absolute", top: 0, left: 0 },
-  content: { padding: layout.document.marginCompact, gap: space[2] },
+  content: { paddingTop: layout.document.marginCompact, paddingHorizontal: layout.document.marginCompact, gap: space[2] },
   pageTitle: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },
   inkTitle: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8 },
   title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, flexShrink: 1 },

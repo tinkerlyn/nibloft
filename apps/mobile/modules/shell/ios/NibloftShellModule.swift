@@ -176,6 +176,7 @@ final class ShellSymbolView: ExpoView {
 
 struct ShellConfiguration: Decodable, Equatable {
   let sidebar: String
+  let sidebarButton: String
   let inspector: String
   let layoutClass: String
   let sceneKey: String

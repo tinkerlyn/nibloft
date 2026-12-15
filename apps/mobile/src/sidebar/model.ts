@@ -55,6 +55,14 @@ export const emptyTree: PageTree = { spaces: [], shared: [], favorites: [], rece
 export const pageTitle = (page: PageFrame, t: Translate) => page.title.trim() || t("common.untitled");
 export const canOrganize = canOrganise;
 
+function navigationActions(t: Translate): RowAction[] {
+  return [
+    { id: "open", title: t("mobileSidebar.open") },
+    { id: "newTab", title: t("mobileSidebar.newTab") },
+    { id: "side", title: t("mobileSidebar.side") },
+  ];
+}
+
 export function pageActions(options: {
   page: PageFrame;
   variant: "space" | "shared" | "favorite";
@@ -71,8 +79,7 @@ export function pageActions(options: {
   if (options.sidebarCommands !== undefined) {
     const canEditTree = variant === "space" && editable;
     return [
-      { id: "open", title: t("mobileSidebar.open") },
-      { id: "newTab", title: t("tabs.open") },
+      ...navigationActions(t),
       ...lifecycleMenu({
         page,
         t,
@@ -84,7 +91,6 @@ export function pageActions(options: {
         creatable: options.creatable,
         imports: options.imports,
       }),
-      { id: "side", title: t("split.openToSide"), group: 2 },
       ...(canReadShares(page.role) ? [{ id: "share", title: t("share.button"), group: 2 }] : []),
       ...(canEditTree && options.commands && hasDocumentBody(page) && options.creatable.length ? [{ id: "new", title: t("tree.addSubpage"), group: 2 }] : []),
     ];
@@ -93,13 +99,7 @@ export function pageActions(options: {
   const noCommands = options.commands ? undefined : unavailable;
   // The mobile command requires full page access in addition to the space role.
   const notOrganizable = page.role === "full" ? noCommands : unavailable;
-  const actions: RowAction[] = [
-    { id: "open", title: t("mobileSidebar.open") },
-    { id: "newTab", title: t("tabs.open") },
-    { id: "side", title: t("split.openToSide") },
-    { id: "copy", title: t("page.copyLink"), group: 1 },
-    ...(options.imports ?? []),
-  ];
+  const actions: RowAction[] = [...navigationActions(t), { id: "copy", title: t("page.copyLink"), group: 1 }, ...(options.imports ?? [])];
   if (canReadShares(page.role)) actions.push({ id: "share", title: t("share.button"), group: 1 });
   if (variant !== "space" || !editable) return actions;
   actions.push(
@@ -152,7 +152,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     });
 
   function destination(id: string, title: string, symbol: string, kind: RowKind = "destination") {
-    append({ id, title, symbol, kind, target: { type: "destination", id } });
+    append({ id, title, symbol, kind, actions: kind === "tool" ? [] : navigationActions(t), target: { type: "destination", id } });
   }
   function section(id: string, title: string, symbol: string, options: Partial<SidebarRow> = {}) {
     const expanded = !closed.has(id);
@@ -243,6 +243,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
       icon: options.brand.logoUrl,
       symbol: "square.stack",
       note: t("branding.poweredBy"),
+      actions: navigationActions(t),
       target: { type: "destination", id: "home" },
     });
   }

@@ -130,9 +130,15 @@ export function updatePane(state: WindowTabs, id: PaneId, change: (pane: Pane) =
   return next === pane ? state : { ...state, [id]: next };
 }
 
-export function openBeside(state: WindowTabs, target: Target): WindowTabs {
-  if (state.side && !canFollow(state.side, target)) return state;
-  return { ...state, side: state.side ? follow(state.side, target) : makePane(target), focused: "side" };
+export function openBeside(state: WindowTabs, target: Target, pane: PaneId = "side"): WindowTabs {
+  // On the first left drop, move the whole original pane across, including its tabs and scroll history.
+  if (!state.side) {
+    const split: WindowTabs = { ...state, side: makePane(target), focused: "side" };
+    return pane === "main" ? swapPanes(split) : split;
+  }
+  const current = state[pane]!;
+  if (!canFollow(current, target)) return state;
+  return { ...state, [pane]: follow(current, target), focused: pane };
 }
 
 export function closeBeside(state: WindowTabs): WindowTabs {

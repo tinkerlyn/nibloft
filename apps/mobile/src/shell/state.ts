@@ -21,15 +21,13 @@ export function columnModes(size: LayoutClass, docked: boolean, overlay: boolean
   const sidebar: SidebarMode =
     size === "compact"
       ? "stack"
-      : focus
-        ? "hidden"
-        : size === "medium"
-          ? overlay
-            ? "overlay"
-            : "hidden"
-          : docked && (size === "wide" || !inspector)
-            ? "docked"
-            : "hidden";
+      : focus || size === "medium"
+        ? overlay
+          ? "overlay"
+          : "hidden"
+        : docked && (size === "wide" || !inspector)
+          ? "docked"
+          : "hidden";
   const details: InspectorMode =
     !inspector || focus || (size === "medium" && overlay) ? "closed" : size === "compact" ? "sheet" : size === "medium" ? "overlay" : "docked";
   return { sidebar, inspector: details };

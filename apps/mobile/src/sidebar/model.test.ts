@@ -126,9 +126,37 @@ describe("sidebar model", () => {
     expect(sidebarUpdate(admin, hidden)?.order).toBeUndefined();
   });
 
-  it("shows space settings in the personal space menu", () => {
-    const row = buildSidebar(options(tree([]))).rows.find(({ id }) => id === "space:s");
-    expect(row?.actions).toContainEqual({ id: "spaceSettings", title: t("workspace.settings") });
+  it("offers navigation on destinations and readable rows without granting move rights or making tools into tabs", () => {
+    const db = node("db", null);
+    db.page.kind = "database";
+    const row = node("row", "db");
+    row.page.kind = "row";
+    row.page.role = "viewer";
+    const input = { ...tree([db]), favorites: [row.page], shared: [node("shared", null)] };
+    const { rows } = buildSidebar({ ...options(input), sidebarCommands: true, timer: true, status: "Offline", brand: { name: "Study", logoUrl: null } });
+    for (const id of ["page:db", "favorite:row", "page:shared", "home", "tasks", "library", "graph", "reminders", "trash", "brand", "status"]) {
+      expect(
+        rows
+          .find((row) => row.id === id)
+          ?.actions.slice(0, 3)
+          .map((action) => action.title),
+      ).toEqual(["Open", "Open in New Tab", "Open on the Side"]);
+    }
+    for (const id of ["favorite:row", "page:shared"]) expect(rows.find((row) => row.id === id)?.drag).toBe(false);
+    for (const id of ["timer", "capture", "search", "profile", "space:s"]) {
+      expect(rows.find((row) => row.id === id)?.actions.some((action) => action.id === "side")).toBe(false);
+    }
+  });
+
+  it("keeps space settings and only enables the creation menu for a writable space with supported commands and types", () => {
+    const actions = (overrides: Partial<SidebarOptions>) =>
+      buildSidebar({ ...options(tree([])), ...overrides }).rows.find(({ id }) => id === "space:s")!.actions;
+    expect(actions({})).toContainEqual({ id: "spaceSettings", title: t("workspace.settings") });
+    expect(actions({})).toContainEqual({ id: "spaceNew", title: t("page.new") });
+    expect(actions({ commands: false }).find(({ id }) => id === "spaceNew")?.reason).toBeTruthy();
+    expect(actions({ creatable: [] }).some(({ id }) => id === "spaceNew")).toBe(false);
+    const readOnly = { ...tree([]), spaces: [{ space: { ...space, role: "viewer" as const }, roots: [] }] };
+    expect(actions({ tree: readOnly }).some(({ id }) => id === "spaceNew")).toBe(false);
   });
 
   it("omits member destinations and New space for guests", () => {

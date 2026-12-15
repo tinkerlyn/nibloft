@@ -9,6 +9,7 @@ it("collapses inspector, sidebar and detail in the specified order and restores 
   expect(columnModes(layoutClass(600), true, true, false, false)).toEqual({ sidebar: "overlay", inspector: "closed" });
   expect(columnModes(layoutClass(599), true, true, true, false)).toEqual({ sidebar: "stack", inspector: "sheet" });
   expect(columnModes(layoutClass(1220), false, false, false, false)).toEqual({ sidebar: "hidden", inspector: "closed" });
+  expect(columnModes("wide", true, true, false, true)).toEqual({ sidebar: "overlay", inspector: "closed" });
   expect(columnModes(layoutClass(1220), true, false, true, true)).toEqual({ sidebar: "hidden", inspector: "closed" });
   expect(columnModes(layoutClass(1220), true, false, true, false)).toEqual({ sidebar: "docked", inspector: "docked" });
 });

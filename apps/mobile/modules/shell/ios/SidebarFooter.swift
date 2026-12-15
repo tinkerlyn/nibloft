@@ -3,7 +3,7 @@ import UIKit
 /// A single menu stays reachable while the shortcut grid and page tree scroll independently.
 final class SidebarFooter: UIView {
   private let profile = UIButton(type: .custom)
-  private let trash = UIButton(type: .system)
+  let trash = UIButton(type: .system)
   private let avatar = UIImageView()
   private let initials = UILabel()
   private let name = UILabel()
@@ -54,7 +54,7 @@ final class SidebarFooter: UIView {
       line.leadingAnchor.constraint(equalTo: leadingAnchor), line.trailingAnchor.constraint(equalTo: trailingAnchor),
       line.topAnchor.constraint(equalTo: topAnchor), line.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale)),
       bar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-      bar.topAnchor.constraint(equalTo: topAnchor, constant: 6), bar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+      bar.topAnchor.constraint(equalTo: topAnchor, constant: 6), bar.bottomAnchor.constraint(equalTo: bottomAnchor),
       bar.heightAnchor.constraint(greaterThanOrEqualToConstant: 44), preferredHeight, trashWidth,
       identity.leadingAnchor.constraint(equalTo: profile.leadingAnchor, constant: 8),
       identity.trailingAnchor.constraint(equalTo: profile.trailingAnchor, constant: -8),

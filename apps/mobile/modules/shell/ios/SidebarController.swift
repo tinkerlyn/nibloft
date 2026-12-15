@@ -90,6 +90,7 @@ private final class SidebarButton: UIButton {
 private final class SidebarRowView: UIView, UITextFieldDelegate {
   private let body = UIStackView()
   private let main = SidebarButton(type: .custom)
+  var titleButton: UIButton { main }
   private let title = UILabel()
   private let emoji = UILabel()
   private let detail = UILabel()
@@ -168,10 +169,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
 
   private func updateActions() {
     guard let row else { return }
-    // A long press or swipe opens the full space menu on touch.
-    let visible = editor.isHidden && hovered
-    more.isHidden = !visible || row.kind == "section" || row.actions.isEmpty
-    add.isHidden = !visible || !row.actions.contains { ($0.id == "new" || $0.id == "spaceNew") && $0.reason == nil }
+    let hoverActions = editor.isHidden && hovered && row.pageID != nil
+    more.isHidden = !hoverActions || row.actions.isEmpty
+    add.isHidden = !(row.kind == "section" || hoverActions) || add.menu == nil
   }
 
   private func paint() {
@@ -181,6 +181,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     else if selected { fill.backgroundColor = config.color("selected", fallback: .systemFill) }
     else if hovered { fill.backgroundColor = config.color("hover", fallback: .secondarySystemFill) }
     else if row.kind == "status" { fill.backgroundColor = config.color("statusFill", fallback: .secondarySystemFill) }
+    else if row.kind == "section" { fill.backgroundColor = .tertiarySystemFill }
     else { fill.backgroundColor = .clear }
     fill.layer.borderWidth = keyboard ? config.metrics["focusLine"] ?? 0 : 0
     fill.layer.borderColor = config.color("tint", fallback: .tintColor).cgColor
@@ -200,8 +201,8 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     guard let config, let row else { return }
     self.selected = selected
     self.keyboard = keyboard
-    let section = row.kind == "section" || row.kind == "empty"
-    let style: UIFont.TextStyle = section ? .footnote : .body
+    let section = row.kind == "section"
+    let style: UIFont.TextStyle = section ? .headline : .subheadline
     let size = config.metrics[section ? "sectionFont" : "rowFont"] ?? UIFont.preferredFont(forTextStyle: style).pointSize
     title.font = UIFontMetrics(forTextStyle: style).scaledFont(for: .systemFont(ofSize: size, weight: section || selected ? .semibold : .regular))
     editor.font = title.font
@@ -231,6 +232,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     fill.layer.cornerRadius = m[row.kind == "status" ? "pillRadius" : "radius"] ?? 0
     let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0)
     let actionSize = m["hoverActionSize"] ?? 0
+    let addSize = row.kind == "section" ? minimum : actionSize
     more.tintColor = .secondaryLabel
     add.tintColor = .secondaryLabel
     add.setPreferredSymbolConfiguration(.init(textStyle: .footnote), forImageIn: .normal)
@@ -239,7 +241,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       main.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
       editor.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
       more.widthAnchor.constraint(equalToConstant: actionSize), more.heightAnchor.constraint(equalToConstant: actionSize),
-      add.widthAnchor.constraint(equalToConstant: actionSize), add.heightAnchor.constraint(equalToConstant: actionSize),
+      add.widthAnchor.constraint(equalToConstant: addSize), add.heightAnchor.constraint(equalToConstant: addSize),
       icon.widthAnchor.constraint(equalToConstant: iconSize), icon.heightAnchor.constraint(equalToConstant: iconSize),
       emoji.widthAnchor.constraint(equalToConstant: iconSize)
     ]
@@ -248,7 +250,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     NSLayoutConstraint.activate(dimensions)
     title.text = row.title
     title.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
-    title.textColor = row.kind == "section" ? .secondaryLabel : row.kind == "status" ? config.color("statusText", fallback: .secondaryLabel) :
+    title.textColor = row.kind == "status" ? config.color("statusText", fallback: .secondaryLabel) :
       row.untitled == true || row.kind == "empty" ? config.color("tertiary", fallback: .tertiaryLabel) :
       config.color("label", fallback: .label)
     detail.font = .preferredFont(forTextStyle: .caption1)
@@ -262,8 +264,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     more.accessibilityLabel = config.labels["options"].map { "\($0), \(row.title)" }
     more.accessibilityIdentifier = row.id + ":options"
     let create = row.actions.first { ($0.id == "new" || $0.id == "spaceNew") && $0.reason == nil }
-    add.accessibilityLabel = create?.title
-    add.menu = create.map { command in
+    add.accessibilityIdentifier = row.id + ":new"
+    add.accessibilityLabel = create.map { "\($0.title), \(row.title)" }
+    add.menu = config.createTypes.isEmpty ? nil : create.map { command in
       UIMenu(children: config.createTypes.map { type in
         let image = config.labels["symbol:" + type].flatMap { UIImage(systemName: $0) }
         return UIAction(title: config.labels[type] ?? type, image: image) { _ in callback(command.id, type) }
@@ -358,7 +361,7 @@ private final class SidebarCell: UICollectionViewListCell {
   required init?(coder: NSCoder) { nil }
 }
 
-final class SidebarController: UIViewController, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate, UIEditMenuInteractionDelegate {
+final class SidebarController: UIViewController, UIDragInteractionDelegate, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate, UIEditMenuInteractionDelegate {
   private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
   private let headerScroll = UIScrollView()
   private let header = UIStackView()
@@ -377,6 +380,12 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
   private var keyboardRow: String?
   private var addressedMenu: String?
   private lazy var swipeMenu = UIEditMenuInteraction(delegate: self)
+  var didLayout: () -> Void = {}
+  var edgeAnchor: CGPoint {
+    let area = view.safeAreaLayoutGuide.layoutFrame
+    let x = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? area.minX : area.maxX
+    return CGPoint(x: x, y: headerScroll.isHidden ? area.minY : headerScroll.frame.maxY + stack.frame.minY)
+  }
   private var dragActive = false
   private var deferred: [SidebarUpdate] = []
   private var currentDrop: (id: String, zone: String)?
@@ -389,6 +398,11 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
         view.setNeedsLayout()
       }
     }
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    navigationController?.setNavigationBarHidden(true, animated: animated)
   }
 
   override func viewDidLoad() {
@@ -422,7 +436,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
       fit, hairline,
       stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-      stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      stack.topAnchor.constraint(equalTo: view.layoutGuide(for: .safeArea(cornerAdaptation: .vertical)).topAnchor),
       stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
     ])
     let registration = UICollectionView.CellRegistration<SidebarCell, String> { [weak self] cell, _, id in self?.configure(cell, id: id) }
@@ -464,6 +478,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+    didLayout()
     guard config != nil, !dragActive else { return }
     if collection.bounds.width != listWidth {
       listWidth = collection.bounds.width
@@ -490,6 +505,12 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     notices.isHidden = messages.isEmpty
     let tiles = shortcuts.filter { $0.kind == "destination" || $0.kind == "tool" }
     toolbar.configure(tiles, changed: changed)
+    for row in tiles where row.kind == "destination" {
+      if let button = toolbar.tile(row.id) { configureDestination(button, row: row) }
+    }
+    for case let item as SidebarRowView in notices.arrangedSubviews {
+      if let id = item.accessibilityIdentifier, let row = rows[id] { configureDestination(item.titleButton, row: row) }
+    }
     if tiles.isEmpty { toolbar.removeFromSuperview() }
     else if toolbar.superview == nil { header.addArrangedSubview(toolbar) }
     toolbar.highlight(selection: selection, keyboard: keyboardRow)
@@ -503,6 +524,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
   private func updateFooter() {
     guard let profile = rows["profile"] else { return }
     footer.configure(profile, trashRow: rows["trash"])
+    if let trash = rows["trash"] { configureDestination(footer.trash, row: trash) }
     footer.highlight(selection: selection, keyboard: keyboardRow)
   }
 
@@ -602,7 +624,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     cell.expanded = row.expanded
     cell.accessories = row.hasChildren ? [
       .outlineDisclosure(options: .init(style: .header, reservedLayoutWidth: .custom(m["disclosure"] ?? 0),
-                                       tintColor: config.color("secondary", fallback: .secondaryLabel))) { [weak self] in
+                                       tintColor: row.kind == "section" ? .secondaryLabel : .tertiaryLabel)) { [weak self] in
         self?.handle("toggle", id: id)
       }
     ] : []
@@ -720,12 +742,48 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
     addressedMenu.flatMap(menu)
   }
 
-  func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
-    guard editingRow == nil, let id = dataSource.itemIdentifier(for: indexPath), rows[id]?.drag == true else { return [] }
-    let item = UIDragItem(itemProvider: NSItemProvider(object: id as NSString))
-    item.localObject = id
+  // Destinations outside the collection use the same commands and local drag payload as tree rows.
+  private func configureDestination(_ button: UIButton, row: SidebarRow) {
+    let id = row.id
+    button.menu = menu(id)
+    button.accessibilityCustomActions = row.actions.filter { $0.id != "open" }.map { command in
+      UIAccessibilityCustomAction(name: command.title) { [weak self] _ in
+        self?.handle(command.id, id: id)
+        return true
+      }
+    }
+    if !button.interactions.contains(where: { ($0 as? UIDragInteraction)?.delegate === self }) {
+      button.addInteraction(UIDragInteraction(delegate: self))
+    }
+  }
+
+  private struct SidebarDrag {
+    let owner: ObjectIdentifier
+    let id: String
+  }
+
+  private func dragItems(_ id: String?) -> [UIDragItem] {
+    guard editingRow == nil, let id, rows[id]?.actions.contains(where: { $0.id == "side" }) == true else { return [] }
+    // Never export internal row identifiers as text to another app or an editable page.
+    let item = UIDragItem(itemProvider: NSItemProvider())
+    item.localObject = SidebarDrag(owner: ObjectIdentifier(self), id: id)
     handle("prepare", id: id)
     return [item]
+  }
+
+  func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+    dragItems(interaction.view?.accessibilityIdentifier)
+  }
+
+  func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
+    dragItems(dataSource.itemIdentifier(for: indexPath))
+  }
+
+  func dragSource(_ session: UIDropSession, forMove: Bool = false) -> String? {
+    guard session.localDragSession != nil, session.items.count == 1,
+          let drag = session.items.first?.localObject as? SidebarDrag, drag.owner == ObjectIdentifier(self),
+          let row = rows[drag.id], !forMove || row.drag == true else { return nil }
+    return drag.id
   }
 
   func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
@@ -741,12 +799,12 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
   }
 
   func collectionView(_ collectionView: UICollectionView, canHandle session: UIDropSession) -> Bool {
-    session.localDragSession != nil && session.items.count == 1 && session.items.first?.localObject is String
+    dragSource(session, forMove: true) != nil
   }
 
   func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath path: IndexPath?) -> UICollectionViewDropProposal {
     let point = session.location(in: collection)
-    guard let source = session.items.first?.localObject as? String,
+    guard let source = dragSource(session, forMove: true),
           let path = collection.indexPathForItem(at: point) ?? path, let id = dataSource.itemIdentifier(for: path),
           let row = rows[id], row.drop == true, source != id, !isDescendant(id, of: source),
           let rect = collection.layoutAttributesForItem(at: path)?.frame else {
@@ -775,7 +833,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate, UICol
 
   func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
     guard let drop = currentDrop, let path = dataSource.indexPath(for: drop.id),
-          let item = coordinator.items.first, let source = item.dragItem.localObject as? String else { return }
+          let item = coordinator.items.first, let source = dragSource(coordinator.session, forMove: true) else { return }
     coordinator.drop(item.dragItem, toItemAt: path)
     // Fabric supplies its own numeric target field for every native event.
     send(["action": "drop", "row": source, "dropTarget": drop.id, "zone": drop.zone])
