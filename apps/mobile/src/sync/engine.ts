@@ -1,3 +1,4 @@
+import { FilePageQueue } from "../file/queue";
 import { assertCoverImage, canRetryCoverPreparation, coverFailure, coverRetryDelay, coverRoom, deferCover, keepCoverDraft, latestCover, nextCoverRetry, uploadCoverDraft, type CoverPreparation, type StagedCover } from "../page-actions/covers";
 import { coverAssetLimit, type CoverImage } from "../connection/assets";
 import type { SearchFilters } from "../reuse/search";
@@ -134,6 +135,7 @@ export class SyncEngine {
   private retryStartedAt = 0;
   private frozen = false;
   readonly capture: CaptureQueue;
+  readonly filePages: FilePageQueue;
   readonly discovery: DiscoveryReplica;
   readonly libraryLinks?: LibraryLinkSync;
   readonly savedSearches: SavedSearches;
@@ -156,6 +158,7 @@ export class SyncEngine {
       this.libraryLinks?.retry,
     );
     this.savedSearches = new SavedSearches(replica, services, this.personalDataAvailable, this.subscribeStatus);
+    this.filePages = new FilePageQueue(replica, this.personalDataAvailable, this.now);
     this.capture = new CaptureQueue(replica, () => !this.frozen);
     this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
     this.spaceAdmin = new SpaceAdminStore(replica, () => !this.frozen && !replica.restoredFromBackup);
@@ -380,7 +383,7 @@ export class SyncEngine {
       if (
         changes.some(
           ({ table, key }) =>
-            table === "sync_frames" || table === "sync_outbox" || table === "sync_recovery" ||
+            table === "sync_frames" || table === "sync_outbox" || table === "file_page_outbox" || table === "sync_recovery" ||
             (catalog && table === "sidebar_revisions") || (table === "sync_catalog" && (catalog || key === "reset")),
         )
       )
@@ -1089,6 +1092,7 @@ export class SyncEngine {
   /** Fences the next replay and lets accepted work drain. Recovery owns the replica from here. */
   freeze() {
     this.frozen = true;
+    this.filePages.cancel();
     this.suspendCoverPreparation();
     this.personal?.cancelBackfill();
     this.libraryLinks?.stop();
@@ -1106,7 +1110,9 @@ export class SyncEngine {
   }
 
   drain() {
-    return this.running ?? (this.checkingDiscussion ?? this.checkingSpaces ?? this.removingSpace)?.catch(() => undefined);
+    const pass = this.running ?? (this.checkingDiscussion ?? this.checkingSpaces ?? this.removingSpace)?.catch(() => undefined);
+    const upload = this.frozen && this.filePages.drain();
+    return upload ? Promise.all([pass, upload]).then(([result]) => result) : pass;
   }
 
   /** Opening the comments inspector refreshes its page without polling other streams. */
@@ -1389,6 +1395,7 @@ export class SyncEngine {
       await finishFilePurges(this.replica);
       const session = await this.services.transport.session();
       const deferred = new Set<string>();
+      const confirmedFiles = await this.filePages.confirmed();
       let delay = await this.pull(session);
       if (!delay && !this.frozen) {
         const catalog = await this.replica.readSnapshot(readCatalogState);
@@ -1520,6 +1527,11 @@ export class SyncEngine {
         }
       }
       if (!pulledAfterSend && !delay && !this.frozen) delay = await this.pull(session);
+      const sendFilePage = this.services.transport.sendFilePage;
+      if (!delay && !this.frozen) {
+        await this.filePages.reconcile(confirmedFiles);
+        if (sendFilePage) await this.filePages.start(session, sendFilePage, this.services.transport.fileCreationEnabled, this.syncTaskChanges);
+      }
       // Replay uncertain replies before pulling their authoritative comments. A
       // receipt maps the local reply to its server ID before either can render twice.
       if (this.personal && !delay && !this.frozen) {

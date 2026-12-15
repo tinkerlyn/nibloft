@@ -2744,6 +2744,22 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/file-pages": {
+    "credentials": "legacy",
+    "device": {
+      "credentials": "device",
+      "guests": {
+        "method": "POST",
+        "route": "/api/file-pages",
+      },
+      "kind": "account",
+      "methods": [
+        "POST",
+      ],
+      "minimum": "full",
+      "target": "self",
+    },
+  },
   "POST /api/forms/:token": {
     "credentials": "legacy",
     "ignoreDeviceBearer": true,
@@ -3980,7 +3996,6 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/desktop/sync/link",
     "POST /api/desktop/ticket",
     "POST /api/favorites/order",
-    "POST /api/file-pages",
     "POST /api/icons",
     "POST /api/import/notion",
     "POST /api/import/surface",
@@ -4197,6 +4212,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/auth/me/avatar",
     "POST /api/databases/:id/import",
     "POST /api/databases/:id/templates",
+    "POST /api/file-pages",
     "POST /api/import/files",
     "POST /api/import/files/:id/undo",
     "POST /api/mobile/v1/account/step-up/exchange",

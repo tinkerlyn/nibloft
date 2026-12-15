@@ -1,0 +1,98 @@
+import { useEffect, useRef } from "react";
+import { Alert } from "react-native";
+import { connectionKeychain } from "../../modules/connection-keychain";
+import { ConnectionError } from "../connection/errors";
+import type { Translate } from "../sidebar/model";
+import type { SyncEngine } from "../sync";
+import type { PaneId } from "../tabs/model";
+import { fileFailure, type Destination, type PendingFile } from "./create";
+
+export function useFilePages(
+  engine: SyncEngine | undefined,
+  pending: readonly PendingFile[] | undefined,
+  offline: boolean,
+  t: Translate,
+  pane: PaneId,
+  expand: (id: string) => void,
+  open: (target: { id: string; pane: PaneId }) => void,
+) {
+  const opening = useRef(new Map<string, PaneId>());
+  const shown = useRef(new Set<string>());
+  useEffect(
+    () =>
+      engine?.filePages.subscribe((key, id) => {
+        const target = opening.current.get(key);
+        opening.current.delete(key);
+        if (target) open({ id, pane: target });
+      }),
+    [engine, open],
+  );
+
+  function send() {
+    if (!offline && engine)
+      void Promise.resolve(engine.drain())
+        .then(() => engine.sync())
+        .catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+  }
+
+  function show(item: PendingFile) {
+    const { id, title, failure } = item;
+    if (!failure || !engine) {
+      opening.current.set(id, pane);
+      send();
+      Alert.alert(title, t(offline ? "offline.pending" : "sync.pending", { count: 1 }));
+      return;
+    }
+    function review(action: "discard" | "retry") {
+      shown.current.delete(id);
+      if (action === "discard") opening.current.delete(id);
+      else opening.current.set(id, pane);
+      void engine?.filePages
+        .review(id, action)
+        .then(() => {
+          if (action === "retry") send();
+        })
+        .catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+    }
+    Alert.alert(title, t(failure.message, failure.limit ? { limit: failure.limit } : undefined), [
+      { text: t("common.cancel"), style: "cancel" },
+      { text: t("mobileSidebar.discard"), style: "destructive", onPress: () => review("discard") },
+      ...(failure.retry ? [{ text: t("surfaceSync.retry"), onPress: () => review("retry") }] : []),
+    ]);
+  }
+
+  useEffect(() => {
+    for (const item of pending ?? []) {
+      if (item.failure && opening.current.has(item.id) && !shown.current.has(item.id)) {
+        shown.current.add(item.id);
+        show(item);
+      }
+    }
+  }, [pending]);
+
+  async function pick(destination: Destination) {
+    if (!engine) return;
+    try {
+      const id = await engine.filePages.pick(destination, async (path) => {
+        const picked = await connectionKeychain.pickPagePDF(path);
+        if (picked && "error" in picked) {
+          if (picked.error === "pdf_disk_full") throw new ConnectionError("storage", { serverCode: picked.error });
+          throw new ConnectionError(picked.error);
+        }
+        return picked;
+      });
+      if (!id) return;
+      opening.current.set(id, pane);
+      expand("space:" + destination.workspaceId);
+      const parent = destination.databaseId ?? destination.parentId;
+      if (parent) expand("page:" + parent);
+      send();
+    } catch (error) {
+      if (error instanceof ConnectionError && error.code === "cancelled") return;
+      const message = error instanceof ConnectionError && error.code === "invalid_request" ? "typedCreate.invalidPdf" : fileFailure(error)?.message;
+      Alert.alert(t(message ?? "mobileImport.pickFailed"));
+    }
+  }
+
+  return { pick, show };
+}

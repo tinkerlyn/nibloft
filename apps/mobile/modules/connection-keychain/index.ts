@@ -41,6 +41,9 @@ export const connectionKeychain = requireNativeModule<{
     fields: Readonly<Record<string, string>>,
     timeoutMs: number,
   ): Promise<Response | Failure>;
+  pickPagePDF(path: string): Promise<{ filename: string; contentType: string; size: number; hash: string } | Failure | { error: "pdf_disk_full" } | null>;
+  prepareFilePage(file: Record<string, string>, fields: Record<string, string>):
+    Promise<{ path: string; contentType: string } | { error: "pdf_copy_changed" | "pdf_stage_failed" | "pdf_disk_full" }>;
   prepareCoverMultipart(file: { path: string; temporaryDirectory: string; filename: string; contentType: string; size: string; hash: string }):
     Promise<{ path: string; contentType: string } | { error: "cover_local_missing" | "cover_stage_failed" }>;
   requestCoverMultipart(id: string, url: string, headers: Record<string, string>, path: string, contentType: string, timeoutMs: number): Promise<Response | Failure>;

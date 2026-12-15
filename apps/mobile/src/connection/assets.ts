@@ -6,8 +6,10 @@ export const coverAssetLimit = 50 * 1024 * 1024;
 export type AccountAsset = { base64: string; contentType: string };
 export type AssetChunk = AccountAsset & { contentRange?: string };
 export type AccountAssetFile = AccountAsset & { filename: string };
-export type CoverImage = { filename: string; contentType: string; size: number; hash: string };
-export type CoverUpload = CoverImage & { path: string; temporaryDirectory: string };
+export type AuthoredFile = { filename: string; contentType: string; size: number; hash: string };
+export type CoverImage = AuthoredFile;
+export type StagedUpload = AuthoredFile & { path: string; temporaryDirectory: string };
+export type CoverUpload = StagedUpload;
 export type AccountMultipart = { file: AccountAssetFile; fields?: Readonly<Record<string, string>> };
 export type StagedImport = {
   directory: string;
@@ -21,6 +23,7 @@ export type StagedImport = {
 export type AssetOperation =
   | { kind: "binary"; range?: { start: number; end: number; etag: string } }
   | { kind: "multipart"; upload: AccountMultipart }
+  | { kind: "filePage"; upload: StagedUpload; fields: Record<string, string> }
   | { kind: "cover"; upload: CoverUpload }
   | { kind: "import"; upload: StagedImport }
   | { kind: "backup"; archiveId: string };
@@ -39,7 +42,7 @@ export async function exchangeAsset(transport: AssetTransport, request: AssetReq
   if (
     !Number.isFinite(request.timeoutMs) ||
     request.timeoutMs < 1 ||
-    request.timeoutMs > (request.asset.kind === "backup" ? backupTotalTimeoutMs : request.asset.kind === "import" || request.asset.kind === "cover" ? 900_000 : 120_000)
+    request.timeoutMs > (request.asset.kind === "backup" ? backupTotalTimeoutMs : request.asset.kind === "filePage" || request.asset.kind === "import" || request.asset.kind === "cover" ? 900_000 : 120_000)
   )
     throw new ConnectionError("invalid_request");
   if (request.asset.kind === "multipart" && decodedSize(request.asset.upload.file.base64) > accountAssetLimit) {

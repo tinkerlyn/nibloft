@@ -1,3 +1,4 @@
+import type { SendFilePage } from "../file/queue";
 import type { CoverDraft, PrepareCover } from "../page-actions/covers";
 import type { PageActionCapability } from "../page-actions/commands";
 import type { ViewCommand, ViewTarget } from "../database/view-config/command";
@@ -110,6 +111,8 @@ export type SyncState =
   | { phase: "retry"; reason: string; retryAt: number };
 
 export interface SyncTransport {
+  fileCreationEnabled?: (session: string, signal: AbortSignal) => Promise<boolean>;
+  sendFilePage?: SendFilePage;
   personal?: PersonalTransport;
   /** Revalidate the authenticated account and refresh an expired access credential. */
   session(): Promise<string>;

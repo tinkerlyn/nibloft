@@ -10,6 +10,7 @@ const browserAdmission = [
   ["GET", "/api/workspaces/:id/export"],
   ["GET", "/api/databases/:id/export"],
   ["POST", "/api/databases/:id/import"],
+  ["POST", "/api/file-pages"],
   ["GET", "/api/import/files"],
   ["POST", "/api/import/files"],
   ["POST", "/api/import/files/:id/undo"],

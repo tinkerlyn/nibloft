@@ -41,6 +41,23 @@ function node(id: string, parentId: string | null, children: PageNode[] = [], po
 }
 
 describe("sidebar model", () => {
+  it("only offers File creation on writable document and database destinations", () => {
+    const database = node("db", null);
+    database.page.kind = "database";
+    const viewer = node("viewer", null);
+    viewer.page.role = "viewer";
+    const leaf = node("leaf", null);
+    leaf.page.pageType = "file";
+    const input = tree([node("doc", null), database, viewer, leaf]);
+    const destinations = (creatable: string[]) =>
+      buildSidebar({ ...options(input), sidebarCommands: true, creatable }).rows
+        .filter((row) => row.actions.some((action) => action.id === "new"))
+        .map((row) => row.id);
+    expect(destinations(["document"])).toEqual(["page:doc"]);
+    expect(destinations(["document", "file"])).toEqual(["page:doc", "page:db"]);
+    expect(destinations([])).toEqual([]);
+  });
+
   it("flattens 5,000 expanded pages without recursion and preserves row order and ancestry", () => {
     const total = 5_000;
     const open = new Set<string>();

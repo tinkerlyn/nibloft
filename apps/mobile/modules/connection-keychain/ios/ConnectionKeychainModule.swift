@@ -146,6 +146,17 @@ public final class ConnectionKeychainModule: Module {
                          timeoutMs: timeoutMs, limit: ConnectionHTTP.accountAssetLimit, promise: promise)
     }
 
+    AsyncFunction("prepareFilePage") { (file: [String: String], fields: [String: String]) -> [String: String] in
+      do {
+        let (upload, contentType) = try CoverMultipart.build(file, pdfFields: fields)
+        return ["path": upload.path, "contentType": contentType]
+      } catch ImportMultipart.Failure.changedCopy {
+        return ["error": "pdf_copy_changed"]
+      } catch {
+        return ["error": CoverMultipart.diskFull(error) ? "pdf_disk_full" : "pdf_stage_failed"]
+      }
+    }
+
     AsyncFunction("prepareCoverMultipart") { (file: [String: String]) -> [String: String] in
       do {
         let (upload, contentType) = try CoverMultipart.build(file)
@@ -188,6 +199,21 @@ public final class ConnectionKeychainModule: Module {
       presenter.present(controller, animated: true)
     }.runOnQueue(.main)
 
+    AsyncFunction("pickPagePDF") { (path: String, promise: Promise) in
+      guard self.picker == nil, self.importPicker == nil, let presenter = self.appContext?.utilities?.currentViewController() else {
+        promise.resolve(["error": "invalid_request"])
+        return
+      }
+      let picker = AuthoredFilePicker(path: path, limit: CoverMultipart.pdfLimit, types: ["pdf": "application/pdf"]) { [weak self] result in
+        self?.picker = nil
+        promise.resolve(result)
+      }
+      self.picker = picker
+      let controller = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf], asCopy: false)
+      controller.delegate = picker
+      presenter.present(controller, animated: true)
+    }.runOnQueue(.main)
+
     AsyncFunction("pickCoverImage") { (path: String, limit: Int, promise: Promise) in
       let types = CoverMultipart.types.keys.compactMap { UTType(filenameExtension: $0) }
       guard (1 ... CoverMultipart.limit).contains(limit), !types.isEmpty, self.picker == nil, self.importPicker == nil,
@@ -195,7 +221,7 @@ public final class ConnectionKeychainModule: Module {
         promise.resolve(["error": "invalid_request"])
         return
       }
-      let picker = CoverImagePicker(path: path, limit: limit) { [weak self] result in
+      let picker = AuthoredFilePicker(path: path, limit: limit) { [weak self] result in
         self?.picker = nil
         promise.resolve(result)
       }

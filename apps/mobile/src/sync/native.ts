@@ -1,3 +1,4 @@
+import { pendingFileWork } from "../file/queue";
 import { pendingCaptureWork } from "../capture/queue";
 import { CryptoDigestAlgorithm, digest, getRandomValues, randomUUID } from "expo-crypto";
 import { AppState } from "react-native";
@@ -21,6 +22,7 @@ import { connectionTransport } from "./wire";
 import { nibloftCore } from "../../modules/nibloft-core";
 
 replicaStorage.registerUnsentWork(pendingSyncWork);
+replicaStorage.registerUnsentWork(pendingFileWork);
 replicaStorage.registerUnsentWork(pendingCaptureWork);
 
 type Slot = {

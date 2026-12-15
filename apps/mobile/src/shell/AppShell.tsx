@@ -1,3 +1,5 @@
+import { useFilePages } from "../file/useFilePages";
+import { writableParent } from "../file/create";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { ConnectionError } from "../connection/errors";
 import { CoverPreview } from "../page-actions/CoverPreview";
@@ -374,8 +376,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     () => (server?.descriptor.pageTypes.creatable ?? []).filter((id) => id === "document" || id === "notebook" || id === "whiteboard" || id === "file"),
     [server],
   );
-  // The files importer treats standalone PDFs as attachments.
-  const createTypes = types.filter((type) => type !== "file");
+  const filePages = useFilePages(replica.engine, replica.tree.fileCreates, replica.offline, t, focusedPane, ensureExpanded, setPendingPage);
   function openSharing(frame: PageFrame) {
     const destination = pageShareDestination(frame.role, guest, sharing);
     if (destination === "private") setSharingId(frame.id);
@@ -843,7 +844,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (current >= 0 && index >= 0 && index < peers.length) moved(source, { workspaceId: source.workspaceId, parentId, index });
   }
 
-  function create(placement: Placement, type: "document" | "notebook" | "whiteboard") {
+  function create(placement: Placement, type: "document" | "notebook" | "whiteboard" | "file") {
+    if (type === "file") {
+      if (!types.includes("file") || guest) return;
+      const { workspaceId, parentId } = placement;
+      const parent = parentId ? catalog.pages.get(parentId) : undefined;
+      if (parentId ? !parent || !writableParent(parent) : !canOrganize(catalog.spaces.get(workspaceId))) return;
+      return void filePages.pick(parent?.kind === "database" ? { workspaceId, databaseId: parent.id } : { workspaceId, parentId });
+    }
     const id = nativePageId();
     void replica.edits
       ?.create({ id, workspaceId: placement.workspaceId, parentId: placement.parentId, title: "", pageType: type, linkInParent: true })
@@ -857,6 +865,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function beginCreate(placement: Placement, selection?: string) {
+    const parent = placement.parentId ? catalog.pages.get(placement.parentId) : undefined;
+    if (parent && !writableParent(parent)) return;
+    const createTypes = parent?.kind === "database" ? types.filter((type) => type === "file") : types;
     if (!commands || guest || !createTypes.length) return;
     if (selection !== undefined) {
       const type = createTypes.find((type) => type === selection);
@@ -880,7 +891,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function newCurrent() {
-    if (page && hasDocumentBody(page) && canOrganize(catalog.spaces.get(page.workspaceId))) {
+    // ⌘N makes a page. In a database it falls back to the space root, as before File pages.
+    if (page && writableParent(page) && hasDocumentBody(page) && canOrganize(catalog.spaces.get(page.workspaceId))) {
       beginCreate({ workspaceId: page.workspaceId, parentId: page.id });
     } else {
       const space = replica.tree.spaces.find(({ space }) => canOrganize(space))?.space;
@@ -987,6 +999,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (action === "drop" && !row) return Alert.alert(t("mobileSidebar.moveFailed"));
     if (row) {
       if (action === "toggle") return toggle(row);
+      if (action === "open" && row.id.startsWith("file:")) {
+        const item = replica.tree.fileCreates?.find(({ id }) => row.id === "file:" + id);
+        if (item) filePages.show(item);
+        return;
+      }
       if (action === "open" && row.target) return go(row.target, event.keepFocus);
       if (row.target && row.actions.some((item) => item.id === "side") && canOpenTarget(row.target, allowDiscovery)) {
         if (action === "newTab") return newTab(focusedPane, row.target);
@@ -1158,7 +1175,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (id.startsWith("page.new") || id.startsWith("page:subpage")) {
       const subpage = id.startsWith("page:subpage");
       const workspaceId = subpage ? page?.workspaceId : action.workspace;
-      if (workspaceId && action.type !== "file") create({ workspaceId, parentId: subpage ? (page?.id ?? null) : null }, action.type ?? "document");
+      if (workspaceId) create({ workspaceId, parentId: subpage ? (page?.id ?? null) : null }, action.type ?? "document");
       return;
     }
     if (id.startsWith("go:")) return go({ type: "destination", id: id.slice(3) });
@@ -1239,7 +1256,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     layoutClass,
     sceneKey,
     workspaceCommands: nativeCommands(palette),
-    createTypes,
+    createTypes: types,
     title: targetTitle(selected),
     subtitle,
     symbol: pageRow?.pageType ? (pageTypeGlyph[pageRow.pageType as keyof typeof pageTypeGlyph]?.sfSymbol ?? pageTypeGlyph.unknown.sfSymbol) : "",
@@ -1709,6 +1726,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             weekStartsOn={weekStartsOn}
             viewCommands={server?.descriptor.operations.commands?.views === true}
             creatable={server?.descriptor.pageTypes.creatable}
+            createFile={!guest && writableParent(frame) && types.includes("file") && replica.engine
+              ? (props) => void filePages.pick({ workspaceId: frame.workspaceId, databaseId: id, props })
+              : undefined}
             viewId={databaseViews[id]}
             selectView={(viewId) => setDatabaseViews((previous) => ({ ...previous, [id]: viewId }))}
             openRow={(rowId) => openDatabaseRow(id, rowId)}

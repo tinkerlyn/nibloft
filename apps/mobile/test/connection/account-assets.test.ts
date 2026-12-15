@@ -11,6 +11,7 @@ const native = vi.hoisted(() => ({
   request: vi.fn(),
   requestBinary: vi.fn(),
   requestMultipart: vi.fn(),
+  prepareFilePage: vi.fn(),
   prepareCoverMultipart: vi.fn(),
   requestCoverMultipart: vi.fn(),
   replicaRemove: vi.fn(async () => {}),
@@ -85,6 +86,35 @@ describe("account assets through the native bridge", () => {
       fields,
       8000,
     );
+  });
+
+  it("spools a PDF with its text fields and sends the ordinary key on the pinned account", async () => {
+    const pdf = { filename: "Notes.pdf", contentType: "application/pdf", size: 3456, hash: "b".repeat(64),
+      path: "/replica/originals/notes", temporaryDirectory: "/replica/caches" };
+    const fields = { title: "Notes", workspaceId: "space", parentId: "parent" };
+    const pinned = await createNativeConnection().pinAccount(identity);
+    native.prepareFilePage.mockResolvedValueOnce({ path: "/replica/caches/request", contentType: "multipart/form-data; boundary=example" });
+    native.requestCoverMultipart.mockResolvedValueOnce(json(201, { page: { id: "created" } }));
+    expect(await pinned.postFilePage("attempt", fields, pdf, new AbortController().signal)).toMatchObject({ data: { page: { id: "created" } } });
+    expect(native.prepareFilePage).toHaveBeenCalledExactlyOnceWith({ ...pdf, size: String(pdf.size) }, fields);
+    expect(native.requestCoverMultipart).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      identity.issuer + "/api/file-pages",
+      { accept: "application/json", authorization: "Bearer test-access", "idempotency-key": "attempt" },
+      "/replica/caches/request", "multipart/form-data; boundary=example", expect.any(Number),
+    );
+    expect(native.replicaRemove).toHaveBeenCalledWith("/replica/caches/request");
+  });
+
+  it("preserves the native PDF space refusal without starting a request", async () => {
+    const pinned = await createNativeConnection().pinAccount(identity);
+    native.prepareFilePage.mockResolvedValueOnce({ error: "pdf_disk_full" });
+    const pdf = { filename: "Notes.pdf", contentType: "application/pdf", size: 3456, hash: "b".repeat(64),
+      path: "/replica/originals/notes", temporaryDirectory: "/replica/caches" };
+    await expect(pinned.postFilePage("attempt", { workspaceId: "space" }, pdf, new AbortController().signal)).rejects.toMatchObject({
+      code: "storage", details: { delivery: "unsent", serverCode: "pdf_disk_full" },
+    });
+    expect(native.requestCoverMultipart).not.toHaveBeenCalled();
   });
 
   it("passes only file metadata and a size-based deadline to the native cover upload", async () => {

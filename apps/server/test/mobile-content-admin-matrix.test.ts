@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -23,15 +24,16 @@ afterEach(async () => {
 it("matches the route inventory to the registry and records each online policy", async () => {
   app = await makeApp();
   await app.ready();
-  expect(contentInventory).toHaveLength(25);
-  expect(admittedContent.size).toBe(20);
+  expect(contentInventory).toHaveLength(26);
+  expect(admittedContent.size).toBe(21);
   expect(contentInventory.filter(({ deviceBehavior }) => deviceBehavior !== "—").map(({ browser }) => browser)).toEqual([
     "POST /api/databases/:id/rows",
     "GET /api/databases/:id/export",
+    "POST /api/file-pages",
     "POST /api/import/files/:id/undo",
   ]);
   for (const route of contentInventory) {
-    expect(route.online, route.browser).toBe(route.device !== null);
+    expect(route.online, route.browser).toBe(route.device !== null && route.browser !== "POST /api/file-pages");
     expect(route.role, route.browser).toBeTruthy();
     expect(route.body, route.browser).toBeTruthy();
     if (route.device) expect(app.mobileScopes.has(route.device), route.device).toBe(true);
@@ -165,6 +167,12 @@ it.each(roles)(
         case "GET /api/import/files":
           suffix = "?workspaceId=" + workspaceId;
           break;
+        case "POST /api/file-pages": {
+          const pdf = upload(workspaceId, readFileSync(new URL("fixtures/rent.pdf", import.meta.url)), id, false, "rent.pdf", "file");
+          legacyBody = deviceBody = pdf.body;
+          extra = { ...pdf.headers, "idempotency-key": randomUUID() };
+          break;
+        }
         case "POST /api/import/files":
           legacyBody = deviceBody = uploads.body;
           extra = uploads.headers;

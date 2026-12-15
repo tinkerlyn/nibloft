@@ -130,7 +130,7 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/favorites/` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `DELETE`, `PUT` | `/api/favorites/:pageId` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/favorites/order` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
-| `POST` | `/api/file-pages` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
+| `POST` | `/api/file-pages` | Content administration | Destination editor | No | Device replays queued PDF creation with an ordinary creation key. |
 | `HEAD` | `/api/forms/:token` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/forms/:token` | Outside device scope | Legacy route policy | — | Public sharing or form protocol. |
 | `POST` | `/api/forms/:token/unlock` | Outside device scope | Legacy route policy | — | Public sharing or form protocol. |

@@ -1,4 +1,4 @@
-import { coverUploadTimeoutMs, type CoverUpload } from "./assets";
+import { coverUploadTimeoutMs, type CoverUpload, type StagedUpload } from "./assets";
 import { emailSchema, setupInput, type SetupInput } from "../reuse/account";
 import { mobileDeviceDetailsInput } from "../reuse/contracts";
 import {
@@ -604,6 +604,14 @@ export class ConnectionClient {
     const revision = this.revisions.get(accountKey(account)) ?? 0;
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
+      postFilePage: (idempotencyKey: string, fields: Record<string, string>, file: StagedUpload, signal: AbortSignal) =>
+        this.request<unknown>(
+          account,
+          "/api/file-pages",
+          { method: "POST", idempotencyKey, timeoutMs: coverUploadTimeoutMs(file.size), signal },
+          { kind: "filePage", upload: file, fields },
+          revision,
+        ),
       postCoverImage: (query: string, file: CoverUpload, signal?: AbortSignal) =>
         this.request<unknown>(
           account,

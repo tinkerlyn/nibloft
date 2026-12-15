@@ -1,12 +1,14 @@
 import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MobileCatalogEntry, MobileCatalogWatermark, MobileCommand, MobileCommandOutcome } from "../../src/reuse/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { apiError, ConnectionError } from "../../src/connection/errors";
+import { pendingFileWork } from "../../src/file/queue";
+import { personalTransport } from "../../src/sync/personal/wire";
 import { accountKey } from "../../src/connection/types";
 import { catalogNavigation, encodeScene, prepareSceneRestore, sceneActivity, type SceneState } from "../../src/scenes/state";
 import { buildSidebar, indexCatalog } from "../../src/sidebar/model";
@@ -58,6 +60,7 @@ async function fixture(driver = nodeSql) {
   const manager = new ReplicaManager(driver, files);
   const { pendingSyncWork } = await import("../../src/sync/outbox");
   manager.registerUnsentWork(pendingSyncWork);
+  manager.registerUnsentWork(pendingFileWork);
   cleanups.push(() => removeTestTempDir(root));
   let now = Date.now();
   let rev = generation;
@@ -173,6 +176,362 @@ async function fixture(driver = nodeSql) {
   };
 }
 const context = { generation, session: "session-a" };
+
+describe("File page journal", () => {
+  const bytes = Buffer.from("%PDF-1.7\nimmutable");
+  const file = { filename: "Chapter 1.PDF", size: bytes.length, hash: createHash("sha256").update(bytes).digest("hex"), contentType: "application/pdf" };
+  const pick = async (path: string) => {
+    await writeFile(path, bytes);
+    return file;
+  };
+  const data = { page: { id: "created", pageType: "file" }, body: { pageType: "file", size: file.size, sha256: file.hash } };
+
+  async function settle(engine: SyncEngine) {
+    await engine.sync();
+    await engine.filePages.drain();
+    return engine.getSnapshot();
+  }
+
+  it("continues personal sync during a slow upload, backs off only that PDF and offers retry after three uncertain replies", async () => {
+    const f = await fixture();
+    f.transport.personal = personalTransport(async () => ({}), () => ({ stream: false, pages: false, comments: false }));
+    const { engine, replica } = await f.open();
+    const pull = vi.spyOn(engine.personal!, "pull");
+    await engine.sync();
+    const first = await engine.filePages.pick({ workspaceId, parentId: null }, pick);
+    const second = await engine.filePages.pick({ workspaceId, parentId: pageId }, pick);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const keys: string[] = [];
+    f.transport.sendFilePage = async (_, key) => {
+      keys.push(key);
+      if (keys.length === 1) {
+        started.resolve();
+        await release.promise;
+        throw new ConnectionError("timeout");
+      }
+      if (keys.length === 3) throw apiError(502, {});
+      if (keys.length === 4) return { status: 201, notModified: false, data: {} };
+      return { status: 201, notModified: false, data };
+    };
+    const pass = engine.sync();
+    await started.promise;
+    expect(await pass).toEqual({ phase: "idle" });
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(pull).toHaveBeenCalledTimes(3);
+    expect(keys).toEqual([first]);
+    release.resolve();
+    await engine.filePages.drain();
+    expect(keys).toEqual([first, second]);
+    expect(await replica.read("SELECT id, attempts, retry_at FROM file_page_outbox")).toEqual([{ id: first, attempts: 1, retry_at: f.now() + 60_000 }]);
+    f.advance(60_000);
+    await settle(engine);
+    f.advance(299_999);
+    await settle(engine);
+    expect(keys).toHaveLength(3);
+    f.advance(1);
+    await settle(engine);
+    f.advance(86400000);
+    await settle(engine);
+    expect(keys).toEqual([first, second, first, first]);
+    expect((await engine.readPageTree()).fileCreates?.[0]?.failure).toEqual({ message: "mobilePageActions.unconfirmed", retry: true });
+    await engine.filePages.review(first!, "retry");
+    await settle(engine);
+    expect(keys).toEqual([first, second, first, first, first]);
+    expect(await replica.read("SELECT * FROM file_page_outbox")).toEqual([]);
+  });
+
+  it("cancels a background request and drains it before account recovery takes over", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    await engine.filePages.pick({ workspaceId, parentId: null }, pick);
+    const started = Promise.withResolvers<void>();
+    let aborted = false;
+    f.transport.sendFilePage = async (_, __, ___, ____, signal) => {
+      started.resolve();
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+      aborted = true;
+      throw new ConnectionError("cancelled");
+    };
+    await engine.sync();
+    await started.promise;
+    engine.freeze();
+    await engine.drain();
+    expect(aborted).toBe(true);
+    expect(await replica.read("SELECT attempts, failure FROM file_page_outbox")).toEqual([{ attempts: 0, failure: null }]);
+  });
+
+  it("rechecks permissions and stamps the new incarnation only for never-sent PDFs", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const uncertain = await engine.filePages.pick({ workspaceId, parentId: null }, pick);
+    const sends: string[] = [];
+    f.transport.sendFilePage = async (_, key) => {
+      sends.push(key);
+      throw new ConnectionError("offline");
+    };
+    await settle(engine);
+    const denied = await engine.filePages.pick({ workspaceId, parentId: pageId }, pick);
+    const fresh = await engine.filePages.pick({ workspaceId, parentId: null }, async (path) => {
+      f.restore();
+      f.setFrames([{ ...page, role: "viewer" }, { ...sidebar, hidden: [] }, space]);
+      f.advance(60_000);
+      await settle(engine);
+      return pick(path);
+    });
+    await settle(engine);
+    expect(sends).toEqual([uncertain, fresh]);
+    expect(await replica.read("SELECT id, generation FROM file_page_outbox WHERE sent_at IS NOT NULL ORDER BY sequence")).toEqual([
+      { id: uncertain, generation }, { id: fresh, generation: f.watermark().incarnation },
+    ]);
+    expect((await engine.readPageTree()).fileCreates).toMatchObject([
+      { id: uncertain, failure: { message: "mobilePageActions.unconfirmed" } },
+      { id: denied, failure: { message: "typedCreate.noAccess", retry: true } },
+      { id: fresh },
+    ]);
+  });
+
+  it.each([false, true])("exports both File intents and one verified PDF, quarantined=%s", async (quarantine) => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const destination = { workspaceId, databaseId: pageId, props: JSON.stringify({ course: "History" }) };
+    await engine.filePages.pick(destination, pick);
+    await engine.filePages.pick({ workspaceId, parentId: null }, pick);
+    const recovery = new AccountRecovery(f.manager, testIdentity, journalForRecovery());
+    expect(await recovery.deletionCounts()).toMatchObject({ pendingUploads: 2, otherWork: true });
+    if (quarantine) {
+      const directory = replica.accountDirectory;
+      await replica.close();
+      await f.files.move(directory, directory.replace("/accounts/", "/quarantine/"));
+    } else {
+      await recovery.begin("sign_out", replica);
+      expect(await recovery.finish()).toBe(false);
+    }
+    const share: Parameters<AccountRecovery["export"]>[0] = async (text, files) => {
+      const [summary, json] = text.split("\n\n");
+      expect(summary).toBe("2");
+      const name = `File-${file.hash}.pdf`;
+      expect(JSON.parse(json!).filePages).toEqual([
+        { destination, title: "Chapter 1", file, separateFile: name },
+        { destination: { workspaceId, parentId: null }, title: "Chapter 1", file, separateFile: name },
+      ]);
+      expect(files).toHaveLength(1);
+      expect(files![0]!.name).toBe(name);
+      expect(await readFile(files![0]!.path)).toEqual(bytes);
+      return true;
+    };
+    if (quarantine) expect(await recovery.exportBeforeDeletion(share, String)).toBe(true);
+    else {
+      expect(await recovery.export(share, String)).toBe(true);
+      expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+    }
+  });
+
+  it("queues a child offline, survives two relaunches and retries the exact original after a lost response", async () => {
+    const f = await fixture();
+    let { replica, engine } = await f.open();
+    await settle(engine);
+    const destination = { workspaceId, parentId: pageId };
+    const id = await engine.filePages.pick(destination, pick);
+    destination.parentId = "elsewhere";
+    expect(id).toMatch(/^[a-zA-Z0-9_-]{1,128}$/);
+    expect(await replica.read("SELECT holder_id FROM replica_blob_holds WHERE reason = 'pending_upload'")).toEqual([{ holder_id: id }]);
+    await replica.close();
+    ({ replica, engine } = await f.open());
+    const tree = await engine.readPageTree();
+    const model = buildSidebar({ tree, t: (key) => key, open: new Set(["page:" + pageId]), closed: new Set(), guest: false, admin: false,
+      account: "Account", commands: true, creatable: ["file"] });
+    expect(model.rows.find((row) => row.id === "file:" + id)).toMatchObject({
+      title: "Chapter 1", parentRow: "page:" + pageId, pageType: "file", symbol: "clock",
+    });
+    const attempts: unknown[] = [];
+    f.transport.sendFilePage = async (session, key, fields, upload) => {
+      attempts.push({ session, key, fields, bytes: await readFile(upload.path) });
+      if (attempts.length === 1) throw new ConnectionError("timeout");
+      return { status: 200, notModified: false, data };
+    };
+    expect(await settle(engine)).toEqual({ phase: "idle" });
+    await replica.close();
+    f.transport.fileCreationEnabled = async () => false;
+    ({ replica, engine } = await f.open());
+    const opened: string[] = [];
+    engine.filePages.subscribe((key, page) => { if (key === id) opened.push(page); });
+    expect(await settle(engine)).toEqual({ phase: "idle" });
+    expect(attempts).toHaveLength(1);
+    f.advance(60_000);
+    expect(await settle(engine)).toEqual({ phase: "idle" });
+    const request = { session: "session-a", key: id, fields: { workspaceId, parentId: pageId, title: "Chapter 1" }, bytes };
+    expect(attempts).toEqual([request, request]);
+    expect(opened).toEqual(["created"]);
+    expect((await engine.readPageTree()).fileCreates).toBeUndefined();
+    expect(await replica.read("SELECT * FROM replica_blob_holds")).toEqual([]);
+    expect(await replica.originalPath(file.hash)).toBeNull();
+    expect(f.submissions).toEqual([]);
+  });
+
+  it("sends a database destination and frozen props, then opens the confirmed row", async () => {
+    const f = await fixture();
+    const db = { ...page, kind: "database", locked: true } as const;
+    const row: PageFrame = { ...page, id: "created", kind: "row", parentId: pageId, tree: null, pageType: "file" };
+    f.setFrames([db, { ...sidebar, hidden: [] }, space]);
+    const { engine, replica } = await f.open();
+    expect(await settle(engine)).toEqual({ phase: "idle" });
+    const props = JSON.stringify({ course: "History" });
+    const id = await engine.filePages.pick({ workspaceId, databaseId: pageId, props }, pick);
+    const opened: string[] = [];
+    engine.filePages.subscribe((key, page) => { if (key === id) opened.push(page); });
+    const requests: unknown[] = [];
+    f.transport.sendFilePage = async (_, key, fields) => {
+      requests.push({ key, fields });
+      f.setFrames([db, row, { ...sidebar, hidden: [] }, space]);
+      f.changes(async () => f.reply([{ type: "upsert", entry: row }]));
+      return { status: 201, notModified: false, data: { ...data, body: { ...data.body, actions: ["download"], attachmentId: "pdf" } } };
+    };
+    await settle(engine);
+    expect(requests).toEqual([{ key: id, fields: { title: "Chapter 1", databaseId: pageId, props } }]);
+    expect(opened).toEqual(["created"]);
+    expect(indexCatalog(await engine.readPageTree()).pages.get("created")).toMatchObject({ kind: "row", pageType: "file" });
+    expect(await replica.read("SELECT asset_id, verified FROM download_assets WHERE page_id = 'created'")).toEqual([{ asset_id: "pdf", verified: 1 }]);
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+  });
+
+  it("survives a restart after receiving a receipt but before refreshing the catalog", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await settle(engine);
+    await engine.filePages.pick({ workspaceId, parentId: null }, pick);
+    let sends = 0;
+    f.transport.sendFilePage = async () => {
+      sends++;
+      f.changes(async () => { throw new ConnectionError("offline"); });
+      return { status: 201, notModified: false, data };
+    };
+    expect(await settle(engine)).toMatchObject({ phase: "retry", reason: "offline" });
+    await replica.close();
+    f.changes();
+    const reopened = await f.open();
+    await reopened.engine.sync();
+    expect(sends).toBe(1);
+    expect((await reopened.engine.readPageTree()).fileCreates).toBeUndefined();
+  });
+
+  it("checks current capabilities before the first upload and preserves the queued PDF while disabled", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await settle(engine);
+    const id = await engine.filePages.pick({ workspaceId, parentId: null }, pick);
+    f.transport.fileCreationEnabled = async () => false;
+    f.transport.sendFilePage = async () => { throw new Error("Unexpected upload"); };
+    expect(await settle(engine)).toEqual({ phase: "idle" });
+    expect((await engine.readPageTree()).fileCreates?.[0]?.failure).toEqual({ message: "typedCreate.disabled", retry: true });
+    expect(await replica.read("SELECT id, sent_at FROM file_page_outbox")).toEqual([{ id, sent_at: null }]);
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+  });
+
+  it("holds a disk-full spool with Retry and preserves the unsent original", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const id = await engine.filePages.pick({ workspaceId, parentId: null }, pick);
+    const send = vi.fn(async () => { throw new ConnectionError("storage", { delivery: "unsent", serverCode: "pdf_disk_full" }); });
+    f.transport.sendFilePage = send;
+    await settle(engine);
+    f.advance(86400000);
+    await settle(engine);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await replica.read("SELECT id, attempts, sent_at, retry_at FROM file_page_outbox")).toEqual([{ id, attempts: 0, sent_at: null, retry_at: null }]);
+    expect((await engine.readPageTree()).fileCreates?.[0]?.failure).toEqual({ message: "mobileDownloads.freeSpace", retry: true });
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+  });
+
+  it("retries failed capability checks without using up the upload budget", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await settle(engine);
+    const id = await engine.filePages.pick({ workspaceId, parentId: null }, pick);
+    let checks = 0;
+    f.transport.fileCreationEnabled = async () => {
+      checks++;
+      if (checks <= 2) throw apiError(502, {});
+      return true;
+    };
+    const send = vi.fn(async () => { throw new ConnectionError("timeout"); });
+    f.transport.sendFilePage = send;
+    await settle(engine);
+    f.advance(60_000);
+    await settle(engine);
+    f.advance(60_000);
+    await settle(engine);
+    expect(checks).toBe(3);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await replica.read("SELECT id, attempts, failure FROM file_page_outbox")).toEqual([{ id, attempts: 1, failure: null }]);
+  });
+
+  it("keeps the original when a reset happens during the upload and the page is not in the new catalog", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const id = await engine.filePages.pick({ workspaceId, parentId: null }, pick);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    f.transport.sendFilePage = async () => {
+      started.resolve();
+      await release.promise;
+      return { status: 201, notModified: false, data };
+    };
+    await engine.sync();
+    await started.promise;
+    f.restore();
+    f.advance(60_000);
+    await engine.sync();
+    release.resolve();
+    await settle(engine);
+    await settle(engine);
+    expect((await engine.readPageTree()).fileCreates).toMatchObject([{ id, failure: { message: "mobilePageActions.unconfirmed" } }]);
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+  });
+
+  it("does not upload bytes after losing write access", async () => {
+    const f = await fixture();
+    const { engine } = await f.open();
+    await settle(engine);
+    await engine.filePages.pick({ workspaceId, parentId: pageId }, pick);
+    f.setFrames([{ ...page, role: "viewer" }, { ...sidebar, hidden: [] }, space]);
+    f.changes(async () => f.reply([{ type: "upsert", entry: { ...page, role: "viewer" } }]));
+    let sends = 0;
+    f.transport.sendFilePage = async () => { sends++; throw new Error("Unexpected upload"); };
+    await settle(engine);
+    expect(sends).toBe(0);
+    expect((await engine.readPageTree()).fileCreates?.[0]?.failure?.message).toBe("typedCreate.noAccess");
+  });
+
+  it("keeps a refused root upload for review and releases only the discarded copy", async () => {
+    const f = await fixture();
+    const { replica, engine } = await f.open();
+    await settle(engine);
+    const destination = { workspaceId, parentId: null };
+    expect(await engine.filePages.pick(destination, async () => null)).toBeUndefined();
+    const id = await engine.filePages.pick(destination, pick);
+    const attempts: unknown[] = [];
+    f.transport.sendFilePage = async (_, key, fields) => {
+      attempts.push({ key, fields });
+      throw apiError(503, { error: "pdf_validation_unavailable" });
+    };
+    await settle(engine);
+    await settle(engine);
+    expect((await engine.readPageTree()).fileCreates?.[0]?.failure).toEqual({ message: "error.filePageParserUnavailable", retry: true });
+    expect(attempts).toHaveLength(1);
+    await engine.filePages.review(id!, "retry");
+    await settle(engine);
+    const request = { key: id, fields: { workspaceId, title: "Chapter 1" } };
+    expect(attempts).toEqual([request, request]);
+    await engine.filePages.review(id!, "discard");
+    expect(await replica.originalPath(file.hash)).toBeNull();
+  });
+});
 
 describe("sync journal", () => {
   it("persists local projection and replays identical bytes after a lost reply and two reopens", async () => {

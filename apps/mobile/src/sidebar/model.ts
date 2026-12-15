@@ -1,3 +1,5 @@
+import { pendingFileRows } from "../file/sidebar";
+import { writableParent } from "../file/create";
 import { lifecycleMenu } from "../page-actions/model";
 import type { SearchLocator } from "../search/query";
 import { canReadShares } from "../sharing/model";
@@ -76,6 +78,8 @@ export function pageActions(options: {
   home?: boolean;
 }): RowAction[] {
   const { page, variant, editable, t } = options;
+  const canCreate = writableParent(page) && (page.kind === "database" ? options.creatable.includes("file") : options.creatable.length > 0);
+  const createTitle = t(page.kind === "database" ? "table.newRow" : "tree.addSubpage");
   if (options.sidebarCommands !== undefined) {
     const canEditTree = variant === "space" && editable;
     return [
@@ -92,7 +96,7 @@ export function pageActions(options: {
         imports: options.imports,
       }),
       ...(canReadShares(page.role) ? [{ id: "share", title: t("share.button"), group: 2 }] : []),
-      ...(canEditTree && options.commands && hasDocumentBody(page) && options.creatable.length ? [{ id: "new", title: t("tree.addSubpage"), group: 2 }] : []),
+      ...(canEditTree && options.commands && canCreate ? [{ id: "new", title: createTitle, group: 2 }] : []),
     ];
   }
   const unavailable = t("mobileSidebar.commandUnavailable");
@@ -106,8 +110,8 @@ export function pageActions(options: {
     { id: "rename", title: t("common.rename"), reason: noCommands, group: 1 },
     { id: "move", title: t("page.moveTo"), reason: notOrganizable, group: 1 },
   );
-  if (hasDocumentBody(page) && options.creatable.length) {
-    actions.push({ id: "new", title: t("tree.addSubpage"), reason: noCommands, group: 1 });
+  if (canCreate) {
+    actions.push({ id: "new", title: createTitle, reason: noCommands, group: 1 });
   }
   return actions;
 }
@@ -150,6 +154,8 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
       actions: [],
       ...row,
     });
+
+  const { appendFiles, hasFiles } = pendingFileRows(tree, t, append);
 
   function destination(id: string, title: string, symbol: string, kind: RowKind = "destination") {
     append({ id, title, symbol, kind, actions: kind === "tool" ? [] : navigationActions(t), target: { type: "destination", id } });
@@ -229,8 +235,11 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     add(roots, 0, sectionId);
     while (pending.length) {
       const { node, depth, parent, earlier, later } = pending.pop()!;
-      const id = appendPage(node.page, variant, depth, node.children.length > 0, parent, editable, { earlier, later });
-      if (open.has(id)) add(node.children, depth + 1, id);
+      const id = appendPage(node.page, variant, depth, node.children.length > 0 || hasFiles("page:" + node.page.id), parent, editable, { earlier, later });
+      if (open.has(id)) {
+        appendFiles(id, depth + 1);
+        add(node.children, depth + 1, id);
+      }
     }
   }
 
@@ -256,6 +265,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
   }
   if (options.timer && !guest && !hidden.has("plugin:timer")) destination("timer", t("mobileTimer.timer"), "timer", "tool");
   const bodyStart = rows.length;
+  appendFiles(undefined, 0);
   if (tree.favorites.length && !hidden.has("favorites") && section("favorites", t("favorites.title"), "star")) {
     for (const [index, page] of tree.favorites.entries()) {
       const earlier = index > 0 && favoriteIds.length <= MOBILE_COMMAND_REORDER_IDS_MAX;
@@ -273,8 +283,9 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     actions.push(...(options.importActions?.spaces.get(space.id) ?? []));
     if (!section(id, space.name, space.kind === "personal" ? "person" : "person.2", { icon: space.icon, actions, workspaceId: space.id, drop: editable }))
       continue;
+    appendFiles(id, 0);
     if (roots.length) forest(roots, "space", id, editable);
-    else append({ id: id + ":empty", kind: "empty", title: t("tree.empty"), parentRow: id });
+    else if (!hasFiles(id)) append({ id: id + ":empty", kind: "empty", title: t("tree.empty"), parentRow: id });
   }
   if (tree.shared.length && !hidden.has("shared") && section("shared", t("sidebar.shared"), "person.2")) forest(tree.shared, "shared", "shared", false);
   const footerStart = rows.length;

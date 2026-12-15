@@ -277,7 +277,7 @@ function webRows({ spaces, shared, favorites, hidden, expanded, collapsed }) {
       ];
       if (editable) {
         actions.push(["rename", 1], ["move", 1]);
-        if (hasDocumentBody(page)) actions.push(["new", 1]);
+        if (hasDocumentBody(page) || page.kind === "database") actions.push(["new", 1]);
       }
       result.push({ id: page.id, row, depth, actions });
       if (expanded.has(row)) walk(children, editable, depth + 1);

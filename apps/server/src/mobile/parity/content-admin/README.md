@@ -24,6 +24,7 @@ Discovery advertises `operations.contentAdmin.history`, `templates`, `import` an
 | GET /api/workspaces/:id/export | Same | Space member and viewer of each result | Online | Document, File, Notebook, Whiteboard | — |
 | GET /api/databases/:id/export | Same | Database viewer and viewer of each result | Online | Database properties and rows | A linked view with an unreadable owner page returns 404 on a device. The browser exports the view. |
 | POST /api/databases/:id/import | Same | Unlocked database editor | Online | Document rows | — |
+| POST /api/file-pages | Same | Destination editor or space owner | Queued | File | Replays with the original creation key and PDF. |
 | GET /api/import/files | Same | Member or administrator, own job | Online | Document, File | — |
 | POST /api/import/files | Same | Member or administrator with an editable destination | Online | Document, File | — |
 | POST /api/import/files/:id/undo | Same | Member or administrator, own job | Online | Document, File | After the destination grant drops to viewer, the device gets 404. The browser can still undo the owned job. |

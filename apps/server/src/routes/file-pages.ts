@@ -3,6 +3,8 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { filePageInput, t, type FilePageInput } from "@nibloft/shared";
+import { recheckMobileAccess } from "../mobile/access.js";
+import { recordVisit } from "../home.js";
 import { audit } from "../audit.js";
 import { linkChildPage } from "../collab.js";
 import { fromAutomation, queueRowCreation } from "../automations.js";
@@ -115,10 +117,12 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
         sha256,
         size,
       });
+      if (req.mobilePrincipal) recheckMobileAccess(db, req);
       const replay = findCreation(db, receipt);
       if (replay) {
         req.creationReplay = true;
         const page = readablePageDetail(db, user.id, replay.id);
+        if (req.mobilePrincipal && page.kind === "row") recordVisit(db, user.id, page.id);
         return { page, body: await readFileBody(db, config.dataDir, page, page.role) };
       }
 
@@ -132,6 +136,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
       assertConnected();
       const { page, created } = db.transaction(
         (tx) => {
+          if (req.mobilePrincipal) recheckMobileAccess(tx, req);
           const previous = findCreation(tx, receipt);
           if (previous) return { page: previous, created: false };
           let page;
@@ -158,6 +163,8 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
       }
       reply.code(created ? 201 : 200);
       const detail = readablePageDetail(db, user.id, page.id);
+      // The iPad opens the result in its reader. Row leaves enter the device catalog through recent visits.
+      if (req.mobilePrincipal && page.kind === "row") recordVisit(db, user.id, page.id);
       return { page: detail, body: await readFileBody(db, config.dataDir, page, detail.role) };
     } finally {
       reply.raw.off("close", onClose);

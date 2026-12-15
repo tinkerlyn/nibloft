@@ -13,6 +13,8 @@ import { fileStore, uploadsDir } from "../src/files.js";
 import { purgeCreationKeys } from "../src/page-creation.js";
 import { insertFilePageRecord } from "../src/file-pages.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { snapshot, pull } from "./fixtures/mobile-changes.js";
+import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 import { fakeS3Env, startFakeS3 } from "./s3-fake.js";
 
 const pdf = await fs.readFile(new URL("fixtures/rent.pdf", import.meta.url));
@@ -110,6 +112,28 @@ afterEach(async () => {
 
 describe("File page HTTP creation", () => {
   beforeEach(() => setup());
+
+  it.skipIf(!hasPdfInfo)("accepts an iPad device bearer and replays an ordinary File key", async () => {
+    const client = new Client(app);
+    const auth = bearer((await signInDevice(client, admin)).access_token);
+    const fields = { workspaceId: workspace, parentId: await admin.createPage(workspace, "Notes") };
+    const send = () => upload("ipad-file", fields, pdf, client, auth);
+    const created = ok(await send(), 201);
+    expect(created.page).toMatchObject({ ...fields, pageType: "file" });
+    expect(ok(await send())).toMatchObject({ page: { id: created.page.id }, body: created.body });
+    problem(await upload("changed", { workspaceId: workspace, parentId: created.page.id }, pdf, client, auth), 409, "page_type_leaf");
+  });
+
+  it.skipIf(!hasPdfInfo)("includes a new iPad File row in the reader's catalog", async () => {
+    const client = new Client(app);
+    const auth = bearer((await signInDevice(client, admin)).access_token);
+    const databaseId = await database("Papers");
+    const catalog = await snapshot(client, auth);
+    const { page } = ok(await upload("ipad-row", { databaseId }, pdf, client, auth), 201);
+    expect(page).toMatchObject({ kind: "row", parentId: databaseId, pageType: "file" });
+    const updated = await pull(client, auth, catalog, () => 10);
+    expect(updated.entries).toContainEqual(expect.objectContaining({ type: "page", id: page.id, kind: "row", pageType: "file" }));
+  });
 
   it.skipIf(!hasPdfInfo)("leaves the parent Document without a link when asked", async () => {
     const parentId = await admin.createPage(workspace, "Lectures");
@@ -236,7 +260,7 @@ describe("File page HTTP creation", () => {
     expect(first.page.id).not.toBe(made.page.id);
   });
 
-  it.skipIf(!hasPdfInfo).each(["trash", "switch", "grant", "commit"])("rolls back after a mid-upload %s failure", async (failure) => {
+  it.skipIf(!hasPdfInfo).each(["trash", "switch", "grant", "commit", "device"])("rolls back after a mid-upload %s failure", async (failure) => {
     const parentId = await admin.createPage(workspace, "Upload here");
     const actor = failure === "grant" ? await member() : admin;
     const actorId = await actor.id();
@@ -251,12 +275,18 @@ describe("File page HTTP creation", () => {
       await resume.promise;
       return size;
     });
-    const sending = upload("staged", { workspaceId: workspace, parentId }, pdf, actor);
+    const client = new Client(app);
+    const auth = failure === "device" ? bearer((await signInDevice(client, admin)).access_token) : undefined;
+    const sending = upload("staged", { workspaceId: workspace, parentId }, pdf, auth ? client : actor, auth);
     const id = await staged.promise;
     try {
       expect(await clean()).toEqual([id]);
       expect(await store.size(id)).toBe(pdf.length);
       noCreation();
+      if (auth) {
+        const session = ok(await client.request("GET", PATH + "/current", undefined, auth)).session;
+        expect((await admin.delete(PATH + "/" + session.id)).statusCode).toBe(204);
+      }
       if (failure === "trash") ok(await admin.delete(pagePath(parentId)));
       if (failure === "switch") ok(await admin.put("/api/admin/settings", { pageTypes: { file: false } }));
       if (failure === "grant") ok(await admin.delete(`${pagePath(parentId)}/shares/${actorId}`));
@@ -268,6 +298,7 @@ describe("File page HTTP creation", () => {
     }
     const result = await sending;
     if (failure === "switch") problem(result, 409, "page_type_disabled");
+    else if (failure === "device") problem(result, 401, "session_revoked");
     else if (failure === "commit") problem(result, 500, "internal");
     else problem(result, 404, "not_found");
     noCreation();

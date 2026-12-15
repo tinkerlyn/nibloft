@@ -44,7 +44,7 @@ export function paletteSupport(support: PaletteSupport) {
     if (action.id === "page:move") return support.move;
     if (action.id === "page:copy-link") return true;
     if (action.id.startsWith("page.new") || action.id.startsWith("page:subpage")) {
-      return support.editable && support.creatable.includes(action.type ?? "document") && action.type !== "file";
+      return support.editable && support.creatable.includes(action.type ?? "document");
     }
     if (action.id.startsWith("theme:")) return support.theme;
     if (action.id.startsWith("language:")) return support.language;

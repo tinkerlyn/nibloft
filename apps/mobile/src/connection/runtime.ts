@@ -115,9 +115,11 @@ const assetTransport: AssetTransport = async (request) => {
   if (asset.kind === "backup") {
     return nativeRequest<WireResponse>(request, (id) => connectionKeychain.requestBackup(id, url, headers, asset.archiveId, timeoutMs));
   }
-  if (asset.kind === "cover") {
+  if (asset.kind === "cover" || asset.kind === "filePage") {
     const file = { ...asset.upload, size: String(asset.upload.size) };
-    const prepared = await connectionKeychain.prepareCoverMultipart(file);
+    const prepared = asset.kind === "filePage"
+      ? await connectionKeychain.prepareFilePage(file, asset.fields)
+      : await connectionKeychain.prepareCoverMultipart(file);
     if ("error" in prepared) {
       throw new ConnectionError("storage", { delivery: "unsent", serverCode: prepared.error });
     }

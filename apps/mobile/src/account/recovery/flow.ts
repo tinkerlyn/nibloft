@@ -1,5 +1,6 @@
 import { captureFromRow, readCaptures } from "../../capture/queue";
 import { isReauthentication, type AccountRecoveryReason } from "../../connection/types";
+import type { FileIntent } from "../../file/create";
 import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type Replica } from "../../storage";
 import type { ReplicaManager } from "../../storage/manager";
 import { base64url, readCatalogState } from "../../sync/catalog";
@@ -37,6 +38,31 @@ function coverAttachmentExport(rows: readonly CoverExportRow[], paths: ReadonlyM
     const name = extension && /^[a-f0-9]{64}$/.test(hash) ? `Cover-${hash}.${extension}` : undefined;
     if (path && name) files.set(hash, { name, path });
     return { commandId: command_id, hash, filename, size, contentType: content_type, separateFile: path && name ? name : null };
+  });
+  return { metadata, files: [...files.values()] };
+}
+
+function fileIntents(rows: readonly { intent?: unknown }[]) {
+  return rows.flatMap(({ intent }) => {
+    if (typeof intent !== "string") return [];
+    try {
+      const { title, destination, file } = JSON.parse(intent) as FileIntent;
+      if (typeof title !== "string" || !destination || file?.contentType !== "application/pdf" || !/^[a-f0-9]{64}$/.test(file.hash)) return [];
+      return [{ title, destination, file }];
+    } catch {
+      // A damaged record in quarantine must not prevent sharing other readable work.
+      return [];
+    }
+  });
+}
+
+function pdfAttachmentExport(intents: readonly FileIntent[], paths: ReadonlyMap<string, string>) {
+  const files = new Map<string, RecoveryFile>();
+  const metadata = intents.map(({ title, destination, file }) => {
+    const path = paths.get(file.hash);
+    const name = `File-${file.hash}.pdf`;
+    if (path) files.set(file.hash, { name, path });
+    return { title, destination, file, separateFile: path ? name : null };
   });
   return { metadata, files: [...files.values()] };
 }
@@ -202,16 +228,18 @@ export class AccountRecovery {
   private async sharePendingWork(share: ShareRecovery, summary: (count: number) => string, includeUpdatesInCount = false) {
     let data;
     let coverExport: ReturnType<typeof coverAttachmentExport>;
+    let pdfExport: ReturnType<typeof pdfAttachmentExport>;
     let canPurge = false;
     try {
       const replica = await this.manager.open(this.identity);
       data = await readPendingWork(replica, true);
       const paths = new Map<string, string>();
-      for (const { hash } of data.coverDrafts) {
+      for (const { hash } of [...data.coverDrafts, ...data.filePages.map(({ file }) => file)]) {
         const path = await replica.originalPath(hash);
         if (path) paths.set(hash, path);
       }
       coverExport = coverAttachmentExport(data.coverDrafts, paths);
+      pdfExport = pdfAttachmentExport(data.filePages, paths);
       // The manager also recognizes authored staging files and future features.
       // Keep that work until explicit confirmation if we cannot include it.
       canPurge =
@@ -233,10 +261,12 @@ export class AccountRecovery {
           ? [row as CoverExportRow]
           : [],
       );
-      const covers = coverAttachmentExport(coverDrafts, new Map(recovered.authoredOriginals.map(({ hash, path }) => [hash, path])));
+      const paths = new Map(recovered.authoredOriginals.map(({ hash, path }) => [hash, path]));
+      const covers = coverAttachmentExport(coverDrafts, paths);
+      const pdfs = pdfAttachmentExport(fileIntents(recovered.featureWork.R03?.file_page_outbox?.rows ?? []), paths);
       const updates = [...recovered.documentUpdates, ...(recovered.featureWork.R02?.sync_detached_updates?.rows ?? [])];
       const shared = await share(
-        formatExport(summary(rows.length + captures.length + (includeUpdatesInCount ? updates.length : 0)), {
+        formatExport(summary(rows.length + captures.length + pdfs.metadata.length + (includeUpdatesInCount ? updates.length : 0)), {
           commands: rows.flatMap(({ command, effect, reason }) =>
             typeof command === "string"
               ? [
@@ -261,9 +291,10 @@ export class AccountRecovery {
           ),
           ...(captures.length && { captures }),
           ...(covers.metadata.length && { coverDrafts: covers.metadata }),
+          ...(pdfs.metadata.length && { filePages: pdfs.metadata }),
           unreadable: recovered.unreadable,
         }),
-        covers.files,
+        [...covers.files, ...pdfs.files],
       );
       return { shared, canPurge: false };
     }
@@ -275,19 +306,20 @@ export class AccountRecovery {
     }));
     const { captures } = data;
     const shared = await share(
-      formatExport(summary(commands.length + captures.length + (includeUpdatesInCount ? documentUpdates.length : 0)), {
+      formatExport(summary(commands.length + captures.length + pdfExport.metadata.length + (includeUpdatesInCount ? documentUpdates.length : 0)), {
         commands,
         documentUpdates,
         ...(captures.length && { captures }),
         ...(coverExport.metadata.length && { coverDrafts: coverExport.metadata }),
+        ...(pdfExport.metadata.length && { filePages: pdfExport.metadata }),
       }),
-      coverExport.files,
+      [...coverExport.files, ...pdfExport.files],
     );
     return { shared, canPurge };
   }
 }
 
-function readPendingWork(replica: Replica, includeCoverFiles = false) {
+function readPendingWork(replica: Replica, includeFiles = false) {
   return replica.readSnapshot(function* (tx) {
     const entries = (yield* readOutbox(tx, true)).filter(
       (entry) => entry.reason !== "conflicted" || entry.command.type === "page.setCover" || entry.command.type === "page.setIcon",
@@ -297,10 +329,11 @@ function readPendingWork(replica: Replica, includeCoverFiles = false) {
        UNION SELECT page_id, operation_id, bytes FROM sync_detached_updates`,
     );
     const [assets] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM replica_blob_holds WHERE reason = 'pending_upload'");
-    const coverDrafts = includeCoverFiles
+    const coverDrafts = includeFiles
       ? yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL")
       : [];
-    return { entries, updates, captures: yield* readCaptures(tx), pendingUploads: assets!.count, coverDrafts };
+    const filePages = includeFiles ? fileIntents(yield* tx.all<{ intent: string }>("SELECT intent FROM file_page_outbox ORDER BY sequence")) : [];
+    return { entries, updates, captures: yield* readCaptures(tx), pendingUploads: assets!.count, coverDrafts, filePages };
   });
 }
 

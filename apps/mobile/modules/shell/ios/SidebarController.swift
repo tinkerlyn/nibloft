@@ -267,7 +267,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     add.accessibilityIdentifier = row.id + ":new"
     add.accessibilityLabel = create.map { "\($0.title), \(row.title)" }
     add.menu = config.createTypes.isEmpty ? nil : create.map { command in
-      UIMenu(children: config.createTypes.map { type in
+      UIMenu(children: config.createTypes.filter { row.pageType != "database" || $0 == "file" }.map { type in
         let image = config.labels["symbol:" + type].flatMap { UIImage(systemName: $0) }
         return UIAction(title: config.labels[type] ?? type, image: image) { _ in callback(command.id, type) }
       })

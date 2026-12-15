@@ -1,3 +1,4 @@
+import { rowDefaults } from "./defaults";
 import { FormControls } from "../forms/admin/FormControls";
 import { canConfigureForms } from "../forms/admin/projection";
 import { ViewControls } from "./view-config/ViewControls";
@@ -33,6 +34,7 @@ export type DatabasePageProps = {
   weekStartsOn: 0 | 1;
   viewCommands?: boolean;
   creatable?: readonly string[];
+  createFile?: (props?: string) => void;
   viewId?: string;
   selectView: (id?: string) => void;
   openRow: (id: string) => void;
@@ -56,6 +58,7 @@ function DatabaseView({
   weekStartsOn,
   viewCommands,
   creatable = [],
+  createFile,
   viewId,
   selectView,
   openRow,
@@ -250,19 +253,38 @@ function DatabaseView({
         {canEditForms && model && (
           <FormControls model={model} selection={selection} newId={nativePageId} send={send} open={panel === "forms"} onClose={closePanel} />
         )}
-        <Pressable
-          accessibilityRole="button"
-          disabled={!!createDisabled}
-          accessibilityState={{ disabled: !!createDisabled }}
-          accessibilityHint={createDisabled && t(createDisabled)}
-          accessibilityLabel={t("table.newRow")}
-          style={styles.button}
-          onPress={() => {
-            void actions.create().catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-          }}
-        >
-          <Text style={createDisabled ? secondary : accent}>{"+ " + t("table.newRow")}</Text>
-        </Pressable>
+        {createFile && !createDisabled ? (
+          <NativeMenuButton
+            accessibilityLabel={t("table.newRow")}
+            label={t("table.newRow")}
+            title={t("table.newRow")}
+            symbol="plus"
+            color={colors.tint[scheme]}
+            style={styles.viewsButton}
+            menu={JSON.stringify([
+              { id: "default", title: t("table.newRow"), symbol: "plus" },
+              { id: "file", title: t("typedCreate.file"), symbol: "doc.richtext" },
+            ])}
+            onMenuAction={({ nativeEvent }) => {
+              if (nativeEvent.id === "file") createFile(JSON.stringify(rowDefaults(info, identity.userId, weekStartsOn, undefined, plugins).values));
+              else void actions.create().catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+            }}
+          />
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            disabled={!!createDisabled}
+            accessibilityState={{ disabled: !!createDisabled }}
+            accessibilityHint={createDisabled && t(createDisabled)}
+            accessibilityLabel={t("table.newRow")}
+            style={styles.button}
+            onPress={() => {
+              void actions.create().catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+            }}
+          >
+            <Text style={createDisabled ? secondary : accent}>{"+ " + t("table.newRow")}</Text>
+          </Pressable>
+        )}
         {/* View settings, Add a view, Properties and Forms share one menu (DB-6). */}
         {moreMenu !== "[]" && (
           <NativeMenuButton

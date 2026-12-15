@@ -77,6 +77,7 @@ export class ConnectionError extends Error {
     readonly details: {
       status?: number;
       importLimitMessage?: string;
+      maxBytes?: number;
       target?: string;
       instanceId?: string;
       retryAfterMs?: number;
@@ -122,7 +123,7 @@ const apiCodes: Record<string, ConnectionErrorCode> = {
 };
 
 export function apiError(status: number, body: unknown, retryAfterMs?: number, oauth = false): ConnectionError {
-  const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter, message, spaces } = record(body);
+  const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter, message, spaces, maxBytes } = record(body);
   const actionClass = status === 403 && error === "step_up_required" ? mobileStepUpActionClass.safeParse(requestedClass).data : undefined;
   const sharingConflict = status === 409 && error === "sharing_role_conflict" ? mobileSharingConflictSchema.safeParse(body).data : undefined;
   const { currentRole } = record(body);
@@ -142,6 +143,7 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
   return new ConnectionError(knownForStatus ?? fallback, {
     status,
     ...(status === 413 && (error === "too_large" || error === "file_too_large") && { importLimitMessage: displayText(message, 512) }),
+    ...(status === 413 && Number.isSafeInteger(maxBytes) && typeof maxBytes === "number" && maxBytes > 0 && { maxBytes }),
     ...(actionClass && { actionClass }),
     ...(sharingConflict && { currentSharingRole: sharingConflict.currentRole }),
     ...(status === 409 && error === "sharing_role_conflict" && { currentWorkspaceRole: currentRole === null ? null : workspaceConflict }),

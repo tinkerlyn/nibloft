@@ -1,3 +1,5 @@
+import type { PendingFile } from "../file/create";
+import { pendingFiles } from "../file/queue";
 import { isPageActionCommand, isSidebarCommand } from "../page-actions/commands";
 import { projectPageActions } from "../page-actions/projection";
 import { compareMobileCatalogSiblings, type MobileCatalogEntry, type MobileCatalogTrashedPage, type MobileCommandTarget } from "../reuse/contracts";
@@ -16,6 +18,7 @@ export type PageTree = {
   recentVisits?: Record<string, string>;
   trashScope?: string;
   catalogStamp?: string;
+  fileCreates?: PendingFile[];
   pendingRowCopies?: { id: string; databaseId: string; title: string }[];
   cancellableTrash?: string[];
   deletingTrash?: MobileCatalogTrashedPage[];
@@ -208,25 +211,27 @@ function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, comma
 
 export async function readSidebarSnapshot(replica: Replica, frozen = false): Promise<{ catalogReady: boolean; tree: PageTree }> {
   if (frozen) return { catalogReady: false, tree: tree([], new Map()) };
-  const { catalogReady, frames, commands, catalogStamp, trashScope } = await replica.readSnapshot(function* (tx) {
+  const { catalogReady, frames, commands, catalogStamp, trashScope, fileCreates } = await replica.readSnapshot(function* (tx) {
     const catalog = yield* readCatalogState(tx);
     const recovery = yield* tx.all("SELECT 1 FROM sync_recovery");
     if (recovery.length || !catalog || replica.restoredFromBackup) return { catalogReady: false, frames: [], commands: [] };
     const frames = yield* readFrames(tx);
     const commands = yield* readOutbox(tx);
+    const fileCreates = yield* pendingFiles(tx);
     if (!catalog.reset) {
       const trashScope = frames.some((frame) => frame.type === "sidebar" && frame.trash)
         ? JSON.stringify([catalog.session, catalog.watermark.incarnation])
         : undefined;
-      return { catalogReady: true, frames, commands, trashScope, catalogStamp: trashScope && catalog.watermark.seq };
+      return { catalogReady: true, frames, commands, fileCreates, trashScope, catalogStamp: trashScope && catalog.watermark.seq };
     }
     return {
       catalogReady: true,
+      fileCreates,
       frames: frames.map((frame) => (frame.type === "sidebar" ? { ...frame, trash: undefined } : frame)),
       commands: commands.filter(({ command }) => !isSidebarCommand(command) && !isPageActionCommand(command)),
     };
   });
-  return { catalogReady, tree: { ...tree(frames, overlay(frames, commands), commands), ...(trashScope && { trashScope, catalogStamp }) } };
+  return { catalogReady, tree: { ...tree(frames, overlay(frames, commands), commands), ...(fileCreates?.length && { fileCreates }), ...(trashScope && { trashScope, catalogStamp }) } };
 }
 
 export async function readLocalFields(replica: Replica, target: string): Promise<Fields> {

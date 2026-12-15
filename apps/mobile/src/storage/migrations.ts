@@ -1,3 +1,4 @@
+import { fileCreateMigration, fileRetryMigration } from "../file/migration";
 import { coverDraftMigration, preloadBudgetMigration } from "../page-actions/migration";
 import { discoveryMigration, libraryDeviceMigration } from "../library/migration";
 import { captureMigration } from "../capture/migration";
@@ -74,6 +75,8 @@ export const replicaMigrations: readonly Migration[] = [
   coverDraftMigration,
   surfaceInkMigration,
   fileInkMigration,
+  fileCreateMigration,
+  fileRetryMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

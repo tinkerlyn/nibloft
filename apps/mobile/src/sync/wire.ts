@@ -46,6 +46,13 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
   }
 
   return {
+    async fileCreationEnabled(session, signal) {
+      const result = await pinned(session).request("/api/capabilities", { signal });
+      const types = record(record(result.notModified ? undefined : result.data).pageTypes).creatable;
+      if (!Array.isArray(types)) throw new ConnectionError("malformed");
+      return types.includes("file");
+    },
+    sendFilePage: (session, id, fields, file, signal) => pinned(session).postFilePage(id, fields, file, signal),
     libraryMetadata: () => operations()?.catalog?.libraryMetadata === true,
     libraryLinks: {
       supported: () => operations()?.library?.pageLinks === true,

@@ -9,6 +9,9 @@ import { confirmBlobUpload, holdBlob, releaseBlobHold, releaseBlobOwner } from "
 import { putCursor, resetStream } from "../../src/storage/base/cursors";
 import { putSearchEntry } from "../../src/storage/base/search";
 import type { Binding, ReplicaFiles, Row, SqlDriver } from "../../src/storage/driver";
+import { pendingFileWork } from "../../src/file/queue";
+import { hasPendingRows } from "../../src/storage/recovery";
+import { pendingSyncWork } from "../../src/sync/outbox";
 import { ReplicaError } from "../../src/storage/errors";
 import { accountLayout, child } from "../../src/storage/layout";
 import { ReplicaManager } from "../../src/storage/manager";
@@ -310,6 +313,29 @@ describe("migrations", () => {
     expect(await code(new ReplicaManager(nodeSql, files, reformatted).open(identity))).toBe("migration");
   });
 
+  test("a missing File table on a pre-203 image cannot hide queued commands or detached edits", async () => {
+    const { files } = await fixture();
+    const prefix = replicaMigrations.slice(0, replicaMigrations.findIndex(({ id }) => id === 203));
+    const old = await new ReplicaManager(nodeSql, files, prefix).open(identity);
+    const directory = old.accountDirectory;
+    await old.close();
+    const image = await nodeSql.open(directory);
+    const checks = [pendingFileWork, pendingSyncWork];
+    try {
+      expect(await hasPendingRows(image, checks, true)).toBe(false);
+      await image.run("INSERT INTO sync_outbox(id, command, effect, generation, session, state) VALUES ('c', '{}', '{}', 'g', 's', 'queued')");
+      expect(await hasPendingRows(image, checks, true)).toBe(true);
+      await image.run("DELETE FROM sync_outbox");
+      await image.run("INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES ('p', 'o', x'01')");
+      expect(await hasPendingRows(image, checks, true)).toBe(true);
+    } finally {
+      await image.close();
+    }
+    const current = new ReplicaManager(nodeSql, files);
+    for (const check of checks) current.registerUnsentWork(check);
+    expect(await code(current.delete(identity))).toBe("pending-work");
+  });
+
   test("released migrations match the committed checksums exactly", () => {
     const signatures = replicaMigrations.map(({ id, owner, statements }) => ({
       id,
@@ -345,6 +371,8 @@ describe("migrations", () => {
       { id: 202, owner: "R03", checksum: "7c1c06139809b1d3c994d82da6b8695824743d904845dc62492c52f3d204c57c" },
       { id: 700, owner: "Surface", checksum: "a60fb40c12c027889b197d16124ee566afc61ec0d28d753624f1afe6a81b0c5c" },
       { id: 1400, owner: "Annotations", checksum: "c4da323a7fe9f8e3c22e13969b356c9e17b5b59f910b893c8a1f0d1fa3a79c1a" },
+      { id: 203, owner: "R03", checksum: "6a05105ed3035fae7d65534f37bb278fae04b9ec88838f4c25883750fb3ae2f8" },
+      { id: 204, owner: "R03", checksum: "5d620ca10d7cf90efcd6134d4e51980e3ddc81a84cc82629f03357c92440aa0d" },
     ]);
   });
 
