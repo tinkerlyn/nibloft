@@ -1,10 +1,12 @@
 import { expect, it } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
+import { DatabaseReplica } from "../../../src/database/model/replica";
+import { fakeProjection, row, selection } from "../../database/fixture";
 import { loadDocument } from "../../../src/document/read/load";
 import { imageAttachments } from "../../../src/document/read/model";
 import { readerState } from "../../../src/document/read/state";
 import type { BodyDownloader } from "../../../src/downloads/wire";
-import { catalog, fixture, hash, page, space } from "../../downloads/fixtures";
+import { catalog, fixture, generation, hash, page, space } from "../../downloads/fixtures";
 import { documentBytes, ids } from "./fixture";
 
 const image = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
@@ -115,4 +117,58 @@ it("chooses what to show before a copy exists", () => {
   expect(readerState({ ...none, readiness: { status: "not_downloaded" }, automatic: true })).toBe("loading");
   expect(readerState({ ...none, readiness: { status: "not_downloaded" }, automatic: false })).toBe("keep-offline");
   expect(readerState({ ...none, readiness: { status: "incomplete", reason: "body_unavailable" }, automatic: true })).toBe("otherwise");
+});
+
+it.each([true, false])("reopens a row outside the catalog with only a child database offline (automatic downloads: %s)", async (automatic) => {
+  const root = makeTestTempDir("nibloft-row-read-");
+  const bytes = documentBytes({ type: "doc", content: [{ type: "databaseBlock", attrs: { pageId: ids.database } }] });
+  const document: BodyDownloader = {
+    kind: "document",
+    fetch: async () => ({ version: "1", bytes, dependencies: [], requiredAssets: [ids.attachment] }),
+    verify: () => true,
+    bytes: (body) => body.bytes.length,
+  };
+  const f = await fixture(root, {
+    wire: {
+      bodies: new Map([["document", document]]),
+      manifest: async () => [{ id: ids.attachment, hash: hash(image), size: image.length, reason: null }],
+      chunk: async () => ({ bytes: image, restart: false }),
+    },
+  });
+  try {
+    await catalog(f.replica, [space(), { ...page(selection.databaseId), kind: "database" }, { ...page(ids.database), kind: "database" }]);
+    const source = fakeProjection([
+      { type: "schema", databaseId: selection.databaseId, properties: [], role: "viewer" },
+      row("entry", null, {}),
+      row("unopened", "entry", {}),
+    ]);
+    source.generation(generation);
+    const database = new DatabaseReplica(f.replica, { ...source.transport, session: async () => "session" });
+    await database.follow(selection);
+    expect(await database.refresh(selection)).toBe("current");
+    await f.queue.settings({ automatic, wifiOnly: true, budget: null });
+    await f.queue.recordOpen("entry");
+    if (!automatic) {
+      await f.queue.settled();
+      expect(await loadDocument(f.queue, "entry")).toBeNull();
+      await f.queue.pin({ kind: "page", id: "entry" }, true);
+    }
+    await f.queue.settled();
+    expect(f.queue.getSnapshot().pages.get("entry")?.readiness.status).toBe("ready");
+    expect(f.queue.getSnapshot().pages.has("unopened")).toBe(false);
+
+    f.network("offline");
+    expect((await loadDocument(f.queue, "entry"))?.blocks).toMatchObject([{ kind: "fallback", type: "database", pageId: ids.database }]);
+    expect(await f.queue.readAsset("entry", ids.attachment)).toBeTruthy();
+
+    // Losing the projection fences both reads immediately, even before eviction.
+    await database.unfollow(selection);
+    expect(await loadDocument(f.queue, "entry")).toBeNull();
+    expect(await f.queue.readAsset("entry", ids.attachment)).toBeNull();
+    await f.queue.settled();
+    expect(f.queue.getSnapshot().pages.has("entry")).toBe(false);
+  } finally {
+    await f.close();
+    await removeTestTempDir(root);
+  }
 });

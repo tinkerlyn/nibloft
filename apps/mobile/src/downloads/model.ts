@@ -16,8 +16,9 @@ export type Readiness =
   | { status: "downloading"; bytes: number; total: number }
   | { status: "incomplete"; reason: Reason };
 
+export type DownloadFrame = Pick<PageFrame, "id" | "kind" | "pageType" | "title" | "workspaceId">;
 export type BodyKind = "document" | "file" | "database" | "notebook" | "whiteboard" | "unsupported";
-export const bodyKind = (page: PageFrame): BodyKind => {
+export const bodyKind = (page: DownloadFrame): BodyKind => {
   if (page.kind === "database") return "database";
   const kind = page.pageType ?? "document";
   return kind === "document" || kind === "file" || kind === "notebook" || kind === "whiteboard" ? kind : "unsupported";
@@ -62,7 +63,7 @@ export type DownloadPage = {
 
 export type PlanningInput = {
   now: number;
-  catalog: ReadonlyMap<string, PageFrame>;
+  catalog: ReadonlyMap<string, DownloadFrame>;
   pins: readonly Selection[];
   visits: ReadonlyMap<string, Visit>;
   stored: ReadonlyMap<string, DownloadPage>;
@@ -72,7 +73,9 @@ export type PlanningInput = {
   dormantExpiry?: number;
 };
 export type FetchJob =
-  { kind: "body"; page: PageFrame; kindOfBody: BodyKind } | { kind: "manifest"; page: PageFrame } | { kind: "asset"; page: PageFrame; asset: DownloadAsset };
+  | { kind: "body"; page: DownloadFrame; kindOfBody: BodyKind }
+  | { kind: "manifest"; page: DownloadFrame }
+  | { kind: "asset"; page: DownloadFrame; asset: DownloadAsset };
 
 export function planDownloads({ catalog, pins, visits, stored, dirty, now, automatic, generation, dormantExpiry }: PlanningInput) {
   const pinnedPages = new Set(pins.filter(({ kind }) => kind === "page").map(({ id }) => id));
@@ -155,7 +158,7 @@ export type DownloadView = {
   spaces: ReadonlyMap<string, Totals>;
   account: Totals;
   pins: readonly Selection[];
-  catalog: ReadonlyMap<string, PageFrame>;
+  catalog: ReadonlyMap<string, DownloadFrame>;
   catalogSpaces: ReadonlyMap<string, SpaceFrame>;
   settings: Settings;
   budget: number;

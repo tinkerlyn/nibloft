@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import type { CellValue } from "../reuse/database";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
@@ -8,7 +8,8 @@ import { AdvancedCellContext } from "./cells/advanced/context";
 import { scopedCellReason } from "./cells/advanced/registry";
 import { Cell, CellEditor, type CellEditorHandle } from "./cells";
 import { cellFormat, cellValue, cellWriteReason, writeReason } from "./cells/core/value";
-import { DownloadedPluginDocument } from "../plugins/fallback/PluginDocument";
+import { DocumentReader } from "../document/read/DocumentReader";
+import type { Reader } from "../document/read/Prose";
 import { PluginPage } from "../plugins/fallback/PluginPage";
 import { fallbackPageType } from "../plugins/fallback/page";
 import { hasDocumentBody } from "../reuse/sidebar";
@@ -25,11 +26,19 @@ type Props = {
   weekStartsOn: 0 | 1;
   canEdit: boolean;
   scoped?: boolean;
-  openFull?: () => void;
   send: () => void;
-};
+} & (
+  | { openFull: () => void }
+  | {
+      openFull?: undefined;
+      pages: Reader["pages"];
+      offline: boolean;
+      renderSurface: (pageId: string, type: "file" | "notebook" | "whiteboard") => ReactNode;
+    }
+);
 
-export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStartsOn, canEdit, scoped, openFull, send }: Props) {
+export function DatabaseRowPage(props: Props) {
+  const { identity, databaseId, rowId, online, weekStartsOn, canEdit, scoped, openFull, send } = props;
   const { locale, dateOrder, t, scheme } = useAccountPresentation();
   const selection = useMemo(() => (scoped ? { databaseId, rowId } : { databaseId }), [databaseId, rowId, scoped]);
   const { model, failed, refreshing } = useDatabase(identity, selection, online);
@@ -50,12 +59,17 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
       </Text>
     );
   const { schema, rollupTargets } = window.info;
-  const typedRow = { kind: "row", pageType: row.row.pageType };
+  const pageType = row.row.pageType;
+  const typedRow = { kind: "row", pageType };
   const pluginType = fallbackPageType(typedRow);
   const format = cellFormat(locale, dateOrder, { people: window.people, related: window.related, rollupTargets });
   const createOption = optionCreator(model, selection, window.info, () => latestInfo.current, nativePageId, send);
-  return (
-    <ScrollView style={styles.flex} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+  // The inspector keeps its compact properties preview. On a full page, let the
+  // native canvas own its gestures and scroll only the properties above it.
+  const surface =
+    !props.openFull && (pageType === "file" || pageType === "notebook" || pageType === "whiteboard") ? props.renderSurface(rowId, pageType) : null;
+  const content = (
+    <ScrollView style={surface ? styles.surfaceProperties : styles.flex} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>
         {row.row.title || t("common.untitled")}
       </Text>
@@ -129,18 +143,31 @@ export function DatabaseRowPage({ identity, databaseId, rowId, online, weekStart
           </View>
         );
       })}
-      {!openFull &&
+      {!props.openFull &&
         (pluginType ? (
           <PluginPage type={pluginType} pageId={rowId} />
         ) : hasDocumentBody(typedRow) ? (
-          <DownloadedPluginDocument pageId={rowId} otherwise={null} />
+          <DocumentReader
+            pageId={rowId}
+            pages={props.pages}
+            otherwise={<Text style={secondary}>{t(props.offline ? "mobileSidebar.notDownloadedMessage" : "mobileSidebar.notAvailable")}</Text>}
+          />
         ) : null)}
     </ScrollView>
+  );
+  return surface ? (
+    <View style={styles.flex}>
+      {content}
+      {surface}
+    </View>
+  ) : (
+    content
   );
 }
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
+  surfaceProperties: { flexGrow: 0, maxHeight: "40%" },
   content: { padding: space[3], gap: space[1] },
   pageTitle: { fontSize: typography.stateTitle.size, fontWeight: "600" },
   openButton: { minHeight: hitTarget.min, justifyContent: "center" },

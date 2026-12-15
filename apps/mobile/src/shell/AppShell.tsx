@@ -1731,10 +1731,27 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           weekStartsOn={weekStartsOn}
           canEdit={canEditRow(target.id)}
           scoped={!catalog.pages.has(databaseId)}
+          pages={catalog.pages}
+          offline={replica.offline}
+          renderSurface={renderSurface}
           send={replica.send}
         />
       );
     }
+  }
+
+  function renderSurface(pageId: string, type: "file" | "notebook" | "whiteboard") {
+    const props = { identity: account.identity, pageId, scheme, t };
+    if (type === "file") return <FileInkPage {...props} />;
+    // The server assigns the first sheet or board when the queued creation is applied.
+    if (replica.pending.some((command) => (command.type === "page.create" || command.type === "row.create") && command.target === pageId)) {
+      return (
+        <Text style={[styles.message, foreground]}>
+          {t(replica.offline ? "notebook.offline" : type === "whiteboard" ? "whiteboard.loading" : "notebook.loading")}
+        </Text>
+      );
+    }
+    return <SurfaceInkPage board={type === "whiteboard"} {...props} />;
   }
 
   /** Notebook, Whiteboard and File pages: the native ink views, outside the pane's scroll view. */
@@ -1743,22 +1760,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     const frame = catalog.pages.get(target.id);
     const type = frame && frame.kind !== "database" ? frame.pageType : undefined;
     if (!frame || (type !== "notebook" && type !== "whiteboard" && type !== "file")) return;
-    const props = { identity: account.identity, pageId: frame.id, scheme, t };
     return (
       <View key={`ink:${frame.id}`} style={{ flex: 1 }}>
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.pageTitle, styles.inkTitle, { color: colors.labelPrimary[scheme] }]}>
           {targetTitle(target)}
         </Text>
-        {type === "file" ? (
-          <FileInkPage {...props} />
-        ) : replica.pending.some((command) => command.type === "page.create" && command.target === frame.id) ? (
-          // The server assigns the first sheet or board when the queued creation is applied.
-          <Text style={[styles.message, foreground]}>
-            {t(replica.offline ? "notebook.offline" : type === "whiteboard" ? "whiteboard.loading" : "notebook.loading")}
-          </Text>
-        ) : (
-          <SurfaceInkPage board={type === "whiteboard"} {...props} />
-        )}
+        {renderSurface(frame.id, type)}
       </View>
     );
   }
@@ -1804,8 +1811,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       );
     }
     return (
-      surfaceBody(target) ??
-      databaseBody(target) ?? (
+      databaseBody(target) ??
+      surfaceBody(target) ?? (
         <PaneScroll key={key} label={label} initialOffset={offset} saveOffset={saveScroll} contentStyle={styles.content}>
           {body(target)}
         </PaneScroll>

@@ -513,7 +513,10 @@ function* trimViewingSelections(tx: WriteTransaction, active: readonly string[])
        WHERE s.state IS NOT NULL AND s.key NOT IN (SELECT value FROM json_each(?))
          AND NOT EXISTS (SELECT 1 FROM sync_outbox WHERE ((${commands} AND ${DB} = s.database_id) OR (${definitionCommandSql} AND ${viewScopeSql} = s.key)) AND state IN ('queued', 'sent', 'not_sent', 'applied'))
          AND NOT EXISTS (SELECT 1 FROM download_pins p WHERE p.dormant_at IS NULL AND (
-           (p.kind = 'page' AND p.id IN (s.database_id, s.owner_page, s.row_scope)) OR
+           (p.kind = 'page' AND (p.id IN (s.database_id, s.owner_page, s.row_scope) OR
+             (s.owner_page IS NULL AND s.row_scope IS NULL AND EXISTS (
+               SELECT 1 FROM database_frames r WHERE r.selection = s.key AND r.kind = 'row' AND r.subject = p.id
+             )))) OR
            (p.kind = 'space' AND EXISTS (SELECT 1 FROM sync_frames f
              WHERE f.key IN ('page:' || s.database_id, 'page:' || s.owner_page, 'page:' || s.row_scope)
                AND json_extract(f.frame, '$.workspaceId') = p.id))))

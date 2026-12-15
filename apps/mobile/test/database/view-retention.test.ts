@@ -130,12 +130,13 @@ it("trims after sync loads an open selection and skips an empty slot from a kill
   }
 });
 
-it("protects the oldest offline projection through its space download pin", async () => {
+it.each(["space", "row"])("protects the oldest offline projection through its %s download pin", async (kind) => {
   const { model, replica, close } = await device(fixture().transport);
   try {
     await fill(model);
     await replica.write(function* (tx) {
-      yield* tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('space','space')");
+      const pin = kind === "space" ? ["space", "space"] : ["page", "db-0-row"];
+      yield* tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES (?,?)", pin);
       yield* tx.run({ table: "sync_frames" }, "INSERT INTO sync_frames VALUES ('page:db-0', ?)", [JSON.stringify({ workspaceId: "space" })]);
     });
     const release = await model.retainForViewing(next);

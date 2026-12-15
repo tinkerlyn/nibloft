@@ -28,6 +28,8 @@ import {
   downloadGate,
   ensurePage,
   fence,
+  hasDownloadTarget,
+  readableRows,
   readData,
   readableGeneration,
   reconcileDormantPins,
@@ -115,6 +117,8 @@ export class DownloadQueue {
           ({ table }) =>
             table === "sync_recovery" ||
             table === "sync_outbox" ||
+            table === "database_frames" ||
+            table === "database_selections" ||
             table === "document_updates" ||
             table === "replica_metadata" ||
             table.startsWith("replica_blob_hold"),
@@ -881,7 +885,7 @@ export class DownloadQueue {
     const now = this.services.now();
     const timestamp = Number.isSafeInteger(openedAt) ? Math.min(openedAt, now) : now;
     await this.mutate(function* (tx) {
-      if (!(yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ?", ["page:" + pageId])).length) return;
+      if (!(yield* hasDownloadTarget(tx, { kind: "page", id: pageId }))) return;
       yield* tx.run(
         { table: "download_visits", key: pageId },
         `INSERT INTO download_visits(page_id, opened_at) VALUES (?, ?)
@@ -893,7 +897,7 @@ export class DownloadQueue {
 
   pin = async ({ kind, id }: Selection, on: boolean) => {
     await this.mutate(function* (tx) {
-      if (!(yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ?", [kind + ":" + id])).length) return;
+      if (!(yield* hasDownloadTarget(tx, { kind, id }))) return;
       yield* tx.run(
         { table: "download_pins", key: id },
         on
@@ -965,9 +969,10 @@ export class DownloadQueue {
     const [result] = await this.replica.read<{ body: Uint8Array; version: string }>(
       `SELECT p.body, p.version FROM download_pages p
        JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
-       JOIN sync_frames f ON f.key = 'page:' || p.page_id WHERE p.page_id = ? AND p.kind = 'document' AND p.body IS NOT NULL
-       AND p.reason IS NOT 'body_unavailable' AND coalesce(json_extract(f.frame, '$.pageType'), 'document') = 'document'
-       AND json_extract(f.frame, '$.kind') <> 'database' AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)
+       LEFT JOIN sync_frames f ON f.key = 'page:' || p.page_id WHERE p.page_id = ? AND p.kind = 'document' AND p.body IS NOT NULL
+       AND p.reason IS NOT 'body_unavailable' AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)
+       AND CASE WHEN f.key IS NOT NULL THEN f.frame->>'kind' <> 'database' AND coalesce(f.frame->>'pageType', 'document') = 'document'
+         ELSE EXISTS (SELECT 1 ${readableRows} AND r.subject = p.page_id AND coalesce(r.body->>'$.row.pageType', 'document') = 'document') END
        ${pluginCandidate ? "AND instr(p.body, CAST('plugin_' AS BLOB)) > 0" : ""}`,
       [pageId],
     );
@@ -980,7 +985,8 @@ export class DownloadQueue {
       this.replica.read<{ hash: string; size: number }>(
         `SELECT a.hash, a.size FROM download_assets a JOIN download_pages p USING(page_id)
       JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
-      JOIN sync_frames f ON f.key = 'page:' || p.page_id WHERE p.manifest = 1 AND a.verified = 1 AND a.grant_pending = 0 AND p.page_id = ? AND a.asset_id = ?
+      WHERE p.manifest = 1 AND a.verified = 1 AND a.grant_pending = 0 AND p.page_id = ? AND a.asset_id = ?
+      AND (EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || p.page_id) OR EXISTS (SELECT 1 ${readableRows} AND r.subject = p.page_id))
       AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)`,
         [pageId, id],
       );

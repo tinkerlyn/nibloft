@@ -390,7 +390,7 @@ function fallback(node: ProseMirrorNode, key: string): ReadBlock {
     const href = safeHref(attrs.src);
     return { kind: "fallback", key, type: "video", name: node.type, title: "", pageId: null, href: href && /^https?:/i.test(href) ? href : null };
   }
-  const type = fallbackKinds[node.type] ?? (node.type.startsWith("plugin_") ? "plugin" : "unknown");
+  const type = Object.hasOwn(fallbackKinds, node.type) ? fallbackKinds[node.type]! : node.type.startsWith("plugin_") ? "plugin" : "unknown";
   return { kind: "fallback", key, type, name: node.type, title: type === "widget" ? string(attrs.label) || string(attrs.name) : "", pageId: null, href: null };
 }
 

@@ -46,7 +46,7 @@ vi.mock("../../src/database/table/RecyclingRows", () => ({ RecyclingRows: "Recyc
 vi.mock("../../src/database/cells", () => ({ Cell: "Cell", CellEditor: "CellEditor" }));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: plugins }));
 vi.mock("../../src/database/useDatabase", () => ({ useDatabase: () => ({ model: {} }), useDatabaseRow }));
-vi.mock("../../src/plugins/fallback/PluginDocument", () => ({ DownloadedPluginDocument: "DownloadedPluginDocument" }));
+vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: "DocumentReader" }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({ PluginPage: "PluginPage" }));
 
 const title = property("title", "title", "Name");
@@ -189,4 +189,35 @@ it("routes a plugin-type row to its database and renders editable properties bef
   expect(ratingIndex).toBeGreaterThan(-1);
   expect(find(children[ratingIndex], "Cell")).toMatchObject({ value: "5", writeReason: undefined, commit: expect.any(Function) });
   expect(find(children.at(-1), "PluginPage")).toMatchObject({ type: "partner_calendar", pageId: "b" });
+});
+
+function renderRow(pageType?: string) {
+  const record = records[1]!;
+  useDatabaseRow.mockReturnValue({
+    window: { rows: [{ ...record, row: { ...record.row, pageType } }], info: props.info, related: {}, people: {} },
+  });
+  const pages = new Map([["child", { title: "Document hub" }]]);
+  const renderSurface = vi.fn(() => pageType);
+  const view = DatabaseRowPage({ databaseId: "database", rowId: "b", canEdit: true, pages, offline: true, renderSurface } as never);
+  return { children: Children.toArray(view.props.children), pages, renderSurface };
+}
+
+it.each(["document", undefined])("shows the shared reader after the properties of a %s row", (type) => {
+  const { children, pages, renderSurface } = renderRow(type);
+  expect(find(children.at(-2), "Cell")?.prop).toBe(rating);
+  const reader = find(children.at(-1), "DocumentReader");
+  expect(reader?.pageId).toBe("b");
+  expect(reader?.pages).toBe(pages);
+  expect(reader?.otherwise).toBeTruthy();
+  expect(renderSurface).not.toHaveBeenCalled();
+});
+
+it.each(["notebook", "whiteboard", "file"])("keeps the %s body below the independently scrollable properties", (type) => {
+  const { children, renderSurface } = renderRow(type);
+  expect(children).toHaveLength(2);
+  expect(find(children[0], "ScrollView")).toBeDefined();
+  expect(find(children[0], "Cell")).toBeDefined();
+  expect(find(children[0], "DocumentReader")).toBeUndefined();
+  expect(renderSurface).toHaveBeenCalledExactlyOnceWith("b", type);
+  expect(children[1]).toBe(type);
 });

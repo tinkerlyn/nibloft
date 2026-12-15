@@ -593,6 +593,7 @@ function FallbackBlock({ block }: { block: Extract<ReadBlock, { kind: "fallback"
   }
   const name = fallbackName(block, reader);
   const target = block.pageId;
+  const title = target && (block.type === "database" || block.type === "linkedDatabase") ? reader.pages?.get(target)?.title.trim() : block.title;
   const open = target && reader.openPage ? () => reader.openPage!(target) : block.href ? () => openLink({ kind: "web", href: block.href! }, reader) : undefined;
   const row: ReactNode = (
     <>
@@ -600,9 +601,9 @@ function FallbackBlock({ block }: { block: Extract<ReadBlock, { kind: "fallback"
         <Text dynamicTypeRamp="footnote" style={[typeStyle(typography.cardMeta), { color: colors.labelSecondary[scheme] }]}>
           {name}
         </Text>
-        {!!block.title && (
+        {!!title && (
           <Text dynamicTypeRamp="body" numberOfLines={2} style={[typeStyle(body), { color: colors.labelPrimary[scheme] }]}>
-            {block.title}
+            {title}
           </Text>
         )}
       </View>
@@ -617,7 +618,7 @@ function FallbackBlock({ block }: { block: Extract<ReadBlock, { kind: "fallback"
   return open ? (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={block.title ? `${name}, ${block.title}` : name}
+      accessibilityLabel={title ? `${name}, ${title}` : name}
       accessibilityHint={t("common.open")}
       onPress={open}
       style={({ pressed }) => [style, pressed && { backgroundColor: colors.fillPressed[scheme] }]}

@@ -1,6 +1,6 @@
 # Read-only Document view
 
-`DocumentReader` draws a Document page's body natively from the copy the download queue keeps on the iPad. It never edits and never writes to the body.
+`DocumentReader` draws a Document page or row’s body natively from the copy the download queue keeps on the iPad. It never edits and never writes to the body.
 
 ## How the body gets here
 
@@ -8,7 +8,9 @@
 2. `loadDocument(queue, pageId)` reads that snapshot with `queue.readDocument`, decodes it with Yjs, converts the `default` XML fragment to TipTap JSON (`readReferenceDocument`, shared with backlinks) and maps it with `readBlocks`. The result is cached per version, so reopening a recent page skips the parse.
 3. Images resolve through `queue.readAsset(pageId, attachmentId)` to a verified local file. Until it is downloaded, an image shows a labelled placeholder.
 
-Nothing is read from the network on open. Offline, a downloaded page opens as before. While the first copy downloads, the reader shows the queue's progress. A page that was never downloaded and cannot be fetched now, for example offline, shows the shell's "Not available yet" message. With automatic downloads off, the reader offers **Keep offline**, which pins the page. Sign-out, recovery and lost access fence the stored body (`readDocument` returns null), and the reader shows the shell's message.
+Full database rows mount the reader below their properties. Most rows have no catalog frame, so the queue checks the current database replica for the opened row and its readable parent before fetching or reading it. The properties inspector keeps its **Open full page** action.
+
+The reader uses the local copy. Offline, a downloaded page opens as before. While the first copy downloads, the reader shows the queue's progress. A page that was never downloaded and cannot be fetched now, for example offline, shows the shell's "Not available yet" message. With automatic downloads off, the reader offers **Keep offline**, which pins the page. Sign-out, recovery and lost access fence the stored body (`readDocument` returns null), and the reader shows the shell's message.
 
 Routine checks bring a newer version. The reader re-reads when the page's download state changes, so a new version replaces the old one in place. Changes are not live while the page is open on another device; they arrive with the next check.
 
@@ -23,8 +25,7 @@ Routine checks bring a newer version. The reader re-reads when the page's downlo
 
 - Code blocks are not syntax highlighted. Equations show their LaTeX source.
 - Table cells ignore `rowspan`. Table of contents entries do not scroll to their heading.
-- Page links show the title stored in the link, without the page icon. Database rows show their label but not the database's name.
-- Database row pages still use `DownloadedPluginDocument`.
+- Database cards show the current catalog title when available and open the database as a full page. They do not embed an interactive table or reproduce a linked view’s filters.
 
 ## For the editor
 

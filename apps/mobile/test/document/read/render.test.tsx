@@ -189,3 +189,21 @@ it("resolves subpage links against the live catalog even when the downloaded blo
   expect(links(" ")).toEqual(["Untitled", "Stored"]);
   expect(links()).toEqual(["Untitled", "Stored"]);
 });
+
+it("opens a child database from a body containing only its card and follows catalog renames", () => {
+  const blocks = readBlocks({ type: "doc", content: [{ type: "databaseBlock", attrs: { pageId: ids.database } }] });
+  for (const title of ["Document hub", "Archive"]) {
+    const { tree, reader } = render(blocks, { pages: new Map([[ids.database, { title }]]) });
+    const [card] = all(tree, (host) => host.type === "Pressable");
+    expect(text(tree)).toContain(title);
+    expect(card?.props.accessibilityLabel).toBe(`Database, ${title}`);
+    (card!.props.onPress as () => void)();
+    expect(reader.openPage).toHaveBeenCalledExactlyOnceWith(ids.database);
+  }
+});
+
+it.each(["futureBlock", "constructor"])("keeps unknown block %s visible with a web fallback", (type) => {
+  const { tree } = render(readBlocks({ type: "doc", content: [{ type }] }));
+  expect(text(tree)).toContain(tIn("en", "documentReader.unknownBlock"));
+  expect(all(tree, (host) => host.type === "BrowserHandoff")).toHaveLength(1);
+});

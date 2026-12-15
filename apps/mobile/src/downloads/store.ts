@@ -1,11 +1,36 @@
 import type { ReadTransaction, Task, WriteTransaction } from "../storage";
 import { readCatalogState, readFrames } from "../sync/catalog";
-import type { PageFrame, SpaceFrame } from "../sync/types";
-import { recentWindow, bodyKind, type DownloadAsset, type DownloadPage, type PlanningInput, type Reason, type Selection, type Settings } from "./model";
+import type { SpaceFrame } from "../sync/types";
+import {
+  recentWindow,
+  bodyKind,
+  type DownloadAsset,
+  type DownloadFrame,
+  type DownloadPage,
+  type PlanningInput,
+  type Reason,
+  type Selection,
+  type Settings,
+} from "./model";
 
 const changedGeneration = ["generation_changed", "incarnation_changed", "mobile_generation_changed", "commands_reset"];
 export const unknownGeneration = (reason: string | null | undefined) => !!reason && changedGeneration.includes(reason);
 export const readableGeneration = `coalesce(c.reset, '') NOT IN (${changedGeneration.map((reason) => "'" + reason + "'").join(", ")})`;
+
+// Most rows have no catalog frame. Only the current source database projection can
+// stand in for one. Related labels and linked views do not grant access to a body.
+// Start with the small selection table so each lookup can use database_frame_subject.
+export const readableRows = `FROM database_selections s
+  JOIN sync_catalog current ON current.singleton = 1 AND current.reset IS NULL
+    AND current.session = s.session AND current.watermark->>'incarnation' = s.generation
+  JOIN sync_frames db ON db.key = 'page:' || s.database_id AND db.frame->>'kind' = 'database'
+  CROSS JOIN database_frames r ON r.selection = s.key AND r.kind = 'row'
+  WHERE s.state IS NOT NULL AND s.owner_page IS NULL AND s.row_scope IS NULL`;
+
+export function* hasDownloadTarget(tx: ReadTransaction, { kind, id }: Selection): Task<boolean> {
+  if ((yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ?", [kind + ":" + id])).length) return true;
+  return kind === "page" && (yield* tx.all(`SELECT 1 ${readableRows} AND r.subject = ? LIMIT 1`, [id])).length > 0;
+}
 
 export class DownloadFenced extends Error {}
 
@@ -66,7 +91,7 @@ export function* fence(tx: ReadTransaction, generation?: string, pageId?: string
   if (generation === undefined) return;
   const catalog = yield* readCatalogState(tx);
   if (!catalog || catalog.reset || catalog.watermark.incarnation !== generation) throw new DownloadFenced();
-  if (pageId && !(yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ?", ["page:" + pageId])).length) throw new DownloadFenced();
+  if (pageId && !(yield* hasDownloadTarget(tx, { kind: "page", id: pageId }))) throw new DownloadFenced();
 }
 
 export function* seedVisits(tx: WriteTransaction, now: number): Task<void> {
@@ -109,7 +134,7 @@ export function* readData(tx: ReadTransaction, now: number): Task<DownloadData> 
   const state = yield* readCatalogState(tx);
   const locked = !state || unknownGeneration(state.reset) || (yield* isLocked(tx));
   const blocked = locked || !!state?.reset;
-  const catalog = new Map<string, PageFrame>();
+  const catalog = new Map<string, DownloadFrame>();
   const catalogSpaces = new Map<string, SpaceFrame>();
   const visitRows = yield* tx.all<{ page_id: string; opened_at: number; removed: number; budget_evicted: number }>("SELECT * FROM download_visits");
   const normalizeVisits = visitRows.some(({ opened_at }) => opened_at > now);
@@ -121,6 +146,18 @@ export function* readData(tx: ReadTransaction, now: number): Task<DownloadData> 
     else if (frame.type === "space") catalogSpaces.set(frame.id, frame);
     else if (frame.type === "recent" && !visits.has(frame.pageId))
       visits.set(frame.pageId, { at: Math.min(now, Date.parse(frame.visitedAt)), removed: false, budgetEvicted: false });
+  }
+  // Include only rows opened or pinned on this device. A space pin must not
+  // materialize every body in a large database.
+  if (!blocked) {
+    const rows = yield* tx.all<DownloadFrame>(
+      `SELECT r.subject AS id, 'row' AS kind, r.body->>'$.row.pageType' AS pageType,
+              r.body->>'$.row.title' AS title, db.frame->>'workspaceId' AS workspaceId
+       ${readableRows} AND r.subject IN (
+         SELECT page_id FROM download_visits UNION SELECT id FROM download_pins WHERE kind = 'page'
+       )`,
+    );
+    for (const row of rows) if (!catalog.has(row.id)) catalog.set(row.id, row);
   }
   const dirty = locked ? new Set<string>() : yield* dirtyPages(tx);
   const rows = yield* tx.all<Selection & { dormant_at: number | null }>("SELECT kind, id, dormant_at FROM download_pins ORDER BY kind DESC, id");
@@ -190,7 +227,7 @@ export function* readData(tx: ReadTransaction, now: number): Task<DownloadData> 
   };
 }
 
-export function* ensurePage(tx: WriteTransaction, page: PageFrame, generation: string): Task<void> {
+export function* ensurePage(tx: WriteTransaction, page: DownloadFrame, generation: string): Task<void> {
   yield* fence(tx, generation, page.id);
   yield* tx.run({ table: "download_pages", key: page.id }, "INSERT OR IGNORE INTO download_pages(page_id, kind, generation) VALUES (?, ?, ?)", [
     page.id,
