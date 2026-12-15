@@ -1,4 +1,4 @@
-import { Bell, Home, Inbox, Library, ListChecks, Search, Share2, Waypoints } from "lucide-react";
+import { Bell, Home, Inbox, Library, ListChecks, Search, Share2, SquarePen, Waypoints } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import { t, type SidebarItem } from "@nibloft/shared";
 import { PluginSidebarItems } from "../plugins/AppContributions";
@@ -16,6 +16,7 @@ interface Props {
 export function SidebarToolbar({ guest, hidden, due, search, capture }: Props) {
   const links = [
     ["home", "/", guest ? Share2 : Home, guest ? t("sidebar.shared") : t("home.title")],
+    ["inbox", "/inbox", Inbox, t("inbox.title")],
     ["tasks", "/tasks", ListChecks, t("tasks.title")],
     ["reminders", "/reminders", Bell, t("reminders.title")],
     ["library", "/pages", Library, t("library.title")],
@@ -55,7 +56,7 @@ export function SidebarToolbar({ guest, hidden, due, search, capture }: Props) {
         )}
         {!guest && !hidden.has("capture") && (
           <button type="button" onClick={capture} title={`${captureLabel} (${captureShortcutLabel()})`} aria-label={captureLabel} data-quick-capture-button>
-            <Inbox size={18} />
+            <SquarePen size={18} />
             <span className="hidden touch:block">{captureLabel}</span>
           </button>
         )}

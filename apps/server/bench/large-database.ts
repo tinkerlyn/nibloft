@@ -40,7 +40,7 @@ const call = async (method: string, url: string, body?: unknown, headers: Record
 };
 
 await call("POST", "/api/setup", { name: "Bench", email: "bench@example.com", password: "motdepasse-bench", locale: "fr" });
-const workspaceId = (await call("GET", "/api/workspaces")).json().workspaces.find((w: { kind: string }) => w.kind === "personal").id;
+const workspaceId = (await call("GET", "/api/workspaces")).json().workspaces.find((w: { role: string }) => w.role === "owner").id;
 const database = (await call("POST", "/api/databases", { workspaceId, parentId: null, title: "Habit tracker" })).json().database;
 const id: string = database.id;
 const prop = async (name: string, type: string, config: object = {}) =>

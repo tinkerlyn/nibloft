@@ -236,14 +236,17 @@ it("refreshes the saved base when a revisited page changes before an offline rel
 });
 
 function references(model) {
-  return model.rows
-    .filter((row) => row.target?.type === "page")
-    .map((row) => ({
-      row: row.id,
-      id: row.target.id,
-      depth: row.depth,
-      actions: row.actions.map(({ id, group }) => [id, group ?? 0]),
-    }));
+  return (
+    model.rows
+      // Shortcuts such as Inbox open a page too, but they mirror the web toolbar, not its page tree.
+      .filter((row) => row.target?.type === "page" && row.kind !== "destination")
+      .map((row) => ({
+        row: row.id,
+        id: row.target.id,
+        depth: row.depth,
+        actions: row.actions.map(({ id, group }) => [id, group ?? 0]),
+      }))
+  );
 }
 
 function webRows({ spaces, shared, favorites, hidden, expanded, collapsed }) {

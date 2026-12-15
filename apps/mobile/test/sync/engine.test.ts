@@ -28,7 +28,7 @@ const workspaceId = "workspace";
 const pageId = "page";
 const revision = "0.0." + "a".repeat(64) + "." + "b".repeat(64);
 const sidebar = { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null } as const;
-const space = { type: "space", id: workspaceId, name: "Space", kind: "personal", icon: null, role: "owner", order: 0 } as const;
+const space = { type: "space", id: workspaceId, name: "Space", kind: "shared", icon: null, role: "owner", order: 0 } as const;
 const page: PageFrame = {
   type: "page",
   id: pageId,

@@ -23,7 +23,10 @@ describe("inbox", () => {
     const empty = (await boris.get("/api/inbox")).json();
     expect(empty.items).toEqual([]);
     const inbox = (await boris.get(`/api/pages/${empty.pageId}`)).json().page;
-    expect(inbox).toMatchObject({ title: "Boîte de réception", icon: "📥", workspaceId: ws, parentId: null });
+    // It belongs to the account, in the user's private space, not to a space they share.
+    const own = (await boris.get("/api/account-space")).json().id;
+    expect(own).not.toBe(ws);
+    expect(inbox).toMatchObject({ title: "Boîte de réception", icon: "📥", workspaceId: own, parentId: null });
 
     const a = (await boris.post("/api/inbox", { text: "# Acheter du pain\nAvant **19h**" })).json().page;
     expect(a.title).toBe("Acheter du pain");
@@ -45,7 +48,7 @@ describe("inbox", () => {
     const note = (await boris.post("/api/inbox", { text: "Idée" })).json().page;
     const { pageId: inbox } = (await boris.get("/api/inbox")).json();
     const projects = await boris.createPage(ws, "Projets");
-    expect((await boris.post(`/api/pages/${note.id}/move`, { parentId: projects })).statusCode).toBe(200);
+    expect((await boris.post(`/api/pages/${note.id}/move`, { parentId: projects, workspaceId: ws })).statusCode).toBe(200);
     expect(await links(inbox)).toEqual([]);
     expect(await links(projects)).toEqual([note.id]);
     expect((await boris.get("/api/inbox")).json().items).toEqual([]);

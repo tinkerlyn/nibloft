@@ -124,7 +124,7 @@ describe("a space opened to a group", () => {
     expect((await alice.get(`/api/pages/${page}`)).json().page.role).toBe("viewer");
   });
 
-  it("is managed by the space's owners, never as owner, never on a personal space", async () => {
+  it("is managed by the space's owners, never as owner, on any space", async () => {
     const ws = await space();
     const group = await makeGroup("Marketing", [aliceId]);
     expect((await boris.put(`/api/workspaces/${ws}/groups`, { groupId: group, role: "owner" })).statusCode).toBe(400);
@@ -132,7 +132,7 @@ describe("a space opened to a group", () => {
     // An editor through the group can't manage the space.
     expect((await alice.put(`/api/workspaces/${ws}/groups`, { groupId: group, role: "viewer" })).statusCode).toBe(404);
     expect((await alice.put(`/api/workspaces/${ws}/members`, { userId: eveId, role: "viewer" })).statusCode).toBe(404);
-    expect((await boris.put(`/api/workspaces/${await boris.personalWorkspace()}/groups`, { groupId: group, role: "viewer" })).statusCode).toBe(400);
+    expect((await boris.put(`/api/workspaces/${await boris.personalWorkspace()}/groups`, { groupId: group, role: "viewer" })).statusCode).toBe(200);
     expect((await boris.put(`/api/workspaces/${ws}/groups`, { groupId: "nope", role: "viewer" })).statusCode).toBe(404);
     // Someone in through a group leaves by leaving the group.
     expect((await alice.delete(`/api/workspaces/${ws}/members/${aliceId}`)).statusCode).toBe(409);

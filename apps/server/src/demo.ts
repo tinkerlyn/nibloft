@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import zlib from "node:zlib";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import * as Y from "yjs";
 import { localDay, type Locale } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
-import { attachments, databaseProperties, databaseViews, pages, users, workspaceMembers, workspaces } from "./db/schema.js";
+import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { encodeContent, saveDocumentContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { fileStore, holdFiles } from "./files.js";
 import { nextPosition } from "./pages.js";
+import { ownSpace } from "./own-space.js";
 
 /**
  * A page that shows what Nibloft can do, filled with made-up data: every kind of block, a database with its views,
@@ -124,16 +125,11 @@ function writePage(db: Db, values: typeof pages.$inferInsert, content?: N) {
     .run();
 }
 
-/** Creates the demo page in the user's personal workspace; returns its id. */
+/** Creates the demo page in the user's oldest own space; returns its id. */
 export async function createDemo(db: Db, dataDir: string, userId: string): Promise<string> {
   const user = db.select({ name: users.name, locale: users.locale }).from(users).where(eq(users.id, userId)).get();
-  const ws = db
-    .select({ id: workspaces.id })
-    .from(workspaces)
-    .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, workspaces.id))
-    .where(and(eq(workspaceMembers.userId, userId), eq(workspaces.kind, "personal")))
-    .get();
-  if (!user || !ws) throw new Error("No personal workspace");
+  if (!user) throw new Error("No such user");
+  const ws = { id: ownSpace(db, userId) };
   const fr = (user.locale as Locale) === "fr";
   const L = (frText: string, enText: string) => (fr ? frText : enText);
 

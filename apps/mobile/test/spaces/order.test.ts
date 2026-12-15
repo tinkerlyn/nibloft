@@ -7,7 +7,7 @@ const frame = (id: string, role: SpaceFrame["role"] = "owner"): SpaceFrame => ({
   type: "space",
   id,
   role,
-  kind: id === "personal" ? "personal" : "shared",
+  kind: "shared",
   name: id,
   order: 0,
   icon: null,

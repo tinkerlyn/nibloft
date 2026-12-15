@@ -31,8 +31,7 @@ export function ConnectionSections({ api, access, catalog }: { api: ConnectionsA
   const [creating, setCreating] = useState<SheetState<string>>({ kind: "closed" });
   const sheet = sheetPresentation(creating, access.online && catalog);
   const disabled = !access.online || !!task.busy || tokens.failed;
-  const nameOf = (space: TokenSpace) => (space.kind === "personal" ? t("workspace.personal") : space.name);
-  const names = new Map(spaces.data?.map((space) => [space.id, nameOf(space)]));
+  const names = new Map(spaces.data?.map((space) => [space.id, space.name]));
 
   const row = (token: ApiToken) => {
     const { id, name, prefix, workspaceIds, readOnly, app, expiresAt, lastUsedAt } = token;
@@ -150,12 +149,12 @@ function TokenSheet({
           {!editable && <SettingsText kind="detail">{t("mobileSecurity.offline")}</SettingsText>}
           <SettingsInput label={t("tokens.name")} value={name} onChangeText={setName} maxLength={100} editable={!disabled} />
           <SettingsText kind="header">{t("tokens.spaces")}</SettingsText>
-          {spaces.map(({ id, kind, name }) => {
+          {spaces.map(({ id, name }) => {
             const checked = workspaceIds.includes(id);
             return (
               <SettingsSwitch
                 key={id}
-                label={kind === "personal" ? t("workspace.personal") : name}
+                label={name}
                 value={checked}
                 disabled={disabled || (!checked && workspaceIds.length >= 100)}
                 onChange={(on) => setWorkspaceIds((current) => (on ? [...current, id] : current.filter((value) => value !== id)))}

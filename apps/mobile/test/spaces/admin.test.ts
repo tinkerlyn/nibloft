@@ -9,7 +9,7 @@ const operations = { spaceAdmin: { spaces: true, membership: true, writeReceipts
 const create: SpaceChange = { kind: "create", name: "Team", icon: null };
 const signal = new AbortController().signal;
 
-function fixture(options: { online?: boolean; guest?: boolean; role?: "editor" | "owner"; personal?: boolean } = {}) {
+function fixture(options: { online?: boolean; guest?: boolean; role?: "editor" | "owner" } = {}) {
   let pending: SpaceAttempt | undefined;
   const store = {
     sending: false,
@@ -27,7 +27,7 @@ function fixture(options: { online?: boolean; guest?: boolean; role?: "editor" |
     generation: "generation",
     session: "session",
     reset: null,
-    spaces: [{ type: "space", id: "team", kind: options.personal ? "personal" : "shared", role: options.role ?? "owner", name: "Team", icon: null, order: 0 }],
+    spaces: [{ type: "space", id: "team", kind: "shared", role: options.role ?? "owner", name: "Team", icon: null, order: 0 }],
   };
   const engine = {
     spaceAdmin: store as unknown as SyncEngine["spaceAdmin"],
@@ -81,17 +81,16 @@ it("protects the last direct owner and permits a change when two owners are visi
   expect(isLastOwner({ members: [member], groups: [] }, "viewer")).toBe(false);
 });
 
-it("preserves the personal-space name and access while permitting an icon change", async () => {
-  const local = fixture({ personal: true });
+it("sends renames and deletions of an owned space", async () => {
+  const local = fixture();
   for (const change of [
-    { kind: "delete", space: "team" },
     { kind: "identity", space: "team", name: "New name" },
+    { kind: "identity", space: "team", icon: "🌊" },
+    { kind: "delete", space: "team" },
   ] as const) {
-    await expect(writeSpace(local, change, signal)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(writeSpace(local, change, signal)).resolves.toBeDefined();
   }
-  expect(local.send).not.toHaveBeenCalled();
-  await expect(writeSpace(local, { kind: "identity", space: "team", icon: "🌊" }, signal)).resolves.toMatchObject({ refreshed: true });
-  expect(local.send).toHaveBeenCalledTimes(1);
+  expect(local.send).toHaveBeenCalledTimes(3);
 });
 
 it("blocks a replacement key until the pending request receives a definitive answer", async () => {

@@ -487,8 +487,7 @@ history of other tools are not imported. Behind a reverse proxy, raise its body 
 
 ## Importing from other tools through their API
 
-*My account › Import* can also copy a whole workspace of another tool into a Nibloft space (the personal space or a
-shared space you can edit), through that tool's API. The import runs on the server, so the server needs internet
+*My account › Import* can also copy a whole workspace of another tool into a Nibloft space you can edit, through that tool's API. The import runs on the server, so the server needs internet
 access to the tool's API and to its file storage.
 
 1. In the other tool, open its settings for connections or integrations and create an **internal** integration.
@@ -515,7 +514,7 @@ What is not, or differently:
 - Formulas using `link()` or `email()`, which Nibloft's formulas don't have, keep their values in a text column.
 - Comments and page history are left out. Toggles, columns, callouts and covers are kept.
 - The API doesn't say whether a page was private or shared with a team: everything goes into the space chosen for
-  the import. Pages that were private can then be moved to your personal space (drag them onto it in the sidebar, or
+  the import. Pages that were private can then be moved to a space only you are in (drag them onto it in the sidebar, or
   *Move to…*); importing again keeps updating them there.
 
 The report at the end lists these cases. **Importing again** uses the saved secret: pages and rows changed in the

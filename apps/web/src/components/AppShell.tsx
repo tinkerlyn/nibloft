@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Settings, Share2, Users, User, Download, Search, Star, X, FileUp } from "lucide-react";
+import { Plus, Settings, Share2, Users, Download, Search, Star, X, FileUp } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
 import { Toasts } from "./Toasts";
 import { useReminderNotifications, useReminders } from "../lib/reminders";
 import { useCommentNotifications } from "../comments/queries";
 import { t, type PageSummary, type SidebarItem, type WorkspaceSummary } from "@nibloft/shared";
-import { workspaceName } from "../lib/labels";
 import { api } from "../lib/api";
 import { keys, useFavorites, useRefreshPages, useSharedPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
@@ -217,13 +216,7 @@ function SpaceIcon({ workspace }: { workspace: WorkspaceSummary }) {
   const qc = useQueryClient();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const own = pageIcon(workspace.icon);
-  const glyph = own ? (
-    <span className="flex h-4 w-4 items-center justify-center text-[15px] leading-none normal-case">{own}</span>
-  ) : workspace.kind === "personal" ? (
-    <User size={16} />
-  ) : (
-    <Users size={16} />
-  );
+  const glyph = own ? <span className="flex h-4 w-4 items-center justify-center text-[15px] leading-none normal-case">{own}</span> : <Users size={16} />;
   if (workspace.role !== "owner") return glyph;
 
   async function pick(icon: string | null) {
@@ -314,18 +307,16 @@ function WorkspaceSection({ workspace, reorderable }: { workspace: WorkspaceSumm
         onDragLeave={() => setDropping(false)}
         onDrop={onDrop}
       >
-        <SpaceHeading name={workspaceName(workspace)} expanded={!collapsed} onToggle={() => collapse(!collapsed)}>
+        <SpaceHeading name={workspace.name} expanded={!collapsed} onToggle={() => collapse(!collapsed)}>
           <SpaceIcon workspace={workspace} />
         </SpaceHeading>
         <TreeActions>
           <ActionMenu className="nt-tree-action" label={t("workspace.options")} width={234} align="end">
             {(close) => (
               <>
-                {workspace.kind === "shared" && (
-                  <Link role="menuitem" to={`/workspace/${workspace.id}`} onClick={close} className={actionItem}>
-                    <Settings size={16} /> {t("workspace.settings")}
-                  </Link>
-                )}
+                <Link role="menuitem" to={`/workspace/${workspace.id}`} onClick={close} className={actionItem}>
+                  <Settings size={16} /> {t("workspace.settings")}
+                </Link>
                 {canEdit && (
                   <button
                     type="button"

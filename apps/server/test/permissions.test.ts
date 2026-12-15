@@ -191,9 +191,9 @@ describe("shared spaces", () => {
     expect((await boris.delete(`/api/workspaces/${ws}/members/${await boris.id()}`)).statusCode).toBe(409);
   });
 
-  it("the personal space can't have members", async () => {
+  it("the space a member starts with can have members, like any other", async () => {
     const ws = await boris.personalWorkspace();
-    expect((await boris.put(`/api/workspaces/${ws}/members`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(400);
+    expect((await boris.put(`/api/workspaces/${ws}/members`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(200);
   });
 });
 

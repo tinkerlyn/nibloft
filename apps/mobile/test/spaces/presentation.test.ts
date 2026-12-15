@@ -4,16 +4,15 @@ import { catalogDate, guestView, moveDisabledReason, showAccountSpaces, spaceMan
 import type { SpaceCatalog, SpaceFrame } from "../../src/sync/types";
 
 const frame = (kind: SpaceFrame["kind"], role: SpaceFrame["role"]): SpaceFrame => ({ type: "space", id: kind, name: kind, kind, role, icon: null, order: 0 });
-const catalog: SpaceCatalog = { spaces: [frame("personal", "owner")], session: "s", generation: "g", reset: null, readAt: 123 };
+const catalog: SpaceCatalog = { spaces: [frame("shared", "owner")], session: "s", generation: "g", reset: null, readAt: 123 };
 const account: AccountConnection = { identity: { issuer: "https://example.test", instanceId: "a".repeat(32), userId: "member" }, state: "online" };
 
 it.each(["editor", "commenter", "viewer"] as const)("shows leave and roster settings for a shared-space %s without owner controls", (role) => {
   expect(spaceManagement(frame("shared", role))).toEqual({ rename: false, icon: false, delete: false, leave: true, members: true });
 });
 
-it("uses the owner rules for shared and personal spaces", () => {
+it("uses the owner rules for every space", () => {
   expect(spaceManagement(frame("shared", "owner"))).toEqual({ rename: true, icon: true, delete: true, leave: true, members: true });
-  expect(spaceManagement(frame("personal", "owner"))).toEqual({ rename: false, icon: true, delete: false, leave: false, members: false });
 });
 
 it("honors the known guest role and otherwise waits for a complete catalog", () => {

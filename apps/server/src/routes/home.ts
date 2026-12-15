@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { requireUser } from "../http.js";
 import { ensureHomePage, homePageOf, recentPages } from "../home.js";
 import { createDemo } from "../demo.js";
+import { accountSpaceOf } from "../own-space.js";
 
 /** Each user's home page and the pages they visited lately. */
 export const homeRoutes: FastifyPluginAsync = async (app) => {
@@ -21,6 +22,9 @@ export const homeRoutes: FastifyPluginAsync = async (app) => {
     }
     return { pageId };
   });
+
+  // The account space holding the home page and the inbox (own-space.ts), for its trash; null until it is made.
+  app.get("/account-space", async (req) => ({ id: accountSpaceOf(db, requireUser(req).id) ?? null }));
 
   // The demo page again, on request (from the account page).
   app.post("/demo", async (req) => ({ pageId: await createDemo(db, app.config.dataDir, requireUser(req).id) }));

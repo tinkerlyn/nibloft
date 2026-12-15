@@ -304,7 +304,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }, [notice, t]);
   const guest = replica.profile
     ? replica.profile.role === "guest"
-    : Boolean(replica.tree.sidebar && !replica.tree.spaces.some(({ space }) => space.kind === "personal"));
+    : // Before the profile is known: a guest is never in a space.
+      Boolean(replica.tree.sidebar && replica.tree.spaces.length === 0);
   const allowDiscovery = !guest && (!!replica.profile || !!replica.tree.sidebar);
   const canShowBacklinks = (frame: PageFrame) => frame.id !== replica.tree.sidebar?.homePageId;
   const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : "destination";
@@ -834,7 +835,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (!space) return;
     Alert.alert(
       t("page.moveSpaceTitle", { space: space.name }),
-      t(space.kind === "personal" ? "page.moveSpacePrivate" : "page.moveSpaceJoins", { space: space.name }),
+      t("page.moveSpaceJoins", { space: space.name }),
       [
         { text: t("common.cancel"), style: "cancel" },
         { text: t("page.moveSpaceButton"), onPress: queue },

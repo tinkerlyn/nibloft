@@ -8,6 +8,14 @@ import { assertMayHaveChildren } from "./page-types.js";
 import { getPageMeta, pageMeta, placeAmongSiblings, type PageMeta } from "./pages.js";
 import { CAN_CREATE_ROOT_PAGES, getWorkspaceRole, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { isSyncedSpace, moveSubtreeToSpace, subtreeIds } from "./spaces-move.js";
+import { isAccountSpace } from "./own-space.js";
+import { users } from "./db/schema.js";
+
+/** The user's home page or inbox: they stay in the account space. */
+function isAccountPage(db: DbLike, userId: string, pageId: string) {
+  const user = db.select({ home: users.homePageId, inbox: users.inboxPageId }).from(users).where(eq(users.id, userId)).get();
+  return pageId === user?.home || pageId === user?.inbox;
+}
 
 type Move = z.infer<typeof movePageInput>;
 
@@ -32,6 +40,9 @@ export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input:
   const from = page.workspaceId;
   const to = input.workspaceId ?? from;
   const crossing = to !== from;
+  if (crossing && (isAccountPage(db, userId, page.id) || (!input.parentId && isAccountSpace(db, to)))) {
+    throw new HttpError(400, "account_page", t("error.accountPageMove"));
+  }
   if (crossing) {
     // Taking a page out of a space takes it away from its members: only those who can organise the space may,
     // not someone it was only shared with. And it goes only into a space where they can add pages.

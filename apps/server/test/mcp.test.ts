@@ -60,7 +60,7 @@ describe("MCP server", () => {
     await boris.createPage(team, "Hors de portée");
     const client = await connect(await token([personal], false));
     const spaces = (await call(client, "list_spaces")).json();
-    expect(spaces).toEqual([{ id: personal, name: "Personal space", kind: "personal", role: "owner" }]);
+    expect(spaces).toEqual([{ id: personal, name: "Espace personnel", kind: "shared", role: "owner" }]);
     expect((await call(client, "list_pages", { spaceId: team })).error).toBe(true);
 
     const created = (await call(client, "create_page", { spaceId: personal, title: "Courses", markdown: "- [ ] Pain\n- [ ] Lait" })).json();

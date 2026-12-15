@@ -39,7 +39,7 @@ export async function catalogFixture(app: FastifyInstance, admin: Client) {
   ok(await admin.put(`/api/workspaces/${team}/groups`, { groupId: group.id, role: "viewer" }));
 
   const { pageId: home } = ok(await admin.get("/api/home"));
-  const homeChild = await admin.createPage(await admin.personalWorkspace(), "Home child", home);
+  const homeChild = await admin.createPage(ok(await admin.get("/api/account-space")).id, "Home child", home);
   const { pageId: inbox } = ok(await admin.get("/api/inbox"));
   const first = await admin.createPage(team, "First sibling");
   const second = await admin.createPage(team, "Second sibling");

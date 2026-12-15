@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { WorkspaceKind } from "./workspaces.js";
 
 /**
  * Annotations on attached files (PDF reader). Made to be synced: ids come from the client (a device offline makes
@@ -316,7 +317,7 @@ export interface FileInfo {
   /** The page the file is attached to. */
   page: { id: string; title: string; icon: string | null; kind: string; pageType: string | null };
   /** Its space. */
-  workspace: { id: string; name: string; kind: "personal" | "shared" };
+  workspace: { id: string; name: string; kind: WorkspaceKind };
   permissions: {
     role: string;
     /** May add annotations, and change or delete their own. */

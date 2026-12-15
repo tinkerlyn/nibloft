@@ -87,7 +87,7 @@ async function fixture() {
     return response.json();
   };
   ok(await browser.put("/api/admin/settings", { pageTypes: { notebook: true, whiteboard: true } }));
-  const workspaceId = (await browser.get("/api/workspaces")).json().workspaces.find((w) => w.kind === "personal").id;
+  const workspaceId = (await browser.get("/api/workspaces")).json().workspaces.find((w) => w.role === "owner").id;
   return {
     browser,
     db,

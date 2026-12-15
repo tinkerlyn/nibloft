@@ -42,10 +42,7 @@ export async function writeSpace({ engine, client, accountId, guard }: Services,
       assertActive(signal);
       const space = "space" in change && catalog.spaces.find(({ id }) => id === change.space);
       const selfLeave = change.kind === "member" && change.grant.id === accountId && change.grant.role === null;
-      if (
-        change.kind !== "create" &&
-        (!space || (!selfLeave && space.role !== "owner") || (space.kind === "personal" && (change.kind !== "identity" || change.name !== undefined)))
-      ) {
+      if (change.kind !== "create" && (!space || (!selfLeave && space.role !== "owner"))) {
         throw new ConnectionError("forbidden");
       }
       await guard(change);

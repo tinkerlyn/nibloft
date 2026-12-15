@@ -13,7 +13,8 @@ import {
   type InboxItem,
 } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
-import { pages, users, workspaceMembers, workspaces } from "./db/schema.js";
+import { pages, users } from "./db/schema.js";
+import { accountSpace } from "./own-space.js";
 import { linkChildPage, writeContent, type Collab } from "./collab.js";
 import { parseMarkdown } from "./markdown-in.js";
 import { getPageRole, requirePageRole } from "./permissions.js";
@@ -25,21 +26,15 @@ import type { UserRow } from "./users.js";
 
 const TITLE_MAX = 200;
 
-/** Id of the user's inbox, created (or created again, if it was deleted) at the top of their personal workspace. */
+/** Id of the user's inbox, created (or created again, if it was deleted) in their account space. */
 export function ensureInbox(db: DbLike, userId: string): string {
   const user = db.select({ inboxPageId: users.inboxPageId }).from(users).where(eq(users.id, userId)).get();
   if (user?.inboxPageId && getPageRole(db, userId, user.inboxPageId)) return user.inboxPageId;
-  const personal = db
-    .select({ id: workspaces.id })
-    .from(workspaces)
-    .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, workspaces.id))
-    .where(and(eq(workspaceMembers.userId, userId), eq(workspaces.kind, "personal")))
-    .get();
-  if (!personal) throw new Error("No personal workspace");
   const id = randomUUID();
   db.transaction((tx) => {
+    const workspaceId = accountSpace(tx, userId);
     tx.insert(pages)
-      .values({ id, workspaceId: personal.id, parentId: null, title: t("inbox.title"), icon: "📥", position: -1, createdBy: userId })
+      .values({ id, workspaceId, parentId: null, title: t("inbox.title"), icon: "📥", position: -1, createdBy: userId })
       .run();
     tx.update(users).set({ inboxPageId: id }).where(eq(users.id, userId)).run();
   });

@@ -27,7 +27,7 @@ const sessionId = "notification-review-session";
 const pageId = "notification-review-page";
 const eventHandle = fixtures.messages.alert.eventHandle;
 const frames: MobileCatalogEntry[] = [
-  { type: "space", id: "review", name: "Review", kind: "personal", icon: null, role: "owner", order: 0 },
+  { type: "space", id: "review", name: "Review", kind: "shared", icon: null, role: "owner", order: 0 },
   { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null },
   {
     type: "page",

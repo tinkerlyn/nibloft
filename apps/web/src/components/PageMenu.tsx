@@ -10,7 +10,6 @@ import { canMovePage, hasDocumentBody, sidebarPageMenuActions, t, type PageSumma
 import { api } from "../lib/api";
 import { usePageActions } from "../lib/pageActions";
 import { useRefreshPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
-import { workspaceName } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { Popover } from "../database/Popover";
 import { Modal, Select } from "./ui";
@@ -238,7 +237,7 @@ export function MoveDialog({ page, all, onClose }: { page: PageSummary; all: Pag
           <Select value={space} onChange={(e) => setSpace(e.target.value)} className="w-full" data-move-space>
             {targets.map((w) => (
               <option key={w.id} value={w.id}>
-                {workspaceName(w)}
+                {w.name}
               </option>
             ))}
           </Select>

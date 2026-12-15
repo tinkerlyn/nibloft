@@ -18,7 +18,7 @@ export function LibraryPage() {
   const [kind, setKind] = useState<"all" | "page" | "database">("all");
   const [space, setSpace] = useState<string>("all");
 
-  const spaces = useMemo(() => librarySpaces(all.data ?? [], () => t("workspace.personal")), [all.data]);
+  const spaces = useMemo(() => librarySpaces(all.data ?? [], () => "—"), [all.data]);
   const shown = useMemo(
     () => selectLibraryPages(all.data ?? [], { query, sort, kind, space }, pageTitle, intlLocale()),
     [all.data, query, sort, kind, space],
@@ -82,7 +82,7 @@ export function LibraryPage() {
                   </Link>
                 </td>
                 <td className="hidden max-w-0 truncate px-3 py-1.5 text-neutral-500 md:table-cell">
-                  {[p.workspaceName ?? t("workspace.personal"), ...p.path.map(pageTitle)].join(" / ")}
+                  {[p.workspaceName ?? "—", ...p.path.map(pageTitle)].join(" / ")}
                 </td>
                 <td className="hidden truncate px-3 py-1.5 text-neutral-500 sm:table-cell">{p.createdByName ?? "—"}</td>
                 <td className="px-3 py-1.5 text-right whitespace-nowrap text-neutral-500 tabular-nums">

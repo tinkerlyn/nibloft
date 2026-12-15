@@ -4,10 +4,11 @@ import { isLocale, isSidebarItem, t, type Locale, type PublicUser, type UserRole
 import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db, DbLike } from "./db/index.js";
-import { emailChanges, passwordResets, users, workspaceMembers, workspaces } from "./db/schema.js";
+import { emailChanges, passwordResets, users } from "./db/schema.js";
 import { hashPassword } from "./auth/password.js";
 import { guestKnownUserIds } from "./guests.js";
 import { HttpError } from "./http.js";
+import { accountSpace, createStarterSpace } from "./own-space.js";
 
 export type UserRow = typeof users.$inferSelect;
 
@@ -40,16 +41,16 @@ export async function createUser(db: Db, input: NewUser & { password: string }):
   return db.transaction((tx) => insertUser(tx, { ...input, passwordHash }));
 }
 
-/** Call inside a transaction so the user and their personal workspace commit together. */
+/** Call inside a transaction so the user and their starter space commit together. */
 export function insertUser(db: DbLike, input: NewUser & { passwordHash: string }): UserRow {
   const { name, email, emailVerified, passwordHash, role, locale, ssoSubject } = input;
   const user = db.insert(users).values({ id: randomUUID(), name, email, emailVerified, passwordHash, role, locale, ssoSubject }).returning().get();
   // Keep the first-run latch even if a future users migration rebuilds the table and drops its trigger.
   db.run(sql`INSERT OR IGNORE INTO mobile_first_run (id) VALUES (1)`);
-  if (role === "guest") return user;
-  const workspaceId = randomUUID();
-  db.insert(workspaces).values({ id: workspaceId, name: t("workspace.personal"), kind: "personal", createdBy: user.id }).run();
-  db.insert(workspaceMembers).values({ workspaceId, userId: user.id, role: "owner" }).run();
+  if (role !== "guest") {
+    accountSpace(db, user.id);
+    createStarterSpace(db, user.id, locale);
+  }
   return user;
 }
 

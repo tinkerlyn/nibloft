@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-export const WORKSPACE_KINDS = ["personal", "shared"] as const;
+/**
+ * "shared": an ordinary space, which its owners rename, share and delete; the only kind the space lists show.
+ * "account": the hidden space of one account, holding its home page and inbox, which nobody else can join.
+ */
+export const WORKSPACE_KINDS = ["shared", "account"] as const;
 export type WorkspaceKind = (typeof WORKSPACE_KINDS)[number];
 
 /** owner: manages the workspace and its members. editor: full access to every page. */

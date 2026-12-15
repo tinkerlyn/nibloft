@@ -3,7 +3,8 @@ import { and, desc, eq, lt, notInArray } from "drizzle-orm";
 import * as Y from "yjs";
 import { t, type RecentPage } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
-import { pages, pageVisits, users, workspaceMembers, workspaces } from "./db/schema.js";
+import { pages, pageVisits, users } from "./db/schema.js";
+import { accountSpace } from "./own-space.js";
 import { encodeContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { getPageRole } from "./permissions.js";
 import { getPageMeta, toSummary } from "./pages.js";
@@ -20,26 +21,20 @@ const DEFAULT_HOME: ProseMirrorNode = {
   ],
 };
 
-/** Id of the user's home page, created (or created again, if it was deleted) in their personal workspace. */
+/** Id of the user's home page, created (or created again, if it was deleted) in their account space. */
 export function ensureHomePage(db: Db, userId: string): string {
   const user = db.select({ homePageId: users.homePageId }).from(users).where(eq(users.id, userId)).get();
   if (user?.homePageId && getPageRole(db, userId, user.homePageId)) return user.homePageId;
-  const personal = db
-    .select({ id: workspaces.id })
-    .from(workspaces)
-    .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, workspaces.id))
-    .where(and(eq(workspaceMembers.userId, userId), eq(workspaces.kind, "personal")))
-    .get();
-  if (!personal) throw new Error("No personal workspace");
   const doc = new Y.Doc();
   setProsemirrorJSON(doc, DEFAULT_HOME);
   const { state, json, text } = encodeContent(doc);
   const id = randomUUID();
   db.transaction((tx) => {
+    const workspaceId = accountSpace(tx, userId);
     tx.insert(pages)
       .values({
         id,
-        workspaceId: personal.id,
+        workspaceId,
         parentId: null,
         title: t("home.title"),
         icon: "🏠",

@@ -97,7 +97,7 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
   const canList = supportsSpaceList(operations);
   const online = path && account.state === "online";
   const catalog = useSpaceCatalog(engine, canList, key);
-  // Only non-guests have a personal space. A complete device catalog is also
+  // Only non-guests have spaces of their own. A complete device catalog is also
   // available after a cold launch offline, when the profile endpoint is unreachable.
   const guest = guestView(guestRole, catalog);
   const admin = spaceAdminCapabilities(operations);
@@ -212,7 +212,6 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
   const management = selectedSpace && spaceManagement(selectedSpace);
   const readAt = catalogDate(catalog);
   const managementReason = t("mobileSpaces.managementUnavailable");
-  const name = (frame: SpaceFrame) => (frame.kind === "personal" ? t("workspace.personal") : frame.name);
   const role = (frame: SpaceFrame) => t(`role.workspace.${frame.role}`);
   const orderControls = (frame: SpaceFrame, index: number) => (
     <View style={styles.actions}>
@@ -223,7 +222,7 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
           <SettingsButton
             key={offset}
             label={label}
-            accessibilityLabel={t("mobileSpaces.move", { action: label, name: name(frame) })}
+            accessibilityLabel={t("mobileSpaces.move", { action: label, name: frame.name })}
             accessibilityHint={reason ? t(moveMessage[reason]) : undefined}
             disabled={!!reason}
             onPress={() => move(frame.id, offset)}
@@ -250,7 +249,7 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
       {!guest &&
         write.pending?.map(({ key, change, spaceName }) => {
           const frame = "space" in change && spaces.find(({ id }) => id === change.space);
-          const spaceLabel = change.kind === "create" ? change.name : frame ? name(frame) : (spaceName ?? change.space);
+          const spaceLabel = change.kind === "create" ? change.name : frame ? frame.name : (spaceName ?? change.space);
           const action = t("mobileSpaces.pendingAction", { action: t(pendingAction(change, identity.userId)), name: spaceLabel });
           return (
             <SettingsGroup key={key} title={t("mobileSpaces.unconfirmed")}>
@@ -291,7 +290,7 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
           />
           {selectedSpace && management ? (
             <>
-              <SettingsGroup title={name(selectedSpace)}>
+              <SettingsGroup title={selectedSpace.name}>
                 <SettingsText kind="detail">{role(selectedSpace)}</SettingsText>
                 {management.icon && admin.spaces ? (
                   <SecurityRow>
@@ -403,8 +402,8 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
             {spaces.map((frame, index) => (
               <SecurityRow key={frame.id}>
                 <SettingsButton
-                  label={frame.icon && !frame.icon.startsWith("custom:") ? `${frame.icon} ${name(frame)}` : name(frame)}
-                  accessibilityLabel={name(frame)}
+                  label={frame.icon && !frame.icon.startsWith("custom:") ? `${frame.icon} ${frame.name}` : frame.name}
+                  accessibilityLabel={frame.name}
                   accessibilityValue={role(frame)}
                   accessibilityHint={t("workspace.settings")}
                   onPress={() => setSelected(frame.id)}

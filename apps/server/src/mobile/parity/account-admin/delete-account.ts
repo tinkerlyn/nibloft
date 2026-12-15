@@ -32,7 +32,7 @@ export function deleteAccount(req: FastifyRequest, authenticated: UserRow, autho
       }
 
       const mine = tx
-        .select({ id: workspaces.id, name: workspaces.name, kind: workspaces.kind, role: workspaceMembers.role })
+        .select({ id: workspaces.id, name: workspaces.name, role: workspaceMembers.role })
         .from(workspaceMembers)
         .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
         .where(eq(workspaceMembers.userId, user.id))
@@ -53,7 +53,7 @@ export function deleteAccount(req: FastifyRequest, authenticated: UserRow, autho
       const toDelete: string[] = [];
       const blocking: { id: string; name: string }[] = [];
       for (const ws of mine) {
-        if (ws.kind === "personal" || members(ws.id) === 0) toDelete.push(ws.id);
+        if (members(ws.id) === 0) toDelete.push(ws.id);
         // Others work in it: someone has to own it first.
         else if (ws.role === "owner" && members(ws.id, "owner") === 0) blocking.push({ id: ws.id, name: ws.name });
       }

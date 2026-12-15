@@ -110,10 +110,10 @@ it("uses page update time and task position without disturbing equally recent co
 
 const t = (key: Parameters<typeof tIn>[1], vars?: Parameters<typeof tIn>[2]) => tIn("en", key, vars);
 const spaces = [
-  { id: "personal", name: "", kind: "personal" },
+  { id: "personal", name: "Personal", kind: "shared" },
   { id: "bio", name: "Biology BSc", kind: "shared" },
 ];
-const titleOfSpace = (space: (typeof spaces)[number]) => (space.kind === "personal" ? "Personal" : space.name);
+const titleOfSpace = (space: (typeof spaces)[number]) => space.name;
 
 it("puts the web's filter chips into one Filter menu: two toggles, a space submenu and Clear filters", () => {
   const idle = taskFilterMenu({ mine: false, dated: false, workspaceId: "", spaces, titleOfSpace, t });

@@ -337,13 +337,13 @@ cancel it; inviting the same address again sends a new link. Putting the page in
 working.
 
 A guest signs in like anyone, but only sees the pages shared with them and their subpages, listed under **Shared
-with me**, which is their home. They have no personal space and no shared spaces, no inbox, tasks, library or
+with me**, which is their home. They are in no space and have no inbox, tasks, library or
 graph; in the people lists (sharing, mentions, person columns) they only see the people the page is shared with, and
 they can't make API tokens, connect apps, import, nor share or publish a page. With **Can edit** they write in the
 page and add subpages to it. Several pages can be shared with the same guest, from each page's share window.
 
 Administrators see guests apart, in **Administration › Guests**, with the pages each one sees. **Make a member**
-gives the person a personal space and lets them be added to spaces; the pages shared with them stay shared. The same
+gives the person a space of their own, as every new member gets, and lets them be added to spaces; the pages shared with them stay shared. The same
 section has **Allow guests**: turned off, nobody can invite a guest, pending invitations stop working and guests can't
 sign in, until it is turned on again.
 

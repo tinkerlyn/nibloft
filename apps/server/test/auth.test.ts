@@ -119,14 +119,14 @@ describe("invitations and administration", () => {
 });
 
 describe("workspaces", () => {
-  it("each user has a personal space and only sees their own", async () => {
+  it("each user starts with an ordinary space of their own and only sees their own", async () => {
     const admin = await setupAdmin(app);
     const alice = await inviteUser(app, admin, { name: "Alice", email: "alice@example.com", password: "alice-password" });
     const a = (await admin.get("/api/workspaces")).json().workspaces;
     const b = (await alice.get("/api/workspaces")).json().workspaces;
     expect(a).toHaveLength(1);
     expect(b).toHaveLength(1);
-    expect(a[0]).toMatchObject({ kind: "personal", role: "owner" });
+    expect(a[0]).toMatchObject({ kind: "shared", role: "owner", name: "Espace personnel" });
     expect(a[0].id).not.toBe(b[0].id);
     expect((await new Client(app).get("/api/workspaces")).statusCode).toBe(401);
   });

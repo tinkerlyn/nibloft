@@ -1,8 +1,7 @@
-import { randomUUID } from "node:crypto";
 import { t } from "@nibloft/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { DbLike } from "./db/index.js";
-import { invitations, pagePermissions, users, workspaceMembers, workspaces } from "./db/schema.js";
+import { invitations, pagePermissions, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getChain, isTrashed, roleFromChain } from "./permissions.js";
 import { getInstanceSettings } from "./settings.js";
@@ -74,22 +73,6 @@ export function guestKnownUserIds(db: DbLike, guestId: string): Set<string> {
     if (r.by) known.add(r.by);
   }
   return known;
-}
-
-/** A guest becoming a member gets the space of their own they didn't have. */
-export function ensurePersonalWorkspace(db: DbLike, userId: string) {
-  const has = db
-    .select({ id: workspaces.id })
-    .from(workspaceMembers)
-    .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-    .where(and(eq(workspaceMembers.userId, userId), eq(workspaces.kind, "personal")))
-    .get();
-  if (has) return;
-  const workspaceId = randomUUID();
-  db.insert(workspaces)
-    .values({ id: workspaceId, name: t("workspace.personal"), kind: "personal", createdBy: userId })
-    .run();
-  db.insert(workspaceMembers).values({ workspaceId, userId, role: "owner" }).run();
 }
 
 type Invitation = typeof invitations.$inferSelect;

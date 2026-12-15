@@ -208,7 +208,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     return { user: toPublicUser(updated) };
   });
 
-  // Deletes the account and everything only it had: its personal space, and the shared spaces nobody else is in.
+  // Deletes the account and everything only it had: its private space, and the spaces nobody else is in.
   app.delete("/me", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     const user = requireUser(req);
     const input = parseBody(deleteMeInput, req.body);

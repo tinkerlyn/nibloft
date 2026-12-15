@@ -12,7 +12,7 @@ import { users } from "../db/schema.js";
 export const inboxRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
 
-  /** The inbox, for whoever may write in it: with an API token, one that reaches the personal space, read and write. */
+  /** The inbox, for whoever may write in it: with an API token, any one that can write. */
   const inboxOf = (userId: string, min: "viewer" | "editor") => {
     const pageId = ensureInbox(db, userId);
     requirePageRole(db, userId, pageId, min);

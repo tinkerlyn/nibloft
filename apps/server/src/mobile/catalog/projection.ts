@@ -180,7 +180,8 @@ SELECT p.id, p.rowid, p.workspace_id, p.parent_id, p.kind, p.title, p.icon, p.po
   CASE WHEN p.kind IN ('page', 'row') THEN coalesce(p.page_type, 'document') END,
   v.role_rank, v.grant_order, v.shared_depth,
   CASE
-    WHEN v.in_space AND v.workspace_tree AND p.id IS NOT @home THEN 'space'
+    WHEN v.in_space AND v.workspace_tree AND p.id IS NOT @home
+      AND NOT EXISTS (SELECT 1 FROM workspaces account WHERE account.id = p.workspace_id AND account.kind = 'account') THEN 'space'
     WHEN NOT v.in_space AND v.shared_tree AND v.shared_depth <= ${ancestorLimit} THEN 'shared'
   END,
   p.id IN (SELECT page_id FROM grants)${sidebar ? ", p.locked, p.mobile_catalog_edit_version" : ""}
@@ -244,7 +245,7 @@ WITH ${members}, ${personal},
     FROM (
       SELECT DISTINCT w.id, w.name, w.kind, w.icon, w.created_at
       FROM effective_workspace_members effective JOIN workspaces w ON w.id = effective.workspace_id
-      WHERE effective.user_id = @userId AND NOT @guest
+      WHERE effective.user_id = @userId AND NOT @guest AND w.kind <> 'account'
       ORDER BY w.created_at
     )
   ),
@@ -263,8 +264,7 @@ WITH ${members}, ${personal},
     SELECT NULL, NULL, json_object(
       'type', 'space', 'id', w.id, 'name', w.name, 'kind', w.kind, 'icon', w.icon,
       'role', json_extract(@workspaceRoles, '$[' || (${WORKSPACE_ROLES.length} - members.rank) || ']'),
-      'order', row_number() OVER (ORDER BY o.position IS NULL, o.position,
-        CASE WHEN w.kind = 'personal' THEN 0 ELSE 1 END, w.source_order) - 1
+      'order', row_number() OVER (ORDER BY o.position IS NULL, o.position, w.source_order) - 1
     )
     FROM browser_spaces w JOIN members ON members.workspace_id = w.id LEFT JOIN space_order o ON o.id = w.id
     UNION ALL

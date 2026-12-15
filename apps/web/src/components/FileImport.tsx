@@ -4,7 +4,6 @@ import { FileUp, Undo2, X } from "lucide-react";
 import { FILE_IMPORT_ACCEPT, t, type FileImportJob, type FileImportStatus, type MessageKey } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
-import { workspaceName } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { formatSize } from "../editor/nodes";
 import { Button, ErrorText, Modal, Select } from "./ui";
@@ -101,7 +100,7 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
           <Select value={workspaceId} onChange={(e) => setChosen(e.target.value)} disabled={running || start.isPending}>
             {editable.map((w) => (
               <option key={w.id} value={w.id}>
-                {workspaceName(w)}
+                {w.name}
               </option>
             ))}
           </Select>

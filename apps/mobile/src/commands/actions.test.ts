@@ -8,9 +8,9 @@ const inputs = (role: PageRole = "full"): WorkspaceActions => ({
     role: "member",
     types: ["notebook"],
     workspaces: [
-      { id: "my", kind: "personal", role: "owner", name: "" },
-      { id: "shared", kind: "shared", role: "editor", name: "Study" },
-      { id: "read-only", kind: "shared", role: "viewer", name: "Read only" },
+      { id: "my", role: "owner", name: "Personal space" },
+      { id: "shared", role: "editor", name: "Study" },
+      { id: "read-only", role: "viewer", name: "Read only" },
     ],
     here: "shared",
     hasSync: false,

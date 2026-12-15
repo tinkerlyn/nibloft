@@ -1,6 +1,5 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { intlLocale, t, type TrashedPage } from "@nibloft/shared";
-import { workspaceName } from "../lib/labels";
 import { RotateCcw, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
@@ -11,7 +10,12 @@ import { RowGlyph } from "../lib/icons";
 const dateFmt = () => new Intl.DateTimeFormat(intlLocale(), { dateStyle: "medium", timeStyle: "short" });
 
 export function TrashPage() {
-  const workspaces = useWorkspaces();
+  const listed = useWorkspaces();
+  // The account space (Home, Inbox and its notes) is in no list of spaces, but has a trash too.
+  const account = useQuery({ queryKey: ["account-space"], queryFn: async () => (await api<{ id: string | null }>("/account-space")).id });
+  const workspaces = {
+    data: listed.data && [...listed.data, ...(account.data ? [{ id: account.data, name: t("workspace.account") }] : [])],
+  };
   const refresh = useRefreshPages();
   const trash = useQueries({
     queries: (workspaces.data ?? []).map((ws) => ({
@@ -39,7 +43,7 @@ export function TrashPage() {
       {sections.length === 0 && <p className="text-neutral-500">{t("trash.empty")}</p>}
       {sections.map(({ ws, pages }) => (
         <section key={ws.id} className="mb-8">
-          <h2 className="mb-2 text-sm font-medium uppercase tracking-wide text-neutral-500">{workspaceName(ws)}</h2>
+          <h2 className="mb-2 text-sm font-medium uppercase tracking-wide text-neutral-500">{ws.name}</h2>
           <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
             {pages.map((p) => (
               <li key={p.id} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">

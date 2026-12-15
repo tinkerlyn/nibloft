@@ -365,11 +365,12 @@ describe("desktop app: linking a space of a server", () => {
     expect((await onLocal.get(`/api/pages/${id}`)).statusCode).toBe(404);
   });
 
-  it("brings the server's personal space as a space of its own", async () => {
-    const personal = (await onServer.get("/api/workspaces")).json().workspaces.find((w: { kind: string }) => w.kind === "personal").id;
+  it("brings the server's starter space as a space of its own, with its name", async () => {
+    const personal = await onServer.personalWorkspace();
+    await onServer.patch(`/api/workspaces/${personal}`, { name: "Mes notes" });
     await link(personal);
     const here = (await onLocal.get("/api/workspaces")).json().workspaces.find((w: { id: string }) => w.id === personal);
-    expect(here).toMatchObject({ kind: "shared", name: `Personal space · ${new URL(serverUrl).host}` });
+    expect(here).toMatchObject({ kind: "shared", name: "Mes notes" });
   });
 
   it("brings attached files both ways, and their deletion", async () => {

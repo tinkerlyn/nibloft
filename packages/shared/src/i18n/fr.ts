@@ -19,7 +19,7 @@ export const fr: Messages = {
   "account.deleteAccount": "Supprimer mon compte",
   "account.deleteAccountButton": "Supprimer définitivement mon compte",
   "account.deleteAccountHelp":
-    "Supprime définitivement votre compte, votre espace personnel et les espaces partagés dont vous êtes le seul membre. Ce que vous avez écrit dans des espaces partagés avec d'autres y reste.",
+    "Supprime définitivement votre compte et les espaces dont vous êtes le seul membre. Ce que vous avez écrit dans des espaces partagés avec d'autres y reste.",
   "account.demo": "Page de démo",
   "account.demoCreate": "Créer la page de démo",
   "account.demoHelp":
@@ -640,7 +640,7 @@ export const fr: Messages = {
   "capture.goesTo": "Va dans {title}.",
   "capture.help": "Où vont les notes de la capture rapide, des partages vers l'application installée et des assistants IA connectés.",
   "capture.inbox": "Ma boîte de réception",
-  "capture.inboxHelp": "Une page en haut de votre espace personnel, créée au besoin ; rangez chaque note plus tard en la déplaçant.",
+  "capture.inboxHelp": "Une page privée de votre compte, hors de tout espace, créée au besoin ; rangez chaque note plus tard en la déplaçant.",
   "capture.pageHelp": "Chaque note devient une sous-page de cette page.",
   "capture.unreachable":
     "Cette page n'existe plus, ou vous ne pouvez plus la modifier : les notes vont dans votre boîte de réception jusqu'à ce que vous en choisissiez une autre.",
@@ -1144,6 +1144,7 @@ export const fr: Messages = {
   "error.addRowInstead": "Ajoutez plutôt une ligne à la base.",
   "error.alreadySetup": "L'instance est déjà configurée.",
   "error.badContent": "Contenu refusé : {reason}.",
+  "error.accountPageMove": "Accueil et Boîte de réception appartiennent à votre compte, pas à un espace : ils ne peuvent pas y être déplacés.",
   "error.badCover": "Cette image de couverture n'est pas un fichier de cette page.",
   "error.badCredentials": "Email ou mot de passe incorrect.",
   "error.badCurrentPassword": "Mot de passe actuel incorrect.",
@@ -1177,7 +1178,6 @@ export const fr: Messages = {
   "error.lastAdminDelete": "Vous êtes le dernier administrateur : nommez quelqu'un d'autre administrateur avant de supprimer votre compte.",
   "error.lastOwner": "L'espace doit garder au moins un propriétaire.",
   "error.lastView": "Une base garde au moins une vue.",
-  "error.leavePersonal": "Impossible de quitter son espace personnel.",
   "error.moveCycle": "Une page ne peut pas être déplacée dans une de ses sous-pages.",
   "error.moveIntoDatabase": "Une page ne peut pas être déplacée dans une base.",
   "error.moveSpaceSource": "Seuls les propriétaires et éditeurs de l'espace peuvent en sortir une page.",
@@ -1248,7 +1248,6 @@ export const fr: Messages = {
   "error.notionTokenMissing": "Collez le secret de votre intégration Notion.",
   "error.notionTokenRefused": "Notion a refusé ce secret. Vérifiez qu'il a été copié en entier, depuis la bonne intégration.",
   "error.notionUnreachable": "Impossible de joindre Notion depuis le serveur. Vérifiez son accès à Internet.",
-  "error.personalWorkspace": "L'espace personnel ne peut pas être partagé ni modifié.",
   "error.pluginType": "Ce type de colonne vient d'un plugin désactivé ou absent.",
   "error.relationTarget": "Choisissez la base à relier.",
   "error.rollupProperty": "Choisissez une propriété de la base liée (hors relation et agrégation).",
@@ -2056,7 +2055,6 @@ export const fr: Messages = {
   "page.moveSpaceJoins": "Les membres de « {space} » la verront, selon leur rôle.",
   "page.moveSpaceKeeps": "Le contenu, l'historique, les fichiers joints, les commentaires, les partages directs et le lien public sont conservés.",
   "page.moveSpaceLeaves": "Les membres de « {space} » n'y auront plus accès, sauf si elle leur est partagée directement.",
-  "page.moveSpacePrivate": "Vous seul la verrez, avec les personnes à qui elle est partagée directement.",
   "page.moveSpaceTitle": "Déplacer vers « {space} » ?",
   "page.moveSpaceWhat": "<b>{title}</b> part dans l'espace <b>{space}</b> avec toutes ses sous-pages.",
   "page.moveTitle": "Déplacer « {title} »",
@@ -3480,6 +3478,7 @@ export const fr: Messages = {
   "workspace.notFound": "Espace introuvable.",
   "workspace.person": "Personne",
   "workspace.options": "Options de l'espace",
+  "workspace.account": "Privé",
   "workspace.personal": "Espace personnel",
   "workspace.removeGroup": "Retirer le groupe de l'espace",
   "workspace.removeMember": "Retirer de l'espace",
@@ -3698,7 +3697,7 @@ export const fr: Messages = {
 
   "mobileDeletion.title": "Supprimer le compte",
   "mobileDeletion.serverData":
-    "Votre compte et ses espaces personnels seront supprimés avec leurs pages et fichiers. Les espaces partagés dont vous êtes l’unique membre seront également supprimés. Les espaces partagés ayant un autre propriétaire et les pages que vous avez écrites dans les espaces partagés seront conservés. Votre compte sera déconnecté de tous les autres appareils et navigateurs.",
+    "Votre compte sera supprimé, ainsi que les espaces dont vous êtes l’unique membre, avec leurs pages et fichiers. Les espaces ayant un autre propriétaire et les pages que vous avez écrites dans les espaces partagés seront conservés. Votre compte sera déconnecté de tous les autres appareils et navigateurs.",
   "mobileDeletion.deviceData":
     "Toutes les données de ce compte seront supprimées de cet iPad, y compris les modifications que vous n’avez pas encore envoyées.",
   "mobileDeletion.irreversible": "Cette action est irréversible.",

@@ -34,6 +34,7 @@ const sidebarLabels: Record<(typeof SIDEBAR_ITEMS)[number], MessageKey> = {
   search: "search.button",
   capture: "inbox.capture",
   home: "home.title",
+  inbox: "inbox.title",
   reminders: "reminders.title",
   tasks: "tasks.title",
   library: "library.title",

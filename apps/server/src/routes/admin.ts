@@ -5,7 +5,7 @@ import { and, count, desc, eq, isNull, ne } from "drizzle-orm";
 import { deleteUserSessions } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { invitations, pagePermissions, pages, users } from "../db/schema.js";
-import { ensurePersonalWorkspace } from "../guests.js";
+import { accountSpace, createStarterSpace } from "../own-space.js";
 import { HttpError, notFound, parseBody, requireAdmin } from "../http.js";
 import { assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
 import { mobileMembershipInput } from "../mobile/parity/account-admin/inputs.js";
@@ -87,10 +87,14 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       throw new HttpError(400, "self_email_change", t("admin.emailOwn"));
     }
 
-    // A guest made a member (or an administrator) gets the space of their own they didn't have; the pages shared
-    // with them stay shared.
+    // A guest made a member (or an administrator) gets a starter space, as a new member would; the pages shared with
+    // them stay shared.
     const updated = app.db.transaction((tx) => {
-      if (target.role === "guest" && input.role) ensurePersonalWorkspace(tx, target.id);
+      if (target.role === "guest" && input.role) {
+        tx.update(users).set({ role: input.role }).where(eq(users.id, target.id)).run();
+        accountSpace(tx, target.id);
+        createStarterSpace(tx, target.id, target.locale);
+      }
       if (input.email) {
         assertEmailAvailable(tx, target.id, input.email);
         revokeAccountLinks(tx, target.id);

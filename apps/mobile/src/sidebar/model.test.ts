@@ -6,7 +6,7 @@ import { breadcrumb, buildSidebar, dropPlacement, indexCatalog, insertAtEnd, mov
 import { projectSidebarTree } from "./projection";
 import { sidebarUpdate } from "./updates";
 
-const space: SpaceFrame = { type: "space", id: "s", order: 0, role: "owner", kind: "personal", name: "Study", icon: null };
+const space: SpaceFrame = { type: "space", id: "s", order: 0, role: "owner", kind: "shared", name: "Study", icon: null };
 const t: Translate = (key, vars) => tIn("en", key, vars);
 const tree = (roots: PageNode[]): PageTree => ({ spaces: [{ space, roots }], favorites: [], recents: [], shared: [], sidebar: undefined });
 const options = (tree: PageTree, open: ReadonlySet<string> = new Set()): SidebarOptions => ({
@@ -50,8 +50,8 @@ describe("sidebar model", () => {
     leaf.page.pageType = "file";
     const input = tree([node("doc", null), database, viewer, leaf]);
     const destinations = (creatable: string[], rowTypes: string[] = []) =>
-      buildSidebar({ ...options(input), sidebarCommands: true, creatable, rowTypes }).rows
-        .filter((row) => row.actions.some((action) => action.id === "new"))
+      buildSidebar({ ...options(input), sidebarCommands: true, creatable, rowTypes })
+        .rows.filter((row) => row.actions.some((action) => action.id === "new"))
         .map((row) => row.id);
     expect(destinations(["document"])).toEqual(["page:doc"]);
     for (const type of ["document", "notebook", "whiteboard", "file"]) {
@@ -125,6 +125,21 @@ describe("sidebar model", () => {
     expect(shortcuts({ hidden: tools }).map(({ id }) => id)).toEqual(destinations);
     expect(shortcuts({ hidden: destinations }).map(({ id }) => id)).toEqual(["search", "capture", "timer"]);
     expect(shortcuts({ hidden: [...destinations, ...tools] })).toEqual([]);
+  });
+
+  it("opens the account's inbox below Home, unless it is hidden or the reader is a guest", () => {
+    const sidebar = { type: "sidebar", hidden: [], homePageId: "home", inboxPageId: "inbox", captureTargetPageId: null } as unknown as PageTree["sidebar"];
+    const input: PageTree = { ...tree([]), sidebar };
+    const ids = (overrides: Partial<SidebarOptions>) => {
+      const model = buildSidebar({ ...options(input), ...overrides });
+      return model.rows.slice(0, model.bodyStart).map(({ id }) => id);
+    };
+    expect(ids({}).slice(0, 3)).toEqual(["home", "inbox", "tasks"]);
+    expect(buildSidebar(options(input)).rows.find(({ id }) => id === "inbox")?.target).toEqual({ type: "page", id: "inbox" });
+    expect(ids({ hidden: ["inbox"] })).not.toContain("inbox");
+    expect(ids({ guest: true })).not.toContain("inbox");
+    // Like the web toolbar, each shortcut is hidden on its own.
+    expect(ids({ hidden: ["home"] }).slice(0, 2)).toEqual(["inbox", "tasks"]);
   });
 
   it("pins the profile and optional Trash shortcut independently of shortcuts and tree height", () => {

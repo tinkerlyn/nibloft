@@ -17,7 +17,7 @@ export type DiscoveryPage = {
   createdByName?: string | null;
   updatedByName?: string | null;
   workspaceName: string | null;
-  workspaceKind: "personal" | "shared" | null;
+  workspaceKind: "shared" | "account" | null;
   downloaded: 0 | 1;
   unresolvedRow?: 1;
 };
@@ -34,6 +34,9 @@ const pageKeys = "f.key >= 'page:' AND f.key < ('page' || char(59))";
 const libraryPage = `${pageKeys} AND f.frame ->> 'kind' <> 'row' AND json_type(f.frame, '$.tree') = 'object'
   AND substr(f.key, 6) IS NOT ${home}`;
 const generation = "c.watermark ->> 'incarnation'";
+// The account space (Home, Inbox and its notes) is in no catalog list of spaces: the inbox's own frame names it.
+const accountSpace = `(SELECT frame ->> 'workspaceId' FROM sync_frames
+  WHERE key = 'page:' || (SELECT frame ->> 'inboxPageId' FROM sync_frames WHERE key = 'sidebar'))`;
 const availableBody = "d.body IS NOT NULL AND d.reason IS NOT 'body_unavailable'";
 const scope = `SELECT reset FROM sync_catalog WHERE singleton = 1 AND NOT EXISTS (SELECT 1 FROM sync_recovery)`;
 
@@ -42,7 +45,8 @@ const projection = `f.frame ->> 'id' AS id, f.frame ->> 'title' AS title, f.fram
   f.frame ->> 'pageType' AS pageType, coalesce(f.frame ->> '$.library.createdAt',
     strftime('%Y-%m-%dT%H:%M:%fZ', f.frame ->> '$.tree.createdAt' / 1000.0, 'unixepoch')) AS createdAt,
   f.frame ->> '$.library.updatedAt' AS updatedAt, f.frame ->> '$.library.createdByName' AS createdByName,
-  f.frame ->> '$.library.updatedByName' AS updatedByName, w.frame ->> 'kind' AS workspaceKind, CASE WHEN w.frame ->> 'kind' <> 'personal' THEN w.frame ->> 'name' END AS workspaceName,
+  f.frame ->> '$.library.updatedByName' AS updatedByName, CASE WHEN w.frame IS NULL AND f.frame ->> 'workspaceId' = ${accountSpace} THEN 'account' ELSE w.frame ->> 'kind' END AS workspaceKind,
+  w.frame ->> 'name' AS workspaceName,
   EXISTS (SELECT 1 FROM download_pages d WHERE d.page_id = f.frame ->> 'id' AND d.generation = ${generation}
     AND ${availableBody} AND (d.kind <> 'file' OR (d.manifest AND EXISTS (
       SELECT 1 FROM download_assets a WHERE a.page_id = d.page_id AND a.verified AND NOT a.grant_pending

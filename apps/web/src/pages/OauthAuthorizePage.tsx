@@ -6,7 +6,6 @@ import { api, ApiError } from "../lib/api";
 import { signOut } from "../lib/session-actions";
 import { useSession } from "../lib/session";
 import { useWorkspaces } from "../lib/queries";
-import { workspaceName } from "../lib/labels";
 import { AuthCard, Button, ErrorText } from "../components/ui";
 
 /** Sends the user back to the app with an OAuth error. */
@@ -203,7 +202,7 @@ function AppApproval({ params }: { params: URLSearchParams }) {
                 checked={spaces?.includes(w.id) ?? false}
                 onChange={(e) => setSpaces((s) => (e.target.checked ? [...(s ?? []), w.id] : (s ?? []).filter((x) => x !== w.id)))}
               />
-              {workspaceName(w)}
+              {w.name}
             </label>
           ))}
         </fieldset>

@@ -41,7 +41,7 @@ try {
   const call = async (method, path, body, status) => json(await send(method, path, body), status);
   const me = (await call("GET", "/api/auth/me")).user;
   await call("PATCH", "/api/auth/me", { name: "Mira" });
-  const personal = (await call("GET", "/api/workspaces")).workspaces.find(({ kind }) => kind === "personal").id;
+  const personal = (await call("GET", "/api/workspaces")).workspaces.find(({ role }) => role === "owner").id;
   const space = async (name, icon) => {
     const { workspace } = await call("POST", "/api/workspaces", { name });
     await call("PATCH", `/api/workspaces/${workspace.id}`, { icon });

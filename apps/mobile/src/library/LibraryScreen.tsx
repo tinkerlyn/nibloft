@@ -25,15 +25,12 @@ export function LibraryScreen({ source, open }: { source?: DiscoveryReplica; ope
   const metadata = result?.data?.status === "ready" && result.data.metadata;
   const authorColumn = metadata && width >= 580 * fontScale;
   const sort = chosenSort && (chosenSort !== "updated" || metadata) ? chosenSort : metadata ? "updated" : "title";
-  const personal = t("workspace.personal");
   const unknown = t("mobileDiscovery.sharedSpace");
+  const account = t("workspace.account");
   const untitled = t("common.untitled");
   const byId = useMemo(() => new Map(pages.map((page) => [page.id, page])), [pages]);
   const filterPages = useMemo(() => groupLibrarySpaces(pages), [pages]);
-  const spaces = useMemo(
-    () => librarySpaces(filterPages, (page) => (page.workspaceKind === "personal" ? personal : unknown)),
-    [filterPages, personal, unknown],
-  );
+  const spaces = useMemo(() => librarySpaces(filterPages, (page) => (page.workspaceKind === "account" ? account : unknown)), [filterPages, account, unknown]);
   const scope = spaces.some(([id]) => id === space) ? space : "all";
   const shown = useMemo(
     () => selectLibraryPages(filterPages, { query: deferred, sort, kind, space: scope }, (title) => title.trim() || untitled, intlLocale(locale)),
@@ -48,7 +45,7 @@ export function LibraryScreen({ source, open }: { source?: DiscoveryReplica; ope
       ancestors.push(parent.title.trim() || untitled);
       parent = parent.parentId ? byId.get(parent.parentId) : undefined;
     }
-    return [page.workspaceName ?? (page.workspaceKind === "personal" ? personal : unknown), ...ancestors.reverse()].join(" / ");
+    return [page.workspaceName ?? (page.workspaceKind === "account" ? account : unknown), ...ancestors.reverse()].join(" / ");
   }
 
   return (

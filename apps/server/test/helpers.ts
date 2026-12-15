@@ -51,8 +51,9 @@ export class Client {
   async id(): Promise<string> {
     return (await this.get("/api/auth/me")).json().user.id;
   }
+  /** The space every member starts with ("Personal space"): the oldest they own, listed first until they reorder. */
   async personalWorkspace(): Promise<string> {
-    return (await this.get("/api/workspaces")).json().workspaces.find((w: { kind: string }) => w.kind === "personal").id;
+    return (await this.get("/api/workspaces")).json().workspaces.find((w: { role: string }) => w.role === "owner").id;
   }
   async createPage(workspaceId: string, title: string, parentId: string | null = null): Promise<string> {
     const res = await this.post("/api/pages", { workspaceId, title, parentId });

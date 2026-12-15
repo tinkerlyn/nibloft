@@ -258,7 +258,15 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     });
   }
   if (options.status) destination("status", options.status, "arrow.trianglehead.clockwise", "status");
-  for (const id of ["home", "tasks", "reminders", "library", "graph", "search", "capture"] as const) {
+  // The inbox, like Home, belongs to the account and is in no space: it opens from here, once it exists.
+  const inbox = tree.sidebar?.inboxPageId;
+  for (const id of ["home", "inbox", "tasks", "reminders", "library", "graph", "search", "capture"] as const) {
+    if (id === "inbox") {
+      if (inbox && !guest && !hidden.has("inbox")) {
+        append({ id, kind: "destination", title: t("inbox.title"), symbol: "tray", actions: navigationActions(t), target: { type: "page", id: inbox } });
+      }
+      continue;
+    }
     if (hidden.has(id) || (guest && guestHidden.has(id))) continue;
     const [label, symbol] = navigation[id];
     const shared = guest && id === "home";
@@ -282,8 +290,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     if (editable && options.creatable.length)
       actions.push({ id: "spaceNew", title: t("page.new"), reason: options.commands ? undefined : t("mobileSidebar.commandUnavailable") });
     actions.push(...(options.importActions?.spaces.get(space.id) ?? []));
-    if (!section(id, space.name, space.kind === "personal" ? "person" : "person.2", { icon: space.icon, actions, workspaceId: space.id, drop: editable }))
-      continue;
+    if (!section(id, space.name, "person.2", { icon: space.icon, actions, workspaceId: space.id, drop: editable })) continue;
     appendFiles(id, 0);
     if (roots.length) forest(roots, "space", id, editable);
     else if (!hasFiles(id)) append({ id: id + ":empty", kind: "empty", title: t("tree.empty"), parentRow: id });

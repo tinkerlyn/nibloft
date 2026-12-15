@@ -69,7 +69,7 @@ it("does not offer scopes from malformed or partial catalog pages", async () => 
   const { mock, connections } = requests(
     ok({
       watermark: { incarnation: "a".repeat(32), seq: "1", frameCount: 2, proof: "x".repeat(43) },
-      entries: [{ type: "space", id: "space", name: "Personal", kind: "personal", icon: null, role: "owner", order: 0 }],
+      entries: [{ type: "space", id: "space", name: "Personal", kind: "shared", icon: null, role: "owner", order: 0 }],
       nextCursor: cursor,
     }),
     ok({ entries: [] }),

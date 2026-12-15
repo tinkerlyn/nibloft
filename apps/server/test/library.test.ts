@@ -41,7 +41,7 @@ describe("all pages and the graph", () => {
 
     const all = (await boris.get("/api/pages/all")).json().pages;
     expect(all.map((p: { title: string }) => p.title).sort()).toEqual(["Cuisine", "Journal", "Projets"]);
-    expect(all.find((p: { id: string }) => p.id === cuisine)).toMatchObject({ path: ["Projets"], createdByName: "Boris", workspaceName: null });
+    expect(all.find((p: { id: string }) => p.id === cuisine)).toMatchObject({ path: ["Projets"], createdByName: "Boris", workspaceName: "Espace personnel" });
 
     const graph = (await boris.get("/api/pages/graph")).json();
     expect(graph.nodes).toHaveLength(3);

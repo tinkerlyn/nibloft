@@ -31,7 +31,7 @@ describe("spaces in the sidebar", () => {
     expect((await spaces(alice)).map((w) => w.id)).toEqual([await alice.personalWorkspace(), b]);
   });
 
-  it("have an icon only owners can change, the personal space too", async () => {
+  it("have an icon and a name only owners can change, the starter space too", async () => {
     const personal = await boris.personalWorkspace();
     const team = (await boris.post("/api/workspaces", { name: "Team" })).json().workspace.id;
     await boris.put(`/api/workspaces/${team}/members`, { userId: await alice.id(), role: "editor" });
@@ -42,8 +42,8 @@ describe("spaces in the sidebar", () => {
     expect((await spaces(alice)).find((w) => w.id === team)!.icon).toBe("🚀");
 
     expect((await alice.patch(`/api/workspaces/${team}`, { icon: "🐢" })).statusCode).toBe(404);
-    // The personal space's name stays.
-    expect((await boris.patch(`/api/workspaces/${personal}`, { name: "Mine" })).statusCode).toBe(400);
+    // The space a member starts with can be renamed too.
+    expect((await boris.patch(`/api/workspaces/${personal}`, { name: "Mine" })).statusCode).toBe(200);
     // The icon is kept on rename, and removed with null.
     await boris.patch(`/api/workspaces/${team}`, { name: "Team 2" });
     expect((await spaces(boris))[1]).toMatchObject({ name: "Team 2", icon: "🚀" });

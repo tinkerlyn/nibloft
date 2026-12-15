@@ -13,7 +13,7 @@ import { testIdentity } from "../storage/storage.corpus";
 
 const generation = "a".repeat(32);
 const sidebar: MobileCatalogEntry = { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null };
-const personal = { type: "space", id: "personal", name: "Me", kind: "personal", icon: null, role: "owner", order: 0 } as const;
+const personal = { type: "space", id: "personal", name: "Me", kind: "shared", icon: null, role: "owner", order: 0 } as const;
 const team = { type: "space", id: "team", name: "Team", kind: "shared", icon: null, role: "viewer", order: 1 } as const;
 
 const cleanups: (() => Promise<unknown>)[] = [];

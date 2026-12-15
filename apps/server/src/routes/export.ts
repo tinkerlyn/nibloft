@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { FILE_INTERCHANGE_VERSION, t, WORKSPACE_ROLES } from "@nibloft/shared";
+import { FILE_INTERCHANGE_VERSION, WORKSPACE_ROLES } from "@nibloft/shared";
 import { workspaces } from "../db/schema.js";
 import { eq } from "drizzle-orm";
 import { exportPagesZip, safeName } from "../export.js";
@@ -64,7 +64,7 @@ export const exportRoutes: FastifyPluginAsync = async (app) => {
       "workspace",
     );
     audit(db, req, { action: "export.workspace", target: { type: "workspace", id: ws.id, label: ws.name } });
-    const name = ws.kind === "personal" ? t("workspace.personal") : safeName(ws.name);
+    const name = safeName(ws.name);
     reply.raw.once("close", () => zip.stream.destroy());
     if (reply.raw.destroyed) zip.stream.destroy();
     if (zip.hasFileManifest) reply.header("nibloft-file-interchange", String(FILE_INTERCHANGE_VERSION));

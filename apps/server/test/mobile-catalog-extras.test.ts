@@ -649,16 +649,18 @@ it("uses keyset reads for Trash continuations and rechecks the list after a prun
   const store = catalogTrash(app.db, app.config.appSecret);
   const read = (cursor?: NonNullable<ReturnType<typeof store.page>["cursor"]>) => store.page(credential.principal, { limit: 1, cursor });
   const first = read();
-  expect(stampReads).toBe(1);
+  // One keyset read per space the user belongs to: their starter space and their private one.
+  const perStamp = 2;
+  expect(stampReads).toBe(perStamp);
   let cursor = first.cursor!;
   for (let i = 0; i < 10; i++) {
     sqlite.exec("INSERT INTO mobile_catalog_changes(entity, entity_id) VALUES ('page', 'private-unreadable')");
     cursor = read(cursor).cursor!;
   }
-  expect(stampReads).toBe(1);
+  expect(stampReads).toBe(perStamp);
   sqlite.exec(`UPDATE pages SET title = 'Changed outside the current page' WHERE id = 'trash-1';
     INSERT INTO mobile_catalog_changes(entity, entity_id) VALUES ('recent', 'ambient'), ('recent', 'ambient');
     DELETE FROM mobile_catalog_changes WHERE seq < (SELECT max(seq) FROM mobile_catalog_changes)`);
   expect(() => read(cursor)).toThrow("Refresh Trash to continue paging");
-  expect(stampReads).toBe(2);
+  expect(stampReads).toBe(2 * perStamp);
 });

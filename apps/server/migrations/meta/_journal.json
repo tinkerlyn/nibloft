@@ -456,6 +456,13 @@
       "when": 1796981075516,
       "tag": "0066_mention_excerpt_source",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "6",
+      "when": 1797355306947,
+      "tag": "0067_ordinary_personal_spaces",
+      "breakpoints": true
     }
   ]
 }

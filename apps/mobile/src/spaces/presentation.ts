@@ -4,12 +4,12 @@ import type { spaceOrderBlock } from "./order";
 
 export function spaceManagement(space: SpaceFrame) {
   const owner = space.role === "owner";
-  const shared = space.kind === "shared";
-  return { rename: owner && shared, icon: owner, delete: owner && shared, leave: shared, members: shared };
+  return { rename: owner, icon: owner, delete: owner, leave: true, members: true };
 }
 
 export function guestView(guest: boolean | undefined, catalog?: SpaceCatalog) {
-  return guest ?? (!!catalog && !catalog.spaces.some((space) => space.kind === "personal"));
+  // Before the profile is known: a guest is never in a space.
+  return guest ?? (!!catalog && catalog.spaces.length === 0);
 }
 
 export function catalogDate(catalog?: SpaceCatalog) {

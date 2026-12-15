@@ -382,7 +382,7 @@ export const iconText = (icon: string | null | undefined): string => (icon && !c
 
 /** A page in "All pages": where it is, who made it, when it changed. */
 export interface LibraryPage extends PageSummary {
-  /** The space's name, or null for the reader's personal space. */
+  /** The space's name, or null when it is unknown. */
   workspaceName: string | null;
   /** Titles of the ancestors the reader can see, from the top. */
   path: string[];

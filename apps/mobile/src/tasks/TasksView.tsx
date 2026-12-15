@@ -186,7 +186,7 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
   }
 
   const filtered = !!(mine || dated || workspaceId || query.trim());
-  const titleOfSpace = (item: Props["spaces"][number]) => (item.kind === "personal" ? t("workspace.personal") : item.name);
+  const titleOfSpace = (item: Props["spaces"][number]) => item.name;
   const selectedSpace = spaces.find(({ id }) => id === workspaceId);
   const freshAt = visible?.fetchedAt;
   const stale = freshAt !== undefined && (offline || syncUnavailable || now - freshAt >= 5 * 60_000);

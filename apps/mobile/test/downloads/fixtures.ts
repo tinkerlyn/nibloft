@@ -12,7 +12,7 @@ export const identity = { canonicalOrigin: "https://downloads.example", instance
 export const now = 1_800_000_000_000;
 export const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 export const content = Buffer.alloc(2 * 1024 * 1024 + 30, 78);
-export const space = (id = "w"): SpaceFrame => ({ type: "space", id, name: id, order: 0, icon: null, role: "owner", kind: "personal" });
+export const space = (id = "w"): SpaceFrame => ({ type: "space", id, name: id, order: 0, icon: null, role: "owner", kind: "shared" });
 export const page = (id: string, workspaceId = "w"): PageFrame => ({
   type: "page",
   id,

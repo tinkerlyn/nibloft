@@ -163,7 +163,9 @@ export const invitations = sqliteTable("invitations", {
 export const workspaces = sqliteTable("workspaces", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
-  kind: text("kind", { enum: ["personal", "shared"] }).notNull(),
+  // "shared": an ordinary space, listed, shared and managed by its owners (personal spaces became ordinary in
+  // migration 0067). "account": the hidden space of one account, holding its home page and inbox (own-space.ts).
+  kind: text("kind", { enum: ["shared", "account"] }).notNull(),
   // An emoji, or "custom:<id>" for an uploaded image, shown before the space's name in the sidebar.
   icon: text("icon"),
   createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),

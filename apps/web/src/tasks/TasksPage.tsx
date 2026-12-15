@@ -159,7 +159,7 @@ export function TasksPage() {
             <option value="">{t("tasks.allSpaces")}</option>
             {workspaces.data!.map((w) => (
               <option key={w.id} value={w.id}>
-                {w.kind === "personal" ? t("workspace.personal") : w.name}
+                {w.name}
               </option>
             ))}
           </Select>

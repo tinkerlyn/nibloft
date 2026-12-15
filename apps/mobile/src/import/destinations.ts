@@ -18,7 +18,7 @@ export function importOptions(tree: PageTree, role: string | undefined, capabili
         title: space.name,
         space: space.name,
         path: [],
-        symbol: space.kind === "personal" ? "person" : "person.2",
+        symbol: "person.2",
       });
   }
   const pending = [...tree.spaces.flatMap(({ roots }) => roots), ...tree.shared].map((node) => ({ node, path: [] as string[] }));

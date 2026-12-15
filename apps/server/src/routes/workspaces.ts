@@ -42,10 +42,11 @@ type SpaceCreationResult = { workspace: WorkspaceSummary } | { workspace: { id: 
 
 const getWorkspace = (db: DbLike, id: string) => db.select().from(workspaces).where(eq(workspaces.id, id)).get();
 
-function requireSharedOwner(db: DbLike, userId: string, workspaceId: string) {
+/** An owner of the space, to manage it. The account space (own-space.ts) is nobody's to manage: it is never listed. */
+function requireOwner(db: DbLike, userId: string, workspaceId: string) {
   requireWorkspaceRole(db, userId, workspaceId, ["owner"]);
   const ws = getWorkspace(db, workspaceId)!;
-  if (ws.kind === "personal") throw new HttpError(400, "personal_workspace", t("error.personalWorkspace"));
+  if (ws.kind === "account") throw notFound();
   return ws;
 }
 
@@ -82,12 +83,12 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       .selectDistinct({ id: workspaces.id, name: workspaces.name, kind: workspaces.kind, icon: workspaces.icon, createdAt: workspaces.createdAt })
       .from(effectiveWorkspaceMembers)
       .innerJoin(workspaces, eq(workspaces.id, effectiveWorkspaceMembers.workspaceId))
-      .where(eq(effectiveWorkspaceMembers.userId, user.id))
+      .where(and(eq(effectiveWorkspaceMembers.userId, user.id), ne(workspaces.kind, "account")))
       .orderBy(workspaces.createdAt)
       .all();
-    // In the user's own order; spaces never placed come after: the personal space first, then shared spaces.
+    // In the user's own order; spaces never placed come after, oldest first.
     const order = new Map(user.spaceOrder.map((id, i) => [id, i]));
-    const rank = (r: (typeof rows)[number]) => order.get(r.id) ?? order.size + (r.kind === "personal" ? 0 : 1);
+    const rank = (r: (typeof rows)[number]) => order.get(r.id) ?? order.size;
     const result: WorkspaceSummary[] = rows
       .map((r, i) => ({ r, i }))
       .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
@@ -135,9 +136,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
     spaceAdminWrite(req, reply, (db) => {
       const user = requireUser(req);
       const input = parseBody(updateWorkspaceInput, req.body);
-      // The personal space keeps its name (shown in the reader's language) but may have an icon.
-      if (input.name !== undefined) requireSharedOwner(db, user.id, req.params.id);
-      else requireWorkspaceRole(db, user.id, req.params.id, ["owner"]);
+      requireOwner(db, user.id, req.params.id);
       db.update(workspaces)
         .set({ ...(input.name !== undefined && { name: input.name }), ...(input.icon !== undefined && { icon: input.icon }) })
         .where(eq(workspaces.id, req.params.id))
@@ -150,7 +149,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   app.delete<{ Params: { id: string } }>("/:id", async (req, reply) =>
     spaceAdminWrite(req, reply, (db) => {
       const user = requireUser(req);
-      const ws = requireSharedOwner(db, user.id, req.params.id);
+      const ws = requireOwner(db, user.id, req.params.id);
       db.delete(workspaces).where(eq(workspaces.id, req.params.id)).run();
       auditWorkspaceWrite(db, req, { action: "workspace.deleted", target: spaceTarget(ws) });
       return { ok: true };
@@ -160,7 +159,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   // Deletes every page of the workspace, trash included, for good. The workspace and its members stay.
   app.delete<{ Params: { id: string } }>("/:id/content", async (req) => {
     const user = requireUser(req);
-    requireWorkspaceRole(db, user.id, req.params.id, ["owner"]);
+    requireOwner(db, user.id, req.params.id);
     const deleted = db.delete(pages).where(eq(pages.workspaceId, req.params.id)).run().changes;
     const ws = getWorkspace(db, req.params.id);
     if (ws) audit(db, req, { action: "workspace.emptied", target: spaceTarget(ws), details: { pages: deleted } });
@@ -196,7 +195,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   // The space picker can find a directory entry or a verified exact match, as in the browser's person chooser.
   app.get<{ Params: { id: string } }>("/:id/member-lookup", { exposeHeadRoute: false, preHandler: app.personLookupLimit }, async (req) => {
     const actor = requireUser(req);
-    requireSharedOwner(db, actor.id, req.params.id);
+    requireOwner(db, actor.id, req.params.id);
     const { email } = parseBody(userLookupInput, req.query);
     const known = knownUserIds(db, actor);
     const found = findUserByEmail(db, email, { includeUnverified: true });
@@ -212,7 +211,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
     spaceAdminWrite(req, reply, (db) => {
       const user = requireUser(req);
       const input = parseBody(setWorkspaceGroupInput, req.body);
-      const ws = requireSharedOwner(db, user.id, req.params.id);
+      const ws = requireOwner(db, user.id, req.params.id);
       const group = requireGroup(db, input.groupId);
       const was = spaceGroupRole(db, req.params.id, input.groupId);
       expectSpaceRole(req, was, "group");
@@ -234,7 +233,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   app.delete<{ Params: { id: string; groupId: string } }>("/:id/groups/:groupId", async (req, reply) =>
     spaceAdminWrite(req, reply, (db) => {
       const user = requireUser(req);
-      const ws = requireSharedOwner(db, user.id, req.params.id);
+      const ws = requireOwner(db, user.id, req.params.id);
       expectSpaceRole(req, spaceGroupRole(db, req.params.id, req.params.groupId), "group");
       const removed = db
         .delete(workspaceGroupMembers)
@@ -256,7 +255,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
     spaceAdminWrite(req, reply, (db) => {
       const user = requireUser(req);
       const input = parseBody(setMemberInput, req.body);
-      const ws = requireSharedOwner(db, user.id, req.params.id);
+      const ws = requireOwner(db, user.id, req.params.id);
       const target = db.select().from(users).where(eq(users.id, input.userId)).get();
       if (!target || target.disabled) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
       // A guest is never in a space: pages are shared with them one by one.
@@ -287,11 +286,11 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       const user = requireUser(req);
       if (req.params.userId === user.id) {
         requireWorkspaceRole(db, user.id, req.params.id, ANY_ROLE);
-        if (getWorkspace(db, req.params.id)!.kind === "personal") throw new HttpError(400, "personal_workspace", t("error.leavePersonal"));
+        if (getWorkspace(db, req.params.id)!.kind === "account") throw notFound();
         // In the space only through a group: leaving the group is what takes them out.
         if (!directSpaceRole(db, req.params.id, user.id)) throw new HttpError(409, "member_through_group", t("error.memberThroughGroup"));
       } else {
-        requireSharedOwner(db, user.id, req.params.id);
+        requireOwner(db, user.id, req.params.id);
       }
       if (ownerCount(db, req.params.id, req.params.userId) === 0) {
         throw new HttpError(409, "last_owner", t("error.lastOwner"));

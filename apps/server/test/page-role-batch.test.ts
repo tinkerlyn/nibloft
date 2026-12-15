@@ -19,7 +19,7 @@ describe("batched page roles", () => {
       const U = Array.from({ length: 8 }, (_, i) => `u${i}`);
       for (const id of U) db.insert(users).values({ id, name: id, email: `${id}@x.test`, passwordHash: "x" }).run();
       const W = Array.from({ length: 4 }, (_, i) => `w${i}`);
-      for (const id of W) db.insert(workspaces).values({ id, name: id, kind: r() < 0.3 ? "personal" : "shared" }).run();
+      for (const id of W) db.insert(workspaces).values({ id, name: id, kind: "shared" }).run();
       const G = ["g0", "g1", "g2"];
       for (const id of G) db.insert(groups).values({ id, name: id }).run();
       for (const g of G) for (const u of U) if (r() < 0.3) db.insert(groupMembers).values({ groupId: g, userId: u }).run();

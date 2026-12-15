@@ -195,7 +195,7 @@ describe("administrators and guests", () => {
     expect(res.json().user.role).toBe("member");
     expect((await boris.get("/api/admin/guests")).json().guests).toEqual([]);
     const spaces = (await gina.get("/api/workspaces")).json().workspaces;
-    expect(spaces).toEqual([expect.objectContaining({ kind: "personal", role: "owner" })]);
+    expect(spaces).toEqual([expect.objectContaining({ kind: "shared", role: "owner" })]);
     expect((await gina.get("/api/home")).statusCode).toBe(200);
     expect((await gina.get(`/api/pages/${page}`)).statusCode).toBe(200);
   });

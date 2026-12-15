@@ -24,6 +24,7 @@ import { clearSignedInHint, SIGNED_IN_HINT_COOKIE } from "./routes/session-cooki
 import { HttpError, notFound } from "./http.js";
 import { PdfValidationUnavailable } from "./pdf.js";
 import { guestForbidden, guestRefused, guestsAllowed, isGuest } from "./guests.js";
+import { moveAccountPages } from "./own-space.js";
 import { requestLocale, withLocale } from "./i18n.js";
 import { t } from "@nibloft/shared";
 import type { UserRow } from "./users.js";
@@ -258,6 +259,8 @@ export async function buildApp(opts: {
   app.decorate("db", opts.db);
   // Texts say the name administrators gave the app ("Administration › Branding").
   loadAppName(opts.db);
+  // Home pages and inboxes made in a space before account spaces existed go to their account's.
+  moveAccountPages(opts.db);
   app.decorate("config", opts.config);
   // Attached files: the data folder, or a bucket when FILES_S3_BUCKET is set.
   configureFileStore(opts.config.dataDir, opts.config.files ?? null);

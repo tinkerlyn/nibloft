@@ -76,7 +76,7 @@ it("bootstraps exactly one device and account and replays its original encrypted
     token_type: "Bearer",
     expires_in: ACCESS_SECONDS,
   });
-  expect([count("users"), count("workspaces"), count("sessions"), count("mobile_device_sessions"), count("mobile_first_run")]).toEqual([1, 1, 0, 1, 1]);
+  expect([count("users"), count("workspaces"), count("sessions"), count("mobile_device_sessions"), count("mobile_first_run")]).toEqual([1, 2, 0, 1, 1]);
   expect(audit()).toEqual([
     { action: "account.created", details: '{"via":"setup","role":"admin"}' },
     { action: "account.device_session_created", details: null },
@@ -107,7 +107,7 @@ it("allows only one first admin when a browser and a device race", async () => {
   const client = new Client(app);
   const [web, device] = await Promise.all([browser.post(url, ADMIN), client.post(url, { ...nativeInput, email: "device@example.test" }, setupHeaders())]);
   expect([web.statusCode, device.statusCode].sort()).toEqual([200, 409]);
-  expect([count("users"), count("workspaces"), count("mobile_first_run")]).toEqual([1, 1, 1]);
+  expect([count("users"), count("workspaces"), count("mobile_first_run")]).toEqual([1, 2, 1]);
   expect(audit().filter((entry) => (entry as { action: string }).action === "account.created")).toHaveLength(1);
   // An empty installation keeps its original browser recovery flow and closes native bootstrap.
   app.db.$client.exec("DELETE FROM users");

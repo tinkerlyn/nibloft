@@ -17,7 +17,6 @@ const reasons: Record<string, MessageKey> = {
   user_not_found: "error.userNotFound",
   group_not_found: "error.groupNotFound",
   member_through_group: "error.memberThroughGroup",
-  personal_workspace: "error.personalWorkspace",
   idempotency_key_reused: "error.creationKeyReused",
   mobile_generation_changed: "mobileSharing.generationChanged",
   clock_skew: "mobileAccount.checkClock",

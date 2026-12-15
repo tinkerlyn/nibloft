@@ -65,6 +65,10 @@ Three things sit beside it:
   password is exchanged for a cookie limited to the link's addresses and signed with the link's token and password
   hash, so a new password invalidates it.
 - **Tokens** narrow a user's rights to some spaces, read-only or not. They never widen them.
+- **Home and the inbox** belong to the account, not to a space. Each member has one hidden space of kind `account`
+  (`own-space.ts`), made at signup, of which they are the only member: it is never listed, shared, renamed or
+  deleted (those routes answer 404), and every token of the account reaches it. `checkPageMove` keeps Home and the
+  inbox in it. Every other space, the starter "Personal space" included, is of kind `shared` and ordinary.
 - **The people directory** (`users.ts`) only lists those who share a space or a page with you; administrators see
   everyone.
 - **Groups** (`groups.ts`) are sets of people, made by administrators or through SCIM. A space or a page shared with
@@ -72,7 +76,7 @@ Three things sit beside it:
   `effective_workspace_members` and `effective_page_permissions` join them with the direct memberships and shares, and
   `permissions.ts` and the lists of spaces, shared pages and people read those views, taking the best role. A group
   is never owner of a space and never holds a guest. `groups.test.ts` covers it.
-- **Guests** (`guests.ts`) are accounts with the role `guest`, invited on a page: no personal space, never in a
+- **Guests** (`guests.ts`) are accounts with the role `guest`, invited on a page: never in a
   space, so `permissions.ts` gives them only the pages shared with them. What they may not do besides (tokens,
   looking people up, sharing, home page and inbox…) is one list of routes, refused in a hook of `app.ts` for every
   request; `guests.test.ts` covers it. Their directory is limited to the people of those pages.

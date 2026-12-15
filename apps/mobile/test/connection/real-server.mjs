@@ -398,7 +398,7 @@ export async function startConnectionServers({
         const workspaces = JSON.parse((await owner("GET", "/api/workspaces")).body).workspaces;
         const spaceIds = workspaces.map(({ id }) => id);
         const page = await owner("POST", "/api/pages", {
-          workspaceId: workspaces.find(({ kind }) => kind === "personal").id,
+          workspaceId: workspaces.find(({ role }) => role === "owner").id,
           title: "Security recovery fixture",
           parentId: null,
         });

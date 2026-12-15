@@ -48,7 +48,7 @@ it("upgrades the populated pre-type SQLite schema without changing any existing 
         migrate(drizzle(old), { migrationsFolder: oldMigrations });
         old.exec(`
           INSERT INTO users (id, name, email, password_hash, home_page_id) VALUES ('owner', 'Owner', 'owner@example.test', 'fixture', 'home');
-          INSERT INTO workspaces (id, name, kind, created_by) VALUES ('space', 'Fixture', 'personal', 'owner');
+          INSERT INTO workspaces (id, name, kind, created_by) VALUES ('space', 'Fixture', 'shared', 'owner');
           INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('space', 'owner', 'owner');
         `);
         const add = old.prepare(`

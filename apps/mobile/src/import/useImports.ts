@@ -17,9 +17,9 @@ export function useImports(
 ) {
   const capability = server?.descriptor.operations.contentAdmin?.import === true;
   const { tree, profile, engine, offline } = replica;
-  // A personal space is only issued to a member or administrator. Keep the
-  // disabled entry available when the first launch after a restart is offline.
-  const role = profile?.role ?? (tree.spaces.some(({ space }) => space.kind === "personal") ? "member" : undefined);
+  // A guest is never in a space. Keep the disabled entry available when the
+  // first launch after a restart is offline.
+  const role = profile?.role ?? (tree.spaces.length ? "member" : undefined);
   const options = useMemo(() => importOptions(tree, role, capability), [tree, role, capability]);
   const enabled = options.files.length > 0;
   const online = !offline && account.state === "online";

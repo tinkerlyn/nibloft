@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 import { Route } from "react-router-dom";
 import type { PublicUser } from "@nibloft/shared";
-import { GuestHomePage, HomePage } from "./pages/HomePage";
+import { GuestHomePage, HomePage, InboxPage } from "./pages/HomePage";
 import { AdminPage } from "./pages/AdminPage";
 import { PagePage } from "./pages/PagePage";
 import { WorkspacePage } from "./pages/WorkspacePage";
@@ -25,6 +25,7 @@ export function placeRoutes(user: Pick<PublicUser, "role">) {
   return (
     <>
       <Route index element={user.role === "guest" ? <GuestHomePage /> : <HomePage />} />
+      {user.role !== "guest" && <Route path="/inbox" element={<InboxPage />} />}
       <Route path="/page/:id" element={<PagePage />} />
       <Route path="/file/:attachmentId" element={<FilePage />} />
       <Route path="/workspace/:id" element={<WorkspacePage />} />

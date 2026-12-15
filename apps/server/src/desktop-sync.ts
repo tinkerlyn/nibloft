@@ -11,9 +11,7 @@ import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import type { Collab } from "./collab.js";
 import type { Config } from "./config.js";
 import type { Db } from "./db/index.js";
-import { isLocale, t as translate } from "@nibloft/shared";
-import { syncChanges, syncLinks, users, workspaceMembers, workspaces } from "./db/schema.js";
-import { withLocale } from "./i18n.js";
+import { syncChanges, syncLinks, workspaceMembers, workspaces } from "./db/schema.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { fileStore } from "./files.js";
 import { HttpError } from "./http.js";
@@ -304,18 +302,10 @@ export function createDesktopSync(opts: { db: Db; collab: Collab; config: Config
         refreshToken: encryptSecret(key, t.refresh_token),
         accessExpiresAt: new Date(Date.now() + t.expires_in * 1000),
       };
-      // Here every linked space is a shared one: the personal space of the server gets a name telling it apart.
-      const locale = db.select({ locale: users.locale }).from(users).where(eq(users.id, p.userId)).get()?.locale;
-      const nameOf = (ws: (typeof list)[number]) =>
-        ws.kind === "personal"
-          ? withLocale(isLocale(locale) ? locale : "en", () => `${translate("workspace.personal")} · ${new URL(p.serverUrl).host}`)
-          : ws.name;
       for (const ws of list) {
         db.transaction((tx) => {
           if (!tx.select().from(workspaces).where(eq(workspaces.id, ws.id)).get()) {
-            tx.insert(workspaces)
-              .values({ id: ws.id, name: nameOf(ws), kind: "shared", createdBy: p.userId })
-              .run();
+            tx.insert(workspaces).values({ id: ws.id, name: ws.name, kind: "shared", createdBy: p.userId }).run();
           }
           if (
             !tx

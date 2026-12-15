@@ -17,6 +17,8 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET` | `/.well-known/oauth-protected-resource/mcp` | Outside device scope | Legacy route policy | — | Public OAuth protocol metadata. |
 | `HEAD` | `/.well-known/openid-configuration` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/.well-known/openid-configuration` | Outside device scope | Legacy route policy | — | Public OAuth protocol metadata. |
+| `HEAD` | `/api/account-space` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `GET` | `/api/account-space` | Outside device scope | Legacy route policy | — | Browser Trash lists the private space; the device catalog carries it. |
 | `HEAD` | `/api/account/email` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/admin/audit` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/admin/audit/` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

@@ -135,11 +135,10 @@ describe("personal API tokens", () => {
 
     expect((await client.get("/api/icons")).statusCode).toBe(200);
 
-    // The inbox lives in the personal space: only a token that reaches it reads or fills it.
-    expect((await client.get("/api/inbox")).statusCode).toBe(404);
-    expect((await client.post("/api/inbox", { text: "Idée" })).statusCode).toBe(404);
+    // The inbox belongs to the account: every token of its owner reaches it, whatever spaces it was given.
+    expect((await client.post("/api/inbox", { text: "Idée" })).statusCode).toBe(200);
+    expect((await client.get("/api/inbox")).json().items).toHaveLength(1);
     const home = (await makeToken([personal], false)).client;
-    expect((await home.post("/api/inbox", { text: "Idée" })).statusCode).toBe(200);
     expect((await home.get("/api/inbox")).json().items).toHaveLength(1);
     const reader = (await makeToken([personal], true)).client;
     expect((await reader.get("/api/inbox")).statusCode).toBe(200);

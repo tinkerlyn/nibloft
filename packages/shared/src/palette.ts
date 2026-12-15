@@ -24,7 +24,7 @@ const typeLabel = (t: Translate, type: TypedCreation) => t(`pageType.${type}`);
 export function appPalette(
   t: Translate,
   options: {
-    workspaces: readonly Pick<WorkspaceSummary, "id" | "role" | "kind" | "name">[];
+    workspaces: readonly Pick<WorkspaceSummary, "id" | "role" | "name">[];
     here?: string;
     types: readonly TypedCreation[];
     role?: "admin" | "member" | "guest";
@@ -36,14 +36,11 @@ export function appPalette(
 ) {
   const { workspaces, here, types, role, hasSync, wide, tabs, locale } = options;
   const guest = role === "guest";
-  const spaces = workspaces
-    .filter(({ role }) => role === "owner" || role === "editor")
-    .sort((a, b) => Number(b.id === here) - Number(a.id === here) || Number(b.kind === "personal") - Number(a.kind === "personal"));
+  const spaces = workspaces.filter(({ role }) => role === "owner" || role === "editor").sort((a, b) => Number(b.id === here) - Number(a.id === here));
   const actions: PaletteAction[] = [];
   const create = t("palette.kwCreate");
-  const name = (w: (typeof spaces)[number]) => (w.kind === "personal" ? t("workspace.personal") : w.name);
   spaces.forEach((w, index) => {
-    const space = name(w);
+    const space = w.name;
     actions.push({
       id: index === 0 ? "page.new" : `page.new:${w.id}`,
       workspace: w.id,
@@ -62,7 +59,7 @@ export function appPalette(
       });
   });
   spaces.forEach((w, index) => {
-    const space = name(w);
+    const space = w.name;
     actions.push({
       id: index === 0 ? "database.new" : `database.new:${w.id}`,
       workspace: w.id,

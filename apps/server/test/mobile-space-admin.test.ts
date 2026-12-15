@@ -296,7 +296,7 @@ it("limits exact lookup to people visible in the picker and eligible for a space
   expect((await send(owner.access, { method: "GET", path: "/api/users" })).json().error).toBe("mobile_route_not_allowed");
 });
 
-it("enforces last direct owner, guest targets, group-only leave and personal-space rules", async () => {
+it("enforces last direct owner, guest targets and group-only leave, and treats the starter space like any other", async () => {
   const owner = actor("owner");
   const space = addSpace();
   setGroup(space);
@@ -313,10 +313,10 @@ it("enforces last direct owner, guest targets, group-only leave and personal-spa
   ok(await send(grouped.access, remove(grouped.id)));
   expect((await send(grouped.access, remove(grouped.id))).json().error).toBe("member_through_group");
   const personal = await owner.browser.personalWorkspace();
-  expect((await send(owner.access, { method: "DELETE", path: ws(personal) })).json().error).toBe("personal_workspace");
-  expect((await send(owner.access, { method: "PATCH", path: ws(personal), body: { name: "No" } })).json().error).toBe("personal_workspace");
-  expect((await send(owner.access, { method: "DELETE", path: ws(personal) + "/members/" + owner.id })).json().error).toBe("personal_workspace");
+  ok(await send(owner.access, { method: "PATCH", path: ws(personal), body: { name: "Notes" } }));
   ok(await send(owner.access, { method: "PATCH", path: ws(personal), body: { icon: "⭐" } }));
+  expect((await send(owner.access, { method: "DELETE", path: ws(personal) + "/members/" + owner.id })).json().error).toBe("last_owner");
+  ok(await send(owner.access, { method: "DELETE", path: ws(personal) }));
 });
 
 function seedQuota(who: Actor, sessionName: string, count: number) {

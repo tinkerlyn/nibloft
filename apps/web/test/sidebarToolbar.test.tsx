@@ -28,6 +28,7 @@ it("puts destinations before tools, with one active page and separate collapse a
   const items = [...html.matchAll(/<(?:a|button) [^>]*aria-label="([^"]+)"/g)].map((match) => match[1]);
   expect(items).toEqual([
     t("home.title"),
+    t("inbox.title"),
     t("tasks.title"),
     t("reminders.title") + " (2)",
     t("search.button"),
@@ -45,8 +46,9 @@ it("puts destinations before tools, with one active page and separate collapse a
 });
 
 it("respects hidden shortcuts, keeps optional pages and exposes the full reminder count", () => {
-  const html = sidebar(["home", "search", "capture", "plugin:timer"], false, 123);
+  const html = sidebar(["home", "inbox", "search", "capture", "plugin:timer"], false, 123);
   expect(html).not.toContain('href="/"');
+  expect(html).not.toContain('href="/inbox"');
   expect(html).not.toContain(t("search.button"));
   expect(html).not.toContain("data-quick-capture-button");
   expect(html).not.toContain("data-plugin-sidebar-item");
@@ -61,5 +63,5 @@ it("limits guest shortcuts to Shared, Notifications and Search", () => {
   expect(html).toContain(t("sidebar.shared"));
   expect(html).toContain('href="/reminders"');
   expect(html).toContain(t("search.button"));
-  expect(html).not.toMatch(/data-plugin-sidebar-item|data-quick-capture-button|data-reminders-due|href="\/(tasks|pages|graph)"/);
+  expect(html).not.toMatch(/data-plugin-sidebar-item|data-quick-capture-button|data-reminders-due|href="\/(inbox|tasks|pages|graph)"/);
 });

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { accountSpaceOf } from "./own-space.js";
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { API_TOKEN_PREFIX, atLeast, type AgentAction, type AgentActivity, type ApiToken, type CreateApiTokenInput } from "@nibloft/shared";
@@ -99,7 +100,10 @@ export function findTokenCredential(db: DbLike, digest: string, tokenId?: string
     .where(and(eq(apiTokens.tokenHash, digest), tokenId ? eq(apiTokens.id, tokenId) : undefined))
     .get();
   if (!row || row.user.disabled || (row.t.expiresAt && row.t.expiresAt <= now)) return null;
-  const scope: TokenScope = { tokenId: row.t.id, name: row.t.name, workspaceIds: row.t.workspaceIds, readOnly: row.t.readOnly };
+  // A token always reaches its account's home page and inbox (own-space.ts), so notes can be captured with any of them.
+  const account = row.user.role === "guest" ? undefined : accountSpaceOf(db, row.user.id);
+  const workspaceIds = account ? [...row.t.workspaceIds, account] : row.t.workspaceIds;
+  const scope: TokenScope = { tokenId: row.t.id, name: row.t.name, workspaceIds, readOnly: row.t.readOnly };
   return { user: row.user, scope, lastUsedAt: row.t.lastUsedAt };
 }
 
@@ -142,7 +146,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["PUT DELETE", /^\/api\/automations\/[^/]+$/],
   ["POST", /^\/api\/automations\/[^/]+\/enabled$/],
   ["GET", /^\/api\/icons$/],
-  // The inbox is in the personal space: its routes check that the token reaches it.
+  // The inbox is in the account's private space, which every token of the account reaches.
   ["GET POST", /^\/api\/inbox$/],
   ["POST", /^\/api\/pages\/[^/]+\/history\/[^/]+\/restore$/],
   ["GET POST", /^\/api\/databases$/],

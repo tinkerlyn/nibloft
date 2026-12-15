@@ -13,7 +13,6 @@ import {
 } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
-import { workspaceName } from "../lib/labels";
 import { Button, ErrorText, Field, Rich, Select } from "./ui";
 
 const COUNTS = ["pages", "databases", "rows", "files", "updated", "unchanged"] as const;
@@ -84,7 +83,7 @@ export function NotionImport() {
             <Select value={workspaceId} onChange={(e) => setChosen(e.target.value)} disabled={running}>
               {editable.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {workspaceName(w)}
+                  {w.name}
                 </option>
               ))}
             </Select>

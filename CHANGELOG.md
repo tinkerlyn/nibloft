@@ -135,6 +135,17 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Changed
 
+- **The personal space is an ordinary space.** Every new member still starts with a space called "Personal space",
+  but its owner can now rename it, share it with people and groups, leave it once someone else owns it, or delete it,
+  on the web and on the iPad, like any other space. Existing personal spaces keep the name their owner saw, in the
+  owner's language. Pages moved into it are no longer described as private: whoever you share the space with sees
+  them.
+- **Home and the inbox belong to your account, not to a space.** They live in a private area of the account that no
+  one else can see or join, so sharing or renaming a space never shares them. They can't be moved into a space; the
+  pages under them and the notes in the inbox can. Every API token and the MCP server reach the inbox, whatever spaces
+  the token was given. Existing home pages and inboxes are moved there when the server starts. The inbox now has its
+  own shortcut below Home, on the web and on the iPad (it can be hidden in My account › Sidebar), and the quick
+  capture button has a new icon. Trash lists what was deleted there under "Private".
 - **A row in the trash** comes back only while its database is live: restore the database first. It used to land at
   the top of the space, outside any database.
 - **Administration and My account, one section per page**: the menu on the left (a row of tabs on phones) now opens

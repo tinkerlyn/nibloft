@@ -2,7 +2,6 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { t, type PageSummary, type WorkspaceSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
-import { workspaceName } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { Button, CancelButton, Modal, Rich } from "./ui";
@@ -20,9 +19,8 @@ export function moveToSpace(pageId: string, workspaceId: string, parentId: strin
 /** What changes for whom when a page goes to another space, said before it goes. */
 function consequences(from: WorkspaceSummary | undefined, to: WorkspaceSummary): string[] {
   const lines: string[] = [];
-  if (to.kind === "personal") lines.push(t("page.moveSpacePrivate"));
-  if (from?.kind === "shared") lines.push(t("page.moveSpaceLeaves", { space: from.name }));
-  if (to.kind === "shared") lines.push(t("page.moveSpaceJoins", { space: to.name }));
+  if (from) lines.push(t("page.moveSpaceLeaves", { space: from.name }));
+  lines.push(t("page.moveSpaceJoins", { space: to.name }));
   lines.push(t("page.moveSpaceKeeps"));
   return lines;
 }
@@ -43,7 +41,7 @@ export function SpaceMoveConfirm({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const space = workspaceName(to);
+  const space = to.name;
   return (
     <Modal title={t("page.moveSpaceTitle", { space })} onClose={onClose}>
       <div className="space-y-2 text-sm text-neutral-700 dark:text-neutral-300" data-space-move>

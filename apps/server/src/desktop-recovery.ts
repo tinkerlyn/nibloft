@@ -24,10 +24,12 @@ export function recoverDesktopPages(tx: DbLike, workspaceId: string, deleted: st
       AND id IN (SELECT value FROM json_each(${JSON.stringify(deleted)})) AND id IN (SELECT id FROM pending)
   `);
   if (!pending.length) return;
+  // The oldest space of this computer's user that no server syncs.
   const personal = tx.get<{ id: string }>(sql`
     SELECT w.id FROM sync_links l JOIN workspace_members m ON m.user_id = l.user_id AND m.role = 'owner'
-    JOIN workspaces w ON w.id = m.workspace_id AND w.kind = 'personal'
+    JOIN workspaces w ON w.id = m.workspace_id AND w.kind <> 'account'
     WHERE l.workspace_id = ${workspaceId} AND NOT EXISTS (SELECT 1 FROM sync_links WHERE workspace_id = w.id)
+    ORDER BY w.created_at, w.id LIMIT 1
   `);
   for (const { id } of pending) {
     const source = tx.select().from(pages).where(eq(pages.id, id)).get()!;

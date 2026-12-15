@@ -15,7 +15,9 @@ const excerptMigration = "0066_mention_excerpt_source";
 const journal = JSON.parse(fs.readFileSync(path.join(migrations, "meta/_journal.json"), "utf8")) as {
   entries: { tag: string }[];
 };
-const oldEntries = journal.entries.filter(({ tag }) => tag !== excerptMigration);
+const oldEntries = journal.entries.filter(({ tag }) => tag < excerptMigration);
+/** This migration and the ones after it. */
+const upgrades = journal.entries.length - oldEntries.length;
 
 function migrationFolder(dir: string, entries: typeof oldEntries) {
   fs.mkdirSync(path.join(dir, "meta"), { recursive: true });
@@ -77,7 +79,7 @@ it("upgrades legacy mention rows, persists both verification outcomes, and keeps
     const elapsed = performance.now() - start;
     const sqlite = upgraded.$client;
     try {
-      expect(countMigrations(sqlite)).toBe(applied + 1);
+      expect(countMigrations(sqlite)).toBe(applied + upgrades);
       expect(schema(sqlite).filter((row) => !before.some((old) => JSON.stringify(old) === JSON.stringify(row))))
         .toEqual([expect.objectContaining({ name: "page_mentions" })]);
       expect(sqlite.prepare("SELECT count(*) FROM page_mentions WHERE excerpt_source IS NULL").pluck().get()).toBe(100_003);
@@ -121,7 +123,7 @@ it("rolls back a failed excerpt-source migration and can retry", () => {
     expect(countMigrations(raw)).toBe(applied);
     expect(columns(raw)).not.toContain("excerpt_source");
     migrate(drizzle(raw), { migrationsFolder: migrations });
-    expect(countMigrations(raw)).toBe(applied + 1);
+    expect(countMigrations(raw)).toBe(applied + upgrades);
     expect(columns(raw)).toContain("excerpt_source");
   } finally {
     raw.close();

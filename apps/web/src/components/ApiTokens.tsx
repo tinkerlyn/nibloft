@@ -5,7 +5,6 @@ import { Link } from "react-router-dom";
 import { intlLocale, t, type AgentActivity, type ApiToken } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useWorkspaces } from "../lib/queries";
-import { workspaceName } from "../lib/labels";
 import { Button, ErrorText, Field, Select } from "./ui";
 import { copyText } from "../lib/browser";
 
@@ -21,7 +20,7 @@ export function ApiTokens() {
   const tokens = useQuery({ queryKey: ["api-tokens"], queryFn: async () => (await api<{ tokens: ApiToken[] }>("/tokens")).tokens });
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
-  const names = new Map((workspaces.data ?? []).map((w) => [w.id, workspaceName(w)]));
+  const names = new Map((workspaces.data ?? []).map((w) => [w.id, w.name]));
 
   async function revoke(token: ApiToken) {
     if (!confirm(t("tokens.confirmRevoke", { name: token.name }))) return;
@@ -133,7 +132,7 @@ function CreateToken({ onCancel, onCreated }: { onCancel: () => void; onCreated:
               checked={spaces.includes(w.id)}
               onChange={(e) => setSpaces((s) => (e.target.checked ? [...s, w.id] : s.filter((x) => x !== w.id)))}
             />
-            {workspaceName(w)}
+            {w.name}
           </label>
         ))}
       </fieldset>

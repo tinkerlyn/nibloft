@@ -34,7 +34,6 @@ import { AgentActivityList, ApiTokens, McpConnect } from "../components/ApiToken
 import { ConnectedServices, useConnectedServices } from "../components/ConnectedServices";
 import { clearOfflineData } from "../lib/offline";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
-import { workspaceName } from "../lib/labels";
 import { Credits } from "../components/Credits";
 import { useVersion } from "../components/UpdateNotice";
 import { SettingsLayout, useSettingsSection, type SettingsSection } from "../components/SettingsLayout";
@@ -700,6 +699,7 @@ const SIDEBAR_LABELS: Record<BuiltinSidebarItem, () => string> = {
   search: () => t("search.button"),
   capture: () => t("inbox.capture"),
   home: () => t("home.title"),
+  inbox: () => t("inbox.title"),
   reminders: () => t("reminders.title"),
   tasks: () => t("tasks.title"),
   library: () => t("library.title"),
@@ -853,7 +853,7 @@ function DeleteSection() {
   const refreshPages = useRefreshPages();
   const { refresh } = useSession();
   const navigate = useNavigate();
-  const name = space ? workspaceName(space) : "";
+  const name = space ? space.name : "";
 
   async function empty(e: FormEvent) {
     e.preventDefault();
@@ -907,7 +907,7 @@ function DeleteSection() {
             >
               {owned.map((w) => (
                 <option key={w.id} value={w.id}>
-                  {workspaceName(w)}
+                  {w.name}
                 </option>
               ))}
             </Select>

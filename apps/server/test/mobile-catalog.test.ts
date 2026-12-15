@@ -142,7 +142,7 @@ it("matches real workspace and shared trees, roles, favorite order and recent or
         inboxPageId: f.inbox,
         captureTargetPageId: capture.id,
       });
-      expect(catalogPages.find((p) => p.id === f.homeChild)).toMatchObject({ parentId: f.home, tree: { parentId: null } });
+      expect(catalogPages.find((p) => p.id === f.homeChild)).toMatchObject({ parentId: f.home, tree: null });
       for (const id of [f.row, f.rowChild]) expect(catalogPages.find((p) => p.id === id)).toMatchObject({ tree: null });
     }
     if (browser === f.grouped) {

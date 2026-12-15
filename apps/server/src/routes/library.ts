@@ -38,12 +38,7 @@ export const libraryRoutes: FastifyPluginAsync = async (app) => {
     const list = readablePages(db, user.id);
     const byId = new Map(list.map((p) => [p.id, p]));
     const spaceIds = [...new Set(list.map((p) => p.workspaceId))];
-    const spaces = new Map(
-      (spaceIds.length ? db.select().from(workspaces).where(inArray(workspaces.id, spaceIds)).all() : []).map((w) => [
-        w.id,
-        w.kind === "personal" ? null : w.name,
-      ]),
-    );
+    const spaces = new Map((spaceIds.length ? db.select().from(workspaces).where(inArray(workspaces.id, spaceIds)).all() : []).map((w) => [w.id, w.name]));
     const authorIds = [...new Set(list.map((p) => p.createdBy).filter((id): id is string => !!id))];
     const authors = new Map(
       (authorIds.length ? db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, authorIds)).all() : []).map((u) => [u.id, u.name]),

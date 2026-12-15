@@ -3,7 +3,20 @@ import { atLeast, type PageKind, type PageRole } from "./pages.js";
 import type { WorkspaceSummary } from "./workspaces.js";
 
 /** Items of the sidebar a person may hide (My account › Appearance). The account and administration links always stay. */
-export const SIDEBAR_ITEMS = ["search", "capture", "home", "reminders", "tasks", "library", "graph", "favorites", "shared", "newSpace", "trash"] as const;
+export const SIDEBAR_ITEMS = [
+  "search",
+  "capture",
+  "home",
+  "inbox",
+  "reminders",
+  "tasks",
+  "library",
+  "graph",
+  "favorites",
+  "shared",
+  "newSpace",
+  "trash",
+] as const;
 const pluginSidebarItem = z.custom<`plugin:${string}`>((value) => typeof value === "string" && /^plugin:[a-z][a-z0-9_]{1,39}$/.test(value));
 const sidebarItem = z.union([z.enum(SIDEBAR_ITEMS), pluginSidebarItem]);
 export type SidebarItem = z.infer<typeof sidebarItem>;
