@@ -78,7 +78,7 @@ export function pageActions(options: {
   home?: boolean;
 }): RowAction[] {
   const { page, variant, editable, t } = options;
-  const canCreate = writableParent(page) && (page.kind === "database" ? options.creatable.includes("file") : options.creatable.length > 0);
+  const canCreate = writableParent(page) && options.creatable.length > 0;
   const createTitle = t(page.kind === "database" ? "table.newRow" : "tree.addSubpage");
   if (options.sidebarCommands !== undefined) {
     const canEditTree = variant === "space" && editable;
@@ -133,6 +133,7 @@ export type SidebarOptions = {
   sidebarCommands?: boolean;
   trash?: boolean;
   creatable: readonly string[];
+  rowTypes?: readonly string[];
   hidden?: readonly string[];
   importActions?: { spaces: ReadonlyMap<string, RowAction[]>; pages: ReadonlyMap<string, RowAction[]> };
 };
@@ -193,7 +194,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
         sidebarCommands: options.sidebarCommands,
         starred,
         home,
-        creatable: options.creatable,
+        creatable: page.kind === "database" ? (options.rowTypes ?? options.creatable) : options.creatable,
       });
       menus.set(menuKey, actions);
     }
@@ -360,6 +361,15 @@ export function containsPage(pages: CatalogIndex["pages"], root: string, descend
 }
 
 export type Placement = { workspaceId: string; parentId: string | null; index?: number };
+export function currentCreatePlacement(page: PageFrame | undefined, catalog: CatalogIndex): Placement | undefined {
+  if (page && writableParent(page) && (page.kind === "database" || canOrganize(catalog.spaces.get(page.workspaceId)))) {
+    return { workspaceId: page.workspaceId, parentId: page.id };
+  }
+  for (const space of catalog.spaces.values()) {
+    if (canOrganize(space)) return { workspaceId: space.id, parentId: null };
+  }
+}
+
 export function dropPlacement(index: CatalogIndex, sourceId: string, target: SidebarRow, zone: "before" | "inside" | "after"): Placement | undefined {
   const source = index.pages.get(sourceId);
   const workspaceId = target.workspaceId;

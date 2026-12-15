@@ -15,7 +15,6 @@ import { colors, layout, space } from "../../design/tokens";
 import { AccountImport } from "../../import/AccountImport";
 import { AccountSecurity } from "../../security/AccountSecurity";
 import { supportsSecurity } from "../../security/api";
-import { setSidebarButton, useSidebarButton } from "../../sidebar/buttonPosition";
 import { SettingsRow, SettingsSection } from "../../design/SettingsList";
 import { SpaceSettingsSheet } from "../../spaces/SpaceSettingsSheet";
 import { showAccountSpaces } from "../../spaces/presentation";
@@ -180,7 +179,6 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
     setSaveError(false);
     void work?.catch(() => setSaveError(true));
   };
-  const sidebarButton = useSidebarButton();
   const sidebar = profile?.role === "guest" ? guestSidebar : SIDEBAR_ITEMS;
   const canEdit = preferences.ready && !!session;
   const fieldStatus = (field: Field) => {
@@ -273,15 +271,6 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
         <SettingsText kind="detail">{t("account.dateOrderHelp")}</SettingsText>
       </SettingsGroup>
       <SettingsGroup title={t("account.sidebar")}>
-        <Choices<"edge" | "toolbar">
-          label={t("mobileSidebar.button")}
-          choices={[
-            { value: "edge", label: t("mobileSidebar.edge") },
-            { value: "toolbar", label: t("mobileSidebar.toolbar") },
-          ]}
-          value={sidebarButton}
-          onChange={setSidebarButton}
-        />
         {fieldStatus("sidebarHidden")}
         {sidebar.map((item) => (
           <SettingsSwitch

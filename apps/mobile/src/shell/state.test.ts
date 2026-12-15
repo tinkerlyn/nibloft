@@ -48,3 +48,34 @@ it("admits discovery destinations only to known members, keeping ordinary page r
   }
   expect(canOpenTarget({ type: "destination", id: "home" }, false)).toBe(true);
 });
+
+it("opens the sidebar overlay in one tap when closing the inspector reveals both panes at 1180 pt", () => {
+  const size = layoutClass(1180);
+  const change = sidebarToggle(size, true, { split: true, inspector: true, focus: false });
+  expect(change).toEqual({ inspector: false, overlay: true });
+});
+
+it("toggles once across window sizes, focus, split panes and retained column preferences", () => {
+  const flags = [false, true];
+  const columns = flags.flatMap((docked) => flags.flatMap((overlay) => flags.map((page) => ({ docked, overlay, page }))));
+  const modes = flags.flatMap((focus) => flags.flatMap((split) => flags.map((inspector) => ({ focus, split, inspector }))));
+  for (const width of [375, 599, 600, 899, 900, 1180, 1219, 1220, 1366]) {
+    const size = layoutClass(width);
+    for (const mode of modes) {
+      for (const column of columns) {
+        const state = { ...column, inspector: mode.inspector };
+        const visible = (s: typeof state) => {
+          const immersive = mode.focus || (mode.split && !s.inspector);
+          const { sidebar } = columnModes(size, s.docked, s.overlay, s.inspector, immersive);
+          return sidebar === "stack" ? !s.page : sidebar !== "hidden";
+        };
+        const show = !visible(state);
+        const next = { ...state, ...sidebarToggle(size, show, mode) };
+        const context = JSON.stringify({ width, ...mode, ...column });
+        expect(visible(next), context).toBe(show);
+        const back = { ...next, ...sidebarToggle(size, !show, { ...mode, inspector: next.inspector }) };
+        expect(visible(back), context).toBe(!show);
+      }
+    }
+  }
+});

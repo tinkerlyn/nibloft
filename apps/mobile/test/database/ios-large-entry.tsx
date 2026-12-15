@@ -113,8 +113,8 @@ function DenseGrid() {
       canEdit: () => true,
       open: () => undefined,
       inspect: () => undefined,
-      create: async () => {
-        await model?.createRow(selection, { id: randomUUID() });
+      createBelow: async (after: string) => {
+        await model?.createRow(selection, { id: randomUUID(), after });
       },
       commit: async (id: string, prop: DatabaseProperty, value: import("../../src/reuse/database").CellValue) => {
         await model?.setCells(selection, id, { [prop.id]: value });

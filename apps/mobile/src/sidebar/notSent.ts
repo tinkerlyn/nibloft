@@ -179,7 +179,11 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
   const id = "id" in command.payload && typeof command.payload.id === "string" ? command.payload.id : undefined;
   const page = id ? catalog.pages.get(id) : undefined;
   const database = describeDatabaseFailure(record, page && pageTitle(page, t), t, format);
-  if (database) return { ...database, canRetry: true, copyText: undefined };
+  if (database) {
+    const destination = command.type === "row.create" && catalog.pages.get(command.payload.databaseId);
+    const title = destination ? [pageTitle(destination, t), database.title].join(" › ") : database.title;
+    return { ...database, title, canRetry: true, copyText: undefined };
+  }
   const title = page ? pageTitle(page, t) : ("pageActionTitle" in record && record.pageActionTitle?.trim()) || t("common.untitled");
   if (Object.hasOwn(lifecycleLabels, command.type)) {
     const key = command.type as PageAction;

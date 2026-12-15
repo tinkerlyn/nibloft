@@ -105,6 +105,8 @@ import { useImports } from "../import/useImports";
 import { canEditPageTitle, canMovePage, hasDocumentBody, iconSchema } from "../reuse/sidebar";
 import type { PageFrame } from "../sync/types";
 import { nativePageId, openAccountDatabaseModel } from "../sync/native";
+import { createSidebarRow } from "../database/writes";
+import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { DatabasePage } from "../database/DatabasePage";
 import { FileInkPage, SurfaceInkPage } from "../ink/pages";
 import { drainInk } from "../ink/sync/runtime";
@@ -120,6 +122,7 @@ import {
   buildSidebar,
   breadcrumb,
   canOrganize,
+  currentCreatePlacement,
   dropPlacement,
   indexCatalog,
   insertAtEnd,
@@ -131,7 +134,6 @@ import {
   type SidebarRow,
   type Target,
 } from "../sidebar/model";
-import { useSidebarButton } from "../sidebar/buttonPosition";
 import { sidebarUpdate } from "../sidebar/updates";
 import { describeNotSent } from "../sidebar/notSent";
 import { isCommentWrite } from "../sync/personal/commands";
@@ -163,7 +165,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const presentation = useAccountPresentation();
   const { scheme, t, locale } = presentation;
   const preferences = useAccountPreferences();
-  const sidebarButton = useSidebarButton();
   const sceneKey = accountKey(account.identity);
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
@@ -376,6 +377,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     () => (server?.descriptor.pageTypes.creatable ?? []).filter((id) => id === "document" || id === "notebook" || id === "whiteboard" || id === "file"),
     [server],
   );
+  const rowTypes = useMemo(() => types.filter((type) => type === "file" || operations?.commands?.rows), [types, operations]);
+  const plugins = usePluginCatalog();
   const filePages = useFilePages(replica.engine, replica.tree.fileCreates, replica.offline, t, focusedPane, ensureExpanded, setPendingPage);
   function openSharing(frame: PageFrame) {
     const destination = pageShareDestination(frame.role, guest, sharing);
@@ -424,6 +427,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         sidebarCommands,
         trash: trashSupported,
         creatable: types,
+        rowTypes,
         hidden: allowDiscovery ? hidden : [...(hidden ?? replica.tree.sidebar?.hidden ?? []), "library", "graph"],
       }),
     [
@@ -442,6 +446,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       sidebarCommands,
       trashSupported,
       types,
+      rowTypes,
       hidden,
       allowDiscovery,
       importMenus,
@@ -464,7 +469,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       }
     });
   }, [model]);
-  const immersive = focus || (showingBoth && !inspector);
+  // Measure the split without either column so closing one can reveal both panes.
+  const split = !!side && layoutClass !== "compact" && !!paneArrangement(size.width || windowSize.width, size.pageHeight);
+  const immersive = focus || (split && !inspector);
   const modes = columnModes(layoutClass, docked, overlay, inspector, immersive);
   useEffect(() => {
     replica.edits?.forgetMissing(catalog.pages);
@@ -566,8 +573,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function setSidebar(visible: boolean) {
-    if (immersive && layoutClass !== "compact") return setOverlay(visible);
-    const change = sidebarToggle(layoutClass, visible);
+    const change = sidebarToggle(layoutClass, visible, { focus, split, inspector });
     if (change.page !== undefined) compactPage(change.page);
     if (change.overlay !== undefined) setOverlay(change.overlay);
     if (change.docked !== undefined) setDocked(change.docked);
@@ -845,12 +851,30 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function create(placement: Placement, type: "document" | "notebook" | "whiteboard" | "file") {
+    const { workspaceId, parentId } = placement;
+    const parent = parentId ? catalog.pages.get(parentId) : undefined;
     if (type === "file") {
       if (!types.includes("file") || guest) return;
-      const { workspaceId, parentId } = placement;
-      const parent = parentId ? catalog.pages.get(parentId) : undefined;
       if (parentId ? !parent || !writableParent(parent) : !canOrganize(catalog.spaces.get(workspaceId))) return;
       return void filePages.pick(parent?.kind === "database" ? { workspaceId, databaseId: parent.id } : { workspaceId, parentId });
+    }
+    if (parent?.kind === "database") {
+      if (guest || !writableParent(parent) || !rowTypes.includes(type)) return;
+      void openAccountDatabaseModel(account.identity)
+        .then((model) =>
+          createSidebarRow(model, parent.id, type, account.identity.userId, weekStartsOn, nativePageId, {
+            online: replica.canPrefetch,
+            viewId: databaseViews[parent.id],
+            plugins,
+          }),
+        )
+        .then((id) => {
+          if (!id) return Alert.alert(t("mobileSidebar.notDownloaded"));
+          replica.send();
+          openDatabaseRow(parent.id, id);
+        })
+        .catch(editError);
+      return;
     }
     const id = nativePageId();
     void replica.edits
@@ -867,7 +891,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   function beginCreate(placement: Placement, selection?: string) {
     const parent = placement.parentId ? catalog.pages.get(placement.parentId) : undefined;
     if (parent && !writableParent(parent)) return;
-    const createTypes = parent?.kind === "database" ? types.filter((type) => type === "file") : types;
+    const createTypes = parent?.kind === "database" ? rowTypes : types;
     if (!commands || guest || !createTypes.length) return;
     if (selection !== undefined) {
       const type = createTypes.find((type) => type === selection);
@@ -878,7 +902,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (createTypes.length === 1) return create(placement, createTypes[0]!);
     ActionSheetIOS.showActionSheetWithOptions(
       {
-        title: t("page.new"),
+        title: t(parent?.kind === "database" ? "table.newRow" : "page.new"),
         options: [...createTypes.map((type) => config.labels[type]), t("common.cancel")],
         cancelButtonIndex: createTypes.length,
         userInterfaceStyle: scheme,
@@ -891,13 +915,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function newCurrent() {
-    // ⌘N makes a page. In a database it falls back to the space root, as before File pages.
-    if (page && writableParent(page) && hasDocumentBody(page) && canOrganize(catalog.spaces.get(page.workspaceId))) {
-      beginCreate({ workspaceId: page.workspaceId, parentId: page.id });
-    } else {
-      const space = replica.tree.spaces.find(({ space }) => canOrganize(space))?.space;
-      if (space) beginCreate({ workspaceId: space.id, parentId: null });
-    }
+    const placement = currentCreatePlacement(page, catalog);
+    if (placement) beginCreate(placement);
   }
 
   function openImport(action: string, workspaceId?: string, parentId?: string) {
@@ -1055,7 +1074,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
     switch (action) {
       case "sidebar":
-        setSidebar(modes.sidebar === "hidden" || (modes.sidebar === "stack" && compact.page));
+        setSidebar(!sidebarVisible);
         break;
       case "inspector":
         if (inspectorVisible) shell.inspector.hide();
@@ -1252,11 +1271,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   const config = {
     ...modes,
-    sidebarButton,
     layoutClass,
     sceneKey,
     workspaceCommands: nativeCommands(palette),
     createTypes: types,
+    rowTypes,
     title: targetTitle(selected),
     subtitle,
     symbol: pageRow?.pageType ? (pageTypeGlyph[pageRow.pageType as keyof typeof pageTypeGlyph]?.sfSymbol ?? pageTypeGlyph.unknown.sfSymbol) : "",
@@ -1352,7 +1371,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       focusLine: layout.panes.focusLineHeight,
       rowFont: typography.treeTitle.size,
       sectionFont: typography.treeHeader.size,
-      edgeDiameter: layout.sidebarRow.edgeDiameter,
+      sectionGap: layout.sidebarRow.sectionGap,
     },
   };
 
@@ -1726,6 +1745,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             weekStartsOn={weekStartsOn}
             viewCommands={server?.descriptor.operations.commands?.views === true}
             creatable={server?.descriptor.pageTypes.creatable}
+            rowTypes={rowTypes}
             createFile={!guest && writableParent(frame) && types.includes("file") && replica.engine
               ? (props) => void filePages.pick({ workspaceId: frame.workspaceId, databaseId: id, props })
               : undefined}
@@ -1754,6 +1774,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           identity={account.identity}
           databaseId={databaseId}
           rowId={target.id}
+          held={replica.held}
           online={replica.canPrefetch}
           weekStartsOn={weekStartsOn}
           canEdit={canEditRow(target.id)}
@@ -1935,6 +1956,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               identity={account.identity}
               databaseId={inspectedRow.databaseId}
               rowId={inspectedRow.rowId}
+              held={replica.held}
               online={replica.canPrefetch}
               weekStartsOn={weekStartsOn}
               canEdit={canEditRow(inspectedRow.rowId)}

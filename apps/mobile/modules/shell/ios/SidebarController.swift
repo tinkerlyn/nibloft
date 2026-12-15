@@ -98,6 +98,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
   private let add = UIButton(type: .system)
   private let editor = UITextField()
   private let fill = UIView()
+  private let underline = UIView()
   private let line = UIView()
   private let icon = UIImageView()
   private var row: SidebarRow?
@@ -114,12 +115,16 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     super.init(frame: frame)
     body.axis = .horizontal
     body.alignment = .center
-    [fill, body, line].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
+    [fill, body, underline, line].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
     body.directionalLayoutMargins = .zero
     [icon, emoji, main, editor, detail, more, add].forEach { body.addArrangedSubview($0) }
     main.addSubview(title)
     title.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
+      underline.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+      underline.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+      underline.bottomAnchor.constraint(equalTo: body.bottomAnchor),
+      underline.heightAnchor.constraint(equalToConstant: 1),
       body.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
       body.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
       body.topAnchor.constraint(equalTo: topAnchor), body.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -138,6 +143,8 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     emoji.accessibilityElementsHidden = true
     title.lineBreakMode = .byTruncatingTail
     title.isUserInteractionEnabled = false
+    underline.backgroundColor = .separator
+    underline.isUserInteractionEnabled = false
     fill.isUserInteractionEnabled = false
     line.isUserInteractionEnabled = false
     line.translatesAutoresizingMaskIntoConstraints = true
@@ -181,7 +188,6 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     else if selected { fill.backgroundColor = config.color("selected", fallback: .systemFill) }
     else if hovered { fill.backgroundColor = config.color("hover", fallback: .secondarySystemFill) }
     else if row.kind == "status" { fill.backgroundColor = config.color("statusFill", fallback: .secondarySystemFill) }
-    else if row.kind == "section" { fill.backgroundColor = .tertiarySystemFill }
     else { fill.backgroundColor = .clear }
     fill.layer.borderWidth = keyboard ? config.metrics["focusLine"] ?? 0 : 0
     fill.layer.borderColor = config.color("tint", fallback: .tintColor).cgColor
@@ -232,6 +238,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     fill.layer.cornerRadius = m[row.kind == "status" ? "pillRadius" : "radius"] ?? 0
     let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0)
     let actionSize = m["hoverActionSize"] ?? 0
+    underline.isHidden = row.kind != "section"
     let addSize = row.kind == "section" ? minimum : actionSize
     more.tintColor = .secondaryLabel
     add.tintColor = .secondaryLabel
@@ -266,8 +273,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     let create = row.actions.first { ($0.id == "new" || $0.id == "spaceNew") && $0.reason == nil }
     add.accessibilityIdentifier = row.id + ":new"
     add.accessibilityLabel = create.map { "\($0.title), \(row.title)" }
-    add.menu = config.createTypes.isEmpty ? nil : create.map { command in
-      UIMenu(children: config.createTypes.filter { row.pageType != "database" || $0 == "file" }.map { type in
+    let types = row.pageType == "database" ? config.rowTypes : config.createTypes
+    add.menu = types.isEmpty ? nil : create.map { command in
+      UIMenu(children: types.map { type in
         let image = config.labels["symbol:" + type].flatMap { UIImage(systemName: $0) }
         return UIAction(title: config.labels[type] ?? type, image: image) { _ in callback(command.id, type) }
       })
@@ -370,7 +378,7 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   private let rule = UIView()
   private let footer = SidebarFooter()
   private let stack = UIStackView()
-  private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
+  private var dataSource: UICollectionViewDiffableDataSource<String, String>!
   private var rows: [String: SidebarRow] = [:]
   private var order = SidebarOrder(ids: [], bodyStart: 0, footerStart: 0)
   private var selection = ""
@@ -380,12 +388,6 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   private var keyboardRow: String?
   private var addressedMenu: String?
   private lazy var swipeMenu = UIEditMenuInteraction(delegate: self)
-  var didLayout: () -> Void = {}
-  var edgeAnchor: CGPoint {
-    let area = view.safeAreaLayoutGuide.layoutFrame
-    let x = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? area.minX : area.maxX
-    return CGPoint(x: x, y: headerScroll.isHidden ? area.minY : headerScroll.frame.maxY + stack.frame.minY)
-  }
   private var dragActive = false
   private var deferred: [SidebarUpdate] = []
   private var currentDrop: (id: String, zone: String)?
@@ -393,7 +395,8 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   var config: ShellConfiguration? {
     didSet {
       guard let config, isViewLoaded else { return }
-      if oldValue?.createTypes != config.createTypes || oldValue?.scheme != config.scheme || oldValue?.labels != config.labels || oldValue?.metrics != config.metrics || oldValue?.colors != config.colors {
+      if oldValue?.metrics["sectionGap"] != config.metrics["sectionGap"] { collection.collectionViewLayout.invalidateLayout() }
+      if oldValue?.createTypes != config.createTypes || oldValue?.rowTypes != config.rowTypes || oldValue?.scheme != config.scheme || oldValue?.labels != config.labels || oldValue?.metrics != config.metrics || oldValue?.colors != config.colors {
         reconfigureVisible()
         view.setNeedsLayout()
       }
@@ -440,7 +443,7 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
       stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
     ])
     let registration = UICollectionView.CellRegistration<SidebarCell, String> { [weak self] cell, _, id in self?.configure(cell, id: id) }
-    dataSource = UICollectionViewDiffableDataSource<Int, String>(collectionView: collection) { collection, index, id in
+    dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collection) { collection, index, id in
       collection.dequeueConfiguredReusableCell(using: registration, for: index, item: id)
     }
     collection.delegate = self
@@ -473,12 +476,15 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
       actions.performsFirstActionWithFullSwipe = false
       return actions
     }
-    return UICollectionViewCompositionalLayout.list(using: list)
+    return UICollectionViewCompositionalLayout { [weak self] index, environment in
+      let section = NSCollectionLayoutSection.list(using: list, layoutEnvironment: environment)
+      if index > 0 { section.contentInsets.top += self?.config?.metrics["sectionGap"] ?? 0 }
+      return section
+    }
   }
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    didLayout()
     guard config != nil, !dragActive else { return }
     if collection.bounds.width != listWidth {
       listWidth = collection.bounds.width
@@ -552,9 +558,15 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   private func showRows(changed: [String] = []) {
     let ids = Array(order.ids[order.bodyStart..<order.footerStart])
     let before = dataSource.snapshot()
-    var next = NSDiffableDataSourceSnapshot<Int, String>()
-    next.appendSections([0])
-    next.appendItems(ids)
+    // Give each group its own inset so the disclosure stays centred on the header.
+    var next = NSDiffableDataSourceSnapshot<String, String>()
+    var start = ids.startIndex
+    while start < ids.endIndex {
+      let end = ids[(start + 1)...].firstIndex { rows[$0]?.kind == "section" } ?? ids.endIndex
+      next.appendSections([ids[start]])
+      next.appendItems(Array(ids[start..<end]))
+      start = end
+    }
     let existing = Set(before.itemIdentifiers)
     let retained = Set(ids).intersection(existing)
     next.reconfigureItems(changed.filter(retained.contains))

@@ -33,10 +33,18 @@ export function columnModes(size: LayoutClass, docked: boolean, overlay: boolean
   return { sidebar, inspector: details };
 }
 
-export function sidebarToggle(layout: LayoutClass, visible: boolean): { page?: boolean; overlay?: boolean; docked?: boolean; inspector?: boolean } {
+export function sidebarToggle(
+  layout: LayoutClass,
+  visible: boolean,
+  { focus, split, inspector } = { focus: false, split: false, inspector: false },
+): { page?: boolean; overlay?: boolean; docked?: boolean; inspector?: boolean } {
   if (layout === "compact") return { page: !visible };
-  if (layout === "medium") return { overlay: visible };
-  return { docked: visible, ...(layout === "regular" && visible && { inspector: false }) };
+  if (layout === "medium" || focus) return { overlay: visible };
+  // On regular screens opening the sidebar closes the inspector. With two panes
+  // that puts us in overlay mode in the same render, even if we were docked.
+  const closeInspector = layout === "regular" && visible;
+  const useOverlay = split && (!inspector || closeInspector);
+  return { ...(useOverlay ? { overlay: visible } : { docked: visible }), ...(closeInspector && { inspector: false }) };
 }
 
 export function escapeShell(state: { rename: boolean; overlay: boolean; inspector: boolean; focus: boolean }) {

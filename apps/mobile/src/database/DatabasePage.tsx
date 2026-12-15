@@ -3,7 +3,7 @@ import { FormControls } from "../forms/admin/FormControls";
 import { canConfigureForms } from "../forms/admin/projection";
 import { ViewControls } from "./view-config/ViewControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { ActionSheetIOS, Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import type { DatabaseRow, DatabaseViewInfo } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
@@ -17,7 +17,7 @@ import { ListView } from "./list/ListView";
 import type { DatabaseModel, DatabaseSelection } from "./model";
 import { canEditProperties, PropertySettings } from "./schema/PropertySettings";
 import { NativeMenuButton, NativeSegmented, type NativeMenuItem } from "../../modules/popover";
-import type { RowActions } from "./rowActions";
+import { newRowChoices, type RowActions } from "./rowActions";
 import { TableView } from "./table/TableView";
 import { useDatabase, useViewport } from "./useDatabase";
 import type { Range } from "./table/window";
@@ -34,6 +34,7 @@ export type DatabasePageProps = {
   weekStartsOn: 0 | 1;
   viewCommands?: boolean;
   creatable?: readonly string[];
+  rowTypes?: readonly string[];
   createFile?: (props?: string) => void;
   viewId?: string;
   selectView: (id?: string) => void;
@@ -58,6 +59,7 @@ function DatabaseView({
   weekStartsOn,
   viewCommands,
   creatable = [],
+  rowTypes = [],
   createFile,
   viewId,
   selectView,
@@ -129,6 +131,20 @@ function DatabaseView({
   }
 
   const createDisabled = createReason(info);
+  const rowChoices = newRowChoices(t, rowTypes, !!createFile);
+  const createRow = async (choice: string, after?: string, group?: string) => {
+    if (!model) return;
+    const pageType = rowChoices.find(({ id }) => id === choice)?.id;
+    if (!pageType) return;
+    if (pageType === "file") return createFile?.(JSON.stringify(rowDefaults(info, identity.userId, weekStartsOn, group, plugins).values));
+    const id = await createDatabaseRow(model, selection, info, identity.userId, weekStartsOn, nativePageId, { after, group, plugins, pageType });
+    if (!id) return;
+    send();
+    if (pageType !== "document") openRow(id);
+    else if (info.view?.type === "list") inspectRow(id);
+  };
+  const insert = (choice: string, after?: string, group?: string) =>
+    void createRow(choice, after, group).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
   const actions: RowActions = {
     open: openRow,
     inspect: inspectRow,
@@ -137,12 +153,21 @@ function DatabaseView({
     retainDraft,
     draft: (rowId, propertyId) => model?.cellDraft(selection, rowId, propertyId),
     createOption: optionCreator(model, selection, info, () => latestInfo.current, nativePageId, send),
-    async create(after, group) {
-      if (!model) return;
-      const id = await createDatabaseRow(model, selection, info!, identity.userId, weekStartsOn, nativePageId, after, group, plugins);
-      if (!id) return;
-      send();
-      if (info?.view?.type === "list") inspectRow(id);
+    createBelow(after, group) {
+      const choices = newRowChoices(t, rowTypes);
+      if (choices.length === 1) return insert("document", after, group);
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          title: t("table.addRowBelow"),
+          options: [...choices.map(({ title }) => title), t("common.cancel")],
+          cancelButtonIndex: choices.length,
+          userInterfaceStyle: scheme,
+        },
+        (index) => {
+          const choice = choices[index];
+          if (choice) insert(choice.id, after, group);
+        },
+      );
     },
     async commit(rowId, prop, value, expected, relatedRows) {
       if (!model) return;
@@ -253,7 +278,7 @@ function DatabaseView({
         {canEditForms && model && (
           <FormControls model={model} selection={selection} newId={nativePageId} send={send} open={panel === "forms"} onClose={closePanel} />
         )}
-        {createFile && !createDisabled ? (
+        {rowChoices.length > 1 && !createDisabled ? (
           <NativeMenuButton
             accessibilityLabel={t("table.newRow")}
             label={t("table.newRow")}
@@ -261,14 +286,8 @@ function DatabaseView({
             symbol="plus"
             color={colors.tint[scheme]}
             style={styles.viewsButton}
-            menu={JSON.stringify([
-              { id: "default", title: t("table.newRow"), symbol: "plus" },
-              { id: "file", title: t("typedCreate.file"), symbol: "doc.richtext" },
-            ])}
-            onMenuAction={({ nativeEvent }) => {
-              if (nativeEvent.id === "file") createFile(JSON.stringify(rowDefaults(info, identity.userId, weekStartsOn, undefined, plugins).values));
-              else void actions.create().catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-            }}
+            menu={JSON.stringify(rowChoices)}
+            onMenuAction={({ nativeEvent }) => insert(nativeEvent.id)}
           />
         ) : (
           <Pressable
@@ -278,9 +297,7 @@ function DatabaseView({
             accessibilityHint={createDisabled && t(createDisabled)}
             accessibilityLabel={t("table.newRow")}
             style={styles.button}
-            onPress={() => {
-              void actions.create().catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-            }}
+            onPress={() => insert("document")}
           >
             <Text style={createDisabled ? secondary : accent}>{"+ " + t("table.newRow")}</Text>
           </Pressable>

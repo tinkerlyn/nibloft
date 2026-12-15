@@ -1,6 +1,6 @@
-import { Alert } from "react-native";
 import type { CellValue, DatabaseProperty, DatabaseRow } from "../reuse/database";
 import type { useAccountPresentation } from "../account/preferences/AccountProvider";
+import { pageTypeGlyph } from "../design/tokens";
 import type { NativeMenuItem } from "../../modules/popover";
 import { createReason, reorderReason } from "./cells/core/value";
 import type { RelatedRowDraft, ViewInfo, ViewRow } from "./model";
@@ -9,7 +9,7 @@ import type { CellDraftSlot } from "./cells/core/drafts";
 export type RowActions = {
   open(rowId: string): void;
   inspect(rowId: string): void;
-  create(after?: string, group?: string): Promise<void>;
+  createBelow(after: string, group?: string): void;
   commit(rowId: string, prop: DatabaseProperty, value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[]): Promise<void>;
   canEdit(rowId: string): boolean;
   duplicate?: (row: DatabaseRow) => (() => void) | undefined;
@@ -18,6 +18,16 @@ export type RowActions = {
   /** Adds an option to a select, status or multi-select property and returns its id. */
   createOption?: (prop: DatabaseProperty) => ((name: string) => Promise<string | undefined>) | undefined;
 };
+
+/** “Add row below” omits PDFs because the file picker can only append a row. */
+export function newRowChoices(t: ReturnType<typeof useAccountPresentation>["t"], types: readonly string[], includeFile = false) {
+  const surfaces = (["notebook", "whiteboard"] as const).filter((type) => types.includes(type));
+  return [
+    { id: "document" as const, title: t("table.newRow"), symbol: "plus" },
+    ...surfaces.map((type) => ({ id: type, title: t(`pageType.${type}`), symbol: pageTypeGlyph[type].sfSymbol })),
+    ...(includeFile ? [{ id: "file" as const, title: t("typedCreate.file"), symbol: pageTypeGlyph.file.sfSymbol }] : []),
+  ];
+}
 
 type MenuAction = { label: string; run: () => void };
 type Item = NativeMenuItem & { run?: () => void };
@@ -50,9 +60,7 @@ export function rowMenu(
       group: "edit",
       disabled: !!createDisabled,
       subtitle: createDisabled && t(createDisabled),
-      run: () => {
-        void actions.create(id, group).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-      },
+      run: () => actions.createBelow(id, group),
     },
     {
       id: "reorder",

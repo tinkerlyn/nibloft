@@ -99,9 +99,8 @@ window restores the inspector if it was open.
   (components.md, AppShell). Never imitate the split view with React Native views.
 - The sidebar and the inspector are Liquid Glass columns floating over the page (system appearance). The page scrolls
   under the toolbar with the system's scroll-edge effect.
-- **Sidebar visibility** is per window and remembered in the window's scene state: the sidebar toggle in its
-  chosen position (section 4), ⌘\ (web shortcut) or ⌃⌘S (iPadOS standard), or a swipe from the leading edge in overlay mode. An overlaid
-  sidebar closes when a page is chosen, on a tap outside it, or Esc.
+- **Sidebar visibility** is saved per window. Use the first button in the page toolbar, ⌘\ or ⌃⌘S. In overlay
+  mode, you can also swipe from the leading edge. Choose a page, tap outside the sidebar or press Esc to close it.
 - **Inspector visibility** is per window: the inspector toggle (◨), ⌥⌘I, or the comments button (opens it on Comments).
   It stays open while moving between pages of the same type; it opens on the tab last used for that type.
 - **Navigation.** A page replaces the secondary column's content; back/forward (‹ ›, ⌘[ ⌘]) walk that window's history,
@@ -160,10 +159,9 @@ and exposes the full count to VoiceOver. A running Timer shows a dot. Tap the ti
 for available controls. Shortcuts start at the window-control-aware safe area. There is no navigation bar or
 New Window button above them.
 
-**My account › Sidebar › Sidebar button** is a local iPad preference. **Edge** (default) places a small glass chevron
-at the end of the shortcut separator, with a 44 pt hit target. When hidden, the sidebar can be reopened from the
-leading edge of the page. **Toolbar** puts the toggle next to Back instead. The leading-edge swipe and keyboard
-commands work in both settings. In compact windows, choosing a page pushes it over the sidebar root.
+The sidebar toggle is the first button in the page toolbar. It stays available in focus mode to open the
+sidebar as an overlay. In compact windows, choosing a page pushes it over the sidebar root. The toggle returns
+to the sidebar. The leading-edge swipe and keyboard commands remain available.
 
 The profile button shows an avatar or initials and opens My account, Offline, Administration (admins only),
 New shared space (members only) and Sign out. The adjacent Trash shortcut respects server support, guest access
@@ -196,9 +194,9 @@ New shared space lives in the menu to keep the tree clear on smaller iPad window
 | Unavailable offline | When offline, a page that isn't downloaded shows its title in `labelQuaternary` with a cloud-slash glyph; tapping opens the "not downloaded" state (section 11). |
 
 **Section headers** use sentence case, a semibold 17 pt Dynamic Type headline (`typography.treeHeader`) and a
-rounded tertiary system fill. Tap a space name or its trailing disclosure to expand or collapse. Where creation
-is available, a quiet + has a 44 pt target and opens the page-type menu anchored to that button. Long press,
-secondary click or swipe for settings, imports and New page where available.
+1 pt separator underneath. Groups have 20 pt of space between them. Tap a space name or its trailing disclosure
+to expand or collapse. Where creation is available, a quiet + has a 44 pt target and opens the page-type menu
+anchored to that button. Long press, secondary click or swipe for settings, imports and New page where available.
 
 **Interactions**
 
@@ -237,7 +235,7 @@ automatically). Leading to trailing:
            Cell Biology › Lectures
 ```
 
-- **Leading** includes the sidebar toggle ◧ only in Toolbar mode, then Back and Forward ‹ › with history on long press.
+- **Leading** starts with the sidebar toggle ◧, then Back and Forward ‹ › with history on long press.
 - **Trailing** retains Inspector ◨. Global Search lives in the sidebar. Open in New Tab lives in the sidebar
   context menu, with no global + in the page toolbar.
 - **Title block:** type glyph or page icon, the title (`toolbarTitle`) and a subtitle (`toolbarSubtitle`). The title is
@@ -606,8 +604,9 @@ A form sheet (640 × 560, `layout.sheet`) over the current screen; in `compact` 
   (mockup A).
 - Choosing **Document** creates and opens it with the title focused. **Notebook** pushes a second step in the sheet:
   paper (the web's presets) and page size, with the web's defaults preselected, and Create. **Whiteboard** creates and
-  opens it. **File** opens the system document picker (PDF); after picking, the file uploads in the background (progress
-  in the title block) and the page opens at once from the local copy.
+  opens it. In a database, Notebook and Whiteboard rows open directly. The server creates the first blank sheet
+  or board when the queued row syncs. **File** opens the system PDF picker. The page opens from the local copy
+  while the file uploads in the background. The title block shows progress.
 - Templates of the destination database appear as chips with their type glyph; tapping creates from the template.
 - Keyboard: arrow keys move between cards, Return creates, Esc cancels.
 

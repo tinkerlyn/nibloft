@@ -3,13 +3,17 @@ import type { RowCreate, ViewInfo } from "./model";
 import type { PluginCatalog } from "../plugins/fallback/catalog";
 import { canWritePluginCell } from "../plugins/registry";
 
+/** The limits of `rowInput.links` in `@nibloft/shared`. */
+const MAX_LINKS = 20;
+const MAX_LINK_TEXT = 500;
+
 export function rowDefaults(
   info: ViewInfo,
   accountId: string,
   weekStartsOn: 0 | 1,
   group?: string,
   plugins?: PluginCatalog,
-): Pick<RowCreate, "values" | "pageType"> {
+): Pick<RowCreate, "values" | "links" | "pageType"> {
   if (info.ordering === "disabled" || !info.view) return {};
   const { config } = info.view;
   const properties = info.schema.properties;
@@ -38,5 +42,10 @@ export function rowDefaults(
     values[id] = parsed.data;
   }
   const pageType = prefill.pageType === "notebook" || prefill.pageType === "whiteboard" ? prefill.pageType : undefined;
-  return { values, pageType };
+  // A view may hold more relation filters than a new row may link (`rowInput.links`): leave that relation unlinked
+  // rather than have the whole row refused.
+  const links = Object.fromEntries(
+    Object.entries(prefill.links).filter(([, texts]) => texts.length <= MAX_LINKS && texts.every((text) => text.length <= MAX_LINK_TEXT)),
+  );
+  return { values, pageType, ...(Object.keys(links).length && { links }) };
 }

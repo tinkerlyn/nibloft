@@ -443,3 +443,14 @@ it("skips a malformed filter default and resolves today across the evaluation-zo
   };
   expect(rowDefaults(configured, "me", 1).values).toEqual({ date: { start: "2026-03-29", end: null } });
 });
+
+it("links a new row to at most the related rows a creation may name, and drops a relation default beyond that", () => {
+  const project = property("project", "relation", "Project", { databaseId: "projects" });
+  const filtered = (count: number): ViewInfo => {
+    const db = infoWith([title, project]);
+    const filters = Array.from({ length: count }, (_, i) => ({ propertyId: "project", operator: "contains" as const, value: `Project ${i}` }));
+    return { ...db, view: { ...db.view!, config: { filters } } };
+  };
+  expect(rowDefaults(filtered(20), "me", 1).links?.project).toHaveLength(20);
+  expect(rowDefaults(filtered(21), "me", 1).links).toBeUndefined();
+});

@@ -221,3 +221,12 @@ it.each(["notebook", "whiteboard", "file"])("keeps the %s body below the indepen
   expect(renderSurface).toHaveBeenCalledExactlyOnceWith("b", type);
   expect(children[1]).toBe(type);
 });
+
+it("distinguishes a refused row creation from a missing row or a failure on another row", () => {
+  useDatabaseRow.mockReturnValue({ window: { rows: [] } });
+  const held = [{ command: { type: "row.create", payload: { databaseId: "database", id: "b", pageType: "notebook" } } }];
+  const message = (rowId: string) => DatabaseRowPage({ databaseId: "database", rowId, held } as never).props.children;
+  expect(message("b")).toContain("This row could not be created");
+  expect(message("b")).toContain("Changes not sent");
+  expect(message("other")).toBe(tIn("en", "mobileSidebar.accessLost"));
+});

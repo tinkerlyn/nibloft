@@ -352,7 +352,7 @@ export class SyncEngine {
           return row!.count;
         });
 
-  /** The sidebar uses pending targets for badges and bases for dependent edits. */
+  /** The shell uses pending targets for badges, dependent edits and waiting for new surfaces. */
   readPendingPageCommands = () =>
     this.frozen || this.replica.restoredFromBackup
       ? Promise.resolve([])
@@ -361,8 +361,9 @@ export class SyncEngine {
           const resetting = !!(yield* readCatalogState(tx))?.reset;
           return yield* tx.all<{ id: string; type: CommandDraft["type"]; target: string }>(
             `SELECT id, json_extract(command, '$.type') AS type, coalesce(json_extract(command, '$.payload.id'), 'favorites') AS target
-             FROM sync_outbox WHERE state IN ('queued', 'sent') AND type IN
+             FROM sync_outbox WHERE state IN ('queued', 'sent') AND (type IN
                ('page.create', 'page.rename', 'page.move', 'page.trash', 'page.restore', 'page.duplicate', 'page.deletePermanently', 'page.setIcon', 'page.setCover', 'row.duplicate', 'favorite.add', 'favorite.remove', 'favorites.reorder')
+               OR (type = 'row.create' AND json_extract(command, '$.payload.pageType') IN ('notebook', 'whiteboard')))
              AND (? = 0 OR type IN ('page.create', 'page.rename', 'page.move'))
              ORDER BY sequence`,
             [Number(resetting)],

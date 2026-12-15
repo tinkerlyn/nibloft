@@ -2,7 +2,7 @@ import type { CellValue, DatabaseProperty } from "../reuse/database";
 import { advancedCells, scopedCellReason } from "./cells/advanced/registry";
 import { cellWriteReason, createReason, writeReason } from "./cells/core/value";
 import { rowDefaults } from "./defaults";
-import type { DatabaseModel, DatabaseSelection, RelatedRowDraft, ViewInfo } from "./model";
+import type { DatabaseModel, DatabaseSelection, RelatedRowDraft, RowCreate, ViewInfo } from "./model";
 import type { PageFrame } from "../sync/types";
 import type { PluginCatalog } from "../plugins/fallback/catalog";
 import { canConfigureProperties } from "./schema/choices";
@@ -48,14 +48,40 @@ export async function createDatabaseRow(
   accountId: string,
   weekStartsOn: 0 | 1,
   makeId: () => string,
-  after?: string,
-  group?: string,
-  plugins?: PluginCatalog,
+  { after, group, plugins, pageType }: { after?: string; group?: string; plugins?: PluginCatalog; pageType?: RowCreate["pageType"] } = {},
 ) {
   if (createReason(info)) return;
   const id = makeId();
-  await model.createRow(selection, { id, ...rowDefaults(info, accountId, weekStartsOn, group, plugins), after });
+  const defaults = rowDefaults(info, accountId, weekStartsOn, group, plugins);
+  await model.createRow(selection, { id, ...defaults, after, pageType: pageType ?? defaults.pageType });
   return id;
+}
+
+/** The sidebar can target a database that has no mounted view. Use its cached view first. */
+export async function createSidebarRow(
+  model: DatabaseModel,
+  databaseId: string,
+  pageType: NonNullable<RowCreate["pageType"]>,
+  accountId: string,
+  weekStartsOn: 0 | 1,
+  makeId: () => string,
+  options: { online: boolean; viewId?: string; plugins?: PluginCatalog },
+) {
+  const selection = { databaseId };
+  const release = await model.retainForViewing(selection);
+  const view = model.openView(selection, { viewId: options.viewId, weekStartsOn, fallbackToFirst: true });
+  try {
+    let snapshot = await view.read(0, 0);
+    if (!snapshot && options.online) {
+      await model.refreshForViewing(selection);
+      snapshot = await view.read(0, 0);
+    }
+    if (!snapshot) return;
+    return await createDatabaseRow(model, selection, snapshot.info, accountId, weekStartsOn, makeId, { pageType, plugins: options.plugins });
+  } finally {
+    view.close();
+    release();
+  }
 }
 
 /** Resolves once the property, as the replica shows it, holds the option; the server must apply it first. */

@@ -86,7 +86,14 @@ export type ViewChange = {
 };
 
 export type CellEdits = { [propertyId: string]: CellValue };
-export type RowCreate = { id: string; title?: string; values?: CellEdits; after?: string | null; pageType?: "document" | "notebook" | "whiteboard" };
+export type RowCreate = {
+  id: string;
+  title?: string;
+  values?: CellEdits;
+  links?: Record<string, string[]>;
+  after?: string | null;
+  pageType?: "document" | "notebook" | "whiteboard";
+};
 export type RelatedRowDraft = { id: string; title: string };
 
 export type ViewEditorOptions = {

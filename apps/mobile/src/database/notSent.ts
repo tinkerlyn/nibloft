@@ -40,6 +40,8 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
   const { command, values, reason } = failure;
   if (command.type !== "row.create" && command.type !== "row.setCells") return;
   const names = "propertyNames" in failure ? failure.propertyNames : {};
+  const pageType = command.type === "row.create" ? command.payload.pageType : undefined;
+  const typeLabel = pageType === "notebook" || pageType === "whiteboard" || pageType === "document" ? t(`pageType.${pageType}`) : undefined;
   const authoredTitle = command.type === "row.create" ? command.payload.title : undefined;
   const title = ("rowTitle" in failure && failure.rowTitle) || fallbackTitle || authoredTitle || t("common.untitled");
   const properties = Object.keys(values)
@@ -71,7 +73,8 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
     canReplaceCell: command.type === "row.setCells" && ["conflicted", "edit_base_requires_review", "dependency_failed"].includes(reason),
     intent: compare("intent"),
     current: compare("current"),
-    label: command.type === "row.create" ? t("table.newRow") : [...new Set(properties)].join(", ") || t("row.properties"),
+    label:
+      command.type === "row.create" ? [t("table.newRow"), typeLabel].filter(Boolean).join(" · ") : [...new Set(properties)].join(", ") || t("row.properties"),
     message:
       reason === "locked"
         ? t("error.pageLocked")
@@ -81,7 +84,7 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
             ? t(command.type === "row.setCells" ? "mobileDatabase.cellDependencyFailed" : "mobileView.dependencyFailed")
             : reason === "edit_base_requires_review"
               ? t("mobileSidebar.reviewEditBase")
-              : t("mobileSidebar.editFailed"),
+              : t(command.type === "row.create" ? "mobileDatabase.createFailed" : "mobileSidebar.editFailed"),
   };
 }
 

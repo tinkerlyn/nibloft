@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DatabaseProperty } from "../../src/reuse/database";
-import { dateOrderFor, formatDate, formatNumber, formatValue, intlLocale, LOCALES, tIn } from "../../src/reuse/database";
+import { PAGE_TYPE_FILTER_ID, dateOrderFor, formatDate, formatNumber, formatValue, intlLocale, LOCALES, tIn } from "../../src/reuse/database";
 import {
   cellFormat,
   cellWriteReason,
@@ -13,6 +13,8 @@ import {
   parseCellText,
   reorderReason,
 } from "../../src/database/cells/core/value";
+import { newRowChoices } from "../../src/database/rowActions";
+import { createDatabaseRow } from "../../src/database/writes";
 import { rowDefaults } from "../../src/database/defaults";
 import type { ViewInfo } from "../../src/database/model";
 import { describeDatabaseFailure } from "../../src/database/notSent";
@@ -207,6 +209,30 @@ it("uses group, account week and filter defaults only when the model can evaluat
   expect(rowDefaults(info, "me", 1).values?.date).toEqual({ start: "2026-03-23", end: null });
   expect(rowDefaults(info, "me", 0, "a").values).not.toHaveProperty("status");
   expect(rowDefaults({ ...info, ordering: "disabled" }, "me", 0)).toEqual({});
+});
+
+it("offers supported row types independently of PDF creation", () => {
+  const t = (key: Parameters<typeof tIn>[1]) => tIn("en", key);
+  const types = ["document", "whiteboard", "notebook", "file"];
+  expect(newRowChoices(t, types, true).map(({ id }) => id)).toEqual(["document", "notebook", "whiteboard", "file"]);
+  expect(newRowChoices(t, types).map(({ id }) => id)).toEqual(["document", "notebook", "whiteboard"]);
+  expect(newRowChoices(t, ["whiteboard"])[1]).toMatchObject({ title: "Whiteboard", id: "whiteboard" });
+  expect(newRowChoices(t, [], true).map(({ id }) => id)).toEqual(["document", "file"]);
+  expect(newRowChoices(t, [])).toHaveLength(1);
+});
+
+it("keeps the group and position while an explicit row type overrides the view default", async () => {
+  const info = viewInfo({
+    view: {
+      ...viewInfo().view!,
+      config: { groupBy: group.id, filters: [{ propertyId: PAGE_TYPE_FILTER_ID, operator: "is", value: "notebook" }] },
+    },
+  });
+  const model = { createRow: vi.fn(async () => "queued") };
+  await createDatabaseRow(model, selection, info, "me", 1, () => "first");
+  expect(model.createRow).toHaveBeenCalledWith(selection, expect.objectContaining({ id: "first", pageType: "notebook" }));
+  await createDatabaseRow(model, selection, info, "me", 1, () => "second", { group: "a", after: "first", pageType: "whiteboard" });
+  expect(model.createRow).toHaveBeenLastCalledWith(selection, { id: "second", pageType: "whiteboard", after: "first", values: { group: "a" } });
 });
 
 it("reads overlapping viewport gaps and one edited row without materializing the database", async () => {

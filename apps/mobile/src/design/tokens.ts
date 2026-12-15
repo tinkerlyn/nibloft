@@ -656,8 +656,7 @@ export const layout = {
     /** Stop indenting when the title would fall below this width. */
     minTitleWidth: 120,
     hoverActionSize: 28,
-    /** Web SidebarLayout edge toggle, with a larger iPad hit target. */
-    edgeDiameter: 28,
+    sectionGap: space[5],
     /** Disclosure button: visible 14 pt chevron in a 28 × 44 hit area. Web: PageTree.tsx `h-7 w-7` button, `ChevronRight size={14}`. */
     disclosureWidth: 28,
     iconSize: 20,

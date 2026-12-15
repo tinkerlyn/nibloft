@@ -41,7 +41,7 @@ function node(id: string, parentId: string | null, children: PageNode[] = [], po
 }
 
 describe("sidebar model", () => {
-  it("only offers File creation on writable document and database destinations", () => {
+  it("offers supported page and row types only on writable destinations", () => {
     const database = node("db", null);
     database.page.kind = "database";
     const viewer = node("viewer", null);
@@ -49,12 +49,14 @@ describe("sidebar model", () => {
     const leaf = node("leaf", null);
     leaf.page.pageType = "file";
     const input = tree([node("doc", null), database, viewer, leaf]);
-    const destinations = (creatable: string[]) =>
-      buildSidebar({ ...options(input), sidebarCommands: true, creatable }).rows
+    const destinations = (creatable: string[], rowTypes: string[] = []) =>
+      buildSidebar({ ...options(input), sidebarCommands: true, creatable, rowTypes }).rows
         .filter((row) => row.actions.some((action) => action.id === "new"))
         .map((row) => row.id);
     expect(destinations(["document"])).toEqual(["page:doc"]);
-    expect(destinations(["document", "file"])).toEqual(["page:doc", "page:db"]);
+    for (const type of ["document", "notebook", "whiteboard", "file"]) {
+      expect(destinations([type], [type])).toEqual(["page:doc", "page:db"]);
+    }
     expect(destinations([])).toEqual([]);
   });
 

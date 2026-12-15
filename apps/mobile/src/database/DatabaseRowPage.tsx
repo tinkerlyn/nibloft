@@ -14,6 +14,7 @@ import { PluginPage } from "../plugins/fallback/PluginPage";
 import { fallbackPageType } from "../plugins/fallback/page";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { commitDatabaseCell, optionCreator } from "./writes";
+import type { NotSent } from "../sync";
 import { nativePageId } from "../sync/native";
 import type { RelatedRowDraft } from "./model";
 import { useDatabase, useDatabaseRow } from "./useDatabase";
@@ -22,6 +23,7 @@ type Props = {
   identity: AccountIdentity;
   databaseId: string;
   rowId: string;
+  held: readonly NotSent[];
   online: boolean;
   weekStartsOn: 0 | 1;
   canEdit: boolean;
@@ -52,12 +54,19 @@ export function DatabaseRowPage(props: Props) {
   const row = window?.rows[0];
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
-  if (!window || !row || !model)
-    return (
-      <Text style={[styles.content, secondary]}>
-        {refreshing || (model && !state) ? t("common.loading") : state?.failed || failed ? t("mobileSidebar.loadFailed") : t("mobileSidebar.accessLost")}
-      </Text>
+  if (!window || !row || !model) {
+    const refused = props.held.some(
+      ({ command }) => command.type === "row.create" && command.payload.databaseId === databaseId && command.payload.id === rowId,
     );
+    const message = refused
+      ? [t("mobileDatabase.createFailed"), t("mobileDatabase.reviewCreation")].join(" ")
+      : refreshing || (model && !state)
+        ? t("common.loading")
+        : state?.failed || failed
+          ? t("mobileSidebar.loadFailed")
+          : t("mobileSidebar.accessLost");
+    return <Text style={[styles.content, secondary]}>{message}</Text>;
+  }
   const { schema, rollupTargets } = window.info;
   const pageType = row.row.pageType;
   const typedRow = { kind: "row", pageType };

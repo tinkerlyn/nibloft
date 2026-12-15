@@ -615,7 +615,7 @@ export class DatabaseModel {
     }
     const draft: RowCommandWrite<"row.create">["draft"] = {
       type: "row.create",
-      payload: { id, databaseId: selection.databaseId, title, pageType, after, values: cleanValues(schema.properties, values) },
+      payload: { id, databaseId: selection.databaseId, title, pageType, after, links: input.links, values: cleanValues(schema.properties, values) },
       base: {},
       dependsOn: [],
     };

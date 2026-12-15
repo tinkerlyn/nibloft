@@ -66,19 +66,9 @@ private final class WorkspaceSplit: UISplitViewController {
   }
 }
 
-private final class SidebarEdgeButton: UIButton {
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    let extra = max(0, (hitSize - bounds.width) / 2)
-    return bounds.insetBy(dx: -extra, dy: -extra).contains(point)
-  }
-
-  var hitSize: CGFloat = 0
-}
-
 final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractionDelegate {
   private let split = WorkspaceSplit(style: .doubleColumn)
   let sidebar = SidebarController()
-  private let edge = SidebarEdgeButton(type: .custom)
   private let dropHighlight = UIView()
   private let dropLabel = UILabel()
   private let page = ContentColumn()
@@ -120,11 +110,6 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
       split.view.topAnchor.constraint(equalTo: topAnchor),
       split.view.bottomAnchor.constraint(equalTo: bottomAnchor)
     ])
-    edge.isHidden = true
-    edge.isPointerInteractionEnabled = true
-    edge.accessibilityIdentifier = "sidebar.edge"
-    edge.addAction(UIAction { [weak self] _ in self?.route("sidebar") }, for: .primaryActionTriggered)
-    addSubview(edge)
     // In overlay mode UIKit puts a dimming view on top of the content. Receive drops at their common ancestor.
     split.view.addInteraction(UIDropInteraction(delegate: self))
     dropHighlight.isUserInteractionEnabled = false
@@ -134,11 +119,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     dropLabel.textAlignment = .center
     dropLabel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     dropHighlight.addSubview(dropLabel)
-    sidebar.didLayout = { [weak self] in self?.positionEdge() }
-    page.didLayout = { [weak self] in
-      self?.positionEdge()
-      self?.reportBounds()
-    }
+    page.didLayout = { [weak self] in self?.reportBounds() }
     inspector.didLayout = { [weak self] in self?.reportBounds() }
     sidebar.send = { [weak self] in self?.onShellEvent($0) }
     split.send = { [weak self] id in self?.route(id) }
@@ -187,7 +168,6 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    positionEdge()
     reportBounds()
   }
 
@@ -332,58 +312,18 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     updateHistory(forward, actions: config.forwardHistory, previousActions: previous?.forwardHistory, enabled: config.canForward, label: config.labels["forward"] ?? "forward")
     // Rebuild groups only for changes to item membership, labels, or registered groups.
     // History actions and enabled states update above without replacing their buttons.
-    guard previous?.sidebar != config.sidebar || previous?.sidebarButton != config.sidebarButton ||
-          previous?.compactPage != config.compactPage || previous?.focus != config.focus ||
-          previous?.labels != config.labels || previous?.toolbarGroups != config.toolbarGroups else { return }
-    var leading: [UIBarButtonItem] = []
-    updateEdge(config)
-    if config.sidebarButton == "toolbar" {
-      leading.append(button("sidebar", symbol: "sidebar.left", config: config))
-    }
-    if !config.focus {
-      leading += [back, forward]
-    }
+    guard previous?.focus != config.focus || previous?.labels != config.labels || previous?.toolbarGroups != config.toolbarGroups else { return }
+    // Focus hides history, but still needs a way to open the sidebar overlay.
+    let sidebarToggle = button("sidebar", symbol: "sidebar.left", config: config)
+    let leading = config.focus ? [sidebarToggle] : [sidebarToggle, back, forward]
     let trailing = config.focus ? [] : [button("inspector", symbol: "sidebar.right", config: config)]
     let groups = config.focus ? [] : config.toolbarGroups
-    item.leadingItemGroups = (leading.isEmpty ? [] : [UIBarButtonItemGroup(barButtonItems: leading, representativeItem: nil)]) +
+    item.leadingItemGroups = [UIBarButtonItemGroup(barButtonItems: leading, representativeItem: nil)] +
       groups.filter { $0.placement == "leading" }.map(makeToolbarGroup)
     item.trailingItemGroups = (trailing.isEmpty ? [] : [UIBarButtonItemGroup(barButtonItems: trailing, representativeItem: nil)]) +
       groups.filter { $0.placement == "trailing" }.map(makeToolbarGroup)
     inspector.navigationItem.title = config.labels["inspector"]
     inspector.navigationItem.rightBarButtonItem = button("inspector", symbol: "xmark", config: config)
-  }
-
-  private func updateEdge(_ config: ShellConfiguration) {
-    edge.isHidden = config.sidebarButton == "toolbar" || (config.sidebar == "stack" && !config.compactPage)
-    guard !edge.isHidden else { return }
-    let expanded = config.sidebar == "docked" || config.sidebar == "overlay"
-    var style = UIButton.Configuration.glass()
-    style.contentInsets = .zero
-    style.cornerStyle = .capsule
-    style.image = UIImage(systemName: expanded ? "chevron.backward" : "chevron.forward",
-                          withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .small))
-    style.baseForegroundColor = .secondaryLabel
-    edge.configuration = style
-    edge.overrideUserInterfaceStyle = split.overrideUserInterfaceStyle
-    edge.accessibilityLabel = config.labels["sidebar"]
-    edge.hitSize = config.metrics["rowHeight"] ?? 0
-    positionEdge()
-  }
-
-  private func positionEdge() {
-    guard !edge.isHidden, let config, let diameter = config.metrics["edgeDiameter"] else { return }
-    let expanded = config.sidebar == "docked" || config.sidebar == "overlay"
-    let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-    let inset = diameter / 2
-    let area = safeAreaLayoutGuide.layoutFrame
-    var center = CGPoint(x: rtl ? area.maxX - inset : area.minX + inset, y: area.minY + edge.hitSize * 2)
-    if expanded && sidebar.viewIfLoaded?.window != nil {
-      center = sidebar.view.convert(sidebar.edgeAnchor, to: self)
-    }
-    center.y = min(max(center.y, area.minY + edge.hitSize), area.maxY - edge.hitSize)
-    center.x = min(max(center.x, area.minX + inset), area.maxX - inset)
-    edge.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
-    edge.center = center
   }
 
   private func updateHistory(
@@ -486,10 +426,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
   }
 
   func splitViewController(_ svc: UISplitViewController, didShow column: UISplitViewController.Column) {
-    if column == .primary {
-      positionEdge()
-      reportSidebarVisibility()
-    }
+    if column == .primary { reportSidebarVisibility() }
   }
 
   func splitViewController(_ svc: UISplitViewController, didHide column: UISplitViewController.Column) {
