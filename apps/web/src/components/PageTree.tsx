@@ -1,12 +1,13 @@
 import { useState, type DragEvent } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
-import { ChevronRight, MoreHorizontal, Plus } from "lucide-react";
+import { MoreHorizontal } from "lucide-react";
 import type { PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { pageTitle, type TreeNode } from "../lib/tree";
 import { hasDocumentBody, t } from "@nibloft/shared";
 import { PageMenu, type MenuAnchor } from "./PageMenu";
+import { TreeActions, TreeArrow } from "./TreeRow";
 import { NewPageControl } from "./TypedCreation";
 import { isTypedBody, PageGlyph } from "../lib/icons";
 import { DRAG_SPACE_TYPE, PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
@@ -57,6 +58,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
   const refresh = useRefreshPages();
   const { page, children } = node;
   const canHaveSubpages = hasDocumentBody(page);
+  const glyph = <PageGlyph icon={page.icon} kind={page.kind} pageType={page.pageType} />;
 
   async function rename(title: string) {
     setRenaming(false);
@@ -110,7 +112,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
   return (
     <li>
       <div
-        className={`group flex items-center rounded-md pr-1 ${dropStyle}`}
+        className={`nt-tree-row ${dropStyle}`}
         style={{ paddingLeft: depth * 12 }}
         draggable={editable}
         onDragStart={(e) => {
@@ -130,16 +132,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
           setMenu({ x: e.clientX, y: e.clientY });
         }}
       >
-        <button
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-neutral-400 touch:h-8 touch:w-8 hover:bg-neutral-200 dark:hover:bg-neutral-800"
-          onClick={() => setOpen(!open)}
-          aria-label={open ? t("tree.collapse") : t("tree.expand")}
-        >
-          <ChevronRight
-            size={14}
-            className={`transition-transform duration-(--nt-dur-base) ease-(--nt-ease-out) ${open ? "rotate-90" : ""} ${children.length ? "" : "opacity-30"}`}
-          />
-        </button>
+        <TreeArrow name={pageTitle(page.title)} expanded={open} disabled={!children.length} onToggle={() => setOpen(!open)} />
         {renaming ? (
           <input
             autoFocus
@@ -154,43 +147,49 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
             }}
           />
         ) : (
-          <NavLink
-            to={`/page/${page.id}`}
-            className={({ isActive }) =>
-              `flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-sm touch:py-2 ${isActive ? "bg-neutral-200/80 font-medium dark:bg-neutral-800" : "hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"}`
-            }
-          >
-            <span className={`shrink-0 text-center ${page.icon && isTypedBody(page.pageType) ? "min-w-4" : "w-4"}`}>
-              <PageGlyph icon={page.icon} kind={page.kind} pageType={page.pageType} />
-            </span>
-            <span className="truncate">{pageTitle(page.title)}</span>
-          </NavLink>
+          <>
+            {/* Keep one-tap page navigation. On touch the icon reveals this row's actions. */}
+            <button
+              type="button"
+              className="nt-tree-reveal hidden h-11 min-w-8 shrink-0 items-center justify-center text-sm touch:flex"
+              aria-label={`${t("page.options")} · ${pageTitle(page.title)}`}
+              onClick={(e) => e.currentTarget.focus({ preventScroll: true })}
+            >
+              {glyph}
+            </button>
+            <NavLink
+              to={`/page/${page.id}`}
+              className={({ isActive }) =>
+                `flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-1.5 py-1.5 text-sm touch:min-h-11 ${isActive ? "font-medium" : ""}`
+              }
+            >
+              <span className={`shrink-0 text-center touch:hidden ${page.icon && isTypedBody(page.pageType) ? "min-w-4" : "w-4"}`}>{glyph}</span>
+              <span className="truncate">{pageTitle(page.title)}</span>
+            </NavLink>
+          </>
         )}
-        <span className={`shrink-0 items-center group-hover:flex focus-within:flex has-[[aria-expanded=true]]:flex touch:flex ${menu ? "flex" : "hidden"}`}>
+        <TreeActions>
           <button
-            className="rounded p-1 text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800"
+            className="nt-tree-action"
             onClick={(e) => setMenu(e.currentTarget)}
             title={t("page.options")}
             aria-label={t("page.options")}
             aria-haspopup="menu"
+            aria-expanded={!!menu}
           >
-            <MoreHorizontal size={14} />
+            <MoreHorizontal size={16} />
           </button>
           {editable && canHaveSubpages && (
             <NewPageControl
-              primaryClass="rounded p-1 text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800"
-              label={t("tree.addSubpage")}
               workspaceId={workspaceId}
               parentId={page.id}
               onCreated={(id) => {
                 setOpen(true);
                 navigate(`/page/${id}`);
               }}
-            >
-              <Plus size={14} />
-            </NewPageControl>
+            />
           )}
-        </span>
+        </TreeActions>
       </div>
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
       {menu && <PageMenu page={page} all={all} anchor={menu} editable={editable} onClose={() => setMenu(null)} onRename={() => setRenaming(true)} />}

@@ -3445,6 +3445,7 @@ export const en = {
   "workspace.newHelp": "You can then add members to it. They will see every page of the space, according to their role.",
   "workspace.notFound": "Space not found.",
   "workspace.person": "Person",
+  "workspace.options": "Space options",
   "workspace.personal": "Personal space",
   "workspace.removeGroup": "Remove the group from the space",
   "workspace.removeMember": "Remove from the space",

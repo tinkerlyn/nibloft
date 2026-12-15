@@ -3480,6 +3480,7 @@ export const de: Catalogue = {
   "workspace.newHelp": "Du kannst ihm dann Mitglieder hinzufügen. Sie sehen jede Seite des Bereichs, je nach ihrer Rolle.",
   "workspace.notFound": "Bereich nicht gefunden.",
   "workspace.person": "Person",
+  "workspace.options": "Bereichsoptionen",
   "workspace.personal": "Persönlicher Bereich",
   "workspace.removeGroup": "Gruppe aus dem Bereich entfernen",
   "workspace.removeMember": "Aus dem Bereich entfernen",

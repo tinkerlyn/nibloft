@@ -2,7 +2,19 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { createPortal } from "react-dom";
 
 /** Floating panel anchored under an element. Closes on outside click and Escape. */
-export function Popover({ anchor, onClose, children, width: wanted = 260 }: { anchor: HTMLElement | null; onClose: () => void; children: ReactNode; width?: number }) {
+export function Popover({
+  anchor,
+  onClose,
+  children,
+  width: wanted = 260,
+  align = "start",
+}: {
+  anchor: HTMLElement | null;
+  onClose: () => void;
+  children: ReactNode;
+  width?: number;
+  align?: "start" | "end";
+}) {
   // Never wider than a phone screen.
   const width = Math.min(wanted, window.innerWidth - 16);
   const ref = useRef<HTMLDivElement>(null);
@@ -15,7 +27,7 @@ export function Popover({ anchor, onClose, children, width: wanted = 260 }: { an
       const height = ref.current?.offsetHeight ?? 200;
       const top = r.bottom + 4 + height > window.innerHeight ? Math.max(8, r.top - height - 4) : r.bottom + 4;
       setPos((p) => {
-        const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+        const left = Math.max(8, Math.min(align === "end" ? r.right - width : r.left, window.innerWidth - width - 8));
         return p && p.left === left && p.top === top ? p : { left, top };
       });
     };
@@ -25,7 +37,7 @@ export function Popover({ anchor, onClose, children, width: wanted = 260 }: { an
     const observer = typeof ResizeObserver === "undefined" || !(anchor instanceof Element) ? null : new ResizeObserver(place);
     observer?.observe(anchor);
     return () => observer?.disconnect();
-  }, [anchor, width]);
+  }, [anchor, width, align]);
 
   useEffect(() => {
     // A popover opened from this one (a menu inside a filter) sits later in the page: it is not "outside",

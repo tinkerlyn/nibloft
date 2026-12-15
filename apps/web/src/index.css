@@ -274,6 +274,38 @@ body {
   }
 }
 
+/* Keep row actions in the tab order without reserving space for them at rest. */
+.nt-tree-row {
+  @apply relative flex items-center rounded-md pr-1 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60;
+}
+.nt-tree-row:has([aria-current="page"]) {
+  @apply bg-neutral-200/80 dark:bg-neutral-800;
+}
+.nt-tree-arrow,
+.nt-tree-action {
+  @apply flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-neutral-200 dark:hover:bg-neutral-700 touch:h-11 touch:w-9;
+}
+.nt-tree-action {
+  @apply text-neutral-500 hover:text-neutral-900 aria-expanded:bg-neutral-200 dark:text-neutral-400 dark:hover:text-neutral-100 dark:aria-expanded:bg-neutral-700;
+}
+.nt-tree-actions {
+  @apply pointer-events-none absolute right-1 flex shrink-0 items-center opacity-0;
+}
+/* Keyboard focus, an open menu in a portal, or a tap on the space name or page icon. */
+.nt-tree-row:has(:focus-visible, .nt-tree-action[aria-expanded="true"]) > .nt-tree-actions {
+  @apply pointer-events-auto static opacity-100;
+}
+@media (hover: hover) {
+  .nt-tree-row:hover > .nt-tree-actions {
+    @apply pointer-events-auto static opacity-100;
+  }
+}
+@media (hover: none) {
+  .nt-tree-row:has(.nt-tree-reveal:focus, .nt-tree-action:focus) > .nt-tree-actions {
+    @apply pointer-events-auto static opacity-100;
+  }
+}
+
 /* ---------- Comments ---------- */
 .comment-highlight {
   @apply cursor-pointer rounded-sm border-b-2 border-amber-300 bg-amber-100/60 transition-colors duration-150 dark:border-amber-600 dark:bg-amber-900/30;

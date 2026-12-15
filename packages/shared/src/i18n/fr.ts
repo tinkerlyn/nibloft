@@ -3479,6 +3479,7 @@ export const fr: Messages = {
   "workspace.newHelp": "Vous pourrez ensuite y ajouter des membres. Toutes les pages de l'espace leur seront visibles selon leur rôle.",
   "workspace.notFound": "Espace introuvable.",
   "workspace.person": "Personne",
+  "workspace.options": "Options de l'espace",
   "workspace.personal": "Espace personnel",
   "workspace.removeGroup": "Retirer le groupe de l'espace",
   "workspace.removeMember": "Retirer de l'espace",

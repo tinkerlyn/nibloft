@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, FileUp } from "lucide-react";
+import { Check, ChevronDown, FileUp, Plus } from "lucide-react";
 import { atLeast, matchTitle, OPTIONAL_PAGE_TYPES, t, type DatabaseData, type KnownPageType, type NewRowValues } from "@nibloft/shared";
 import { api, ApiError, createFilePage, createPage, isOfflineError, useOnline } from "../lib/api";
 import { createSurface } from "../lib/create-surface";
@@ -10,7 +10,7 @@ import { useSession } from "../lib/session";
 import { useCapabilities } from "../lib/capabilities";
 import { keys, useRefreshPages } from "../lib/queries";
 import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
-import { Popover } from "../database/Popover";
+import { ActionMenu, actionItem } from "./ActionMenu";
 import { Button, Field, Modal } from "./ui";
 
 type Destination = { workspaceId: string; parentId?: string } | { databaseId: string; prefill: NewRowValues };
@@ -83,120 +83,74 @@ export function useTypedCreation(enabled = true) {
   return { types, choose, dialog };
 }
 
-const menuItem =
-  "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 focus:bg-neutral-100 dark:hover:bg-neutral-800 dark:focus:bg-neutral-800";
+function creationItems(types: readonly KnownPageType[], close: () => void, onChoice: (type: KnownPageType) => void) {
+  return types.map((type) => (
+    <button
+      key={type}
+      type="button"
+      role="menuitem"
+      className={actionItem}
+      onClick={() => {
+        close();
+        onChoice(type);
+      }}
+    >
+      <PageTypeIcon type={type} className="size-4" />
+      {creationTypeLabel(type)}
+    </button>
+  ));
+}
 
-/** The primary button keeps its existing behavior. With extra types, its adjacent disclosure opens this menu. */
+/** Database rows keep their primary action and a separate menu of optional types. */
 export function CreationSplit({
   primary,
   types,
   onChoice,
   className = "inline-flex min-w-0 items-center",
   toggleClassName = "rounded p-1 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800",
-  includeDocument = false,
 }: {
   primary: ReactElement;
   types: readonly OptionalType[];
   onChoice: (type: KnownPageType) => void;
   className?: string;
   toggleClassName?: string;
-  includeDocument?: boolean;
 }) {
-  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   if (!types.length) return primary;
-  const options: KnownPageType[] = includeDocument ? ["document", ...types] : [...types];
-  const close = () => {
-    setAnchor(null);
-    anchor?.focus();
-  };
-  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const buttons = Array.from(e.currentTarget.querySelectorAll("button"));
-    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
-    if (!step) return;
-    e.preventDefault();
-    buttons[(index + step + buttons.length) % buttons.length]?.focus();
-  };
   return (
     <span className={className}>
       {primary}
-      <button
-        type="button"
-        title={t("typedCreate.choose")}
-        aria-label={t("typedCreate.choose")}
-        aria-haspopup="menu"
-        aria-expanded={!!anchor}
-        onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
-        onKeyDown={(e) => {
-          if (e.key !== "ArrowDown") return;
-          e.preventDefault();
-          setAnchor(e.currentTarget);
-        }}
-        className={toggleClassName}
-      >
-        <ChevronDown size={13} />
-      </button>
-      {anchor && (
-        <Popover anchor={anchor} onClose={close} width={205}>
-          <div role="menu" aria-label={t("typedCreate.choose")} onKeyDown={onKey}>
-            {options.map((type, i) => (
-              <button
-                key={type}
-                type="button"
-                role="menuitem"
-                autoFocus={i === 0}
-                className={menuItem}
-                onClick={() => {
-                  close();
-                  onChoice(type);
-                }}
-              >
-                <PageTypeIcon type={type} className="size-4 shrink-0 text-neutral-500" />
-                {creationTypeLabel(type)}
-              </button>
-            ))}
-          </div>
-        </Popover>
-      )}
+      <ActionMenu icon={<ChevronDown size={13} />} label={t("typedCreate.choose")} className={toggleClassName} width={205}>
+        {(close) => creationItems(types, close, onChoice)}
+      </ActionMenu>
     </span>
   );
 }
 
-export function NewPageControl({
-  primaryClass,
-  label,
-  children,
-  workspaceId,
-  parentId,
-  onCreated,
-}: {
-  primaryClass: string;
-  label: string;
-  children: React.ReactNode;
-  workspaceId: string;
-  parentId?: string;
-  onCreated: (id: string) => void;
-}) {
+/** One plus for spaces and pages. Skip the menu when a document is the only choice. */
+export function NewPageControl({ workspaceId, parentId, onCreated }: { workspaceId: string; parentId?: string; onCreated: (id: string) => void }) {
   const { types, choose, dialog } = useTypedCreation();
+  const label = parentId ? t("tree.addSubpage") : t("page.new");
   const refresh = useRefreshPages();
   async function addDocument() {
     const { page } = await createPage({ workspaceId, parentId: parentId ?? null, title: "" });
     await refresh();
     onCreated(page.id);
   }
+  function create(type: KnownPageType) {
+    if (type === "document") void addDocument();
+    else void choose(type, { workspaceId, parentId }, onCreated);
+  }
   return (
     <>
-      <CreationSplit
-        types={types}
-        includeDocument
-        onChoice={(type) => void (type === "document" ? addDocument() : choose(type, { workspaceId, parentId }, onCreated))}
-        toggleClassName={primaryClass}
-        primary={
-          <button onClick={addDocument} className={primaryClass} title={label}>
-            {children}
-          </button>
-        }
-      />
+      {types.length ? (
+        <ActionMenu icon={<Plus size={17} />} label={label} className="nt-tree-action" width={205} align="end">
+          {(close) => creationItems(["document", ...types], close, create)}
+        </ActionMenu>
+      ) : (
+        <button type="button" onClick={addDocument} className="nt-tree-action" title={label} aria-label={label}>
+          <Plus size={17} />
+        </button>
+      )}
       {dialog}
     </>
   );

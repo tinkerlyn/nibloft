@@ -3473,6 +3473,7 @@ export const it: Catalogue = {
   "workspace.newHelp": "Potrai poi aggiungervi dei membri. Vedranno ogni pagina dello spazio, secondo il loro ruolo.",
   "workspace.notFound": "Spazio non trovato.",
   "workspace.person": "Persona",
+  "workspace.options": "Opzioni dello spazio",
   "workspace.personal": "Spazio personale",
   "workspace.removeGroup": "Rimuovi il gruppo dallo spazio",
   "workspace.removeMember": "Rimuovi dallo spazio",

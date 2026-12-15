@@ -26,6 +26,8 @@ import { PluginAppWidgets } from "../plugins/AppContributions";
 import { usePluginPageCache } from "../plugins/currentPage";
 import { SearchDialog, useSearchShortcut } from "./SearchDialog";
 import { useAppActions } from "./appActions";
+import { SpaceHeading, TreeActions } from "./TreeRow";
+import { ActionMenu, actionItem } from "./ActionMenu";
 import { NewPageControl } from "./TypedCreation";
 import { QuickCaptureDialog, useCaptureShortcut } from "./QuickCapture";
 import { MobileBar, SidebarLayout } from "./SidebarLayout";
@@ -147,14 +149,13 @@ export function AppShell() {
   );
 }
 
-function SectionHeader({ icon, label, children }: { icon: React.ReactNode; label: string; children?: React.ReactNode }) {
+function SectionHeader({ icon, label }: { icon: React.ReactNode; label: string }) {
   return (
     <div className="group flex items-center justify-between px-2 pb-1.5">
       <span className="flex min-w-0 items-center gap-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
         {icon}
         <span className="truncate">{label}</span>
       </span>
-      <span className="flex items-center gap-0.5">{children}</span>
     </div>
   );
 }
@@ -164,6 +165,7 @@ const SPACE_TYPE = "application/x-nibloft-space";
 
 /** The user's spaces, in their own order: a space is dragged by its name to another place in the list. */
 function SpaceList({ spaces }: { spaces: WorkspaceSummary[] }) {
+  const { user } = useSession();
   const qc = useQueryClient();
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
 
@@ -186,7 +188,7 @@ function SpaceList({ spaces }: { spaces: WorkspaceSummary[] }) {
   }
 
   return (
-    <>
+    <div key={user?.id} className="space-y-3">
       {spaces.map((ws) => (
         <div
           key={ws.id}
@@ -206,7 +208,7 @@ function SpaceList({ spaces }: { spaces: WorkspaceSummary[] }) {
           <WorkspaceSection workspace={ws} reorderable={spaces.length > 1} />
         </div>
       ))}
-    </>
+    </div>
   );
 }
 
@@ -218,9 +220,9 @@ function SpaceIcon({ workspace }: { workspace: WorkspaceSummary }) {
   const glyph = own ? (
     <span className="flex h-4 w-4 items-center justify-center text-[15px] leading-none normal-case">{own}</span>
   ) : workspace.kind === "personal" ? (
-    <User size={13} />
+    <User size={16} />
   ) : (
-    <Users size={13} />
+    <Users size={16} />
   );
   if (workspace.role !== "owner") return glyph;
 
@@ -239,7 +241,7 @@ function SpaceIcon({ workspace }: { workspace: WorkspaceSummary }) {
         onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
         title={workspace.icon ? t("icon.change") : t("icon.add")}
         aria-label={workspace.icon ? t("icon.change") : t("icon.add")}
-        className="-m-0.5 flex shrink-0 items-center justify-center rounded p-0.5 hover:bg-neutral-200 dark:hover:bg-neutral-800"
+        className="flex size-6 shrink-0 items-center justify-center rounded hover:bg-neutral-200 dark:hover:bg-neutral-800 touch:h-10 touch:w-8"
         data-space-icon
       >
         {glyph}
@@ -250,6 +252,24 @@ function SpaceIcon({ workspace }: { workspace: WorkspaceSummary }) {
 }
 
 function WorkspaceSection({ workspace, reorderable }: { workspace: WorkspaceSummary; reorderable: boolean }) {
+  const { user } = useSession();
+  const storageKey = `nibloft-space-collapsed:${user?.id}:${workspace.id}`;
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey) === "1";
+    } catch {
+      return false;
+    }
+  });
+  function collapse(value: boolean) {
+    setCollapsed(value);
+    try {
+      if (value) localStorage.setItem(storageKey, "1");
+      else localStorage.removeItem(storageKey);
+    } catch {
+      // Keep using the in-memory state when browser storage is unavailable.
+    }
+  }
   const pages = useWorkspacePages(workspace.id);
   const navigate = useNavigate();
   const refresh = useRefreshPages();
@@ -273,11 +293,10 @@ function WorkspaceSection({ workspace, reorderable }: { workspace: WorkspaceSumm
     await refresh();
   }
 
-  const iconBtn = "rounded p-0.5 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 dark:hover:bg-neutral-800";
   return (
     <div>
       <div
-        className={`rounded-md ${dropping ? "bg-blue-100 dark:bg-blue-950" : ""} ${reorderable ? "cursor-grab active:cursor-grabbing" : ""}`}
+        className={`nt-tree-row min-h-9 ${dropping ? "bg-blue-100 dark:bg-blue-950" : ""} ${reorderable ? "cursor-grab active:cursor-grabbing" : ""}`}
         data-space-drop={workspace.id}
         draggable={reorderable}
         title={reorderable ? t("workspace.reorderHint") : undefined}
@@ -295,30 +314,54 @@ function WorkspaceSection({ workspace, reorderable }: { workspace: WorkspaceSumm
         onDragLeave={() => setDropping(false)}
         onDrop={onDrop}
       >
-        <SectionHeader icon={<SpaceIcon workspace={workspace} />} label={workspaceName(workspace)}>
-          {workspace.kind === "shared" && (
-            <Link to={`/workspace/${workspace.id}`} className={iconBtn} title={t("workspace.settings")}>
-              <Settings size={13} />
-            </Link>
-          )}
-          <a href={`/api/workspaces/${workspace.id}/export`} download className={iconBtn} title={t("workspace.export")}>
-            <Download size={13} />
-          </a>
+        <SpaceHeading name={workspaceName(workspace)} expanded={!collapsed} onToggle={() => collapse(!collapsed)}>
+          <SpaceIcon workspace={workspace} />
+        </SpaceHeading>
+        <TreeActions>
+          <ActionMenu className="nt-tree-action" label={t("workspace.options")} width={234} align="end">
+            {(close) => (
+              <>
+                {workspace.kind === "shared" && (
+                  <Link role="menuitem" to={`/workspace/${workspace.id}`} onClick={close} className={actionItem}>
+                    <Settings size={16} /> {t("workspace.settings")}
+                  </Link>
+                )}
+                {canEdit && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      setImporting(true);
+                    }}
+                    className={actionItem}
+                    data-space-import
+                  >
+                    <FileUp size={16} /> {t("fileImport.menu")}
+                  </button>
+                )}
+                <a role="menuitem" href={`/api/workspaces/${workspace.id}/export`} download onClick={close} className={actionItem}>
+                  <Download size={16} /> {t("workspace.export")}
+                </a>
+              </>
+            )}
+          </ActionMenu>
           {canEdit && (
-            <button onClick={() => setImporting(true)} className={iconBtn} title={t("fileImport.menu")} aria-label={t("fileImport.menu")} data-space-import>
-              <FileUp size={13} />
-            </button>
+            <NewPageControl
+              workspaceId={workspace.id}
+              onCreated={(id) => {
+                collapse(false);
+                navigate(`/page/${id}`);
+              }}
+            />
           )}
-          {canEdit && (
-            <NewPageControl primaryClass={iconBtn} label={t("page.new")} workspaceId={workspace.id} onCreated={(id) => navigate(`/page/${id}`)}>
-              <Plus size={14} />
-            </NewPageControl>
-          )}
-        </SectionHeader>
+        </TreeActions>
       </div>
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
       {importing && createPortal(<FileImportDialog workspaceId={workspace.id} onClose={() => setImporting(false)} />, document.body)}
-      {pages.data && <PageTree nodes={buildTree(pages.data)} all={pages.data} workspaceId={workspace.id} editable={canEdit} />}
+      <div hidden={collapsed} className="pl-3">
+        {pages.data && <PageTree nodes={buildTree(pages.data)} all={pages.data} workspaceId={workspace.id} editable={canEdit} />}
+      </div>
     </div>
   );
 }
