@@ -1688,6 +1688,7 @@ export const es: Catalogue = {
   "ink.fingerOn": "Siempre",
   "ink.highlighter": "Resaltador",
   "ink.notSaved": "No guardado: alguien cambió esto mientras tanto.",
+  "ink.notSynced": "Sin sincronizar: guardado en este iPad",
   "ink.pen": "Bolígrafo",
   "ink.redo": "Rehacer",
   "ink.style": "Color y grosor",

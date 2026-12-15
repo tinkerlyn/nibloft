@@ -11,8 +11,13 @@ struct InkToolState: Equatable {
   var annotationColor = "blue"
   /// Nominal width in content units: sheet units on a Notebook or Whiteboard, PDF points at 100 % on a File.
   var width: Double = 5
-  /// Whether a finger draws. `nil` follows the system's "Only Draw with Apple Pencil".
+  /// Whether a finger draws. `nil` follows the tool picker's "Draw with Finger" and the system's
+  /// "Only Draw with Apple Pencil".
   var fingerDrawing: Bool? = nil
+  /// The system tool picker's eraser width, in screen points. Set by the picker, not by JSON.
+  var eraserScreenWidth: Double? = nil
+  /// The bitmap eraser the picker chose. Set by the picker, not by JSON.
+  var bitmapEraser = PKEraserTool.EraserType.fixedWidthBitmap
   /// File ink: the reader's palette names instead of packed tokens. Set by the view, not by JSON.
   var fileColors = false
   /// Screen points per content unit when the gesture began. Set by the canvas, not by JSON.
@@ -21,13 +26,16 @@ struct InkToolState: Equatable {
   var dark = false
 
   var isErasing: Bool { mode == .eraser || mode == .pixelEraser }
+  /// Pen and highlighter append strokes; the erasers edit the strokes already there.
+  var isInking: Bool { mode == .pen || mode == .highlighter }
   var inkType: PKInk.InkType { mode == .highlighter ? .pen : PencilInk.nativeInk(ink) }
   /// Width on screen of the nib PencilKit is asked for, in points.
   var screenWidth: Double { width * scale }
 
   /// Stored colour of a new stroke: the token itself when the tool selected a token (INK_FORMAT.md).
   var storedColor: String {
-    if fileColors { return mode == .highlighter ? annotationColor : color }
+    // File: a study colour name or #rrggbb, as the reader stores them; the highlighter's alpha is the reader's 40 %.
+    if fileColors { return color }
     return PencilInk.isToken(color) ? color : PencilInk.rgba(PencilInk.color(color))
   }
 
@@ -42,8 +50,9 @@ struct InkToolState: Equatable {
   var pencilTool: any PKTool {
     if mode == .eraser { return PKEraserTool(.vector) }
     if mode == .pixelEraser {
-      let type = PKEraserTool.EraserType.fixedWidthBitmap
-      return PKEraserTool(type, width: min(type.validWidthRange.upperBound, max(type.validWidthRange.lowerBound, screenWidth)))
+      let type = bitmapEraser
+      let width = eraserScreenWidth ?? screenWidth
+      return PKEraserTool(type, width: min(type.validWidthRange.upperBound, max(type.validWidthRange.lowerBound, width)))
     }
     let type = inkType
     let nib = InkNib.nativeWidth(rendered: screenWidth, ink: type)
@@ -214,12 +223,13 @@ enum PencilInk {
         let location = sample.location.applying(toStored)
         let rendered = InkNib.renderedDiameter(sample, ink: inkType) * scale
         let pressure = kind == .pen ? clamp(rendered / (width * space.pageWidth) - 0.5) : clamp(sample.force)
-        return FileSample(x: location.x, y: location.y, pressure: pressure, time: max(0, (sample.timeOffset - start) * 1000))
+        return FileInkClip.Sample(x: location.x, y: location.y, pressure: pressure, time: max(0, (sample.timeOffset - start) * 1000))
       }
       // PDFKit clips the visible overlay. Store no points beyond the page box;
       // interpolate intersections instead of pinning outside runs to the edge.
-      return clipFile(points).map { run in
-        let tuples = run.map { sample in [clamp(sample.x), clamp(sample.y), sample.pressure, (sample.time - run[0].time).rounded()] }
+      return FileInkClip.runs(points).map { run in
+        let first = run[0].time ?? 0
+        let tuples = run.map { sample in [clamp(sample.x), clamp(sample.y), sample.pressure ?? 0.5, ((sample.time ?? 0) - first).rounded()] }
         return FileInkStroke(tool: kind, color: authored, width: width, points: tuples)
       }
     }.map { stroke in
@@ -249,49 +259,6 @@ enum PencilInk {
   }
 
   static func diameter(_ point: PKStrokePoint) -> Double { sqrt(point.size.width * point.size.height) }
-
-  private struct FileSample: Equatable {
-    var x: Double
-    var y: Double
-    var pressure: Double
-    var time: Double
-
-    func interpolate(to end: Self, _ t: Double) -> Self {
-      if t == 0 { return self }
-      if t == 1 { return end }
-      return Self(x: x + (end.x - x) * t, y: y + (end.y - y) * t,
-                  pressure: pressure + (end.pressure - pressure) * t, time: time + (end.time - time) * t)
-    }
-  }
-
-  private static func clipFile(_ points: [FileSample]) -> [[FileSample]] {
-    if points.count == 1 {
-      let point = points[0]
-      return (0...1).contains(point.x) && (0...1).contains(point.y) ? [points] : []
-    }
-    var result = [[FileSample]]()
-    var run = [FileSample]()
-    func flush() {
-      if !run.isEmpty { result.append(run); run = [] }
-    }
-    for (a, b) in zip(points, points.dropFirst()) {
-      let dx = b.x - a.x, dy = b.y - a.y
-      var low = 0.0, high = 1.0
-      for (direction, distance) in [(-dx, a.x), (dx, 1 - a.x), (-dy, a.y), (dy, 1 - a.y)] {
-        if direction == 0, distance < 0 { low = .infinity; break }
-        if direction < 0 { low = max(low, distance / direction) }
-        if direction > 0 { high = min(high, distance / direction) }
-      }
-      guard low <= high else { flush(); continue }
-      let start = a.interpolate(to: b, low)
-      if run.last != start { flush(); run.append(start) }
-      let end = a.interpolate(to: b, high)
-      if run.last != end { run.append(end) }
-      if high < 1 { flush() }
-    }
-    flush()
-    return result
-  }
 
   /// The same bounded-depth Ramer–Douglas–Peucker pass as surface/simplify.ts.
   static func simplify(_ points: [InkPoint], tolerance: Double) -> [InkPoint] {

@@ -11,7 +11,8 @@ export type StudyTool = {
 
 type InkProps = Omit<NativeInkViewProps, "tool" | "update" | "onCommit" | "onInkError"> & {
   tool: StudyTool;
-  update?: InkUpdate;
+  /** One update, or every update the view has not received yet, in order. */
+  update?: InkUpdate | readonly InkUpdate[];
   onGestureCommit: (commit: InkCommit) => void;
   onError: (message: string) => void;
 };

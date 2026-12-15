@@ -1678,6 +1678,7 @@ export const en = {
   "ink.fingerOn": "Always",
   "ink.highlighter": "Highlighter",
   "ink.notSaved": "Not saved: someone changed this meanwhile.",
+  "ink.notSynced": "Not synced: kept on this iPad",
   "ink.pen": "Pen",
   "ink.redo": "Redo",
   "ink.style": "Color and thickness",

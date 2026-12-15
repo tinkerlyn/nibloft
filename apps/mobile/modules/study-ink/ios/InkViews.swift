@@ -8,22 +8,28 @@ import PencilKit
   var onReady: EventDispatcher { get }
 }
 
-@MainActor class StudyInkView: ExpoView {
+@MainActor class StudyInkView: ExpoView, InkUndoTarget, InkViewHost {
   private var events: (any StudyInkEvents)? { self as? any StudyInkEvents }
-  private(set) var items = [InkItem]()
-  private var pending = [InkUpdate]()
-  private var lastUpdate: String?
+  /// The items, updates, commits and undo history (InkViewModel.swift).
+  private lazy var model: InkViewModel = {
+    let model = InkViewModel()
+    model.host = self
+    return model
+  }()
+  var items: [InkItem] { model.items }
   private var ready = false
   private var scriptIndex: Int?
   private var submittedIndex: Int?
-  let palette = InkPaletteView()
+  /// Apple's tool picker, when the page asked for one (`palette`).
+  private(set) var picker: InkToolPickerController?
   private(set) var paletteConfig: InkPaletteConfig?
-  /// Inverse edits of this view's own gestures, newest last. Undo replays one as a new commit.
-  private var undoStack = [[InkEdit]]()
-  private var redoStack = [[InkEdit]]()
+  /// Where commits go while the view leaves the screen (src/ink/channel.ts).
+  var channel: String?
 
   var canvases: [InkCanvas] { [] }
   var scriptCanvas: InkCanvas? { canvases.first }
+  /// The canvas the tool picker belongs to: the one on screen.
+  var activeCanvas: InkCanvas? { canvases.first }
   var toolState = InkToolState() {
     didSet { for canvas in canvases { canvas.currentTool = toolState }; toolChanged() }
   }
@@ -31,15 +37,26 @@ import PencilKit
     didSet { updateDrawing() }
   }
   var readOnly = false {
-    didSet { updateDrawing() }
+    didSet { model.readOnly = readOnly; updateDrawing() }
   }
   /// The app's appearance (it can differ from the system's).
   var dark = false {
-    didSet { if oldValue != dark { palette.dark = dark; appearanceChanged() } }
+    didSet { if oldValue != dark { appearanceChanged() } }
+  }
+  /// Whether this view's pane is focused. Only a focused view takes the tool picker and the undo target by itself; a
+  /// view in the other pane takes them when the Pencil touches it.
+  var paneFocused = true {
+    didSet {
+      guard oldValue != paneFocused else { return }
+      if paneFocused { showPicker() } else { for canvas in canvases where canvas.isFirstResponder { canvas.resignFirstResponder() } }
+    }
   }
 
   func paletteConfigured() {}
-  func updateDrawing() { for canvas in canvases { canvas.isDrawingEnabled = !navigating && !readOnly } }
+  func updateDrawing() {
+    for canvas in canvases { canvas.drawingAllowed = !navigating && !readOnly }
+    showPicker()
+  }
   func toolChanged() {}
   func appearanceChanged() {}
 
@@ -53,142 +70,112 @@ import PencilKit
   func setPalette(_ json: String?) {
     guard let json else {
       paletteConfig = nil
-      palette.removeFromSuperview()
+      for canvas in canvases { picker?.picker.setVisible(false, forFirstResponder: canvas) }
+      picker = nil
       return
     }
     do {
       let config = try JSONDecoder().decode(InkPaletteConfig.self, from: Data(json.utf8))
       guard config != paletteConfig else { return }
       paletteConfig = config
-      if palette.superview == nil {
-        addSubview(palette)
-        palette.onChange = { [weak self] state in
-          guard let self, let config = self.paletteConfig else { return }
-          self.toolState = state.tool(file: config.isFile)
-        }
-        palette.onUndo = { [weak self] in self?.undo() }
-        palette.onRedo = { [weak self] in self?.redo() }
-        palette.onLayoutChange = { [weak self] in self?.layoutPalette() }
+      model.requiresSettlement = config.settles
+      if let picker, picker.file == config.isFile {
+        picker.config = config
+      } else {
+        let picker = InkToolPickerController(config: config)
+        picker.onChange = { [weak self] state in self?.toolState = state }
+        picker.onFingerDrawing = { [weak self] value in self?.toolState.fingerDrawing = value }
+        picker.onRuler = { [weak self] active in self?.canvases.forEach { $0.isRulerActive = active } }
+        picker.onUndo = { [weak self] in self?.undo() }
+        picker.onRedo = { [weak self] in self?.redo() }
+        picker.canUndo = { [weak self] in self?.canUndoInk ?? false }
+        picker.canRedo = { [weak self] in self?.canRedoInk ?? false }
+        self.picker = picker
+        toolState = picker.initialState
+        for canvas in canvases { canvas.isRulerActive = picker.picker.isRulerActive }
       }
-      palette.dark = dark
-      palette.configure(config)
       paletteConfigured()
       readOnly = !config.editable
-      layoutPalette()
     } catch { report(error) }
   }
 
-  func layoutPalette() {
-    guard palette.superview === self else { return }
-    palette.frame = palette.preferredFrame(in: bounds.inset(by: safeAreaInsets))
-    bringSubviewToFront(palette)
+  /// Shows the picker whenever one of this view's canvases is first responder, and makes the visible one first
+  /// responder when this view's pane is focused. Hidden on a read-only page. A view appearing in the other pane (a PDF
+  /// page scrolled into view, a page opened beside) leaves the picker and the undo target where they are.
+  func showPicker() {
+    guard let picker else { return }
+    let visible = !readOnly
+    for canvas in canvases { picker.picker.setVisible(visible, forFirstResponder: canvas) }
+    guard visible, paneFocused, let canvas = activeCanvas, canvas.window != nil, !canvas.isFirstResponder else { return }
+    canvas.becomeFirstResponder()
   }
 
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    layoutPalette()
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { DispatchQueue.main.async { [weak self] in self?.showPicker() } }
+  }
+
+  /// Leaving the screen (another sheet, the page closed): commits JavaScript has not confirmed are sent again and a
+  /// finished eraser change or a stroke not yet captured is committed now. React has usually unmounted the view by then, so
+  /// they go through the module (`channel`); JavaScript keeps each commit once.
+  override func willMove(toWindow newWindow: UIWindow?) {
+    if newWindow == nil, window != nil {
+      model.detach { for canvas in canvases { canvas.flushPendingEdits() } }
+    }
+    super.willMove(toWindow: newWindow)
   }
 
   func setUpdate(_ json: String?) {
     guard let json else { return }
-    do {
-      let update = try JSONDecoder().decode(InkUpdate.self, from: Data(json.utf8))
-      guard update.id != lastUpdate else { return }
-      lastUpdate = update.id
-      pending.append(update)
-      applyPending()
-    } catch { report(error) }
-  }
-
-  private func applyPending() {
-    guard !canvases.contains(where: \.busy) else { return }
-    let updates = pending
-    pending = []
-    for update in updates {
-      do {
-        let next = try applyInkEdits(update.edits, to: update.clear == true ? [] : items)
-        for item in next {
-          if let anchor = item.anchor { try anchor.validate() }
-          else if let payload = item.payload {
-            try payload.validate()
-            _ = try InkCodec.decodeBase64(payload.data)
-          } else { throw InkFailure("Missing study ink item") }
-        }
-        items = next
-        refresh()
-      } catch { report(error) }
-    }
+    model.setUpdate(json)
   }
 
   func bind(_ canvas: InkCanvas) {
     canvas.currentTool = toolState
-    canvas.isDrawingEnabled = !navigating && !readOnly
+    canvas.drawingAllowed = !navigating && !readOnly
+    canvas.inkUndo.target = self
+    canvas.isRulerActive = picker?.picker.isRulerActive ?? false
+    picker?.picker.setVisible(!readOnly, forFirstResponder: canvas)
     canvas.onError = { [weak self] in self?.report($0) }
-    canvas.onIdle = { [weak self] in self?.applyPending() }
-    canvas.onEdit = { [weak self] commit in
-      guard let self else { return }
-      let changedIDs = Set(commit.edits.compactMap(\.replace))
-      if !changedIDs.isEmpty, self.pending.contains(where: { update in
-        update.clear == true || update.edits.contains { edit in
-          edit.replace.map(changedIDs.contains) == true || edit.items.contains { changedIDs.contains($0.id) }
-        }
-      }) { throw InkFailure("Ink changed while erasing. Retry on the latest drawing.") }
-      try self.emit(commit, record: { self.undoStack.append($0); self.redoStack.removeAll() })
-      self.didCommit()
+    canvas.onIdle = { [weak self] in self?.model.idle() }
+    canvas.onReproject = { [weak self] in self?.refresh() }
+    canvas.onVisualChange = { [weak self] in self?.didCommit() }
+    canvas.onEdit = { [weak self] commit in try self?.model.edit(commit) }
+  }
+
+  var canUndoInk: Bool { model.canUndo }
+  var canRedoInk: Bool { model.canRedo }
+
+  func undo() { model.undo() }
+  func redo() { model.redo() }
+
+  // MARK: InkViewHost
+
+  var inkBusy: Bool { canvases.contains(where: \.busy) }
+  var inkOffScreen: Bool { window == nil }
+  var inkClockMs: Double { InkCanvas.clockMs() }
+  var inkUndoDropped: String { (paletteConfig ?? InkPaletteConfig(kind: .notebook)).label("undoDropped") }
+
+  func inkSend(_ json: String, detached: Bool) {
+    if let channel, detached {
+      // The view's own events no longer reach JavaScript once React unmounted it.
+      StudyInkModule.detachedCommit(channel: channel, json: json)
+    } else {
+      events?.onCommit(["json": json])
     }
   }
 
-  /// Applies a commit to the view's items, reports it to JavaScript and records its inverse.
-  private func emit(_ commit: InkCommit, record: ([InkEdit]) -> Void) throws {
-    let before = items
-    let next = try applyInkEdits(commit.edits, to: items)
-    let encoded = try JSONEncoder().encode(commit)
-    items = next
-    events?.onCommit(["json": String(decoding: encoded, as: UTF8.self)])
-    record(Self.inverse(commit.edits, before: before))
-    palette.canUndo = !undoStack.isEmpty
-    palette.canRedo = !redoStack.isEmpty
+  func inkResend(_ json: String) {
+    if let channel { StudyInkModule.detachedCommit(channel: channel, json: json) }
   }
 
-  /// Edits that take `edits` back. A removed stroke comes back under a new ID (a surface item ID is never reused),
-  /// except a File annotation that an edit changed in place, which keeps its ID.
-  static func inverse(_ edits: [InkEdit], before: [InkItem]) -> [InkEdit] {
-    let originals = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    var groups = [[InkEdit]]()
-    for edit in edits {
-      guard let replaced = edit.replace, var original = originals[replaced] else {
-        groups.append(edit.items.map { InkEdit(replace: $0.id, items: []) })
-        continue
-      }
-      if !edit.items.contains(where: { $0.id == replaced }) { original.id = InkItem.newID() }
-      if let first = edit.items.first {
-        groups.append([InkEdit(replace: first.id, items: [original])] + edit.items.dropFirst().map { InkEdit(replace: $0.id, items: []) })
-      } else {
-        groups.append([InkEdit(items: [original])])
-      }
-    }
-    return groups.reversed().flatMap { $0 }
+  func inkRefresh() { refresh() }
+
+  func inkUndoChanged() {
+    for canvas in canvases { canvas.inkUndo.announce() }
   }
 
-  func undo() { step(back: true) }
-  func redo() { step(back: false) }
-
-  private func step(back: Bool) {
-    guard !canvases.contains(where: \.busy), !readOnly, let edits = (back ? undoStack : redoStack).last else { return }
-    if back { undoStack.removeLast() } else { redoStack.removeLast() }
-    let present = Set(items.map(\.id))
-    guard edits.allSatisfy({ $0.replace.map(present.contains) ?? true }) else {
-      palette.canUndo = !undoStack.isEmpty
-      palette.canRedo = !redoStack.isEmpty
-      report(InkFailure(palette.label("undoDropped")))
-      return
-    }
-    do {
-      let commit = InkCommit(endedAtMs: InkCanvas.clockMs(), kind: .undo, edits: edits)
-      try emit(commit, record: { inverse in if back { redoStack.append(inverse) } else { undoStack.append(inverse) } })
-      refresh()
-    } catch { report(error) }
-  }
+  func inkReport(_ error: Error) { report(error) }
 
   func refresh() {}
   func didCommit() {}
@@ -255,7 +242,13 @@ import PencilKit
     pdfView.isInMarkupMode = true
     pdfView.backgroundColor = UIColor(white: 0.88, alpha: 1)
     addSubview(pdfView)
+    NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: pdfView)
   }
+
+  override var activeCanvas: InkCanvas? { pdfView.currentPage.flatMap { active[$0]?.canvas } ?? canvases.first }
+
+  /// The picker follows the page on screen: its canvas becomes first responder.
+  @objc private func pageChanged() { showPicker() }
 
   func setPDF(_ localFile: String?) {
     let url = localFile.map { URL(string: $0) } ?? StudyInkResources.url("Sample", extension: "pdf")
@@ -285,7 +278,6 @@ import PencilKit
     pdfView.backgroundColor = dark ? UIColor(white: 0.16, alpha: 1) : UIColor(white: 0.88, alpha: 1)
     let changed = pdfView.bounds.size != bounds.size
     pdfView.frame = bounds
-    layoutPalette()
     if pdfView.document == nil { setPDF(nil) }
     if (changed || needsFit), !bounds.isEmpty {
       pdfView.layoutIfNeeded()
@@ -312,11 +304,18 @@ import PencilKit
 
   func pdfView(_ pdfView: PDFView, willDisplayOverlayView overlayView: UIView, for page: PDFPage) {
     // PDFKit attaches and rotates the overlay during its layout pass.
-    DispatchQueue.main.async { [weak self, weak page] in if let page { self?.sync(page, force: false) } }
+    DispatchQueue.main.async { [weak self, weak page] in
+      if let page { self?.sync(page, force: false) }
+      self?.showPicker()
+    }
   }
 
   func pdfView(_ pdfView: PDFView, willEndDisplayingOverlayView overlayView: UIView, for page: PDFPage) {
-    if active[page] === overlayView { active[page] = nil; spaces[page] = nil }
+    guard let overlay = active[page], overlay === overlayView else { return }
+    // A finished eraser change or a stroke still to be captured is committed before the canvas of a page scrolled away goes.
+    overlay.canvas.flushPendingEdits()
+    active[page] = nil
+    spaces[page] = nil
   }
 
   override func refresh() { for page in active.keys { sync(page, force: true) } }
@@ -332,8 +331,6 @@ import PencilKit
     setNeedsLayout()
   }
 
-  /// PDFKit scrolls with fingers whenever a finger does not draw.
-  override func toolChanged() { layoutPalette() }
 
   override func didCommit() {
     guard let document = pdfView.document else { return }
@@ -621,10 +618,6 @@ struct SheetPaper: Decodable, Equatable {
     (gestureRecognizer === panRecognizer && other === pinchRecognizer) || (gestureRecognizer === pinchRecognizer && other === panRecognizer)
   }
 
-  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    !(touch.view?.isDescendant(of: palette) ?? false)
-  }
-
   @objc private func moved(_ recognizer: UIGestureRecognizer) {
     switch recognizer.state {
     case .began:
@@ -674,7 +667,7 @@ struct SheetPaper: Decodable, Equatable {
   var origin = CGPoint.zero
   var showsInk = true
   var worldScale: CGFloat = 1
-  private var ink: [(path: CGPath, color: String, transform: CGAffineTransform, mode: CGBlendMode)] = []
+  private var ink: [(path: CGPath, color: String, transform: CGAffineTransform, multiply: Bool)] = []
   private var payloads = [InkItem.Payload]()
 
   override init(frame: CGRect) {
@@ -689,7 +682,7 @@ struct SheetPaper: Decodable, Equatable {
     if next != payloads {
       ink = try next.map { payload in
         let stroke = try InkCodec.decodeBase64(payload.data)
-        return (SurfaceOutline.path(stroke), stroke.color, payload.matrix, stroke.blend == .multiply ? .multiply : .normal)
+        return (SurfaceOutline.path(stroke), stroke.color, payload.matrix, stroke.blend == .multiply)
       }
       payloads = next
     }
@@ -746,14 +739,21 @@ struct SheetPaper: Decodable, Equatable {
     if showsInk {
       context.translateBy(x: origin.x, y: origin.y)
       context.scaleBy(x: worldScale, y: worldScale)
-      for item in ink {
-        context.saveGState()
-        context.concatenate(item.transform)
-        context.addPath(item.path)
-        context.setFillColor(PencilInk.color(item.color, dark: inkDark).cgColor)
-        context.setBlendMode(item.mode)
-        context.fillPath()
-        context.restoreGState()
+      // As apps/web/src/surface/ink/render.ts: a Notebook draws its highlighters first and pen ink over them
+      // (`renderItems`), a board keeps its z-order (`renderOrderedItems`). Multiply turns into screen on a dark board
+      // (`strokeBlend`).
+      let multiply: CGBlendMode = inkDark ? .screen : .multiply
+      let passes: [Bool?] = board ? [nil] : [true, false]
+      for pass in passes {
+        for item in ink where pass == nil || item.multiply == pass {
+          context.saveGState()
+          context.concatenate(item.transform)
+          context.addPath(item.path)
+          context.setFillColor(PencilInk.color(item.color, dark: inkDark).cgColor)
+          context.setBlendMode(item.multiply ? multiply : .normal)
+          context.fillPath()
+          context.restoreGState()
+        }
       }
     }
   }

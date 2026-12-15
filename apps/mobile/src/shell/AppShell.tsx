@@ -1726,7 +1726,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     go({ type: "page", id, databaseId });
   }
 
-  function databaseBody(target: Target) {
+  function databaseBody(target: Target, paneId: PaneId) {
     if (target.type !== "page") return;
     const frame = catalog.pages.get(target.id);
     if (frame?.kind === "database") {
@@ -1782,15 +1782,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           scoped={!catalog.pages.has(databaseId)}
           pages={catalog.pages}
           offline={replica.offline}
-          renderSurface={renderSurface}
+          renderSurface={(pageId, type) => renderSurface(pageId, type, paneId)}
           send={replica.send}
         />
       );
     }
   }
 
-  function renderSurface(pageId: string, type: "file" | "notebook" | "whiteboard") {
-    const props = { identity: account.identity, pageId, scheme, t };
+  function renderSurface(pageId: string, type: "file" | "notebook" | "whiteboard", paneId: PaneId) {
+    // Only the focused pane's ink view takes Apple's tool picker and the undo target.
+    const props = { identity: account.identity, pageId, scheme, t, focused: !showingBoth || focusedPane === paneId };
     if (type === "file") return <FileInkPage {...props} />;
     // The server assigns the first sheet or board when the queued creation is applied.
     if (replica.pending.some((command) => (command.type === "page.create" || command.type === "row.create") && command.target === pageId)) {
@@ -1804,7 +1805,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   /** Notebook, Whiteboard and File pages: the native ink views, outside the pane's scroll view. */
-  function surfaceBody(target: Target) {
+  function surfaceBody(target: Target, paneId: PaneId) {
     if (target.type !== "page") return;
     const frame = catalog.pages.get(target.id);
     const type = frame && frame.kind !== "database" ? frame.pageType : undefined;
@@ -1814,7 +1815,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         <Text accessibilityRole="header" numberOfLines={1} style={[styles.pageTitle, styles.inkTitle, { color: colors.labelPrimary[scheme] }]}>
           {targetTitle(target)}
         </Text>
-        {renderSurface(frame.id, type)}
+        {renderSurface(frame.id, type, paneId)}
       </View>
     );
   }
@@ -1860,8 +1861,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       );
     }
     return (
-      databaseBody(target) ??
-      surfaceBody(target) ?? (
+      databaseBody(target, paneId) ??
+      surfaceBody(target, paneId) ?? (
         <PaneScroll key={key} label={label} initialOffset={offset} saveOffset={saveScroll} contentStyle={styles.content}>
           {body(target)}
         </PaneScroll>

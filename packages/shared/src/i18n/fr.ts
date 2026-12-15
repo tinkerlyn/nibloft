@@ -1692,6 +1692,7 @@ export const fr: Messages = {
   "ink.fingerOn": "Toujours",
   "ink.highlighter": "Surligneur",
   "ink.notSaved": "Non enregistré : quelqu'un a modifié ceci entre-temps.",
+  "ink.notSynced": "Non synchronisé : gardé sur cet iPad",
   "ink.pen": "Stylo",
   "ink.redo": "Rétablir",
   "ink.style": "Couleur et épaisseur",

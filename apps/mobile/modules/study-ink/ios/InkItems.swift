@@ -1,53 +1,6 @@
 import PencilKit
 import UIKit
 
-struct InkItem: Codable, Equatable {
-  struct Payload: Codable, Equatable {
-    var data: String
-    var transform: [Double]? = nil
-
-    var matrix: CGAffineTransform {
-      guard let m = transform else { return .identity }
-      return CGAffineTransform(a: m[0], b: m[1], c: m[2], d: m[3], tx: m[4], ty: m[5])
-    }
-
-    func validate() throws {
-      if let transform {
-        guard transform.count == 6, transform.allSatisfy(\.isFinite),
-              matrix.a * matrix.d - matrix.b * matrix.c != 0 else { throw InkFailure("Invalid surface transform") }
-      }
-    }
-  }
-
-  var id: String
-  var anchor: FileInkAnchor? = nil
-  var color: String? = nil
-  var payload: Payload? = nil
-
-  static func newID() -> String { UUID().uuidString.lowercased() }
-}
-
-struct InkEdit: Codable {
-  /// An omitted ID appends. An existing ID is replaced in-place by zero or more items.
-  var replace: String? = nil
-  var items: [InkItem]
-}
-
-struct InkCommit: Codable {
-  enum Kind: String, Codable { case stroke, erase, undo }
-  var id = InkItem.newID()
-  var endedAtMs: Double
-  var kind: Kind
-  var edits: [InkEdit]
-  var scripted = false
-}
-
-struct InkUpdate: Codable {
-  var id: String
-  var clear: Bool? = nil
-  var edits: [InkEdit]
-}
-
 enum InkSpace {
   case pdf(page: Int, space: PDFInkSpace)
   case surface(scale: CGFloat, origin: CGPoint, dark: Bool = false)
@@ -168,19 +121,6 @@ enum InkSpace {
           a.path.count == b.path.count else { return false }
     return zip(a.path, b.path).allSatisfy { $0.location == $1.location && $0.timeOffset == $1.timeOffset && $0.size == $1.size }
   }
-}
-
-func applyInkEdits(_ edits: [InkEdit], to items: [InkItem]) throws -> [InkItem] {
-  var updated = items
-  for edit in edits {
-    if let id = edit.replace, let index = updated.firstIndex(where: { $0.id == id }) {
-      updated.replaceSubrange(index...index, with: edit.items)
-    } else {
-      updated += edit.items
-    }
-  }
-  guard Set(updated.map(\.id)).count == updated.count else { throw InkFailure("Duplicate ink item ID") }
-  return updated
 }
 
 /// Apply PencilKit's visible path intervals to the original portable samples.

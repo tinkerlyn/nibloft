@@ -5,49 +5,33 @@ import type { AccountIdentity } from "../connection/types";
 import { colors, syncStatus, type Scheme } from "../design/tokens";
 import { useDownloadQueue, usePageReadiness } from "../downloads/context";
 import type { Translate } from "../sidebar/model";
-import { applyInkUpdate, type InkCommit, type InkItem, type InkTarget, type InkUpdate } from "./store";
+import type { SurfaceScope } from "../reuse/surface";
+import { claimInkCommit, useInkChannel } from "./channel";
+import { InkUpdateQueue, NativeFeed } from "./feed";
+import type { InkCommit, InkItem, InkUpdate } from "./store";
 import type { FileInkSync } from "./sync/annotations";
 import { fileInkSync, INK_POLL_MS, isTransient, surfaceSync } from "./sync/runtime";
 import { strokeItems, type SurfaceInkSync } from "./sync/surface";
 import { PDFInkView, SurfaceInkView, type StudyTool } from "./views";
 
 /**
- * Notebook, Whiteboard and File pages on iPad: the native PencilKit views with the floating palette, fed by the
+ * Notebook, Whiteboard and File pages on iPad: the native PencilKit views with Apple's tool picker, fed by the
  * offline-first ink engines of ./sync. A finished gesture is journalled on this iPad before anything is sent; the
- * page pulls every five seconds while it is open and in front (SURFACE_SYNC.md "Change notification").
+ * page pulls every five seconds while it is open and in front (SURFACE_SYNC.md "Change notification"). Saving is
+ * silent, offline included: the page only speaks up when work could not be kept or cannot be sent without help.
  */
 
-type PageProps = { identity: AccountIdentity; pageId: string; scheme: Scheme; t: Translate };
+type PageProps = { identity: AccountIdentity; pageId: string; scheme: Scheme; t: Translate; focused?: boolean };
 type SyncState = { offline: boolean; error?: string };
 
-/** The palette's strings, from the shared catalogue (the web's toolbar wording). */
-function paletteLabels(t: Translate) {
-  return {
-    tools: t("ink.tools"),
-    pen: t("ink.pen"),
-    highlighter: t("ink.highlighter"),
-    eraser: t("ink.eraser"),
-    eraserStroke: t("ink.eraserStroke"),
-    eraserPrecise: t("ink.eraserPrecise"),
-    undo: t("ink.undo"),
-    redo: t("ink.redo"),
-    thickness: t("ink.thickness"),
-    width: t("ink.width", { n: "{n}" }),
-    fingerDrawing: t("ink.fingerDrawing"),
-    more: t("notebook.more"),
-    colorBlack: t("ink.colorBlack"),
-    colorBlue: t("ink.colorBlue"),
-    colorRed: t("ink.colorRed"),
-    colorGreen: t("ink.colorGreen"),
-    colorPurple: t("ink.colorPurple"),
-    colorOrange: t("ink.colorOrange"),
-    colorYellow: t("ink.colorYellow"),
-    colorPink: t("ink.colorPink"),
-    undoDropped: t("ink.undoDropped"),
-  };
+/** The strings of the tool picker's accessory and of undo, from the shared catalogue. `settles`: updates acknowledge commits. */
+function paletteConfig(kind: "notebook" | "whiteboard" | "file", t: Translate, editable: boolean) {
+  const labels = { undo: t("ink.undo"), redo: t("ink.redo"), fingerDrawing: t("ink.fingerDrawing"), undoDropped: t("ink.undoDropped") };
+  return JSON.stringify({ kind, labels, editable, settles: true });
 }
 
 const unusedTool: StudyTool = { mode: "pen", color: "default", annotationColor: "blue", width: 2 };
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function useResolved<T>(load: () => Promise<T>, deps: readonly unknown[]): { value?: T; error?: string } {
   const [state, setState] = useState<{ value?: T; error?: string }>({});
@@ -56,7 +40,7 @@ function useResolved<T>(load: () => Promise<T>, deps: readonly unknown[]): { val
     setState({});
     load().then(
       (value) => active && setState({ value }),
-      (error: unknown) => active && setState({ error: error instanceof Error ? error.message : String(error) }),
+      (error: unknown) => active && setState({ error: message(error) }),
     );
     return () => {
       active = false;
@@ -72,7 +56,7 @@ function useSyncLoop(sync: () => Promise<void>): [SyncState, () => void] {
     if (AppState.currentState !== "active") return;
     sync().then(
       () => setState((current) => (current.offline || current.error ? { offline: false } : current)),
-      (error: unknown) => setState(isTransient(error) ? { offline: true } : { offline: false, error: error instanceof Error ? error.message : String(error) }),
+      (error: unknown) => setState(isTransient(error) ? { offline: true } : { offline: false, error: message(error) }),
     );
   }, [sync]);
   useEffect(() => {
@@ -87,39 +71,90 @@ function useSyncLoop(sync: () => Promise<void>): [SyncState, () => void] {
   return [state, run];
 }
 
+type FeedOptions = {
+  /** The engine's items for this view, read when it publishes and when a commit settles. */
+  source: () => readonly InkItem[];
+  subscribe: (listener: () => void) => () => void;
+  /** Journals a commit's edits; resolves once they are durable on this iPad. Rejects with the message to show when the commit is not kept. */
+  journal: (commit: InkCommit) => Promise<unknown>;
+  onJournalled: () => void;
+  /** A commit was not kept. Also called for a commit flushed after this view unmounted, while the page is open. */
+  onError: (message: string) => void;
+};
+
 /**
- * What the native view shows. Remote changes go to it as a whole snapshot, but only when its list differs from the
- * one the view already holds after its own commits, so a stroke does not flash when the engine echoes it.
+ * What one mounted native view is told (./feed.ts), and where its commits go. The feed lives exactly as long as the
+ * view: a remounted view (another sheet) starts from its own snapshot, never from another view's last update.
+ * Every update not yet rendered is passed on in order, so an acknowledgement never hides a snapshot.
+ *
+ * The view's own commits win in what it shows until the engine has journalled or refused them: every snapshot of the
+ * engine's items has them applied on top, so a pull that lands first never brings back an erased stroke or hides a
+ * new one. Once journalled, the engine's items include them (queued operations apply over the server's items).
  */
-function useNativeFeed(target: InkTarget, items: readonly InkItem[]) {
-  const shown = useRef<readonly InkItem[]>([]);
-  const [update, setUpdate] = useState<InkUpdate>();
-  const signature = items.map(({ id }) => id).join(",");
+function useInkFeed({ source, subscribe, journal, onJournalled, onError }: FeedOptions) {
+  const [state] = useState(() => {
+    const feed = new NativeFeed(() => uuid.v4(), source);
+    const queue = new InkUpdateQueue();
+    const first = feed.refresh();
+    return { feed, queue, initial: first ? queue.push(first) : [] };
+  });
+  const { feed, queue } = state;
+  const [updates, setUpdates] = useState<readonly InkUpdate[]>(state.initial);
+  const push = useCallback((update: InkUpdate | undefined) => update && setUpdates(queue.push(update)), [queue]);
+  useEffect(() => queue.delivered(updates), [queue, updates]);
   useEffect(() => {
-    if (shown.current.map(({ id }) => id).join(",") === signature && update) return;
-    shown.current = items;
-    setUpdate({ id: uuid.v4(), clear: true, edits: [{ items }] });
-  }, [signature]);
-  const committed = useCallback(
+    push(feed.refresh());
+    return subscribe(() => push(feed.refresh()));
+  }, [feed, subscribe, push]);
+
+  const latest = useRef({ journal, onJournalled, onError });
+  latest.current = { journal, onJournalled, onError };
+  const onCommit = useCallback(
     (commit: InkCommit) => {
-      shown.current = applyInkUpdate(target, shown.current, commit);
+      feed.committed(commit);
+      latest.current.journal(commit).then(
+        () => {
+          push(feed.settle(commit.id, false));
+          latest.current.onJournalled();
+        },
+        (error: unknown) => {
+          push(feed.settle(commit.id, true));
+          latest.current.onError(message(error));
+        },
+      );
     },
-    [target],
+    [feed, push],
   );
-  const reset = useCallback(() => {
-    shown.current = items;
-    setUpdate({ id: uuid.v4(), clear: true, edits: [{ items }] });
-  }, [items]);
-  return { update, committed, reset };
+  // A commit flushed after this view unmounted: the journal alone keeps it, and the engine publishes it to every view
+  // still mounted. A refusal is shown by the page if it is still open (another sheet) and logged either way.
+  const keep = useCallback((commit: InkCommit) => {
+    const { journal: write, onJournalled: sent, onError: refused } = latest.current;
+    write(commit).then(sent, (error: unknown) => {
+      console.warn("Ink flushed by a closed view was not kept", message(error));
+      refused(message(error));
+    });
+  }, []);
+  const channel = useInkChannel(keep, onCommit);
+  // A commit can arrive twice: as the view's event and, when the view leaves the screen before JavaScript confirmed
+  // it, again through the channel (InkViewModel.swift `detach`). Each is kept once.
+  const live = useCallback(
+    (commit: InkCommit) => {
+      if (claimInkCommit(channel, commit.id)) onCommit(commit);
+    },
+    [channel, onCommit],
+  );
+  return { updates, onCommit: live, channel };
 }
 
-function Status({ scheme, t, state, pending, failed }: { scheme: Scheme; t: Translate; state: SyncState; pending: number; failed: number }) {
-  const kind = state.error || failed ? "failed" : state.offline ? "offline" : pending ? "syncing" : undefined;
-  if (!kind) return null;
-  const label = state.error ?? (failed ? t("notebook.conflict") : state.offline ? t("notebook.offline") : t("notebook.saving"));
+/**
+ * A sync failure that retrying will not fix (not being offline or throttled), or operations the server refused.
+ * Saving, syncing and being offline are never shown; they need nothing from the user.
+ */
+function Unsaved({ scheme, t, failed, error }: { scheme: Scheme; t: Translate; failed: number; error?: string }) {
+  if (!failed && !error) return null;
   return (
-    <View style={[styles.pill, { backgroundColor: syncStatus[kind].background[scheme] }]} accessibilityRole="text" accessibilityLiveRegion="polite">
-      <Text style={[styles.pillText, { color: syncStatus[kind].label[scheme] }]}>{label}</Text>
+    <View style={[styles.notice, { backgroundColor: colors.fillSecondary[scheme] }]} accessibilityRole="text" accessibilityHint={error}>
+      <Text style={[styles.noticeText, { color: colors.labelSecondary[scheme] }]}>{t(failed ? "notebook.conflict" : "ink.notSynced")}</Text>
     </View>
   );
 }
@@ -140,7 +175,7 @@ export function SurfaceInkPage({ board, ...props }: PageProps & { board: boolean
   return <SurfaceBody key={pageId} engine={engine.value} board={board} {...props} />;
 }
 
-function SurfaceBody({ engine, board, scheme, t }: PageProps & { engine: SurfaceInkSync; board: boolean }) {
+function SurfaceBody({ engine, board, scheme, t, focused = true }: PageProps & { engine: SurfaceInkSync; board: boolean }) {
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const sync = useCallback(() => engine.sync(), [engine]);
   const [state, syncNow] = useSyncLoop(sync);
@@ -151,56 +186,39 @@ function SurfaceBody({ engine, board, scheme, t }: PageProps & { engine: Surface
     scopes.findIndex((scope) => scope.id === sheetId),
   );
   const scope = scopes[index];
-  const items = useMemo(() => (scope ? strokeItems(snapshot.items, scope.id) : []), [snapshot.items, scope]);
-  const feed = useNativeFeed("sheet", items);
-  const [message, setMessage] = useState<string>();
+  const [notice, setNotice] = useState<string>();
   const dark = scheme === "dark";
-
-  const onCommit = useCallback(
-    (commit: InkCommit) => {
-      if (!scope) return;
-      feed.committed(commit);
-      engine.commit(scope.id, commit.edits).then(syncNow, (error: unknown) => {
-        setMessage(error instanceof Error ? error.message : String(error));
-        feed.reset();
-      });
-    },
-    [engine, scope, feed, syncNow],
-  );
 
   if (!scope) {
     if (!snapshot.manifest && !state.offline && !state.error)
       return <Centered scheme={scheme}>{t(board ? "whiteboard.loading" : "notebook.loading")}</Centered>;
     return <Centered scheme={scheme}>{state.error ?? t(board ? "whiteboard.missing" : "notebook.offline")}</Centered>;
   }
-  const kind = board ? "whiteboard" : "notebook";
-  const palette = JSON.stringify({ kind, labels: paletteLabels(t), editable: snapshot.editable });
-  const sheet = board ? undefined : JSON.stringify({ ...(scope.paper ?? { kind: "blank" }), height: scope.height ?? 1414.2 });
+  const count = strokeItems(snapshot.items, scope.id).length;
   return (
     <View style={[styles.page, { backgroundColor: board ? (dark ? "#18181b" : "#ffffff") : colors.fillSecondary[scheme] }]}>
-      <SurfaceInkView
-        key={board ? "board" : scope.id}
-        style={styles.fill}
+      <SurfaceCanvas
+        key={scope.id}
+        engine={engine}
+        scope={scope}
         board={board}
-        tool={unusedTool}
-        palette={palette}
         dark={dark}
-        update={feed.update}
-        {...(sheet ? { sheet } : {})}
-        onGestureCommit={onCommit}
-        onError={setMessage}
-        accessibilityLabel={board ? t("whiteboard.label", { count: items.length }) : t("notebook.sheetOf", { index: index + 1, total: scopes.length })}
+        focused={focused}
+        palette={paletteConfig(board ? "whiteboard" : "notebook", t, snapshot.editable)}
+        label={board ? t("whiteboard.label", { count }) : t("notebook.sheetOf", { index: index + 1, total: scopes.length })}
+        onJournalled={syncNow}
+        onError={setNotice}
       />
       <View style={styles.overlay} pointerEvents="box-none">
-        <Status scheme={scheme} t={t} state={state} pending={snapshot.pending} failed={snapshot.failed} />
+        <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
         {!snapshot.editable && (
           <View style={[styles.pill, { backgroundColor: syncStatus.syncing.background[scheme] }]}>
             <Text style={[styles.pillText, { color: syncStatus.syncing.label[scheme] }]}>{t(board ? "whiteboard.readOnlyRole" : "notebook.readOnlyRole")}</Text>
           </View>
         )}
-        {message && (
-          <Pressable onPress={() => setMessage(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
-            <Text style={[styles.pillText, { color: syncStatus.failed.label[scheme] }]}>{message}</Text>
+        {notice && (
+          <Pressable onPress={() => setNotice(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
+            <Text style={[styles.pillText, { color: syncStatus.failed.label[scheme] }]}>{notice}</Text>
           </Pressable>
         )}
       </View>
@@ -232,7 +250,7 @@ function SurfaceBody({ engine, board, scheme, t }: PageProps & { engine: Surface
                     setSheetId(id);
                     syncNow();
                   },
-                  (error: unknown) => setMessage(error instanceof Error ? error.message : String(error)),
+                  (error: unknown) => setNotice(message(error)),
                 )
               }
             />
@@ -240,6 +258,51 @@ function SurfaceBody({ engine, board, scheme, t }: PageProps & { engine: Surface
         </View>
       )}
     </View>
+  );
+}
+
+/** One sheet or the board: its own native view and feed, mounted again for another sheet. */
+function SurfaceCanvas({
+  engine,
+  scope,
+  board,
+  dark,
+  focused,
+  palette,
+  label,
+  onJournalled,
+  onError,
+}: {
+  engine: SurfaceInkSync;
+  scope: SurfaceScope;
+  board: boolean;
+  dark: boolean;
+  focused: boolean;
+  palette: string;
+  label: string;
+  onJournalled: () => void;
+  onError: (message: string) => void;
+}) {
+  const scopeId = scope.id;
+  const source = useCallback(() => strokeItems(engine.getSnapshot().items, scopeId), [engine, scopeId]);
+  const journal = useCallback((commit: InkCommit) => engine.commit(scopeId, commit.edits), [engine, scopeId]);
+  const feed = useInkFeed({ source, subscribe: engine.subscribe, journal, onJournalled, onError });
+  const sheet = board ? undefined : JSON.stringify({ ...(scope.paper ?? { kind: "blank" }), height: scope.height ?? 1414.2 });
+  return (
+    <SurfaceInkView
+      style={styles.fill}
+      board={board}
+      tool={unusedTool}
+      palette={palette}
+      dark={dark}
+      focused={focused}
+      channel={feed.channel}
+      update={feed.updates}
+      {...(sheet ? { sheet } : {})}
+      onGestureCommit={feed.onCommit}
+      onError={onError}
+      accessibilityLabel={label}
+    />
   );
 }
 
@@ -278,15 +341,14 @@ export function FileInkPage(props: PageProps) {
   return <FileBody key={pageId} engine={engine.value} {...props} />;
 }
 
-function FileBody({ engine, pageId, scheme, t }: PageProps & { engine: FileInkSync }) {
+function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { engine: FileInkSync }) {
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const sync = useCallback(() => engine.sync(), [engine]);
   const [state, syncNow] = useSyncLoop(sync);
   const queue = useDownloadQueue();
   const readiness = usePageReadiness(pageId);
   const [path, setPath] = useState<string | null>();
-  const [message, setMessage] = useState<string>();
-  const feed = useNativeFeed("pdf", snapshot.items);
+  const [notice, setNotice] = useState<string>();
   const fileId = snapshot.file?.id;
 
   useEffect(() => {
@@ -304,43 +366,68 @@ function FileBody({ engine, pageId, scheme, t }: PageProps & { engine: FileInkSy
     };
   }, [queue, pageId, fileId, readiness]);
 
-  const onCommit = useCallback(
-    (commit: InkCommit) => {
-      feed.committed(commit);
-      engine.commit(commit.edits).then(syncNow, (error: unknown) => {
-        setMessage(error instanceof Error ? error.message : String(error));
-        feed.reset();
-      });
-    },
-    [engine, feed, syncNow],
-  );
-
   if (!path) {
     const waiting = path === undefined || (readiness.status !== "ready" && readiness.status !== "stale" && !state.offline);
     return <Centered scheme={scheme}>{waiting ? undefined : t("mobileSidebar.notDownloadedMessage")}</Centered>;
   }
   return (
     <View style={styles.page}>
-      <PDFInkView
-        style={styles.fill}
-        localFile={"file://" + encodeURI(path)}
-        page={0}
-        tool={unusedTool}
-        palette={JSON.stringify({ kind: "file", labels: paletteLabels(t), editable: true })}
+      <FileCanvas
+        engine={engine}
+        path={path}
         dark={scheme === "dark"}
-        update={feed.update}
-        onGestureCommit={onCommit}
-        onError={setMessage}
+        focused={focused}
+        palette={paletteConfig("file", t, true)}
+        onJournalled={syncNow}
+        onError={setNotice}
       />
       <View style={styles.overlay} pointerEvents="box-none">
-        <Status scheme={scheme} t={t} state={state} pending={snapshot.pending} failed={snapshot.failed} />
-        {message && (
-          <Pressable onPress={() => setMessage(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
-            <Text style={[styles.pillText, { color: syncStatus.failed.label[scheme] }]}>{message}</Text>
+        <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
+        {notice && (
+          <Pressable onPress={() => setNotice(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
+            <Text style={[styles.pillText, { color: syncStatus.failed.label[scheme] }]}>{notice}</Text>
           </Pressable>
         )}
       </View>
     </View>
+  );
+}
+
+/** The PDF view and its feed, mounted together. */
+function FileCanvas({
+  engine,
+  path,
+  dark,
+  focused,
+  palette,
+  onJournalled,
+  onError,
+}: {
+  engine: FileInkSync;
+  path: string;
+  dark: boolean;
+  focused: boolean;
+  palette: string;
+  onJournalled: () => void;
+  onError: (message: string) => void;
+}) {
+  const source = useCallback(() => engine.getSnapshot().items, [engine]);
+  const journal = useCallback((commit: InkCommit) => engine.commit(commit.edits), [engine]);
+  const feed = useInkFeed({ source, subscribe: engine.subscribe, journal, onJournalled, onError });
+  return (
+    <PDFInkView
+      style={styles.fill}
+      localFile={"file://" + encodeURI(path)}
+      page={0}
+      tool={unusedTool}
+      palette={palette}
+      dark={dark}
+      focused={focused}
+      channel={feed.channel}
+      update={feed.updates}
+      onGestureCommit={feed.onCommit}
+      onError={onError}
+    />
   );
 }
 
@@ -351,6 +438,8 @@ const styles = StyleSheet.create({
   message: { fontSize: 15, textAlign: "center" },
   overlay: { position: "absolute", top: 12, left: 12, right: 12, alignItems: "center", gap: 6 },
   pill: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
+  notice: { alignSelf: "flex-end", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
+  noticeText: { fontSize: 12 },
   pillText: { fontSize: 13, fontWeight: "600" },
   sheets: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, paddingVertical: 8 },
   sheetText: { fontSize: 13, fontVariant: ["tabular-nums"], minWidth: 96, textAlign: "center" },

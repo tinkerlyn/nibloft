@@ -28,16 +28,15 @@ for free. The rule:
 | Popover, page card | **UIKit** `UIPopoverPresentationController` hosting React Native content (`modules/popover`) | Arrow, adaptation to a sheet in compact width, glass |
 | Segmented control | **UIKit** `UISegmentedControl` (@react-native-segmented-control or Expo UI) | Native look and VoiceOver |
 | Search field | **UIKit** `UISearchTextField` / `UISearchController` | Tokens, dictation, keyboard |
-| Pencil palette, squeeze palette | **Swift** (UIKit + `UIGlassEffect`), `modules/pencil-palette` | Pencil interactions, hover, latency; sits beside the PencilKit canvas |
+| Pencil tools | **System** `PKToolPicker` (`modules/study-ink`, InkToolPicker.swift) | Apple's own tools, squeeze palette, double tap, edge docking and minimising |
 | Ink canvas, PDF reader | **Swift** (PencilKit, PDFKit), `modules/study-ink`, `modules/pdf-reader` (work items C05, R07) | — |
 | Pane divider | **UIKit** view in `modules/shell` | Resize pointer, smooth live resize of two native-backed panes |
 | Everything else in this list | **React Native** with tokens | Page content and app-specific widgets; no system equivalent |
 
 Rejected alternatives, so they aren't retried: an all-React-Native sidebar (FlashList) loses system drag, focus and
-selection behaviour and costs more to get right than the module; PencilKit's own `PKToolPicker` was considered for the
-palette (it brings squeeze and edge docking for free) but cannot show the four study colours as one-tap, labelled
-swatches nor Nibloft's PDF and board tools as first-class tools, so the palette is ours and imitates its layout and
-behaviour.
+selection behaviour and costs more to get right than the module; the ink tools were first our own palette, because
+`PKToolPicker` cannot show the study colours as labelled one-tap swatches; after TestFlight build 4 the owner chose
+Apple's picker instead (December 2026), since iPad users already know it. Do not bring the custom palette back.
 
 Icons: the icons the web shows (page types, sidebar destinations) are the web's lucide icons, exported once as template
 images in `apps/mobile/assets/icons/` so React Native and Swift use the same shapes. System chrome (share, more, back,

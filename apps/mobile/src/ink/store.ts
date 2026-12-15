@@ -9,7 +9,20 @@ export type FileInkItem = { id: string; color: AnnotationColor; anchor: InkAncho
 export type SurfaceInkItem = { id: string; payload: StrokePayload };
 export type InkItem = FileInkItem | SurfaceInkItem;
 export type InkEdit = { replace?: string; items: readonly InkItem[] };
-export type InkUpdate = { id: string; clear?: boolean; edits: readonly InkEdit[] };
+/**
+ * `seen`: the last native commit the sender had received; the native view re-applies its later commits on top.
+ * `seq`: increasing per runtime; the view skips an update it already applied. `settled` and `refused`: commits the
+ * engine journalled or refused since the last update.
+ */
+export type InkUpdate = {
+  id: string;
+  seq?: number;
+  clear?: boolean;
+  edits: readonly InkEdit[];
+  seen?: string;
+  settled?: readonly string[];
+  refused?: readonly string[];
+};
 export type InkCommit = { id: string; endedAtMs: number; kind: "stroke" | "erase" | "undo"; edits: readonly InkEdit[]; scripted: boolean };
 export type InkTiming = { jsMs: number; persistenceMs: number };
 

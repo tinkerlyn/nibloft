@@ -1694,6 +1694,7 @@ export const de: Catalogue = {
   "ink.fingerOn": "Immer",
   "ink.highlighter": "Textmarker",
   "ink.notSaved": "Nicht gespeichert: Jemand hat das inzwischen geändert.",
+  "ink.notSynced": "Nicht synchronisiert: auf diesem iPad gespeichert",
   "ink.pen": "Stift",
   "ink.redo": "Wiederholen",
   "ink.style": "Farbe und Stärke",

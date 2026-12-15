@@ -375,36 +375,24 @@ body differs by type. Where each frame element appears:
 
 ### The Pencil palette
 
-One floating palette per window, shown on ink pages whether or not focus mode is on; it acts on the focused pane. It is
-the only place ink tools live (section 5). Anatomy (bottom-docked; on a side edge it turns into a column in the same
-order):
+Ink pages show Apple's own tool picker (`PKToolPicker`), shown whenever an ink canvas is first responder and hidden on
+a read-only page. The owner chose it over the earlier custom palette after TestFlight build 4: iPad users already know
+its tools, widths, colour picker, docking, minimising, squeeze palette and double tap.
 
-```
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ ⠿ │ [tools …] │ [colours …] │ [insert … (Whiteboard)] │ ↶ ↷ │ ⌄               │
-╰──────────────────────────────────────────────────────────────────────────────╯
- grip  40 × 64 wells,           28 pt swatches in          undo   options
-       raised = current         44 pt hit areas            redo
-```
+Every ink page (Notebook, Whiteboard, File) offers the same tools: Pen · Monoline · Pencil · Marker (stored as the
+highlighter) · Eraser (object or pixel) · Ruler.
 
-| Page type | Tools, in order | Colours |
-| --- | --- | --- |
-| File (PDF) | Select · Highlight · Pen · Area · Note · Eraser (web reader: Select · Highlight · Pen · Area) | Highlight, Area, Note: the four study colours with their labels (`studyColor`), then "More colours" (all eight annotation colours). Pen: the reader's five pen colours (`readerPenColors`). |
-| Notebook | Pen · Highlighter · Eraser · Lasso · Ruler | Pen: `canvasInk` default, blue, red, green; Highlighter: yellow; "More colours" opens the system colour picker. |
-| Whiteboard | Select · Pen · Highlighter · Eraser · Lasso, then insert: Sticky note · Shape · Text · Image or page card | As Notebook; sticky notes use `blockColor` backgrounds. |
+- **No lasso:** the owner removed it after TestFlight build 5. Moving or resizing ink is not offered on the iPad.
 
-- **Highlight on a PDF** with the Pencil snaps to the text under the stroke and makes a text highlight annotation;
-  over a figure or blank space it makes highlighter ink. A finger with Highlight selected selects text, then highlights.
-- **Options ⌄:** stroke width (three for the reader, `readerInkWidths`; four for canvases, as the web's keys 1–4),
-  Draw with Finger (on/off), Hide Palette, Minimise. Long press on a swatch shows its label; the label is also
-  the swatch's accessibility label ("Key term, yellow").
-- **Position:** docked at the bottom centre of the focused pane, `edgeInset` 16 above the bottom safe area, by
-  default. Drag by the grip to the leading or trailing edge (it becomes vertical, as in mockup C's Notebook) or back to
-  the bottom; it snaps to the nearest of the three. Drag it to a corner, or choose Minimise, to shrink it to a 52 pt
-  dot showing the current tool and colour; tap the dot to expand it. Position and minimised state are remembered per
-  device. It never covers the inspector or the sidebar; when the inspector docks, it recentres in the page area. It
-  hides while the software keyboard is up (typing on a board), and while a sheet covers the page.
-- **Short windows** start it on the trailing edge; **narrowest** windows start it minimised.
+- **Left out:** fountain pen, watercolor, crayon and reed, whose nibs and textures the web's round outline cannot draw.
+- **Colours** come from the picker's own grid; there are no labelled study swatches. The picker's pure black is
+  stored as the `default` token, so it follows dark mode on a board. A File highlighter is filed under the nearest
+  study colour for the annotation list.
+- **Widths** are the picker's. The painted width at the picker's width is kept in content units, so ink keeps its
+  size on the page at any zoom (docs/INK_FORMAT.md, InkToolPicker.swift).
+- **Accessory:** the picker's one slot for app controls is an undo button; a long press offers Undo, Redo and Draw
+  with Finger. Undo and redo also answer the three-finger gestures and ⌘Z.
+- **Saving** is never shown. Only work that could not be kept (an operation the server refused) shows a small note.
 - **⇧⌘P** shows and hides it (mockup C).
 
 ### Pencil behaviour

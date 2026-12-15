@@ -1,44 +1,6 @@
 import Foundation
 import PDFKit
 
-struct FileInkAnchor: Codable, Equatable {
-  struct Page: Codable, Equatable { var page: Int }
-  struct Native: Codable, Equatable { var format: String; var data: String }
-  var v = 1
-  var pages: [Page]
-  var strokes: [FileInkStroke]
-  var native: Native? = nil
-
-  func validate() throws {
-    guard v == 1, pages.count == 1, (0...100_000).contains(pages[0].page), (1...2_000).contains(strokes.count),
-          strokes.reduce(0, { $0 + $1.points.count }) <= 100_000 else { throw InkFailure("Invalid File ink anchor") }
-    for stroke in strokes { try stroke.validate() }
-    if let native {
-      guard native.format.range(of: "^[a-z0-9][a-z0-9._-]{0,39}$", options: .regularExpression) != nil,
-            native.data.utf8.count <= 2_000_000, let bytes = Data(base64Encoded: native.data),
-            bytes.base64EncodedString() == native.data else { throw InkFailure("Invalid File native ink data") }
-    }
-  }
-}
-
-struct FileInkStroke: Codable, Equatable {
-  enum Tool: String, Codable { case pen, pencil, marker, highlighter }
-  var tool: Tool
-  var color: String
-  var width: Double
-  var points: [[Double]]
-
-  static let palette = ["yellow": "#facc15", "green": "#4ade80", "blue": "#60a5fa", "pink": "#f472b6",
-                        "purple": "#c084fc", "orange": "#fb923c", "red": "#f87171", "gray": "#a3a3a3"]
-
-  func validate() throws {
-    guard width > 0, width <= 0.2, (1...5_000).contains(points.count),
-          Self.palette[color] != nil || color.range(of: "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$", options: .regularExpression) != nil,
-          points.allSatisfy({ (2...4).contains($0.count) && $0.prefix(3).allSatisfy { (0...1).contains($0) }
-            && ($0.count < 4 || (0...86_400_000).contains($0[3])) }) else { throw InkFailure("Invalid File ink stroke") }
-  }
-}
-
 /// The stored PDF.js page box is the intersection of CropBox and MediaBox,
 /// with a top-left origin before rotation. PDFKit's page conversion includes
 /// rotation, viewport offsets, PDF user units and zoom.

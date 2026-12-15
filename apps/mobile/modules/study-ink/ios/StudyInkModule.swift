@@ -14,8 +14,17 @@ final class StudyInkResources {
 }
 
 public final class StudyInkModule: Module {
+  nonisolated(unsafe) private static weak var shared: StudyInkModule?
+
+  /// A commit of a view that is leaving the screen: its own events no longer reach JavaScript (src/ink/channel.ts).
+  static func detachedCommit(channel: String, json: String) {
+    shared?.sendEvent("onDetachedCommit", ["channel": channel, "json": json])
+  }
+
   public func definition() -> ModuleDefinition {
     Name("StudyInk")
+    Events("onDetachedCommit")
+    OnCreate { StudyInkModule.shared = self }
 
     Function("clockMs") { InkCanvas.clockMs() }
     Function("checkRequested") {
@@ -52,6 +61,8 @@ public final class StudyInkModule: Module {
       Prop("scriptIndex") { (view: StudyPDFView, value: Int?) in view.setScript(value) }
       Prop("palette") { (view: StudyPDFView, value: String?) in view.setPalette(value) }
       Prop("dark", false) { (view: StudyPDFView, value: Bool) in view.dark = value }
+      Prop("focused", true) { (view: StudyPDFView, value: Bool) in view.paneFocused = value }
+      Prop("channel") { (view: StudyPDFView, value: String?) in view.channel = value }
     }
 
     View(StudySurfaceView.self) {
@@ -64,6 +75,8 @@ public final class StudyInkModule: Module {
       Prop("scriptIndex") { (view: StudySurfaceView, value: Int?) in view.setScript(value) }
       Prop("palette") { (view: StudySurfaceView, value: String?) in view.setPalette(value) }
       Prop("dark", false) { (view: StudySurfaceView, value: Bool) in view.dark = value }
+      Prop("focused", true) { (view: StudySurfaceView, value: Bool) in view.paneFocused = value }
+      Prop("channel") { (view: StudySurfaceView, value: String?) in view.channel = value }
       Prop("sheet") { (view: StudySurfaceView, value: String?) in view.setSheet(value) }
     }
   }
