@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
-import { cells, ok } from "./cell-edit-fixture.mjs";
+import { reviewCellReplacement } from "../../src/database/notSent";
+import { cells, follow, ok } from "./cell-edit-fixture.mjs";
 
 const cleanup = [];
 afterEach(async () => {
@@ -206,8 +207,71 @@ it("keeps a later draft for deliberate replacement after its prerequisite confli
     { command: { id: third }, reason: "dependency_failed", values: { ["p:" + key]: { intent: 3 } } },
   ]);
   expect(await engine.discardNotSent(second)).toBe(true);
-  await engine.resubmitNotSent(third, { overwrite: true });
+  const [held] = await engine.readNotSent();
+  const review = await reviewCellReplacement(engine, held);
+  expect(review.values["p:" + key]).toMatchObject({ intent: 3, current: 5 });
+  ok(await f.browser.patch(route, { values: { [key]: 6 } }));
+  await expect(review.replace()).rejects.toThrow("changed");
+  const next = await reviewCellReplacement(engine, held);
+  expect(next.values["p:" + key].current).toBe(6);
+  const replacement = await next.replace();
   expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.calls.at(-1).request.commands).toMatchObject([{ id: replacement, base: { ["p:" + key]: expect.any(String) }, dependsOn: [] }]);
   expect(await engine.readNotSent()).toEqual([]);
   expect(ok(await f.browser.get(route)).row.values[key]).toBe(3);
 });
+
+it.each(["source", "twin", "stale draft"])(
+  "checks an intervening offline backlink (%s)",
+  async (mode) => {
+    const { f, engine, model, selection, target, places, sourceRows, twin, kinds } = await cells(cleanup, { all: true });
+    const relation = kinds.relation[0].id;
+    const [a, b, row, links, direct, inverse] =
+      mode === "twin" ? [target, selection, places[0], sourceRows, twin, relation] : [selection, target, sourceRows[0], places, relation, twin];
+    const options = { checkAdvancedChoices: true };
+    f.instance.setOffline(true);
+    await model.setCells(a, row, { [direct]: [links[0]] }, options);
+    await model.setCells(b, links[1], { [inverse]: [row] }, options);
+    const view = model.openView(a);
+    cleanup.push(() => view.close());
+    const visible = (await view.readRow(row)).row.values[direct];
+    expect(visible).toEqual(links.slice(0, 2));
+    const draft = mode === "stale draft" ? [links[0], links[2]] : [...visible, links[2]];
+    const last = await model.setCells(a, row, { [direct]: draft }, options);
+    f.instance.setOffline(false);
+    if (mode === "twin") {
+      f.dropReply();
+      expect(await engine.sync()).toMatchObject({ phase: "retry" });
+      f.skew(15_000);
+    }
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    const failures = (await engine.readNotSent()).map(({ command, reason }) => [command.id, reason]);
+    expect(failures).toEqual(mode === "stale draft" ? [[last, "conflicted"]] : []);
+    const expected = mode === "stale draft" ? links.slice(0, 2) : links;
+    expect(ok(await f.browser.get(dbRow(a.databaseId, row))).row.values[direct]).toEqual(expected);
+    for (const id of expected) expect(ok(await f.browser.get(dbRow(b.databaseId, id))).row.values[inverse]).toEqual([row]);
+  },
+  60_000,
+);
+
+it("does not extend a replayed relation receipt through another iPad's backlink", async () => {
+  const { f, engine, transport, model, route, selection, target, row, places, twin, kinds } = await cells(cleanup, { all: true });
+  const relation = kinds.relation[0].id;
+  const other = await f.secondDevice();
+  expect(await other.engine.sync()).toEqual({ phase: "idle" });
+  await follow(other.model, selection, target);
+  await model.setCells(selection, row.id, { [relation]: [places[0]] });
+  await model.setCells(target, places[1], { [twin]: [row.id] });
+  const last = await model.setCells(selection, row.id, { [relation]: places.slice(0, 2) });
+  f.beforeSend(async ({ incarnation, commands }) => {
+    // Simulate a committed prefix. Replaying the first command in the batch
+    // must not let its old receipt attest to changes since that commit.
+    const result = await transport.commands({ incarnation, commands: [commands[0]] }, await transport.session());
+    expect(result.outcomes[0].outcome).toBe("applied");
+    await other.model.setCells(target, places[2], { [twin]: [row.id] });
+    expect(await other.engine.sync()).toEqual({ phase: "idle" });
+  });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await engine.readNotSent()).toMatchObject([{ command: { id: last }, reason: "conflicted" }]);
+  expect(ok(await f.browser.get(route)).row.values[relation]).toEqual([places[0], places[2], places[1]]);
+}, 60_000);

@@ -2714,6 +2714,7 @@ export const es: Catalogue = {
   "mobileDatabase.openInspector": "Abrir en el inspector",
   "mobileDatabase.rowActions": "Acciones de la fila",
   "mobileDatabase.editing": "Editando {property}",
+  "mobileDatabase.cellDependencyFailed": "No se completó un cambio anterior. Elige «Reemplazar» para revisar el valor del servidor antes de reemplazarlo o descarta esta edición.",
   "mobileDatabase.replaceValue": "Reemplazar",
   "mobileDatabase.recoveredDraft": "Tu borrador sin guardar estará disponible cuando vuelvas a editar esta celda.",
   "mobileDatabase.invalidValue": "Introduce un valor válido.",

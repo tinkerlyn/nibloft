@@ -1537,8 +1537,6 @@ it("D06a persists advanced edits across an offline replica reopen and sends them
   const identity = await f.signIn();
   const { db, selection, target, row, place, properties: p, file } = await advancedDatabase(f);
   ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.file.id]: [file] } }));
-  // Keep the existing model's observed row clock ahead of the browser's attachment-cell clock.
-  ok(await f.browser.patch(db + "/rows/" + row.id, { title: "Morning field report" }));
   const build = ({ replica, engine }) =>
     new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(f.client, identity) });
   let account = await f.open(identity);
@@ -1618,7 +1616,6 @@ it.each(["browser-first", "ipad-first"])(
     };
     // Establish nonempty browser state for the fields the browser is about to clear.
     ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.person.id]: [identity.userId], [p.file.id]: [file] } }));
-    ok(await f.browser.patch(db + "/rows/" + row.id, { title: "Morning field report" }));
     await model.refresh(selection);
     const oppositeMobileValues = { ...mobileValues, [p.person.id]: null, [p.file.id]: null };
     // The competing browser edit uses different values for those two fields.
@@ -1854,7 +1851,6 @@ it("zz-268 C: holds a second file edit after an unrefreshed receipt and preserve
   const second = await upload(f, row.id, "second.txt");
   const third = await upload(f, row.id, "third.txt");
   ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [p.file.id]: [file, second] } }));
-  ok(await f.browser.patch(db + "/rows/" + row.id, { title: "Field report with evidence" }));
   expect(await model.refresh(selection)).toBe("current");
   const first = await model.setCells(selection, row.id, { [p.file.id]: [file] }, { checkAdvancedChoices: true });
   expect(await engine.sync()).toEqual({ phase: "idle" });

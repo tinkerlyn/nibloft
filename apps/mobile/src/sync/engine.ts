@@ -413,6 +413,7 @@ export class SyncEngine {
     id: string,
     {
       overwrite = false,
+      expectedCells,
       expectedResolved,
       expectedBody,
       expectedTaskText,
@@ -420,6 +421,7 @@ export class SyncEngine {
       expectedTaskDate,
     }: {
       overwrite?: boolean;
+      expectedCells?: Record<string, string>;
       expectedResolved?: boolean;
       expectedBody?: string;
       expectedTaskText?: string;
@@ -545,6 +547,9 @@ export class SyncEngine {
     if (matchesIntent(comparison, frames)) {
       if (!(await this.discardNotSent(id))) throw new Error("The edit is no longer available for review.");
       return null;
+    }
+    if (expectedCells && edited.some((field) => !expectedCells[field] || expectedCells[field] !== observation?.target.fields[field]?.revision)) {
+      throw new Error("The server value changed again. Review it before replacing it.");
     }
     if (
       !overwrite &&

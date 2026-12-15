@@ -408,7 +408,11 @@ it.each([
     outcome: null,
     values: { "p:amount": { intent: 2, current: 3 } },
   };
-  expect(describeNotSent(draft, catalog, (key) => key).message).toBe(message);
+  expect(describeNotSent(draft, catalog, (key) => key)).toMatchObject({
+    message: reason === "dependency_failed" ? "mobileDatabase.cellDependencyFailed" : message,
+    canRetry: true,
+    canReplaceCell: true,
+  });
   const title: NotSent = { ...draft, command: { ...base, type: "page.rename", payload: { id: "page", title: "Edit" } } };
   expect(describeNotSent(title, catalog, (key) => key).message).toBe(message);
 });

@@ -2719,6 +2719,7 @@ export const de: Catalogue = {
   "mobileDatabase.openInspector": "Im Inspektor öffnen",
   "mobileDatabase.rowActions": "Zeilenaktionen",
   "mobileDatabase.editing": "{property} bearbeiten",
+  "mobileDatabase.cellDependencyFailed": "Eine frühere Änderung wurde nicht übernommen. Wähle „Ersetzen“, um den Serverwert vor dem Ersetzen zu prüfen, oder verwirf diese Änderung.",
   "mobileDatabase.replaceValue": "Ersetzen",
   "mobileDatabase.recoveredDraft": "Dein ungespeicherter Entwurf ist verfügbar, wenn du diese Zelle erneut bearbeitest.",
   "mobileDatabase.invalidValue": "Gib einen gültigen Wert ein.",

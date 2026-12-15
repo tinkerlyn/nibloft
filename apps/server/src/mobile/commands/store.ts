@@ -1,6 +1,7 @@
 import {
   MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT,
   MOBILE_COMMAND_FUTURE_MS,
+  MOBILE_COMMAND_FILE_PREPARATION,
   MOBILE_COMMAND_REORDER_IDS_MAX,
   MOBILE_COMMAND_RETENTION_MS,
   t,
@@ -25,6 +26,7 @@ import { PrepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { applyCommand, type ActionHandler, type CommandApplication, type CommandContext } from "./handlers.js";
 import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { PrepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
+import { RelationBases } from "./relation-bases.js";
 import { replayPageCommand } from "./page-commands.js";
 
 type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
@@ -168,6 +170,7 @@ function applyBatch<C extends Command>(
 ) {
   const cutoff = advanceCommandRetention(tx, now);
   const revisions = createRevisions(actor, secret);
+  const relationBases = new RelationBases();
   const { read, save } = commandReceipts(tx, actor);
   const captureGuest = accountCaptures && isGuest(tx.select({ role: users.role }).from(users).where(eq(users.id, actor.userId)).get());
   const captures = accountCaptures && !captureGuest ? accountReceipts(tx, actor, "mobile_capture_receipts") : undefined;
@@ -283,6 +286,7 @@ function applyBatch<C extends Command>(
               now,
               payloadHash,
               revisions,
+              relationBases,
               dependency: (id) => dependencies.get(id),
               request: request?.request,
               preparation: preparation?.type === "capture" ? undefined : preparation,
@@ -310,6 +314,7 @@ function applyBatch<C extends Command>(
     for (const command of batch.commands) outcomes.push(visit(command));
   } catch (error) {
     if (!request || !(error instanceof PrepareSidebarCommand || error instanceof PrepareCaptureCommand)) throw error;
+    if (!MOBILE_COMMAND_FILE_PREPARATION.includes(error.command.type)) throw error;
     // Commit the prerequisites before starting file I/O. Resuming the batch reads their receipts
     // and rechecks credentials, generation and resource access before using the staged files.
     pending = error;

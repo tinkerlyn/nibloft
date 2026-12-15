@@ -2717,6 +2717,7 @@ export const fr: Messages = {
   "mobileDatabase.openInspector": "Ouvrir dans l’inspecteur",
   "mobileDatabase.rowActions": "Actions de la ligne",
   "mobileDatabase.editing": "Modification de {property}",
+  "mobileDatabase.cellDependencyFailed": "Une modification préalable n’a pas abouti. Choisissez « Remplacer » pour vérifier la valeur du serveur avant de la remplacer, ou ignorez cette modification.",
   "mobileDatabase.replaceValue": "Remplacer",
   "mobileDatabase.recoveredDraft": "Votre brouillon non enregistré sera disponible à la prochaine modification de cette cellule.",
   "mobileDatabase.invalidValue": "Saisissez une valeur valide.",

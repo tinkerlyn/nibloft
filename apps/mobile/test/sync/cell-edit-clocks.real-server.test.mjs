@@ -58,3 +58,29 @@ it("uses normalized receipt values and accepts independent browser edits to the 
   expect(await model.readWriteFailures(selection)).toEqual([]);
   expect(ok(await f.browser.get(route)).row).toMatchObject({ title: "Renamed in the browser", values: { [text]: "after", [number]: 4 } });
 });
+
+it("adopts another device's equal value with an advanced field clock without resending the edit", async () => {
+  const { f, engine, model, route, selection, row, kinds } = await cells(cleanup);
+  const number = kinds.number[0].id;
+  await model.setCells(selection, row.id, { [number]: 7 });
+  const other = await f.secondDevice();
+  expect(await other.engine.sync()).toEqual({ phase: "idle" });
+  await other.model.follow(selection);
+  expect(await other.model.refresh(selection)).toBe("current");
+  f.skew(30_000);
+  await other.model.setCells(selection, row.id, { [number]: 7 });
+  expect(await other.engine.sync()).toEqual({ phase: "idle" });
+  const revision = (await engine.revisions(row.id)).target.fields["p:" + number].revision;
+  expect(Number(revision.split(".")[0])).toBeGreaterThan(Date.parse(ok(await f.browser.get(route)).row.updatedAt));
+  f.skew(0);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(f.calls).toHaveLength(1);
+  const view = model.openView(selection);
+  cleanup.push(() => view.close());
+  expect((await view.readRow(row.id)).row.values[number]).toBe(7);
+  await model.setCells(selection, row.id, { [number]: 8 });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.calls[1].request.commands[0].base).toEqual({ ["p:" + number]: revision });
+  expect(ok(await f.browser.get(route)).row.values[number]).toBe(8);
+}, 60_000);

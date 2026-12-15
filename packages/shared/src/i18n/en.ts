@@ -2689,6 +2689,7 @@ export const en = {
   "mobileDatabase.rowActions": "Row actions",
   "mobileDatabase.discardCreatedRowLink": "The related row was created. Discarding this link leaves the row in its database.",
   "mobileDatabase.editing": "Editing {property}",
+  "mobileDatabase.cellDependencyFailed": "An earlier change did not go through. Choose Replace to review the server value before replacing it, or discard this edit.",
   "mobileDatabase.replaceValue": "Replace",
   "mobileDatabase.recoveredDraft": "Your unsaved draft is available when you edit this cell again.",
   "mobileDatabase.invalidValue": "Enter a valid value.",

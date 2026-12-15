@@ -33,6 +33,7 @@ import { preferenceCommands } from "../parity/account-admin/preferences.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { sidebarHandlers, type SidebarPreparation } from "./sidebar.js";
 import { applyCapture, type CapturePreparation } from "./capture.js";
+import type { RelationBases } from "./relation-bases.js";
 import { pageHandlers } from "./page-commands.js";
 
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
@@ -42,6 +43,7 @@ export type CommandContext = {
   now: number;
   payloadHash: string;
   revisions: ReturnType<typeof createRevisions>;
+  relationBases: RelationBases;
   dependency: (id: string) => Applied | undefined;
   request?: FastifyRequest;
   preparation?: SidebarPreparation;
@@ -127,11 +129,13 @@ const handlers: Handlers = {
     const database = revisions.currentPage(tx, payload.databaseId, "editor");
     assertJsonPageType(tx, payload.pageType, undefined, database.workspaceId);
     const input = { ...payload, userId: actor.userId };
-    const row = insertRow(tx, input, prepareRow(tx, input));
+    const prepared = prepareRow(tx, input);
+    const record = ctx.relationBases.track(ctx, prepared, null);
+    const row = insertRow(tx, input, prepared);
     initJsonBody(tx, row);
     const after = rowSnapshot(tx, payload.databaseId, row.id);
     if (after) enqueueRowEffect(tx, actor, id, { databaseId: payload.databaseId, rowId: row.id, before: null, after });
-    return revisions.snapshot(tx, row.id);
+    return record(id, revisions.snapshot(tx, row.id));
   },
   "row.setCells": (ctx, command) => {
     const { tx, actor, revisions } = ctx;
@@ -154,13 +158,15 @@ const handlers: Handlers = {
     const base = retypedCellBases(ctx, command);
     revisions.assertIdentity(tx, id, base);
     revisions.compareCellTypes(tx, databaseId, id, base, fields);
+    ctx.relationBases.resolve(command, base);
     const stamp = revisions.compare(tx, command, base, fields, true);
     const before = rowSnapshot(tx, databaseId, id);
+    const record = ctx.relationBases.track(ctx, edit, before);
     writeRowEdit(tx, actor.userId, databaseId, id, edit);
     stamp();
     const after = rowSnapshot(tx, databaseId, id);
     if (before && after) enqueueRowEffect(tx, actor, command.id, { databaseId, rowId: id, before, after });
-    return revisions.snapshot(tx, id, fields);
+    return record(command.id, revisions.snapshot(tx, id, fields));
   },
 };
 

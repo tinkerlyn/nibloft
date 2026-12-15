@@ -2713,6 +2713,7 @@ export const it: Catalogue = {
   "mobileDatabase.openInspector": "Apri nell’ispettore",
   "mobileDatabase.rowActions": "Azioni della riga",
   "mobileDatabase.editing": "Modifica di {property}",
+  "mobileDatabase.cellDependencyFailed": "Una modifica precedente non è andata a buon fine. Scegli «Sostituisci» per verificare il valore sul server prima di sostituirlo oppure scarta questa modifica.",
   "mobileDatabase.replaceValue": "Sostituisci",
   "mobileDatabase.recoveredDraft": "La bozza non salvata sarà disponibile quando modificherai di nuovo questa cella.",
   "mobileDatabase.invalidValue": "Inserisci un valore valido.",

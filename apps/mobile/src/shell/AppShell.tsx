@@ -109,7 +109,7 @@ import { drainInk } from "../ink/sync/runtime";
 import { useSavedViews } from "../database/savedViews";
 import { useWeekStart } from "../database/useWeekStart";
 import { DatabaseRowPage } from "../database/DatabaseRowPage";
-import { collectDatabaseFailures, isRowFailure, relatedRowDiscardMessage, type DatabaseFailure } from "../database/notSent";
+import { collectDatabaseFailures, describeDatabaseFailure, isRowFailure, relatedRowDiscardMessage, reviewCellReplacement, type DatabaseFailure } from "../database/notSent";
 import { canEditCatalogRow } from "../database/writes";
 import { DocumentReader } from "../document/read/DocumentReader";
 import { PluginPage } from "../plugins/fallback/PluginPage";
@@ -1448,6 +1448,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               presentation,
             );
             const { title, label, intent, current, message, canRetry, copyText } = description;
+            const replaceCell = "canReplaceCell" in description && description.canReplaceCell;
             const copyLabel = "copyLabel" in description ? description.copyLabel : undefined;
             return (
               <View key={command.id} style={styles.held}>
@@ -1465,7 +1466,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                   (!isViewCommand(command) || server?.descriptor.operations.commands?.views === true) &&
                   button(
                     t(
-                      command.type === "property.update" && record.reason !== "clock_skew"
+                      replaceCell || (command.type === "property.update" && record.reason !== "clock_skew")
                         ? "mobileDatabase.replaceValue"
                         : command.type === "timer.log"
                           ? "mobileTracker.reviewEntry"
@@ -1482,14 +1483,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                         selectTimerReview?.(command.id);
                         return;
                       }
-                      if (command.type === "row.setCells" && ["conflicted", "edit_base_requires_review"].includes(record.reason)) {
-                        Alert.alert(t("mobileDatabase.replaceValue"), current, [
-                          { text: t("common.cancel"), style: "cancel" },
-                          {
-                            text: t("mobileDatabase.replaceValue"),
-                            onPress: () => void replica.engine?.resubmitNotSent(command.id, { overwrite: true }).then(replica.send).catch(editError),
-                          },
-                        ]);
+                      if (replaceCell && replica.engine) {
+                        void reviewCellReplacement(replica.engine, record)
+                          .then(({ values, replace }) => {
+                            const live = describeDatabaseFailure({ ...(databaseFailures.get(command.id) ?? record), values }, title, t, presentation);
+                            Alert.alert(t("mobileDatabase.replaceValue"), [live?.current, live?.intent].join("\n"), [
+                              { text: t("common.cancel"), style: "cancel" },
+                              { text: t("mobileDatabase.replaceValue"), onPress: () => void replace().then(replica.send).catch(editError) },
+                            ]);
+                          })
+                          .catch(editError);
                         return;
                       }
                       if (command.type === "property.update") {

@@ -979,3 +979,42 @@ it("keeps a legacy dependent for review when its original receipt revision is un
     { command: { id: second }, reason: "edit_base_requires_review", values: { [field]: { intent: 6, current: 4 } } },
   ]);
 });
+
+it("recognizes the queued intent with an ahead-of-row field clock and keeps a signed base for the next edit", async () => {
+  const { model, replica } = await open(fakeProjection(standard).transport);
+  await follow(model);
+  const first = await model.setCells(selection, "row-0", { amount: 9 });
+  const second = await model.setCells(selection, "row-0", { amount: 10 });
+  const revision = [at + 1_000, at, "a".repeat(64), "b".repeat(64)].join(".");
+  const observed = { id: "row-0", revision, fields: { "p:amount": { revision, value: 9 } } };
+  const batch = await planBatch(
+    replica,
+    { generation, session },
+    async () => true,
+    new Set(),
+    { now: () => at, randomBytes },
+    async () => observed,
+  );
+  expect(await model.readWriteFailures(selection)).toEqual([]);
+  expect(batch).toMatchObject([{ entry: { id: second }, command: { dependsOn: [], base: { "p:amount": revision } } }]);
+  expect(await replica.read("SELECT id FROM sync_command_proofs WHERE id = ?", [first])).toEqual([{ id: first }]);
+});
+
+it.each(["matching row", "recreated row"])("keeps an equal server value visible while checking identity (%s)", async (mode) => {
+  const { model, replica, sync } = await open(fakeProjection(standard).transport);
+  await follow(model);
+  const id = await model.setCells(selection, "row-0", { amount: 9 });
+  const revision = [at + 1_000, mode === "matching row" ? at : at + 1, "a".repeat(64), "b".repeat(64)].join(".");
+  const observed = { id: "row-0", revision, fields: { "p:amount": { revision, value: 9 } } };
+  const batch = await planBatch(
+    replica,
+    { generation, session },
+    async () => true,
+    new Set(),
+    { now: () => at, randomBytes },
+    async () => observed,
+  );
+  expect(batch).toEqual([]);
+  expect(await sync.readLocalFields("row-0")).toEqual({ "p:amount": 9 });
+  expect(await model.readWriteFailures(selection)).toMatchObject(mode === "matching row" ? [] : [{ command: { id }, reason: "conflicted" }]);
+});

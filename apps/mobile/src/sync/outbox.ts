@@ -20,6 +20,7 @@ import { isInboxCommand } from "../reminders/model";
 import type { PersonalTransport } from "./personal/wire";
 import {
   MOBILE_COMMAND_BATCH_MAX,
+  MOBILE_COMMAND_FILE_PREPARATION,
   MOBILE_COMMAND_FUTURE_MS,
   MOBILE_COMMAND_RETENTION_MS,
   MOBILE_COMMAND_REORDER_IDS_MAX,
@@ -381,13 +382,27 @@ async function canReplay(
   entry: Entry,
   frames: Map<string, MobileCatalogEntry>,
   creates: Map<string, Entry>,
+  selected: Map<string, Dispatch>,
   probeRow: (id: string) => Promise<boolean>,
 ): Promise<boolean> {
   const { command } = entry;
   const page = (id: string) => frames.get("page:" + id) as PageFrame | undefined;
   const local = (id: string) => {
     const entry = creates.get(id);
-    return entry && command.dependsOn.includes(entry.id);
+    if (!entry) return false;
+    if (command.dependsOn.includes(entry.id)) return true;
+    // Later edits name their preceding cell edit. Follow only this batch's
+    // same-row chain, before the create can be visible to a revisions probe.
+    if (command.type !== "row.setCells" || entry.command.type !== "row.create") return false;
+    const ancestors = new Set(command.dependsOn);
+    for (const dependency of ancestors) {
+      if (dependency === entry.id) return true;
+      const prior = selected.get(dependency)?.entry.command;
+      if (prior?.type === "row.setCells" && prior.payload.id === id) {
+        for (const parent of prior.dependsOn) ancestors.add(parent);
+      }
+    }
+    return false;
   };
   const editor = (id: string) => pageWritable(page(id)) || Boolean(local(id));
   const workspace = (id: string) => {
@@ -603,7 +618,19 @@ export async function planBatch(
   const observed = new Map<string, FieldValues>();
   const boundBases = new Map<string, FieldValues>();
   const rowConflicts = new Map<string, MobileCommandTarget>();
-  const delivered = new Set<string>();
+  const delivered = new Map<string, MobileCommandTarget>();
+  function adopt(id: string, target: MobileCommandTarget) {
+    delivered.set(id, target);
+    proofs.set(id, {
+      id,
+      wire_id: id,
+      generation: context.generation,
+      session: context.session,
+      target_id: target.id,
+      adopted_bases: JSON.stringify(Object.fromEntries(Object.entries(target.fields).map(([field, value]) => [field, value.revision]))),
+      row_revisions: null,
+    });
+  }
   const earlierCovers = new Set<string>();
   const coverAncestors = new Set<string>();
   let unresolvedCoverAncestry = false;
@@ -801,7 +828,7 @@ export async function planBatch(
     const legacyFreshChain = !exactCellDependencies && !uncertain && cellDependencies.some((dependency) => !proofs.has(dependency));
     // Keep an unconfirmed legacy chain within one transaction. Other commands
     // can commit a prefix of the request before preparing files.
-    if (legacyFreshChain && batch.some(({ command }) => command.type === "page.restore" || command.type === "page.duplicate" || command.type === "row.duplicate")) continue;
+    if (legacyFreshChain && batch.some(({ command }) => MOBILE_COMMAND_FILE_PREPARATION.some((type) => type === command.type))) continue;
     if (!uncertain && command.type === "page.trash" && (await replica.readSnapshot((tx) => hasUnsentTrashDocument(tx, command.payload.id)))) {
       rejected.set(id, "trash_unsent_document");
       continue;
@@ -858,7 +885,7 @@ export async function planBatch(
         rejected.set(id, "comment_not_cached");
         continue;
       }
-    } else if (!uncertain && !(await canReplay(entry, frames, creates, probeRow))) {
+    } else if (!uncertain && !(await canReplay(entry, frames, creates, selected, probeRow))) {
       rejected.set(id, "access_changed");
       continue;
     }
@@ -931,16 +958,7 @@ export async function planBatch(
       if (target) observed.set(id, values);
       const newSession = entry.generation === context.generation && entry.session !== context.session;
       if (newSession && target && matchesIntent(compareEdit(command, entry.base_values, values), [...frames.values()])) {
-        delivered.add(id);
-        proofs.set(id, {
-          id,
-          wire_id: id,
-          generation: context.generation,
-          session: context.session,
-          target_id: target.id,
-          adopted_bases: JSON.stringify(Object.fromEntries(Object.entries(target.fields).map(([field, value]) => [field, value.revision]))),
-          row_revisions: null,
-        });
+        adopt(id, target);
         continue;
       }
       const previous = entry.wire_command ?? command;
@@ -980,7 +998,8 @@ export async function planBatch(
     if (!lineageChanged && !uncertain && rowEdit) {
       const rowBase = entry.effect.rowBase;
       const base = { ...command.base };
-      const fields = Object.keys(editedValues(command, entry.base_values)).filter((field) => {
+      const intent = editedValues(command, entry.base_values);
+      const fields = Object.keys(intent).filter((field) => {
         const reference = base[field];
         return reference === undefined ? !!rowBase : typeof reference === "string" || proofs.has(reference.commandId);
       });
@@ -991,27 +1010,46 @@ export async function planBatch(
           continue;
         }
         let missingLegacyProof = false;
+        let satisfied = fields.length === Object.keys(intent).length;
         const lost = fields.filter((field) => {
           const value = target.fields[field];
-          if (!value) return true;
+          if (!value) {
+            satisfied = false;
+            return true;
+          }
           const reference = base[field];
-          if (typeof reference === "string") return reference !== value.revision;
-          if (reference) {
+          const birth = Number(value.revision.split(".")[1]);
+          satisfied &&= equalValue(intent[field], value.value);
+          if (!reference) {
+            // A projection carries a value and row identity. The field clock
+            // can be ahead of the server timestamp in the frame.
+            const observed = birth === rowBase!.createdAt && Object.hasOwn(entry.base_values, field);
+            satisfied &&= observed;
+            return !observed || !equalValue(entry.base_values[field], value.value);
+          }
+          let revision: string | undefined;
+          if (typeof reference === "string") revision = reference;
+          else {
             const proof = proofs.get(reference.commandId)!;
             const stored = proof.row_revisions ?? proof.adopted_bases;
             // A migrated replica may have compacted the receipt before keeping its revisions.
             // The server can still compare its stored receipt when sending the reference.
             if (!stored) {
+              satisfied = false;
               missingLegacyProof ||= !exactCellDependencies;
               return false;
             }
-            return (JSON.parse(stored) as Record<string, string>)[field] !== value.revision;
+            revision = (JSON.parse(stored) as Record<string, string>)[field];
           }
-          const birth = Number(value.revision.split(".")[1]);
-          // A projection carries a value and row identity. The revision clock is the
-          // accepted edit order and may be ahead of the server timestamp in the frame.
-          return birth !== rowBase!.createdAt || !Object.hasOwn(entry.base_values, field) || !equalValue(entry.base_values[field], value.value);
+          satisfied &&= birth === Number(revision?.split(".")[1]);
+          return revision !== value.revision;
         });
+        // A changed base can already contain our entire draft. Keep its signed
+        // revisions for dependents without repeating the write or its effects.
+        if (satisfied && lost.length) {
+          adopt(id, { ...target, fields: Object.fromEntries(fields.map((field) => [field, target.fields[field]!])) });
+          continue;
+        }
         if (lost.length) {
           rowConflicts.set(id, {
             ...target,
@@ -1107,7 +1145,7 @@ export async function planBatch(
       if (isDiscussionCommand(entry.command) && !rejected.has(id) && pageId && (yield* readCommentHead(tx, pageId))?.unavailable) return false;
     }
     yield* tx.run({ table: "sync_command_proofs" }, "DELETE FROM sync_command_proofs WHERE expires_at <= ?", [now]);
-    for (const id of delivered) {
+    for (const [id, target] of delivered) {
       const proof = proofs.get(id)!;
       const command = byId.get(id)!.command;
       yield* tx.run(
@@ -1124,7 +1162,15 @@ export async function planBatch(
           now + MOBILE_COMMAND_RETENTION_MS,
         ],
       );
-      yield* tx.run(outboxChange(command), "DELETE FROM sync_outbox WHERE id = ? AND state IN ('queued', 'sent')", [id]);
+      if (command.type === "row.setCells" && sameContext(byId.get(id)!, context)) {
+        // Keep the observed cells visible until the database projection catches up.
+        yield* tx.run(outboxChange(command),
+          "UPDATE sync_outbox SET state = 'applied', reason = NULL, receipt_visible = 1, receipt = ? WHERE id = ? AND state IN ('queued', 'sent')",
+          [JSON.stringify({ id, outcome: "applied", target }), id],
+        );
+      } else {
+        yield* tx.run(outboxChange(command), "DELETE FROM sync_outbox WHERE id = ? AND state IN ('queued', 'sent')", [id]);
+      }
     }
     for (const [id, reason] of rejected) {
       const entry = byId.get(id)!;

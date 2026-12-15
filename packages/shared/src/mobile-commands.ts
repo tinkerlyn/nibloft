@@ -28,6 +28,8 @@ import { t } from "./i18n/index.js";
 export const MOBILE_COMMAND_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const MOBILE_COMMAND_FUTURE_MS = 5 * 60_000;
 export const MOBILE_COMMAND_BATCH_MAX = 50;
+/** These handlers can commit a batch prefix before preparing files outside SQLite. */
+export const MOBILE_COMMAND_FILE_PREPARATION = ["page.restore", "page.duplicate", "row.duplicate", "inbox.capture"] as const satisfies readonly MobileDeviceCommand["type"][];
 export const MOBILE_COMMAND_BATCH_MAX_BYTES = 256 * 1024;
 export const MOBILE_CAPTURE_BATCH_MAX_BYTES = 640 * 1024;
 export const MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT = 20_000;

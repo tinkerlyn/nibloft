@@ -1,4 +1,4 @@
-import type { NotSent } from "../sync";
+import type { NotSent, SyncEngine } from "../sync";
 import type { Translate } from "../sidebar/model";
 import { cellFormat, formatCell, type CellLabels } from "./cells/core/value";
 import { valueSchema, type DatabaseProperty, type DateOrder, type Locale } from "../reuse/database";
@@ -14,6 +14,22 @@ export type FailureFormat = { locale: Locale; dateOrder: DateOrder };
 
 export function isRowFailure({ command }: NotSent) {
   return command.type === "row.create" || command.type === "row.setCells";
+}
+
+/** The failed prerequisite may have no receipt, so review the live cells before offering Replace. */
+export async function reviewCellReplacement(engine: Pick<SyncEngine, "revisions" | "resubmitNotSent">, failure: NotSent) {
+  const { command } = failure;
+  if (command.type !== "row.setCells") throw new Error("This edit is not a cell change.");
+  const { target } = await engine.revisions(command.payload.id);
+  const values: NotSent["values"] = {};
+  const expectedCells: Record<string, string> = {};
+  for (const [field, draft] of Object.entries(failure.values)) {
+    const current = target.fields[field];
+    if (target.id !== command.payload.id || !current) throw new Error("The server no longer supplies the edited field.");
+    values[field] = { ...draft, current: current.value };
+    expectedCells[field] = current.revision;
+  }
+  return { values, replace: () => engine.resubmitNotSent(command.id, { overwrite: true, expectedCells }) };
 }
 
 export function relatedRowDiscardMessage(failure: NotSent, t: Translate) {
@@ -52,6 +68,7 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
       .join("\n") || undefined;
   return {
     title,
+    canReplaceCell: command.type === "row.setCells" && ["conflicted", "edit_base_requires_review", "dependency_failed"].includes(reason),
     intent: compare("intent"),
     current: compare("current"),
     label: command.type === "row.create" ? t("table.newRow") : [...new Set(properties)].join(", ") || t("row.properties"),
@@ -61,7 +78,7 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
         : reason === "conflict" || reason === "conflicted"
           ? t("mobileSidebar.syncConflicted")
           : reason === "dependency_failed"
-            ? t("mobileView.dependencyFailed")
+            ? t(command.type === "row.setCells" ? "mobileDatabase.cellDependencyFailed" : "mobileView.dependencyFailed")
             : reason === "edit_base_requires_review"
               ? t("mobileSidebar.reviewEditBase")
               : t("mobileSidebar.editFailed"),

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
+import { MOBILE_COMMAND_FILE_PREPARATION } from "../../src/reuse/contracts";
 import { PageActions } from "../../src/page-actions/edits";
 import { cells, ok } from "./cell-edit-fixture.mjs";
 
@@ -71,17 +72,18 @@ it("replays both original legacy envelopes after the reply to a fresh chain is l
   expect(ok(await f.browser.get(route)).row.values[key]).toBe(5);
 });
 
-it("keeps a legacy dependency out of a request that could commit the prerequisite first", async () => {
+it.each(["page.duplicate", "row.duplicate"])("keeps a legacy dependency out of a request split by %s", async (type) => {
   const { f, engine, model, workspaceId, route, selection, row, kinds } = await cells(cleanup, { legacy: true });
   const key = kinds.number[0].id;
   const page = await f.browser.createPage(workspaceId, "Copy source");
   expect(await engine.sync()).toEqual({ phase: "idle" });
   const first = await model.setCells(selection, row.id, { [key]: 1 });
-  await PageActions.for(engine).duplicate(page, randomUUID());
+  if (type === "row.duplicate") await PageActions.for(engine).duplicateRow(row.id, selection.databaseId, randomUUID());
+  else await PageActions.for(engine).duplicate(page, randomUUID());
   const second = await model.setCells(selection, row.id, { [key]: 2 });
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(f.calls).toHaveLength(2);
-  expect(f.calls[0].request.commands).toMatchObject([{ id: first }, { type: "page.duplicate" }]);
+  expect(f.calls[0].request.commands).toMatchObject([{ id: first }, { type }]);
   const revision = f.calls[0].response.outcomes[0].target.fields["p:" + key].revision;
   expect(f.calls[1].request.commands).toMatchObject([{ id: second, base: { ["p:" + key]: revision } }]);
   expect(ok(await f.browser.get(route)).row.values[key]).toBe(2);
@@ -103,4 +105,34 @@ it("holds an uncertain legacy reference when the original transaction cannot be 
   expect(f.calls.map(({ request }) => request.commands.map(({ id }) => id))).toEqual([[first, second], [first]]);
   expect(await engine.readNotSent()).toMatchObject([{ command: { id: second }, reason: "conflicted", values: { ["p:" + key]: { intent: 2, current: 5 } } }]);
   expect(ok(await f.browser.get(route)).row.values[key]).toBe(5);
+});
+
+it.each([true, false])(
+  "replays three edits on a new offline row in order (legacy %s)",
+  async (legacy) => {
+    const { f, engine, model, db, selection, kinds } = await cells(cleanup, { legacy });
+    const key = kinds.number[0].id;
+    for (const loseReply of [false, true]) {
+      const id = randomUUID();
+      f.instance.setOffline(true);
+      const ids = [await model.createRow(selection, { id, title: "Offline row" })];
+      for (const value of [1, 2, 3]) ids.push(await model.setCells(selection, id, { [key]: value }));
+      f.instance.setOffline(false);
+      if (loseReply) {
+        f.dropReply();
+        expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+        f.skew(15_000);
+      }
+      expect(await engine.sync()).toEqual({ phase: "idle" });
+      expect((await engine.readNotSent()).map(({ reason }) => reason)).toEqual([]);
+      expect(f.calls.at(-1).response.outcomes).toMatchObject(ids.map((id) => ({ id, outcome: "applied" })));
+      if (loseReply) expect(f.calls.at(-1)).toEqual(f.calls.at(-2));
+      expect(ok(await f.browser.get(db + "/rows/" + id)).row.values[key]).toBe(3);
+    }
+  },
+  60_000,
+);
+
+it("guards every command that can split a legacy transaction for file work", () => {
+  expect(MOBILE_COMMAND_FILE_PREPARATION).toEqual(["page.restore", "page.duplicate", "row.duplicate", "inbox.capture"]);
 });
